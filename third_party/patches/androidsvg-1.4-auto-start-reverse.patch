@@ -1,0 +1,94 @@
+--- a/com/caverock/androidsvg/SVG.java
++++ b/com/caverock/androidsvg/SVG.java
+@@ -14,6 +14,7 @@
+    limitations under the License.
+ */
+ 
++// AllDoc modification: SVG2 auto-start-reverse marker support.
+ package com.caverock.androidsvg;
+ 
+ import android.content.Context;
+@@ -1975,6 +1976,7 @@
+       Length   markerWidth;
+       Length   markerHeight;
+       Float    orient;
++      boolean  orientAutoStartReverse;
+ 
+       @Override
+       String  getNodeName() { return "marker"; }
+--- a/com/caverock/androidsvg/SVGParser.java
++++ b/com/caverock/androidsvg/SVGParser.java
+@@ -14,6 +14,7 @@
+    limitations under the License.
+ */
+ 
++// AllDoc modification: SVG2 auto-start-reverse marker support.
+ package com.caverock.androidsvg;
+ 
+ import android.graphics.Matrix;
+@@ -1978,8 +1979,9 @@
+                } 
+                break;
+             case orient:
+-               if ("auto".equals(val)) {
++               if ("auto".equals(val) || "auto-start-reverse".equals(val)) {
+                   obj.orient = Float.NaN;
++                  obj.orientAutoStartReverse = "auto-start-reverse".equals(val);
+                } else {
+                   obj.orient = parseFloat(val);
+                }
+--- a/com/caverock/androidsvg/SVGAndroidRenderer.java
++++ b/com/caverock/androidsvg/SVGAndroidRenderer.java
+@@ -14,6 +14,7 @@
+    limitations under the License.
+ */
+ 
++// AllDoc modification: SVG2 auto-start-reverse marker support.
+ package com.caverock.androidsvg;
+ 
+ 
+@@ -3032,7 +3033,7 @@
+       state.style.markerStart = state.style.markerMid = state.style.markerEnd = null;
+ 
+       if (_markerStart != null)
+-         renderMarker(_markerStart, markers.get(0));
++         renderMarker(_markerStart, markers.get(0), true);
+ 
+       if (_markerMid != null && markers.size() > 2)
+       {
+@@ -3044,14 +3045,14 @@
+             MarkerVector  nextPos = markers.get(i + 1);
+             if (thisPos.isAmbiguous)
+                thisPos = realignMarkerMid(lastPos, thisPos, nextPos);
+-            renderMarker(_markerMid, thisPos);
++            renderMarker(_markerMid, thisPos, false);
+             lastPos = thisPos;
+             thisPos = nextPos;
+          }
+       }
+ 
+       if (_markerEnd != null)
+-         renderMarker(_markerEnd, markers.get(markerCount - 1));
++         renderMarker(_markerEnd, markers.get(markerCount - 1), false);
+    }
+ 
+ 
+@@ -3094,7 +3095,7 @@
+    /*
+     * Render the given marker type at the given position
+     */
+-   private void renderMarker(Marker marker, MarkerVector pos)
++   private void renderMarker(Marker marker, MarkerVector pos, boolean isStart)
+    {
+       float  angle = 0f;
+       float  unitsScale;
+@@ -3109,6 +3110,9 @@
+             if (pos.dx != 0 || pos.dy != 0) {
+                angle = (float) Math.toDegrees( Math.atan2(pos.dy, pos.dx) );
+             }
++            // SVG2 reverses only start markers, including their viewport clip.
++            if (marker.orientAutoStartReverse && isStart)
++               angle += 180f;
+          } else {
+             angle = marker.orient;
+          }

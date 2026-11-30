@@ -23,6 +23,7 @@ import app.smallthingz.alldoc.state.CopySettings
 import app.smallthingz.alldoc.state.LibraryCatalog
 import app.smallthingz.alldoc.state.LibraryFile
 import app.smallthingz.alldoc.state.LibraryCategory
+import app.smallthingz.alldoc.state.LibraryQuery
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
@@ -57,6 +58,158 @@ class LibraryIndexTest {
     }
     private fun hash(body: String) = MessageDigest.getInstance("SHA-256").digest(body.toByteArray()).hex()
     private fun metadata(file: File) = LibraryFile(Uri.fromFile(file).toString(), file.name, "text/markdown", file.length(), file.lastModified())
+
+    @Test fun ordinaryFileWalkPublishesImmediateParentsAndStableFolderLabels() = fixture { context, catalog ->
+        val root = File(context.root, "0").apply { mkdirs() }
+        val first = File(root, "First").apply { mkdirs() }
+        val nested = File(first, "Nested").apply { mkdirs() }
+        val rootFile = File(root, "Root.md").apply { writeText("# Root") }
+        val leaf = File(nested, "Leaf.md").apply { writeText("# Nested") }
+        val rootUri = Uri.fromFile(root).toString()
+        val index = LibraryIndex(context, catalog)
+        val result = index.scanRoots(listOf(Uri.parse(rootUri)), CancellationSignal())
+        assertTrue(result.complete)
+        assertEquals(2L, result.visited)
+        val snapshot = requireNotNull(catalog.folderSnapshot(rootUri))
+        assertEquals("An arbitrary folder named 0 is not the primary volume", "0", snapshot.rootDisplayName)
+        val firstEntry = catalog.folderChildren(rootUri, rootUri).rows.single()
+        assertEquals("First", firstEntry.displayName)
+        val nestedEntry = catalog.folderChildren(rootUri, firstEntry.key.uri).rows.single()
+        assertEquals("Nested", nestedEntry.displayName)
+        assertEquals(listOf(Uri.fromFile(rootFile).toString()), catalog.pageSnapshot(0, 20,
+            LibraryQuery(rootUri = rootUri, folderUri = rootUri)).rows.map { it.uri })
+        assertTrue(catalog.pageSnapshot(0, 20, LibraryQuery(rootUri = rootUri, folderUri = firstEntry.key.uri)).rows.isEmpty())
+        assertEquals(listOf(Uri.fromFile(leaf).toString()), catalog.pageSnapshot(0, 20,
+            LibraryQuery(rootUri = rootUri, folderUri = nestedEntry.key.uri)).rows.map { it.uri })
+        val page = catalog.pageSnapshot(0, 20, LibraryQuery(rootUri = rootUri, folderUri = nestedEntry.key.uri))
+        assertTrue(index.scanRoots(listOf(Uri.parse(rootUri)), CancellationSignal()).complete)
+        assertEquals("An identical hierarchy does not invalidate unchanged document pages", page,
+            catalog.pageSnapshot(0, 20, LibraryQuery(rootUri = rootUri, folderUri = nestedEntry.key.uri)))
+        assertEquals(firstEntry.key, catalog.folderChildren(rootUri, rootUri).rows.single().key)
+    }
+
+    @Test fun normalProviderWalkUsesObservedIdsAndNamesWithoutAssumingUniqueParents() = fixture { context, catalog ->
+        val body = File(context.root, "Provider.md").apply { writeText("# Provider document") }
+        val tree = DocumentsContract.buildTreeDocumentUri("hierarchy-index", "root")
+        val rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, "root")
+        fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+        var rootQueries = 0; var childrenQueries = 0; var opens = 0
+        var providerRootName = "Human provider root"
+        var denyRootLabel = false
+        var cancelRootLabel: CancellationSignal? = null
+        context.resolver = ContentResolver.wrap(object : ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri) = "text/markdown"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun query(request: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): MatrixCursor {
+                val columns = requireNotNull(projection)
+                if (request == rootUri) {
+                    rootQueries++
+                    assertEquals(listOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), columns.toList())
+                    if (denyRootLabel) throw SecurityException("Name unavailable")
+                    cancelRootLabel?.cancel()
+                    return MatrixCursor(columns).apply { addRow(arrayOf(providerRootName)) }
+                }
+                assertEquals("children", request.lastPathSegment)
+                childrenQueries++
+                val entries = when (DocumentsContract.getDocumentId(request)) {
+                    "root" -> listOf(Triple("z-id", "Same name", true), Triple("a-id", "Same name", true))
+                    "z-id", "a-id" -> listOf(Triple("shared-file", "Visible.md", false))
+                    else -> error("Unexpected parent: $request")
+                }
+                return MatrixCursor(columns).apply {
+                    for ((id, name, directory) in entries) addRow(columnNames.map<String, Any> { when (it) {
+                        "document_id" -> id
+                        "_display_name" -> name
+                        "mime_type" -> if (directory) DocumentsContract.Document.MIME_TYPE_DIR else "text/markdown"
+                        "_size" -> if (directory) 0L else body.length()
+                        "last_modified" -> 1L
+                        else -> error("Unexpected column $it")
+                    } }.toTypedArray())
+                }
+            }
+            override fun openFile(request: Uri, mode: String): ParcelFileDescriptor {
+                assertEquals(uri("shared-file"), request); opens++
+                return ParcelFileDescriptor.open(body, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+        })
+        val index = LibraryIndex(context, catalog)
+        assertTrue(index.scanRoots(listOf(tree), CancellationSignal()).complete)
+        assertEquals(1, rootQueries); assertEquals(3, childrenQueries)
+        assertTrue("Only ordinary document verification opens payloads", opens > 0)
+        val snapshot = requireNotNull(catalog.folderSnapshot(tree.toString()))
+        assertEquals("Human provider root", snapshot.rootDisplayName)
+        val children = catalog.folderChildren(tree.toString(), rootUri.toString()).rows
+        assertEquals(listOf(uri("a-id").toString(), uri("z-id").toString()), children.map { it.key.uri })
+        assertEquals(listOf("Same name", "Same name"), children.map { it.displayName })
+        for (child in children) assertEquals(listOf(uri("shared-file").toString()), catalog.pageSnapshot(0, 20,
+            LibraryQuery(rootUri = tree.toString(), folderUri = child.key.uri)).rows.map { it.uri })
+        assertTrue(catalog.pageSnapshot(0, 20, LibraryQuery(rootUri = tree.toString(), folderUri = rootUri.toString())).rows.isEmpty())
+        providerRootName = "0"
+        assertTrue(index.scanRoots(listOf(tree), CancellationSignal()).complete)
+        assertEquals("A provider's own name must not be interpreted as a storage path", "0",
+            requireNotNull(catalog.folderSnapshot(tree.toString())).rootDisplayName)
+        assertEquals(children.map { it.key }, catalog.folderChildren(tree.toString(), rootUri.toString()).rows.map { it.key })
+        denyRootLabel = true
+        assertTrue("An optional root label error must not erase observed child hierarchy", index.scanRoots(listOf(tree), CancellationSignal()).complete)
+        assertNull(catalog.folderSnapshot(tree.toString())?.rootDisplayName)
+        val rescannedChildren = catalog.folderChildren(tree.toString(), rootUri.toString()).rows
+        assertEquals(children.map { it.key to it.displayName }, rescannedChildren.map { it.key to it.displayName })
+        assertTrue(rescannedChildren.all { it.snapshotGeneration > snapshot.generation })
+        denyRootLabel = false
+        val beforeCancel = requireNotNull(catalog.folderSnapshot(tree.toString()))
+        val signal = CancellationSignal().also { cancelRootLabel = it }
+        try { index.scanRoots(listOf(tree), signal); fail("Cancelled root lookup continued") }
+        catch (_: OperationCanceledException) { }
+        assertEquals(beforeCancel.generation, catalog.folderSnapshot(tree.toString())?.generation)
+        assertEquals(rescannedChildren, catalog.folderChildren(tree.toString(), rootUri.toString()).rows)
+    }
+
+    @Test fun scanReportsObservedCountsAndActualPhasesBeforeCompleting() = fixture { context, catalog ->
+        val root = File(context.root, "documents").apply { mkdirs() }
+        File(root, "first.md").writeText("first")
+        File(root, "second.md").writeText("second")
+        File(root, "ignored.unknown").writeBytes(byteArrayOf(0, 1, 2, 3, -1))
+        val events = mutableListOf<LibraryScanProgress>()
+        val result = LibraryIndex(context, catalog).scanRoots(listOf(Uri.fromFile(root)), CancellationSignal()) { progress ->
+            events += progress
+            if (progress.phase == LibraryScanPhase.DISCOVERING || progress.phase == LibraryScanPhase.VERIFYING)
+                assertEquals("Full content indexing follows discovery and signature verification", 0L, progress.indexed)
+        }
+        assertEquals(LibraryScanPhase.entries, events.map { it.phase }.distinct())
+        assertEquals(0L, events.first().visited)
+        assertTrue(events.zipWithNext().all { (a, b) ->
+            a.visited <= b.visited && a.discovered <= b.discovered && a.verified <= b.verified && a.indexed <= b.indexed
+        })
+        assertEquals(3L, result.visited); assertEquals(2L, result.discovered)
+        assertEquals(2L, result.verified); assertEquals(2L, result.indexed)
+        assertEquals(LibraryScanPhase.FINISHED, result.phase); assertTrue(result.complete)
+        assertEquals(result, events.last())
+    }
+
+    @Test fun cancellingAfterACommitStillPublishesTheIndexedLocation() = fixture { context, catalog ->
+        val root = File(context.root, "scan").apply { mkdirs() }
+        val body = "# Library"
+        val uri = Uri.fromFile(File(root, "scan.md").apply { writeText(body) }).toString()
+        val signal = CancellationSignal()
+        val phases = mutableListOf<LibraryScanPhase>()
+        var publishedHash: String? = null
+        val index = LibraryIndex(context, catalog, elapsed = {
+            // Cancel between the hash commit and the next progress delivery, with a stopped clock.
+            if (phases.lastOrNull() == LibraryScanPhase.INDEXING && catalog.location(uri)?.hash != null) signal.cancel()
+            0L
+        })
+        assertThrows(OperationCanceledException::class.java) {
+            index.scanRoots(listOf(Uri.fromFile(root)), signal, onCommitted = {
+                publishedHash = catalog.location(uri)?.hash
+            }) { phases += it.phase }
+        }
+        assertEquals(hash(body), catalog.location(uri)?.hash)
+        assertEquals(hash(body), publishedHash)
+        assertEquals(LibraryScanPhase.INDEXING, phases.last())
+    }
 
     @Test fun metadataPrecedesHashingAndCancellationNeverPrunesThenRefreshRehashesUnchangedStats() = fixture { context, catalog ->
         val root = File(context.root, "documents").apply { mkdirs() }.canonicalFile
@@ -133,6 +286,11 @@ class LibraryIndexTest {
             override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
             override fun query(request: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?) =
                 MatrixCursor(requireNotNull(projection)).apply {
+                    if (columnNames.toList() == listOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)) {
+                        assertNotEquals("children", request.lastPathSegment)
+                        addRow(arrayOf("Fixture root"))
+                        return@apply
+                    }
                     assertEquals("children", request.lastPathSegment)
                     for (id in listOf("known", "ignored-0", "ignored-1")) addRow(columnNames.map { when (it) {
                         "document_id" -> id
@@ -186,6 +344,10 @@ class LibraryIndexTest {
         assertTrue(catalog.finishScan(tree.toString(), generation))
         var incomplete = true
         var queries = 0
+        var opens = 0
+        var rejectContent = false
+        var denyListing = false
+        var cancelOnQuery: CancellationSignal? = null
         context.resolver = ContentResolver.wrap(object : ContentProvider() {
             override fun onCreate() = true
             override fun getType(uri: Uri) = "text/markdown"
@@ -194,8 +356,15 @@ class LibraryIndexTest {
             override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
             override fun query(request: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?) =
                 MatrixCursor(requireNotNull(projection)).apply {
+                    if (columnNames.toList() == listOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)) {
+                        assertNotEquals("children", request.lastPathSegment)
+                        addRow(arrayOf("Fixture root"))
+                        return@apply
+                    }
                     assertEquals("children", request.lastPathSegment)
                     queries++
+                    if (denyListing) throw SecurityException("Root listing denied")
+                    cancelOnQuery?.cancel()
                     addRow(columnNames.map { when (it) {
                         "document_id" -> "listed"
                         "_display_name" -> file.name
@@ -212,6 +381,8 @@ class LibraryIndexTest {
                 }
             override fun openFile(request: Uri, mode: String): ParcelFileDescriptor {
                 assertEquals(listed, request)
+                opens++
+                if (rejectContent) throw SecurityException("Document content temporarily denied")
                 return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             }
         })
@@ -238,6 +409,52 @@ class LibraryIndexTest {
         assertNull(catalog.location(omitted.toString())); assertEquals(1, catalog.count())
         assertEquals(hash(body), requireNotNull(catalog.location(listed.toString())).hash)
         assertEquals(2, queries)
+        // Display filters never certify source availability or remove permitted catalog entries.
+        val retained = requireNotNull(catalog.location(listed.toString()))
+        catalog.setHiddenTypes(LibraryCategory.available.toSet())
+        incomplete = true; rejectContent = true; opens = 0
+        val hiddenPartial = index.scanRoots(listOf(tree), CancellationSignal())
+        assertFalse(hiddenPartial.complete)
+        assertEquals("Both partial listing and denied content remain observable", 2L, hiddenPartial.skipped)
+        assertEquals(1L, hiddenPartial.discovered); assertEquals(0L, hiddenPartial.indexed)
+        val invalidated = requireNotNull(catalog.location(listed.toString()))
+        assertEquals(retained.id, invalidated.id)
+        assertNull("Denied content cannot retain a verified hash", invalidated.hash)
+        assertEquals(1, catalog.count())
+        assertTrue(catalog.pageSnapshot(0, 10, LibraryQuery(excluded = catalog.hiddenTypes())).rows.isEmpty())
+        assertEquals(3, queries); assertEquals(1, opens)
+        assertEquals(body, file.readText())
+
+        incomplete = false; denyListing = true; opens = 0
+        val denied = index.scanRoots(listOf(tree), CancellationSignal())
+        assertFalse(denied.complete); assertEquals(1L, denied.skipped)
+        assertEquals(invalidated, catalog.location(listed.toString()))
+        assertEquals(4, queries); assertEquals(0, opens)
+
+        denyListing = false
+        val cancelled = CancellationSignal().also { cancelOnQuery = it }
+        try {
+            index.scanRoots(listOf(tree), cancelled)
+            fail("Cancelled all-OFF enumeration must not complete or prune")
+        } catch (_: OperationCanceledException) { }
+        assertEquals(invalidated, catalog.location(listed.toString()))
+        assertEquals(5, queries); assertEquals(0, opens)
+
+        cancelOnQuery = null; rejectContent = false
+        val hiddenComplete = index.scanRoots(listOf(tree), CancellationSignal())
+        assertTrue(hiddenComplete.complete); assertEquals(0L, hiddenComplete.skipped)
+        assertEquals(1L, hiddenComplete.discovered); assertEquals(1L, hiddenComplete.indexed)
+        val recovered = requireNotNull(catalog.location(listed.toString()))
+        assertEquals(hash(body), recovered.hash); assertEquals(1, catalog.count())
+        assertTrue(catalog.pageSnapshot(0, 10, LibraryQuery(excluded = catalog.hiddenTypes())).rows.isEmpty())
+        assertEquals(6, queries); assertTrue("Hidden permitted documents still undergo source verification", opens > 0)
+
+        val completedOpens = opens
+        catalog.setHiddenTypes(emptySet())
+        assertEquals(listOf(recovered), catalog.pageSnapshot(0, 10, LibraryQuery(excluded = catalog.hiddenTypes())).rows)
+        assertEquals("Re-enabling reads the catalog without another provider listing", 6, queries)
+        assertEquals("Re-enabling needs no provider content read", completedOpens, opens)
+        assertEquals(body, file.readText())
         assertFalse(context.getDatabasePath("imports.sqlite").exists())
         assertFalse(context.getDatabasePath("documents.db").exists())
     }
@@ -281,6 +498,20 @@ class LibraryIndexTest {
         val recovered = index.scanRoots(listOf(uri), CancellationSignal())
         assertTrue(recovered.complete); assertEquals(0L, recovered.skipped)
         assertNull(catalog.location(Uri.fromFile(missing).toString()))
+
+        val oversizedDirectory = File(parent, "文".repeat(80)).apply { assertTrue(mkdir()) }
+        val sibling = File(parent, "sibling").apply { assertTrue(mkdir()) }
+        val siblingFile = File(sibling, "readable.md").apply { writeText("Sibling document") }
+        assertTrue(Uri.fromFile(oversizedDirectory).toString().length > 4096)
+        assertTrue(Uri.fromFile(siblingFile).toString().length <= 4096)
+        val previousUri = Uri.fromFile(readable).toString()
+        val previousHash = requireNotNull(catalog.location(previousUri)?.hash)
+        assertTrue(readable.delete())
+        val partialDirectory = index.scanRoots(listOf(uri), CancellationSignal())
+        assertFalse(partialDirectory.complete)
+        assertEquals(1L, partialDirectory.skipped)
+        assertEquals(hash(siblingFile.readText()), catalog.location(Uri.fromFile(siblingFile).toString())?.hash)
+        assertEquals(previousHash, catalog.location(previousUri)?.hash)
     }
 
     @Test fun inaccessibleKnownRootsReportIncompleteWithoutRemovingDocuments() = fixture { context, catalog ->
@@ -299,7 +530,7 @@ class LibraryIndexTest {
         catalog.discover(LibraryFile(volumeLocation, "Existing.pdf", "application/pdf", 10, 1), volume.toString(), volumeGeneration)
         catalog.finishScan(volume.toString(), volumeGeneration)
         val progress = mutableListOf<LibraryScanProgress>()
-        val result = LibraryIndex(context, catalog).scan(CancellationSignal(), progress::add)
+        val result = LibraryIndex(context, catalog).scan(CancellationSignal(), onProgress = progress::add)
         assertFalse("Unavailable configured roots must not report a complete scan", result.complete)
         assertEquals(2L, result.skipped)
         assertEquals(result, progress.last())
@@ -452,36 +683,38 @@ class LibraryIndexTest {
             } finally { sources.clear() }
         }
     }
-    @Test fun excludedTypesSkipDiscoveryAndReturnWhenEnabled() = fixture { context, catalog ->
-        val root = File(context.root, "excluded").apply { mkdirs() }
+    @Test fun displayFiltersKeepFullCatalogAndReenableWithoutRescan() = fixture { context, catalog ->
+        val root = File(context.root, "filtered").apply { mkdirs() }
         val slides = File(root, "slides.pptx").also { file ->
             context.assets.open("examples/office/office-guide.pptx").use { input -> file.outputStream().use(input::copyTo) }
         }
         val prose = File(root, "Readme.md").apply { writeText("Document text") }
         val office = File(root, "renamed.pptx")
         context.assets.open("examples/office/office-guide.docx").use { input -> office.outputStream().use(input::copyTo) }
+        fun visible() = catalog.pageSnapshot(0, 10, LibraryQuery(excluded = catalog.hiddenTypes())).rows
         catalog.setHiddenTypes(setOf(LibraryCategory.PRESENTATIONS))
         val index = LibraryIndex(context, catalog)
         val first = index.scanRoots(listOf(Uri.fromFile(root)), CancellationSignal())
-        assertTrue(first.complete); assertEquals(2L, first.discovered); assertEquals(2L, first.indexed)
-        assertNull(catalog.location(Uri.fromFile(slides).toString()))
-        assertNotNull(catalog.location(Uri.fromFile(prose).toString()))
-        assertEquals("Signature classification must override an excluded filename hint", LibraryCategory.DOCUMENTS,
-            catalog.location(Uri.fromFile(office).toString())!!.category)
-        catalog.setHiddenTypes(emptySet())
-        val restored = index.scanRoots(listOf(Uri.fromFile(root)), CancellationSignal())
-        assertTrue(restored.complete); assertEquals(3L, restored.indexed)
-        assertEquals(LibraryCategory.PRESENTATIONS, catalog.location(Uri.fromFile(slides).toString())!!.category)
+        assertTrue(first.complete); assertEquals(3L, first.discovered); assertEquals(3L, first.indexed)
+        val presentation = requireNotNull(catalog.location(Uri.fromFile(slides).toString()))
+        val document = requireNotNull(catalog.location(Uri.fromFile(prose).toString()))
         val cached = requireNotNull(catalog.location(Uri.fromFile(office).toString()))
+        assertEquals(LibraryCategory.PRESENTATIONS, presentation.category)
+        assertEquals("Signature classification must override a hidden filename category", LibraryCategory.DOCUMENTS, cached.category)
+        assertEquals(setOf(document.uri, cached.uri), visible().map { it.uri }.toSet())
         assertNotNull(cached.hash)
         if (cached.stamp != null) assertEquals("Exercise unchanged-hash admission", cached.stamp, LibraryInput.stamp(Uri.fromFile(office)))
+        catalog.setHiddenTypes(emptySet())
+        assertEquals("Re-enable uses the retained catalog without scanning", setOf(presentation, document, cached), visible().toSet())
+
         catalog.setHiddenTypes(setOf(LibraryCategory.DOCUMENTS))
         val hidden = index.scanRoots(listOf(Uri.fromFile(root)), CancellationSignal())
-        assertTrue(hidden.complete); assertEquals(1L, hidden.indexed)
-        assertNull("A cached signature must obey its actual category, not the allowed filename hint", catalog.location(cached.uri))
+        assertTrue(hidden.complete); assertEquals(3L, hidden.indexed)
+        assertEquals("A hidden cached document retains its verified source identity", cached, catalog.location(cached.uri))
+        assertEquals("Filtering uses actual category, not the filename hint", listOf(presentation), visible())
         catalog.setHiddenTypes(emptySet())
-        assertEquals(3L, index.scanRoots(listOf(Uri.fromFile(root)), CancellationSignal()).indexed)
-        assertEquals(LibraryCategory.DOCUMENTS, catalog.location(cached.uri)!!.category)
+        assertEquals(setOf(presentation, document, cached), visible().toSet())
+        assertEquals(3, catalog.count())
     }
 
     @Test fun mutableProvidersClassifyTheHashedBytesAndRespectExclusionsAndArchiveLimits() {
@@ -517,6 +750,11 @@ class LibraryIndexTest {
                 override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
                 override fun query(request: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?) =
                     MatrixCursor(requireNotNull(projection)).apply {
+                    if (columnNames.toList() == listOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)) {
+                        assertNotEquals("children", request.lastPathSegment)
+                        addRow(arrayOf("Fixture root"))
+                        return@apply
+                    }
                         assertEquals("children", request.lastPathSegment)
                         addRow(columnNames.map { when (it) {
                             "document_id" -> "changing"
@@ -581,6 +819,11 @@ class LibraryIndexTest {
                 override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
                 override fun query(request: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?) =
                     MatrixCursor(requireNotNull(projection)).apply {
+                    if (columnNames.toList() == listOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)) {
+                        assertNotEquals("children", request.lastPathSegment)
+                        addRow(arrayOf("Fixture root"))
+                        return@apply
+                    }
                         assertEquals("children", request.lastPathSegment)
                         addRow(columnNames.map { when (it) {
                             "document_id" -> "same"
@@ -645,19 +888,32 @@ class LibraryIndexTest {
         }
     }
 
-    @Test fun removedStandaloneFormatsAreExcludedWithoutDeletingFiles() = fixture { context, catalog ->
+    @Test fun supportedTextAndDiagramsAreIndexedAlongsideDisguisedPdf() = fixture { context, catalog ->
         val root = File(context.root, "unsupported").apply { mkdirs() }
         val rejected = mapOf(
-            "notes.txt" to "Ordinary text", "fake.doc" to "Not Word", "graph.dot" to "digraph G { a -> b }",
+            "event.ics" to "BEGIN:VCALENDAR\nEND:VCALENDAR",
+            "fake.doc" to "Not Word", "notes.TXT" to "Ordinary text", "server.log" to "event details",
             "data.json" to "{\"value\":1}", "table.csv" to "name,value\nitem,1", "main.kt" to "fun main() = Unit",
-            "mail.eml" to "Subject: Mail\nContent-Type: text/plain\n\nMessage", "event.ics" to "BEGIN:VCALENDAR\nEND:VCALENDAR",
+            "mail.eml" to "Subject: Mail\nContent-Type: text/plain\n\nMessage",
             "certificate.pem" to "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----",
             "scene.obj" to "v 0 0 0", "picture.svg" to "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
             .map { (name, text) -> File(root, name).apply { writeText(text) } }
+        val supported = mapOf(
+            "guide.md" to ("# Document guide" to "text/markdown"),
+            "graph.dot" to ("digraph G { a -> b }" to "text/vnd.graphviz"),
+        )
+        for ((name, content) in supported) File(root, name).writeText(content.first)
         val renamed = File(root, "actual-document.json")
         context.assets.open("examples/office/office-guide.pdf").use { input -> renamed.outputStream().use(input::copyTo) }
         val result = LibraryIndex(context, catalog).scanRoots(listOf(Uri.fromFile(root)), CancellationSignal())
-        assertTrue(result.complete); assertEquals(1L, result.indexed)
+        assertTrue(result.complete); assertEquals(3L, result.indexed)
+        for ((name, content) in supported) {
+            val file = File(root, name)
+            val document = requireNotNull(catalog.location(Uri.fromFile(file).toString()))
+            assertEquals(content.second, document.mimeType)
+            assertEquals(MessageDigest.getInstance("SHA-256").digest(content.first.toByteArray()).hex(), document.hash)
+            assertEquals(content.first, file.readText())
+        }
         for (file in rejected) {
             assertNull(file.name, catalog.location(Uri.fromFile(file).toString()))
             assertTrue("Exclusion never deletes user files", file.isFile)
@@ -676,6 +932,7 @@ class LibraryIndexTest {
             }
         }
         val graph = File(root, "graph.dot").apply { writeText("digraph AllDoc { library -> document; }") }
+        val documents = files + (graph to LibraryCategory.DOCUMENTS)
         // A matching preview path and real signature alone must not identify an unrelated ZIP as iWork.
         val unrelated = File(root, "archive.zip")
         ZipOutputStream(unrelated.outputStream()).use { zip ->
@@ -683,36 +940,40 @@ class LibraryIndexTest {
         }
         val index = LibraryIndex(context, catalog)
         val result = index.scanRoots(listOf(Uri.fromFile(root)), CancellationSignal())
-        assertTrue(result.complete); assertEquals(4L, result.indexed)
-        for ((file, category) in files) {
+        assertTrue(result.complete); assertEquals(5L, result.indexed)
+        for ((file, category) in documents) {
             val document = requireNotNull(catalog.location(Uri.fromFile(file).toString()))
             assertEquals(category, document.category)
             assertEquals(MessageDigest.getInstance("SHA-256").digest(file.readBytes()).hex(), document.hash)
         }
-        assertNull(catalog.location(Uri.fromFile(graph).toString()))
+        assertEquals("text/vnd.graphviz", catalog.location(Uri.fromFile(graph).toString())?.mimeType)
+        val template = File(root, "office-guide.dot")
+        assertEquals("application/msword", catalog.location(Uri.fromFile(template).toString())?.mimeType)
         assertNull(catalog.location(Uri.fromFile(unrelated).toString()))
         catalog.setHiddenTypes(setOf(LibraryCategory.PRESENTATIONS))
-        assertEquals(3L, index.scanRoots(listOf(Uri.fromFile(root)), CancellationSignal()).indexed)
-        assertNull(catalog.location(Uri.fromFile(graph).toString()))
-        assertNotNull(catalog.location(Uri.fromFile(File(root, "office-guide.dot")).toString()))
+        assertEquals(5L, index.scanRoots(listOf(Uri.fromFile(root)), CancellationSignal()).indexed)
+        assertEquals(setOf(LibraryCategory.DOCUMENTS, LibraryCategory.SPREADSHEETS),
+            catalog.pageSnapshot(0, 10, LibraryQuery(excluded = catalog.hiddenTypes())).rows.map { it.category }.toSet())
         catalog.setHiddenTypes(setOf(LibraryCategory.DOCUMENTS))
-        assertEquals(2L, index.scanRoots(listOf(Uri.fromFile(root)), CancellationSignal()).indexed)
-        assertNull(catalog.location(Uri.fromFile(File(root, "office-guide.dot")).toString()))
-        assertNull(catalog.location(Uri.fromFile(File(root, "office-guide.pages")).toString()))
-        assertNotNull(catalog.location(Uri.fromFile(File(root, "office-guide.numbers")).toString()))
-        assertNotNull(catalog.location(Uri.fromFile(File(root, "office-guide.key")).toString()))
+        assertEquals(5L, index.scanRoots(listOf(Uri.fromFile(root)), CancellationSignal()).indexed)
+        assertEquals(setOf(LibraryCategory.SPREADSHEETS, LibraryCategory.PRESENTATIONS),
+            catalog.pageSnapshot(0, 10, LibraryQuery(excluded = catalog.hiddenTypes())).rows.map { it.category }.toSet())
+        for ((file, category) in documents) {
+            assertEquals(category, requireNotNull(catalog.location(Uri.fromFile(file).toString())).category)
+        }
+        assertNull(catalog.location(Uri.fromFile(unrelated).toString()))
     }
 
-    @Test fun failedConfigurationReadReleasesTheProcessScanGuard() = fixture { context, catalog ->
+    @Test fun failedCatalogStartReleasesTheProcessScanGuard() = fixture { context, catalog ->
+        val root = File(context.root, "retry").apply { mkdirs() }
+        File(root, "Readable.md").writeText("The next scan must still run.")
         val closed = LibraryCatalog(context, "closed.db").apply { close() }
         try {
-            LibraryIndex(context, closed).scanRoots(emptyList(), CancellationSignal())
-            fail("A closed catalog must fail the configuration read")
+            LibraryIndex(context, closed).scanRoots(listOf(Uri.fromFile(root)), CancellationSignal())
+            fail("A closed catalog must fail before discovery starts")
         } catch (failure: IllegalStateException) {
             assertEquals("Library catalog is closed.", failure.message)
         }
-        val root = File(context.root, "retry").apply { mkdirs() }
-        File(root, "Readable.md").writeText("The next scan must still run.")
         val retried = LibraryIndex(context, catalog).scanRoots(listOf(Uri.fromFile(root)), CancellationSignal())
         assertTrue(retried.complete); assertEquals(1L, retried.indexed)
     }

@@ -1,0 +1,239 @@
+--- a/crates/merman-core/src/theme.rs
++++ b/crates/merman-core/src/theme.rs
+@@ -6,7 +6,7 @@
+ use serde::Deserialize;
+ use serde_json::{Map, Value};
+ use std::collections::BTreeMap;
+-use std::sync::OnceLock;
++use std::sync::{LazyLock, OnceLock};
+ 
+ mod staged;
+ 
+@@ -49,13 +49,18 @@
+     oracle_case_count: usize,
+ }
+ 
++type DarkSnapshot<'a> = LazyLock<
++    Map<String, Value>,
++    Box<dyn FnOnce() -> Map<String, Value> + Send + Sync + 'a>,
++>;
++
+ #[derive(Debug)]
+ struct GeneratedThemeRuntimeArtifact {
+     #[cfg(test)]
+     provenance: GeneratedThemeProvenance,
+     prepared_constructors: Map<String, Value>,
+     themes: Map<String, Value>,
+-    dark_mode_true: Map<String, Value>,
++    dark_mode_true: Vec<(MermaidThemeId, DarkSnapshot<'static>)>,
+     oracle_case_count: usize,
+ }
+ 
+@@ -633,8 +638,9 @@
+     fn resolved_dark_mode_true(self) -> &'static Map<String, Value> {
+         generated_theme_runtime()
+             .dark_mode_true
+-            .get(self.id.as_str())
+-            .and_then(Value::as_object)
++            .iter()
++            .find(|(id, _)| *id == self.id)
++            .map(|(_, snapshot)| LazyLock::force(snapshot))
+             .unwrap_or_else(|| {
+                 panic!(
+                     "generated theme artifact is missing darkMode=true `{}`",
+@@ -947,16 +953,12 @@
+                 .expect("generated Mermaid theme runtime JSON is valid");
+         assert_eq!(storage.schema_version, THEME_RUNTIME_SCHEMA_VERSION);
+         assert_generated_theme_provenance(&storage.provenance);
+-        let dark_mode_true = storage
+-            .dark_mode_true_overrides
+-            .into_iter()
+-            .map(|(name, changes)| {
+-                let base = storage.themes[&name]
+-                    .as_object()
+-                    .expect("generated theme base is an object");
+-                (name, Value::Object(restore_theme_overrides(base, changes)))
+-            })
+-            .collect();
++        // Initializers run only from resolved_dark_mode_true, after this runtime is published.
++        let dark_mode_true = deferred_dark_snapshots(
++            &storage.themes,
++            storage.dark_mode_true_overrides,
++            |id| ThemeProgram::resolve(id).resolved_without_overrides(),
++        );
+         let artifact = GeneratedThemeRuntimeArtifact {
+             #[cfg(test)]
+             provenance: storage.provenance,
+@@ -979,47 +981,61 @@
+                     .get(program.id.as_str())
+                     .is_some_and(Value::is_object)
+             );
+-            assert!(
+-                artifact
+-                    .dark_mode_true
+-                    .get(program.id.as_str())
+-                    .is_some_and(Value::is_object)
+-            );
++            assert!(artifact.dark_mode_true.iter().any(|(id, _)| *id == program.id));
+         }
+         artifact
+     })
+ }
+ 
+-// The runtime stores exact top-level set/remove deltas. Assigned nulls and objects replace
+-// whole values, unlike JSON merge patch. Restore the full maps once before theme evaluation.
+-fn restore_theme_overrides(base: &Map<String, Value>, changes: Value) -> Map<String, Value> {
+-    let Value::Object(mut changes) = changes else {
+-        panic!("generated theme overrides are an object");
+-    };
+-    let Value::Object(assignments) = changes.remove("set").expect("generated overrides have set")
+-    else {
+-        panic!("generated theme assignments are an object");
+-    };
+-    let Value::Array(removals) = changes
+-        .remove("remove")
+-        .expect("generated overrides have remove")
+-    else {
+-        panic!("generated theme removals are an array");
+-    };
+-    assert!(
+-        changes.is_empty(),
+-        "unknown generated theme override fields"
+-    );
+-    let mut restored = base.clone();
+-    for key in removals {
+-        let key = key.as_str().expect("generated theme removal is a string");
+-        assert!(
+-            restored.remove(key).is_some(),
+-            "generated removal requires a base key"
+-        );
+-    }
+-    restored.extend(assignments);
+-    restored
++// Validate each stored delta at load. Restore the full ordered map only on its first use.
++fn deferred_dark_snapshots<'a>(
++    bases: &Map<String, Value>,
++    changes_by_theme: Map<String, Value>,
++    base_for: impl Fn(MermaidThemeId) -> &'a Map<String, Value> + Copy + Send + Sync + 'a,
++) -> Vec<(MermaidThemeId, DarkSnapshot<'a>)> {
++    changes_by_theme
++        .into_iter()
++        .map(|(name, changes)| {
++            let id = MermaidThemeId::parse(&name).expect("generated dark theme has a known id");
++            let base = bases[&name]
++                .as_object()
++                .expect("generated theme base is an object");
++            let Value::Object(mut changes) = changes else {
++                panic!("generated theme overrides are an object");
++            };
++            let Value::Object(assignments) =
++                changes.remove("set").expect("generated overrides have set")
++            else {
++                panic!("generated theme assignments are an object");
++            };
++            let Value::Array(removals) = changes
++                .remove("remove")
++                .expect("generated overrides have remove")
++            else {
++                panic!("generated theme removals are an array");
++            };
++            assert!(
++                changes.is_empty(),
++                "unknown generated theme override fields"
++            );
++            for (index, key) in removals.iter().enumerate() {
++                assert!(
++                    base.contains_key(key.as_str().expect("generated theme removal is a string"))
++                        && !removals[..index].contains(key),
++                    "generated removal requires a base key"
++                );
++            }
++            let snapshot: DarkSnapshot<'a> = LazyLock::new(Box::new(move || {
++                let mut restored = base_for(id).clone();
++                for key in removals {
++                    restored.remove(key.as_str().expect("generated theme removal is a string"));
++                }
++                restored.extend(assignments);
++                restored
++            }));
++            (id, snapshot)
++        })
++        .collect()
+ }
+ 
+ fn assert_generated_theme_provenance(provenance: &GeneratedThemeProvenance) {
+@@ -3172,21 +3188,59 @@
+     }
+ 
+     #[test]
+-    fn generated_theme_overrides_preserve_null_replacement_and_removal() {
+-        let base = serde_json::json!({"unchanged": false, "deleted": 1, "nullable": "old", "object": {"old": 1}});
+-        let restored = restore_theme_overrides(
+-            base.as_object().unwrap(),
+-            serde_json::json!({
+-                "set": {"nullable": null, "object": {"new": 2}, "added": 0},
+-                "remove": ["deleted"]
+-            }),
+-        );
+-        assert_eq!(
+-            Value::Object(restored),
+-            serde_json::json!({
+-                "unchanged": false, "nullable": null, "object": {"new": 2}, "added": 0
+-            })
+-        );
++    fn generated_dark_snapshots_defer_owned_restoration_and_preserve_key_order() {
++        use std::sync::atomic::{AtomicUsize, Ordering};
++
++        let base = json!({"unchanged": false, "deleted": 1, "nullable": "old", "removed": 2, "object": {"old": 1}});
++        let bases = json!({"default": base, "forest": {"forestOnly": true}});
++        let bases = bases.as_object().unwrap();
++        let changes = json!({
++            "default": {"set": {"nullable": null, "object": {"new": 2}, "added": 0, "deleted": 3}, "remove": ["deleted", "removed"]},
++            "forest": {"set": {}, "remove": []}
++        });
++        let calls = AtomicUsize::new(0);
++        let snapshots =
++            deferred_dark_snapshots(bases, changes.as_object().unwrap().clone(), |id| {
++                calls.fetch_add(1, Ordering::Relaxed);
++                bases[id.as_str()].as_object().unwrap()
++            });
++        assert_eq!(calls.load(Ordering::Relaxed), 0);
++        let (_, snapshot) = snapshots
++            .iter()
++            .find(|(id, _)| *id == MermaidThemeId::Default)
++            .unwrap();
++        let restored = LazyLock::force(snapshot);
++        assert!(std::ptr::eq(restored, LazyLock::force(snapshot)));
++        assert_eq!(calls.load(Ordering::Relaxed), 1);
++
++        let mut eager = base.as_object().unwrap().clone();
++        eager.remove("deleted");
++        eager.remove("removed");
++        eager.extend(changes["default"]["set"].as_object().unwrap().clone());
++        assert_eq!(
++            serde_json::to_vec(restored).unwrap(),
++            serde_json::to_vec(&eager).unwrap()
++        );
++        assert!(!restored.contains_key("removed"));
++        assert_eq!(restored["nullable"], Value::Null);
++        assert_eq!(restored["object"], json!({"new": 2}));
++        assert_eq!(restored["added"], 0);
++        assert_eq!(restored["deleted"], 3);
++
++        let (_, forest) = snapshots
++            .iter()
++            .find(|(id, _)| *id == MermaidThemeId::Forest)
++            .unwrap();
++        let forest = LazyLock::force(forest);
++        assert_eq!(calls.load(Ordering::Relaxed), 2);
++        assert_eq!(forest.len(), 1);
++        assert_eq!(forest["forestOnly"], true);
++        assert!(std::ptr::eq(restored, LazyLock::force(snapshot)));
++        assert_eq!(
++            serde_json::to_vec(restored).unwrap(),
++            serde_json::to_vec(&eager).unwrap()
++        );
++        assert_eq!(calls.load(Ordering::Relaxed), 2);
+     }
+ 
+     #[test]

@@ -143,12 +143,20 @@ impl<'a> Package<'a> {
         self.members.contains_key(name)
     }
     pub fn read(&mut self, name: &str, cx: &mut Context) -> Result<Vec<u8>> {
+        self.read_bounded(name, usize::MAX, cx)
+    }
+    pub(crate) fn read_bounded(&self, name: &str, max_size: usize, cx: &mut Context) -> Result<Vec<u8>> {
         let m = self
             .members
             .get(name)
             .ok_or_else(|| bad("Missing document package part"))?;
         if m.size > 8 * 1024 * 1024 {
             return Err(limit("Document part exceeds 8 MiB"));
+        }
+        // A small declared part should not admit a long compressed stream.
+        // Leave room for the overhead of storing incompressible data in deflate.
+        if m.size > max_size || m.compressed > max_size.saturating_add(1024) {
+            return Err(limit("Document part exceeds requested size"));
         }
         let compressed = &self.bytes[m.start..m.start + m.compressed];
         let mut out = Vec::new();

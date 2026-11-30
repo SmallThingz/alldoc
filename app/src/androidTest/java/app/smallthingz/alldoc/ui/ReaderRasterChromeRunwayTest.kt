@@ -1,0 +1,266 @@
+package app.smallthingz.alldoc.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Point
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.PixelCopy
+import android.view.View
+import android.widget.FrameLayout
+import androidx.lifecycle.lifecycleScope
+import androidx.test.core.app.ActivityScenario
+import app.smallthingz.alldoc.ReaderTestActivity
+import app.smallthingz.alldoc.engine.DocumentInfo
+import app.smallthingz.alldoc.state.ViewportState
+import app.smallthingz.alldoc.theme.ReadingMode
+import app.smallthingz.alldoc.theme.ThemeSettings
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+/** Actual native route, real scroll endpoint and owned-window pixels. The raster is an owned fixture. */
+class ReaderRasterChromeRunwayTest {
+    @Test fun terminalRasterGlyphsRemainVisibleAtRealEndWhileDockOwnsKeyboardFocus() {
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            fixture.launch(width = 0, onCreate = { it.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)) })
+            val raster = Bitmap.createBitmap(320, 1000, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(Color.WHITE)
+                Canvas(this).drawText("FINAL EDGE", 80f, 990f, Paint().apply {
+                    color = Color.MAGENTA; textSize = 20f; isAntiAlias = false
+                })
+            }
+            fixture.act { model ->
+                set(model, "info", ReaderModel::info, DocumentInfo("Raster edge fixture", "application/pdf", "pdf", 1, true, "FIXTURE"))
+                set(model, "readerVisible", ReaderModel::readerVisible, true)
+                set(model, "currentTitle", ReaderModel::currentTitle, "Raster edge fixture")
+                set(model, "pageImages", ReaderModel::pageImages, mapOf(0 to ReaderPageImage(raster)))
+                set(model, "pageAspects", ReaderModel::pageAspects, mapOf(0 to 1000f / 320f))
+            }
+            try {
+                launchReaderTestActivity().use { scenario ->
+                    lateinit var route: NativeReaderDocumentRoute
+                    lateinit var pages: NativeReaderPages
+                    lateinit var chrome: NativeDocumentChrome
+                    var collector: Job? = null
+                    try {
+                        scenario.onActivity { activity ->
+                            route = NativeReaderDocumentRoute(activity, fixture.reader, {}, {}, {})
+                            activity.setContentView(FrameLayout(activity).apply {
+                                addView(route.view, FrameLayout.LayoutParams(activity.readerDp(320), activity.readerDp(500)))
+                            })
+                            collector = activity.lifecycleScope.launch { fixture.reader.changes.collect { route.bind(true) } }
+                            route.bind(true)
+                            pages = nativeTestViews(route.view).filterIsInstance<NativeReaderPages>().single()
+                            chrome = nativeTestViews(route.view).filterIsInstance<NativeDocumentChrome>().single()
+                        }
+                        await(scenario, "Tall native page did not attach with forward travel") {
+                            pages.pageGeometry(0) != null && pages.canScrollVertically(1)
+                        }
+                        scenario.onActivity { activity ->
+                            activity.verifyTestDisplay()
+                            assertTrue("The owned window must have focus", activity.window.decorView.hasWindowFocus())
+                            assertTrue(pages.requestFocusFromTouch())
+                            pages.scrollBy(0, 100_000)
+                        }
+                        await(scenario, "The real native list did not reach its endpoint") { !pages.canScrollVertically(1) }
+                        scenario.onActivity { assertEquals(0, scroll(pages, 1_000)) }
+                        scenario.onActivity {
+                            val action = nativeTestViews(route.view).firstNotNullOfOrNull { view ->
+                                view.createAccessibilityNodeInfo().actionList.firstOrNull { it.label == "Hide reading controls" }
+                                    ?.let { view to it.id }
+                            }
+                            assertNotNull("Native controls must expose the real hide action", action)
+                            assertTrue(action!!.first.performAccessibilityAction(action.second, null))
+                        }
+                        await(scenario, "Hidden dock still exposes its action") { action(route.view, "Export") == null }
+                        val baseline = capture(scenario, pages, chrome)
+                        try {
+                            val before = baseline.snapshot
+                            assertNull("The hidden state must have no visible dock", before.dock)
+                            val hiddenInk = terminalInk(baseline)
+                            scenario.onActivity { activity ->
+                                for (kind in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                                    activity.window.decorView.dispatchKeyEvent(KeyEvent(0L, SystemClock.uptimeMillis(), kind,
+                                        KeyEvent.KEYCODE_TAB, 0, KeyEvent.META_SHIFT_ON))
+                                }
+                            }
+                            await(scenario, "Shift+Tab did not reveal and focus the bottom Export action") {
+                                action(route.view, "Export")?.hasFocus() == true
+                            }
+                            // Focused chrome must remain painted beyond the former auto-hide interval.
+                            SystemClock.sleep(5_300)
+                            scenario.onActivity {
+                                val target = requireNotNull(action(route.view, "Export"))
+                                assertTrue(target.hasFocus())
+                                assertEquals("Further scroll must consume zero", 0, scroll(pages, 1_000))
+                                assertTrue("Scroll must not steal the dock's keyboard focus", target.hasFocus())
+                            }
+                            val held = capture(scenario, pages, chrome)
+                            try {
+                                val after = held.snapshot
+                                val dock = requireNotNull(after.dock) { "The focused state must have a visible dock" }
+                                assertEquals("Reveal must not resize the reading area", before.viewport, after.viewport)
+                                assertEquals("Reveal must preserve the painted viewport pose", before.pose, after.pose)
+                                assertEquals("Reveal must preserve raster scale", before.scale, after.scale, 0f)
+                                assertTrue("Revealing the dock must reserve bottom runway", after.readingBottom < before.readingBottom)
+                                val shift = after.readingBottom - before.readingBottom
+                                assertEquals("The terminal page must follow the changed runway",
+                                    Rect(before.page).apply { offset(0, shift) }, after.page)
+                                assertTrue("PixelCopy must see painted dock pixels", changedPixels(baseline.bitmap, held.bitmap, dock) > 100)
+
+                                val heldInk = terminalInk(held)
+                                assertTrue("Terminal ink must clear the top of the dock", heldInk.bounds.bottom <= dock.top)
+                                assertEquals("Terminal glyph bounds must follow the page",
+                                    Rect(hiddenInk.bounds).apply { offset(0, shift) }, heldInk.bounds)
+                                val hiddenWidth = baseline.bitmap.width
+                                val heldWidth = held.bitmap.width
+                                assertEquals("The focused dock must preserve every terminal glyph pixel",
+                                    hiddenInk.pixels.map { (it / hiddenWidth + shift) * heldWidth + it % hiddenWidth },
+                                    heldInk.pixels)
+                                scenario.onActivity {
+                                    assertTrue("Export must still own focus after the held capture",
+                                        action(route.view, "Export")?.hasFocus() == true)
+                                }
+                            } finally { held.bitmap.recycle() }
+                        } finally { baseline.bitmap.recycle() }
+                    } finally {
+                        scenario.onActivity { collector?.cancel(); route.dispose() }
+                    }
+                }
+            } finally { raster.recycle() }
+        }
+    }
+
+    private data class Snapshot(
+        val viewport: Rect, val page: Rect, val readingBottom: Int, val canScrollForward: Boolean,
+        val pose: ViewportState, val scale: Float, val dock: Rect?,
+    )
+
+    private data class Capture(val snapshot: Snapshot, val bitmap: Bitmap)
+    private data class Ink(val pixels: List<Int>, val bounds: Rect)
+
+    private fun snapshot(pages: NativeReaderPages, chrome: NativeDocumentChrome, decor: View): Snapshot {
+        val viewport = windowBounds(pages)
+        val dock = Rect().takeIf(chrome::visibleDockBounds)?.apply {
+            val rootOffset = Point()
+            check(decor.getGlobalVisibleRect(Rect(), rootOffset))
+            val window = windowBounds(decor)
+            offset(window.left - rootOffset.x, window.top - rootOffset.y)
+        }
+        return Snapshot(viewport, windowBounds(requireNotNull(pages.findViewHolderForAdapterPosition(0)).itemView),
+            viewport.bottom - pages.paddingBottom, pages.canScrollVertically(1),
+            requireNotNull(pages.displayedPagePose(0)), requireNotNull(pages.pageGeometry(0)).scale, dock)
+    }
+
+    private fun terminalInk(capture: Capture): Ink {
+        val (state, bitmap) = capture
+        assertFalse("The captured list must be at its real scroll endpoint", state.canScrollForward)
+        assertEquals("The terminal page must reach the padded reading edge", state.readingBottom, state.page.bottom)
+        val pixels = magentaPixels(bitmap, state.viewport)
+        assertTrue("The captured state must include real terminal glyph ink", pixels.size > 100)
+        val bounds = bounds(pixels, bitmap.width)
+        assertTrue("The marker must sit at the terminal page edge",
+            bounds.bottom <= state.readingBottom && bounds.bottom > state.page.bottom - 32f * state.scale / 320f)
+        return Ink(pixels, bounds)
+    }
+
+    private fun scroll(pages: NativeReaderPages, y: Int): Int {
+        val before = pages.computeVerticalScrollOffset(); pages.scrollBy(0, y)
+        return pages.computeVerticalScrollOffset() - before
+    }
+    private fun action(root: View, label: String): View? = nativeTestViews(root).firstOrNull {
+        it.isShown && it.contentDescription?.toString() == label && it.isClickable
+    }
+    private fun windowBounds(view: View): Rect {
+        val location = IntArray(2).also(view::getLocationInWindow)
+        return Rect(location[0], location[1], location[0] + view.width, location[1] + view.height)
+    }
+    @Suppress("UNCHECKED_CAST")
+    private fun set(model: ReaderModel, name: String, property: KProperty<*>, value: Any?) {
+        val delegate = ReaderModel::class.java.getDeclaredField("${name}\$delegate").apply { isAccessible = true }
+            .get(model) as ReadWriteProperty<Any?, Any?>
+        delegate.setValue(model, property, value)
+    }
+    private fun isMagenta(color: Int) = Color.red(color) > 170 && Color.blue(color) > 170 && Color.green(color) < 100
+    private fun magentaPixels(bitmap: Bitmap, area: Rect): List<Int> = buildList {
+        for (y in area.top.coerceAtLeast(0) until area.bottom.coerceAtMost(bitmap.height))
+            for (x in area.left.coerceAtLeast(0) until area.right.coerceAtMost(bitmap.width))
+                if (isMagenta(bitmap.getPixel(x, y))) add(y * bitmap.width + x)
+    }
+    private fun bounds(pixels: List<Int>, width: Int) = Rect(pixels.minOf { it % width }, pixels.minOf { it / width },
+        pixels.maxOf { it % width } + 1, pixels.maxOf { it / width } + 1)
+    private fun changedPixels(before: Bitmap, after: Bitmap, area: Rect): Int {
+        var changed = 0
+        for (y in area.top.coerceAtLeast(0) until area.bottom.coerceAtMost(after.height))
+            for (x in area.left.coerceAtLeast(0) until area.right.coerceAtMost(after.width))
+                if (before.getPixel(x, y) != after.getPixel(x, y)) changed++
+        return changed
+    }
+    private fun frames(scenario: ActivityScenario<ReaderTestActivity>) {
+        val done = CountDownLatch(1)
+        scenario.onActivity { activity ->
+            val decor = activity.window.decorView
+            decor.postOnAnimation(object : Runnable {
+                var count = 0
+                override fun run() { if (++count == 3) done.countDown() else decor.postOnAnimation(this) }
+            })
+        }
+        assertTrue("Owned frames did not settle", done.await(2, TimeUnit.SECONDS))
+    }
+    private fun capture(
+        scenario: ActivityScenario<ReaderTestActivity>, pages: NativeReaderPages, chrome: NativeDocumentChrome,
+    ): Capture {
+        // A logically GONE chrome child can still draw during its legacy visibility animation.
+        await(scenario, "Chrome visibility animations did not finish") {
+            (0 until chrome.childCount).all { chrome.getChildAt(it).animation == null }
+        }
+        frames(scenario)
+        lateinit var capture: Capture
+        val done = CountDownLatch(1)
+        val status = AtomicInteger(PixelCopy.ERROR_UNKNOWN)
+        scenario.onActivity { activity ->
+            activity.verifyTestDisplay()
+            val decor = activity.window.decorView
+            assertTrue("Capture only the focused owned window", decor.isAttachedToWindow && decor.hasWindowFocus())
+            val state = snapshot(pages, chrome, decor)
+            val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+            capture = Capture(state, bitmap)
+            PixelCopy.request(activity.window, bitmap, { status.set(it); done.countDown() }, Handler(Looper.getMainLooper()))
+        }
+        try {
+            assertTrue("Owned PixelCopy timed out", done.await(2, TimeUnit.SECONDS))
+            assertEquals(PixelCopy.SUCCESS, status.get())
+            scenario.onActivity { activity ->
+                assertEquals("Reader geometry must match the captured frame",
+                    capture.snapshot, snapshot(pages, chrome, activity.window.decorView))
+            }
+            return capture
+        } catch (failure: Throwable) {
+            capture.bitmap.recycle()
+            throw failure
+        }
+    }
+    private fun await(scenario: ActivityScenario<ReaderTestActivity>, message: String, condition: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 8_000
+        while (true) {
+            var ready = false
+            scenario.onActivity { ready = condition() }
+            if (ready) return
+            assertTrue(message, SystemClock.uptimeMillis() < deadline)
+            SystemClock.sleep(20)
+        }
+    }
+}

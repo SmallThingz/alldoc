@@ -1,0 +1,160 @@
+{
+  "component": "AndroidSVG",
+  "version": "1.4",
+  "coordinate": "com.caverock:androidsvg-aar:1.4",
+  "license": "Apache-2.0",
+  "upstream": "https://github.com/BigBadaboom/androidsvg",
+  "artifacts": [
+    {
+      "file": "androidsvg-aar-1.4-sources.jar",
+      "url": "https://repo.maven.apache.org/maven2/com/caverock/androidsvg-aar/1.4/androidsvg-aar-1.4-sources.jar",
+      "bytes": 99663,
+      "sha256": "b11595da341bb23c04a5fed0157babd630a44618f8e11c4f2b400167b0e0ce56"
+    },
+    {
+      "file": "androidsvg-aar-1.4.aar",
+      "url": "https://repo.maven.apache.org/maven2/com/caverock/androidsvg-aar/1.4/androidsvg-aar-1.4.aar",
+      "bytes": 202395,
+      "sha256": "02a5b08a2b35d2d58eb2eaca9d84ac00fb341da725fdbd653ea3ed130437e95a"
+    }
+  ],
+  "notices": [
+    {
+      "file": "app/src/main/assets/androidsvg-notices.txt",
+      "sha256": "a7364e4ec3e70e7af2ed601802a2f1e6639a4944558b2b235bfd8e727fe80eac",
+      "sources": [
+        "native/licenses/runtime-standard-Apache-2.0.txt",
+        "native/licenses/runtime-headers-com.caverock-androidsvg-aar-1.4.txt"
+      ]
+    }
+  ],
+  "localVersion": "1.4-alldoc.7",
+  "artifactsRole": "Unmodified upstream release artifacts retained for provenance and comparison; local source-built module replaces the AAR at runtime.",
+  "sourceBuild": {
+    "submodule": "upstream/androidsvg",
+    "commit": "9490d751d91033051efc6a4a9835ceff6082e9ff",
+    "tag": "Release_1.4",
+    "module": ":androidsvg",
+    "localVersion": "1.4-alldoc.7",
+    "replacementCoordinate": "com.caverock:androidsvg-aar:1.4",
+    "patch": {
+      "path": "third_party/patches/androidsvg-1.4-native-diagram.patch",
+      "sha256": "fd172a717725efa1eb34762c7fa71920f4f77e5854d3a529ae324abb2f696cda"
+    },
+    "inputs": [
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/CanvasLegacy.java",
+        "bytes": 1179,
+        "sha256": "0e65c1572b14e6df24750027d5f97f73eeb1d4e7b4fdc66be7792a76b2e7729e",
+        "destination": "java/com/caverock/androidsvg/CanvasLegacy.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/CSSParseException.java",
+        "bytes": 925,
+        "sha256": "f2cf1684b5a5505fd5022b43328eb807092badf41fbe6c40e67e9c46c8bbbbf9",
+        "destination": "java/com/caverock/androidsvg/CSSParseException.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/CSSParser.java",
+        "bytes": 54548,
+        "sha256": "27e0eea9a8cc3a1ed3d22eec41c7f70b1a1d7076b9201815caeb1444b0668a9e",
+        "destination": "java/com/caverock/androidsvg/CSSParser.java",
+        "patchedSha256": "cfc0633b2d49cf506c4780184bd461664498baa7034c06f9fb705b8a8e6b85d4",
+        "patchedBytes": 55315
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/IntegerParser.java",
+        "bytes": 3788,
+        "sha256": "0d070d0f24706fb2da69339dba8f4e9cb1a8e356327070b3b3aef3d05a7adf8e",
+        "destination": "java/com/caverock/androidsvg/IntegerParser.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/LibConfig.java",
+        "bytes": 774,
+        "sha256": "42754cb3eaa61777d39257c97ae3290e5eabc2a9dc430435ba5b45d2a64b16f1",
+        "destination": "java/com/caverock/androidsvg/LibConfig.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/NumberParser.java",
+        "bytes": 8716,
+        "sha256": "de5173de4db7eddd9273ed51d4e44ef4bcfe58e68cd8d2296ad82161a749a561",
+        "destination": "java/com/caverock/androidsvg/NumberParser.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/PreserveAspectRatio.java",
+        "bytes": 9203,
+        "sha256": "ae517bf4034bee76a85db52dab9d1b8bd2c4c27c0c198dce658e7b9d5bf13845",
+        "destination": "java/com/caverock/androidsvg/PreserveAspectRatio.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/RenderOptions.java",
+        "bytes": 7664,
+        "sha256": "ab4380e61f6140f1dd7b52e41314a0fbab62cf245a7aa2440ec0ff848a6fe885",
+        "destination": "java/com/caverock/androidsvg/RenderOptions.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/SimpleAssetResolver.java",
+        "bytes": 5080,
+        "sha256": "0a8a6db0a5234b206d4738fe38722b61af03b5c6a17b095c268915904d4d627f",
+        "destination": "java/com/caverock/androidsvg/SimpleAssetResolver.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/SVG.java",
+        "bytes": 74927,
+        "sha256": "40ce10aa6d08e251bb72b20983fda8662c5875c4e355383c5df7e27d90940362",
+        "destination": "java/com/caverock/androidsvg/SVG.java",
+        "patchedSha256": "34bd6650d9201209fdb2faf2e0fcb02e80e84661d084e7e9ac7d49962f51c306",
+        "patchedBytes": 82260
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/SVGAndroidRenderer.java",
+        "bytes": 150294,
+        "sha256": "fbc0faec0470b7100c8afbc3a7cc74dc99676829b851f2dd1fcbb97bdbaf055e",
+        "destination": "java/com/caverock/androidsvg/SVGAndroidRenderer.java",
+        "patchedSha256": "f86735ec6420697ec789ccab028d525b995901c7ea0c9910873088b758cdb695",
+        "patchedBytes": 175732
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/SVGExternalFileResolver.java",
+        "bytes": 4590,
+        "sha256": "06cb3346cc24efeeb6b273e9909c1bde1dba8f006426b93cc494b283b491dc2a",
+        "destination": "java/com/caverock/androidsvg/SVGExternalFileResolver.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/SVGImageView.java",
+        "bytes": 9567,
+        "sha256": "4bf05c7bc3d61e6d78747cfdc915dc3cdec607dfb2c25b92ee445aa4fd6be740",
+        "destination": "java/com/caverock/androidsvg/SVGImageView.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/SVGParseException.java",
+        "bytes": 993,
+        "sha256": "6543d188b1c4ec1c83f5822603bd161085832a4600760145e108742df466f259",
+        "destination": "java/com/caverock/androidsvg/SVGParseException.java"
+      },
+      {
+        "path": "androidsvg/src/main/java/com/caverock/androidsvg/SVGParser.java",
+        "bytes": 153019,
+        "sha256": "d977213737341882ad384c19cd91409c815c41a68d732ae890613450c99a73b7",
+        "destination": "java/com/caverock/androidsvg/SVGParser.java",
+        "patchedSha256": "8f0a7f57ecd4538039ceb0abb7475a22458e5fd93a1eaf329a32d1aa420adce4",
+        "patchedBytes": 169611
+      },
+      {
+        "path": "androidsvg/src/main/res/values/attrs.xml",
+        "bytes": 288,
+        "sha256": "2e4cc1f31e6979d7bb188173a217c3af326df0f029842b2387eb4d8a764f31dd",
+        "destination": "res/values/attrs.xml"
+      },
+      {
+        "path": "LICENSE",
+        "bytes": 11357,
+        "sha256": "51b28821f223a6a07773a27780bb45a79a50bd147755303f8a20718f81f38b4f",
+        "destination": "LICENSE"
+      }
+    ],
+    "publicApiChanges": true,
+    "newRuntimeDependencies": [],
+    "minimumSdkInAllDoc": 28
+  }
+}

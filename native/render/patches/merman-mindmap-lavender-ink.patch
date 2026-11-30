@@ -1,0 +1,95 @@
+--- a/crates/merman-render/src/svg/parity/mindmap/render.rs
++++ b/crates/merman-render/src/svg/parity/mindmap/render.rs
+@@ -298,10 +298,43 @@
+     out.checkpoint()
+ }
+ 
++/// The stock lavender section uses a white token in upstream CSS. Respect authored
++/// paint (including a source-selected default palette) before correcting reader ink.
++fn reader_section_two_ink(
++    model: &merman_model::families::mindmap::MindmapDiagramRenderModel,
++    config: &merman_model::presentation::PresentationConfig,
++    palette: &crate::mindmap::MindmapNodePalettePlan,
++    options: &SvgExecution<'_>,
++) -> Result<bool> {
++    use merman_model::presentation::PalettePaintAuthority;
++    let binding = palette.css_binding();
++    if !options.family.session().white_raster_background() || options.resolved_theme().is_some()
++        || config.palette_paint_authority() != PalettePaintAuthority::PropertyInputs
++        || binding.theme.as_ref() != "default" || binding.look.as_ref() != "classic" || binding.use_gradient
++        || !binding.sections.get(3).is_some_and(|s| s.label == "#ffffff" && s.fill == "hsl(270, 100%, 76.2745098039%)")
++        || ["themeCSS", "look", "mindmap"].into_iter().any(|path| config.config_path_overrides_typed_default(path))
++        || !matches!(config.as_value().get("themeCSS"), None | Some(serde_json::Value::Null))
++            && !config.get_str("themeCSS").is_some_and(|css| css.trim().is_empty())
++    { return Ok(false); }
++    if config.has_theme_variable_overrides_except_site_font() { return Ok(false); }
++    let mut present = false;
++    for node in &model.nodes {
++        options.checkpoint_emit()?;
++        if node.css_classes.split_ascii_whitespace().any(|class| class == "section-2") {
++            if node.section != Some(2) || node.css_classes != "mindmap-node section-2" || !node.css_styles.is_empty()
++                || node.icon.is_some() || node.shape != "defaultMindmapNode" || binding.model_look(&node.look) != "classic"
++            { return Ok(false); }
++            present = true;
++        }
++    }
++    Ok(present)
++}
++
+ fn mindmap_css(
+     out: &mut impl SvgOutput,
+     diagram_id: impl SvgDiagramIdValue,
+     node_palette: &crate::mindmap::MindmapNodePalettePlan,
++    reader_section_two: bool,
+ ) -> Result<bool> {
+     // Mirrors pinned Mermaid `diagrams/mindmap/styles.ts` + shared base stylesheet ordering.
+     //
+@@ -334,6 +367,7 @@
+         let c_scale = &slot.fill;
+         let c_scale_inv = &slot.inverse;
+         let c_scale_label = &slot.label;
++        let text_ink = if reader_section_two && section == 2 { "black" } else { c_scale_label.as_str() };
+         let sw = if binding.look.as_ref() == "neo" {
+             (10_i64 - (section * 2)).max(2)
+         } else {
+@@ -379,12 +413,12 @@
+         let _ = write!(
+             out,
+             r#"#{} .section-{} text{{fill:{};}}"#,
+-            diagram_id, section, c_scale_label
++            diagram_id, section, text_ink
+         );
+         let _ = write!(
+             out,
+             r#"#{} .section-{} span{{color:{};}}"#,
+-            diagram_id, section, c_scale_label
++            diagram_id, section, text_ink
+         );
+         let _ = write!(
+             out,
+@@ -859,6 +893,7 @@
+         &mut super::super::output::XmlTextOutput::new(&mut out),
+         diagram_id,
+         node_palette,
++        reader_section_two_ink(model, config, node_palette, options)?,
+     )?;
+     node_palette.record_typography_css(&mut node_palette_receipt, typography_css_emitted);
+     for (index, node) in model.nodes.iter().enumerate() {
+@@ -1683,7 +1718,7 @@
+         )
+         .unwrap();
+         let mut out = RejectAfterFirstWrite::default();
+-        assert!(mindmap_css(&mut out, "bounded", &plan).is_err());
++        assert!(mindmap_css(&mut out, "bounded", &plan, false).is_err());
+         assert_eq!(
+             out.write_attempts, 1,
+             "failed prefix admission must stop all section expansion"
+@@ -1722,7 +1757,7 @@
+             crate::mindmap::MindmapNodePalettePlan::resolve(None, &config, &model, &work_meter)
+                 .unwrap();
+         let mut css = String::new();
+-        mindmap_css(&mut css, "mm", &node_palette).unwrap();
++        mindmap_css(&mut css, "mm", &node_palette, false).unwrap();
+ 
+         assert!(css.contains(r#"#mm .section--1 rect,#mm .section--1 path,#mm .section--1 circle,#mm .section--1 polygon,#mm .section--1 path{fill:#101010;}"#));
+         assert!(css.contains(r#"#mm .section--1 span{color:#f0f0f0;}"#));

@@ -68,7 +68,7 @@ class DocumentApiTimingTest {
             var id = 0L
             val expectedBytes = source.length().toInt() - 1
             fun text() {
-                val descriptor = session.read(++id, "text", 0, 480, "original", true)
+                val descriptor = session.read(++id, "text", 0, 480, "original", "keep")
                 val bytes = ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
                 check(bytes.size == expectedBytes)
             }

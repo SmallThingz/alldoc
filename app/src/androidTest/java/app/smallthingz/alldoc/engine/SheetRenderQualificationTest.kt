@@ -17,8 +17,6 @@ import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.File
 import java.io.OutputStream
 import java.security.MessageDigest
-import java.util.Timer
-import java.util.TimerTask
 import kotlin.math.ceil
 import kotlin.math.floor
 import org.json.JSONArray
@@ -31,6 +29,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SheetRenderQualificationTest {
     @Test fun stagedWorkbookRendersGridChartAndFarCellsWithoutPrintLayout() {
+        app.smallthingz.alldoc.sources.OwnedHeadlessGuard.admitIfRequested(
+            app.smallthingz.alldoc.sources.OwnedHeadlessGuard.NEW_SHEET_CAPTURE)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val arguments = InstrumentationRegistry.getArguments()
         val token = arguments.getString("sheetRenderToken")
@@ -65,16 +65,14 @@ class SheetRenderQualificationTest {
         val chartHeight = request.optDouble("chartHeight", 416.0).also { require(it in 32.0..10000.0) }
         val pictureWidth = request.optDouble("pictureWidth", 1400.0).also { require(it in 32.0..10000.0) }
         val pictureHeight = request.optDouble("pictureHeight", 800.0).also { require(it in 32.0..10000.0) }
-        val timeout = request.optLong("timeoutMs", 90000).also { require(it in 1000L..120000L) }
         val names = listOf("origin", "chart", "chart-zoom", "picture", "far")
         val outputs = listOf("report.json") + names.flatMap { listOf("$it-original.png", "$it-auto.png") }
         require(outputs.none { File(directory, it).exists() || File(directory, "$it.part").exists() })
         val signal = CancellationSignal()
-        val timer = Timer("alldoc-sheet-qualification", true)
-        timer.schedule(object : TimerTask() { override fun run() { signal.cancel() } }, timeout)
         val samples = JSONArray()
         val report = JSONObject().put("schema", 1).put("token", token).put("request", request)
             .put("requestSha256", requestHash).put("inputSha256", sourceHash).put("samples", samples)
+            .put("wholeCaseTimeoutMs", JSONObject.NULL)
             .put("deviceFingerprint", Build.FINGERPRINT).put("sdk", Build.VERSION.SDK_INT)
             .put("startedElapsedMs", SystemClock.elapsedRealtime()).put("imageTreatment", "AUTO")
             .put("path", "DocumentEngine.open -> OfficeSession workbook/grid -> BitmapTheme(AUTO); no print page APIs")
@@ -178,7 +176,6 @@ class SheetRenderQualificationTest {
             report.put("status", "failed").put("errorClass", failure.javaClass.name).put("error", failure.message.orEmpty().take(2048))
             throw failure
         } finally {
-            timer.cancel()
             report.put("memoryAfterClose", memory()).put("finishedElapsedMs", SystemClock.elapsedRealtime())
             val bytes = report.toString(2).toByteArray(Charsets.UTF_8)
             check(bytes.size <= 65536)

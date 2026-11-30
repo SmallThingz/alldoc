@@ -1,0 +1,93 @@
+--- a/native/render/merman-source.json
++++ b/native/render/merman-source.json
+@@ -6839,8 +6839,8 @@
+       "sha256": "b4fa3d921921b89534e68b496375dc1fc6e2ce4889e471226df2a3da3918ee6b"
+     },
+     "crates/merman-render/src/svg/parity/xychart/render.rs": {
+-      "bytes": 70976,
+-      "sha256": "d66f32e7d5bd1b52bfcd41a103ee371a5af06dd3cfc56b66b8564d95f7e4ecd6"
++      "bytes": 72363,
++      "sha256": "05c99f55f65fc098b49afe982904bff553e3ee298aa01240c808ea575af0e15e"
+     },
+     "crates/merman-render/src/svg/parity/zenuml.rs": {
+       "bytes": 55366,
+@@ -9888,6 +9888,11 @@
+       "bytes": 9023,
+       "path": "native/render/patches/merman-family-theme-capability-ledger.patch",
+       "sha256": "81a47822b9947b2abb85c7b5b2ca47f17b7d47f170e96e2143ccb3efd2cfaeb2"
++    },
++    {
++      "bytes": 2004,
++      "path": "native/render/patches/merman-xychart-leaf-children.patch",
++      "sha256": "403dc20def07e00d0c6403b99d725a01293f9f250ee8ad09d05d812138b7e66a"
+     }
+   ],
+   "provenance": {
+--- a/native/render/merman-source.sha256
++++ b/native/render/merman-source.sha256
+@@ -1 +1 @@
+-537fd00d289af7f1eae84d4bd5e537c0ce26f1f3286c3acd22fc92e94f6e8263
++3b90b738ce9bdaac74fa54480036aad0cf7ef8b2fee09a228916c58511989799
+diff --git a/native/render/patches/merman-xychart-leaf-children.patch b/native/render/patches/merman-xychart-leaf-children.patch
+new file mode 100644
+--- /dev/null
++++ b/native/render/patches/merman-xychart-leaf-children.patch
+@@ -0,0 +1,58 @@
++--- a/crates/merman-render/src/svg/parity/xychart/render.rs
+++++ b/crates/merman-render/src/svg/parity/xychart/render.rs
++@@ -95,7 +95,12 @@
++         text: None,
++         visible_text: false,
++         uncertain_text: false,
++-        children: Vec::with_capacity(2),
+++        // Only groups are parents in the XYChart arena.
+++        children: if tag == "g" {
+++            Vec::with_capacity(2)
+++        } else {
+++            Vec::new()
+++        },
++         series_terminal: None,
++         paint_terminal: None,
++         shadow: None,
++@@ -911,6 +916,41 @@
++             out.write_attempts, 1,
++             "XYChart temporary-group emission must stop at the first failed sink checkpoint"
++         );
+++    }
+++
+++    #[test]
+++    fn xychart_leaf_nodes_start_without_child_storage() {
+++        for tag in ["rect", "text", "path"] {
+++            let leaf = node(tag);
+++            assert!(leaf.children.is_empty(), "{tag}");
+++            assert_eq!(leaf.children.capacity(), 0, "{tag}");
+++        }
+++        assert!(node("g").children.capacity() >= 2);
+++    }
+++
+++    #[test]
+++    fn xychart_nested_group_preserves_svg_and_terminal_order() {
+++        let mut arena = vec![node("g")];
+++        let group = push_child(&mut arena, 0, node("g"));
+++        let mut bar = node("rect");
+++        bar.attr("width", "4");
+++        push_child(&mut arena, group, bar);
+++        let mut text = node("text");
+++        text.text = Some("A &amp; B".into());
+++        push_child(&mut arena, group, text);
+++        let mut line = node("path");
+++        line.attr("d", "M0,0 L4,4");
+++        push_child(&mut arena, group, line);
+++
+++        let mut svg = String::new();
+++        let mut observed = Vec::new();
+++        render_node(&mut svg, &arena, 0, &mut |node| observed.push(node.tag)).unwrap();
+++
+++        assert_eq!(
+++            svg,
+++            r#"<g><g><rect width="4"/><text>A &amp; B</text><path d="M0,0 L4,4"/></g></g>"#
+++        );
+++        assert_eq!(observed, ["rect", "text", "path", "g", "g"]);
++     }
++ 
++     #[test]

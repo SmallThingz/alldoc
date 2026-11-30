@@ -10,6 +10,15 @@ data class RasterRegion(val left: Float, val top: Float, val right: Float, val b
     companion object {
         const val LIMIT = 64
 
+        /** Complete bounds separate explicit Keep/Dim image treatment from surrounding document ink.
+         * Unknown or invalid metadata stays heuristic; canvas opacity is checked separately. */
+        internal fun forTheme(regions: List<RasterRegion>?, settings: ThemeSettings): List<RasterRegion>? = when {
+            settings.mode == ReadingMode.INVERT -> null
+            settings.imageTreatment == ImageTreatment.AUTO || settings.imageTreatment == ImageTreatment.KEEP ||
+                settings.imageTreatment == ImageTreatment.DIM -> snapshot(regions)
+            else -> null
+        }
+
         /** Null means unknown; an empty complete list proves there are no raster draws. */
         fun snapshot(regions: List<RasterRegion>?): List<RasterRegion>? {
             if (regions == null || regions.size > LIMIT) return null

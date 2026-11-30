@@ -91,7 +91,11 @@ class RecentDocumentsTest {
             assertEquals(listOf(row), visible(retained = Uri.fromFile(copy)))
             assertTrue(original.delete())
             Os.symlink(copy.path, original.path)
-            assertEquals("A symlink to a regular document remains usable", listOf(row), visible())
+            assertEquals("A final symlink cannot be reopened as a document", emptyList<StoredDocument>(), visible())
+            assertThrows(java.io.IOException::class.java) {
+                LibraryInput.open(scoped, Uri.fromFile(original), CancellationSignal()).use { }
+            }
+            assertEquals("A usable retained location keeps the same history", listOf(row), visible(retained = Uri.fromFile(copy)))
             assertTrue(original.delete())
             assertEquals(emptyList<StoredDocument>(), visible())
             assertEquals(listOf(row), visible(retained = Uri.fromFile(copy)))

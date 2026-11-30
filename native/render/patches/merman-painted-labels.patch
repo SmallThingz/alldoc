@@ -1,0 +1,725 @@
+--- a/crates/merman/src/render/environment.rs
++++ b/crates/merman/src/render/environment.rs
+@@ -175,6 +175,13 @@
+         Ok(())
+     }
+ 
++    /// Declares that this SVG will be rasterized over opaque white by the caller.
++    /// The SVG itself stays transparent.
++    pub fn with_white_raster_background(mut self) -> Self {
++        self.backend = self.backend.with_white_raster_background();
++        self
++    }
++
+     pub fn with_capability_policy(mut self, policy: RenderCapabilityPolicy) -> Self {
+         self.backend = self.backend.with_capability_policy(policy);
+         self
+--- a/crates/merman-render/src/cynefin.rs
++++ b/crates/merman-render/src/cynefin.rs
+@@ -802,7 +802,23 @@
+             (to.cx, to.cy),
+         ];
+         let [(x1, y1), (cpx, cpy), (x2, y2)] =
+-            clear_transition_curve(curve, source, target, occupied).unwrap_or(curve);
++            clear_transition_curve(curve, source, target, occupied)
++                .or_else(|| {
++                    // Keep the curve on its original side. A slightly wider bend can clear a
++                    // third domain's text without changing the relationship's direction.
++                    let control = (mx + nx * len * 0.30, my + ny * len * 0.30);
++                    let extent = Bounds {
++                        min_x: from.x.min(to.x),
++                        min_y: from.y.min(to.y),
++                        max_x: (from.x + from.width).max(to.x + to.width),
++                        max_y: (from.y + from.height).max(to.y + to.height),
++                    };
++                    if !contains(&extent, control) {
++                        return None;
++                    }
++                    clear_transition_curve([curve[0], control, curve[2]], source, target, occupied)
++                })
++                .unwrap_or(curve);
+         out.push(CynefinTransitionLayout {
+             from: transition.from.clone(),
+             to: transition.to.clone(),
+@@ -909,6 +925,50 @@
+         let fallback =
+             domain_text_bounds(100.0, 60.0, "Guidance", &style, &FixedWidthMeasurer(30.0));
+         assert_eq!((fallback.min_y, fallback.max_y), (50.0, 70.0));
++    }
++
++    #[test]
++    fn cynefin_wider_same_side_arc_clears_captured_confusion_labels() {
++        let domains = build_domain_layouts(800.0, 600.0);
++        // The captured advance, outline, and note bounds, with outward rounding,
++        // rotated-marker clearance, and the larger Windows or typographic font extents.
++        let occupied = [
++            (128.0, 91.0, 272.0, 216.0),
++            (524.0, 91.0, 676.0, 176.0),
++            (134.0, 391.0, 266.0, 476.0),
++            (517.0, 391.0, 683.0, 516.0),
++            (342.0, 261.0, 458.0, 329.0),
++        ]
++        .map(|(min_x, min_y, max_x, max_y)| Bounds {
++            min_x,
++            min_y,
++            max_x,
++            max_y,
++        });
++        let original = [(600.0, 450.0), (445.0, 240.0), (200.0, 150.0)];
++        assert!(clear_transition_curve(original, 3, 0, &occupied).is_none());
++        let model = CynefinDiagramModel {
++            transitions: vec![merman_model::families::cynefin::CynefinTransitionModel {
++                from: DOMAIN_CLEAR.into(),
++                to: DOMAIN_COMPLEX.into(),
++                label: Some("Probe".into()),
++            }],
++            ..Default::default()
++        };
++        let edges = layout_transitions(&model, &domains, &occupied);
++        assert_eq!(edges.len(), 1);
++        let edge = &edges[0];
++        assert_eq!(
++            (&*edge.from, &*edge.to, edge.label.as_deref()),
++            (DOMAIN_CLEAR, DOMAIN_COMPLEX, Some("Probe"))
++        );
++        let routed = [(edge.x1, edge.y1), (edge.cpx, edge.cpy), (edge.x2, edge.y2)];
++        assert!(
++            occupied
++                .iter()
++                .all(|bounds| quadratic_clears(routed, bounds, 7))
++        );
++        assert!(edge.x1 > edge.x2 && edge.y1 > edge.y2);
+     }
+ 
+     #[test]
+--- a/crates/merman-render/src/environment.rs
++++ b/crates/merman-render/src/environment.rs
+@@ -809,7 +809,8 @@
+         -> Result<Option<f64>, HostTextMeasurementError> { Ok(None) }
+ 
+     fn requires_prepared_svg_text(&self) -> bool { false }
+-    fn record_prepared_svg_text(&self, _paint:&Arc<crate::text::PreparedSvgText>, _left:f64, _baseline:f64)
++    /// Record placements for one emitted label atomically. An error retains none of its rows.
++    fn record_prepared_svg_text(&self, _placements: &[(&Arc<crate::text::PreparedSvgText>, f64, f64)])
+         -> Result<(),HostTextMeasurementError> { Ok(()) }
+     /// Prepare exact final-line geometry and paint from this operation's immutable
+     /// font selection. This hook has no heuristic fallback.
+@@ -1151,12 +1152,12 @@
+         Ok(height)
+     }
+ 
+-    fn record_prepared_svg_text(&self, paint:&Arc<crate::text::PreparedSvgText>, left:f64, baseline:f64)
++    fn record_prepared_svg_text(&self, placements: &[(&Arc<crate::text::PreparedSvgText>, f64, f64)])
+         -> Result<(),HostTextMeasurementError> {
+         self.work_meter.control().checkpoint().map_err(|error|HostTextMeasurementError::new(error.to_string()))?;
+         match &self.policy.routes[TextMeasurementPhase::SvgBBox.index()] {
+             TextMeasurementRouteConfig::Profile(_)=>Ok(()),
+-            TextMeasurementRouteConfig::Host{backend,..}=>backend.record_prepared_svg_text(paint,left,baseline),
++            TextMeasurementRouteConfig::Host{backend,..}=>backend.record_prepared_svg_text(placements),
+         }
+     }
+     fn requires_prepared_svg_text(&self) -> bool {
+@@ -1730,6 +1731,7 @@
+ #[derive(Clone)]
+ pub struct RenderEnvironment {
+     text_measurement: TextMeasurementPolicy,
++    white_raster_background: bool,
+     capability_policy: RenderCapabilityPolicy,
+     math_backend: Option<ConfiguredMathBackend>,
+     icon_registry: Option<IconRegistry>,
+@@ -1746,6 +1748,7 @@
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("RenderEnvironment")
+             .field("text_measurement", &self.text_measurement)
++            .field("white_raster_background", &self.white_raster_background)
+             .field("capability_policy", &self.capability_policy)
+             .field(
+                 "has_math_renderer",
+@@ -1773,7 +1776,7 @@
+     pub fn deterministic() -> Self {
+         Self {
+             text_measurement: TextMeasurementPolicy::deterministic(),
+-
++            white_raster_background: false,
+             capability_policy: RenderCapabilityPolicy::unrestricted(),
+             math_backend: default_math_backend(),
+             icon_registry: None,
+@@ -1796,6 +1799,12 @@
+ 
+     pub fn with_text_measurement_policy(mut self, policy: TextMeasurementPolicy) -> Self {
+         self.text_measurement = policy;
++        self
++    }
++
++    /// Records the caller's opaque white raster backdrop for generated paint decisions.
++    pub const fn with_white_raster_background(mut self) -> Self {
++        self.white_raster_background = true;
+         self
+     }
+ 
+@@ -2042,6 +2051,7 @@
+             .clone();
+         Ok(RenderSession {
+             text_measurement: self.text_measurement.clone(),
++            white_raster_background: self.white_raster_background,
+             // Embedded catalogs are rejected before session construction. System fonts
+             // retain the ordinary measurement lane without a catalog preparation result.
+             measurement_recorder: Box::default(),
+@@ -2178,6 +2188,8 @@
+ /// Opaque operation session. Family code receives only the narrow projection it needs.
+ pub struct RenderSession {
+     text_measurement: TextMeasurementPolicy,
++    #[cfg_attr(not(feature = "diagram-treemap"), allow(dead_code))]
++    white_raster_background: bool,
+     // Keep movable family artifacts compact for bounded worker stacks.
+     measurement_recorder: Box<TextMeasurementRecorder>,
+     capability_policy: RenderCapabilityPolicy,
+@@ -2194,6 +2206,11 @@
+ }
+ 
+ impl RenderSession {
++    #[cfg(feature = "diagram-treemap")]
++    pub(crate) const fn white_raster_background(&self) -> bool {
++        self.white_raster_background
++    }
++
+     pub fn text_measurer(&self, default_phase: TextMeasurementPhase) -> RoutedTextMeasurer<'_> {
+         self.routed_text_measurer(default_phase, None)
+     }
+--- a/crates/merman-render/src/family/preparation.rs
++++ b/crates/merman-render/src/family/preparation.rs
+@@ -810,6 +810,7 @@
+         &layout,
+         execution.work_meter(),
+         title_theme.fill_css(),
++        execution.family.session().white_raster_background(),
+     )?;
+     Ok(BuiltinFamilyArtifact::Treemap(Box::new(
+         TreemapFamilyArtifact {
+--- a/crates/merman-render/src/svg/fallback/cascade.rs
++++ b/crates/merman-render/src/svg/fallback/cascade.rs
+@@ -852,6 +852,67 @@
+         Ok(!self.budget.matching_exhausted)
+     }
+ 
++    /// AndroidSVG matches rules against the original element parent chain and
++    /// reads inline property values literally. An inline !important may fail
++    /// its property parser. Do not rely on such a reset to undo underlying paint.
++    pub(super) fn permits_android_selection<E>(&mut self,path:&[SourceElement],
++        checkpoint:&mut impl FnMut()->Result<(),E>,limit:&mut impl FnMut(usize,usize)->Result<(),E>)
++        ->Result<bool,E> {
++        let element=path.last().expect("selection element");
++        if element.attributes.contains_key("clip") {return Ok(false);}
++        if self.budget.projection_unbounded || self.budget.admission_exhausted || self.budget.postings_exhausted {
++            return Ok(false);
++        }
++        for d in element.presentation.iter().chain(&element.inline) {
++            let value=d.value.as_ref();
++            let safe=match d.property.as_str() {
++                "display"=>matches!(value,"inline"|"block"),
++                "visibility"=>matches!(value,"visible"|"inherit"),
++                "opacity"|"fill-opacity"=>value.parse::<f64>().is_ok_and(|n|n.is_finite() && n>0.0 && n<=1.0),
++                "clip-path"|"clip"|"mask"|"filter"=>value=="none",
++                _=>true,
++            };
++            if !safe {return Ok(false);}
++        }
++        for index in self.candidate_rules_for_path(path,limit)? {
++            let rule=&self.rules[index];
++            if !matches_branch(&rule.branch,path,checkpoint)? {continue;}
++            if rule.projection_only || rule.projection_uncertain || rule.declarations.iter().any(|d|
++                matches!(d.property.as_str(),"display"|"visibility"|"opacity"|"fill-opacity"|"overflow"|
++                    "clip"|"clip-path"|"mask"|"filter"|"transform"|"transform-origin"|"translate"|"rotate"|
++                    "scale"|"d"|"x"|"y"|"width"|"height"|"all") || (element.local_name=="path" && d.property=="fill")) {
++                return Ok(false);
++            }
++        }
++        Ok(!self.budget.matching_exhausted)
++    }
++
++    /// A use shadow may match selectors differently. Only accept a referenced
++    /// element when every possible rightmost match is immaterial to its paint.
++    pub(super) fn isolated_paint_style<E>(&mut self, element:&SourceElement,
++        checkpoint:&mut impl FnMut()->Result<(),E>, limit:&mut impl FnMut(usize,usize)->Result<(),E>)
++        -> Result<bool,E> {
++        if self.budget.projection_unbounded || self.budget.admission_exhausted || self.budget.postings_exhausted {
++            return Ok(false);
++        }
++        let candidates=self.candidate_rules_for_path(std::slice::from_ref(element),limit)?;
++        for index in candidates {
++            checkpoint()?;
++            let rule=&self.rules[index];
++            if !matches_compound(rule.branch.compounds.last().unwrap(),element) {continue;}
++            if rule.projection_only || rule.projection_uncertain {return Ok(false);}
++            for declaration in rule.declarations.iter() {
++                // Absolute glyph paths have already consumed typography.
++                if matches!(declaration.property.as_str(),"font-family"|"font-size"|"font-weight"|"font-style") {continue;}
++                if declaration.property=="stroke-width" && element.inline.iter()
++                    .any(|d|d.property=="stroke" && d.value.as_ref()=="none" && d.important) {continue;}
++                if element.inline.iter().any(|d|d.property==declaration.property && (d.important || !declaration.important)) {continue;}
++                return Ok(false);
++            }
++        }
++        Ok(!self.budget.matching_exhausted)
++    }
++
+     pub(super) fn permits_in_place_fallback<E>(
+         &mut self,
+         ancestors: &[SourceElement],
+--- a/crates/merman-render/src/svg/fallback/direct_text.rs
++++ b/crates/merman-render/src/svg/fallback/direct_text.rs
+@@ -8,7 +8,7 @@
+ use std::{collections::HashMap,fmt::Write};
+ 
+ fn failure(message:&str)->Error{Error::SvgPostprocess{pass:"captured-svg-text".into(),message:message.into()}}
+-struct State<'a>{svg:&'a str,cascade:CascadeIndex,styles:HashMap<usize,ResolvedStyle>,measurer:Option<&'a dyn TextMeasurer>}
++struct State<'a>{svg:&'a str,cascade:CascadeIndex,styles:HashMap<usize,ResolvedStyle>,selection:Option<HashMap<usize,bool>>,measurer:Option<&'a dyn TextMeasurer>}
+ impl State<'_>{
+     fn opening<'a>(&'a self,node:Node<'_,'_>,execution:SvgPostprocessExecution<'_>)->Result<&'a str>{
+         let start=node.range().start;
+@@ -31,6 +31,11 @@
+             let style=if let Some(style)=self.styles.get(&ancestor.range().start){
+                 style.clone()
+             }else{
++                if let Some(safety)=&mut self.selection {
++                    let safe=self.cascade.permits_android_selection(&path,&mut||execution.checkpoint(),
++                        &mut|a,m|Err(execution.selector_index_limit(a,m)))?;
++                    safety.insert(ancestor.range().start,safe);
++                }
+                 let measurer = self.measurer;
+                 let mut x_height = |font: &TextStyle| {
+                     measurer.expect("captured metric provider").svg_font_x_height(font)
+@@ -156,7 +161,7 @@
+     execution.checkpoint()?;
+     let doc=Document::parse(svg).map_err(|_|failure("Invalid SVG before captured text lowering"))?;
+     let cascade=CascadeIndex::new(svg,&mut||execution.checkpoint(),&mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum)))?;
+-    let mut state=State{svg,cascade,styles:HashMap::new(),measurer:Some(measurer)};let mut replacements=Vec::new();let mut generated_elements=0usize;let mut removed_elements=0usize;
++    let mut state=State{svg,cascade,styles:HashMap::new(),selection:None,measurer:Some(measurer)};let mut replacements=Vec::new();let mut generated_elements=0usize;let mut removed_elements=0usize;
+     let mut projected_bytes=svg.len();
+     for text in doc.descendants().filter(|node|node.has_tag_name("text")){
+         execution.checkpoint()?;
+@@ -249,7 +254,7 @@
+                 generated_elements+=1;execution.preflight_svg_element_count(structure.elements.saturating_sub(removed_elements).saturating_add(generated_elements))?;
+                 execution.preflight_svg_byte_count(projected_bytes.saturating_add(out.len()))?;
+             }
+-            out.push_str("</g>");measurer.record_prepared_svg_text(&paint,left,baseline).map_err(|e|failure(e.message()))?;
++            out.push_str("</g>");measurer.record_prepared_svg_text(&[(&paint,left,baseline)]).map_err(|e|failure(e.message()))?;
+             if row!=text{out.push_str("</g>");}
+         }
+         out.push_str("</g>");projected_bytes=projected_bytes.checked_add(out.len()).ok_or_else(||failure("Captured SVG size overflow"))?;
+@@ -302,17 +307,57 @@
+ /// Final output is checked with the same cascade parser used by lowering. This is
+ /// only a semantic-admission check; it never changes the rendered SVG or its paint.
+ pub(super) fn visible_paint_ranges(svg:&str,execution:SvgPostprocessExecution<'_>)->Result<Vec<usize>>{
++    inspect_visible_paint(svg, execution, None)
++}
++
++// Use the same visible occurrence and final cascade as the path verifier. Only
++// admitted group, viewport and use transforms enter the root coordinate system.
++fn local_selection_matrix(state: &State<'_>, node: Node<'_, '_>, style: &ResolvedStyle,
++    execution: SvgPostprocessExecution<'_>) -> Result<Option<Affine>> {
++    if !matches!(node.tag_name().name(), "svg" | "g" | "use") { return Ok(None); }
++    let opening=state.opening(node,execution)?;
++    let Some(mut matrix)=Affine::from_tag(opening,&mut ||execution.checkpoint())? else{return Ok(None)};
++    for (name,value) in style.paint.iter() {
++        if name=="transform" && value.as_ref()!=node.attribute("transform").unwrap_or("none")
++            && !(matrix==Affine::default() && value.as_ref()=="matrix(1 0 0 1 0 0)") {return Ok(None);}
++        if name=="transform-origin" && value.as_ref()!="0 0" {return Ok(None);}
++    }
++    if node==node.document().root_element() && matrix!=Affine::default() {return Ok(None);}
++    if node.has_tag_name("use") {
++        if ["width","height"].iter().any(|key|node.attribute(*key).is_some()) {return Ok(None);}
++        let coordinate=|key|node.attribute(key).unwrap_or("0").parse::<f64>().ok().filter(|n|n.is_finite());
++        let Some((e,f))=coordinate("x").zip(coordinate("y")) else{return Ok(None)};
++        return Ok(matrix.then_local(Affine{e,f,..Default::default()}));
++    }
++    if node.has_tag_name("svg") && node!=node.document().root_element() {
++        if !["width","height"].iter().all(|key|node.attribute(*key).and_then(|v|v.parse::<f64>().ok())
++            .is_some_and(|v|v.is_finite() && v>0.0)) {return Ok(None);}
++        if matrix!=Affine::default() || !style.paint.iter().any(|(p,v)|p=="overflow" && v.as_ref()=="visible") {
++            return Ok(None);
++        }
++        // Generated nested viewports have absolute dimensions. An unresolved
++        // relative size has no admitted mapping without its parent viewport.
++        let Some((viewport,_))=super::transform::nested_viewport(opening,None,&mut ||execution.checkpoint())? else{return Ok(None)};
++        matrix=viewport;
++    }
++    Ok(Some(matrix))
++}
++
++pub(super) fn inspect_visible_paint(svg:&str,execution:SvgPostprocessExecution<'_>,
++    mut frames: Option<&mut Vec<crate::svg::CapturedPaintFrame>>) -> Result<Vec<usize>> {
+     let doc=Document::parse(svg).map_err(|_|failure("Invalid captured SVG visibility input"))?;
+     let cascade=CascadeIndex::new(svg,&mut||execution.checkpoint(),&mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum)))?;
+-    let mut state=State{svg,cascade,styles:HashMap::new(),measurer:None};let mut visible=Vec::new();
++    let mut state=State{svg,cascade,styles:HashMap::new(),selection:frames.is_some().then(HashMap::new),measurer:None};let mut visible=Vec::new();
+     for group in doc.descendants().filter(|n|n.attribute("data-merman-prepared-paint").is_some()){
+         execution.checkpoint()?;
+         let mut chain:Vec<_>=group.ancestors().filter(Node::is_element).collect();chain.reverse();
+         if chain.iter().any(|n|matches!(n.tag_name().name(),"symbol"|"marker"|"clipPath"|"mask"|"pattern")){continue;}
++        let mut occurrence_offset=group.range().start;
++        let mut shadow_start=None;
+         if let Some(defs_index)=chain.iter().position(|n|n.has_tag_name("defs")){
+             // CSS selector matching in an SVG use shadow tree is not the original
+             // definition ancestry. Do not infer equivalence from a moved chain.
+-            if doc.descendants().any(|n|n.has_tag_name("style")&&n.descendants().filter(Node::is_text).any(|n|n.text().is_some_and(|v|!v.trim().is_empty()))){continue;}
++            if frames.is_none() && doc.descendants().any(|n|n.has_tag_name("style")&&n.descendants().filter(Node::is_text).any(|n|n.text().is_some_and(|v|!v.trim().is_empty()))){continue;}
+             if defs_index!=1||chain.len()<=defs_index+1{continue;}
+             let owner=chain[defs_index+1];let Some(id)=owner.attribute("id")else{continue};
+             if doc.descendants().filter(|n|n.attribute("id")==Some(id)).count()!=1{continue;}
+@@ -321,16 +366,30 @@
+                 n.attribute("href").or_else(||n.attribute(("http://www.w3.org/1999/xlink","href")))==Some(target.as_str())).collect();
+             if uses.len()!=1{continue;}
+             let usage=uses[0];
++            occurrence_offset=usage.range().start;
+             if usage.ancestors().any(|n|matches!(n.tag_name().name(),"defs"|"symbol"|"marker"|"clipPath"|"mask"|"pattern")){continue;}
+             // Referenced definitions inherit through the actual use instance. A
+             // styled defs container would require additional shadow-tree semantics.
+             if !state.style(chain[defs_index],execution)?.paint.is_empty(){continue;}
+             let mut actual:Vec<_>=usage.ancestors().filter(Node::is_element).collect();actual.reverse();
++            shadow_start=Some(actual.len());
+             actual.extend_from_slice(&chain[defs_index+1..]);chain=actual;
+         }
+         let mut context=VisibleContext::default();
+-        for ancestor in chain{
+-            execution.checkpoint()?;context.descend(&state.style(ancestor,execution)?);
++        let mut matrix=Some(Affine::default());
++        for (depth,ancestor) in chain.into_iter().enumerate(){
++            execution.checkpoint()?;
++            if frames.is_some() && shadow_start.is_some_and(|start|depth>=start) {
++                let element=CascadeIndex::source_element(state.opening(ancestor,execution)?,Namespace::Svg,&mut||execution.checkpoint())?;
++                if !state.cascade.isolated_paint_style(&element,&mut||execution.checkpoint(),
++                    &mut|a,m|Err(execution.selector_index_limit(a,m)))? {matrix=None;}
++            }
++            let style=state.style(ancestor,execution)?;
++            if state.selection.as_ref().is_some_and(|map|map.get(&ancestor.range().start)!=Some(&true)) {matrix=None;}
++            context.descend(&style);
++            if frames.is_some() && let Some(parent)=matrix {
++                matrix=local_selection_matrix(&state,ancestor,&style,execution)?.and_then(|local|parent.then_local(local));
++            }
+         }
+         if !context.visible(){continue;}
+         // Typed color parsing distinguishes transparent paint from visible ink;
+@@ -339,11 +398,22 @@
+         if paths.is_empty(){continue;}
+         let mut painted=true;
+         for path in paths{
+-            execution.checkpoint()?;let style=state.style(path,execution)?;
++            execution.checkpoint()?;
++            if frames.is_some() && shadow_start.is_some() && matrix.is_some() {
++                let element=CascadeIndex::source_element(state.opening(path,execution)?,Namespace::Svg,&mut||execution.checkpoint())?;
++                if !state.cascade.isolated_paint_style(&element,&mut||execution.checkpoint(),
++                    &mut|a,m|Err(execution.selector_index_limit(a,m)))? {matrix=None;}
++            }
++            let style=state.style(path,execution)?;
++            if state.selection.as_ref().is_some_and(|map|map.get(&path.range().start)!=Some(&true)) {matrix=None;}
+             let mut glyph_context=context.clone();glyph_context.descend(&style);
+             painted&=glyph_context.visible()&&style.fill.parse::<svgtypes::Color>().ok().is_some_and(|color|color.alpha>0);
+         }
+         if !painted{continue;}
++        if let (Some(frames), Some(m))=(frames.as_deref_mut(),matrix) {
++            frames.push(crate::svg::CapturedPaintFrame {group_offset:group.range().start,
++                occurrence_offset,matrix:[m.a,m.b,m.c,m.d,m.e,m.f]});
++        }
+         visible.push(group.range().start);
+     }
+     execution.checkpoint()?;Ok(visible)
+@@ -355,7 +425,7 @@
+     use crate::text::{PreparedSvgText,PreparedSvgGlyph,SvgGlyphElement,TextMetrics};
+     use crate::environment::{RenderEnvironment,HostTextMeasurementError};
+     use std::sync::{Arc,Mutex};
+-    #[derive(Default)]struct Paint{placements:Mutex<Vec<(String,f64,f64)>>}
++    #[derive(Default)]struct Paint{placements:Mutex<Vec<(String,f64,f64)>>, reject_text:Option<&'static str>}
+     impl TextMeasurer for Paint{
+         fn svg_font_x_height(&self,style:&TextStyle)->std::result::Result<Option<f64>,HostTextMeasurementError>{
+             Ok((style.font_family.as_deref()==Some("Captured")).then_some(style.font_size*0.375))
+@@ -368,9 +438,31 @@
+                 glyphs:vec![PreparedSvgGlyph{x:0.0,y:0.0,scale:1.0,path:vec![SvgGlyphElement::Move(0.0,0.0),
+                     SvgGlyphElement::Line(3.0,0.0),SvgGlyphElement::Line(3.0,-2.0),SvgGlyphElement::Close]}]})))
+         }
+-        fn record_prepared_svg_text(&self,paint:&Arc<PreparedSvgText>,x:f64,y:f64)->std::result::Result<(),HostTextMeasurementError>{
+-            self.placements.lock().unwrap().push((paint.logical_text.clone(),x,y));Ok(())
+-        }
++        fn record_prepared_svg_text(&self, placements: &[(&Arc<PreparedSvgText>, f64, f64)])
++            -> std::result::Result<(), HostTextMeasurementError> {
++            if placements.iter().any(|(row, _, _)| Some(row.logical_text.as_str()) == self.reject_text) {
++                return Err(HostTextMeasurementError::new("rejected test row"));
++            }
++            self.placements.lock().unwrap().extend(placements.iter().map(|(row, x, y)| {
++                (row.logical_text.clone(), *x, *y)
++            }));
++            Ok(())
++        }
++    }
++    #[test]
++    fn tolerated_late_row_failure_preserves_source_and_neighboring_overlays() {
++        let paint = Paint { reject_text: Some("Rejected"), ..Paint::default() };
++        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="100" height="40"><div>A</div></foreignObject><foreignObject width="100" height="40"><div>First<br/>Rejected</div></foreignObject><foreignObject width="100" height="40"><div>After</div></foreignObject></svg>"#;
++        let out = super::super::foreign_object_label_fallback_svg_text(svg, &paint);
++        let doc = roxmltree::Document::parse(&out).unwrap();
++        let count = |tag| doc.descendants().filter(|node| node.has_tag_name(tag)).count();
++        assert_eq!(count("foreignObject"), 3);
++        assert_eq!(count("use"), 2);
++        assert_eq!(count("path"), 2);
++        assert_eq!(doc.descendants().filter(|n| n.has_attribute("data-merman-prepared-paint")).count(), 2);
++        assert!(out.contains("<div>First<br/>Rejected</div>"));
++        let receipts = paint.placements.lock().unwrap();
++        assert_eq!(receipts.iter().map(|(row, _, _)| row.as_str()).collect::<Vec<_>>(), ["A", "After"]);
+     }
+     fn run(body:&str,paint:&Paint)->Result<String>{
+         let svg=format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{body}</svg>"#);
+@@ -420,7 +512,7 @@
+         let doc = Document::parse(svg).unwrap();
+         let root = doc.root_element();
+         let cascade = CascadeIndex::new(svg, &mut checkpoint, &mut limit).unwrap();
+-        let mut state = State { svg, cascade, styles: HashMap::new(), measurer: None };
++        let mut state = State { svg, cascade, styles: HashMap::new(), selection: None, measurer: None };
+         let actual = state.style(root, execution).unwrap();
+         let work = state.cascade.selector_match_work();
+         let element = CascadeIndex::source_element(state.opening(root, execution).unwrap(), Namespace::Svg, &mut checkpoint).unwrap();
+@@ -445,13 +537,13 @@
+         let doc=Document::parse(&svg).unwrap();
+         let session=RenderEnvironment::deterministic().begin_session().unwrap();let execution=SvgPostprocessExecution::new(&session);
+         let make_cascade=||CascadeIndex::new(&svg,&mut||execution.checkpoint(),&mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum))).unwrap();
+-        let mut state=State{svg:&svg,cascade:make_cascade(),styles:HashMap::new(),measurer:None};
++        let mut state=State{svg:&svg,cascade:make_cascade(),styles:HashMap::new(),selection:None,measurer:None};
+         let node=|id|doc.descendants().find(|n|n.attribute("id")==Some(id)).unwrap();
+         let a=state.style(node("a"),execution).unwrap();let first=state.cascade.selector_match_work();
+         let b=state.style(node("b"),execution).unwrap();let sibling=state.cascade.selector_match_work()-first;
+         assert!(sibling<first,"cached shared ancestors must not consume the same work again");
+         assert_eq!(a.font_size,40.0);assert_eq!(b.font_size,40.0);assert_eq!(a.fill,b.fill);
+-        let mut fresh=State{svg:&svg,cascade:make_cascade(),styles:HashMap::new(),measurer:None};
++        let mut fresh=State{svg:&svg,cascade:make_cascade(),styles:HashMap::new(),selection:None,measurer:None};
+         let uncached=fresh.style(node("b"),execution).unwrap();
+         assert_eq!(b.font_size,uncached.font_size);assert_eq!(b.fill,uncached.fill);
+         let c=state.style(node("c"),execution).unwrap();assert_eq!(c.font_size,20.0);assert_ne!(c.fill,b.fill);
+@@ -534,4 +626,27 @@
+             assert!(run(&body,&Paint::default()).is_err());
+         }
+     }
+-}
++    #[test]
++    fn selection_uses_visible_shadow_occurrence_and_actual_nested_viewport() {
++        let paint=Paint::default();
++        let output=run(r#"<text x="2" y="10">AB</text>"#,&paint).unwrap();
++        let doc=Document::parse(&output).unwrap();
++        let group=doc.descendants().find(|n|n.attribute("data-merman-prepared-paint").is_some()).unwrap();
++        let body=&output[group.range()];
++        let svg=format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><style>svg{{font-size:12px}}</style><defs><g id="owned"><svg x="3" y="4" width="20" height="30" viewBox="0 0 10 10" preserveAspectRatio="none" style="overflow:visible">{body}</svg></g></defs><g transform="translate(5 8)"><use x="7" y="11" href="#owned"/></g></svg>"##);
++        let session=RenderEnvironment::deterministic().begin_session().unwrap();
++        let frames=crate::svg::captured_paint_frames(&svg,&session).unwrap();
++        assert_eq!(frames.len(),1);
++        assert_eq!(frames[0].matrix,[2.0,0.0,0.0,3.0,15.0,23.0]);
++        assert_eq!(frames[0].occurrence_offset,svg.find("<use").unwrap());
++        for changed in [svg.replace("font-size:12px","visibility:hidden"),
++            svg.replace("</style>","path{display:none}</style>"),
++            svg.replacen("<svg xmlns=","<svg overflow=\"hidden\" clip=\"rect(20 20 20 20)\" xmlns=",1),
++            svg.replace("<use x=","<use fill-opacity=\"0\" x="),
++            svg.replace("overflow:visible\"","overflow:hidden\""),
++            svg.replace("<use x=","<use display=\"none\" x=")] {
++            assert!(crate::svg::captured_paint_frames(&changed,&session).unwrap().is_empty());
++        }
++    }
++
++}
+--- a/crates/merman-render/src/svg/fallback.rs
++++ b/crates/merman-render/src/svg/fallback.rs
+@@ -461,6 +461,7 @@
+                         }
+                     }
+                     let overlay_start = overlays.len();
++                    let previous_elements = generated_elements;
+                     let identifier = loop {
+                         let candidate = format!(
+                             "{}-foreignobject-label-{fallback_index}",
+@@ -578,6 +579,7 @@
+                     let text_attributes = format!(
+                         r#" class="merman-foreignobject-fallback-text"{source_classes_attr}"#
+                     );
++                    let mut placements = Vec::new();
+                     for (idx, (line, (line_x, y_line))) in lines.iter().zip(positions).enumerate() {
+                         checkpoint_loop(idx, checkpoint)?;
+                         let line_x = line_x - x;
+@@ -613,9 +615,7 @@
+                             if !valid { break; }
+                             push_generated_fmt(&mut overlays, format_args!("</g>"),
+                                 0, svg.len().saturating_add(instance_bytes), &mut generated_elements, preflight_generated)?;
+-                            if let Err(error)=text_measurer.record_prepared_svg_text(paint,left,baseline) {
+-                                invalid_geometry(error.message())?; valid=false; break;
+-                            }
++                            placements.push((paint, left, baseline));
+                             continue;
+                         }
+                         if normalized.has_inline_styles(line, &typography) {
+@@ -671,6 +671,19 @@
+                             &mut generated_elements,
+                             preflight_generated,
+                         )?;
++                    }
++                    // Commit the placements together only after every row has valid paths.
++                    if valid && !placements.is_empty()
++                        && let Err(error) = text_measurer.record_prepared_svg_text(&placements)
++                    {
++                        invalid_geometry(error.message())?;
++                        valid = false;
++                    }
++                    if !valid {
++                        overlays.truncate(overlay_start);
++                        generated_elements = previous_elements;
++                        i = i_next;
++                        continue;
+                     }
+                     if text_filter.is_some() {
+                         push_generated_fmt(
+@@ -3459,3 +3472,11 @@
+ pub(crate) fn captured_visible_paint_ranges(svg:&str,execution:SvgPostprocessExecution<'_>)->crate::Result<Vec<usize>>{
+     direct_text::visible_paint_ranges(svg,execution)
+ }
++
++pub(crate) fn captured_paint_frames(svg: &str, execution: SvgPostprocessExecution<'_>)
++    -> crate::Result<Vec<super::CapturedPaintFrame>> {
++    let mut frames = Vec::new();
++    direct_text::inspect_visible_paint(svg, execution, Some(&mut frames))?;
++    frames.sort_by_key(|frame| (frame.occurrence_offset, frame.group_offset));
++    Ok(frames)
++}
+--- a/crates/merman-render/src/svg.rs
++++ b/crates/merman-render/src/svg.rs
+@@ -86,3 +86,19 @@
+     pipeline::final_validation::validate_well_formed_svg_with_execution(svg,execution)?;
+     fallback::captured_visible_paint_ranges(svg,execution)
+ }
++
++/// Identifies a visible prepared group at its final paint occurrence. The pair
++/// of offsets orders instances first, then paths inside a referenced definition.
++#[derive(Clone, Copy, Debug)]
++pub struct CapturedPaintFrame {
++    pub group_offset: usize,
++    pub occurrence_offset: usize,
++    pub matrix: [f64; 6],
++}
++
++pub fn captured_paint_frames(svg: &str, session: &crate::environment::RenderSession)
++    -> crate::Result<Vec<CapturedPaintFrame>> {
++    let execution = SvgPostprocessExecution::new(session);
++    pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
++    fallback::captured_paint_frames(svg, execution)
++}
+--- a/crates/merman-render/src/text/measure.rs
++++ b/crates/merman-render/src/text/measure.rs
+@@ -36,7 +36,8 @@
+         -> Result<Option<f64>, crate::environment::HostTextMeasurementError> { Ok(None) }
+ 
+     fn requires_prepared_svg_text(&self) -> bool { false }
+-    fn record_prepared_svg_text(&self, _paint: &std::sync::Arc<super::PreparedSvgText>, _left:f64, _baseline:f64)
++    /// Record placements for one emitted label atomically. An error retains none of its rows.
++    fn record_prepared_svg_text(&self, _placements: &[(&std::sync::Arc<super::PreparedSvgText>, f64, f64)])
+         -> Result<(),crate::environment::HostTextMeasurementError> { Ok(()) }
+     /// Optional operation-owned final-line paint. A returned object supplies both
+     /// final bounds and paths; errors are terminal at the consuming SVG boundary.
+--- a/crates/merman-render/src/treemap/css_binding.rs
++++ b/crates/merman-render/src/treemap/css_binding.rs
+@@ -118,6 +118,16 @@
+         })
+     }
+ 
++    /// Known unstyled default range over white. Even nested section and leaf fills
++    /// cannot darken below the component-wise minimum of the fixed body palette.
++    pub(super) fn use_dark_default_palette_labels(&mut self) {
++        for slot in [0, 3] {
++            if self.color_scale_label[slot] == "#ffffff" {
++                self.color_scale_label[slot] = "black".to_owned();
++            }
++        }
++    }
++
+     pub(crate) fn readable_leaf_label_fill(
+         &self,
+         leaf_fill: &str,
+--- a/crates/merman-render/src/treemap/theme.rs
++++ b/crates/merman-render/src/treemap/theme.rs
+@@ -2,7 +2,7 @@
+ use std::sync::OnceLock;
+ 
+ use merman_model::OperationPhase;
+-use merman_model::presentation::PresentationConfig;
++use merman_model::presentation::{PalettePaintAuthority, PresentationConfig};
+ 
+ use crate::diagram_theme::{
+     FamilyThemeDisposition, FamilyThemeMechanism, FamilyThemeMechanismKey, FamilyThemeRuleFacet,
+@@ -194,7 +194,7 @@
+         layout: &TreemapDiagramLayout,
+         work_meter: std::sync::Arc<OperationWorkMeter>,
+     ) -> crate::Result<Self> {
+-        Self::resolve_with_title_fill(theme, effective_config, layout, work_meter, None)
++        Self::resolve_with_title_fill(theme, effective_config, layout, work_meter, None, false)
+     }
+ 
+     pub(crate) fn resolve_with_title_fill(
+@@ -203,6 +203,7 @@
+         layout: &TreemapDiagramLayout,
+         work_meter: std::sync::Arc<OperationWorkMeter>,
+         title_fill: Option<&str>,
++        white_raster_background: bool,
+     ) -> crate::Result<Self> {
+         let inherited_font_stack =
+             InheritedFontStackPlan::resolve_property_local(theme, effective_config);
+@@ -258,10 +259,35 @@
+         } else {
+             0
+         };
++        let mut use_dark_default_labels = white_raster_background
++            && theme.is_none()
++            && effective_config
++                .get_str("theme")
++                .is_none_or(|theme| theme == "default")
++            && effective_config.palette_paint_authority() == PalettePaintAuthority::PropertyInputs
++            && [
++                "themeCSS",
++                "darkMode",
++                "themeVariables.darkMode",
++                "themeVariables.background",
++                "themeVariables.textColor",
++                "themeVariables.labelTextColor",
++                "themeVariables.scaleLabelColor",
++                "themeVariables.cScaleLabel0",
++                "themeVariables.cScaleLabel3",
++                "treemap.labelColor",
++                "treemap.valueColor",
++                "treemap.sectionFillColor",
++                "treemap.leafFillColor",
++            ]
++            .into_iter()
++            .all(|path| !effective_config.config_path_overrides_typed_default(path));
+         let mut section_source_styles = Vec::with_capacity(layout.sections.len());
+         for section in &layout.sections {
++            let compiled = section.css_compiled_styles.as_deref().unwrap_or_default();
++            use_dark_default_labels &= compiled.is_empty();
+             let style = resolve_treemap_source_text_style(
+-                section.css_compiled_styles.as_deref().unwrap_or_default(),
++                compiled,
+                 root_font_size_px,
+                 work_meter.as_ref(),
+             )?;
+@@ -278,8 +304,10 @@
+         }
+         let mut leaf_source_styles = Vec::with_capacity(layout.leaves.len());
+         for leaf in &layout.leaves {
++            let compiled = leaf.css_compiled_styles.as_deref().unwrap_or_default();
++            use_dark_default_labels &= compiled.is_empty();
+             let style = resolve_treemap_source_text_style(
+-                leaf.css_compiled_styles.as_deref().unwrap_or_default(),
++                compiled,
+                 root_font_size_px,
+                 work_meter.as_ref(),
+             )?;
+@@ -306,6 +334,9 @@
+             effective_config.as_value(),
+             inherited_font_stack.font_family_css(),
+         )?;
++        if use_dark_default_labels {
++            css.use_dark_default_palette_labels();
++        }
+         if let Some(fill) = title_fill {
+             css.title_color = fill.to_owned();
+         }

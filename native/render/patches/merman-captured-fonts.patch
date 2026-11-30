@@ -1,0 +1,1004 @@
+--- a/crates/merman-render/Cargo.toml
++++ b/crates/merman-render/Cargo.toml
+@@ -135,6 +135,7 @@
+ ratex-types = { workspace = true, optional = true }
+ rustc-hash.workspace = true
+ quick-xml.workspace = true
++roxmltree.workspace = true
+ serde.workspace = true
+ serde_json.workspace = true
+ sha2.workspace = true
+--- a/crates/merman-render/src/environment.rs
++++ b/crates/merman-render/src/environment.rs
+@@ -805,6 +805,17 @@
+ /// does not match `request.operation`, or an invalid value, uses the configured fallback and is
+ /// recorded as [`HostFallbackReason::Invalid`].
+ pub trait HostTextMeasurer: Send + Sync {
++    fn requires_prepared_svg_text(&self) -> bool { false }
++    fn record_prepared_svg_text(&self, _paint:&Arc<crate::text::PreparedSvgText>, _left:f64, _baseline:f64)
++        -> Result<(),HostTextMeasurementError> { Ok(()) }
++    /// Prepare exact final-line geometry and paint from this operation's immutable
++    /// font selection. This hook has no heuristic fallback.
++    fn prepare_svg_text_with_control(&self, _text: &str, _style: &TextStyle,
++        _control: &OperationControl)
++        -> Result<Option<Arc<crate::text::PreparedSvgText>>, HostTextMeasurementError> {
++        Ok(None)
++    }
++
+     fn measure(&self, request: HostTextMeasurementRequest<'_>) -> HostMeasurementResult;
+ 
+     /// Measures within the active render operation. Existing host adapters may ignore control;
+@@ -1126,6 +1137,36 @@
+ }
+ 
+ impl TextMeasurer for RoutedTextMeasurer<'_> {
++    fn record_prepared_svg_text(&self, paint:&Arc<crate::text::PreparedSvgText>, left:f64, baseline:f64)
++        -> Result<(),HostTextMeasurementError> {
++        self.work_meter.control().checkpoint().map_err(|error|HostTextMeasurementError::new(error.to_string()))?;
++        match &self.policy.routes[TextMeasurementPhase::SvgBBox.index()] {
++            TextMeasurementRouteConfig::Profile(_)=>Ok(()),
++            TextMeasurementRouteConfig::Host{backend,..}=>backend.record_prepared_svg_text(paint,left,baseline),
++        }
++    }
++    fn requires_prepared_svg_text(&self) -> bool {
++        match &self.policy.routes[TextMeasurementPhase::SvgBBox.index()] {
++            TextMeasurementRouteConfig::Host {backend,..} => backend.requires_prepared_svg_text(),
++            TextMeasurementRouteConfig::Profile(_) => false,
++        }
++    }
++    fn prepare_svg_text(&self, text: &str, style: &TextStyle)
++        -> Result<Option<Arc<crate::text::PreparedSvgText>>, HostTextMeasurementError> {
++        let control = self.work_meter.control();
++        control.checkpoint().map_err(|error| HostTextMeasurementError::new(error.to_string()))?;
++        let result = match &self.policy.routes[TextMeasurementPhase::SvgBBox.index()] {
++            TextMeasurementRouteConfig::Profile(_) => Ok(None),
++            TextMeasurementRouteConfig::Host { backend, .. } =>
++                backend.prepare_svg_text_with_control(text, style, control),
++        }?;
++        control.checkpoint().map_err(|error| HostTextMeasurementError::new(error.to_string()))?;
++        if result.as_ref().is_some_and(|paint| !paint.valid_for(text)) {
++            return Err(HostTextMeasurementError::invalid_value("invalid prepared SVG text"));
++        }
++        Ok(result)
++    }
++
+     fn cancellation_requested(&self) -> bool {
+         self.controlled_operation_phase
+             .is_some_and(|phase| self.work_meter.checkpoint(phase).is_err())
+--- a/crates/merman-render/src/svg/fallback/cascade.rs
++++ b/crates/merman-render/src/svg/fallback/cascade.rs
+@@ -81,11 +81,13 @@
+     pub(super) font_style: Option<Arc<str>>,
+     pub(super) white_space: HtmlWhiteSpace,
+     line_height: LineHeight,
++    pub(super) svg_text: Arc<HashMap<String,Arc<str>>>,
++    pub(super) unresolved_svg_text: bool,
+     pub(super) fill: Arc<str>,
+     color: Option<Arc<str>>,
+     pub(super) background_color: Option<Arc<str>>,
+     background_color_specified: bool,
+-    paint: Arc<[(String, Arc<str>)]>,
++    pub(super) paint: Arc<[(String, Arc<str>)]>,
+ }
+ 
+ #[derive(Clone, Debug, PartialEq)]
+@@ -618,6 +620,9 @@
+             "overflow",
+             "transform",
+             "transform-origin",
++            "text-anchor", "dominant-baseline", "alignment-baseline", "direction", "writing-mode",
++            "letter-spacing", "word-spacing", "text-decoration", "unicode-bidi", "baseline-shift",
++            "stroke", "stroke-width", "fill-opacity", "font-feature-settings", "font-variation-settings",
+         ] {
+             if let Some(value) = attribute_value(&attributes, property) {
+                 presentation.push(Declaration {
+@@ -825,7 +830,7 @@
+         Ok(true)
+     }
+ 
+-    fn source_projection_path_is_bounded<E>(
++    pub(super) fn source_projection_path_is_bounded<E>(
+         &mut self,
+         path: &[SourceElement],
+         checkpoint: &mut impl FnMut() -> Result<(), E>,
+@@ -995,6 +1000,7 @@
+             font_style: parent.font_style.as_deref().map(str::to_owned),
+         };
+         let mut specified: HashMap<String, Specified> = HashMap::new();
++        let mut unresolved_svg_text=parent.unresolved_svg_text;
+         let candidate_rule_indices = self.candidate_rules_for_path(path, selector_limit)?;
+         for (candidate_index, rule_index) in candidate_rule_indices.into_iter().enumerate() {
+             checkpoint_loop(candidate_index, checkpoint)?;
+@@ -1003,6 +1009,7 @@
+                 continue;
+             }
+             for declaration in rule.declarations.iter() {
++                unresolved_svg_text|=unsupported_svg_text_declaration(declaration,false);
+                 select_specified(
+                     &mut specified,
+                     declaration,
+@@ -1017,6 +1024,7 @@
+             }
+         }
+         for declaration in &element.presentation {
++            unresolved_svg_text|=unsupported_svg_text_declaration(declaration,true);
+             select_specified(
+                 &mut specified,
+                 declaration,
+@@ -1030,6 +1038,7 @@
+             );
+         }
+         for declaration in &element.inline {
++            unresolved_svg_text|=unsupported_svg_text_declaration(declaration,false);
+             select_specified(
+                 &mut specified,
+                 declaration,
+@@ -1116,8 +1125,20 @@
+             background_color = Some(color.clone().unwrap_or_else(|| DEFAULT_COLOR.into()));
+         }
+         let background_color_specified = specified.contains_key("background-color");
++        let mut svg_text=(*parent.svg_text).clone();
++        for &(property,initial) in SVG_TEXT_PROPERTIES {
++            if let Some(value)=specified.get(property){
++                let value=value.value.trim();
++                match value {
++                    "inherit"|"unset"=>{},
++                    "initial"=>{svg_text.insert(property.into(),initial.into());},
++                    _=>{svg_text.insert(property.into(),value.into());},
++                }
++            }
++        }
+         checkpoint()?;
+         Ok(ResolvedStyle {
++            svg_text:Arc::new(svg_text),unresolved_svg_text,
+             font_size,
+             font_family,
+             font_weight,
+@@ -1713,6 +1734,8 @@
+         background_color: None,
+         background_color_specified: false,
+         paint: Arc::default(),
++        svg_text:Arc::new(SVG_TEXT_PROPERTIES.iter().map(|(name,value)|((*name).into(),(*value).into())).collect()),
++        unresolved_svg_text:false,
+     }
+ }
+ 
+@@ -1749,8 +1772,22 @@
+     "transform-origin",
+ ];
+ 
++const SVG_TEXT_PROPERTIES:&[(&str,&str)]=&[
++    ("text-anchor","start"),("dominant-baseline","auto"),("alignment-baseline","auto"),
++    ("direction","ltr"),("writing-mode","horizontal-tb"),("letter-spacing","normal"),("word-spacing","normal"),
++    ("text-decoration","none"),("unicode-bidi","normal"),("baseline-shift","baseline"),
++    ("stroke","none"),("stroke-width","1"),("fill-opacity","1"),
++];
++fn unsupported_svg_text_declaration(declaration:&Declaration,presentation:bool)->bool{
++    let property=declaration.property.as_str();
++    // CSS text-align does not position SVG text; text-anchor is handled below.
++    if property=="text-align" {return false;}
++    let relevant=property=="font"||property.starts_with("font-")||property.starts_with("text-")
++        ||SVG_TEXT_PROPERTIES.iter().any(|(name,_)|*name==property);
++    relevant&&(!is_supported_property(property)||!is_admitted_value(property,&declaration.value,presentation))
++}
+ fn is_supported_property(property: &str) -> bool {
+-    matches!(
++    SVG_TEXT_PROPERTIES.iter().any(|(name,_)|*name==property)||matches!(
+         property,
+         "font-size"
+             | "font-family"
+@@ -1785,6 +1822,9 @@
+     let lower = value.to_ascii_lowercase();
+     if matches!(lower.as_str(), "inherit" | "initial" | "unset") {
+         return true;
++    }
++    if SVG_TEXT_PROPERTIES.iter().any(|(name,_)|*name==property){
++        return !value.chars().any(|c|c.is_control()||matches!(c,'{'|'}'|';'));
+     }
+     match property {
+         "font-size" => {
+--- /dev/null
++++ b/crates/merman-render/src/svg/fallback/direct_text.rs
+@@ -0,0 +1,382 @@
++//! Captured-font lowering for direct, uniformly styled SVG text rows.
++//! Complex SVG text layout (path text, per-character coordinates, styled joining,
++//! decorations and vertical writing) is rejected before publication.
++use super::{cascade::{CascadeIndex,Namespace,SourceElement,ResolvedStyle},transform::Affine};
++use crate::{Result,Error,text::{TextMeasurer,TextStyle},svg::pipeline::{SvgPostprocessExecution,
++    SvgStructureMetrics,find_tag_end_with_checkpoints,escape_xml_attr_with_checkpoints}};
++use roxmltree::{Document,Node};
++use std::{collections::HashMap,fmt::Write};
++
++fn failure(message:&str)->Error{Error::SvgPostprocess{pass:"captured-svg-text".into(),message:message.into()}}
++struct State<'a>{svg:&'a str,cascade:CascadeIndex,styles:HashMap<usize,ResolvedStyle>}
++impl State<'_>{
++    fn opening<'a>(&'a self,node:Node<'_,'_>,execution:SvgPostprocessExecution<'_>)->Result<&'a str>{
++        let start=node.range().start;
++        let end=find_tag_end_with_checkpoints(self.svg,start,&mut||execution.checkpoint())?
++            .ok_or_else(||failure("Unclosed SVG text source tag"))?;
++        Ok(&self.svg[start..=end])
++    }
++    fn style(&mut self,node:Node<'_,'_>,execution:SvgPostprocessExecution<'_>)->Result<ResolvedStyle>{
++        if let Some(style)=self.styles.get(&node.range().start){return Ok(style.clone());}
++        let mut path=Vec::<SourceElement>::new();let mut inherited=None;let mut root_size=16.0;
++        let ancestors:Vec<_>=node.ancestors().filter(Node::is_element).collect();
++        for ancestor in ancestors.into_iter().rev(){
++            execution.checkpoint()?;
++            if ancestor.tag_name().namespace()!=Some("http://www.w3.org/2000/svg"){return Err(failure("Captured SVG text has a foreign ancestor"));}
++            let opening=self.opening(ancestor,execution)?;
++            let element=CascadeIndex::source_element(opening,Namespace::Svg,&mut||execution.checkpoint())?;
++            path.push(element);
++            if !self.cascade.source_projection_path_is_bounded(&path,&mut||execution.checkpoint(),
++                &mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum)))?{
++                return Err(failure("Captured SVG text has an unresolved selector or declaration"));
++            }
++            let style=self.cascade.resolve_path(&path,inherited.as_ref(),root_size,&mut||execution.checkpoint(),
++                &mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum)))?;
++            if path.len()==1{root_size=style.font_size;}
++            self.styles.insert(ancestor.range().start,style.clone());inherited=Some(style);
++        }
++        inherited.ok_or_else(||failure("Missing SVG text style"))
++    }
++    fn matrix(&self,node:Node<'_,'_>,execution:SvgPostprocessExecution<'_>)->Result<Affine>{
++        let mut matrix=Affine::default();
++        let ancestors:Vec<_>=node.ancestors().filter(Node::is_element).collect();
++        for ancestor in ancestors.into_iter().rev(){
++            if ancestor.has_tag_name("svg")&&ancestor!=node.document().root_element(){return Err(failure("Captured nested SVG text viewport is not implemented"));}
++            if let Some(style)=self.styles.get(&ancestor.range().start){
++                for (name,value) in style.paint.iter(){
++                    if (name=="transform"&&value.as_ref()!=ancestor.attribute("transform").unwrap_or("none"))
++                        ||name=="transform-origin"{
++                        return Err(failure("Captured SVG CSS transform geometry is not implemented"));
++                    }
++                }
++            }
++            let local=Affine::from_tag(self.opening(ancestor,execution)?,&mut||execution.checkpoint())?
++                .ok_or_else(||failure("SVG text transform overflow"))?;
++            matrix=matrix.then_local(local).ok_or_else(||failure("SVG text ancestor transform overflow"))?;
++        }
++        Ok(matrix)
++    }
++}
++fn value<'a>(style:&'a ResolvedStyle,name:&str)->&'a str{style.svg_text.get(name).map(|v|v.as_ref()).unwrap_or("")}
++fn admitted(style:&ResolvedStyle)->Result<TextStyle>{
++    if style.unresolved_svg_text{return Err(failure("Captured SVG text has an unresolved font or text declaration"));}
++    for property in ["letter-spacing","word-spacing"]{
++        if !matches!(value(style,property),"normal"|"0"|"0px"){return Err(failure("Captured SVG text spacing is not implemented"));}
++    }
++    if value(style,"direction")!="ltr"||!matches!(value(style,"writing-mode"),"horizontal-tb"|"lr"|"lr-tb")
++        ||value(style,"unicode-bidi")!="normal"||!matches!(value(style,"baseline-shift"),"baseline"|"0"|"0px")
++        ||value(style,"text-decoration")!="none"||value(style,"stroke")!="none"||value(style,"fill-opacity")!="1"{
++        return Err(failure("Captured SVG text direction, decoration or paint is not implemented"));
++    }
++    if style.fill.is_empty()||matches!(style.fill.as_ref(),"none"|"transparent"|"currentColor"){
++        return Err(failure("Captured SVG text requires an explicit visible fill"));
++    }
++    Ok(TextStyle{font_family:Some(style.font_family.to_string()),font_size:style.font_size,
++        font_weight:style.font_weight.as_deref().map(str::to_owned),font_style:style.font_style.as_deref().map(str::to_owned)})
++}
++fn length(value:Option<&str>,size:f64)->Result<Option<f64>>{
++    let Some(value)=value else{return Ok(None)};let value=value.trim();
++    let (number,scale)=if let Some(v)=value.strip_suffix("em"){(v,size)}else{(value.strip_suffix("px").unwrap_or(value),1.0)};
++    let number=number.parse::<f64>().map_err(|_|failure("Captured SVG text coordinate list or unit is unsupported"))?*scale;
++    if !number.is_finite(){return Err(failure("Captured SVG text coordinate overflow"));}Ok(Some(number))
++}
++fn preserved(node:Node<'_,'_>)->Result<bool>{
++    for ancestor in node.ancestors(){
++        if let Some(value)=ancestor.attribute(("http://www.w3.org/XML/1998/namespace","space")){
++            return match value{"preserve"=>Ok(true),"default"=>Ok(false),_=>Err(failure("Unknown SVG whitespace mode"))};
++        }
++    }
++    Ok(false)
++}
++fn logical_text(node:Node<'_,'_>,preserve:bool)->String{
++    let mut raw=String::new();for text in node.descendants().filter(Node::is_text).filter_map(|n|n.text()){raw.push_str(text);}
++    let mut out=String::new();let mut pending=false;
++    for c in raw.chars(){let c=if matches!(c,'\r'|'\n'|'\t'){' '}else{c};
++        if !preserve&&c==' '{pending=!out.is_empty();}else{if pending{out.push(' ');pending=false;}out.push(c);}
++    }
++    out
++}
++fn group_open(node:Node<'_,'_>,style:&ResolvedStyle,execution:SvgPostprocessExecution<'_>)->Result<String>{
++    let mut out=String::from("<g");
++    for attribute in node.attributes(){
++        if attribute.name()=="style"{continue;}
++        let name=match attribute.namespace(){None=>attribute.name().to_owned(),
++            Some("http://www.w3.org/XML/1998/namespace")=>format!("xml:{}",attribute.name()),
++            _=>return Err(failure("Captured SVG text has an unsupported attribute namespace")),};
++        let value=escape_xml_attr_with_checkpoints(attribute.value(),&mut||execution.checkpoint())?;
++        write!(out," {name}=\"{value}\"").unwrap();
++    }
++    // Renaming text/tspan to g must preserve the resolved source declarations and
++    // prevent newly matching g selectors from inventing local opacity/clip/transform.
++    let mut projected=String::new();
++    for (property,initial) in [("opacity","1"),("display","inline"),("visibility","inherit"),
++        ("clip-path","none"),("mask","none"),("filter","none"),("overflow","visible"),
++        ("transform",node.attribute("transform").unwrap_or("none")),("transform-origin","0 0")]{
++        let selected=style.paint.iter().find(|(name,_)|name==property).map(|(_,value)|value.as_ref()).unwrap_or(initial);
++        write!(projected,"{property}:{selected}!important;").unwrap();
++    }
++    projected.push_str("fill-opacity:1!important;");
++    let projected=escape_xml_attr_with_checkpoints(&projected,&mut||execution.checkpoint())?;
++    write!(out," style=\"{projected}\">").unwrap();Ok(out)
++}
++fn same_font(a:&ResolvedStyle,b:&ResolvedStyle)->bool{
++    a.font_size==b.font_size&&a.font_family==b.font_family&&a.font_weight==b.font_weight
++        &&a.font_style==b.font_style&&a.fill==b.fill&&a.svg_text==b.svg_text
++        &&a.white_space==b.white_space&&b.paint.is_empty()&&!b.unresolved_svg_text
++}
++
++pub(super) fn lower(svg:&str,measurer:&dyn TextMeasurer,execution:SvgPostprocessExecution<'_>,structure:SvgStructureMetrics)->Result<String>{
++    execution.checkpoint()?;
++    let doc=Document::parse(svg).map_err(|_|failure("Invalid SVG before captured text lowering"))?;
++    let cascade=CascadeIndex::new(svg,&mut||execution.checkpoint(),&mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum)))?;
++    let mut state=State{svg,cascade,styles:HashMap::new()};let mut replacements=Vec::new();let mut generated_elements=0usize;let mut removed_elements=0usize;
++    let mut projected_bytes=svg.len();
++    for text in doc.descendants().filter(|node|node.has_tag_name("text")){
++        execution.checkpoint()?;
++        if text.ancestors().skip(1).any(|node|matches!(node.tag_name().name(),"text"|"foreignObject"|"symbol"|"marker"|"clipPath"|"mask"|"pattern")){
++            return Err(failure("Captured SVG text resource or foreign context is unsupported"));
++        }
++        projected_bytes=projected_bytes.checked_sub(text.range().len()).ok_or_else(||failure("Captured SVG replacement size underflow"))?;
++        removed_elements=removed_elements.checked_add(text.descendants().filter(Node::is_element).count()).ok_or_else(||failure("Captured SVG element count overflow"))?;
++        let root_style=state.style(text,execution)?;admitted(&root_style)?;
++        let mut out=group_open(text,&root_style,execution)?;generated_elements+=1;
++        let mut x=length(text.attribute("x"),root_style.font_size)?.unwrap_or(0.0);
++        let mut y=length(text.attribute("y"),root_style.font_size)?.unwrap_or(0.0);
++        x+=length(text.attribute("dx"),root_style.font_size)?.unwrap_or(0.0);
++        y+=length(text.attribute("dy"),root_style.font_size)?.unwrap_or(0.0);
++        for attribute in ["rotate","textLength","lengthAdjust"]{if text.attribute(attribute).is_some(){return Err(failure("Captured SVG per-character text geometry is unsupported"));}}
++        let children:Vec<_>=text.children().filter(Node::is_element).collect();
++        let separate=children.iter().any(|node|["x","y","dx","dy"].iter().any(|name|node.attribute(*name).is_some()));
++        let rows=if separate{
++            if children.iter().any(|node|!node.has_tag_name("tspan"))||text.children().filter(Node::is_text).any(|n|n.text().is_some_and(|v|!v.trim().is_empty())){
++                return Err(failure("Captured SVG row structure is unsupported"));}
++            children
++        }else{vec![text]};
++        for (row_index,row) in rows.into_iter().enumerate(){
++            execution.checkpoint()?;let style=state.style(row,execution)?;let font=admitted(&style)?;
++            if ["rotate","textLength","lengthAdjust"].iter().any(|name|row.attribute(*name).is_some()){
++                return Err(failure("Captured SVG per-row character geometry is unsupported"));
++            }
++            let preserve=preserved(row)?;
++            if row!=text&&preserve!=preserved(text)?{
++                return Err(failure("Captured SVG row/root whitespace-mode boundary is unsupported"));
++            }
++            for child in row.descendants().filter(Node::is_element).filter(|n|*n!=row){
++                if !child.has_tag_name("tspan")||["id","x","y","dx","dy","rotate","textLength","lengthAdjust","transform"].iter().any(|name|child.attribute(*name).is_some())
++                    ||preserved(child)?!=preserve||!same_font(&style,&state.style(child,execution)?){
++                    return Err(failure("Captured SVG styled or independently positioned inner span is unsupported"));
++                }
++                if !preserve&&child.children().filter(Node::is_text).filter_map(|n|n.text()).any(|value|
++                    value.starts_with([' ','\t','\r','\n'])||value.ends_with([' ','\t','\r','\n'])){
++                    return Err(failure("Captured SVG nested default-space boundary is unsupported"));
++                }
++            }
++            if row!=text{
++                if row_index>0&&row.attribute("x").is_none(){
++                    return Err(failure("Captured SVG relative-only row continuation is unsupported"));
++                }
++                if let Some(value)=length(row.attribute("x"),style.font_size)?{x=value;}
++                if let Some(value)=length(row.attribute("y"),style.font_size)?{y=value;}
++                x+=length(row.attribute("dx"),style.font_size)?.unwrap_or(0.0);
++                y+=length(row.attribute("dy"),style.font_size)?.unwrap_or(0.0);
++                out.push_str(&group_open(row,&style,execution)?);generated_elements+=1;
++            }
++            let logical=logical_text(row,preserve);
++            let paint=measurer.prepare_svg_text(&logical,&font).map_err(|e|failure(e.message()))?
++                .ok_or_else(||failure("Captured SVG text paint is unavailable"))?;
++            let factor=match value(&style,"text-anchor"){"start"=>0.0,"middle"=>0.5,"end"=>1.0,_=>return Err(failure("Captured SVG text anchor is unsupported"))};
++            let align=value(&style,"alignment-baseline");let baseline=if matches!(align,"auto"|"baseline"){value(&style,"dominant-baseline")}else{align};
++            let baseline_offset=match baseline{
++                "auto"|"alphabetic"|"baseline"=>0.0,"central"=>paint.baseline_from_middle,
++                "middle"|"hanging"=>{
++                    let raw=measurer.measure_svg_raw_text_bbox_y_offset_px(&logical,&font).ok_or_else(||failure("Missing captured alphabetic baseline"))?;
++                    let other=if baseline=="middle"{measurer.measure_svg_raw_text_middle_bbox_y_offset_px(&logical,&font)}else{measurer.measure_svg_raw_text_hanging_bbox_y_offset_px(&logical,&font)}
++                        .ok_or_else(||failure("Missing captured alignment baseline"))?;other-raw
++                },
++                _=>return Err(failure("Captured SVG alignment baseline is unsupported")),
++            };
++            let left=x-paint.advance*factor;let baseline=y+baseline_offset;let matrix=state.matrix(row,execution)?;
++            if !paint.valid_for(&logical)||!left.is_finite()||!baseline.is_finite()
++                ||!paint.every_positioned_point(|px,py|matrix.maps_finite_rect(left+px,baseline+py,0.0,0.0)){
++                return Err(failure("Captured SVG glyph transform overflow"));
++            }
++            let binding=escape_xml_attr_with_checkpoints(&paint.binding_id,&mut||execution.checkpoint())?;
++            let fill=escape_xml_attr_with_checkpoints(&style.fill,&mut||execution.checkpoint())?;
++            write!(out,r#"<g data-merman-prepared-paint="{binding}" style="opacity:1!important;display:inline!important;visibility:inherit!important;clip-path:none!important;mask:none!important;filter:none!important;transform:none!important;overflow:visible!important;fill-opacity:1!important;">"#).unwrap();generated_elements+=1;
++            for glyph in &paint.glyphs{
++                execution.checkpoint()?;let mut d=String::new();
++                for element in &glyph.path{execution.checkpoint()?;element.write_svg(&mut d).unwrap();execution.preflight_svg_byte_count(projected_bytes.saturating_add(out.len()).saturating_add(d.len()))?;}
++                let tx=left+glyph.x;let ty=baseline+glyph.y;
++                write!(out,r#"<path d="{d}" transform="translate({tx} {ty}) scale({})" fill="{fill}" stroke="none" style="fill:{fill}!important;fill-opacity:1!important;stroke:none!important;opacity:1!important;display:inline!important;visibility:inherit!important;clip-path:none!important;mask:none!important;filter:none!important;fill-rule:nonzero!important;transform:matrix({},0,0,{},{tx},{ty})!important;transform-origin:0 0!important;"/>"#,glyph.scale,glyph.scale,glyph.scale).unwrap();
++                generated_elements+=1;execution.preflight_svg_element_count(structure.elements.saturating_sub(removed_elements).saturating_add(generated_elements))?;
++                execution.preflight_svg_byte_count(projected_bytes.saturating_add(out.len()))?;
++            }
++            out.push_str("</g>");measurer.record_prepared_svg_text(&paint,left,baseline).map_err(|e|failure(e.message()))?;
++            if row!=text{out.push_str("</g>");}
++        }
++        out.push_str("</g>");projected_bytes=projected_bytes.checked_add(out.len()).ok_or_else(||failure("Captured SVG size overflow"))?;
++        execution.preflight_svg_byte_count(projected_bytes)?;replacements.push((text.range(),out));
++    }
++    let mut out=String::with_capacity(projected_bytes);let mut cursor=0;
++    for (range,replacement) in replacements{if range.start<cursor{return Err(failure("Overlapping captured text ranges"));}
++        out.push_str(&svg[cursor..range.start]);out.push_str(&replacement);cursor=range.end;
++    }
++    out.push_str(&svg[cursor..]);execution.checkpoint()?;Ok(out)
++}
++
++#[derive(Clone)]
++struct VisibleContext{display:String,visibility:String,opacity:f64,suppressed:bool,supported:bool}
++impl Default for VisibleContext{fn default()->Self{Self{display:"inline".into(),visibility:"visible".into(),opacity:1.0,suppressed:false,supported:true}}}
++impl VisibleContext{
++    fn descend(&mut self,style:&ResolvedStyle){
++        let local=|name:&str|style.paint.iter().find(|(key,_)|key==name).map(|(_,v)|v.trim());
++        let keyword=|value:Option<&str>,parent:&str,initial:&str,inherited:bool|->String{
++            match value{
++                Some("inherit")=>parent.into(),Some("initial")=>initial.into(),
++                None|Some("unset")=>if inherited{parent.into()}else{initial.into()},
++                Some(value)=>value.into(),
++            }
++        };
++        self.display=keyword(local("display"),&self.display,"inline",false);
++        self.visibility=keyword(local("visibility"),&self.visibility,"visible",true);
++        self.suppressed|=self.display=="none";
++        self.supported&=matches!(self.display.as_str(),"none"|"inline"|"block")
++            &&matches!(self.visibility.as_str(),"visible"|"hidden"|"collapse");
++        // Opacity is not inherited, but every ancestor's compositing still applies.
++        let opacity=match local("opacity"){
++            None|Some("initial"|"unset")=>Some(1.0),
++            // An explicitly inherited opacity needs the parent's LOCAL value, which
++            // this bounded visibility projection deliberately does not approximate.
++            Some("inherit")=>None,
++            Some(value)=>value.strip_suffix('%').and_then(|s|s.parse::<f64>().ok()).map(|v|v/100.0)
++                .or_else(||value.parse::<f64>().ok()),
++        };
++        if let Some(value)=opacity.filter(|v|v.is_finite()){
++            self.opacity*=value.clamp(0.0,1.0);
++        }else{self.supported=false;}
++        for property in ["clip-path","mask","filter"]{
++            if !matches!(local(property),None|Some("none"|"initial"|"unset")){self.supported=false;}
++        }
++    }
++    fn visible(&self)->bool{self.supported&&!self.suppressed&&self.visibility=="visible"&&self.opacity>0.0}
++}
++
++/// Final output is checked with the same cascade parser used by lowering. This is
++/// only a semantic-admission check; it never changes the rendered SVG or its paint.
++pub(super) fn visible_paint_ranges(svg:&str,execution:SvgPostprocessExecution<'_>)->Result<Vec<usize>>{
++    let doc=Document::parse(svg).map_err(|_|failure("Invalid captured SVG visibility input"))?;
++    let cascade=CascadeIndex::new(svg,&mut||execution.checkpoint(),&mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum)))?;
++    let mut state=State{svg,cascade,styles:HashMap::new()};let mut visible=Vec::new();
++    for group in doc.descendants().filter(|n|n.attribute("data-merman-prepared-paint").is_some()){
++        execution.checkpoint()?;
++        let mut chain:Vec<_>=group.ancestors().filter(Node::is_element).collect();chain.reverse();
++        if chain.iter().any(|n|matches!(n.tag_name().name(),"symbol"|"marker"|"clipPath"|"mask"|"pattern")){continue;}
++        if let Some(defs_index)=chain.iter().position(|n|n.has_tag_name("defs")){
++            // CSS selector matching in an SVG use shadow tree is not the original
++            // definition ancestry. Do not infer equivalence from a moved chain.
++            if doc.descendants().any(|n|n.has_tag_name("style")&&n.descendants().filter(Node::is_text).any(|n|n.text().is_some_and(|v|!v.trim().is_empty()))){continue;}
++            if defs_index!=1||chain.len()<=defs_index+1{continue;}
++            let owner=chain[defs_index+1];let Some(id)=owner.attribute("id")else{continue};
++            if doc.descendants().filter(|n|n.attribute("id")==Some(id)).count()!=1{continue;}
++            let target=format!("#{id}");
++            let uses:Vec<_>=doc.descendants().filter(|n|n.has_tag_name("use")&&
++                n.attribute("href").or_else(||n.attribute(("http://www.w3.org/1999/xlink","href")))==Some(target.as_str())).collect();
++            if uses.len()!=1{continue;}
++            let usage=uses[0];
++            if usage.ancestors().any(|n|matches!(n.tag_name().name(),"defs"|"symbol"|"marker"|"clipPath"|"mask"|"pattern")){continue;}
++            // Referenced definitions inherit through the actual use instance. A
++            // styled defs container would require additional shadow-tree semantics.
++            if !state.style(chain[defs_index],execution)?.paint.is_empty(){continue;}
++            let mut actual:Vec<_>=usage.ancestors().filter(Node::is_element).collect();actual.reverse();
++            actual.extend_from_slice(&chain[defs_index+1..]);chain=actual;
++        }
++        let mut context=VisibleContext::default();
++        for ancestor in chain{
++            execution.checkpoint()?;context.descend(&state.style(ancestor,execution)?);
++        }
++        if !context.visible(){continue;}
++        // Typed color parsing distinguishes transparent paint from visible ink;
++        // gradients/currentColor and other unresolved fills receive no credit.
++        let paths:Vec<_>=group.children().filter(Node::is_element).collect();
++        if paths.is_empty(){continue;}
++        let mut painted=true;
++        for path in paths{
++            execution.checkpoint()?;let style=state.style(path,execution)?;
++            let mut glyph_context=context.clone();glyph_context.descend(&style);
++            painted&=glyph_context.visible()&&style.fill.parse::<svgtypes::Color>().ok().is_some_and(|color|color.alpha>0);
++        }
++        if !painted{continue;}
++        visible.push(group.range().start);
++    }
++    execution.checkpoint()?;Ok(visible)
++}
++
++#[cfg(test)]
++mod tests{
++    use super::*;
++    use crate::text::{PreparedSvgText,PreparedSvgGlyph,SvgGlyphElement,TextMetrics};
++    use crate::environment::{RenderEnvironment,HostTextMeasurementError};
++    use std::sync::{Arc,Mutex};
++    #[derive(Default)]struct Paint{placements:Mutex<Vec<(String,f64,f64)>>}
++    impl TextMeasurer for Paint{
++        fn measure(&self,text:&str,_:&TextStyle)->TextMetrics{TextMetrics{width:text.len() as f64,height:2.0,line_count:1}}
++        fn requires_prepared_svg_text(&self)->bool{true}
++        fn prepare_svg_text(&self,text:&str,_:&TextStyle)->std::result::Result<Option<Arc<PreparedSvgText>>,HostTextMeasurementError>{
++            Ok(Some(Arc::new(PreparedSvgText{logical_text:text.into(),binding_id:format!("owned-{}",text.len()),advance:10.0,
++                ink_left:0.0,ink_top:-2.0,ink_right:3.0,ink_bottom:0.0,baseline_from_middle:1.0,
++                glyphs:vec![PreparedSvgGlyph{x:0.0,y:0.0,scale:1.0,path:vec![SvgGlyphElement::Move(0.0,0.0),
++                    SvgGlyphElement::Line(3.0,0.0),SvgGlyphElement::Line(3.0,-2.0),SvgGlyphElement::Close]}]})))
++        }
++        fn record_prepared_svg_text(&self,paint:&Arc<PreparedSvgText>,x:f64,y:f64)->std::result::Result<(),HostTextMeasurementError>{
++            self.placements.lock().unwrap().push((paint.logical_text.clone(),x,y));Ok(())
++        }
++    }
++    fn run(body:&str,paint:&Paint)->Result<String>{
++        let svg=format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{body}</svg>"#);
++        let session=RenderEnvironment::deterministic().begin_session().unwrap();let execution=SvgPostprocessExecution::new(&session);
++        let structure=crate::svg::pipeline::final_validation::validate_well_formed_svg_with_execution(&svg,execution)?;
++        lower(&svg,paint,execution,structure)
++    }
++    #[test]
++    fn explicit_rows_keep_whole_text_and_owned_anchor_positions(){
++        let paint=Paint::default();let svg=run(r#"<text x="20" y="10" font-size="20" text-anchor="middle"><tspan x="20">AB</tspan><tspan x="20" dy="1.1em">CD</tspan></text>"#,&paint).unwrap();
++        assert!(!svg.contains("<text")&&!svg.contains("<tspan"));
++        assert_eq!(*paint.placements.lock().unwrap(),vec![("AB".into(),15.0,10.0),("CD".into(),15.0,32.0)]);
++        assert_eq!(svg.matches("data-merman-prepared-paint").count(),2);
++    }
++    #[test]
++    fn relative_only_row_continuation_is_rejected_without_guessing_text_cursor(){
++        let error=run(r#"<text x="10"><tspan dx="0">AB</tspan><tspan dy="10">CD</tspan></text>"#,&Paint::default()).unwrap_err();
++        assert!(error.to_string().contains("relative-only"));
++    }
++    #[test]
++    fn inner_visibility_or_clipping_is_not_flattened_into_visible_parent_text(){
++        for attribute in ["opacity='0'","display='none'","visibility='hidden'","clip-path='url(#c)'"]{
++            let body=format!("<text>visible<tspan {attribute}>hidden</tspan></text>");
++            assert!(run(&body,&Paint::default()).is_err());
++        }
++        assert!(run("<text>A<tspan> B</tspan></text>",&Paint::default()).unwrap_err().to_string().contains("default-space"));
++        let paint=Paint::default();run("<text xml:space='preserve'>A<tspan> B</tspan></text>",&paint).unwrap();
++        assert_eq!(paint.placements.lock().unwrap()[0].0,"A B");
++        assert!(run("<text><tspan x='10' xml:space='preserve'> A </tspan></text>",&Paint::default()).unwrap_err().to_string().contains("whitespace-mode"));
++    }
++    #[test]
++    fn tag_selector_paint_survives_text_to_group_replacement(){
++        let output=run(r#"<style>text{opacity:0} g{opacity:1!important}</style><text id="hidden">AB</text>"#,&Paint::default()).unwrap();
++        let doc=Document::parse(&output).unwrap();let owner=doc.descendants().find(|n|n.attribute("id")==Some("hidden")).unwrap();
++        assert!(owner.has_tag_name("g"));assert!(owner.attribute("style").unwrap().contains("opacity:0!important"));
++        assert!(owner.attribute("style").unwrap().contains("display:inline!important"));
++    }
++    #[test]
++    fn complex_text_geometry_and_unresolved_font_rules_do_not_silently_fall_back(){
++        for body in [r#"<text x="0 10">AB</text>"#,r#"<text rotate="5">AB</text>"#,
++            r##"<text><textPath href="#edge">AB</textPath></text>"##,
++            r#"<style>text{font-family:var(--font)}</style><text>AB</text>"#]{
++            assert!(run(body,&Paint::default()).is_err(),"{body}");
++        }
++        for attribute in ["rotate='90'","textLength='30'","lengthAdjust='spacingAndGlyphs'"]{
++            let body=format!("<text><tspan x='10' {attribute}>AB</tspan></text>");
++            assert!(run(&body,&Paint::default()).is_err());
++        }
++    }
++}
+--- a/crates/merman-render/src/svg/fallback.rs
++++ b/crates/merman-render/src/svg/fallback.rs
+@@ -6,6 +6,7 @@
+ 
+ mod attr;
+ mod cascade;
++mod direct_text;
+ mod context;
+ mod css;
+ mod html;
+@@ -294,6 +295,7 @@
+                     let line_height = typography.line_height;
+                     let y0 = text_y - line_height * (lines.len() as f64 - 1.0) / 2.0;
+                     let mut positions = Vec::with_capacity(lines.len());
++                    let mut prepared_lines = Vec::with_capacity(lines.len());
+                     let mut valid = true;
+                     for (idx, line) in lines.iter().enumerate() {
+                         checkpoint_loop(idx, checkpoint)?;
+@@ -305,8 +307,31 @@
+                         let line_x = text_x + (line.width - line.alignment_width) * anchor_factor;
+                         let y_line = y0 + idx as f64 * line_height;
+                         checkpoint()?;
++                        // Keep one final-line object through both geometry and emission.
++                        // Inline-style runs remain on the existing path until their shared
++                        // shaping/context contract is implemented.
++                        if normalized.has_inline_styles(line, &typography) && text_measurer.requires_prepared_svg_text() {
++                            invalid_geometry("captured-font inline-style paint is unsupported")?;
++                            valid = false; break;
++                        }
++                        let prepared = if normalized.has_inline_styles(line, &typography) { None } else {
++                            match text_measurer.prepare_svg_text(&line.text, &measure_style) {
++                                Ok(value) => value,
++                                Err(error) => { invalid_geometry(error.message())?; valid = false; break; }
++                            }
++                        };
++                        if prepared.is_none() && text_measurer.requires_prepared_svg_text() {
++                            invalid_geometry("captured-font final-line paint is unavailable")?;
++                            valid = false; break;
++                        }
++                        if prepared.as_ref().is_some_and(|paint| !paint.valid_for(&line.text)) {
++                            invalid_geometry("prepared SVG text does not match its source")?;
++                            valid = false; break;
++                        }
+                         // Emitted rows are decoded SVG text, not a new HTML label.
+-                        let (bbox_width, bbox_height) = if normalized
++                        let (bbox_width, bbox_height) = if let Some(paint) = &prepared {
++                            (paint.ink_right - paint.ink_left, paint.ink_bottom - paint.ink_top)
++                        } else if normalized
+                             .has_inline_styles(line, &typography)
+                         {
+                             let mut width = 0.0;
+@@ -334,18 +359,24 @@
+                         };
+                         checkpoint()?;
+                         let measured_width = bbox_width.max(line.width);
++                        let mapped_rect = if let Some(paint) = &prepared {
++                            (line_x - paint.advance * anchor_factor + paint.ink_left,
++                             y_line + paint.baseline_from_middle + paint.ink_top,
++                             bbox_width, bbox_height)
++                        } else { (line_x - measured_width * anchor_factor,
++                                  y_line - bbox_height / 2.0, measured_width, bbox_height) };
+                         if !line_x.is_finite()
+                             || !y_line.is_finite()
+                             || !bbox_width.is_finite()
+                             || !bbox_height.is_finite()
+                             || bbox_width < 0.0
+                             || bbox_height < 0.0
+-                            || !matrix.maps_finite_rect(
+-                                line_x - measured_width * anchor_factor,
+-                                y_line - bbox_height / 2.0,
+-                                measured_width,
+-                                bbox_height,
+-                            )
++                            || !matrix.maps_finite_rect(mapped_rect.0, mapped_rect.1, mapped_rect.2, mapped_rect.3)
++                            || prepared.as_ref().is_some_and(|paint| !paint.every_positioned_point(|px,py| {
++                                let px = line_x - paint.advance * anchor_factor + px;
++                                let py = y_line + paint.baseline_from_middle + py;
++                                px.is_finite() && py.is_finite() && matrix.maps_finite_rect(px,py,0.0,0.0)
++                            }))
+                         {
+                             invalid_geometry(
+                                 "foreignObject fallback text geometry must be finite",
+@@ -354,6 +385,7 @@
+                             break;
+                         }
+                         positions.push((line_x, y_line));
++                        prepared_lines.push(prepared);
+                     }
+                     if !valid {
+                         i = i_next;
+@@ -527,6 +559,40 @@
+                         checkpoint_loop(idx, checkpoint)?;
+                         let line_x = line_x - x;
+                         let y_line = y_line - y;
++                        if let Some(paint) = &prepared_lines[idx] {
++                            let factor = match anchor { "middle" => 0.5, "end" => 1.0, _ => 0.0 };
++                            let left = line_x - paint.advance * factor;
++                            let baseline = y_line + paint.baseline_from_middle;
++                            let binding = escape_xml_attr_with_checkpoints(&paint.binding_id, checkpoint)?;
++                            push_generated_fmt(&mut overlays, format_args!(
++                                r#"<g data-merman-prepared-paint="{binding}" style="opacity:1!important;display:inline!important;visibility:inherit!important;clip-path:none!important;mask:none!important;filter:none!important;transform:none!important;overflow:visible!important;fill-opacity:1!important;">"#),
++                                1, svg.len().saturating_add(instance_bytes), &mut generated_elements, preflight_generated)?;
++                            for (glyph_index, glyph) in paint.glyphs.iter().enumerate() {
++                                checkpoint_loop(glyph_index, checkpoint)?;
++                                let mut d = String::new();
++                                for (element_index, element) in glyph.path.iter().enumerate() {
++                                    checkpoint_loop(element_index, checkpoint)?;
++                                    element.write_svg(&mut d).expect("writing into string");
++                                    preflight_generated(svg.len().saturating_add(instance_bytes)
++                                        .saturating_add(overlays.len()).saturating_add(d.len()), generated_elements)?;
++                                }
++                                let tx = left + glyph.x; let ty = baseline + glyph.y;
++                                if !tx.is_finite() || !ty.is_finite() {
++                                    invalid_geometry("prepared SVG glyph transform must be finite")?;
++                                    valid = false; break;
++                                }
++                                push_generated_fmt(&mut overlays, format_args!(
++                                    r#"<path d="{d}" transform="translate({tx} {ty}) scale({})" fill="{escaped_fill}" stroke="none" style="fill:{escaped_fill}!important;fill-opacity:1!important;stroke:none!important;opacity:1!important;display:inline!important;visibility:inherit!important;clip-path:none!important;mask:none!important;filter:none!important;fill-rule:nonzero!important;transform:matrix({},0,0,{},{tx},{ty})!important;transform-origin:0 0!important;"/>"#, glyph.scale,glyph.scale,glyph.scale),
++                                    1, svg.len().saturating_add(instance_bytes), &mut generated_elements, preflight_generated)?;
++                            }
++                            if !valid { break; }
++                            push_generated_fmt(&mut overlays, format_args!("</g>"),
++                                0, svg.len().saturating_add(instance_bytes), &mut generated_elements, preflight_generated)?;
++                            if let Err(error)=text_measurer.record_prepared_svg_text(paint,left,baseline) {
++                                invalid_geometry(error.message())?; valid=false; break;
++                            }
++                            continue;
++                        }
+                         if normalized.has_inline_styles(line, &typography) {
+                             push_generated_fmt(
+                                 &mut overlays,
+@@ -3360,3 +3426,11 @@
+         );
+     }
+ }
++
++pub(crate) fn lower_captured_direct_text(svg:&str,text_measurer:&dyn TextMeasurer,
++    execution:SvgPostprocessExecution<'_>,structure:SvgStructureMetrics)->crate::Result<String>{
++    direct_text::lower(svg,text_measurer,execution,structure)
++}
++pub(crate) fn captured_visible_paint_ranges(svg:&str,execution:SvgPostprocessExecution<'_>)->crate::Result<Vec<usize>>{
++    direct_text::visible_paint_ranges(svg,execution)
++}
+--- a/crates/merman-render/src/svg/pipeline/preset.rs
++++ b/crates/merman-render/src/svg/pipeline/preset.rs
+@@ -12,6 +12,7 @@
+ use super::context::{SvgPostprocessExecution, SvgPostprocessMetadata};
+ use super::final_validation::SvgStructureMetrics;
+ use crate::Result;
++use crate::text::TextMeasurer;
+ use crate::environment::TextMeasurementPhase;
+ use crate::math::PreparedMathEvidenceLease;
+ use std::borrow::Cow;
+@@ -54,6 +55,7 @@
+     LowerIdSuffixSelectors,
+     ResolveQuadrantResvgFallbacks,
+     SanitizeAttributes,
++    CapturedTextProjection,
+ }
+ 
+ impl BuiltinSvgStage {
+@@ -67,6 +69,13 @@
+     ) -> Result<(Cow<'a, str>, bool)> {
+         let mut checkpoint = || execution.checkpoint();
+         match self {
++            Self::CapturedTextProjection=>{
++                let measurer=execution.controlled_text_measurer(TextMeasurementPhase::SvgBBox);
++                if !measurer.requires_prepared_svg_text(){return Ok((svg,false));}
++                let structure=super::final_validation::validate_well_formed_svg_with_execution(&svg,execution)?;
++                let lowered=crate::svg::fallback::lower_captured_direct_text(&svg,&measurer,execution,structure)?;
++                Ok((Cow::Owned(lowered),true))
++            }
+             Self::StaticStepProjection => {
+                 let output = super::step_animation::project_static(svg, execution)?;
+                 let changed = matches!(output, Cow::Owned(_));
+@@ -131,6 +140,7 @@
+             BuiltinSvgStage::LowerIdSuffixSelectors,
+             BuiltinSvgStage::ResolveQuadrantResvgFallbacks,
+             BuiltinSvgStage::SanitizeAttributes,
++            BuiltinSvgStage::CapturedTextProjection,
+         ],
+     }
+ }
+--- a/crates/merman-render/src/svg.rs
++++ b/crates/merman-render/src/svg.rs
+@@ -78,3 +78,11 @@
+ 
+ #[cfg(feature = "diagram-block")]
+ pub(crate) use parity::block_edge_is_visible;
++
++/// Resolves supported final-SVG paint contexts for owned captured-font groups.
++/// Unknown clipping, masking, filters or reference contexts receive no semantic credit.
++pub fn captured_visible_paint_ranges(svg:&str,session:&crate::environment::RenderSession)->crate::Result<Vec<usize>>{
++    let execution=SvgPostprocessExecution::new(session);
++    pipeline::final_validation::validate_well_formed_svg_with_execution(svg,execution)?;
++    fallback::captured_visible_paint_ranges(svg,execution)
++}
+--- a/crates/merman-render/src/text/css_font.rs
++++ b/crates/merman-render/src/text/css_font.rs
+@@ -30,6 +30,18 @@
+         }
+         out
+     }
++}
++
++/// Parsed source-owned font stack for an external operation-owned host.
++/// The bool distinguishes a CSS generic keyword from a quoted literal family.
++pub fn font_families_for_host(value: &str) -> Option<Vec<(String, bool)>> {
++    let parsed = parse_css_font_stack(value)?;
++    Some(parsed.families.iter().enumerate().map(|(index, family)|
++        (family.clone(), parsed.generic_families.contains_key(&index))).collect())
++}
++
++pub fn font_weight_for_host(value: &str, inherited: u16) -> Option<u16> {
++    resolve_css_font_weight(value, inherited)
+ }
+ 
+ pub(crate) fn parse_css_font_stack(value: &str) -> Option<ParsedCssFontStack> {
+--- a/crates/merman-render/src/text/measure.rs
++++ b/crates/merman-render/src/text/measure.rs
+@@ -31,6 +31,16 @@
+ /// glyph advance; deleting them before shaping can change adjacent presentation selectors and
+ /// combining sequences. A selected discretionary break replaces only its final U+00AD with `-`.
+ pub trait TextMeasurer {
++    fn requires_prepared_svg_text(&self) -> bool { false }
++    fn record_prepared_svg_text(&self, _paint: &std::sync::Arc<super::PreparedSvgText>, _left:f64, _baseline:f64)
++        -> Result<(),crate::environment::HostTextMeasurementError> { Ok(()) }
++    /// Optional operation-owned final-line paint. A returned object supplies both
++    /// final bounds and paths; errors are terminal at the consuming SVG boundary.
++    fn prepare_svg_text(&self, _text: &str, _style: &TextStyle)
++        -> Result<Option<std::sync::Arc<super::PreparedSvgText>>, crate::environment::HostTextMeasurementError> {
++        Ok(None)
++    }
++
+     /// Reports whether the owning render operation has been cancelled.
+     ///
+     /// The measurement trait remains infallible for custom hosts. The routed operation measurer
+--- /dev/null
++++ b/crates/merman-render/src/text/prepared_paint.rs
+@@ -0,0 +1,149 @@
++//! Optional final-line geometry and paint from one host-owned font operation.
++//! No logical text is inferred from paths and no raw SVG markup is accepted.
++use std::fmt::{self, Write};
++use kurbo::{BezPath,Shape};
++
++#[derive(Debug, Clone)]
++pub enum SvgGlyphElement {
++    Move(f64, f64), Line(f64, f64), Quad(f64, f64, f64, f64),
++    Curve(f64, f64, f64, f64, f64, f64), Close,
++}
++impl SvgGlyphElement {
++    fn visit_points(&self,mut visit:impl FnMut(f64,f64)->bool)->bool {
++        match *self {
++            Self::Move(x,y)|Self::Line(x,y)=>visit(x,y),
++            Self::Quad(a,b,c,d)=>visit(a,b)&&visit(c,d),
++            Self::Curve(a,b,c,d,e,f)=>visit(a,b)&&visit(c,d)&&visit(e,f),
++            Self::Close=>true,
++        }
++    }
++    fn append(&self,path:&mut BezPath) {
++        match *self {
++            Self::Move(x,y)=>path.move_to((x,y)),Self::Line(x,y)=>path.line_to((x,y)),
++            Self::Quad(a,b,c,d)=>path.quad_to((a,b),(c,d)),
++            Self::Curve(a,b,c,d,e,f)=>path.curve_to((a,b),(c,d),(e,f)),Self::Close=>path.close_path(),
++        }
++    }
++    fn finite(&self) -> bool {
++        match *self {
++            Self::Move(x,y)|Self::Line(x,y)=>x.is_finite()&&y.is_finite(),
++            Self::Quad(a,b,c,d)=>[a,b,c,d].into_iter().all(f64::is_finite),
++            Self::Curve(a,b,c,d,e,f)=>[a,b,c,d,e,f].into_iter().all(f64::is_finite),
++            Self::Close=>true,
++        }
++    }
++    pub fn write_svg(&self, output:&mut impl Write)->fmt::Result {
++        match *self {
++            Self::Move(x,y)=>write!(output,"M{x} {y}"),
++            Self::Line(x,y)=>write!(output,"L{x} {y}"),
++            Self::Quad(a,b,c,d)=>write!(output,"Q{a} {b} {c} {d}"),
++            Self::Curve(a,b,c,d,e,f)=>write!(output,"C{a} {b} {c} {d} {e} {f}"),
++            Self::Close=>output.write_char('Z'),
++        }
++    }
++}
++#[derive(Debug, Clone)]
++pub struct PreparedSvgGlyph {
++    /// Points relative to the alphabetic baseline; paths use y-down font units.
++    pub x:f64, pub y:f64, pub scale:f64,
++    pub path:Vec<SvgGlyphElement>,
++}
++#[derive(Debug, Clone)]
++pub struct PreparedSvgText {
++    pub logical_text:String,
++    /// Opaque identity retained by the provider for the exact font/run/paint receipt.
++    /// It does not by itself certify visible-label semantic correspondence.
++    pub binding_id:String,
++    pub advance:f64,
++    /// Actual ink bounds relative to the alphabetic baseline, including overhang.
++    /// Empty ink has a zero rectangle; spacing advance remains separate.
++    pub ink_left:f64, pub ink_top:f64, pub ink_right:f64, pub ink_bottom:f64,
++    /// Provider's explicit offset from the line-box middle to its baseline.
++    pub baseline_from_middle:f64,
++    pub glyphs:Vec<PreparedSvgGlyph>,
++}
++impl PreparedSvgText {
++    /// Check every actual emitted control/end point after glyph scale/position.
++    /// Consumers additionally check their outer placement/ancestor transform.
++    pub fn every_positioned_point(&self,mut visit:impl FnMut(f64,f64)->bool)->bool {
++        self.glyphs.iter().all(|glyph|glyph.path.iter().all(|element|element.visit_points(|x,y| {
++            let x=glyph.x+x*glyph.scale;let y=glyph.y+y*glyph.scale;
++            x.is_finite()&&y.is_finite()&&visit(x,y)
++        })))
++    }
++    fn computed_ink_bounds(&self)->Option<[f64;4]> {
++        if !self.every_positioned_point(|_,_|true){return None;}
++        let mut ink:Option<[f64;4]>=None;
++        for glyph in &self.glyphs {
++            if glyph.path.is_empty(){continue;}
++            if !matches!(glyph.path.first(),Some(SvgGlyphElement::Move(..))){return None;}
++            let mut path=BezPath::new();for element in &glyph.path {element.append(&mut path);}
++            let bounds=path.bounding_box();
++            let next=[glyph.x+bounds.x0*glyph.scale,glyph.y+bounds.y0*glyph.scale,
++                glyph.x+bounds.x1*glyph.scale,glyph.y+bounds.y1*glyph.scale];
++            if !next.into_iter().all(f64::is_finite){return None;}
++            ink=Some(match ink {None=>next,Some(old)=>[old[0].min(next[0]),old[1].min(next[1]),old[2].max(next[2]),old[3].max(next[3])]});
++        }
++        Some(ink.unwrap_or([0.0;4]))
++    }
++    pub fn valid_for(&self,text:&str)->bool {
++        self.logical_text==text&&!self.binding_id.is_empty()
++            &&[self.advance,self.ink_left,self.ink_top,self.ink_right,self.ink_bottom,self.baseline_from_middle].into_iter().all(f64::is_finite)
++            &&self.advance>=0.0&&self.ink_right>=self.ink_left&&self.ink_bottom>=self.ink_top
++            &&self.glyphs.iter().all(|glyph|glyph.x.is_finite()&&glyph.y.is_finite()
++                &&glyph.scale.is_finite()&&glyph.scale>0.0&&glyph.path.iter().all(SvgGlyphElement::finite))
++            &&self.computed_ink_bounds()==Some([self.ink_left,self.ink_top,self.ink_right,self.ink_bottom])
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::text::{TextMeasurer,TextMetrics,TextStyle};
++    use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
++    #[test]
++    fn zero_ink_spacing_preserves_advance_and_source() {
++        let paint=PreparedSvgText {logical_text:" ".into(),binding_id:"owned".into(),advance:4.0,
++            ink_left:0.0,ink_top:0.0,ink_right:0.0,ink_bottom:0.0,baseline_from_middle:3.0,
++            glyphs:vec![PreparedSvgGlyph{x:0.0,y:0.0,scale:0.01,path:vec![]}]};
++        assert!(paint.valid_for(" "));assert!(!paint.valid_for(""));assert_eq!(paint.advance,4.0);
++    }
++    #[test]
++    fn path_projection_uses_explicit_commands_and_rejects_nonfinite_geometry() {
++        let path=[SvgGlyphElement::Move(1.0,2.0),SvgGlyphElement::Quad(3.0,4.0,5.0,6.0),SvgGlyphElement::Close];
++        let mut d=String::new();for element in path {element.write_svg(&mut d).unwrap();}
++        assert_eq!(d,"M1 2Q3 4 5 6Z");assert!(!SvgGlyphElement::Line(f64::NAN,0.0).finite());
++    }
++    #[test]
++    fn rejects_transform_overflow_and_inconsistent_claimed_ink() {
++        let mut paint=PreparedSvgText {logical_text:"x".into(),binding_id:"owned".into(),advance:2.0,
++            ink_left:0.0,ink_top:0.0,ink_right:2.0,ink_bottom:1.0,baseline_from_middle:0.0,
++            glyphs:vec![PreparedSvgGlyph{x:0.0,y:0.0,scale:1.0,path:vec![SvgGlyphElement::Move(0.0,0.0),SvgGlyphElement::Line(2.0,1.0)]}]};
++        assert!(paint.valid_for("x"));paint.ink_right=1.0;assert!(!paint.valid_for("x"));
++        paint.ink_right=2.0;paint.glyphs[0].scale=f64::MAX;assert!(!paint.valid_for("x"));
++        paint.glyphs[0].scale=1.0;
++        assert!(!paint.every_positioned_point(|x,y|(x*f64::MAX).is_finite()&&y.is_finite()));
++    }
++    #[test]
++    fn uniform_lowering_reuses_one_prepared_object_for_bounds_and_paths() {
++        struct Host {prepared:Arc<PreparedSvgText>,calls:AtomicUsize}
++        impl TextMeasurer for Host {
++            fn measure(&self,_:&str,_:&TextStyle)->TextMetrics {TextMetrics{width:20.0,height:10.0,line_count:1}}
++            fn prepare_svg_text(&self,text:&str,_:&TextStyle)
++                ->Result<Option<Arc<PreparedSvgText>>,crate::environment::HostTextMeasurementError> {
++                assert_eq!(text,"Alpha");self.calls.fetch_add(1,Ordering::SeqCst);
++                Ok(Some(Arc::clone(&self.prepared)))
++            }
++        }
++        let host=Host {prepared:Arc::new(PreparedSvgText {logical_text:"Alpha".into(),binding_id:"owned-final-line".into(),advance:20.0,
++            ink_left:-1.0,ink_top:-8.0,ink_right:21.0,ink_bottom:2.0,baseline_from_middle:3.0,
++            glyphs:vec![PreparedSvgGlyph{x:0.0,y:0.0,scale:1.0,path:vec![SvgGlyphElement::Move(-1.0,-8.0),SvgGlyphElement::Line(21.0,2.0)]}]}),
++            calls:AtomicUsize::new(0)};
++        let input=r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="80" height="24"><div xmlns="http://www.w3.org/1999/xhtml" style="white-space:nowrap">Alpha</div></foreignObject></svg>"#;
++        let output=crate::svg::foreign_object_label_fallback_svg_text(input,&host);
++        assert_eq!(host.calls.load(Ordering::SeqCst),1);
++        assert!(output.contains("<path d=\"M-1 -8L21 2\""));
++        assert!(!output.contains("<text "));
++        assert_eq!(host.prepared.logical_text,"Alpha");
++    }
++}
+--- a/crates/merman-render/src/text.rs
++++ b/crates/merman-render/src/text.rs
+@@ -9,6 +9,7 @@
+ mod markdown;
+ mod markdown_label;
+ mod measure;
++mod prepared_paint;
+ mod metrics;
+ mod svg_metrics;
+ mod types;
+@@ -36,6 +37,8 @@
+     mermaid_xhtml_label_plain_text, mermaid_xhtml_label_text_content,
+ };
+ pub use measure::TextMeasurer;
++pub use prepared_paint::{PreparedSvgText, PreparedSvgGlyph, SvgGlyphElement};
++pub use css_font::{font_families_for_host, font_weight_for_host};
+ pub(crate) use measure::{
+     MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX, measure_mermaid_text_dimensions,
+     measure_mermaid_text_dimensions_with_checkpoint,
+diff --git a/crates/merman-render/src/svg/pipeline/mod.rs b/crates/merman-render/src/svg/pipeline/mod.rs
+--- a/crates/merman-render/src/svg/pipeline/mod.rs
++++ b/crates/merman-render/src/svg/pipeline/mod.rs
+@@ -1,7 +1,7 @@
+ mod builtin;
+ mod context;
+ mod embedding;
+-mod final_validation;
++pub(super) mod final_validation;
+ mod policy;
+ mod preset;
+ mod resource_closure;

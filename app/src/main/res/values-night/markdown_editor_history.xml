@@ -1,0 +1,5 @@
+<resources>
+    <style name="AllDocMarkdownHistoryEditText" parent="android:style/Widget.Material.EditText">
+        <item name="android:allowUndo">false</item>
+    </style>
+</resources>

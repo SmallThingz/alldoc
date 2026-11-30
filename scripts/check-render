@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Qualify the canonical renderer with one reusable target and current output log."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import subprocess
+import sys
+import tomllib
+import traceback
+
+ROOT = Path(__file__).resolve().parent.parent
+CACHE = ROOT / 'build/native/render'
+FOCUSED = [
+    'chart::tests::scatter_x_is_a_value_scale_over_all_series',
+    'chart::resolved_axis_tests::scatter_extent_includes_missing_x_fallback_and_finite_extremes',
+    'tests::a_background_is_laid_over_white',
+    'tests::a_text_gradient_starts_over_on_every_line',
+    'tests::east_asian_vertical_text_stands_ideographs_upright',
+    'tests::metafile_symbol_text_draws_a_bullet_not_a_box',
+]
+
+def run(command, label, env):
+    print('STAGE '+label, flush=True)
+    subprocess.run(command, cwd=ROOT, env=env, stderr=subprocess.STDOUT, check=True)
+
+def test_workspace_manifest(vendor):
+    if vendor == ROOT / 'native/render/vendor/craft-libs':
+        # Proof-only workspace; retain exact bytes without a raster override.
+        return (vendor / 'Cargo.toml').read_bytes()
+    text = (vendor / 'Cargo.toml').read_text()
+    core = ROOT / 'native/render/core/Cargo.toml'
+    override = tomllib.loads(core.read_text())['patch']['crates-io']['vello_common']
+    if set(override) != {'path', 'version'}:
+        raise RuntimeError('Review changed production vello_common override')
+    existing = tomllib.loads(text).get('patch', {}).get('crates-io', {})
+    if 'vello_common' in existing:
+        raise RuntimeError('Review conflicting engine vello_common override')
+    path = (core.parent / override['path']).resolve(strict=True)
+    entry = 'vello_common = { path = ' + json.dumps(str(path)) + ', version = ' + json.dumps(override['version']) + ' }\n'
+    section = '[patch.crates-io]\n'
+    # Engine tests must use the same raster fixes as the shipped core. Retain
+    # other engine overrides, including dependencies of their own dev tests.
+    if section in text:
+        text = text.replace(section, section + entry, 1)
+    else:
+        text = text.rstrip() + '\n\n' + section + entry
+    return text.encode()
+
+
+def linked_workspace(engine):
+    vendor = ROOT / 'native/render/vendor' / engine
+    workspace = CACHE / 'tests' / engine
+    manifest = test_workspace_manifest(vendor)
+    members = {item.name: item for item in vendor.iterdir() if item.name != 'Cargo.lock'}
+    if workspace.parent.is_symlink():
+        raise RuntimeError('Unexpected test workspace parent: '+str(workspace.parent))
+    alias = workspace.is_symlink()
+    if alias:
+        # Older checks shared the whole Word/proof projections. Replace only
+        # these exact cache aliases; never write test manifests through them.
+        if engine not in ('wordcraft', 'craft-libs') or workspace.readlink() != vendor:
+            raise RuntimeError('Unexpected test workspace alias: '+str(workspace))
+    elif workspace.exists():
+        if not workspace.is_dir():
+            raise RuntimeError('Unexpected test workspace root: '+str(workspace))
+        # Validate every existing entry before refreshing any generated file.
+        for destination in workspace.iterdir():
+            if destination.name in ('Cargo.toml', 'Cargo.lock'):
+                if destination.is_symlink() or not destination.is_file() or destination.stat().st_nlink != 1:
+                    raise RuntimeError('Unexpected test workspace file: '+str(destination))
+            elif (destination.name not in members or not destination.is_symlink()
+                  or destination.readlink() != members[destination.name]):
+                raise RuntimeError('Unexpected test source link: '+str(destination))
+    if alias:
+        workspace.unlink()
+    workspace.mkdir(parents=True, exist_ok=True)
+    for name, item in members.items():
+        destination = workspace / name
+        if name == 'Cargo.toml':
+            if not destination.exists() or destination.read_bytes() != manifest:
+                destination.write_bytes(manifest)
+        elif not destination.is_symlink():
+            destination.symlink_to(item, target_is_directory=item.is_dir())
+    return workspace / 'Cargo.toml'
+
+def shared_link(name, source):
+    destination = CACHE / 'tests' / name
+    if not destination.exists():
+        destination.symlink_to(source, target_is_directory=True)
+    elif not destination.is_symlink() or destination.resolve() != source:
+        raise RuntimeError('Unexpected shared test dependency: '+str(destination))
+
+def compile_tests(manifest, packages, env, features=None):
+    if not manifest.with_name('Cargo.lock').exists():
+        run(['cargo', 'generate-lockfile', '--offline', '--manifest-path', str(manifest)], 'test-lock', env)
+    command = ['cargo', 'test', '--locked', '--manifest-path', str(manifest)]
+    for package in packages:
+        command += ['-p', package]
+    if features:
+        command += ['--features', features]
+    command += ['--lib', '--no-run', '--message-format=json']
+    print('STAGE compile '+','.join(packages), flush=True)
+    child = subprocess.Popen(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    binaries = {}
+    for line in child.stdout:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            print(line, end='', flush=True)
+            continue
+        if event.get('reason') == 'compiler-message':
+            print(event['message'].get('rendered', ''), end='', flush=True)
+        if event.get('reason') == 'compiler-artifact' and event.get('executable') and event['profile']['test']:
+            binaries[event['target']['name']] = event['executable']
+    code = child.wait()
+    if code:
+        raise subprocess.CalledProcessError(code, command)
+    assert all(package.replace('-', '_') in binaries for package in packages), binaries
+    return binaries
+
+def test(binary, selector, env, exact=False, ignored=False, include_ignored=False, serial=False):
+    command = [binary] + ([selector] if selector else []) + ['--nocapture', '--color', 'never']
+    if serial: command += ['--test-threads=1']
+    if exact: command += ['--exact']
+    if ignored: command += ['--ignored']
+    if include_ignored: command += ['--include-ignored']
+    print('STAGE '+(selector or 'core-tests'), flush=True)
+    result = subprocess.run(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(result.stdout, end='', flush=True)
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, command)
+    summary = re.search(r'test result: ok\. (\d+) passed; 0 failed;', result.stdout)
+    assert summary and int(summary[1]) > 0, 'Selector executed no passing tests: '+selector
+    if exact: assert int(summary[1]) == 1, selector
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--arm64', action='store_true')
+    parser.add_argument('--cache-checks', action='store_true', help='qualify adopted shaping cache and benchmark ALLDOC_GRID_FIXTURE')
+    parser.add_argument('--include-corpus', action='store_true', help='run ignored Core cases using existing ALLDOC_GRID_FIXTURE and ALLDOC_PPTX_FIXTURE')
+    args = parser.parse_args()
+    run([sys.executable, str(ROOT / 'scripts/workspace-storage.py')], 'storage', os.environ.copy())
+    CACHE.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, CARGO_TARGET_DIR=str(CACHE / 'target'))
+    env.setdefault('CARGO_INCREMENTAL', '0')
+    # Set CARGO_PROFILE_TEST_DEBUG=2 explicitly when debugging a fixture.
+    env.setdefault('CARGO_PROFILE_TEST_DEBUG', '0')
+    for key in ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CRAFT_FONTS_DIR', 'CRAFT_FONTS_REQUIRED', 'CRAFT_HOST_TEST_NOTO_CJK']:
+        env.pop(key, None)
+    if args.include_corpus:
+        for key in ['ALLDOC_GRID_FIXTURE', 'ALLDOC_PPTX_FIXTURE']:
+            if not Path(env.get(key, '')).is_file():
+                parser.error('--include-corpus requires existing '+key)
+    run([sys.executable, 'native/render/build.py', '--prepare-only'], 'projection', env)
+    with (CACHE / 'build.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (CACHE / 'tests').mkdir(parents=True, exist_ok=True)
+        shared_link('office-fonts', ROOT / 'native/render/office-fonts')
+        proof = ROOT / 'native/render/vendor/craft-libs'
+        if proof.is_dir():
+            linked_workspace('craft-libs')
+        linked_workspace('wordcraft')
+        manifest = linked_workspace('deckcraft')
+        fonts = CACHE / 'host-fonts/fonts'
+        fonts.mkdir(parents=True, exist_ok=True)
+        text = ('DejaVu Sans | Regular | /usr/share/fonts/TTF/DejaVuSans.ttf | Latn,Zsym | existing system input; host test only\n'
+                'Noto Sans CJK JP | Regular | /usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc | Hani,Jpan,Hans | OFL-1.1 | /usr/share/licenses/noto-fonts-cjk/LICENSE | noto-fonts-cjk 20240730-1 | https://github.com/notofonts/noto-cjk\n')
+        font_manifest = fonts / 'manifest.txt'
+        if not font_manifest.exists() or font_manifest.read_text() != text:
+            font_manifest.write_text(text)
+        hostenv = dict(env, CRAFT_HOST_TEST_NOTO_CJK='1', CRAFT_FONTS_DIR=str(fonts.parent))
+        deck = compile_tests(manifest, ['deckcraft-render'], hostenv)['deckcraft_render']
+        for selector in FOCUSED:
+            test(deck, selector, hostenv, exact=True)
+        if args.cache_checks:
+            grid = compile_tests(linked_workspace('gridcraft'), ['gridcraft-pdf', 'gridcraft-engine'], env, 'gridcraft-pdf/raster,gridcraft-engine/raster')
+            pdf, engine = grid['gridcraft_pdf'], grid['gridcraft_engine']
+            for selector in ['raster::text_cache::tests', 'cached_normalized_products_keep_original_size_scale_and_failure_guards']:
+                test(pdf, selector, env)
+            # These two tests mutate the process-global font policy/database.
+            test(pdf, 'text_cache_process_font', env, ignored=True, serial=True)
+            test(engine, 'worksheet_text_reuse_keeps_each_direct_viewport_pixel_identical', env)
+            test(engine, 'benchmark_worksheet_primary_shape_reuse', env, ignored=True)
+            fixture = Path(env.get('ALLDOC_GRID_FIXTURE', ''))
+            if not fixture.is_file():
+                raise RuntimeError('Actual XLSX benchmark requires existing ALLDOC_GRID_FIXTURE')
+            print('XLSX fixture '+str(fixture)+' SHA256='+hashlib.sha256(fixture.read_bytes()).hexdigest(), flush=True)
+            test(engine, 'benchmark_actual_xlsx_primary_shape_reuse', env, ignored=True)
+        core = compile_tests(ROOT / 'native/render/core/Cargo.toml', ['alldoc_render'], env)['alldoc_render']
+        # Core render/text requests share RENDER_LOCK; their reader deadline starts
+        # before lock acquisition. Concurrent fixtures would change that contract.
+        test(core, None, env, include_ignored=args.include_corpus, serial=True)
+        if not args.include_corpus and Path(env.get('ALLDOC_GRID_FIXTURE', '')).is_file():
+            test(core, 'sheets::tests::stress_pinned_workbook_first_chart_and_far_sheet', env, exact=True, ignored=True)
+    if args.arm64:
+        run([sys.executable, 'native/render/build.py', '--abis', 'arm64-v8a'], 'arm64', env)
+    print('Requested checks passed; precision failures in native/render/QUALIFICATION.md remain unresolved.', flush=True)
+
+if __name__ == '__main__':
+    code = 1
+    try:
+        main()
+        code = 0
+    except SystemExit as error:
+        code = error.code if isinstance(error.code, int) else 1
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        print('CHECK_RENDER_MAX_CHILD_RSS_KIB='+str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss), flush=True)
+        print('CHECK_RENDER_EXIT='+str(code), flush=True)
+    sys.exit(code)

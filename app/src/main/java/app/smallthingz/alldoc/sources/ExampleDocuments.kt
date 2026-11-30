@@ -25,7 +25,7 @@ object ExampleDocuments {
     private const val MAX_TOTAL_BYTES = 4 * 1024 * 1024L
     private val lock = ReentrantLock()
     private val idPattern = Regex("[a-z0-9][a-z0-9-]{0,63}")
-    private val assetPattern = Regex("examples/(office|text)/[A-Za-z0-9][A-Za-z0-9._ -]{0,100}")
+    private val assetPattern = Regex("examples/(office|text|diagrams)/[A-Za-z0-9][A-Za-z0-9._ -]{0,100}")
     private val hashPattern = Regex("[a-f0-9]{64}")
     @Volatile private var catalog: List<ExampleDocument>? = null
 
@@ -81,6 +81,8 @@ object ExampleDocuments {
             val sizes = examples.associate { it.name to it.bytes }
             directory.listFiles()?.forEach { file ->
                 signal.throwIfCanceled()
+                // Earlier catalogs materialized this Word template. Existing recents may still own its URI.
+                if (file.name == "office-guide.dot") return@forEach
                 if (sizes[file.name] != file.length() && !file.delete()) throw IOException("Cannot clean example storage.")
             }
             val target = File(directory, example.name)

@@ -1,0 +1,222 @@
+--- a/crates/merman-render/src/family.rs
++++ b/crates/merman-render/src/family.rs
+@@ -3908,6 +3908,11 @@
+         self.style_report.family_id()
+     }
+ 
++    /// Measurement provenance recorded by the session that emitted this SVG.
++    pub fn text_measurement_report(&self) -> crate::environment::TextMeasurementReport {
++        self.session.text_measurement_report()
++    }
++
+     /// Returns the SVG bytes without materializing a completion report.
+     pub fn into_string(self) -> String {
+         self.artifact.into_string()
+--- a/crates/merman/src/render/document.rs
++++ b/crates/merman/src/render/document.rs
+@@ -516,6 +516,12 @@
+     }
+ }
+ 
++pub(super) fn has_verified_prepared_math(svg: &merman_render::svg::StandaloneSvgArtifact) -> bool {
++    svg.as_resvg_compatible()
++        .map(merman_render::__private::prepared_math_evidence)
++        .is_some_and(|proof| proof.expected_occurrence_count() != 0 && proof.terminal_proof_complete())
++}
++
+ pub(super) fn finish_standalone_svg_target(
+     svg: merman_render::svg::StandaloneSvgArtifact,
+     family: merman_render::family::FamilyRenderReport,
+@@ -528,9 +534,7 @@
+     let admission = standalone_svg_admission(&svg, &evidence);
+     crate::operation_runner::checkpoint(control, merman_model::OperationPhase::Postprocess)?;
+     enforce_portability_requirement(&evidence, &admission)?;
+-    let verified_prepared_math = svg.as_resvg_compatible()
+-        .map(merman_render::__private::prepared_math_evidence)
+-        .is_some_and(|proof| proof.expected_occurrence_count() != 0 && proof.terminal_proof_complete());
++    let verified_prepared_math = has_verified_prepared_math(&svg);
+     Ok(SvgOutput {
+         layout_adaptation,
+         verified_prepared_math,
+--- a/crates/merman/src/render.rs
++++ b/crates/merman/src/render.rs
+@@ -91,6 +91,15 @@
+ pub use prepared::{PrepareSourceRequest, PreparedSource};
+ #[cfg(feature = "presentation")]
+ use std::sync::OnceLock;
++
++/// Finalized SVG and the evidence needed for font and prepared-math selection in a reader.
++#[cfg(feature = "svg")]
++#[derive(Debug)]
++pub struct ReaderSvgOutput {
++    pub svg: String,
++    pub measurement: crate::svg::TextMeasurementReport,
++    pub verified_prepared_math: bool,
++}
+ 
+ /// Successful SVG layout inspection output.
+ #[cfg(feature = "svg")]
+@@ -1331,6 +1340,19 @@
+         render_svg_target(self, request)
+     }
+ 
++    /// Renders and admits the same standalone SVG, retaining its measurement and math evidence.
++    #[cfg(feature = "svg")]
++    pub fn render_svg_for_reader(self, request: SvgRequest) -> Result<ReaderSvgOutput, RenderError> {
++        let RenderTarget::Svg(request) = self.admit_target(RenderTarget::Svg(request))? else {
++            unreachable!("SVG admission retains its target");
++        };
++        project_standalone_svg(self, request, |finalized| ReaderSvgOutput {
++            measurement: finalized.text_measurement_report(),
++            verified_prepared_math: document::has_verified_prepared_math(finalized.artifact()),
++            svg: finalized.into_string(),
++        })
++    }
++
+     /// Consumes this operation-owned presentation artifact into one typed output target.
+     pub fn render(self, target: RenderTarget) -> Result<RenderOutput, RenderError> {
+         let target = self.admit_target(target)?;
+@@ -1444,6 +1466,15 @@
+     semantic: PresentationArtifact,
+     request: SvgRequest,
+ ) -> Result<String, RenderError> {
++    project_standalone_svg(semantic, request, |finalized| finalized.into_string())
++}
++
++#[cfg(feature = "svg")]
++fn project_standalone_svg<T>(
++    semantic: PresentationArtifact,
++    request: SvgRequest,
++    project: impl FnOnce(merman_render::family::RenderedStandaloneSvg) -> T,
++) -> Result<T, RenderError> {
+     #[cfg(feature = "native-fonts")]
+     request.environment.check_native_fonts()?;
+     let (rendered, operation) = prepare_rendered_family_svg(semantic, &request)?;
+@@ -1452,28 +1483,28 @@
+         request.pipeline.as_ref(),
+     )
+     .map_err(RenderError::from)?;
+-    let result = finish_standalone_svg_data(
+-        finalized,
++    let result = admit_standalone_svg_data(
++        &finalized,
+         request.environment.theme_portability_requirement(),
+         &operation.control,
+-    );
++    ).map(|()| project(finalized));
+     #[cfg(feature = "native-fonts")]
+     request.environment.check_native_fonts()?;
+     result
+ }
+ 
+ #[cfg(feature = "svg")]
+-fn finish_standalone_svg_data(
+-    finalized: merman_render::family::RenderedStandaloneSvg,
++fn admit_standalone_svg_data(
++    finalized: &merman_render::family::RenderedStandaloneSvg,
+     requirement: merman_render::diagram_theme::ThemePortabilityRequirement,
+     control: &OperationControl,
+-) -> Result<String, RenderError> {
++) -> Result<(), RenderError> {
+     crate::operation_runner::checkpoint(control, OperationPhase::Postprocess)?;
+     let admission = if requirement
+         == merman_render::diagram_theme::ThemePortabilityRequirement::RequirePortable
+     {
+         let (root, family, host_measurements) =
+-            merman_render::__private::standalone_admission_summary(&finalized);
++            merman_render::__private::standalone_admission_summary(finalized);
+         let theme_evidence = evidence::theme_evidence_from_summaries(root, family);
+         Some(target_admission::standalone_svg_admission_from_summary(
+             finalized.artifact(),
+@@ -1488,7 +1519,7 @@
+     if let Some(admission) = admission {
+         target_admission::enforce_required_portability(&admission)?;
+     }
+-    Ok(finalized.into_string())
++    Ok(())
+ }
+ 
+ #[cfg(feature = "svg")]
+--- a/crates/merman/tests/render_operation.rs
++++ b/crates/merman/tests/render_operation.rs
+@@ -1348,6 +1348,50 @@
+     );
+ }
+ 
++#[cfg(all(feature = "svg", feature = "math", feature = "diagram-flowchart"))]
++#[test]
++fn reader_svg_keeps_the_svg_measurements_and_prepared_math_proof() {
++    let identity = merman::svg::TextMeasurementProfileIdentity::new(
++        merman::svg::MeasurementProfileId::new("merman.test-reader-host").unwrap(), "1",
++    ).unwrap();
++    let host = merman::svg::TextMeasurementPolicy::host_display(
++        identity, Arc::new(FixedHostTextMeasurer), merman::svg::TextMeasurementPhase::ALL,
++    );
++    for (source, math) in [("flowchart TD\nA[Alpha] --> B[Beta]", false), ("flowchart TD\nA[$$x^2$$]", true)] {
++        let mut environment = merman::SvgEnvironment::deterministic().with_compiled_math_renderer();
++        if !math {
++            environment = environment.with_text_measurement_policy(host.clone());
++        }
++        let request = merman::SvgRequest { environment, pipeline: Some(merman::svg::SvgPipeline::resvg_safe()), ..Default::default() };
++        let prepare = || Renderer::new().prepare_presentation(source, OperationControl::new()).unwrap().unwrap();
++        let full = prepare().render_svg(request.clone()).unwrap().unwrap();
++        let reader = prepare().render_svg_for_reader(request).unwrap();
++        assert_eq!(reader.svg, full.svg());
++        if !math {
++            assert!(reader.measurement.entries().iter().any(|entry| entry.count() > 0
++                && entry.provenance().source == merman::svg::TextMeasurementSource::Host));
++        }
++        assert_eq!(&reader.measurement, full.evidence().measurement());
++        assert_eq!(reader.verified_prepared_math, full.has_verified_prepared_math());
++        assert_eq!(reader.verified_prepared_math, math);
++    }
++}
++
++#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
++#[test]
++fn reader_svg_honors_cancellation_before_strict_target_admission() {
++    let control = OperationControl::new();
++    let artifact = Renderer::new().prepare_presentation("flowchart TD\nA --> B", control.clone()).unwrap().unwrap();
++    control.cancel();
++    let request = merman::SvgRequest {
++        environment: merman::SvgEnvironment::deterministic()
++            .with_theme_portability_requirement(merman::svg::ThemePortabilityRequirement::RequirePortable),
++        ..merman::SvgRequest::default()
++    };
++    let error = artifact.render_svg_for_reader(request).unwrap_err();
++    assert!(matches!(error, RenderError::Cancelled(cancelled) if cancelled.reason == merman::CancelReason::Requested));
++}
++
+ #[cfg(feature = "svg")]
+ #[test]
+ fn require_portable_svg_target_rejects_actual_host_display_measurements() {
+@@ -1379,6 +1423,11 @@
+                 .with_theme(flowchart_paint_theme()),
+         )
+         .expect_err("strict SVG admission must reject actual host measurement provenance");
++    let RenderOutput::Presentation(Some(artifact)) = Renderer::new()
++        .render(RenderRequest::presentation(SOURCE, OperationControl::new()).with_theme(flowchart_paint_theme()))
++        .unwrap() else { panic!("expected a prepared flowchart") };
++    let reader_error = artifact.render_svg_for_reader(request.clone()).unwrap_err();
++    let RenderError::TargetAdmission(reader_error) = reader_error else { panic!("expected strict reader rejection") };
+     let data_error = Renderer::new()
+         .render_svg_data(
+             RenderRequest::svg(SOURCE, OperationControl::new(), request)
+@@ -1392,6 +1441,7 @@
+         panic!("strict SVG rejection must retain target evidence: {error}");
+     };
+     assert_eq!(data_error.receipt(), error.receipt());
++    assert_eq!(reader_error.receipt(), error.receipt());
+     assert_eq!(
+         error.receipt().artifact_kind(),
+         merman::RenderArtifactKind::Svg
+@@ -1433,6 +1483,9 @@
+         output.admission().status(),
+         merman::TargetAdmissionStatus::Portable
+     );
++    let reader = renderer.prepare_presentation("classDiagram\ndirection TB\n", OperationControl::new()).unwrap().unwrap()
++        .render_svg_for_reader(request.clone()).unwrap();
++    assert_eq!(reader.svg, output.svg());
+     let data = renderer
+         .render_svg_data(RenderRequest::svg(
+             "classDiagram\ndirection TB\n",

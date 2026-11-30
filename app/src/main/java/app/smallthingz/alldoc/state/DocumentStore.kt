@@ -21,7 +21,7 @@ import java.util.Locale
 class DocumentStore(context: Context, name: String = "documents.db", private val maxEntries: Int = MAX_ENTRIES,
     private val clock: () -> Long = System::currentTimeMillis) : Closeable {
     init { require(maxEntries in 1..MAX_ENTRIES) }
-    private val helper = object : SQLiteOpenHelper(context.applicationContext, name, null, 8,
+    private val helper = object : SQLiteOpenHelper(context.applicationContext, name, null, 12,
         DatabaseErrorHandler { throw SQLiteDatabaseCorruptException("Saved document state is damaged; the database was preserved.") }) {
         override fun onConfigure(db: SQLiteDatabase) {
             db.rawQuery("PRAGMA journal_mode=TRUNCATE", null).use { check(it.moveToFirst()) }
@@ -48,8 +48,15 @@ class DocumentStore(context: Context, name: String = "documents.db", private val
                 paper_roughness INTEGER NOT NULL DEFAULT 0, sheet INTEGER NOT NULL DEFAULT -1,
                 sheet_x REAL NOT NULL DEFAULT 0, sheet_y REAL NOT NULL DEFAULT 0, sheet_zoom REAL NOT NULL DEFAULT 1,
                 text_zoom REAL NOT NULL DEFAULT 1, text_horizontal_offset INTEGER NOT NULL DEFAULT -1,
-                text_horizontal_fraction REAL NOT NULL DEFAULT 0) WITHOUT ROWID""")
+                text_horizontal_fraction REAL NOT NULL DEFAULT 0,
+                recent_revision INTEGER NOT NULL DEFAULT 0, recent_visible INTEGER NOT NULL DEFAULT 1 CHECK(recent_visible IN (0,1)),
+                paper_enabled INTEGER NOT NULL DEFAULT 0 CHECK(paper_enabled IN (0,1)),
+                tint_enabled INTEGER NOT NULL DEFAULT 0 CHECK(tint_enabled IN (0,1)),
+                fixed_page_format INTEGER CHECK(fixed_page_format IN (0,1)),
+                fixed_page_count INTEGER CHECK(fixed_page_count BETWEEN 1 AND 2147483647),
+                visible_page INTEGER CHECK(visible_page BETWEEN 0 AND 2147483647)) WITHOUT ROWID""")
             db.execSQL("CREATE INDEX documents_recency ON documents(opened DESC,hash DESC)")
+            db.execSQL("CREATE INDEX documents_visible_recency ON documents(recent_visible,opened DESC,hash DESC)")
             db.execSQL("CREATE TRIGGER document_insert AFTER INSERT ON documents BEGIN UPDATE ledger SET entries=entries+1 WHERE id=1; END")
             db.execSQL("CREATE TRIGGER document_delete AFTER DELETE ON documents BEGIN UPDATE ledger SET entries=entries-1 WHERE id=1; END")
             db.execSQL("CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, bytes INTEGER NOT NULL, count INTEGER NOT NULL, tree TEXT)")
@@ -75,27 +82,55 @@ class DocumentStore(context: Context, name: String = "documents.db", private val
                 db.execSQL("ALTER TABLE documents ADD COLUMN text_horizontal_offset INTEGER NOT NULL DEFAULT -1")
                 db.execSQL("ALTER TABLE documents ADD COLUMN text_horizontal_fraction REAL NOT NULL DEFAULT 0")
             }
+            if (oldVersion < 9) {
+                db.execSQL("ALTER TABLE documents ADD COLUMN recent_revision INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE documents ADD COLUMN recent_visible INTEGER NOT NULL DEFAULT 1 CHECK(recent_visible IN (0,1))")
+                db.execSQL("CREATE INDEX documents_visible_recency ON documents(recent_visible,opened DESC,hash DESC)")
+            }
+            if (oldVersion < 10) {
+                db.execSQL("ALTER TABLE documents ADD COLUMN paper_enabled INTEGER NOT NULL DEFAULT 0 CHECK(paper_enabled IN (0,1))")
+                db.execSQL("ALTER TABLE documents ADD COLUMN tint_enabled INTEGER NOT NULL DEFAULT 0 CHECK(tint_enabled IN (0,1))")
+                // Preserve legacy warm paper independently before replacing its old mode code.
+                db.execSQL("UPDATE documents SET paper_enabled=1,tint_enabled=1,appearance=5 WHERE appearance=2")
+            }
+            if (oldVersion < 11) {
+                db.execSQL("ALTER TABLE documents ADD COLUMN fixed_page_format INTEGER CHECK(fixed_page_format IN (0,1))")
+                db.execSQL("ALTER TABLE documents ADD COLUMN fixed_page_count INTEGER CHECK(fixed_page_count BETWEEN 1 AND 2147483647)")
+            }
+            if (oldVersion < 12) db.execSQL("ALTER TABLE documents ADD COLUMN visible_page INTEGER CHECK(visible_page BETWEEN 0 AND 2147483647)")
         }
         override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("Refusing destructive document-state downgrade")
     }.apply { setWriteAheadLoggingEnabled(false) }
 
     /** Opens update only metadata/recency. Existing reading preferences always win over initialState. */
-    @Synchronized fun open(hash: String, metadata: DocumentMetadata, initialState: DocumentState = DocumentState()): StoredDocument {
+    @Synchronized fun open(hash: String, metadata: DocumentMetadata, initialState: DocumentState = DocumentState(), addToRecents: Boolean = true): StoredDocument {
         val key = key(hash); val meta = metadata.checked()
         return transaction { db ->
+            val previous = read(db, key)
             val now = tick(db)
-            val values = stateValues(initialState.normalized()).apply {
-                put("hash", key.bytes); put("title", meta.title); put("mime", meta.mimeType); put("size", meta.sizeBytes)
-                put("source_uri", meta.sourceUri); put("import_uri", meta.importUri); put("opened", now)
+            if (previous == null) {
+                val values = stateValues(initialState.normalized()).apply {
+                    put("hash", key.bytes); put("title", meta.title); put("mime", meta.mimeType); put("size", meta.sizeBytes)
+                    put("source_uri", meta.sourceUri); put("import_uri", meta.importUri); put("opened", now)
+                    put("recent_revision", now); put("recent_visible", if (addToRecents) 1 else 0)
+                }
+                db.insertWithOnConflict("documents", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            } else {
+                val update = ContentValues().apply {
+                    put("title", meta.title); put("size", meta.sizeBytes); put("opened", now)
+                    if (addToRecents) { put("recent_revision", now); put("recent_visible", 1) }
+                    if (meta.mimeType != null) {
+                        put("mime", meta.mimeType)
+                        if (mimeIdentity(previous.metadata.mimeType) != mimeIdentity(meta.mimeType)) putNull("visible_page")
+                        if (FixedPageFormat.fromMime(previous.metadata.mimeType) != FixedPageFormat.fromMime(meta.mimeType)) {
+                            putNull("fixed_page_format"); putNull("fixed_page_count")
+                        }
+                    }
+                    if (meta.sourceUri != null) put("source_uri", meta.sourceUri)
+                    if (meta.importUri != null) put("import_uri", meta.importUri)
+                }
+                db.update("documents", update, key.where, null)
             }
-            db.insertWithOnConflict("documents", null, values, SQLiteDatabase.CONFLICT_IGNORE)
-            val update = ContentValues().apply {
-                put("title", meta.title); put("size", meta.sizeBytes); put("opened", now)
-                if (meta.mimeType != null) put("mime", meta.mimeType)
-                if (meta.sourceUri != null) put("source_uri", meta.sourceUri)
-                if (meta.importUri != null) put("import_uri", meta.importUri)
-            }
-            db.update("documents", update, key.where, null)
             val extra = scalar(db, "SELECT entries FROM ledger WHERE id=1") - maxEntries
             if (extra > 0) {
                 db.execSQL("DELETE FROM documents WHERE hash IN (SELECT hash FROM documents ORDER BY opened ASC,hash ASC LIMIT ?)", arrayOf(extra))
@@ -117,9 +152,51 @@ class DocumentStore(context: Context, name: String = "documents.db", private val
         }
     }
 
+    /** Records only a completed normal open; unknown/fallback observations clear a prior total.
+     * The caller passes zero for continuous, reflowable or sheet layouts. */
+    @Synchronized fun recordFixedPageTotal(hash: String, expectedOpenedAt: Long, parsedFormat: String,
+        mimeType: String, fidelity: String, pageCount: Int): Boolean {
+        val key = key(hash)
+        val total = FixedPageFormat.fromLayout(parsedFormat, mimeType, fidelity)?.takeIf { pageCount > 0 }
+            ?.let { FixedPageTotal(it, pageCount) }
+        return transaction { db ->
+            val old = read(db, key) ?: return@transaction false
+            if (old.lastOpenedAt != expectedOpenedAt || mimeIdentity(old.metadata.mimeType) != mimeIdentity(mimeType))
+                return@transaction false
+            if (old.fixedPageTotal != total) db.update("documents", ContentValues().apply {
+                if (total == null) { putNull("fixed_page_format"); putNull("fixed_page_count") }
+                else { put("fixed_page_format", total.format.code); put("fixed_page_count", total.count) }
+            }, key.where, null)
+            true
+        }
+    }
+
     @Synchronized fun rename(hash: String, title: String): Boolean {
         val key = key(hash); val name = title.checkedTitle()
         return transaction { db -> db.update("documents", ContentValues().apply { put("title", name) }, key.where, null) > 0 }
+    }
+
+    /** Changes only Recents membership. Viewport saves never invalidate this independent identity. */
+    @Synchronized fun dismissRecent(hash: String, expectedRevision: Long): RecentDismissal? {
+        val key = key(hash)
+        return transaction { db ->
+            val old = read(db, key) ?: return@transaction null
+            if (!old.recentVisible || old.recentRevision != expectedRevision) return@transaction null
+            val revision = tick(db)
+            db.update("documents", ContentValues().apply { put("recent_visible", 0); put("recent_revision", revision) }, key.where, null)
+            RecentDismissal(old.hash, revision, old.title, old.recentRevision)
+        }
+    }
+
+    /** A newer open, dismissal or Undo wins over a retained Undo action. Recency itself is unchanged. */
+    @Synchronized fun undoRecentDismissal(expected: RecentDismissal): Boolean {
+        val key = key(expected.hash)
+        return transaction { db ->
+            val old = read(db, key) ?: return@transaction false
+            if (old.recentVisible || old.recentRevision != expected.revision) return@transaction false
+            db.update("documents", ContentValues().apply { put("recent_visible", 1); put("recent_revision", tick(db)) }, key.where, null)
+            true
+        }
     }
 
     /** A bounded page of most recently used documents; never materializes the million-row catalog. */
@@ -141,7 +218,7 @@ class DocumentStore(context: Context, name: String = "documents.db", private val
             while (true) {
                 val anchor = if (opened == null) "" else " AND (opened,hash) < (?,X'$hash')"
                 val args = if (opened == null) arguments else arguments + arrayOf(opened.toString())
-                val exhausted = db.rawQuery("SELECT * FROM documents WHERE $candidates$anchor ORDER BY opened DESC,hash DESC LIMIT 128", args).use { cursor ->
+                val exhausted = db.rawQuery("SELECT * FROM documents WHERE recent_visible=1 AND ($candidates)$anchor ORDER BY opened DESC,hash DESC LIMIT 128", args).use { cursor ->
                     var count = 0
                     while (cursor.moveToNext()) {
                         count++
@@ -211,7 +288,17 @@ class DocumentStore(context: Context, name: String = "documents.db", private val
         DocumentMetadata(getString(1), nullString(2), getLong(3), nullString(4), nullString(5)),
         DocumentState(getInt(7), ViewportState(getFloat(8), getFloat(9), getFloat(10), getInt(11)),
             TextPosition(getInt(12), getFloat(13), getFloat(26), getInt(27), getFloat(28)), if (getInt(14) == 1) DocumentViewMode.TEXT else DocumentViewMode.PAGES,
-            ThemeSettings(readingMode(getInt(15)), ImageTreatment.fromCode(getInt(16)), getInt(21)), getInt(17) != 0, getFloat(18), getInt(19) != 0, getInt(20) != 0, SheetPosition(getInt(22), getDouble(23), getDouble(24), getFloat(25))).normalized(), getLong(6))
+            ThemeSettings(readingMode(getInt(15)), ImageTreatment.fromCode(getInt(16)), getInt(21), getInt(31) != 0, getInt(32) != 0), getInt(17) != 0, getFloat(18), getInt(19) != 0, getInt(20) != 0, SheetPosition(getInt(22), getDouble(23), getDouble(24), getFloat(25)),
+            visiblePage = if (isNull(35)) null else getInt(35)).normalized(), getLong(6), getLong(29), getInt(30) != 0, fixedPageTotal())
+
+    private fun Cursor.fixedPageTotal(): FixedPageTotal? {
+        if (getType(33) != Cursor.FIELD_TYPE_INTEGER || getType(34) != Cursor.FIELD_TYPE_INTEGER) return null
+        val code = getLong(33)
+        val format = FixedPageFormat.fromMime(nullString(2))?.takeIf { it.code.toLong() == code } ?: return null
+        val count = getLong(34).takeIf { it in 1..Int.MAX_VALUE.toLong() } ?: return null
+        return FixedPageTotal(format, count.toInt())
+    }
+    private fun mimeIdentity(value: String?): String? = value?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
 
     private data class Key(val hex: String, val bytes: ByteArray) { val where get() = "hash=X'$hex'" }
     private fun key(value: String): Key {
@@ -233,9 +320,12 @@ class DocumentStore(context: Context, name: String = "documents.db", private val
     private fun Cursor.nullString(index: Int): String? = if (isNull(index)) null else getString(index)
     private fun scalar(db: SQLiteDatabase, sql: String): Long = db.rawQuery(sql, null).use { check(it.moveToFirst()); it.getLong(0) }
     private fun stateValues(value: DocumentState) = ContentValues().apply {
+        put("visible_page", value.visiblePage)
         put("sheet", value.sheetPosition.sheet); put("sheet_x", value.sheetPosition.x)
         put("sheet_y", value.sheetPosition.y); put("sheet_zoom", value.sheetPosition.zoom)
         put("paper_roughness", value.appearance.paperRoughness)
+        put("paper_enabled", if (value.appearance.paper) 1 else 0)
+        put("tint_enabled", if (value.appearance.tint) 1 else 0)
         put("hide_margins", if (value.hideMargins) 1 else 0); put("page_fraction", value.pageFraction)
         put("horizontal_pages", if (value.horizontalPages) 1 else 0); put("notes_visible", if (value.notesVisible) 1 else 0)
         put("page", value.page); put("zoom", value.viewport.zoom); put("cx", value.viewport.centerX); put("cy", value.viewport.centerY)

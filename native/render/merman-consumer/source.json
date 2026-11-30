@@ -1,0 +1,139 @@
+{
+  "files": [
+    {
+      "bytes": 43095,
+      "path": "native/render/merman-consumer/Cargo.lock",
+      "sha256": "26d07b0ce9d11146fdab6d984cba498096ad1dfd5a47c571d3d98cc5a0474b28"
+    },
+    {
+      "bytes": 549,
+      "path": "native/render/merman-consumer/Cargo.toml",
+      "sha256": "a43a20517c75512a83ba1e818da0737b46686ec437746b96a7d9ce9f6d43690b"
+    },
+    {
+      "bytes": 64,
+      "path": "native/render/merman-consumer/retained/fixtures/class.mmd",
+      "sha256": "5f5ff2c4d995a20bb36f0fce71d901e58a6e26e9ab7e1f79ce166e7eae486170"
+    },
+    {
+      "bytes": 183,
+      "path": "native/render/merman-consumer/retained/fixtures/colored-flow.mmd",
+      "sha256": "ddc0b130b1c13aea6b912ee40e85793aa83a5926d5eefd0c906dbb7720b460f6"
+    },
+    {
+      "bytes": 101,
+      "path": "native/render/merman-consumer/retained/fixtures/grouped-flow.mmd",
+      "sha256": "b71aa38805c432d1a2e56e30949a3a60c262c71ef8e062d5e0b8e165295c0957"
+    },
+    {
+      "bytes": 95,
+      "path": "native/render/merman-consumer/retained/fixtures/native-math.mmd",
+      "sha256": "6c81087fa24007d5a5fc91c58a3ebeec1de6e4f32659172de5dd9c9e8cc856bb"
+    },
+    {
+      "bytes": 89,
+      "path": "native/render/merman-consumer/retained/fixtures/sequence.mmd",
+      "sha256": "957930a8d4f7eab2bf3dde9a2e9f8d5a77eeb1278d09ae7d09c78e633287e7c4"
+    },
+    {
+      "bytes": 15459,
+      "path": "native/render/merman-consumer/retained/tests/contract.rs",
+      "sha256": "0f4cafee2aef5ff93c42e18b084c2a326732a1381f37c3ed70675a7c947360a0"
+    },
+    {
+      "bytes": 31315,
+      "path": "native/render/merman-consumer/src/er_selection.rs",
+      "sha256": "8b90849311cf0f4daa6a70f15c4eb5393b342794515758c3f2b1d262a5e2ab4a"
+    },
+    {
+      "bytes": 18462,
+      "path": "native/render/merman-consumer/src/flow_inline_math.rs",
+      "sha256": "a37f0373e9e2d8ba37170961e4e9fe30312b7e2474e1b94e92b6fb118bf45d55"
+    },
+    {
+      "bytes": 27143,
+      "path": "native/render/merman-consumer/src/flow_selection.rs",
+      "sha256": "f59fa1a56a77e99ec9101ba860833c5b12d8fe45cf5912a698731db0d08f21f9"
+    },
+    {
+      "bytes": 20988,
+      "path": "native/render/merman-consumer/src/gantt_selection.rs",
+      "sha256": "051c74b2db08f14f6e458affab9740a011770a0d199084d61bdfcddace5272fe"
+    },
+    {
+      "bytes": 11463,
+      "path": "native/render/merman-consumer/src/kanban_selection.rs",
+      "sha256": "5e07cf98ed52610baff773e2f2950072ba7409cd8dd07d2ad6d6ee2c8f9c4baa"
+    },
+    {
+      "bytes": 130043,
+      "path": "native/render/merman-consumer/src/lib.rs",
+      "sha256": "7be08a4cf519c0cdd89913d3954b5e8e783eb37f518023cf0aa688cbd71dfd8f"
+    },
+    {
+      "bytes": 2760,
+      "path": "native/render/merman-consumer/src/main.rs",
+      "sha256": "b33b3f5fed863f47a9569a8698d1f54bb43159331b2ced6f90569db54eab0017"
+    },
+    {
+      "bytes": 21591,
+      "path": "native/render/merman-consumer/src/mindmap_frame_index.rs",
+      "sha256": "fc107a167bc0ba58aa7abf0450b280023dd07586bce24db8008469d857f24bfe"
+    },
+    {
+      "bytes": 36730,
+      "path": "native/render/merman-consumer/src/paint_receipts.rs",
+      "sha256": "0e5a9415a3a1793bf7bb9c5d848f9c3102dfa602923de4ec3a85af8ba2d43c86"
+    },
+    {
+      "bytes": 14631,
+      "path": "native/render/merman-consumer/src/pie_selection.rs",
+      "sha256": "9e5cb76e83d4dbd7f8304a3842241660e8935762b54c87c9c4b7e28a8d195ed8"
+    },
+    {
+      "bytes": 16296,
+      "path": "native/render/merman-consumer/src/state_selection.rs",
+      "sha256": "e1002e3a1c1ca87aaba57c3b081557e4dcbe2b6fc671ebcdb821022a0763025d"
+    },
+    {
+      "bytes": 20342,
+      "path": "native/render/merman-consumer/src/treemap_appearance.rs",
+      "sha256": "f663f8a050053aabaaa07fedfedf9df51e2868ec109d6763163193731e927530"
+    },
+    {
+      "bytes": 40524,
+      "path": "native/render/merman-consumer/src/usecase_selection.rs",
+      "sha256": "f21f5ad1dc0b311d2f7ea1d8040a2f3c9330c17b64565d1122c6c3855383e71a"
+    },
+    {
+      "bytes": 4580,
+      "path": "native/render/merman-consumer/tests/contract.rs",
+      "sha256": "8bc7b592dc258e393a74c572e87aadf10e9c9986856fce885b149a4053bb993e"
+    }
+  ],
+  "provenance": {
+    "measuredFontSourceProposal": {
+      "bytes": 31793,
+      "sha256": "88e79a709353d7a42441accba40845882506fa13985188600d01bad4c44cb1db"
+    },
+    "normalLockResolution": {
+      "addedPackageIdentities": 0,
+      "bytes": 35625,
+      "removedPackageIdentities": 0,
+      "sha256": "bb599c3cba1227f849f416b639401dd1076f257d32ac4df09dfe0ec7d1565082"
+    },
+    "originalConsumerClosure": {
+      "bytes": 4958,
+      "sha256": "9b3c781ba633cb7b6a768e7f9d97783d088af16c8c5933d75365c316ac7170c0"
+    },
+    "stableConsumerLock": {
+      "bytes": 43086,
+      "localPackageVersionReplacements": 15,
+      "sha256": "13951c9bd6bbe617599a57275763fde70915299637e8c2b0bc63d1136c3aa164",
+      "version": "0.10.0"
+    }
+  },
+  "runtimeCredit": "Source composition only; no compilation, tests or execution. Current lock resolution and qualification remain separate.",
+  "schema": 1,
+  "scope": "Maintained consumer sources and retained contracts after the selected measured-font source change. Original consumer closure remains historical provenance; current lib, direct local Cargo edge, paint_receipts and the actual normally resolved Cargo.lock are explicit current rows. No historical receipt is required for build execution."
+}

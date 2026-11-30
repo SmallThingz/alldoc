@@ -70,4 +70,53 @@ class RecentPreviewSourcesTest {
             } finally { recovered.image.recycle(); expected.image.recycle() }
         } finally { root.deleteRecursively() }
     }
+
+    @Test fun recoveryNormalizesMarkdownMimeAndRejectsObsoleteOrDifferentInterpretations() {
+        val context = ReaderPersistenceTest.ScopedContext(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            val file = File(context.root, "owned-interpretation.md").apply {
+                writeText("# Owned heading\n\n**Visible marker** and ordinary text.\n\n- First item\n- Second item\n")
+            }
+            val original = file.readBytes()
+            val hash = MessageDigest.getInstance("SHA-256").digest(original).toHexString()
+            val metadata = DocumentMetadata(file.name, " TEXT/MARKDOWN ; charset=utf-8 ", original.size.toLong(),
+                Uri.fromFile(file).toString())
+            val stored = StoredDocument(hash, metadata, DocumentState(), 12)
+            val input = LibraryDocument(0, hash, file.name, metadata.mimeType, metadata.sizeBytes,
+                requireNotNull(metadata.sourceUri), 0, 0)
+            val markdown = LibraryPreviews.render(context, input, CancellationSignal(),
+                DocumentPreviews.WIDTH, DocumentPreviews.HEIGHT)
+            try {
+                assertEquals(hash, markdown.hash)
+                assertEquals("text/markdown", markdown.mimeType)
+                assertTrue(markdown.image.width in 1..DocumentPreviews.WIDTH && markdown.image.height in 1..DocumentPreviews.HEIGHT)
+                val recovered = DocumentPreviews.recoverCover(context, stored, CancellationSignal())
+                try {
+                    assertNotNull("Normalized Markdown MIME must recover the same cover", recovered)
+                    assertTrue(requireNotNull(recovered).image.sameAs(markdown.image))
+                } finally { recovered?.recycle() }
+            } finally { markdown.image.recycle(); markdown.shadow?.recycle() }
+
+            val legacy = stored.copy(metadata = metadata.copy(mimeType = " TEXT/PLAIN ; charset=utf-8 "))
+            val retired = DocumentPreviews.recoverCover(context, legacy, CancellationSignal())
+            try {
+                assertNull("A legacy plain-text key cannot publish a Markdown cover", retired)
+            } finally { retired?.recycle() }
+
+            val incompatible = stored.copy(metadata = metadata.copy(mimeType = "application/epub+zip"))
+            val parsed = LibraryPreviews.render(context, input.copy(mimeType = incompatible.metadata.mimeType), CancellationSignal(),
+                DocumentPreviews.WIDTH, DocumentPreviews.HEIGHT)
+            try {
+                assertEquals(hash, parsed.hash)
+                assertEquals("A supported Markdown title keeps its parsed interpretation despite an EPUB hint", "text/markdown", parsed.mimeType)
+                assertTrue(parsed.image.width in 1..DocumentPreviews.WIDTH && parsed.image.height in 1..DocumentPreviews.HEIGHT)
+                assertNotEquals(DocumentPreviews.key(hash, incompatible.metadata.mimeType), DocumentPreviews.key(parsed.hash, parsed.mimeType))
+                val rejected = DocumentPreviews.recoverCover(context, incompatible, CancellationSignal())
+                try {
+                    assertNull("Actual Markdown pixels must not be admitted under an EPUB cache key", rejected)
+                } finally { rejected?.recycle() }
+            } finally { parsed.image.recycle(); parsed.shadow?.recycle() }
+            assertArrayEquals("Recovery must preserve the authored source", original, file.readBytes())
+        } finally { context.clear() }
+    }
 }

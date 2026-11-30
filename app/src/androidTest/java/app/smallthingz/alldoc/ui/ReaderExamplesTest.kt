@@ -6,16 +6,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -47,8 +37,8 @@ class ReaderExamplesTest {
                 val model = ViewModelProvider(it)[ReaderModel::class.java]
                 model.cancelAutomaticResume(); model.cancelLoading(); model.dismissError(); model.showReader(false)
             }
-            await { visible("Recents") && visible("Examples") }
-            click("Examples")
+            await { visible("Recent") && visible("Settings") }
+            openSettingsExamples()
             await { visible("Find a format") && visible("Back") }
             setQuery("no-such-format-549a")
             await { visible("No matches") }
@@ -64,7 +54,7 @@ class ReaderExamplesTest {
                     assertNull(model.error)
                     ready = model.documentHash == example.sha256 && model.info != null && model.bitmap != null && !model.loading
                 }
-                ready && visible("Find in document") && !visible("Find a format")
+                ready && visible("Find") && !visible("Find a format")
             }
             loaded()
             scenario.recreate()
@@ -81,13 +71,15 @@ class ReaderExamplesTest {
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             await { visible("Find a format") && visible(example.name) && visible(example.title) }
             click("Back")
-            await { visible("Recents") && visible("Library") && !visible("Find a format") }
+            await { visible("Settings") && !visible("Find a format") }
+            click("Back")
+            await { visible("Recent") && visible("Library") && !visible("Find a format") }
         }
     }
 
     @Test fun invalidExternalIntentFromExamplesPreservesDocumentStateAndBackExits() {
         val context = instrumentation.targetContext
-        val example = ExampleDocuments.list(context).single { it.extension == "html" }
+        val example = ExampleDocuments.list(context).single { it.extension == "fb2" }
         val worker = ReaderModel::class.java.getDeclaredField("StateWorker").apply { isAccessible = true }.get(null) as ExecutorService
         fun savedState() = worker.submit<DocumentState?> {
             DocumentStore(context).use { it.get(example.sha256)?.state }
@@ -102,8 +94,8 @@ class ReaderExamplesTest {
                     cancelAutomaticResume(); cancelLoading(); dismissError(); showReader(false)
                 }
             }
-            await { visible("Recents") && visible("Examples") }
-            click("Examples")
+            await { visible("Recent") && visible("Settings") }
+            openSettingsExamples()
             await { visible("Find a format") }
             setQuery(example.name); await { visible(example.title) }; click(example.title)
             await {
@@ -111,7 +103,7 @@ class ReaderExamplesTest {
                 scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
                     assertNull(model.error)
                     ready = model.documentHash == example.sha256 && model.info != null && !model.loading }
-                ready && visible("Find in document")
+                ready && visible("Find")
             }
             var previousIdentity = 0L
             scenario.onActivity { previousIdentity = ViewModelProvider(it)[ReaderModel::class.java].documentId
@@ -143,56 +135,38 @@ class ReaderExamplesTest {
         }
     }
 
-    @Test fun changingAndClearingAFilterShowsTheFirstResultsFromAScrolledCatalog() {
-        val catalog = ExampleDocuments.list(instrumentation.targetContext)
-        val lastTitle = catalog.last().title
-        ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
-            scenario.onActivity { activity -> activity.setContent {
-                MaterialTheme {
-                    Box(Modifier.width(360.dp).height(280.dp).clipToBounds()) {
-                        ReaderExamplesScreen(onBack = {}, onOpen = {})
-                    }
-                }
-            } }
-            await { visible("Find a format") && visible(catalog.first().category) }
-            assertFalse(visible(lastTitle))
-            await {
-                visit { it.isVisibleToUser && it.isScrollable && it.contentDescription?.toString() != "Document tabs" && it.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }
-                visible(lastTitle)
-            }
-            // Three nonempty results exceed this short viewport; keeping the old index hides the first.
-            setQuery("ppt")
-            await { visible("PPT") && visible("Presentations") && !visible(lastTitle) }
-            click("Clear search")
-            await { visible(catalog.first().category) && !visible(lastTitle) }
-        }
-    }
-
-    @Test fun homeExamplesAndOpenRemainSeparateInShortLargeTextViewport() {
+    @Test fun homeSettingsAndOpenRemainSeparateInShortLargeTextViewport() {
         val opened = AtomicBoolean()
-        val examples = AtomicBoolean()
-        val height = mutableStateOf(180.dp)
+        val settings = AtomicBoolean()
         val history = List(6) { index -> StoredDocument(index.toString().repeat(64),
             DocumentMetadata("Recent $index.pdf", "application/pdf", 1024), DocumentState(), index.toLong()) }
-        ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
-            scenario.onActivity { activity -> activity.setContent {
-                val density = LocalDensity.current
-                CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
-                    MaterialTheme {
-                        Box(Modifier.fillMaxSize()) {
-                            ReaderHome({ opened.set(true) }, Modifier.width(280.dp).height(height.value).clipToBounds(), recent = history,
-                                onExamples = { examples.set(true) })
-                        }
-                    }
+        launchReaderTestActivity().use { scenario ->
+            lateinit var home: NativeReaderHome
+            scenario.onActivity { activity ->
+                val config = android.content.res.Configuration(activity.resources.configuration).apply { fontScale = 2f }
+                val context = activity.createConfigurationContext(config)
+                val density = context.resources.displayMetrics.density
+                home = NativeReaderHome(context).apply {
+                    onOpen = { opened.set(true) }
+                    onSettings = { settings.set(true) }
+                    render(NativeReaderHomeState(recent = history, colors = NativeHomeColors(
+                        android.graphics.Color.BLACK, android.graphics.Color.DKGRAY, android.graphics.Color.BLUE,
+                        android.graphics.Color.WHITE, android.graphics.Color.LTGRAY, android.graphics.Color.GRAY, android.graphics.Color.WHITE)))
                 }
-            } }
+                val root = android.widget.FrameLayout(activity)
+                root.addView(home, android.widget.FrameLayout.LayoutParams((280 * density).toInt(), (180 * density).toInt()))
+                activity.setContentView(root)
+            }
             await {
-                val first = bounds("Open"); val second = bounds("Examples")
+                val first = bounds("Open"); val second = bounds("Settings")
                 first != null && second != null && !Rect.intersects(first, second)
             }
-            click("Open"); click("Examples")
-            assertTrue(opened.get()); assertTrue(examples.get())
-            scenario.onActivity { height.value = 320.dp }
+            click("Open"); click("Settings")
+            assertTrue(opened.get()); assertTrue(settings.get())
+            scenario.onActivity {
+                val density = home.resources.displayMetrics.density
+                home.layoutParams = home.layoutParams.apply { height = (320 * density).toInt() }
+            }
             await { bounds(history.first().title)?.height()?.let { it > 0 } == true }
             val titleHeight = requireNotNull(bounds(history.first().title)).height()
             await {
@@ -200,7 +174,20 @@ class ReaderExamplesTest {
                 val last = bounds(history.last().title)
                 last != null && last.height() >= titleHeight
             }
+            scenario.onActivity { home.release() }
         }
+    }
+
+    private fun openSettingsExamples() {
+        click("Settings")
+        await { visible("Theme") }
+        await {
+            if (visible("Examples")) true else {
+                visit { it.isVisibleToUser && it.isScrollable && it.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }
+                false
+            }
+        }
+        click("Examples")
     }
 
     private fun setQuery(value: String) = await {
@@ -223,7 +210,9 @@ class ReaderExamplesTest {
         return try { clickNode(parent, depth + 1) } finally { @Suppress("DEPRECATION") parent.recycle() }
     }
     private fun visible(label: String) = visit { it.isVisibleToUser && matches(it, label) }
-    private fun matches(node: AccessibilityNodeInfo, label: String) = node.text?.toString() == label || node.contentDescription?.toString() == label
+    private fun matches(node: AccessibilityNodeInfo, label: String) = node.text?.toString() == label ||
+        node.contentDescription?.toString() == label || node.hintText?.toString() == label ||
+        node.tooltipText?.toString() == label || node.text?.toString()?.endsWith("  $label") == true
     private fun await(check: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 20_000
         while (!check()) {

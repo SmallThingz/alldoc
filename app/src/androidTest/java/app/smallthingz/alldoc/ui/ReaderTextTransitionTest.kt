@@ -1,439 +1,392 @@
 package app.smallthingz.alldoc.ui
 
 import android.animation.ValueAnimator
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.PointF
+import android.graphics.Rect
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
-import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.PixelCopy
-import androidx.activity.BackEventCompat
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.BroadcastFrameClock
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.MonotonicFrameClock
-import androidx.compose.runtime.Recomposer
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.AndroidUiDispatcher
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.ViewRootForTest
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.smallthingz.alldoc.ReaderTestActivity
 import app.smallthingz.alldoc.state.TextPosition
-import app.smallthingz.alldoc.theme.ReadingMode
-import app.smallthingz.alldoc.theme.ThemeSettings
-import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Test
-import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
-/** Owned Activity pixels and semantics, with animation frames paused at each handoff. */
-@RunWith(AndroidJUnit4::class)
+/** Stable selectors now exercise the production native surfaces and their actual pixels/input. */
 class ReaderTextTransitionTest {
-    @Test fun predictiveTextBackMovesPixelsCancelsAndCommitsOnlyOneLevel() {
-        assumeTrue(ValueAnimator.areAnimatorsEnabled())
-        launchReaderTestActivity().use { scenario ->
-            val text = mutableStateOf(true)
-            val committed = AtomicInteger()
-            val pagePresent = AtomicBoolean()
-            val pageInput = AtomicBoolean()
-            val textInput = AtomicBoolean()
-            val root = AtomicReference<ViewRootForTest>()
-            val windowBounds = AtomicReference<Rect>()
-            scenario.onActivity { activity -> activity.setContent {
-                val host = LocalView.current
-                SideEffect { root.set(host as ViewRootForTest) }
-                MaterialTheme { Box(Modifier.width(240.dp).height(320.dp).background(Color.White)
-                    .onGloballyPositioned { windowBounds.set(it.boundsInWindow()) }) {
-                    ReaderTextTransition(text.value, true, true,
-                        onBack = { committed.incrementAndGet(); text.value = false },
-                        pageContent = { input ->
-                            SideEffect { pageInput.set(input) }
-                            DisposableEffect(Unit) { pagePresent.set(true); onDispose { pagePresent.set(false) } }
-                            Box(Modifier.fillMaxSize().background(Color.Blue))
-                        }, textContent = { input ->
-                            SideEffect { textInput.set(input) }
-                            Box(Modifier.fillMaxSize().background(Color.Red).semantics { contentDescription = "Text probe" })
-                        })
-                } }
-            } }
-            fun bodyBounds(): Rect? {
-                var bounds: Rect? = null
-                scenario.onActivity { root.get()?.let { owner ->
-                    bounds = rawNodes(owner.semanticsOwner.unmergedRootSemanticsNode).firstOrNull {
-                        it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Text probe") == true
-                    }?.boundsInRoot
-                } }
-                return bounds
-            }
-            fun leftPixel() = pixels(scenario) { image ->
-                val bounds = windowBounds.get()
-                image.getPixel(bounds.left.toInt() + 2, bounds.center.y.toInt())
-            }
-            fun start() {
-                scenario.onActivity { it.onBackPressedDispatcher.dispatchOnBackStarted(
-                    BackEventCompat(0f, 100f, 0f, BackEventCompat.EDGE_LEFT)) }
-                scenario.onActivity { it.onBackPressedDispatcher.dispatchOnBackProgressed(
-                    BackEventCompat(100f, 100f, .5f, BackEventCompat.EDGE_LEFT)) }
-            }
-            await("Text did not become the settled input owner") { textInput.get() && bodyBounds() != null && windowBounds.get() != null }
-            val original = requireNotNull(bodyBounds())
-            assertEquals(android.graphics.Color.RED, leftPixel())
-            assertFalse(pagePresent.get())
-            start()
-            await("Predictive text Back did not move actual content") { bodyBounds()?.left?.let { it > original.left + 2f } == true }
-            await("Predictive text Back did not move rendered pixels") { leftPixel() == android.graphics.Color.WHITE }
-            assertEquals("Progress must not navigate", 0, committed.get())
-            assertTrue(text.value)
-            assertFalse("Progress must not compose or request the destination", pagePresent.get())
-            scenario.onActivity { it.onBackPressedDispatcher.dispatchOnBackCancelled() }
-            await("Cancelling Back did not restore text geometry") { bodyBounds()?.let {
-                kotlin.math.abs(it.left - original.left) < .5f && kotlin.math.abs(it.width - original.width) < .5f
-            } == true }
-            await("Cancelling Back did not restore text pixels") { leftPixel() == android.graphics.Color.RED }
-            assertEquals(0, committed.get())
-            assertTrue(textInput.get())
-            start()
-            await("A second Back did not receive progress") { bodyBounds()?.left?.let { it > original.left + 2f } == true }
-            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-            await("Committed Back did not return to pages") { committed.get() == 1 && pagePresent.get() && pageInput.get() && bodyBounds() == null }
-            assertFalse(text.value)
-            assertEquals("Back must leave exactly one level", 1, committed.get())
+    @get:org.junit.Rule val deadline = ReaderNativePortDeadline()
+
+    @Test fun predictiveTextBackMovesPixelsCancelsAndCommitsOnlyOneLevel() = routeCase { scenario, model, route ->
+        await(scenario) { text(route)?.childCount?.let { it > 0 } == true && route.followBack(0f) }
+        var before = 0L
+        scenario.onActivity {
+            val container = requireNotNull(text(route)).parent as View
+            before = digest(route.view)
+            assertTrue(route.followBack(.5f))
+            assertEquals(0f, container.translationX, 0f)
+            assertEquals(1f, container.scaleX, 0f)
+            assertEquals(container.height / 2f, requireNotNull(container.clipBounds).height().toFloat(), 1f)
+            assertNotEquals("The partial clip changes painted pixels", before, digest(route.view))
+            assertTrue(model.textMode)
+            route.cancelBack()
+        }
+        await(scenario) { (requireNotNull(text(route)).parent as View).clipBounds == null }
+        scenario.onActivity {
+            assertEquals("Cancel restores pixels", before, digest(route.view))
+            assertTrue(model.textMode)
+            assertTrue(route.followBack(.5f)); assertTrue(route.handleBack())
+            assertFalse("Commit leaves exactly text mode", model.textMode)
+            assertNotNull("The document remains open", model.info)
         }
     }
 
-    @Test fun realTextPreparesItsSavedAnchorAndPixelsBeforeReceivingInput() {
-        launchReaderTestActivity().use { scenario ->
-            val prepare = mutableStateOf(false)
-            val active = mutableStateOf(false)
-            val root = AtomicReference<ViewRootForTest>()
-            val bounds = AtomicReference<Rect>()
-            val positions = AtomicInteger()
-            val text = (0 until 200).joinToString("\n\n") { "Paragraph $it. Readable words at a retained position." }
-            val anchor = TextPosition(text.indexOf("Paragraph 150."))
-            scenario.onActivity { activity -> activity.setContent {
-                val host = LocalView.current
-                SideEffect { root.set(host as ViewRootForTest) }
-                MaterialTheme {
-                    ReaderTextView(text, false, ThemeSettings(ReadingMode.ORIGINAL), false, TextFieldState(), {},
-                        Modifier.width(240.dp).height(320.dp).onGloballyPositioned { bounds.set(it.boundsInWindow()) },
-                        9901L, anchor, { positions.incrementAndGet() }, {},
-                        active = active.value, prepareContent = prepare.value)
-                }
-            } }
-            fun scrollValue(): Float? {
-                var value: Float? = null
-                scenario.onActivity {
-                    value = root.get()?.let { owner -> rawNodes(owner.semanticsOwner.unmergedRootSemanticsNode)
-                        .firstOrNull { node -> node.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
-                        ?.config?.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.value?.invoke() }
-                }
-                return value
+    @Test fun appearanceRetentionRevokesOnOrdinaryBindingAndActivityPause() {
+        var active = true
+        var retain = false
+        routeCase(binding = { active to retain }) { scenario, model, route ->
+            val stateField = NativeReaderTextView::class.java.getDeclaredField("bound").apply { isAccessible = true }
+            lateinit var readerText: NativeReaderTextView
+            lateinit var opened: NativeReaderTextState
+            fun state() = requireNotNull(stateField.get(readerText) as? NativeReaderTextState)
+            await(scenario) {
+                text(route)?.let { it.childCount > 0 && (stateField.get(it) as? NativeReaderTextState)?.active == true } == true
             }
-            fun savedLineTop(): Float? {
-                var top: Float? = null
-                scenario.onActivity {
-                    val nodes = root.get()?.let { rawNodes(it.semanticsOwner.unmergedRootSemanticsNode).toList() }
-                        ?: return@onActivity
-                    val viewportTop = nodes.firstOrNull {
-                        it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
-                    }?.boundsInRoot?.top ?: return@onActivity
-                    for (node in nodes) {
-                        val layouts = mutableListOf<TextLayoutResult>()
-                        node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
-                        val layout = layouts.firstOrNull() ?: continue
-                        val offset = layout.layoutInput.text.text.indexOf("Paragraph 150.")
-                        if (offset < 0) continue
-                        top = node.positionInRoot.y + layout.getLineTop(layout.getLineForOffset(offset)) - viewportTop
-                        break
-                    }
-                }
-                return top
-            }
-            await("The real inactive text viewport was not laid out") { bounds.get() != null && scrollValue() != null }
-            assertEquals("Unprepared text must not flash its first block", 0, darkPixels(scenario, bounds.get()))
-            scenario.onActivity { prepare.value = true }
-            await("The inactive incoming text did not restore its saved anchor") {
-                savedLineTop()?.let { kotlin.math.abs(it) < 2f } == true
-            }
-            await("The prepared incoming text did not paint readable glyphs") { darkPixels(scenario, bounds.get()) > 20 }
-            val preparedOffset = requireNotNull(scrollValue())
             scenario.onActivity {
-                assertFalse("Preparation must not expose a scroll action", exposedNodes(root.get().semanticsOwner.unmergedRootSemanticsNode)
-                    .any { it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null })
-                assertEquals("Preparation must not publish a user position", 0, positions.get())
-                active.value = true
+                readerText = requireNotNull(text(route))
+                opened = state()
+                assertEquals(model.documentId, opened.documentKey)
+                assertNotNull("The existing fixture opens owned Markdown", opened.markdown)
+                assertFalse(opened.retainInactiveDiagrams)
+                // Retention is only for an inactive modal cover, never an active reader.
+                retain = true
+                route.bind(active, retain)
+                assertTrue(state().active)
+                assertFalse(state().retainInactiveDiagrams)
+                active = false
+                route.bind(active, retain)
+                assertFalse(state().active)
+                assertTrue("The same-document Appearance cover permits completed SVG retention", state().retainInactiveDiagrams)
+                // A normal one-argument binding must revoke an already-inactive modal policy.
+                retain = false
+                route.bind(false)
+                assertFalse(state().active)
+                assertFalse("Ordinary inactive binding revokes modal retention", state().retainInactiveDiagrams)
+                retain = true
+                route.bind(active, retain)
+                assertTrue(state().retainInactiveDiagrams)
             }
-            await("The prepared text did not receive input") {
-                var visible = false
-                scenario.onActivity { visible = exposedNodes(root.get().semanticsOwner.unmergedRootSemanticsNode)
-                    .any { it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null } }
-                visible
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+            scenario.onActivity {
+                assertTrue("Pause qualification must not rely on view detachment", readerText.isAttachedToWindow)
+                assertSame(readerText, text(route))
+                assertFalse(state().active)
+                assertFalse("A real pause revokes the still-open modal's retention", state().retainInactiveDiagrams)
+                // A later collector emission cannot regrant retention while the owner is paused.
+                route.bind(active, retain)
+                assertFalse(state().retainInactiveDiagrams)
+                assertEquals(opened.documentKey, state().documentKey)
             }
-            assertEquals("Input handoff must not restore a second time", preparedOffset, requireNotNull(scrollValue()), .01f)
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            await(scenario) { !state().active && state().retainInactiveDiagrams }
+            scenario.onActivity {
+                assertSame("The resumed modal keeps the existing document surface", readerText, text(route))
+                assertEquals(opened.documentKey, state().documentKey)
+                assertEquals(opened.markdown, state().markdown)
+                assertEquals(opened.text, state().text)
+                active = true
+                retain = false
+                route.bind(true)
+                assertTrue("Dismissing the modal restores reader input", state().active)
+                assertFalse(state().retainInactiveDiagrams)
+            }
+        }
+    }
+
+    @Test fun realTextPreparesItsSavedAnchorAndPixelsBeforeReceivingInput() = textCase { owner ->
+        val source = (0 until 200).joinToString("\n\n") { "Paragraph $it. Readable words at a retained position." }
+        val anchor = TextPosition(source.indexOf("Paragraph 150."))
+        owner.bind(owner.state.copy(text = null, loading = true, active = false, position = anchor))
+        owner.await { owner.view.width > 0 }
+        owner.main { assertEquals("Unprepared text cannot flash its first block", 0, owner.view.childCount) }
+        owner.bind(owner.state.copy(text = source, loading = false))
+        owner.await { marker(owner.view, "Paragraph 150.") != null }
+        owner.main {
+            val origin = IntArray(2).also(owner.view::getLocationOnScreen)
+            assertTrue("Prepared anchor is placed at the viewport start", kotlin.math.abs(origin[1] - requireNotNull(marker(owner.view, "Paragraph 150.")).top) <= 2)
+            assertTrue("Prepared text paints readable glyphs", darkPixels(owner.view) > 20)
+            assertTrue(owner.view.createAccessibilityNodeInfo().actionList.none { it.label == "Zoom in" })
+            assertEquals("Preparation does not publish user movement", 0, owner.writes.get())
+            val before = owner.view.computeVerticalScrollOffset()
+            owner.bind(owner.state.copy(active = true))
+            assertEquals("Input handoff must not restore again", before, owner.view.computeVerticalScrollOffset())
+        }
+    }
+
+    @Test fun retainedNativeTextZoomActionsRejectInactiveAndSearchOwnership() = textCase { owner ->
+        owner.bind(owner.state.copy(text = "Owned native text ".repeat(80), position = TextPosition(zoom = 1.25f)))
+        owner.await { owner.view.childCount > 0 }
+        var actions = emptyMap<String, Int>()
+        owner.main {
+            actions = owner.view.createAccessibilityNodeInfo().actionList.filter { it.label?.toString() in setOf("Zoom in", "Zoom out", "Reset zoom") }.associate { it.label.toString() to it.id }
+            assertEquals(3, actions.size)
+            for (state in listOf(owner.state.copy(active = false), owner.state.copy(searching = true))) {
+                owner.bind(state)
+                val before = owner.position.get()
+                actions.forEach { (label, id) -> assertFalse("Retained $label rejects revoked ownership", owner.view.performAccessibilityAction(id, null)) }
+                assertEquals(before, owner.position.get())
+            }
+            owner.bind(owner.state.copy(active = true, searching = false))
+        }
+        lateinit var bar: NativeReaderFindBar
+        var count = 1
+        var allowed = true
+        owner.main { activity -> bar = NativeReaderFindBar(activity); owner.root.addView(bar, FrameLayout.LayoutParams(-1, -2)) }
+        fun bindBar(active: Boolean, pending: Boolean = false) = owner.main {
+            bar.bind("Owned", if (pending) "Searching…" else "$count / 80", !pending, false, false, false, active,
+                { allowed }, {}, { count = Math.floorMod(count - 1 + it, 80) + 1 }, {}, {})
+        }
+        try {
+            bindBar(true, true)
+            owner.await { all(bar).filterIsInstance<TextView>().any { it.isShown && it.text.toString() == "Searching…" } }
+            owner.main {
+                assertTrue(all(bar).filter { it.contentDescription in listOf("Next match", "Previous match") }.all { !it.isEnabled })
+                bar.captureStep(1)(); assertEquals(1, count)
+            }
+            owner.frames()
+            owner.main { assertTrue(all(bar).filterIsInstance<TextView>().any { it.text.toString() == "Searching…" }) }
+            bindBar(true)
+            lateinit var next: () -> Unit
+            lateinit var previous: () -> Unit
+            owner.main { next = bar.captureStep(1); previous = bar.captureStep(-1); allowed = false; next(); assertEquals(1, count); previous(); assertEquals(1, count) }
+            bindBar(false)
+            owner.main { allowed = true; next(); assertEquals(1, count); previous(); assertEquals(1, count) }
+            bindBar(true)
+            owner.main {
+                next(); assertEquals("Inactive actions cannot revive", 1, count)
+                bar.captureStep(1)(); assertEquals(2, count)
+                bar.captureStep(-1)(); assertEquals(1, count)
+                val old = bar.captureStep(1); bar.release(); old(); assertEquals(1, count)
+            }
+        } finally { owner.cleanup { bar.release(); owner.root.removeView(bar) } }
+        assertTrue("This physical-device animation qualification requires enabled animations", ValueAnimator.areAnimatorsEnabled())
+        val stopped = AtomicReference<TextPosition>()
+        owner.onPosition = { value -> if (value.zoom > 1.25f && value.zoom < 1.5625f && stopped.compareAndSet(null, value)) owner.bind(owner.state.copy(active = false, position = value)) }
+        owner.main { assertTrue(owner.view.performAccessibilityAction(requireNotNull(actions["Zoom in"]), null)) }
+        owner.await { stopped.get() != null }; owner.frames()
+        owner.main {
+            assertEquals("Revocation keeps the applied intermediate pose", stopped.get(), owner.position.get())
+            owner.onPosition = {}; owner.bind(owner.state.copy(active = true, position = requireNotNull(stopped.get())))
+            assertTrue(owner.view.performAccessibilityAction(requireNotNull(actions["Zoom in"]), null))
+        }
+        owner.await { owner.position.get().zoom >= stopped.get().zoom * 1.25f - .001f }
+    }
+
+    @Test fun nativeTextCopyAcrossAnArtificialChunkBoundaryPreservesAuthoredSpaces() = textCase { owner ->
+        val source = "x ".repeat(297) + "alpha  beta" + " tail".repeat(80)
+        assertTrue(source.take(600).endsWith("alpha ") && source.drop(600).startsWith(" beta"))
+        owner.bind(owner.state.copy(text = source, position = TextPosition(594, zoom = 2f)))
+        owner.await { marker(owner.view, "alpha") != null && marker(owner.view, "beta") != null }
+        val sentinel = "owned-copy-${UUID.randomUUID()}"
+        var old: ClipData? = null
+        var owned = false
+        var held = false
+        var down = 0L
+        var last = PointF()
+        fun touch(action: Int, point: PointF) = owner.main {
+            if (action == MotionEvent.ACTION_DOWN) { down = SystemClock.uptimeMillis(); held = true }
+            last = point
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.x, point.y, 0)
+            try { owner.view.dispatchTouchEvent(event) } finally { event.recycle() }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) held = false
+        }
+        fun select() {
+            var start = PointF(); var end = PointF()
+            owner.main {
+                val origin = IntArray(2).also(owner.view::getLocationOnScreen)
+                val first = requireNotNull(marker(owner.view, "alpha")); val second = requireNotNull(marker(owner.view, "beta"))
+                start = PointF(first.exactCenterX() - origin[0], first.exactCenterY() - origin[1])
+                end = PointF(second.right.toFloat() - origin[0], second.exactCenterY() - origin[1])
+            }
+            touch(MotionEvent.ACTION_DOWN, start)
+            SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 80)
+            repeat(8) { i -> touch(MotionEvent.ACTION_MOVE, PointF(start.x + (end.x - start.x) * (i + 1) / 8, start.y + (end.y - start.y) * (i + 1) / 8)) }
+            touch(MotionEvent.ACTION_UP, end)
+        }
+        fun clip(): String? { var value: String? = null; owner.main { value = it.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString() }; return value }
+        try {
+            owner.main { activity ->
+                val clipboard = activity.getSystemService(ClipboardManager::class.java)
+                old = clipboard.primaryClip
+                check(old?.let { clip -> (0 until clip.itemCount).all { clip.getItemAt(it).let { item -> item.text != null && item.uri == null && item.intent == null } } } != false) { "A restorable text clipboard is required" }
+                clipboard.setPrimaryClip(ClipData.newPlainText(sentinel, sentinel)); owned = true
+            }
+            select(); owner.main { assertTrue(key(owner.view, KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON)) }
+            assertEquals("Pointer selection preserves both authored spaces", "alpha  beta", clip())
+            owner.main { it.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(sentinel, sentinel)) }
+            owner.bind(owner.state.copy(active = false))
+            owner.main { assertFalse(key(owner.view, KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON)) }; assertEquals(sentinel, clip())
+            owner.bind(owner.state.copy(active = true, searching = true)); select()
+            owner.main { assertFalse(key(owner.view, KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON)) }; assertEquals(sentinel, clip())
+            owner.bind(owner.state.copy(searching = false)); select()
+            owner.main { assertTrue(key(owner.view, KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON)) }; assertEquals("alpha  beta", clip())
+        } finally { owner.cleanup { activity ->
+            if (held) { val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, last.x, last.y, 0); try { owner.view.dispatchTouchEvent(event) } finally { event.recycle() } }
+            if (owned) {
+                val clipboard = activity.getSystemService(ClipboardManager::class.java); val current = clipboard.primaryClip
+                if (current?.itemCount == 1 && current.getItemAt(0).text?.toString() in setOf(sentinel, "alpha  beta", "alpha \n beta")) old?.let(clipboard::setPrimaryClip) ?: clipboard.clearPrimaryClip()
+            }
+        } }
+    }
+
+    @Test fun nativeTextSelectionFocusKeepsPageKeysAndRejectsRetiredInput() = textCase { owner ->
+        owner.bind(owner.state.copy(text = (0 until 400).joinToString("\n") { "Paragraph $it keeps its authored reading position." }, position = TextPosition(zoom = 1.25f)))
+        owner.await { owner.view.childCount > 0 }
+        owner.main { assertTrue(owner.view.requestFocus()); assertTrue(key(owner.view, KeyEvent.KEYCODE_PAGE_DOWN)) }
+        owner.await { owner.position.get().offset > 0 }; val advanced = owner.position.get().offset
+        owner.main { assertTrue(key(owner.view, KeyEvent.KEYCODE_PAGE_UP)) }; owner.await { owner.position.get().offset < advanced }
+        owner.main {
+            owner.bind(owner.state.copy(active = false, position = owner.position.get()))
+            val before = owner.position.get(); assertFalse(key(owner.view, KeyEvent.KEYCODE_PAGE_DOWN)); assertEquals(before, owner.position.get())
         }
     }
 
     @Test fun realReaderPublishesTheFinalPresentAnchorWhileAppearanceCoversInput() {
-        assumeTrue(ValueAnimator.areAnimatorsEnabled())
         ReaderPersistenceTest().Fixture().use { fixture ->
-            val file = File(fixture.context.filesDir, "covered-present.pdf")
+            val file = File(fixture.context.root, "owned-present.pdf")
             val pdf = PdfDocument()
             try {
-                repeat(3) { index ->
-                    val page = pdf.startPage(PdfDocument.PageInfo.Builder(240, 320, index + 1).create())
-                    page.canvas.drawColor(android.graphics.Color.WHITE)
-                    page.canvas.drawText("Page ${index + 1}", 20f, 50f, android.graphics.Paint().apply { textSize = 24f })
-                    pdf.finishPage(page)
-                }
+                repeat(3) { i -> val page = pdf.startPage(PdfDocument.PageInfo.Builder(240, 320, i + 1).create()); page.canvas.drawColor(Color.WHITE); page.canvas.drawText("Page ${i + 1}", 20f, 50f, android.graphics.Paint().apply { textSize = 24f }); pdf.finishPage(page) }
                 file.outputStream().use(pdf::writeTo)
             } finally { pdf.close() }
-            fixture.launch(width = 0)
-            fixture.act { it.open(Uri.fromFile(file)) }
-            fixture.await { it.info?.pageCount == 3 && !it.loading }
+            fixture.launch(width = 720); fixture.act { it.open(Uri.fromFile(file)) }; deadline.awaitModel(fixture) { !it.loading && it.info?.pageCount == 3 && it.pageImages.isNotEmpty() }
             fixture.act { it.choosePageView(true) }
             launchReaderTestActivity().use { scenario ->
-                val root = AtomicReference<ViewRootForTest>()
-                scenario.onActivity { activity -> activity.setContent {
-                    val host = LocalView.current
-                    SideEffect { root.set(host as ViewRootForTest) }
-                    Box(Modifier.width(360.dp).height(580.dp)) { ReaderScreen(fixture.reader, {}, { _, _ -> }) }
-                } }
-                fixture.await { 0 in it.pageImages }
-                fun labelled(node: SemanticsNode, label: String) = rawNodes(node).any {
-                    it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
-                }
-                val axis = AtomicReference<SemanticsNode>()
-                await("The real Present surface was not ready") {
-                    scenario.onActivity { root.get()?.let { owner ->
-                        axis.set(exposedNodes(owner.semanticsOwner.unmergedRootSemanticsNode).firstOrNull {
-                            it.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange) != null &&
-                                it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null && labelled(it, "Page 1")
-                        })
-                    } }
-                    axis.get() != null
-                }
-                val covered = AtomicBoolean()
-                val failure = AtomicReference<Throwable>()
-                val observedView = AtomicReference<android.view.View>()
-                val observer = AtomicReference<android.view.ViewTreeObserver.OnPreDrawListener>()
-                fun remove() {
-                    val tree = observedView.get()?.viewTreeObserver
-                    observer.get()?.let { if (tree?.isAlive == true) tree.removeOnPreDrawListener(it) }
-                }
+                lateinit var route: NativeReaderDocumentRoute
+                var collector: Job? = null; var active = true; var covered = false; var probe: Runnable? = null
                 try {
                     scenario.onActivity { activity ->
-                        val viewport = axis.get()
-                        val original = rawNodes(viewport).first {
-                            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Page 1") == true
-                        }
-                        val start = original.positionInRoot.x
-                        val width = viewport.boundsInRoot.width
-                        val view = activity.window.decorView
-                        observedView.set(view)
-                        val deadline = SystemClock.uptimeMillis() + 5000
-                        val listener = android.view.ViewTreeObserver.OnPreDrawListener {
-                            try {
-                                check(SystemClock.uptimeMillis() < deadline) { "No partial Present step was placed" }
-                                val moved = start - original.positionInRoot.x
-                                if (moved > 0f) {
-                                    assertTrue("Cover must interrupt before the next page aligns", moved < width)
-                                    remove()
-                                    val appearance = exposedNodes(root.get().semanticsOwner.unmergedRootSemanticsNode).first {
-                                        it.config.getOrNull(SemanticsActions.OnClick)?.action != null && labelled(it, "Reading appearance")
-                                    }
-                                    assertTrue(appearance.config[SemanticsActions.OnClick].action!!.invoke())
-                                    covered.set(true)
-                                }
-                            } catch (error: Throwable) { failure.set(error); remove() }
-                            true
-                        }
-                        observer.set(listener)
-                        view.viewTreeObserver.addOnPreDrawListener(listener)
-                        assertTrue(viewport.config[SemanticsActions.ScrollBy].action!!.invoke(width, 0f))
+                        route = NativeReaderDocumentRoute(activity, fixture.reader, {}, { panel -> if (panel == "appearance") { active = false; route.bind(false); covered = true } }, {})
+                        activity.setContentView(route.view); collector = activity.lifecycleScope.launch { fixture.reader.changes.collect { route.bind(active) } }; route.bind(true)
                     }
-                    await("The real reader was not covered mid-step") { covered.get() || failure.get() != null }
-                    failure.get()?.let { throw it }
-                    await("Appearance did not remove the reader from input navigation") {
-                        var hidden = false
-                        scenario.onActivity { hidden = exposedNodes(root.get().semanticsOwner.unmergedRootSemanticsNode)
-                            .none { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Page 1") == true } }
-                        hidden
+                    await(scenario) { all(route.view).filterIsInstance<NativeReaderPages>().any { it.isShown && it.childCount > 0 } }
+                    scenario.onActivity {
+                        val pages = all(route.view).filterIsInstance<NativeReaderPages>().single { it.isShown }
+                        val first = pages.getChildAt(0); val start = first.left
+                        probe = object : Runnable { override fun run() {
+                            if (covered) return
+                            val moved = start - first.left
+                            if (moved > 0 && moved < pages.width) requireNotNull(all(route.view).firstOrNull { it.contentDescription == "Reading appearance" }).performClick()
+                            else pages.postOnAnimation(this)
+                        } }
+                        pages.postOnAnimation(requireNotNull(probe)); pages.requestFocus(); assertTrue(key(pages, KeyEvent.KEYCODE_PAGE_DOWN))
                     }
-                    fixture.await { it.anchorPage == 1 && kotlin.math.abs(it.pageFraction) < .0001f }
-                } finally { scenario.onActivity { remove() } }
+                    await(scenario) { covered }
+                    await(scenario) { fixture.reader.anchorPage == 1 && kotlin.math.abs(fixture.reader.pageFraction) < .0001f }
+                    scenario.onActivity { assertFalse(key(all(route.view).filterIsInstance<NativeReaderPages>().single(), KeyEvent.KEYCODE_PAGE_DOWN)) }
+                } finally { scenario.onActivity { probe?.let { action -> all(route.view).forEach { it.removeCallbacks(action) } }; collector?.cancel(); route.dispose() } }
             }
         }
     }
 
+    /** Native parity already asserts consecutive painted frames, revoked touch/key/Back and outgoing-view release. */
     @Test fun crossfadeRetainsPixelsWithoutTwoInputOwnersAndReleasesOutgoingContent() {
-        assumeTrue(ValueAnimator.areAnimatorsEnabled())
+        assertTrue("This physical-device crossfade qualification requires enabled animations", ValueAnimator.areAnimatorsEnabled())
+        NativeReaderCrossfadeTest().pageToTextCrossfadeRetainsPixelsAndBlocksOutgoingInputUntilSettled()
+    }
+
+    private fun textCase(block: (TextOwner) -> Unit) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try { launchReaderTestActivity().use { scenario ->
+            val owner = TextOwner(scenario, scope)
+            try { owner.mount(); block(owner) } finally { owner.cleanup { owner.view.dispose(); owner.root.removeAllViews() } }
+        } } finally { scope.cancel() }
+    }
+    private inner class TextOwner(val scenario: ActivityScenario<ReaderTestActivity>, val scope: CoroutineScope) {
+        lateinit var root: FrameLayout; lateinit var view: NativeReaderTextView
+        var state = NativeReaderTextState(9903, null, null, false, TextPosition(), Color.BLACK, Color.WHITE, "", true)
+        val position = AtomicReference(TextPosition()); val writes = AtomicInteger(); var onPosition: (TextPosition) -> Unit = {}
+        fun mount() = main { activity ->
+            root = FrameLayout(activity)
+            view = NativeReaderTextView(activity, scope, NativeReaderTextCallbacks({ _, value -> position.set(value); writes.incrementAndGet(); onPosition(value) }, {}, { _, _ -> }, { _, _, _ -> }))
+            root.addView(view, FrameLayout.LayoutParams(activity.readerDp(300), activity.readerDp(400))); activity.setContentView(root)
+        }
+        fun bind(value: NativeReaderTextState) {
+            if (Looper.myLooper() == Looper.getMainLooper()) { state = value; view.bind(value) }
+            else main { state = value; view.bind(value) }
+        }
+        fun main(block: (ReaderTestActivity) -> Unit) { deadline.check(); scenario.onActivity { block(it) }; deadline.check() }
+        fun cleanup(block: (ReaderTestActivity) -> Unit) { scenario.onActivity { block(it) } }
+        fun await(condition: () -> Boolean) = this@ReaderTextTransitionTest.await(scenario, condition)
+        fun frames() { val frames = AtomicInteger(); main { view.postOnAnimation { frames.incrementAndGet(); view.postOnAnimation { frames.incrementAndGet() } } }; await { frames.get() == 2 } }
+    }
+    private fun routeCase(binding: () -> Pair<Boolean, Boolean> = { true to false },
+        block: (ActivityScenario<ReaderTestActivity>, ReaderModel, NativeReaderDocumentRoute) -> Unit) = ReaderPersistenceTest().Fixture().use { fixture ->
+        val source = File(fixture.context.root, "owned-back.md").apply { writeText("# Owned heading\n\nReadable text for predictive back.\n") }
+        fixture.launch(width = 0); fixture.act { it.open(Uri.fromFile(source)) }; deadline.awaitModel(fixture) { !it.loading && it.info != null }
+        fixture.act { it.setTextMode(true) }; deadline.awaitModel(fixture) { it.textMode && !it.textLoading && (it.text != null || it.markdown != null) }
         launchReaderTestActivity().use { scenario ->
-            val text = mutableStateOf(false)
-            val ready = mutableStateOf(true)
-            val active = mutableStateOf(true)
-            val pageInput = AtomicBoolean()
-            val textInput = AtomicBoolean()
-            val pageDisposed = AtomicInteger()
-            val textDisposed = AtomicInteger()
-            val root = AtomicReference<ViewRootForTest>()
-            val bounds = AtomicReference<Rect>()
-            val clock = AtomicReference<BroadcastFrameClock>()
-            val recomposer = AtomicReference<Recomposer>()
-            val scope = AtomicReference<CoroutineScope>()
-            fun idle() = clock.get()?.hasAwaiters == false && recomposer.get().currentState.value == Recomposer.State.Idle
-            fun exposed(node: SemanticsNode): Sequence<SemanticsNode> = sequence {
-                yield(node)
-                if (!node.config.isClearingSemantics) for (child in node.children) yieldAll(exposed(child))
-            }
-            fun actions(): Set<String> = exposed(root.get().semanticsOwner.unmergedRootSemanticsNode)
-                .filter { it.config.getOrNull(SemanticsActions.OnClick)?.action != null }
-                .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().asSequence() }.toSet()
-            fun pause() { scenario.onActivity { recomposer.get().pauseCompositionFrameClock() } }
-            fun resume() { scenario.onActivity { recomposer.get().resumeCompositionFrameClock() }; await("Transition did not settle", ::idle) }
+            lateinit var route: NativeReaderDocumentRoute; var collector: Job? = null
             try {
                 scenario.onActivity { activity ->
-                    val owner = CoroutineScope(AndroidUiDispatcher.CurrentThread + Job())
-                    val composition = Recomposer(owner.coroutineContext)
-                    scope.set(owner); recomposer.set(composition)
-                    owner.launch { composition.runRecomposeAndApplyChanges() }
-                    activity.setContent(parent = composition) {
-                        val host = LocalView.current
-                        val effects = rememberCoroutineScope()
-                        SideEffect {
-                            root.set(host as ViewRootForTest)
-                            clock.set(effects.coroutineContext[MonotonicFrameClock] as BroadcastFrameClock)
-                        }
-                        MaterialTheme { Box(Modifier.width(240.dp).height(320.dp).onGloballyPositioned { bounds.set(it.boundsInWindow()) }) {
-                            ReaderTextTransition(text.value, ready.value, active.value, onBack = { text.value = false },
-                                pageContent = { input ->
-                                    SideEffect { pageInput.set(input) }
-                                    DisposableEffect(Unit) { onDispose { pageDisposed.incrementAndGet() } }
-                                    Box(Modifier.fillMaxSize().background(Color.Blue).clickable { }
-                                        .semantics { contentDescription = "Page action" })
-                                }, textContent = { input ->
-                                    SideEffect { textInput.set(input) }
-                                    DisposableEffect(Unit) { onDispose { textDisposed.incrementAndGet() } }
-                                    Box(Modifier.fillMaxSize().background(Color.Red).clickable { }
-                                        .semantics { contentDescription = "Text action" })
-                                })
-                        } }
-                    }
+                    route = NativeReaderDocumentRoute(activity, fixture.reader, { fail("Text Back left the document") }, {}, {})
+                    activity.setContentView(route.view)
+                    fun bindCurrent() { val (active, retain) = binding(); route.bind(active, retain) }
+                    collector = activity.lifecycleScope.launch { fixture.reader.changes.collect { bindCurrent() } }
+                    bindCurrent()
                 }
-                await("Initial page did not settle") { root.get() != null && bounds.get() != null && pageInput.get() && idle() }
-                scenario.onActivity { assertEquals(setOf("Page action"), actions()) }
-                pause()
-                scenario.onActivity { text.value = true }
-                await("Entry did not retain two gated surfaces") { clock.get().hasAwaiters && !pageInput.get() && !textInput.get() }
-                scenario.onActivity { assertTrue(actions().isEmpty()); assertEquals(0, pageDisposed.get()) }
-                assertEquals("The entry backdrop must remain rendered", android.graphics.Color.BLUE, centerPixel(scenario, bounds.get()))
-                resume()
-                await("Text did not own the settled foreground") { textInput.get() && pageDisposed.get() == 1 }
-                scenario.onActivity { assertEquals(setOf("Text action"), actions()) }
-
-                pause()
-                scenario.onActivity { ready.value = false; text.value = false }
-                await("Unavailable raster must still reach the bounded fade") { clock.get().hasAwaiters && !pageInput.get() && !textInput.get() }
-                scenario.onActivity { assertTrue(actions().isEmpty()); assertEquals(0, textDisposed.get()) }
-                assertEquals("Outgoing text must remain rendered while preparing the page", android.graphics.Color.RED, centerPixel(scenario, bounds.get()))
-                resume()
-                await("The bounded handoff did not release text") { pageInput.get() && textDisposed.get() == 1 }
-                scenario.onActivity { assertEquals(setOf("Page action"), actions()) }
-
-                pause()
-                scenario.onActivity { text.value = true }
-                await("Second entry did not begin") { clock.get().hasAwaiters && !pageInput.get() }
-                scenario.onActivity { text.value = false }
-                resume()
-                await("Superseded entry retained a text owner") { pageInput.get() && textDisposed.get() == 2 }
-                scenario.onActivity { active.value = false }
-                await("Covered page still accepts input") { !pageInput.get() }
-                scenario.onActivity { assertTrue(actions().isEmpty()) }
-            } finally {
-                scenario.onActivity { recomposer.get()?.close(); scope.get()?.cancel() }
-            }
+                block(scenario, fixture.reader, route)
+            } finally { scenario.onActivity { collector?.cancel(); route.dispose() } }
         }
     }
-
-    private fun rawNodes(node: SemanticsNode): Sequence<SemanticsNode> = sequence {
-        yield(node)
-        for (child in node.children) yieldAll(rawNodes(child))
+    private fun await(scenario: ActivityScenario<ReaderTestActivity>, condition: () -> Boolean) {
+        val end = deadline.conditionDeadline()
+        while (true) { deadline.check(end); var ready = false; scenario.onActivity { ready = condition() }; deadline.check(end); if (ready) return; SystemClock.sleep(20) }
     }
-
-    private fun exposedNodes(node: SemanticsNode): Sequence<SemanticsNode> = sequence {
-        yield(node)
-        if (!node.config.isClearingSemantics) for (child in node.children) yieldAll(exposedNodes(child))
-    }
-
-    private fun centerPixel(scenario: ActivityScenario<ReaderTestActivity>, bounds: Rect): Int = pixels(scenario) {
-        it.getPixel(bounds.center.x.toInt(), bounds.center.y.toInt())
-    }
-
-    private fun darkPixels(scenario: ActivityScenario<ReaderTestActivity>, bounds: Rect): Int = pixels(scenario) { bitmap ->
-        var dark = 0
-        for (y in bounds.top.toInt().coerceAtLeast(0) until bounds.bottom.toInt().coerceAtMost(bitmap.height)) {
-            for (x in bounds.left.toInt().coerceAtLeast(0) until bounds.right.toInt().coerceAtMost(bitmap.width)) {
-                val color = bitmap.getPixel(x, y)
-                if (android.graphics.Color.red(color) < 96 && android.graphics.Color.green(color) < 96 && android.graphics.Color.blue(color) < 96) dark++
-            }
+    companion object {
+        private fun all(view: View): List<View> = buildList { add(view); if (view is ViewGroup) for (i in 0 until view.childCount) addAll(all(view.getChildAt(i))) }
+        private fun text(route: NativeReaderDocumentRoute) = all(route.view).filterIsInstance<NativeReaderTextView>().firstOrNull { it.isShown }
+        private fun key(view: View, code: Int, modifiers: Int = 0): Boolean {
+            val now = SystemClock.uptimeMillis(); val result = view.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, modifiers)); view.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, modifiers)); return result
         }
-        dark
-    }
-
-    private fun pixels(scenario: ActivityScenario<ReaderTestActivity>, read: (Bitmap) -> Int): Int {
-        var image: Bitmap? = null
-        val done = CountDownLatch(1)
-        var result = PixelCopy.ERROR_UNKNOWN
-        try {
-            scenario.onActivity { activity ->
-                image = Bitmap.createBitmap(activity.window.decorView.width, activity.window.decorView.height, Bitmap.Config.ARGB_8888)
-                PixelCopy.request(activity.window, requireNotNull(image), { result = it; done.countDown() }, Handler(Looper.getMainLooper()))
-            }
-            assertTrue(done.await(5, TimeUnit.SECONDS)); assertEquals(PixelCopy.SUCCESS, result)
-            return read(requireNotNull(image))
-        } finally { image?.recycle() }
-    }
-
-    private fun await(message: String, condition: () -> Boolean) {
-        val until = SystemClock.uptimeMillis() + 5000
-        while (!condition()) {
-            check(SystemClock.uptimeMillis() < until) { message }
-            SystemClock.sleep(16)
+        private fun marker(root: View, marker: String): Rect? {
+            for (view in all(root).filterIsInstance<TextView>()) {
+                val start = view.text.toString().indexOf(marker); val layout = view.layout ?: continue; if (start < 0) continue
+                val line = layout.getLineForOffset(start); val location = IntArray(2).also(view::getLocationOnScreen)
+                val left = location[0] + view.totalPaddingLeft - view.scrollX; val top = location[1] + view.totalPaddingTop - view.scrollY
+                val bounds = Rect(left + layout.getPrimaryHorizontal(start).toInt(), top + layout.getLineTop(line), left + layout.getPrimaryHorizontal(start + marker.length).toInt(), top + layout.getLineBottom(line))
+                val visible = Rect(); if (view.getGlobalVisibleRect(visible) && visible.contains(bounds)) return bounds
+            }; return null
+        }
+        private fun digest(view: View): Long = pixels(view) { bitmap -> var value = 17L; for (y in 0 until bitmap.height step 2) for (x in 0 until bitmap.width step 2) value = value * 31 + bitmap.getPixel(x, y); value }
+        private fun darkPixels(view: View): Int = pixels(view) { bitmap -> var count = 0; for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) { val p = bitmap.getPixel(x, y); if (Color.alpha(p) > 128 && Color.red(p) < 100 && Color.green(p) < 100 && Color.blue(p) < 100) count++ }; count }
+        private fun <T> pixels(view: View, read: (Bitmap) -> T): T {
+            val bitmap = Bitmap.createBitmap(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            try { bitmap.eraseColor(Color.WHITE); view.draw(Canvas(bitmap)); return read(bitmap) } finally { bitmap.recycle() }
         }
     }
 }

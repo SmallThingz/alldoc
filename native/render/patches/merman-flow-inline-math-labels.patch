@@ -1,0 +1,206 @@
+--- a/crates/merman-render/src/math.rs
++++ b/crates/merman-render/src/math.rs
+@@ -10,6 +10,14 @@
+ #[cfg(feature = "math")]
+ mod glyph_svg;
+ mod prepared;
++
++/// Observes the typed inputs and exact primitive SVG of a live prepared formula.
++/// Called only for an opted-in pure single-formula occurrence.
++#[cfg(feature = "math")]
++pub type PreparedMathSelectionObserver = dyn Fn(
++    &str, usize, &[ratex_parser::ParseNode], &ratex_layout::LayoutBox,
++    &ratex_types::DisplayList, &str,
++) + Send + Sync;
+ 
+ pub(crate) use evidence::{
+     PREPARED_MATH_NATIVE_CLASS, PreparedMathEvidenceLease, PreparedMathExpectation,
+--- a/crates/merman-render/src/math/prepared.rs
++++ b/crates/merman-render/src/math/prepared.rs
+@@ -333,7 +333,7 @@
+ #[derive(Clone)]
+ pub(crate) enum ConfiguredMathBackend {
+     #[cfg(feature = "math")]
+-    CompiledRatex,
++    CompiledRatex(Option<Arc<super::PreparedMathSelectionObserver>>),
+     #[cfg(any(test, merman_internal_theme_acceptance))]
+     External(Arc<dyn MathRenderer + Send + Sync>),
+ }
+@@ -341,7 +341,7 @@
+ impl ConfiguredMathBackend {
+     #[cfg(feature = "math")]
+     pub(crate) const fn compiled_ratex() -> Self {
+-        Self::CompiledRatex
++        Self::CompiledRatex(None)
+     }
+ 
+     #[cfg(any(test, merman_internal_theme_acceptance))]
+@@ -364,7 +364,7 @@
+     pub(crate) fn renderer(&self) -> &(dyn MathRenderer + Send + Sync) {
+         match *self {
+             #[cfg(feature = "math")]
+-            Self::CompiledRatex => &super::RatexMathRenderer,
++            Self::CompiledRatex(_) => &super::RatexMathRenderer,
+             #[cfg(any(test, merman_internal_theme_acceptance))]
+             Self::External(ref renderer) => renderer.as_ref(),
+         }
+@@ -378,7 +378,7 @@
+         work_meter.preflight_prepared_text_retained_bytes(request.owner_retained_bytes)?;
+         match *self {
+             #[cfg(feature = "math")]
+-            Self::CompiledRatex => {
++            Self::CompiledRatex(ref observer) => {
+                 let classification = classify_math_label(request.text, Some(work_meter.as_ref()))?;
+                 if matches!(classification, MathLabelClassification::NotMath) {
+                     return Ok(MathPreparationOutcome::Unavailable(
+@@ -399,7 +399,7 @@
+                     (color.blue / 255.0) as f32,
+                     color.alpha as f32,
+                 );
+-                prepare_compiled_ratex(request, classification, color, work_meter)
++                prepare_compiled_ratex(request, classification, color, work_meter, observer.as_deref())
+             }
+             #[cfg(any(test, merman_internal_theme_acceptance))]
+             Self::External(ref renderer) => {
+@@ -423,7 +423,7 @@
+     fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match *self {
+             #[cfg(feature = "math")]
+-            Self::CompiledRatex => _formatter.write_str("ConfiguredMathBackend::CompiledRatex"),
++            Self::CompiledRatex(_) => _formatter.write_str("ConfiguredMathBackend::CompiledRatex"),
+             #[cfg(any(test, merman_internal_theme_acceptance))]
+             Self::External(ref renderer) => _formatter
+                 .debug_tuple("ConfiguredMathBackend::External")
+@@ -938,6 +938,15 @@
+     latex: &str,
+     color: ratex_types::Color,
+ ) -> Option<CompiledRatexFormula> {
++    render_compiled_ratex_formula_observed(latex, color, None)
++}
++
++#[cfg(feature = "math")]
++fn render_compiled_ratex_formula_observed(
++    latex: &str,
++    color: ratex_types::Color,
++    observation: Option<(&super::PreparedMathOccurrenceId, &super::PreparedMathSelectionObserver)>,
++) -> Option<CompiledRatexFormula> {
+     let ast = ratex_parser::parse(latex).ok()?;
+     let layout_options = ratex_layout::LayoutOptions::default()
+         .with_style(ratex_types::MathStyle::Display)
+@@ -945,6 +954,9 @@
+     let layout_box = ratex_layout::layout(&ast, &layout_options);
+     let display_list = ratex_layout::to_display_list(&layout_box);
+     let rendered = super::glyph_svg::render(&display_list, layout_box.width)?;
++    if let Some((owner, observe)) = observation {
++        observe(owner.as_str(), latex.len(), &ast, &layout_box, &display_list, &rendered.svg);
++    }
+     Some(CompiledRatexFormula {
+         svg: rendered.svg,
+         width_em: rendered.width_em,
+@@ -958,10 +970,11 @@
+     classification: MathLabelClassification,
+     color: ratex_types::Color,
+     work_meter: &Arc<OperationWorkMeter>,
++    observer: Option<&super::PreparedMathSelectionObserver>,
+ ) -> Result<MathPreparationOutcome, OperationWorkError> {
+     let prepared = match classification {
+         MathLabelClassification::Pure(formulas) => {
+-            prepare_compiled_ratex_pure_html_label(formulas, request, color, work_meter.as_ref())?
++            prepare_compiled_ratex_pure_html_label(formulas, request, color, work_meter.as_ref(), observer)?
+         }
+         MathLabelClassification::Mixed(lines) => {
+             let Some(text_measurer) = request.text_measurer else {
+@@ -1004,6 +1017,7 @@
+     request: PrepareMathLabelRequest<'_>,
+     color: ratex_types::Color,
+     work_meter: &OperationWorkMeter,
++    observer: Option<&super::PreparedMathSelectionObserver>,
+ ) -> Result<Option<RawPreparedMathLabel>, OperationWorkError> {
+     let font_size_px = effective_font_size(request.style.font_size);
+     let mut browser_html = String::new();
+@@ -1012,13 +1026,14 @@
+     let mut max_line_height_px = 0.0_f64;
+     let mut max_math_height_px = 0.0_f64;
+     let line_count = lines.len();
++    let observation = (line_count == 1).then_some(request.occurrence_id.zip(observer)).flatten();
+     let mut native_lines = Vec::with_capacity(line_count);
+ 
+     for line in lines {
+         match line {
+             ClassifiedPureMathLine::Formula(formula) => {
+                 charge_formula_work(Some(work_meter), &formula)?;
+-                let Some(rendered) = render_compiled_ratex_formula(&formula, color) else {
++                let Some(rendered) = render_compiled_ratex_formula_observed(&formula, color, observation) else {
+                     return Ok(None);
+                 };
+                 let line_width_px = rendered.width_em * font_size_px;
+--- a/crates/merman-render/src/environment.rs
++++ b/crates/merman-render/src/environment.rs
+@@ -1852,6 +1852,15 @@
+     /// than Cargo's resolved dependency feature union.
+     pub const fn with_capability_policy(mut self, policy: RenderCapabilityPolicy) -> Self {
+         self.capability_policy = policy;
++        self
++    }
++
++    /// Installs the compiled renderer with an operation-local selection observer.
++    #[cfg(feature = "math")]
++    pub fn with_prepared_math_selection_observer(
++        mut self, observer: Arc<crate::math::PreparedMathSelectionObserver>,
++    ) -> Self {
++        self.math_backend = Some(ConfiguredMathBackend::CompiledRatex(Some(observer)));
+         self
+     }
+ 
+--- a/crates/merman/src/render/environment.rs
++++ b/crates/merman/src/render/environment.rs
+@@ -199,6 +199,14 @@
+         self
+     }
+ 
++    #[cfg(feature = "math")]
++    pub fn with_prepared_math_selection_observer(
++        mut self, observer: std::sync::Arc<merman_render::math::PreparedMathSelectionObserver>,
++    ) -> Self {
++        self.backend = self.backend.with_prepared_math_selection_observer(observer);
++        self
++    }
++
+     pub fn with_compiled_math_renderer(mut self) -> Self {
+         self.backend = self.backend.with_compiled_math_renderer();
+         self
+--- a/crates/merman/src/render/document.rs
++++ b/crates/merman/src/render/document.rs
+@@ -20,6 +20,7 @@
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct SvgOutput {
+     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
++    verified_prepared_math: bool,
+     svg: String,
+     evidence: RenderEvidence,
+     admission: TargetAdmissionReceipt,
+@@ -418,6 +419,11 @@
+         &self.admission
+     }
+ 
++    /// The native output has a complete terminal receipt for live prepared math.
++    pub const fn has_verified_prepared_math(&self) -> bool {
++        self.verified_prepared_math
++    }
++
+     /// Returns SVG text and evidence, deliberately discarding any target-admission receipt.
+     pub fn into_parts(self) -> (String, RenderEvidence) {
+         (self.svg, self.evidence)
+@@ -522,8 +528,12 @@
+     let admission = standalone_svg_admission(&svg, &evidence);
+     crate::operation_runner::checkpoint(control, merman_model::OperationPhase::Postprocess)?;
+     enforce_portability_requirement(&evidence, &admission)?;
++    let verified_prepared_math = svg.as_resvg_compatible()
++        .map(merman_render::__private::prepared_math_evidence)
++        .is_some_and(|proof| proof.expected_occurrence_count() != 0 && proof.terminal_proof_complete());
+     Ok(SvgOutput {
+         layout_adaptation,
++        verified_prepared_math,
+         svg: svg.into_string(),
+         evidence,
+         admission,

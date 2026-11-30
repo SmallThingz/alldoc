@@ -10,3 +10,14 @@
 	path = upstream/gridcraft
 	url = https://github.com/storytold/gridcraft
 	branch = main
+[submodule "upstream/androidsvg"]
+	path = upstream/androidsvg
+	url = https://github.com/BigBadaboom/androidsvg
+[submodule "upstream/craft-libs"]
+	path = upstream/craft-libs
+	url = https://github.com/storytold/craft-libs
+	shallow = true
+[submodule "upstream/craft-i18n"]
+	path = upstream/craft-i18n
+	url = https://github.com/storytold/craft-i18n
+	shallow = true

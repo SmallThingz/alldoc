@@ -1,0 +1,43 @@
+import groovy.json.JsonSlurper
+import org.gradle.api.tasks.compile.JavaCompile
+
+plugins { id 'com.android.library' }
+
+def sourceManifest = rootProject.file('third_party/androidsvg.json')
+def sourceBuild = new JsonSlurper().parse(sourceManifest).sourceBuild
+def generatedSources = layout.buildDirectory.dir('generated/androidsvg')
+version = sourceBuild.localVersion
+
+def prepareSource = tasks.register('prepareAndroidSvgSource', Exec) {
+ description = 'Verify and patch the pinned AndroidSVG sources into the build directory.'
+ inputs.file(sourceManifest)
+ inputs.file(file('prepare-source.py'))
+ inputs.file(rootProject.file(sourceBuild.patch.path))
+ inputs.files(sourceBuild.inputs.collect { rootProject.file("${sourceBuild.submodule}/${it.path}") })
+ outputs.dir(generatedSources)
+ // Also validate the pinned Git commit on incremental builds. Matching outputs are not rewritten.
+ outputs.upToDateWhen { false }
+ commandLine 'python3', file('prepare-source.py').absolutePath,
+     '--root', rootProject.projectDir.absolutePath,
+     '--output', generatedSources.get().asFile.absolutePath
+}
+
+android {
+ namespace 'com.caverock.androidsvg'
+ compileSdk 37
+ defaultConfig { minSdk 28 }
+ compileOptions {
+  sourceCompatibility JavaVersion.VERSION_17
+  targetCompatibility JavaVersion.VERSION_17
+ }
+ sourceSets {
+  main {
+   manifest.srcFile('src/main/AndroidManifest.xml')
+   java.setSrcDirs([generatedSources.map { it.dir('java') }])
+   res.setSrcDirs([generatedSources.map { it.dir('res') }])
+  }
+ }
+}
+
+tasks.named('preBuild').configure { dependsOn(prepareSource) }
+tasks.withType(JavaCompile).configureEach { dependsOn(prepareSource) }

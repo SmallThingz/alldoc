@@ -1,0 +1,543 @@
+--- a/crates/merman-render/src/svg/fallback/cascade.rs
++++ b/crates/merman-render/src/svg/fallback/cascade.rs
+@@ -749,11 +749,15 @@
+         Self::with_postings(rules, budget, checkpoint, selector_limit)
+     }
+ 
++    // Erase only the borrowed callback type; retain the caller's concrete error.
++    #[inline(never)]
+     pub(super) fn source_element<E>(
+         tag: &str,
+         namespace: Namespace,
+-        checkpoint: &mut impl FnMut() -> Result<(), E>,
++        mut checkpoint: &mut dyn FnMut() -> Result<(), E>,
+     ) -> Result<SourceElement, E> {
++        // The sized reborrow lets existing generic helpers share this callback type.
++        let checkpoint = &mut checkpoint;
+         let source_name = start_tag_name(tag).unwrap_or("div");
+         let local_name = if namespace == Namespace::Xhtml {
+             source_name.to_ascii_lowercase()
+@@ -2555,14 +2559,18 @@
+     }
+ }
+ 
++// Preserve the callbacks independently, including their state, errors and call order.
++#[inline(never)]
+ fn parse_stylesheet<E>(
+     css: &str,
+     rules: &mut Vec<Rule>,
+     source_order: &mut usize,
+     budget: &mut SelectorBudget,
+-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+-    selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
++    mut checkpoint: &mut dyn FnMut() -> Result<(), E>,
++    mut selector_limit: &mut dyn FnMut(usize, usize) -> Result<(), E>,
+ ) -> Result<bool, E> {
++    let checkpoint = &mut checkpoint;
++    let selector_limit = &mut selector_limit;
+     let css = css.trim();
+     let css = css.strip_prefix("<![CDATA[").unwrap_or(css);
+     let css = css.strip_suffix("]]>").unwrap_or(css);
+@@ -4854,3 +4862,7 @@
+             Some((&mut safe, false, Some(1))), &mut checkpoint, &mut limit).is_err());
+     }
+ }
++
++#[cfg(test)]
++#[path = "cascade_sharing_equivalence.rs"]
++mod sharing_equivalence;
+--- /dev/null
++++ b/crates/merman-render/src/svg/fallback/cascade_sharing_equivalence.rs
+@@ -0,0 +1,492 @@
++//! Compare the shared callback boundary against frozen generic preimage algorithms.
++//! References at the end are copied verbatim except for their function names/visibility.
++//! These tests are proposal source; no compiler or native test execution was performed.
++
++use super::*;
++use std::cell::{Cell, RefCell};
++
++#[derive(Debug, PartialEq, Eq)]
++enum Stop {
++    Checkpoint(usize, String),
++    Limit(usize, usize, String),
++}
++
++#[derive(Debug, PartialEq, Eq)]
++enum Event {
++    Checkpoint,
++    Limit(usize, usize),
++}
++
++fn source_snapshot(
++    shared: bool,
++    tag: &str,
++    namespace: Namespace,
++    fail_at: Option<usize>,
++) -> (Result<SourceElement, Stop>, Vec<Event>) {
++    let mut events = Vec::new();
++    let result = {
++        // Captures local mutable state by borrow; no Clone/Send/Sync/'static requirement.
++        let mut checkpoint = || {
++            events.push(Event::Checkpoint);
++            if fail_at == Some(events.len()) {
++                Err(Stop::Checkpoint(events.len(), "original owned failure".into()))
++            } else {
++                Ok(())
++            }
++        };
++        if shared {
++            CascadeIndex::source_element(tag, namespace, &mut checkpoint)
++        } else {
++            reference_source_element(tag, namespace, &mut checkpoint)
++        }
++    };
++    (result, events)
++}
++
++#[test]
++fn source_element_matches_generic_output_and_every_cancellation_prefix() {
++    let cases = [
++        "<g/>".to_owned(),
++        "<DIV ID='A&amp;amp;B' class='a&#32;b a' style='fill:red;fill:blue!important;unknown:x' fill='#123' stroke='none'>".to_owned(),
++        "<svg:text id='first' id='second' data-flag style='font-family:&quot;A&amp;B&quot;;opacity:.5' transform='translate(1,2)'>".to_owned(),
++        "<g a=unquoted b='unterminated".to_owned(),
++        "<g style='fill:var(--x);width:1px;--x:red' fill='&bogus;'/>".to_owned(),
++        format!("<g class='{}' style='{}' fill='blue'/>", "é α ".repeat(80), "fill:red;".repeat(270)),
++    ];
++    for tag in cases {
++        for namespace in [Namespace::Svg, Namespace::Xhtml] {
++            let expected = source_snapshot(false, &tag, namespace, None);
++            assert!(expected.0.is_ok());
++            assert_eq!(source_snapshot(true, &tag, namespace, None), expected);
++            for checkpoint in 1..=expected.1.len() {
++                let reference = source_snapshot(false, &tag, namespace, Some(checkpoint));
++                assert_eq!(reference.1.len(), checkpoint);
++                assert!(matches!(&reference.0, Err(Stop::Checkpoint(at, _)) if *at == checkpoint));
++                assert_eq!(
++                    source_snapshot(true, &tag, namespace, Some(checkpoint)),
++                    reference,
++                    "tag={tag:?}; namespace={namespace:?}; checkpoint={checkpoint}",
++                );
++            }
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy)]
++enum Seed {
++    Empty,
++    QualifiedRules,
++    SelectorBytes,
++    Branches,
++    Rules,
++    Components,
++    Declarations,
++    Overflow,
++    AlreadyExhausted,
++}
++
++fn seeded_budget(seed: Seed, flow: bool) -> SelectorBudget {
++    let mut budget = SelectorBudget {
++        flow: flow.then(Box::<FlowCssCompatibility>::default),
++        ..Default::default()
++    };
++    match seed {
++        Seed::Empty => {}
++        Seed::QualifiedRules => budget.qualified_rules = MAX_SELECTOR_QUALIFIED_RULES - 1,
++        Seed::SelectorBytes => budget.selector_bytes = MAX_SELECTOR_BYTES - 2,
++        Seed::Branches => budget.branches = MAX_SELECTOR_BRANCHES - 1,
++        Seed::Rules => budget.rules = MAX_SELECTOR_RULES - 1,
++        Seed::Components => budget.components = MAX_SELECTOR_COMPONENTS - 1,
++        Seed::Declarations => budget.declarations = MAX_SELECTOR_DECLARATIONS - 1,
++        Seed::Overflow => budget.qualified_rules = usize::MAX,
++        Seed::AlreadyExhausted => budget.admission_exhausted = true,
++    }
++    budget
++}
++
++#[derive(Debug, PartialEq, Eq)]
++struct BudgetSnapshot {
++    counts: [usize; 9],
++    flags: [bool; 4],
++    flow: Option<(bool, Vec<String>)>,
++}
++
++fn budget_snapshot(budget: &SelectorBudget) -> BudgetSnapshot {
++    BudgetSnapshot {
++        counts: [
++            budget.stylesheet_bytes, budget.selector_bytes, budget.qualified_rules,
++            budget.branches, budget.rules, budget.components, budget.declarations,
++            budget.postings, budget.match_work,
++        ],
++        flags: [
++            budget.admission_exhausted, budget.postings_exhausted,
++            budget.matching_exhausted, budget.projection_unbounded,
++        ],
++        flow: budget.flow.as_ref().map(|flow| {
++            let mut absent: Vec<_> = flow.must_be_absent.iter().cloned().collect();
++            absent.sort();
++            (flow.ambiguous, absent)
++        }),
++    }
++}
++
++#[derive(Debug, PartialEq, Eq)]
++struct SheetSnapshot {
++    result: Result<bool, Stop>,
++    // Rules contain ordered vectors/strings, not randomized hash collections.
++    rules: String,
++    source_order: usize,
++    budget: BudgetSnapshot,
++    events: Vec<Event>,
++}
++
++fn sheet_snapshot(
++    shared: bool,
++    css: &str,
++    flow: bool,
++    seed: Seed,
++    initial_order: usize,
++    reject_limit: bool,
++    fail_at: Option<usize>,
++) -> SheetSnapshot {
++    let events = RefCell::new(Vec::new());
++    let checkpoints = Cell::new(0usize);
++    let mut rules = Vec::new();
++    let mut source_order = initial_order;
++    let mut budget = seeded_budget(seed, flow);
++    let result = {
++        let mut checkpoint = || {
++            events.borrow_mut().push(Event::Checkpoint);
++            checkpoints.set(checkpoints.get() + 1);
++            if fail_at == Some(checkpoints.get()) {
++                Err(Stop::Checkpoint(checkpoints.get(), "original owned failure".into()))
++            } else {
++                Ok(())
++            }
++        };
++        let mut limit = |actual, maximum| {
++            events.borrow_mut().push(Event::Limit(actual, maximum));
++            if reject_limit {
++                Err(Stop::Limit(actual, maximum, "original selector refusal".into()))
++            } else {
++                Ok(())
++            }
++        };
++        if shared {
++            parse_stylesheet(css, &mut rules, &mut source_order, &mut budget, &mut checkpoint, &mut limit)
++        } else {
++            reference_parse_stylesheet(css, &mut rules, &mut source_order, &mut budget, &mut checkpoint, &mut limit)
++        }
++    };
++    SheetSnapshot {
++        result,
++        rules: format!("{rules:?}"),
++        source_order,
++        budget: budget_snapshot(&budget),
++        events: events.into_inner(),
++    }
++}
++
++fn compare_sheet(css: &str, flow: bool, seed: Seed, initial_order: usize, reject_limit: bool) -> SheetSnapshot {
++    let expected = sheet_snapshot(false, css, flow, seed, initial_order, reject_limit, None);
++    assert_eq!(
++        sheet_snapshot(true, css, flow, seed, initial_order, reject_limit, None),
++        expected,
++        "css={css:?}; flow={flow}; seed={seed:?}; reject_limit={reject_limit}",
++    );
++    let count = expected.events.iter().filter(|event| matches!(event, Event::Checkpoint)).count();
++    for checkpoint in 1..=count {
++        let reference = sheet_snapshot(false, css, flow, seed, initial_order, reject_limit, Some(checkpoint));
++        assert!(matches!(&reference.result, Err(Stop::Checkpoint(at, _)) if *at == checkpoint));
++        assert_eq!(reference.events.last(), Some(&Event::Checkpoint));
++        assert_eq!(
++            sheet_snapshot(true, css, flow, seed, initial_order, reject_limit, Some(checkpoint)),
++            reference,
++            "css={css:?}; flow={flow}; seed={seed:?}; checkpoint={checkpoint}",
++        );
++    }
++    expected
++}
++
++#[test]
++fn stylesheet_matches_generic_rules_flow_flags_and_every_cancellation_prefix() {
++    let cases = [
++        "",
++        ".a,.b > rect{fill:red;fill:blue!important;stroke:none}.a{opacity:.5}",
++        "<![CDATA[.a{fill:red}",
++        "/*before*/ .a[data-note='a,b']{font-family:'/*quoted*/';fill:red} /*after*/",
++        "[data-foreign='x'] rect{opacity:0}[class~=node] .a{fill:red}",
++        ".a:not(.b),.c{fill:var(--paint);unknown:x} svg|a{stroke:blue}",
++        "@media screen{.a{fill:red}} @keyframes move{from{opacity:0}to{opacity:1}}",
++        ".a\\:b{fill:red} .a,,.b{stroke:blue} .ok{fill:green}",
++        ".a{--custom:ok} .b:hover{--custom:ok} .c{fill:url(#paint)}",
++        ".a{fill:red;broken} .b{stroke:blue} .unterminated[ {fill:red}",
++    ];
++    for css in cases {
++        for flow in [false, true] {
++            compare_sheet(css, flow, Seed::Empty, 7, false);
++        }
++    }
++    let saturated = compare_sheet(".a{fill:red}.b{fill:blue}", false, Seed::Empty, usize::MAX, false);
++    assert_eq!(saturated.source_order, usize::MAX);
++}
++
++#[test]
++fn stylesheet_matches_generic_limit_arguments_partial_state_and_refusal_order() {
++    let css = ".a{fill:red}.b{fill:blue}.c{fill:green}";
++    for flow in [false, true] {
++        for seed in [Seed::QualifiedRules, Seed::SelectorBytes, Seed::Branches,
++            Seed::Rules, Seed::Components, Seed::Declarations, Seed::Overflow, Seed::AlreadyExhausted] {
++            for reject in [false, true] {
++                let snapshot = compare_sheet(css, flow, seed, 7, reject);
++                if matches!(seed, Seed::AlreadyExhausted) {
++                    assert_eq!(snapshot.result, Ok(false));
++                    assert!(!snapshot.events.iter().any(|event| matches!(event, Event::Limit(..))));
++                } else {
++                    assert_eq!(snapshot.events.iter().filter(|event| matches!(event, Event::Limit(..))).count(), 1);
++                    if reject {
++                        assert!(matches!(snapshot.result, Err(Stop::Limit(..))));
++                    } else {
++                        assert_eq!(snapshot.result, Ok(false));
++                    }
++                }
++                assert!(snapshot.budget.flags[0]);
++            }
++        }
++        let over_declarations = format!(".a{{{}}}", "fill:red;".repeat(MAX_SELECTOR_DECLARATIONS_PER_RULE + 1));
++        let over_components = format!("{}{{fill:red}}", ".a".repeat(MAX_SELECTOR_COMPONENTS_PER_BRANCH + 1));
++        for css in [&over_declarations, &over_components] {
++            for reject in [false, true] {
++                let snapshot = compare_sheet(css, flow, Seed::Empty, 7, reject);
++                assert!(snapshot.budget.flags[0]);
++                assert!(snapshot.events.iter().any(|event| matches!(event, Event::Limit(..))));
++            }
++        }
++    }
++}
++
++// Frozen generic source algorithms; checked against preimage by verify_source.py.
++fn reference_source_element<E>(
++    tag: &str,
++    namespace: Namespace,
++    checkpoint: &mut impl FnMut() -> Result<(), E>,
++) -> Result<SourceElement, E> {
++    let source_name = start_tag_name(tag).unwrap_or("div");
++    let local_name = if namespace == Namespace::Xhtml {
++        source_name.to_ascii_lowercase()
++    } else {
++        source_name.to_string()
++    };
++    let attributes = parse_tag_attributes(tag, checkpoint)?;
++    let id = attribute_value(&attributes, "id").map(str::to_owned);
++    let classes = attribute_value(&attributes, "class")
++        .map(|value| value.split_whitespace().map(str::to_owned).collect())
++        .unwrap_or_default();
++    let inline = parse_declarations(
++        attribute_value(&attributes, "style").unwrap_or_default(),
++        checkpoint,
++    )?;
++    let mut presentation = Vec::new();
++    for property in [
++        "font-size",
++        "font-family",
++        "font-weight",
++        "font-style",
++        "white-space",
++        "line-height",
++        "fill",
++        "color",
++        "background-color",
++        "opacity",
++        "display",
++        "visibility",
++        "clip-path",
++        "mask",
++        "filter",
++        "overflow",
++        "transform",
++        "transform-origin",
++        "text-anchor", "dominant-baseline", "alignment-baseline", "direction", "writing-mode",
++        "letter-spacing", "word-spacing", "text-decoration", "unicode-bidi", "baseline-shift",
++        "stroke", "stroke-width", "fill-opacity", "font-feature-settings", "font-variation-settings",
++    ] {
++        if let Some(value) = attribute_value(&attributes, property) {
++            presentation.push(Declaration {
++                property: property.to_string(),
++                value: value.into(),
++                important: false,
++                order: 0,
++            });
++        }
++    }
++    let attributes = attributes
++        .into_iter()
++        .map(|attribute| (attribute.name, attribute.value))
++        .collect::<HashMap<_, _>>();
++    let selector_weight =
++        source_selector_weight(&local_name, id.as_deref(), &classes, &attributes);
++    checkpoint()?;
++    Ok(SourceElement {
++        namespace,
++        local_name,
++        id,
++        classes: Arc::new(classes),
++        attributes: Arc::new(attributes),
++        inline,
++        presentation,
++        selector_weight,
++    })
++}
++
++fn reference_parse_stylesheet<E>(
++    css: &str,
++    rules: &mut Vec<Rule>,
++    source_order: &mut usize,
++    budget: &mut SelectorBudget,
++    checkpoint: &mut impl FnMut() -> Result<(), E>,
++    selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
++) -> Result<bool, E> {
++    let css = css.trim();
++    let css = css.strip_prefix("<![CDATA[").unwrap_or(css);
++    let css = css.strip_suffix("]]>").unwrap_or(css);
++    if let Some(f)=&mut budget.flow {
++        // CSSTextScanner removes block comments even within quoted values. The selection
++        // proof also needs literal selector/property spelling, before CSS escapes are decoded.
++        f.ambiguous |= !flow_literal_spelling(css,checkpoint)?;
++    }
++    let css = strip_css_comments(css, checkpoint)?;
++    let mut parser = Parser::new(&css);
++    let mut rule_parser = FallbackStylesheetParser::default();
++    let mut rule_index = 0usize;
++    for parsed in StyleSheetParser::new(&mut parser, &mut rule_parser) {
++        checkpoint_loop(rule_index, checkpoint)?;
++        rule_index = rule_index.saturating_add(1);
++        let parsed = match parsed {
++            Ok(Some(parsed)) => parsed,
++            Ok(None) => continue,
++            Err(_) => { if let Some(f)=&mut budget.flow {f.ambiguous=true;} continue; }
++        };
++        if !budget.charge_qualified_rule(selector_limit)? {
++            return Ok(false);
++        }
++        let selector = trim_with_checkpoints(&parsed.selector, checkpoint)?;
++        if !budget.charge_selector_bytes(selector.len(), selector_limit)? {
++            return Ok(false);
++        }
++        let parsed_declarations = parse_paint_declarations(
++            &parsed.body,
++            MAX_SELECTOR_DECLARATIONS_PER_RULE,
++            checkpoint, budget.flow.as_deref_mut(),
++        )?;
++        if let Some((actual, maximum)) = parsed_declarations.limit_exceeded {
++            return budget.reject_admission(actual, maximum, selector_limit);
++        }
++        let projection_uncertain = parsed_declarations.unparsed;
++        // Escaped CSS identifiers remain outside the fallback selector subset. They may still
++        // target projected SVG, even when the simple branch parser cannot classify their syntax.
++        budget.projection_unbounded |= projection_uncertain && selector.contains('\\');
++        let declarations = parsed_declarations.declarations;
++        if declarations.is_empty() && !projection_uncertain {
++            continue;
++        }
++        if !budget.charge_declarations(declarations.len(), selector_limit)? {
++            return Ok(false);
++        }
++        let Some(branches) = split_selector_branches(selector, budget, checkpoint, selector_limit)?
++        else {
++            return Ok(false);
++        };
++        let mut parsed_branches = Vec::new();
++        let mut invalid = false;
++        for branch in branches {
++            match parse_branch(branch, checkpoint, budget.flow.as_deref_mut())? {
++                BranchParse::Admitted(branch) => {
++                    if branch.component_count > MAX_SELECTOR_COMPONENTS_PER_BRANCH {
++                        return budget.reject_admission(
++                            branch.component_count,
++                            MAX_SELECTOR_COMPONENTS_PER_BRANCH,
++                            selector_limit,
++                        );
++                    }
++                    if !budget.charge_components(branch.component_count, selector_limit)? {
++                        return Ok(false);
++                    }
++                    parsed_branches.push((branch, false));
++                }
++                // A branch can be ordinary CSS syntax but outside the
++                // deliberately small fallback matcher subset. Keeping
++                // admitted siblings is safe because we never widen the
++                // unadmitted branch into a class-only match.
++                BranchParse::ValidButUnadmitted => {
++                    if projection_uncertain
++                        || declarations
++                            .iter()
++                            .any(|declaration| !declaration.property.starts_with("--"))
++                    {
++                        if let Some(guard) = projection_guard(branch, checkpoint, budget.flow.as_deref_mut())? {
++                            if !budget.charge_components(guard.component_count, selector_limit)? {
++                                return Ok(false);
++                            }
++                            parsed_branches.push((guard, true));
++                        } else {
++                            budget.projection_unbounded = true;
++                        }
++                    }
++                }
++                BranchParse::Invalid => {
++                    // Invalid in the bounded matcher need not mean invalid to a browser.
++                    // A declaration that can affect projected SVG still blocks local fallback.
++                    budget.projection_unbounded |= projection_uncertain
++                        || declarations
++                            .iter()
++                            .any(|declaration| !declaration.property.starts_with("--"));
++                    invalid = true;
++                }
++                BranchParse::LimitExceeded(actual) => {
++                    return budget.reject_admission(
++                        actual,
++                        MAX_SELECTOR_COMPONENTS_PER_BRANCH,
++                        selector_limit,
++                    );
++                }
++            }
++        }
++        if invalid
++            && parsed_branches
++                .iter()
++                .any(|(_, projection_only)| *projection_only)
++        {
++            budget.projection_unbounded = true;
++        }
++        if !invalid {
++            if !budget.charge_rules(parsed_branches.len(), selector_limit)? {
++                return Ok(false);
++            }
++            let rule_order = *source_order;
++            let declaration_match_weight =
++                declarations.iter().fold(0usize, |total, declaration| {
++                    total.saturating_add(
++                        1usize
++                            .saturating_add(declaration.property.len())
++                            .saturating_add(declaration.value.len()),
++                    )
++                });
++            let declarations: Arc<[Declaration]> = declarations.into();
++            for (branch, projection_only) in parsed_branches {
++                rules.push(Rule {
++                    projection_only,
++                    projection_uncertain,
++                    branch,
++                    declarations: declarations.clone(),
++                    declaration_match_weight,
++                    source_order: rule_order,
++                });
++            }
++            *source_order = source_order.saturating_add(1);
++        }
++    }
++    budget.projection_unbounded |= rule_parser.unbounded_at_rule;
++    checkpoint()?;
++    Ok(true)
++}
++

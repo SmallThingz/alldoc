@@ -1,0 +1,34 @@
+--- a/crates/merman/src/render/prepared.rs
++++ b/crates/merman/src/render/prepared.rs
+@@ -72,6 +72,16 @@
+         }
+     }
+ 
++    /// Borrows the actual entity and relationship owners of the built-in ER family.
++    #[cfg(feature = "diagram-er")]
++    pub fn er_model(&self) -> Option<&merman_model::families::er::ErDiagramModel> {
++        use merman_model::presentation::RenderSemanticModel;
++        match self.state.parsed.model() {
++            RenderSemanticModel::Er(model) => Some(model),
++            _ => None,
++        }
++    }
++
+     /// Borrows the class-node owners and the renderer’s visible member strings.
+     #[cfg(feature = "diagram-class")]
+     pub fn class_model(&self) -> Option<&merman_model::families::class::ClassDiagram> {
+--- a/crates/merman-render/src/svg.rs
++++ b/crates/merman-render/src/svg.rs
+@@ -111,9 +111,9 @@
+     fallback::captured_paint_frames(svg, execution, false)
+ }
+ 
+-/// Class-node candidates can live inside a clipped foreign-object viewport. The
+-/// consumer checks the exact local clipping bounds before exposing any candidate.
+-pub fn class_paint_frame_candidates(svg: &str, session: &crate::environment::RenderSession)
++/// A projected label can live inside a clipped foreign-object viewport. The
++/// caller must check the exact local clipping bounds before exposing any candidate.
++pub fn clipped_label_frame_candidates(svg: &str, session: &crate::environment::RenderSession)
+     -> crate::Result<Vec<CapturedPaintFrame>> {
+     let execution = SvgPostprocessExecution::new(session);
+     pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;

@@ -1,0 +1,234 @@
+--- a/packages/mermaid/src/types.ts
++++ b/packages/mermaid/src/types.ts
+@@ -132,7 +132,47 @@
+  */
+ export type D3HtmlSelection<T extends Element> = d3.Selection<T, unknown, Element | null, unknown>;
+ 
++/** Optional bounded structure of the successfully rendered flowchart, before layout mutation.
++ * Labels are resolved from the sanitized SVG by the host; raw Markdown/HTML is not exposed as prose.
++ */
++export type FlowchartSemanticReason =
++  | 'unsupported_diagram'
++  | 'unsupported_layout'
++  | 'unsupported_node'
++  | 'invalid_graph'
++  | 'limit_exceeded'
++  | 'label_unavailable';
++export type FlowchartSemanticMarker = 'none' | 'point' | 'circle' | 'cross';
++export type FlowchartSemantics =
++  | Readonly<{ version: 1; status: 'unavailable'; reason: FlowchartSemanticReason }>
++  | Readonly<{
++      version: 1;
++      status: 'available';
++      nodes: ReadonlyArray<Readonly<{
++        id: string;
++        domId: string;
++        parentId: string | null;
++        kind: 'node' | 'group' | 'collapsed-group';
++        hasLabel: boolean;
++      }>>;
++      edges: ReadonlyArray<Readonly<{
++        id: string;
++        start: string;
++        end: string;
++        startMarker: FlowchartSemanticMarker;
++        endMarker: FlowchartSemanticMarker;
++        layoutOnly: boolean;
++        hasLabel: boolean;
++      }>>;
++    }>;
++
++export interface DiagramRenderResult {
++  flowchartSemantics?: FlowchartSemantics;
++}
++
+ export interface RenderResult {
++  /** Optional structure from this successful render; absent for unsupported renderers. */
++  flowchartSemantics?: FlowchartSemantics;
+   /**
+    * The svg code for the rendered graph.
+    */
+--- a/packages/mermaid/src/diagram-api/types.ts
++++ b/packages/mermaid/src/diagram-api/types.ts
+@@ -2,6 +2,7 @@
+ import type * as d3 from 'd3';
+ import type { SetOptional, SetRequired } from 'type-fest';
+ import type { Diagram } from '../Diagram.js';
++import type { DiagramRenderResult } from '../types.js';
+ import type { BaseDiagramConfig, MermaidConfig } from '../config.type.js';
+ import type { DiagramOrientation } from '../diagrams/git/gitGraphTypes.js';
+ 
+@@ -161,7 +162,7 @@
+   id: string,
+   version: string,
+   diagramObject: Diagram
+-) => void | Promise<void>;
++) => void | DiagramRenderResult | Promise<void | DiagramRenderResult>;
+ 
+ export interface ParserDefinition {
+   parse: (text: string) => void | Promise<void>;
+--- a/packages/mermaid/src/diagrams/flowchart/flowRenderer-v3-unified.ts
++++ b/packages/mermaid/src/diagrams/flowchart/flowRenderer-v3-unified.ts
+@@ -5,6 +5,7 @@
+ import { getRegisteredLayoutAlgorithm, render } from '../../rendering-util/render.js';
+ import { setupViewPortForSVG } from '../../rendering-util/setupViewPortForSVG.js';
+ import type { LayoutData } from '../../rendering-util/types.js';
++import type { FlowchartSemantics, FlowchartSemanticMarker, FlowchartSemanticReason } from '../../types.js';
+ import utils from '../../utils.js';
+ 
+ export const getClasses = function (
+@@ -13,6 +14,88 @@
+ ): Map<string, DiagramStyleClassDef> {
+   return diagramObj.db.getClasses();
+ };
++
++// These are description memory bounds, not renderer limits. Unsupported descriptions never
++// change the diagram. Every copied scalar string, including duplicated references, is counted.
++const SEMANTIC_CHAR_LIMIT = 32768;
++const unavailable = (reason: FlowchartSemanticReason): FlowchartSemantics =>
++  Object.freeze({ version: 1, status: 'unavailable', reason });
++
++function snapshotFlowchartSemantics(
++  data: LayoutData,
++  diagramId: string,
++  diagramType: string,
++  layoutAlgorithm: string
++): FlowchartSemantics {
++  if (diagramType !== 'flowchart-v2') return unavailable('unsupported_diagram');
++  // Swimlane moves edge labels into synthetic nodes. Its label joins are not this contract.
++  if (layoutAlgorithm !== 'dagre') return unavailable('unsupported_layout');
++  if (!Array.isArray(data.nodes) || !Array.isArray(data.edges)) return unavailable('invalid_graph');
++  if (data.nodes.length > 256 || data.edges.length > 500) return unavailable('limit_exceeded');
++  let characters = 'available'.length;
++  const take = (value: string) => (characters += value.length) <= SEMANTIC_CHAR_LIMIT;
++  const identifier = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
++  const hasLabel = (value: unknown) => value === undefined || value === null || typeof value === 'string';
++  const marker = (value: string | undefined): FlowchartSemanticMarker | null => {
++    if (value === undefined || value === 'none') return 'none';
++    if (value === 'arrow_point') return 'point';
++    if (value === 'arrow_circle') return 'circle';
++    if (value === 'arrow_cross') return 'cross';
++    return null;
++  };
++  const nodes: Extract<FlowchartSemantics, { status: 'available' }>['nodes'][number][] = [];
++  const edges: Extract<FlowchartSemantics, { status: 'available' }>['edges'][number][] = [];
++  const nodeIds = new Set<string>();
++  const domIds = new Set<string>();
++  for (const node of data.nodes) {
++    if (!identifier(node.id) || (node.domId !== undefined && !identifier(node.domId)) ||
++        (node.parentId !== undefined && !identifier(node.parentId))) return unavailable('invalid_graph');
++    if (!hasLabel(node.label)) return unavailable('unsupported_node');
++    const parentId = node.parentId ?? null;
++    const kind = node.isGroup ? 'group' : node.shape === 'collapsedGroup' ? 'collapsed-group' : 'node';
++    // Exactly the prefix applied by rendering-util/render.ts before the existing layout.
++    const originalDomId = node.domId || node.id;
++    if (diagramId.length + 1 + originalDomId.length > SEMANTIC_CHAR_LIMIT) return unavailable('limit_exceeded');
++    const domId = `${diagramId}-${originalDomId}`;
++    if (!take(node.id) || !take(domId) || (parentId !== null && !take(parentId)) || !take(kind)) {
++      return unavailable('limit_exceeded');
++    }
++    if (nodeIds.has(node.id) || domIds.has(domId)) return unavailable('invalid_graph');
++    nodeIds.add(node.id);
++    domIds.add(domId);
++    nodes.push(Object.freeze({ id: node.id, domId, parentId, kind, hasLabel: !!node.label }));
++  }
++  const byId = new Map(nodes.map(node => [node.id, node]));
++  for (const node of nodes) {
++    const seen = new Set<string>([node.id]);
++    let parentId = node.parentId;
++    while (parentId !== null) {
++      const parent = byId.get(parentId);
++      if (!parent || parent.kind !== 'group' || seen.has(parentId)) return unavailable('invalid_graph');
++      seen.add(parentId);
++      parentId = parent.parentId;
++    }
++  }
++  const edgeIds = new Set<string>();
++  for (const edge of data.edges) {
++    if (!identifier(edge.id) || !identifier(edge.start) || !identifier(edge.end) ||
++        !nodeIds.has(edge.start) || !nodeIds.has(edge.end) || edgeIds.has(edge.id)) {
++      return unavailable('invalid_graph');
++    }
++    if (!hasLabel(edge.label)) return unavailable('unsupported_node');
++    const startMarker = marker(edge.arrowTypeStart);
++    const endMarker = marker(edge.arrowTypeEnd);
++    if (startMarker === null || endMarker === null) return unavailable('unsupported_diagram');
++    if (![edge.id, edge.start, edge.end, startMarker, endMarker].every(take)) return unavailable('limit_exceeded');
++    edgeIds.add(edge.id);
++    edges.push(Object.freeze({
++      id: edge.id, start: edge.start, end: edge.end, startMarker, endMarker,
++      layoutOnly: edge.pattern === 'invisible' || edge.thickness === 'invisible',
++      hasLabel: !!edge.label,
++    }));
++  }
++  return Object.freeze({ version: 1, status: 'available', nodes: Object.freeze(nodes), edges: Object.freeze(edges) });
++}
+ 
+ export const draw = async function (text: string, id: string, _version: string, diag: any) {
+   log.info('REF0:');
+@@ -26,13 +109,21 @@
+   // into the Layout data format
+   log.debug('Before getData: ');
+   const data4Layout = diag.db.getData() as LayoutData;
++  const layoutAlgorithm = getRegisteredLayoutAlgorithm(layout);
++  let flowchartSemantics: FlowchartSemantics;
++  try {
++    flowchartSemantics = snapshotFlowchartSemantics(data4Layout, id, diag.type, layoutAlgorithm);
++  } catch {
++    // Optional descriptions must never prevent the existing diagram from rendering.
++    flowchartSemantics = unavailable('invalid_graph');
++  }
+   log.debug('Data: ', data4Layout);
+   // Create the root SVG
+   const svg = getDiagramElement(id, securityLevel);
+   const direction = diag.db.getDirection();
+ 
+   data4Layout.type = diag.type;
+-  data4Layout.layoutAlgorithm = getRegisteredLayoutAlgorithm(layout);
++  data4Layout.layoutAlgorithm = layoutAlgorithm;
+   data4Layout.direction = direction;
+   data4Layout.nodeSpacing = conf?.nodeSpacing || 50;
+   data4Layout.rankSpacing = conf?.rankSpacing || 50;
+@@ -49,6 +140,7 @@
+     diag.db.getDiagramTitle()
+   );
+   setupViewPortForSVG(svg, padding, 'flowchart', conf?.useMaxWidth || false);
++  return { flowchartSemantics };
+ };
+ 
+ export default {
+--- a/packages/mermaid/src/mermaidAPI.ts
++++ b/packages/mermaid/src/mermaidAPI.ts
+@@ -38,6 +38,7 @@
+ import type {
+   D3HtmlSelection,
+   D3Selection,
++  DiagramRenderResult,
+   ParseOptions,
+   ParseResult,
+   RenderResult,
+@@ -607,12 +608,13 @@
+   svg.insertBefore(style1, firstChild);
+ 
+   // -------------------------------------------------------------------------------
+-  // Draw the diagram with the renderer
++  // Draw the diagram with the renderer. Optional semantics belong to this same successful draw.
++  let renderResult: void | DiagramRenderResult = undefined;
+   try {
+     if (injected.profiling) {
+-      await profiler.span('draw', () => diag.renderer.draw(text, id, injected.version, diag));
++      renderResult = await profiler.span('draw', () => diag.renderer.draw(text, id, injected.version, diag));
+     } else {
+-      await diag.renderer.draw(text, id, injected.version, diag);
++      renderResult = await diag.renderer.draw(text, id, injected.version, diag);
+     }
+   } catch (e) {
+     if (config.suppressErrorRendering) {
+@@ -678,6 +680,7 @@
+     diagramType,
+     svg: svgCode,
+     bindFunctions: diag.db.bindFunctions,
++    ...(renderResult && renderResult.flowchartSemantics ? { flowchartSemantics: renderResult.flowchartSemantics } : {}),
+   };
+ };
+ 

@@ -1,0 +1,158 @@
+--- a/crates/merman-render/src/model.rs
++++ b/crates/merman-render/src/model.rs
+@@ -1174,6 +1174,15 @@
+     pub y: f64,
+ }
+ 
++/// Bounded, selection-request-only projection of the same typed leaf which wrote the wedges.
++#[cfg(feature = "diagram-pie")]
++#[derive(Debug)]
++pub struct PieSelectionPaint {
++    pub layout: PieDiagramLayout,
++    pub wedge_paths: Vec<String>,
++    pub legend_paint: Vec<(String,String)>,
++}
++
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+ #[cfg(feature = "diagram-pie")]
+ pub struct PieDiagramLayout {
+--- a/crates/merman-render/src/environment.rs
++++ b/crates/merman-render/src/environment.rs
+@@ -1750,6 +1750,8 @@
+ pub struct RenderEnvironment {
+     text_measurement: TextMeasurementPolicy,
+     white_raster_background: bool,
++    #[cfg(feature = "diagram-pie")]
++    pie_selection: Option<Arc<OnceLock<crate::model::PieSelectionPaint>>>,
+     capability_policy: RenderCapabilityPolicy,
+     math_backend: Option<ConfiguredMathBackend>,
+     icon_registry: Option<IconRegistry>,
+@@ -1795,6 +1797,8 @@
+         Self {
+             text_measurement: TextMeasurementPolicy::deterministic(),
+             white_raster_background: false,
++            #[cfg(feature = "diagram-pie")]
++            pie_selection: None,
+             capability_policy: RenderCapabilityPolicy::unrestricted(),
+             math_backend: default_math_backend(),
+             icon_registry: None,
+@@ -1817,6 +1821,13 @@
+ 
+     pub fn with_text_measurement_policy(mut self, policy: TextMeasurementPolicy) -> Self {
+         self.text_measurement = policy;
++        self
++    }
++
++    /// Attaches an optional bounded selection witness to the caller's render operation.
++    #[cfg(feature = "diagram-pie")]
++    pub fn with_pie_selection(mut self, target: Arc<OnceLock<crate::model::PieSelectionPaint>>) -> Self {
++        self.pie_selection = Some(target);
+         self
+     }
+ 
+@@ -2070,6 +2081,8 @@
+         Ok(RenderSession {
+             text_measurement: self.text_measurement.clone(),
+             white_raster_background: self.white_raster_background,
++            #[cfg(feature = "diagram-pie")]
++            pie_selection: self.pie_selection.clone(),
+             // Embedded catalogs are rejected before session construction. System fonts
+             // retain the ordinary measurement lane without a catalog preparation result.
+             measurement_recorder: Box::default(),
+@@ -2208,6 +2221,8 @@
+     text_measurement: TextMeasurementPolicy,
+     #[cfg_attr(not(feature = "diagram-treemap"), allow(dead_code))]
+     white_raster_background: bool,
++    #[cfg(feature = "diagram-pie")]
++    pie_selection: Option<Arc<OnceLock<crate::model::PieSelectionPaint>>>,
+     // Keep movable family artifacts compact for bounded worker stacks.
+     measurement_recorder: Box<TextMeasurementRecorder>,
+     capability_policy: RenderCapabilityPolicy,
+@@ -2224,6 +2239,11 @@
+ }
+ 
+ impl RenderSession {
++    #[cfg(feature = "diagram-pie")]
++    pub(crate) fn pie_selection(&self) -> Option<&OnceLock<crate::model::PieSelectionPaint>> {
++        self.white_raster_background.then_some(self.pie_selection.as_deref()).flatten()
++    }
++
+     #[cfg(feature = "diagram-treemap")]
+     pub(crate) const fn white_raster_background(&self) -> bool {
+         self.white_raster_background
+--- a/crates/merman/src/render/environment.rs
++++ b/crates/merman/src/render/environment.rs
+@@ -175,6 +175,13 @@
+         Ok(())
+     }
+ 
++    /// Requests a bounded plain-Pie paint witness alongside this operation's normal output.
++    #[cfg(feature = "diagram-pie")]
++    pub fn with_pie_selection(mut self, target: std::sync::Arc<std::sync::OnceLock<merman_render::model::PieSelectionPaint>>) -> Self {
++        self.backend = self.backend.with_pie_selection(target);
++        self
++    }
++
+     /// Declares that this SVG will be rasterized over opaque white by the caller.
+     /// The SVG itself stays transparent.
+     pub fn with_white_raster_background(mut self) -> Self {
+--- a/crates/merman-render/src/svg/parity/pie/render.rs
++++ b/crates/merman-render/src/svg/parity/pie/render.rs
+@@ -424,6 +424,7 @@
+     }
+ 
+     let inner_radius = render_settings.donut_hole * layout.radius;
++    let wedge_start = out.len();
+     render_pie_slices(
+         &mut out,
+         &layout.slices,
+@@ -434,6 +435,24 @@
+         paint_receipt.as_mut(),
+     )?;
+ 
++    // Observe the existing typed emission without rerunning layout or formatting its paths again.
++    let witness = options.family.session().pie_selection().and_then(|target| {
++        let count = model.sections.len();
++        if !(2..=16).contains(&count) || layout.legend_items.len() != count || layout.slices.len() != count
++            || model.acc_title.is_some() || model.acc_descr.is_some()
++            || model.title.is_none() || layout.title != model.title || options.resolved_theme().is_some()
++            || render_settings.legend_position != crate::pie::PieLegendPosition::Right || inner_radius != 0.0
++            || has_pie_offset || !model.sections.iter().zip(&layout.slices).zip(&layout.legend_items).all(|((owner,slice),legend)|
++                owner.label == slice.label && owner.label == legend.label && owner.value.is_finite()
++                && owner.value > 0. && owner.value == legend.value && owner.value == slice.value && legend.fill == slice.fill && !slice.is_full_circle)
++        { return None; }
++        let wedge_paths: Vec<String> = out.as_str().get(wedge_start..)?.split_terminator("/>")
++            .map(|p| p.strip_prefix(r#"<path d=""#)?.split_once('"').map(|(d,_)| d.to_owned()))
++            .collect::<Option<_>>()?;
++        (wedge_paths.len() == count).then_some((target, wedge_paths))
++    });
++
++    let mut legend_paint = Vec::new();
+     for (slice_index, slice) in layout.slices.iter().enumerate() {
+         options.checkpoint_emit()?;
+         let text = format!("{}%", slice.percent);
+@@ -531,6 +550,7 @@
+             emitted_attribute_matches(out.as_str(), element_start, r#" style=""#, &escaped_style)
+                 .then_some(emitted_fill);
+         let text = crate::pie::pie_legend_text(&item.label, item.value, model.show_data);
++        if witness.is_some() { legend_paint.push((text.clone(), style.clone())); }
+         let text_start = out.len();
+         let _ = write!(
+             &mut out,
+@@ -563,6 +583,16 @@
+         return Err(crate::Error::InvalidModel {
+             message: "Pie theme receipt did not match the terminal SVG".to_string(),
+         });
++    }
++    if let Some((target,wedge_paths)) = witness {
++        let mut layout = layout.clone();
++        // fmt() removes integer/zero noise before serialization, e.g. a horizontal 50% label.
++        // Mirror that same canonicalizer on the selection copy, leaving the render layout untouched.
++        for slice in &mut layout.slices {
++            slice.text_x = crate::number_format::canonicalize_number(slice.text_x);
++            slice.text_y = crate::number_format::canonicalize_number(slice.text_y);
++        }
++        let _ = target.set(crate::model::PieSelectionPaint { layout, wedge_paths, legend_paint });
+     }
+     Ok(rooted_svg)
+ }

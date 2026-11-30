@@ -9,17 +9,16 @@ import android.os.Handler
 import android.os.Looper
 import android.os.OperationCanceledException
 import android.provider.OpenableColumns
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.smallthingz.alldoc.core.takeScalarSafe
 import app.smallthingz.alldoc.engine.DocumentEngine
 import app.smallthingz.alldoc.pdf.PdfPasswordException
 import app.smallthingz.alldoc.pdf.PdfPasswordUnsupportedException
+import app.smallthingz.alldoc.state.AppAppearance
 import app.smallthingz.alldoc.state.AppAppearanceStore
-import app.smallthingz.alldoc.state.AppTheme
 import app.smallthingz.alldoc.ui.ReaderModel
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
@@ -44,18 +43,30 @@ internal sealed interface CapabilityOutcome {
     data class Failure(val code: String, val message: String) : CapabilityOutcome
 }
 
+internal data class CapabilityUiState(
+    val appAppearance: AppAppearance = AppAppearance(),
+    val running: Boolean = false,
+    val result: CapabilityOutcome? = null,
+) {
+    val appTheme get() = appAppearance.theme
+}
+
 /** Retains one immutable operation across rotation; worker ownership ends only after session close. */
 internal class DocumentCapabilityModel(application: Application) : AndroidViewModel(application) {
-    var appTheme by mutableStateOf(AppTheme.SYSTEM); private set
+    private val _uiState = MutableStateFlow(CapabilityUiState())
+    val uiState: StateFlow<CapabilityUiState> = _uiState
+    val appAppearance get() = _uiState.value.appAppearance
+    val appTheme get() = appAppearance.theme
+    val running get() = _uiState.value.running
+    val result get() = _uiState.value.result
     init {
         viewModelScope.launch {
-            appTheme = ReaderModel.orderedStateRead {
-                runCatching { AppAppearanceStore(application).read() }.getOrDefault(AppTheme.SYSTEM)
+            val appearance = ReaderModel.orderedStateRead {
+                runCatching { AppAppearanceStore(application).readAppearance() }.getOrDefault(AppAppearance())
             }
+            _uiState.value = _uiState.value.copy(appAppearance = appearance)
         }
     }
-    var running by mutableStateOf(false); private set
-    var result by mutableStateOf<CapabilityOutcome?>(null); private set
     private var started = false
     private var delivered = false
     private val cancelled = AtomicBoolean()
@@ -67,7 +78,7 @@ internal class DocumentCapabilityModel(application: Application) : AndroidViewMo
     fun start(request: CapabilityRequest): Boolean {
         if (started) return false
         started = true
-        running = true
+        _uiState.value = _uiState.value.copy(running = true)
         val deadline = timer.schedule({
             if (finished.compareAndSet(false, true)) {
                 cancel()
@@ -105,8 +116,7 @@ internal class DocumentCapabilityModel(application: Application) : AndroidViewMo
 
     private fun complete(outcome: CapabilityOutcome) {
         if (result != null || delivered) { timer.execute(::discardPending); return }
-        running = false
-        result = outcome
+        _uiState.value = _uiState.value.copy(running = false, result = outcome)
     }
     fun takeResult(): Boolean = if (delivered || (result is CapabilityOutcome.Success && cancelled.get())) false else {
         delivered = true
@@ -147,8 +157,10 @@ internal class DocumentCapabilityModel(application: Application) : AndroidViewMo
                         try { if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("Could not encode the page.") }
                         finally { bitmap.recycle() }
                     } else {
-                        val text = if (request.format == "json") session.json(signal) else session.text(signal)
-                        output.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
+                        output.bufferedWriter(Charsets.UTF_8).use { writer ->
+                            if (request.format == "json") session.writeJson(writer, signal)
+                            else session.writeText(writer, signal)
+                        }
                     }
                     signal.throwIfCanceled()
                 }

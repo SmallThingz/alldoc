@@ -1,0 +1,69 @@
+--- a/crates/merman-render/src/flowchart/class_style.rs
++++ b/crates/merman-render/src/flowchart/class_style.rs
+@@ -173,6 +173,11 @@
+     pub(crate) foreground: Option<FlowchartStructuralFontSource>,
+ }
+ 
++#[inline(never)]
++fn sort_matches_by_stylesheet_order(matches: &mut [(usize, &String, &Vec<String>, u8)]) {
++    matches.sort_by_key(|(index, ..)| *index);
++}
++
+ impl FlowchartStructuralLabelTypography {
+     pub(crate) fn prepare(
+         class_defs: &IndexMap<String, Vec<String>>,
+@@ -195,7 +200,7 @@
+                 matching.push((index, class, declarations, depth));
+             }
+         }
+-        matching.sort_by_key(|(index, ..)| *index);
++        sort_matches_by_stylesheet_order(&mut matching);
+         for (_, class, declarations, shell_depth) in matching {
+             for declaration in declarations {
+                 charge(declaration.len())?;
+@@ -365,8 +370,13 @@
+ 
+     #[test]
+     fn structural_projection_bounds_catalog_work_and_propagates_rejection() {
++        // The label shell visits root before nodes. The stylesheet declares nodes first.
++        let first = "font-size:9px";
+         let source = "font-size:32px";
+-        let mut class_defs = IndexMap::from([("root".to_owned(), vec![source.to_owned()])]);
++        let mut class_defs = IndexMap::from([
++            ("nodes".to_owned(), vec![first.to_owned()]),
++            ("root".to_owned(), vec![source.to_owned()]),
++        ]);
+         let dom = FlowchartLabelDom::node("squareRect", "WIDE", "text", true, false);
+         let mut original_work = 0;
+         let prepared =
+@@ -379,7 +389,9 @@
+             prepared.font_size_status(),
+             FlowchartSourceFacetStatus::Admitted
+         );
+-        assert!(original_work >= source.len() + "WIDE".len());
++        assert_eq!(prepared.font_size.as_ref().unwrap().class_id.as_ref(), "root");
++        let work_before_last = "WIDE".len() + dom.classes().len() + first.len();
++        assert_eq!(original_work, work_before_last + source.len());
+ 
+         for index in 0..1_000 {
+             class_defs.insert(
+@@ -395,6 +407,7 @@
+         .unwrap();
+         assert_eq!(expanded_work, original_work);
+ 
++        let mut accepted_work = 0;
+         let rejected =
+             FlowchartStructuralLabelTypography::prepare(&class_defs, true, dom, |units| {
+                 if units == source.len() {
+@@ -402,9 +415,11 @@
+                         message: "test work limit".to_owned(),
+                     })
+                 } else {
++                    accepted_work += units;
+                     Ok(())
+                 }
+             });
++        assert_eq!(accepted_work, work_before_last);
+         assert!(
+             rejected.is_err(),
+             "source parsing must propagate the operation's work rejection"

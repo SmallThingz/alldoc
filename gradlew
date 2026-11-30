@@ -1,4 +1,5 @@
 #!/bin/sh
+python3 "$(dirname "$0")/scripts/workspace-storage.py" --gradle-check -- "$@" || exit $?
 
 #
 # Copyright © 2015-2021 the original authors.

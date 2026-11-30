@@ -1,17 +1,32 @@
 package app.smallthingz.alldoc.ui
 
-import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.RectF
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
 import android.net.Uri
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.MainActivity
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import org.json.JSONObject
+import app.smallthingz.alldoc.state.ViewportState
 import java.util.UUID
+import java.security.MessageDigest
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,46 +35,154 @@ import org.junit.runner.RunWith
 class ReaderChromeTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
-    @Test fun explicitTextViewPersistsSearchReplacesTheTopBarAndFullscreenStaysAtTheBottom() {
-        val file = File(instrumentation.targetContext.cacheDir, "reader-views-${UUID.randomUUID()}.html")
-        file.writeText("<html><body><pre>" + UUID.randomUUID().toString() + "\n" + (0 until 160).joinToString("\n") { "AllDoc reader view line $it" } + "</pre></body></html>")
-        try { ActivityScenario.launch<MainActivity>(Intent(instrumentation.targetContext, MainActivity::class.java)
-            .setAction(Intent.ACTION_MAIN)).use { scenario ->
+    @Test fun explicitTextViewPersistsSearchReplacesTheTopBarAndReaderActionsStayAtTheBottom() {
+        val file = File(instrumentation.targetContext.cacheDir, "reader-views-${UUID.randomUUID()}.fb2")
+        file.writeText("<FictionBook><body><section><p>" + UUID.randomUUID().toString() + "\n" + (0 until 160).joinToString("\n") { "AllDoc reader view line $it" } + "</p></section></body></FictionBook>")
+        try { withReader(file) { scenario, frames, markOwnedHome ->
+            phase(scenario, frames, "open-fb2")
             open(scenario, file)
             var minimumTarget = 0f
-            scenario.onActivity { minimumTarget = 48f * it.resources.displayMetrics.density }
+            scenario.onActivity { it.verifyTestDisplay(); minimumTarget = 48f * it.resources.displayMetrics.density }
             var chrome = emptyList<Rect>()
             await {
-                val visible = listOfNotNull(bounds("Reading area")) +
-                    listOf("Full screen", "Export", "File info").mapNotNull(::actionBounds)
+                val visible = listOfNotNull(bounds(scenario, "Document pages")) +
+                    listOf("Reading appearance", "Export", "File info").mapNotNull { actionBounds(scenario, it) }
                 if (visible.size != 4 || visible[2].width() < minimumTarget - 2f ||
                     visible[2].height() < minimumTarget - 2f) false
                 else { chrome = visible; true }
             }
-            val (area, fullScreen, export, title) = chrome
-            assertTrue(fullScreen.centerY() > area.centerY())
-            assertTrue(export.centerY() < area.centerY())
+            val (area, dockAction, export, title) = chrome
+            assertTrue(dockAction.centerY() > area.centerY())
+            assertNull("The reader has no windowed-mode toggle", bounds(scenario, "Full screen"))
+            assertNull("The reader has no fullscreen-exit toggle", bounds(scenario, "Exit full screen"))
+            assertTrue(export.centerY() > area.centerY())
             assertTrue("Export must fit inside the reading surface", area.contains(export))
             assertFalse("The filename must leave space for Export", Rect.intersects(title, export))
-            click("Reading view")
-            await { listOf("Normal view", "Present view", "Text view").all { bounds(it) != null } }
-            click("Text view")
-            await { model(scenario) { it.textMode && !it.textLoading } && bounds("Return to pages") != null }
-            scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].flushDocumentState() }
+            await {
+                var immersive = false
+                scenario.onActivity { it.verifyTestDisplay();
+                    val insets = ViewCompat.getRootWindowInsets(it.window.decorView)
+                    immersive = insets != null && !insets.isVisible(WindowInsetsCompat.Type.systemBars())
+                }
+                immersive
+            }
+            phase(scenario, frames, "overlay-hide")
+            assertNotNull("Controls remain visible without a tap", actionBounds(scenario, "Export"))
+            assertEquals("Chrome preserves the document viewport", area, bounds(scenario, "Document pages"))
+            click(scenario, "Reading view")
+            await { listOf("Normal", "Present", "Text").all { bounds(scenario, it) != null } }
+            phase(scenario, frames, "choose-text")
+            click(scenario, "Text")
+            await { model(scenario) { it.textMode && !it.textLoading } && bounds(scenario, "Home") != null }
+            scenario.onActivity { it.verifyTestDisplay(); ViewModelProvider(it)[ReaderModel::class.java].flushDocumentState() }
+            phase(scenario, frames, "home-from-text")
+            markOwnedHome()
+            click(scenario, "Home")
+            await { model(scenario) { !it.readerVisible && it.textMode } && bounds(scenario, "Library") != null }
+            phase(scenario, frames, "reopen-text")
             open(scenario, file, text = true)
-            assertNotNull("Explicit Text preference survives reopening the same bytes", bounds("Return to pages"))
-            click("Return to pages")
-            await { model(scenario) { !it.textMode } && bounds("Document pages") != null }
+            assertTrue("Returning to Library must preserve the explicit Text preference", model(scenario) { it.textMode })
+            assertNotNull("Text view keeps direct Library navigation", bounds(scenario, "Home"))
+            phase(scenario, frames, "return-pages")
+            click(scenario, "Reading view")
+            await { bounds(scenario, "Normal") != null }
+            click(scenario, "Normal")
+            await { model(scenario) { !it.textMode } && bounds(scenario, "Document pages") != null }
             open(scenario, file)
-            click("Find in document")
-            await { bounds("Close search") != null && bounds("Find in text") != null }
-            assertNull("Search replaces the normal top actions", bounds("Export"))
-            val search = requireNotNull(bounds("Find in text"))
+            phase(scenario, frames, "open-search")
+            click(scenario, "Find")
+            await { bounds(scenario, "Close search") != null && bounds(scenario, "Find in document") != null }
+            assertNull("Search replaces the normal top actions", bounds(scenario, "Export"))
+            val search = requireNotNull(bounds(scenario, "Find in document"))
             assertTrue("Search occupies the top of the reading surface", search.top < area.top + area.height() / 4)
-            click("Close search")
-            await { bounds("Export") != null && bounds("Find in text") == null }
+            phase(scenario, frames, "close-search")
+            click(scenario, "Close search")
+            await { bounds(scenario, "Export") != null && bounds(scenario, "Find in document") == null }
             assertTrue(model(scenario) { !it.textMode })
         } } finally { file.delete() }
+    }
+
+    @Test fun searchTransitionsFromStableRasterWithoutSemanticPolling() {
+        val file = File(instrumentation.targetContext.cacheDir, "reader-settled-search-${UUID.randomUUID()}.fb2")
+        file.writeText("<FictionBook><body><section><p>" + UUID.randomUUID().toString() + "\n" + (0 until 160).joinToString("\n") { "AllDoc reader view line $it" } + "</p></section></body></FictionBook>")
+        try { withReader(file) { scenario, frames, _ ->
+            phase(scenario, frames, "prepare-settled-search")
+            open(scenario, file)
+            awaitStableSearchRaster(scenario)
+            val openSearch = captureAction(scenario, "Find")
+            observeSearchWindow(scenario, frames, "stable-search-open", openSearch)
+            phase(scenario, frames, "inspect-search-open")
+            assertTrue(model(scenario) { it.textMode && !it.textLoading && it.error == null })
+            assertNotNull("Search must be ready after its observation window", bounds(scenario, "Find in document"))
+            val closeSearch = captureAction(scenario, "Close search")
+            observeSearchWindow(scenario, frames, "stable-search-close", closeSearch)
+            phase(scenario, frames, "inspect-search-close")
+            assertTrue(model(scenario) { !it.textMode && it.error == null })
+            assertNotNull("Reader actions must return after Search closes", bounds(scenario, "Export"))
+            assertNull("Search must close within its observation window", bounds(scenario, "Find in document"))
+        } } finally { file.delete() }
+    }
+
+    private fun awaitStableSearchRaster(scenario: ActivityScenario<MainActivity>) {
+        val taskFields = listOf("rendering", "detailing").map {
+            ReaderModel::class.java.getDeclaredField(it).apply { isAccessible = true }
+        }
+        val renderWork = ReaderModel::class.java.getDeclaredMethod("getRenderWork").apply { isAccessible = true }
+        val taskChecks = ArrayList<Pair<Any, java.lang.reflect.Method>>(2)
+        var previous: List<Any?>? = null
+        var stableSince = 0L
+        val end = SystemClock.uptimeMillis() + 5_000
+        while (SystemClock.uptimeMillis() < end) {
+            var snapshot: List<Any?>? = null
+            scenario.onActivity { activity ->
+                activity.verifyTestDisplay()
+                val reader = ViewModelProvider(activity)[ReaderModel::class.java]
+                assertNull(reader.error)
+                if (taskChecks.isEmpty()) taskFields.forEach { field ->
+                    val task = checkNotNull(field.get(reader))
+                    taskChecks += task to task.javaClass.getDeclaredMethod("getRunning").apply { isAccessible = true }
+                }
+                val image = reader.pageImages[reader.page]
+                val view = activity.window.decorView
+                if (!reader.loading && !reader.pageLoading && !reader.textMode && !reader.textLoading &&
+                    image != null && !image.bitmap.isRecycled && view.isLaidOut &&
+                    renderWork.invoke(reader) == null && taskChecks.all { (task, running) -> running.invoke(task) == false }) {
+                    snapshot = listOf(reader.documentId, reader.page, reader.anchorPage, reader.pageFraction,
+                        reader.pagePositionRevision, reader.viewport, image, image.bitmap,
+                        reader.pageDetails[reader.page], view.width, view.height)
+                }
+            }
+            val now = SystemClock.uptimeMillis()
+            if (snapshot == null || snapshot != previous) stableSince = now
+            else if (now - stableSince >= 200) return
+            previous = snapshot
+            SystemClock.sleep(25)
+        }
+        fail("Current raster and viewport did not reach the stable Search baseline")
+    }
+
+    private fun captureAction(scenario: ActivityScenario<MainActivity>, label: String): () -> Boolean {
+        var action: (() -> Boolean)? = null
+        visit(scenario) { node, ancestors ->
+            if (matches(node, label)) action = actionOwner(node, ancestors)?.let { owner -> { owner.performAction(AccessibilityNodeInfo.ACTION_CLICK) } }
+            action != null
+        }
+        return requireNotNull(action) { "Missing enabled action: $label" }
+    }
+
+    private fun observeSearchWindow(scenario: ActivityScenario<MainActivity>, frames: OwnedWindowFrameMetrics,
+        name: String, action: () -> Boolean,
+    ) {
+        var started = 0L
+        scenario.onActivity { activity ->
+            activity.verifyTestDisplay()
+            frames.mark(name)
+            started = SystemClock.uptimeMillis()
+        }
+        assertTrue("The captured Search action must be accepted", action())
+        // Keep the driver quiet inside this fixed observation window, including synchronous action time.
+        val remaining = 600 - (SystemClock.uptimeMillis() - started)
+        if (remaining > 0) SystemClock.sleep(remaining)
     }
 
     @Test fun savedVisualPreviewsTogglePageViewsWithoutAnExtraPanel() {
@@ -71,62 +194,323 @@ class ReaderChromeTest {
             java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
                 zip.putNextEntry(java.util.zip.ZipEntry("QuickLook/Thumbnail.jpg"))
                 assertTrue(preview.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, zip)); zip.closeEntry()
+                zip.putNextEntry(java.util.zip.ZipEntry("qa/nonce.txt"))
+                zip.write(UUID.randomUUID().toString().toByteArray(Charsets.US_ASCII)); zip.closeEntry()
             }
         } finally { preview.recycle() }
-        try { ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)
-            .setAction(Intent.ACTION_MAIN)).use { scenario ->
+        try {
+            val sourceHash = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+            withReader(file) { scenario, frames, _ ->
+            phase(scenario, frames, "open-saved-preview")
             open(scenario, file)
-            scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].choosePageView(false) }
+            scenario.onActivity { it.verifyTestDisplay(); ViewModelProvider(it)[ReaderModel::class.java].choosePageView(false) }
             await { model(scenario) { it.info?.textAvailable == false && !it.horizontalPages } }
-            click("Reading view")
+            var epoch = -1L
+            scenario.onActivity { activity ->
+                activity.verifyTestDisplay()
+                val reader = ViewModelProvider(activity)[ReaderModel::class.java]
+                epoch = reader.documentId
+                assertEquals("key", reader.info?.format)
+                assertEquals("EMBEDDED_PREVIEW_ONLY", reader.info?.fidelity)
+                assertEquals(1, reader.info?.pageCount)
+                assertFalse(requireNotNull(reader.info).supportsPointSelection)
+            }
+            verifyJpegPreview(scenario, file, epoch, horizontal = false, longPress = true)
+            phase(scenario, frames, "preview-present")
+            click(scenario, "Reading view")
             await { model(scenario) { it.horizontalPages } }
-            assertNull("Two views need no chooser", bounds("Present view"))
-            assertNull(bounds("Text view"))
-            click("Reading view")
+            assertNull("Two views need no chooser", bounds(scenario, "Present"))
+            assertNull(bounds(scenario, "Text"))
+            verifyJpegPreview(scenario, file, epoch, horizontal = true, longPress = true)
+            phase(scenario, frames, "preview-normal")
+            click(scenario, "Reading view")
             await { model(scenario) { !it.horizontalPages } }
+            verifyJpegPreview(scenario, file, epoch, horizontal = false, longPress = false)
+            assertArrayEquals("Preview interactions must preserve the original archive", sourceHash,
+                MessageDigest.getInstance("SHA-256").digest(file.readBytes()))
+            // File-info metadata is legitimately selectable; the negative Copy checks above
+            // apply only to the document image, while no information panel is open.
+            click(scenario, "File info")
+            await { bounds(scenario, "Embedded preview") != null }
+            assertTrue("Metadata selection remains available in its own File info window", visit(scenario) { node, _ ->
+                node.text?.toString() == "KEY" && node.actionList.any {
+                    it.id == AccessibilityNodeInfo.ACTION_SET_SELECTION
+                }
+            })
         } } finally { file.delete() }
+    }
+
+    private data class PreviewFrame(val bitmap: Bitmap, val generation: Int, val epoch: Long,
+        val horizontal: Boolean, val pose: ViewportState, val geometry: NativePageGeometry,
+        val publication: Long, val crop: Rect)
+
+    /** Join a completed document draw to a small actual window sample, not just a decoded bitmap. */
+    private fun previewFrame(activity: MainActivity, file: File, epoch: Long, horizontal: Boolean): PreviewFrame? {
+        activity.verifyTestDisplay()
+        val reader = ViewModelProvider(activity)[ReaderModel::class.java]
+        if (reader.documentId != epoch || reader.currentTitle != file.name || reader.source != Uri.fromFile(file) ||
+            reader.loading || reader.error != null || reader.textMode || reader.horizontalPages != horizontal ||
+            reader.info?.textAvailable != false || reader.viewport.rotation != 0) return null
+        val pages = nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderPages>()
+            .singleOrNull { it.isShown && it.isAttachedToWindow } ?: return null
+        val child = pages.layoutManager?.findViewByPosition(0) ?: return null
+        val image = reader.pageImages[0] ?: return null
+        val geometry = pages.pageGeometry(0) ?: return null
+        if (pages.isLayoutRequested || child.isLayoutRequested || pages.hasPendingAdapterUpdates() ||
+            pages.scrollState != androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE ||
+            image.bitmap.isRecycled || reader.pageDetails[0] != null ||
+            pages.displayedPageBitmap(0) !== image.bitmap || pages.displayedPagePose(0) != reader.viewport) return null
+        val raw = StringWriter().also { pages.dumpPageFrame("", PrintWriter(it)) }.toString()
+        if (!raw.startsWith("alldocPageFrame=")) return null
+        val frame = JSONObject(raw.substringAfter('='))
+        if (!readerVisibleDrawsCompleted(frame, epoch, listOf(0))) return null
+        val rows = frame.getJSONArray("pages")
+        val row = (0 until rows.length()).map(rows::getJSONObject).single { it.getInt("page") == 0 }
+        val draw = row.getJSONObject("draw").getJSONObject("lastCompletedImageDraw")
+        val base = draw.getJSONObject("base")
+        val bitmap = base.getJSONObject("bitmap")
+        val placed = draw.getJSONObject("geometry")
+        if (base.getInt("wrapperTag") != System.identityHashCode(image) ||
+            bitmap.getInt("identityTag") != System.identityHashCode(image.bitmap) ||
+            bitmap.getInt("generationId") != image.bitmap.generationId || draw.optJSONObject("detail") != null ||
+            placed.getInt("rotation") != geometry.rotation || listOf(
+                "sourceLeft" to geometry.source.left, "sourceTop" to geometry.source.top,
+                "sourceRight" to geometry.source.right, "sourceBottom" to geometry.source.bottom,
+                "centerX" to geometry.centerX, "centerY" to geometry.centerY,
+                "scale" to geometry.scale, "fullHeight" to geometry.fullHeight,
+            ).any { (key, value) -> placed.getJSONObject(key).getInt("rawBits") != value.toRawBits() }) return null
+        val at = IntArray(2).also(child::getLocationInWindow)
+        val center = geometry.itemAt(.5f, .5f * geometry.fullHeight)
+        val x = (at[0] + center.x).toInt(); val y = (at[1] + center.y).toInt()
+        val crop = Rect(x - 8, y - 8, x + 8, y + 8)
+        // Keep every sampled pixel inside the authored image and the currently visible page.
+        val imageTop = geometry.itemAt(.25f, .25f * geometry.fullHeight)
+        val imageBottom = geometry.itemAt(.75f, .75f * geometry.fullHeight)
+        val interior = RectF(at[0] + imageTop.x, at[1] + imageTop.y,
+            at[0] + imageBottom.x, at[1] + imageBottom.y)
+        if (!interior.contains(RectF(crop)) || nativeTestBounds(child)?.contains(RectF(crop)) != true ||
+            nativeTestBounds(pages)?.contains(RectF(crop)) != true ||
+            nativeTestBounds(activity.window.decorView)?.contains(RectF(crop)) != true) return null
+        return PreviewFrame(image.bitmap, image.bitmap.generationId, epoch, horizontal, reader.viewport,
+            geometry.copy(source = RectF(geometry.source)), frame.getLong("publicationEpoch"), crop)
+    }
+
+    private fun verifyJpegPreview(scenario: ActivityScenario<MainActivity>, file: File, epoch: Long,
+        horizontal: Boolean, longPress: Boolean) {
+        lateinit var root: View
+        await {
+            var ready = false
+            scenario.onActivity { activity ->
+                root = activity.window.decorView
+                ready = previewFrame(activity, file, epoch, horizontal) != null
+            }
+            ready
+        }
+        val deadline = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocDeadlineElapsedMs")).toLong()
+        val captureBudget = minOf(3_000L, deadline - SystemClock.elapsedRealtime())
+        check(captureBudget > 0) { "No case budget remains for JPEG capture" }
+        val capture = copyOwnedCommittedWindow(scenario, root, "jpeg-preview-$horizontal", { it.crop },
+            SystemClock.uptimeMillis() + captureBudget, { it.verifyTestDisplay() },
+            stamp = { previewFrame(it, file, epoch, horizontal) })
+        try {
+            for (y in 0 until capture.height) for (x in 0 until capture.width) {
+                val color = capture.getPixel(x, y)
+                assertTrue("Authored blue JPEG pixel ($x,$y) was ${Integer.toHexString(color)}",
+                    Color.alpha(color) == 255 && Color.blue(color) >= 223 &&
+                        Color.red(color) <= 32 && Color.green(color) <= 32)
+            }
+        } finally { capture.recycle() }
+        if (!longPress) return
+        val hold = ViewConfiguration.getLongPressTimeout().toLong() + 100
+        check(hold + 1_000 < deadline - SystemClock.elapsedRealtime()) { "Long press exceeds remaining case budget" }
+        lateinit var pages: NativeReaderPages
+        var down = 0L; var x = 0f; var y = 0f
+        fun dispatch(action: Int) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { assertTrue("Preview must receive touch $action", pages.dispatchTouchEvent(event)) }
+            finally { event.recycle() }
+        }
+        fun noDocumentSelection(activity: MainActivity) {
+            assertNotNull("The same preview must still be drawn", previewFrame(activity, file, epoch, horizontal))
+            assertFalse("A JPEG preview has no selectable document text", pages.hasActiveSelection(epoch))
+            listOf("Copy selected text", "Clear text selection", "Select all text").forEach {
+                assertNull(it, nativeTestAction(pages, it))
+            }
+            assertNull("No document-selection Copy toolbar", nativeTestTextAction(activity.window.decorView, "Copy"))
+        }
+        var pressed = false
+        var primary: Throwable? = null
+        try {
+            scenario.onActivity { activity ->
+                val frame = requireNotNull(previewFrame(activity, file, epoch, horizontal))
+                pages = nativeTestViews(root).filterIsInstance<NativeReaderPages>().single { it.isShown }
+                val at = IntArray(2).also(pages::getLocationInWindow)
+                x = frame.crop.exactCenterX() - at[0]; y = frame.crop.exactCenterY() - at[1]
+                down = SystemClock.uptimeMillis(); pressed = true
+                dispatch(MotionEvent.ACTION_DOWN)
+            }
+            SystemClock.sleep(hold)
+            scenario.onActivity { activity -> noDocumentSelection(activity); dispatch(MotionEvent.ACTION_UP); pressed = false }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity(::noDocumentSelection)
+        } catch (failure: Throwable) { primary = failure; throw failure }
+        finally {
+            if (pressed) try { scenario.onActivity { it.verifyTestDisplay(); dispatch(MotionEvent.ACTION_CANCEL) } }
+            catch (cleanup: Throwable) { if (primary != null) primary.addSuppressed(cleanup) else throw cleanup }
+        }
     }
 
     private fun open(scenario: ActivityScenario<MainActivity>, file: File, text: Boolean = false) {
         var previous = 0L
-        scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
+        scenario.onActivity { it.verifyTestDisplay(); val model = ViewModelProvider(it)[ReaderModel::class.java]
             previous = model.documentId; model.open(Uri.fromFile(file)) }
         await { model(scenario) {
             assertNull(it.error)
             it.documentId > previous && it.currentTitle == file.name && it.info != null && !it.loading &&
                 it.textMode == text && (!text || !it.textLoading)
-        } && bounds(if (text) "Return to pages" else "Document pages") != null }
+        } }
+        revealControls(scenario)
+        await { bounds(scenario, if (text) "Home" else "Document pages") != null }
     }
 
     private fun model(scenario: ActivityScenario<MainActivity>, block: (ReaderModel) -> Boolean): Boolean {
         var result = false
-        scenario.onActivity { result = block(ViewModelProvider(it)[ReaderModel::class.java]) }
+        scenario.onActivity { it.verifyTestDisplay(); result = block(ViewModelProvider(it)[ReaderModel::class.java]) }
         return result
     }
 
-    private fun click(label: String) = await { visit { node -> matches(node, label) && clickOwner(node) } }
-    private fun bounds(label: String): Rect? {
+    private fun withReader(file: File,
+        block: (ActivityScenario<MainActivity>, OwnedWindowFrameMetrics, markOwnedHome: () -> Unit) -> Unit,
+    ) {
+        val preferences = instrumentation.targetContext.getSharedPreferences("reader", 0)
+        val hadResume = preferences.contains("activeDocument")
+        val previousResume = preferences.getString("activeDocument", null)
+        val fixtureHash = file.inputStream().use { input ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }
+        check(fixtureHash != previousResume) { "Fixture must not own the previous resume target" }
+        val deadline = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocDeadlineElapsedMs")).toLong()
+        var primary: Throwable? = null
+        var scenarioClosed = false
+        var ownedHomeClear = false
+        try {
+            val scenario = launchOwnedMainReaderActivity()
+            AutoCloseable { scenario.close(); scenarioClosed = true }.use {
+                lateinit var frames: OwnedWindowFrameMetrics
+                scenario.onActivity { activity ->
+                    frames = OwnedWindowFrameMetrics.attach(activity) { activity.verifyTestDisplay() }
+                }
+                var interactionFailure: Throwable? = null
+                try { block(scenario, frames) {
+                    // Home intentionally clears resume. Bind that possible cleanup state
+                    // to this fixture before dispatch, without accepting another target.
+                    check(!ownedHomeClear) { "Fixture Home was already marked" }
+                    check(model(scenario) { it.readerVisible && it.textMode })
+                    val remaining = deadline - SystemClock.elapsedRealtime()
+                    check(remaining > 0) { "No time remains for fixture Home" }
+                    runBlocking {
+                        withTimeout(remaining) {
+                            ReaderModel.orderedStateRead {
+                                check(preferences.getString("activeDocument", null) == fixtureHash) {
+                                    "Fixture does not own the current resume target"
+                                }
+                                ownedHomeClear = true
+                            }
+                        }
+                    }
+                } }
+                catch (failure: Throwable) { interactionFailure = failure; throw failure }
+                finally {
+                    try { finishFrames(scenario, frames) }
+                    catch (cleanup: Throwable) {
+                        if (interactionFailure != null) interactionFailure.addSuppressed(cleanup) else throw cleanup
+                    }
+                }
+            }
+        } catch (failure: Throwable) { primary = failure; throw failure }
+        finally {
+            try {
+                check(scenarioClosed) { "Activity teardown was not confirmed; resume target preserved" }
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                check(remaining > 0) { "No time remains to restore the fixture resume target" }
+                runBlocking {
+                    withTimeout(remaining) {
+                        // Scenario.close has destroyed the model. Drain its ordered writes first.
+                        ReaderModel.orderedStateRead {
+                            val current = preferences.getString("activeDocument", null)
+                            if (preferences.contains("activeDocument") != hadResume || current != previousResume) {
+                                val ownedClear = ownedHomeClear && current == null && !preferences.contains("activeDocument")
+                                check(current == fixtureHash || ownedClear) { "Resume target changed outside this fixture; preserved" }
+                                val editor = preferences.edit()
+                                if (hadResume) editor.putString("activeDocument", previousResume) else editor.remove("activeDocument")
+                                check(editor.commit()) { "Could not restore the previous resume target" }
+                            }
+                            check(preferences.contains("activeDocument") == hadResume &&
+                                preferences.getString("activeDocument", null) == previousResume)
+                        }
+                    }
+                }
+                OwnedReaderObserver.emit("fixture-resume-restored", mapOf("fixtureHash" to fixtureHash,
+                    "previousTargetPresent" to hadResume))
+            } catch (cleanup: Throwable) {
+                if (primary != null) primary.addSuppressed(cleanup) else throw cleanup
+            }
+        }
+    }
+
+    private fun phase(scenario: ActivityScenario<MainActivity>, frames: OwnedWindowFrameMetrics, name: String) {
+        scenario.onActivity { it.verifyTestDisplay(); frames.mark(name) }
+    }
+
+    private fun finishFrames(scenario: ActivityScenario<MainActivity>, frames: OwnedWindowFrameMetrics) {
+        var failure: Throwable? = null
+        try { scenario.onActivity { frames.detach() } }
+        catch (cleanup: Throwable) { failure = cleanup }
+        try { OwnedReaderObserver.emit("window-frame-metrics", mapOf("metrics" to frames.awaitReport())) }
+        catch (cleanup: Throwable) { if (failure != null) failure.addSuppressed(cleanup) else failure = cleanup }
+        failure?.let { throw it }
+    }
+
+    private fun click(scenario: ActivityScenario<MainActivity>, label: String) = await {
+        if (visit(scenario) { node, ancestors -> matches(node, label) &&
+            actionOwner(node, ancestors)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true }) true
+        else { revealControls(scenario); false }
+    }
+
+    private fun revealControls(scenario: ActivityScenario<MainActivity>) = visit(scenario) { node, _ ->
+        node.actionList.firstOrNull { it.label == "Show reading controls" }?.let { node.performAction(it.id) } == true
+    }
+
+    private fun bounds(scenario: ActivityScenario<MainActivity>, label: String): Rect? {
         var result: Rect? = null
-        visit { if (matches(it, label)) { result = Rect().also(it::getBoundsInScreen); true } else false }
+        visit(scenario) { node, _ -> if (matches(node, label)) { result = bounds(node); true } else false }
         return result
     }
-    private fun actionBounds(label: String): Rect? {
+    private fun actionBounds(scenario: ActivityScenario<MainActivity>, label: String): Rect? {
         var result: Rect? = null
-        visit { node ->
-            if (matches(node, label)) result = actionBounds(node)
+        visit(scenario) { node, ancestors ->
+            if (matches(node, label)) result = actionOwner(node, ancestors)?.let(::bounds)
             result != null
         }
         return result
     }
-    @Suppress("DEPRECATION")
-    private fun actionBounds(node: AccessibilityNodeInfo, depth: Int = 0): Rect? {
-        if (depth >= 12 || !node.refresh() || !node.isVisibleToUser || !node.isEnabled) return null
-        if (node.isClickable) return Rect().also(node::getBoundsInScreen).takeUnless { it.isEmpty }
-        val parent = node.parent ?: return null
-        return try { actionBounds(parent, depth + 1) } finally { parent.recycle() }
-    }
-    private fun matches(node: AccessibilityNodeInfo, label: String) = node.isVisibleToUser &&
-        (node.text?.toString() == label || node.contentDescription?.toString() == label)
+    private fun actionOwner(node: AccessibilityNodeInfo, ancestors: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? =
+        (listOf(node) + ancestors.asReversed()).take(12)
+            .takeWhile { it.isEnabled && visible(it) }.firstOrNull { it.isClickable }
+    private fun bounds(node: AccessibilityNodeInfo) = Rect().also(node::getBoundsInScreen)
+    private fun visible(node: AccessibilityNodeInfo) = node.isVisibleToUser && bounds(node).let { it.width() > 0 && it.height() > 0 }
+    private fun matches(node: AccessibilityNodeInfo, label: String) = visible(node) &&
+        (node.text?.toString() == label || node.contentDescription?.toString() == label ||
+            (label == "File info" && node.text != null && node.className == "android.widget.Button" &&
+                node.contentDescription?.toString() == "${node.text}, File info"))
 
     private fun await(check: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 15_000
@@ -138,26 +522,25 @@ class ReaderChromeTest {
         fail("Reader chrome did not reach the expected state")
     }
 
-    @Suppress("DEPRECATION")
-    private fun clickOwner(node: AccessibilityNodeInfo, depth: Int = 0): Boolean {
-        if (node.isClickable) return node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        if (depth >= 12) return false
-        val parent = node.parent ?: return false
-        return try { clickOwner(parent, depth + 1) } finally { parent.recycle() }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun visit(test: (AccessibilityNodeInfo) -> Boolean): Boolean {
-        fun walk(node: AccessibilityNodeInfo, depth: Int): Boolean {
-            if (depth > 24 || !node.refresh()) return false
-            if (test(node)) return true
-            for (index in 0 until minOf(node.childCount, 96)) {
-                val child = node.getChild(index) ?: continue
-                try { if (walk(child, depth + 1)) return true } finally { child.recycle() }
-            }
-            return false
+    private fun visit(scenario: ActivityScenario<MainActivity>, test: (AccessibilityNodeInfo, List<AccessibilityNodeInfo>) -> Boolean): Boolean {
+        var displayId = -1
+        scenario.onActivity {
+            it.verifyTestDisplay()
+            displayId = if (android.os.Build.VERSION.SDK_INT >= 30) it.display?.displayId ?: -1
+                else it.windowManager.defaultDisplay.displayId
         }
         val root = instrumentation.uiAutomation.rootInActiveWindow ?: return false
-        return try { walk(root, 0) } finally { root.recycle() }
+        if (root.packageName?.toString() != instrumentation.targetContext.packageName ||
+            (android.os.Build.VERSION.SDK_INT >= 30 && root.window?.displayId != displayId)) return false
+        var visited = 0
+        fun walk(node: AccessibilityNodeInfo, ancestors: List<AccessibilityNodeInfo>): Boolean {
+            check(++visited <= 4096) { "Owned accessibility traversal exceeded its bound" }
+            if (ancestors.size > 24 || !node.isVisibleToUser) return false
+            if (test(node, ancestors)) return true
+            return (0 until node.childCount.coerceAtMost(96)).any { index ->
+                node.getChild(index)?.let { walk(it, ancestors + node) } == true
+            }
+        }
+        return walk(root, emptyList())
     }
 }

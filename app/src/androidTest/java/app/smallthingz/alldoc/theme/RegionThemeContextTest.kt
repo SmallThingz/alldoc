@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
@@ -13,7 +14,8 @@ import app.smallthingz.alldoc.engine.PageRegion
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,154 +23,199 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class RegionThemeContextTest {
-    @Test fun nonBinaryPhotoCropEdgesKeepExteriorPaperThemed() {
-        val source = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888)
-        try {
-            source.eraseColor(Color.WHITE)
-            for (y in 200 until 300) for (x in 200 until 300)
-                source.setPixel(x, y, Color.rgb(40 + x % 100, 60 + y % 120, 180))
-            val hints = listOf(RasterRegion(.5f, .5f, .75f, .75f))
-            for (settings in listOf(ThemeSettings(ReadingMode.ADAPTIVE), ThemeSettings(ReadingMode.SEPIA, paperRoughness = 100))) {
-                val context = BitmapTheme.prepareContext(source, settings, CancellationSignal(), hints)
-                val full = BitmapTheme.apply(source, settings, CancellationSignal(), context = context)
-                try {
-                    assertNotEquals(Color.WHITE, full.getPixel(199, 220))
-                    assertEquals(source.getPixel(200, 220), full.getPixel(200, 220))
-                    for (region in listOf(PageRegion(.3f, .3f, .8f, .8f, 200, 200),
-                        PageRegion(.65f, .65f, .95f, .95f, 120, 120))) {
-                        val left = kotlin.math.round(region.left * 400).toInt()
-                        val top = kotlin.math.round(region.top * 400).toInt()
-                        val crop = Bitmap.createBitmap(source, left, top, region.width, region.height)
-                        try {
-                            val detail = BitmapTheme.apply(crop, settings, CancellationSignal(), context = context, region = region)
-                            try { assertCrop(full, detail, left, top) } finally { detail.recycle() }
-                        } finally { crop.recycle() }
-                    }
-                } finally { full.recycle() }
+    @Test fun diagramAndComparisonEntryPointsPreserveTimelinePixelsWithoutCaptureOrWorkers() {
+        val width = 192
+        val height = 128
+        val taskFill = Color.rgb(134, 134, 255)
+        fun pixels(segmented: Boolean, blockedEdges: Boolean) = IntArray(width * height) { index ->
+            val x = index % width
+            val y = index / width
+            when {
+                blockedEdges && (y == 15 || y == 112) -> taskFill
+                segmented && x == 93 && y in 40 until 96 -> Color.rgb(194, 194, 255)
+                y in 32 until 96 && x in 24 until 90 && !(x in 55 until 61 && y in 52 until 75) -> taskFill
+                y in 40 until 104 && x in 96 until 168 -> taskFill
+                else -> Color.WHITE
             }
-        } finally { source.recycle() }
+        }
+        val observer = object : BitmapTheme.RowWorkerObserver {
+            override fun entered() = error("Passthrough must not enter a row worker")
+            override fun stopped() = error("Passthrough must not stop a row worker")
+        }
+        val signal = CancellationSignal()
+        for (blockedEdges in listOf(false, true)) for (segmented in listOf(false, true)) {
+            val expected = pixels(segmented, blockedEdges)
+            val source = Bitmap.createBitmap(expected, width, height, Bitmap.Config.ARGB_8888)
+            try {
+                val generation = source.generationId
+                for (mode in ReadingMode.entries) {
+                    val settings = ThemeSettings(mode)
+                    for (ganttTaskInk in listOf(false, true)) {
+                        assertSame(source, BitmapTheme.applyDiagram(source, settings, signal, ganttTaskInk))
+                        val (mapped, context) = BitmapTheme.applyCapturingExactVectorContext(
+                            source, settings, signal, ganttTaskInk)
+                        assertSame(source, mapped)
+                        assertNull(context)
+                    }
+                    for (parallel in listOf(false, true)) {
+                        val (mapped, context) = BitmapTheme.applyCapturingExactVectorContextForComparison(
+                            source, settings, signal, parallelRows = parallel, observer = observer)
+                        assertSame(source, mapped)
+                        assertNull(context)
+                    }
+                    assertSame(source, BitmapTheme.applyForComparison(source, settings, signal, observer = observer))
+                    assertSame(source, BitmapTheme.applySerial(source, settings, signal, emptyList()))
+                    assertSame(source, BitmapTheme.applyAdmitted(source, settings, signal, emptyList(),
+                        listOf(Rect(8, 8, 32, 32))))
+                }
+                assertEquals(generation, source.generationId)
+                assertArrayEquals(expected, readPixels(source))
+            } finally { source.recycle() }
+        }
     }
 
-    @Test fun nonBinaryCropEdgesDoNotAddBrightBordersAroundPreservedColoredPlates() {
-        val source = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888)
+    @Test fun everyBitmapEntryPointChecksCancellationWithoutTakingOwnership() {
+        val source = Bitmap.createBitmap(768, 576, Bitmap.Config.ARGB_8888)
         try {
-            source.eraseColor(Color.WHITE)
-            for (y in 200 until 300) for (x in 200 until 300) source.setPixel(x, y, 0xff00aa00.toInt())
-            for (settings in listOf(ThemeSettings(ReadingMode.ADAPTIVE), ThemeSettings(ReadingMode.SEPIA, paperRoughness = 100))) {
-                val context = BitmapTheme.prepareContext(source, settings, CancellationSignal(), emptyList())
-                val full = BitmapTheme.apply(source, settings, CancellationSignal(), context = context)
-                try {
-                    for (region in listOf(PageRegion(.3f, .3f, .8f, .8f, 200, 200),
-                        PageRegion(.65f, .65f, .95f, .95f, 120, 120))) {
-                        val left = kotlin.math.round(region.left * 400).toInt()
-                        val top = kotlin.math.round(region.top * 400).toInt()
-                        val crop = Bitmap.createBitmap(source, left, top, region.width, region.height)
-                        try {
-                            val detail = BitmapTheme.apply(crop, settings, CancellationSignal(), context = context, region = region)
-                            try { assertCrop(full, detail, left, top) } finally { detail.recycle() }
-                        } finally { crop.recycle() }
-                    }
-                } finally { full.recycle() }
-            }
-        } finally { source.recycle() }
-    }
-
-    @Test fun retainedContextStorageIsBoundedAndPlainPagesDoNotPayForUnusedInkArrays() {
-        val source = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
-        try {
-            source.eraseColor(Color.WHITE)
+            source.eraseColor(0xff86d07d.toInt())
+            source.setPixel(0, 0, 0)
+            val generation = source.generationId
             val settings = ThemeSettings(ReadingMode.ADAPTIVE)
-            val plain = BitmapTheme.prepareContext(source, settings, CancellationSignal(), emptyList())
-            org.junit.Assert.assertTrue("Empty plate and ink state should not consume a page-sized allocation", plain.byteCount < 4096)
-            val fullImage = RasterRegion(0f, 0f, 1f, 1f)
-            for (hints in listOf(listOf(fullImage), List(RasterRegion.LIMIT) { fullImage })) {
-                val context = BitmapTheme.prepareContext(source, settings, CancellationSignal(), hints)
-                val maskBytes = context.scans?.sumOf { it?.storageBytes ?: 0L } ?: 0L
-                org.junit.Assert.assertTrue(maskBytes <= RegionThemeContext.MAX_SCAN_BYTES)
-                org.junit.Assert.assertTrue(context.byteCount >= maskBytes)
-                org.junit.Assert.assertTrue(context.byteCount <= RegionThemeContext.MAX_BYTE_COUNT)
+            val signal = CancellationSignal().apply { cancel() }
+            val observer = object : BitmapTheme.RowWorkerObserver {
+                override fun entered() = error("Passthrough must not enter a row worker")
+                override fun stopped() = error("Passthrough must not stop a row worker")
             }
+            val calls: List<() -> Unit> = listOf(
+                { BitmapTheme.prepareContext(source, settings, signal) },
+                { BitmapTheme.apply(source, settings, signal) },
+                { BitmapTheme.applyDiagram(source, settings, signal, ganttTaskInk = true) },
+                { BitmapTheme.applySerial(source, settings, signal) },
+                { BitmapTheme.applyAdmitted(source, settings, signal, null, listOf(Rect(0, 0, 32, 32))) },
+                { BitmapTheme.applyCapturingExactVectorContext(source, settings, signal) },
+                { BitmapTheme.applyCapturingExactVectorContextForComparison(source, settings, signal, true, observer) },
+                { BitmapTheme.applyForComparison(source, settings, signal, observer = observer) },
+            )
+            for (call in calls) assertThrows(OperationCanceledException::class.java) { call() }
+            assertFalse(source.isRecycled)
+            assertEquals(generation, source.generationId)
+            val liveSignal = CancellationSignal()
+            assertSame(source, BitmapTheme.applyForComparison(source, settings, liveSignal, observer = observer))
+            val (mapped, context) = BitmapTheme.applyCapturingExactVectorContextForComparison(
+                source, settings, liveSignal, parallelRows = true, observer = observer)
+            assertSame(source, mapped)
+            assertNull(context)
         } finally { source.recycle() }
     }
 
-    @Test fun photoBorderAndScannedPaperKeepTheirWholeSourcePolicy() {
+    @Test fun retainedContextContainsOnlyBoundedKeepDecisions() {
+        val source = Bitmap.createBitmap(768, 576, Bitmap.Config.ARGB_8888)
+        try {
+            val signal = CancellationSignal()
+            val generation = source.generationId
+            val fullImage = RasterRegion(0f, 0f, 1f, 1f)
+            val hints = listOf(null, emptyList(), listOf(fullImage), List(RasterRegion.LIMIT) { fullImage })
+            for (mode in ReadingMode.entries) for (policy in ImageTreatment.entries) {
+                val settings = ThemeSettings(mode, policy, paperRoughness = 100, paper = true, tint = true)
+                for (regions in hints) {
+                    val context = BitmapTheme.prepareContext(source, settings, signal, regions)
+                    assertEquals(settings, context.settings)
+                    assertEquals(512, context.width)
+                    assertEquals(384, context.height)
+                    assertEquals(48, context.treatments.size)
+                    assertTrue(context.treatments.all { it == PixelTheme.Tile.KEEP })
+                    assertTrue(context.byteCount < 4096)
+                    assertNull(context.sourceRegions)
+                    assertNull(context.sourceBounds)
+                    assertNull(context.backdrops)
+                    assertNull(context.scans)
+                    assertNull(context.ink)
+                    assertNull(context.pdfPanel)
+                    assertFalse(context.authoritativeVectorInk)
+                    assertSame(source, BitmapTheme.apply(source, settings, signal, context = context))
+                }
+            }
+            assertEquals(generation, source.generationId)
+        } finally { source.recycle() }
+    }
+
+    @Test fun mixedPageAndCropsPreservePhotoRimScanInkPlateAndExteriorPaper() {
         val source = Bitmap.createBitmap(384, 256, Bitmap.Config.ARGB_8888)
+        val signal = CancellationSignal()
         try {
             source.eraseColor(Color.WHITE)
-            // The authored photo has a white left border; its other three edges are photographic.
+            // The photo has an authored white rim and the scan has an enclosed black stroke.
             for (y in 32 until 224) for (x in 64 until 160)
                 source.setPixel(x, y, Color.rgb(40 + x % 100, 60 + y % 120, 180))
-            // A separate scanned page has complete white perimeter and enclosed text strokes.
             for (y in 96 until 100) for (x in 244 until 256) source.setPixel(x, y, Color.BLACK)
+            for (y in 16 until 24) for (x in 180 until 200) source.setPixel(x, y, 0xff00aa00.toInt())
             val hints = listOf(RasterRegion(32f / 384, .125f, 160f / 384, .875f),
                 RasterRegion(224f / 384, .125f, 352f / 384, .875f))
-            for (settings in listOf(ThemeSettings(ReadingMode.ADAPTIVE), ThemeSettings(ReadingMode.SEPIA, paperRoughness = 80))) {
-                val context = BitmapTheme.prepareContext(source, settings, CancellationSignal(), hints)
-                val full = BitmapTheme.apply(source, settings, CancellationSignal(), context = context)
-                try {
-                    assertEquals(Color.WHITE, full.getPixel(40, 96))
-                    assertNotEquals(Color.WHITE, full.getPixel(250, 120))
-                    assertNotEquals(Color.BLACK, full.getPixel(250, 97))
-                    for (box in listOf(intArrayOf(40, 96, 16, 64), intArrayOf(240, 80, 64, 80), intArrayOf(16, 16, 192, 192))) {
-                        val region = PageRegion(box[0] / 384f, box[1] / 256f,
-                            (box[0] + box[2]) / 384f, (box[1] + box[3]) / 256f, box[2], box[3])
-                        val crop = Bitmap.createBitmap(source, box[0], box[1], box[2], box[3])
-                        try {
-                            val output = BitmapTheme.apply(crop, settings, CancellationSignal(), context = context, region = region)
-                            try { assertCrop(full, output, box[0], box[1]) } finally { output.recycle() }
-                        } finally { crop.recycle() }
-                    }
-                } finally { full.recycle() }
+            val baseline = readPixels(source)
+            val generation = source.generationId
+            for (mode in ReadingMode.entries) for (policy in ImageTreatment.entries) {
+                val settings = ThemeSettings(mode, policy, paperRoughness = 100, paper = true, tint = true)
+                val context = BitmapTheme.prepareContext(source, settings, signal, hints)
+                assertSame(source, BitmapTheme.apply(source, settings, signal, rasterRegions = hints))
+                assertSame(source, BitmapTheme.apply(source, settings, signal, context = context, pdfCover = true))
+                for (box in listOf(intArrayOf(40, 96, 16, 64), intArrayOf(240, 80, 64, 80), intArrayOf(16, 16, 192, 192))) {
+                    val (left, top, width, height) = box
+                    val region = PageRegion(left / 384f, top / 256f, (left + width) / 384f,
+                        (top + height) / 256f, width, height)
+                    val crop = Bitmap.createBitmap(source, left, top, width, height)
+                    try {
+                        val expected = IntArray(width * height) { baseline[(top + it / width) * 384 + left + it % width] }
+                        assertSame(crop, BitmapTheme.apply(crop, settings, signal, rasterRegions = hints, region = region))
+                        assertSame(crop, BitmapTheme.apply(crop, settings, signal, context = context, region = region))
+                        assertArrayEquals(expected, readPixels(crop))
+                    } finally { crop.recycle() }
+                }
             }
+            assertEquals(generation, source.generationId)
+            assertArrayEquals(baseline, readPixels(source))
         } finally { source.recycle() }
     }
 
-    @Test fun contextClassifiesRegionsWithoutReplacingNewVectorInkPixels() {
-        val probe = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
-        val detail = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
-        try {
-            probe.eraseColor(Color.WHITE)
-            val settings = ThemeSettings(ReadingMode.ADAPTIVE)
-            val context = BitmapTheme.prepareContext(probe, settings, CancellationSignal(), emptyList())
-            for (y in 0 until 64) for (x in 0 until 64) detail.setPixel(x, y,
-                if (x % 4 == 0) Color.BLACK else if (x % 4 == 1) Color.rgb(128, 128, 128) else Color.WHITE)
-            val output = BitmapTheme.apply(detail, settings, CancellationSignal(), context = context,
-                region = PageRegion(.25f, .25f, .28125f, .28125f, 64, 64))
-            try {
-                val theme = PixelTheme(settings)
-                for (x in 0 until 64) assertEquals(theme.color(detail.getPixel(x, 32)), output.getPixel(x, 32))
-            } finally { output.recycle() }
-            assertThrows(OperationCanceledException::class.java) {
-                BitmapTheme.prepareContext(probe, settings, CancellationSignal().apply { cancel() }, emptyList())
+    @Test fun exactInkRowsAndOrderedMergeRejectOverflowWithoutPublishingPartialDecisions() {
+        val firstPaper = 0xff86d07d.toInt()
+        val secondPaper = 0xff3366cc.toInt()
+        fun spans(paper: Int, firstY: Int, count: Int): RegionInkContext {
+            val ink = RegionInkContext()
+            var remaining = count
+            var y = firstY
+            while (remaining > 0) {
+                val rowSpans = minOf(800, remaining)
+                assertTrue(ink.appendExact(y++, IntArray(rowSpans * 2) { if (it % 2 == 0) paper else 0 }))
+                remaining -= rowSpans
             }
-            assertFalse(probe.isRecycled)
-        } finally { probe.recycle(); detail.recycle() }
-    }
+            return ink
+        }
+        val almostFull = spans(firstPaper, 0, 8191)
+        assertFalse(almostFull.appendExact(11, intArrayOf(firstPaper, 0, firstPaper, 0)))
+        val colors = IntArray(4)
+        val firstRamp = IntArray(256) { 0xff123456.toInt() }
+        almostFull.row(IntArray(4) { it }, 11, IntArray(4) { Color.WHITE }, 0, null, null, colors) { firstRamp }
+        assertArrayEquals("A rejected row must contribute no partial span", IntArray(4), colors)
+        assertTrue("The rejected two-span row must leave capacity for one span", almostFull.appendExact(11, intArrayOf(firstPaper)))
+        almostFull.row(IntArray(4) { it }, 11, IntArray(4) { Color.WHITE }, 0, null, null, colors) { firstRamp }
+        assertArrayEquals(intArrayOf(firstRamp[255], 0, 0, 0), colors)
+        assertFalse(almostFull.appendExact(12, intArrayOf(firstPaper)))
 
-    @Test fun whiteInkKeepsItsFillContrastWhenBothFillAnchorsAreOutsideTheViewport() {
-        independentlyRasterizedGlyphUsesCompatibleNeighborFill()
-        neutralPanelBesideGlyphDoesNotBorrowFill(Color.WHITE)
-        neutralPanelBesideGlyphDoesNotBorrowFill(0xfffcfcfc.toInt())
-        rejectedTintedPanelBesideGlyphKeepsItsSourcePolicy(30) // diagonal seed
-        rejectedTintedPanelBesideGlyphKeepsItsSourcePolicy(31) // orthogonal seed
-        val source = Bitmap.createBitmap(192, 83, Bitmap.Config.ARGB_8888)
-        val settings = ThemeSettings(ReadingMode.ADAPTIVE)
-        val paper = 0xff86d07d.toInt()
-        try {
-            source.eraseColor(paper)
-            for (y in 3 until 11) for (x in 62 until 66) source.setPixel(x, y, Color.WHITE)
-            val context = BitmapTheme.prepareContext(source, settings, CancellationSignal(), listOf(RasterRegion(.5f, 0f, 1f, 1f)))
-            val full = BitmapTheme.apply(source, settings, CancellationSignal(), context = context)
-            val crop = Bitmap.createBitmap(source, 63, 4, 2, 4)
-            try {
-                val region = PageRegion(63f / 192, 4f / 83, 65f / 192, 8f / 83, 2, 4)
-                val detail = BitmapTheme.apply(crop, settings, CancellationSignal(), context = context, region = region)
-                try {
-                    assertCrop(full, detail, 63, 4)
-                    assertNotEquals(PixelTheme(settings).color(Color.WHITE), detail.getPixel(0, 0))
-                } finally { detail.recycle() }
-            } finally { full.recycle(); crop.recycle() }
-        } finally { source.recycle() }
+        val first = spans(firstPaper, 0, 4096)
+        val second = spans(secondPaper, 6, 4096)
+        val merged = requireNotNull(RegionInkContext.mergeExact(first, second))
+        val secondRamp = IntArray(256) { 0xffabcdef.toInt() }
+        for (y in 0 until 12) {
+            val width = if (y == 5 || y == 11) 192 else 1600
+            val actual = IntArray(width)
+            merged.row(IntArray(width) { it }, y, IntArray(width) { Color.WHITE }, 0, null, null, actual) {
+                if (it == firstPaper) firstRamp else secondRamp
+            }
+            val expectedColor = if (y < 6) firstRamp[255] else secondRamp[255]
+            assertArrayEquals("Merged row $y must retain its original ordered decisions",
+                IntArray(width) { if (it % 2 == 0) expectedColor else 0 }, actual)
+        }
+        assertTrue("An over-budget merge must return no context", RegionInkContext.mergeExact(first, spans(secondPaper, 6, 4097)) == null)
     }
 
     @Test fun semanticPaperGrainUsesTheSamePageOriginAfterCroppingAndZooming() {
@@ -182,6 +229,14 @@ class RegionThemeContextTest {
             for (y in 0 until crop.height) for (x in 0 until crop.width)
                 assertEquals(full.getPixel(32 + x / 2, 16 + y / 2), crop.getPixel(x, y))
         } finally { full.recycle(); crop.recycle() }
+    }
+
+    @Test fun independentlyRasterizedEdgesBorrowOnlyCompatibleInkSupport() {
+        independentlyRasterizedGlyphUsesCompatibleNeighborFill()
+        neutralPanelBesideGlyphDoesNotBorrowFill(Color.WHITE)
+        neutralPanelBesideGlyphDoesNotBorrowFill(0xfffcfcfc.toInt())
+        rejectedTintedPanelBesideGlyphKeepsItsSourcePolicy(30)
+        rejectedTintedPanelBesideGlyphKeepsItsSourcePolicy(31)
     }
 
     // Reduced policy fixture: known opaque glyph cores are proven seeds. Probe AA cells
@@ -201,42 +256,49 @@ class RegionThemeContextTest {
             val supported = exact.withFillSupport(24, 24) { y, row -> probe.getPixels(row, 0, 24, 0, y, 24, 1) }
             assertEquals(Color.WHITE, probe.getPixel(11, 9))
             assertTrue(DocumentColors.inkCoverage(probe.getPixel(10, 9), paper, Color.WHITE) in 1..254)
-            val region = PageRegion(10f / 24, 8f / 24, 11f / 24, 12f / 24, 256, 256)
-            val before = BitmapTheme.apply(detail, settings, CancellationSignal(), context = inkContext(exact, settings), region = region)
-            val after = BitmapTheme.apply(detail, settings, CancellationSignal(), context = inkContext(supported, settings), region = region)
-            try {
-                val theme = PixelTheme(settings)
-                val ramp = requireNotNull(DocumentColors.inkRamp(theme.color(Color.WHITE), theme.color(paper)))
-                var newlyRenderedInk = 0
-                var antialiasedInk = 0
-                for (y in 0 until detail.height) for (x in 0 until detail.width) {
-                    if (detail.getPixel(x, y) == Color.WHITE) {
-                        // Every pixel here projects into source column10: AA, not a seeded core.
-                        assertEquals(theme.color(Color.WHITE), before.getPixel(x, y))
-                        assertEquals(ramp[255], after.getPixel(x, y))
-                        newlyRenderedInk++
-                    } else if (detail.getPixel(x, y) == paper) assertEquals(theme.color(paper), after.getPixel(x, y))
-                    else {
-                        val coverage = DocumentColors.inkCoverage(detail.getPixel(x, y), paper, Color.WHITE)
-                        assertTrue("The independent edge must retain valid partial coverage", coverage in 1..254)
-                        assertEquals(ramp[coverage], after.getPixel(x, y))
-                        antialiasedInk++
+            val theme = PixelTheme(settings)
+            val ramp = requireNotNull(DocumentColors.inkRamp(theme.color(Color.WHITE), theme.color(paper)))
+            var newlyRenderedInk = 0
+            var antialiasedInk = 0
+            val columns = IntArray(detail.width) { 10 }
+            val pixels = readPixels(detail)
+            for (y in 0 until detail.height) {
+                val sourceY = 8 + y / 64
+                val offset = y * detail.width
+                val before = IntArray(detail.width)
+                val after = IntArray(detail.width)
+                exact.row(columns, sourceY, pixels, offset, null, null, before) { ramp }
+                supported.row(columns, sourceY, pixels, offset, null, null, after) { ramp }
+                for (x in columns.indices) {
+                    assertEquals(0, before[x])
+                    val coverage = DocumentColors.inkCoverage(pixels[offset + x], paper, Color.WHITE)
+                    when (coverage) {
+                        0 -> assertEquals(0, after[x])
+                        255 -> {
+                            assertEquals(ramp[255], after[x])
+                            newlyRenderedInk++
+                        }
+                        else -> {
+                            assertTrue(coverage in 1..254)
+                            assertEquals(ramp[coverage], after[x])
+                            antialiasedInk++
+                        }
                     }
                 }
-                assertTrue("The independently drawn edge must exercise missing coarse membership", newlyRenderedInk > 10_000)
-                assertTrue("Subpixel edge coverage must remain independently rasterized", antialiasedInk > 0)
-                // Borrowed support may fill missing ink, but must not replace a valid local decision.
-                val colors = intArrayOf(0xff123456.toInt())
-                supported.row(intArrayOf(10), 9, intArrayOf(Color.WHITE), 0, null, null, colors) { ramp }
-                assertEquals(0xff123456.toInt(), colors[0])
-                assertTrue(supported.byteCount <= RegionThemeContext.MAX_BYTE_COUNT)
-            } finally { before.recycle(); after.recycle() }
+            }
+            assertTrue("The independently drawn edge must exercise missing coarse membership", newlyRenderedInk > 10_000)
+            assertTrue("Subpixel edge coverage must remain independently rasterized", antialiasedInk > 0)
+            // Borrowed support may fill missing ink, but must not replace a valid local decision.
+            val colors = intArrayOf(0xff123456.toInt())
+            supported.row(intArrayOf(10), 9, intArrayOf(Color.WHITE), 0, null, null, colors) { ramp }
+            assertEquals(0xff123456.toInt(), colors[0])
+            assertTrue(supported.byteCount <= RegionThemeContext.MAX_BYTE_COUNT)
         } finally { probe.recycle(); detail.recycle() }
     }
 
     private fun neutralPanelBesideGlyphDoesNotBorrowFill(panel: Int) {
         val paper = 0xff86d07d.toInt()
-        val settings = ThemeSettings(ReadingMode.ADAPTIVE)
+        val inkRamp = IntArray(256) { it }
         val path = Path().apply { addRect(RectF(10f, 4f, 12f, 20f), Path.Direction.CW) }
         fun render(width: Int, height: Int, left: Float, top: Float, spanX: Float, spanY: Float): Bitmap {
             val bitmap = renderGlyph(path, paper, width, height, left, top, spanX, spanY)
@@ -255,77 +317,61 @@ class RegionThemeContextTest {
             }
             assertTrue(DocumentColors.inkCoverage(probe.getPixel(12, 9), paper, Color.WHITE) in 1..254)
             val supported = exact.withFillSupport(24, 24) { y, row -> probe.getPixels(row, 0, 24, 0, y, 24, 1) }
-            val region = PageRegion(12f / 24, 8f / 24, 13f / 24, 12f / 24, 256, 256)
-            val after = BitmapTheme.apply(detail, settings, CancellationSignal(), context = inkContext(supported, settings), region = region)
-            try {
-                val theme = PixelTheme(settings)
-                var panelPixels = 0
-                for (y in 0 until detail.height) for (x in 0 until detail.width) {
-                    if (detail.getPixel(x, y) == panel) {
-                        assertEquals("Neutral panel must keep its ordinary paper treatment", theme.color(panel), after.getPixel(x, y))
-                        panelPixels++
-                    }
+            val columns = IntArray(detail.width) { 12 }
+            val pixels = readPixels(detail)
+            var panelPixels = 0
+            for (y in 0 until detail.height) {
+                val offset = y * detail.width
+                val colors = IntArray(detail.width)
+                supported.row(columns, 8 + y / 64, pixels, offset, null, null, colors) { inkRamp }
+                for (x in columns.indices) if (pixels[offset + x] == panel) {
+                    assertEquals("Neutral panel must not borrow ink", 0, colors[x])
+                    panelPixels++
                 }
-                assertTrue(panelPixels > 10_000)
-            } finally { after.recycle() }
+            }
+            assertTrue(panelPixels > 10_000)
         } finally { probe.recycle(); detail.recycle() }
     }
 
-    // Use the real source detector here: a partial panel ending at a black shape has
-    // no white core or vertically bounded ink, despite matching the white-ink ramp.
     private fun rejectedTintedPanelBesideGlyphKeepsItsSourcePolicy(glyphLeft: Int) {
         val paper = 0xff86d07d.toInt()
         val panel = DocumentColors.blend(paper, Color.WHITE, 167)
-        val settings = ThemeSettings(ReadingMode.ADAPTIVE)
-        val theme = PixelTheme(settings)
-        val ramp = requireNotNull(DocumentColors.inkRamp(theme.color(Color.WHITE), theme.color(paper)))
-        val ordinaryPanel = theme.color(panel)
-        assertEquals(167, DocumentColors.inkCoverage(panel, paper, Color.WHITE))
-        assertNotEquals("The panel oracle must distinguish ordinary color from borrowed ink", ordinaryPanel, ramp[167])
-        val source = Bitmap.createBitmap(128, 96, Bitmap.Config.ARGB_8888)
-        val detail = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
-        try {
-            source.eraseColor(paper)
-            for (y in 0 until 96) source.setPixel(71, y, Color.BLACK)
-            for (y in 2 until 10) for (x in glyphLeft until glyphLeft + 3) source.setPixel(x, y, Color.WHITE)
-            for (y in 10 until 82) for (x in 33 until 71) source.setPixel(x, y, panel)
-            // Local classification already preserves this authored panel and recognizes the glyph.
-            val local = BitmapTheme.apply(source, settings, CancellationSignal(), emptyList())
-            try {
-                assertEquals(ordinaryPanel, local.getPixel(33, 10))
-                assertEquals(ramp[255], local.getPixel(glyphLeft + 2, 9))
-            } finally { local.recycle() }
-            val context = BitmapTheme.prepareContext(source, settings, CancellationSignal(), emptyList())
-            val actualSeed = intArrayOf(0)
-            requireNotNull(context.ink).row(intArrayOf(glyphLeft + 2), 9, intArrayOf(Color.WHITE),
-                0, null, null, actualSeed) { ramp }
-            assertEquals("The actual prepared context must contain the neighboring proven glyph", ramp[255], actualSeed[0])
-            val full = BitmapTheme.apply(source, settings, CancellationSignal(), context = context)
-            try {
-                for (y in 10 until 82) for (x in 33 until 71)
-                    assertEquals("Source context must preserve the rejected panel", ordinaryPanel, full.getPixel(x, y))
-                assertEquals(ramp[255], full.getPixel(glyphLeft + 2, 9))
-            } finally { full.recycle() }
-            // Independently rendered flat fill, not a resized source bitmap. Every output
-            // pixel projects into the rejected cell touching the diagonal/orthogonal seed.
-            detail.eraseColor(panel)
-            val region = PageRegion(33f / 128, 10f / 96, 34f / 128, 11f / 96, 256, 256)
-            val output = BitmapTheme.apply(detail, settings, CancellationSignal(), context = context, region = region)
-            try {
-                val pixels = IntArray(256 * 256)
-                output.getPixels(pixels, 0, 256, 0, 0, 256, 256)
-                assertArrayEquals(IntArray(pixels.size) { ordinaryPanel }, pixels)
-            } finally { output.recycle() }
-        } finally { source.recycle(); detail.recycle() }
+        val width = 128
+        val height = 96
+        val pixels = Array(height) { y -> IntArray(width) { x ->
+            when {
+                x == 71 -> Color.BLACK
+                y in 2 until 10 && x in glyphLeft until glyphLeft + 3 -> Color.WHITE
+                y in 10 until 82 && x in 33 until 71 -> panel
+                else -> paper
+            }
+        } }
+        val exact = RegionInkContext().apply {
+            for (y in 2 until 10) append(y, IntArray(width) { x ->
+                if (x in glyphLeft until glyphLeft + 3) paper else 0
+            })
+        }
+        val rejected = RegionInkContext().apply {
+            for (y in 10 until 82) append(y, IntArray(width) { x ->
+                if (x in 33 until 71) RegionInkContext.REJECTED else 0
+            }, rejections = true)
+        }
+        val ramp = IntArray(256) { it }
+        val unguarded = exact.withFillSupport(width, height) { y, row -> pixels[y].copyInto(row) }
+        val guarded = exact.withFillSupport(width, height, rejected) { y, row -> pixels[y].copyInto(row) }
+        val color = IntArray(1)
+        unguarded.row(intArrayOf(33), 10, intArrayOf(panel), 0, null, null, color) { ramp }
+        assertEquals(167, color[0])
+        color.fill(0)
+        guarded.row(intArrayOf(33), 10, intArrayOf(panel), 0, null, null, color) { ramp }
+        assertEquals(0, color[0])
+        guarded.row(intArrayOf(glyphLeft + 2), 9, intArrayOf(Color.WHITE), 0, null, null, color) { ramp }
+        assertEquals(255, color[0])
     }
 
     private fun coreSeeds(probe: Bitmap, paper: Int) = RegionInkContext().apply {
         for (y in 0 until probe.height) append(y, IntArray(probe.width) { x -> if (probe.getPixel(x, y) == Color.WHITE) paper else 0 })
     }
-
-    private fun inkContext(ink: RegionInkContext, settings: ThemeSettings) = RegionThemeContext(
-        settings, 24, 24, emptyList(), null, false, IntArray(0), emptyArray(),
-        arrayOf(PixelTheme.Tile.RECOLOR), ink)
 
     private fun renderGlyph(path: Path, paper: Int, width: Int, height: Int,
         left: Float, top: Float, spanX: Float, spanY: Float): Bitmap =
@@ -337,11 +383,8 @@ class RegionThemeContextTest {
             }
         }
 
-    private fun assertCrop(full: Bitmap, crop: Bitmap, left: Int, top: Int) {
-        val expected = IntArray(crop.width * crop.height)
-        val actual = IntArray(expected.size)
-        full.getPixels(expected, 0, crop.width, left, top, crop.width, crop.height)
-        crop.getPixels(actual, 0, crop.width, 0, 0, crop.width, crop.height)
-        assertArrayEquals(expected, actual)
-    }
+    private fun readPixels(bitmap: Bitmap): IntArray =
+        IntArray(bitmap.width * bitmap.height).also {
+            bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        }
 }

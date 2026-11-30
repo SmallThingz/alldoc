@@ -1,0 +1,536 @@
+--- a/native/render/patches/wordcraft.patch
++++ b/native/render/patches/wordcraft.patch
+@@ -2845,75 +2845,12 @@
+  pub use ui_fallback::{
+      SystemUiFont, is_cjk, system_arabic_ui_font, system_cjk_ui_font, system_cjk_ui_font_for, system_hant_ui_font, ui_needs_system_cjk,
+      ui_uncovered_cjk,
+-@@ -153,44 +154,122 @@
++@@ -153,44 +154,43 @@
+      c >= '\u{590}' && matches!(unicode_bidi::bidi_class(c), R | AL)
+  }
+  
+ -/// Maximal runs of one direction (neutrals join the run they're in): (byte range, right-to-left).
+-+/// Resolved paragraph context shared by shaping, line layout and hit geometry.
+-+/// Keep the matching original text at the caller; this owns no duplicate text buffer.
+-+pub struct ResolvedBidi {
+-+    original_classes: Vec<unicode_bidi::BidiClass>,
+-+    levels: Vec<unicode_bidi::Level>,
+-+    paragraphs: Vec<unicode_bidi::ParagraphInfo>,
+-+    default_level: unicode_bidi::Level,
+-+}
+-+
+-+impl ResolvedBidi {
+-+    pub fn new(text: &str, default_rtl: bool) -> Self {
+-+        let default_level = if default_rtl { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
+-+        let bidi = unicode_bidi::BidiInfo::new(text, Some(default_level));
+-+        Self { original_classes: bidi.original_classes, levels: bidi.levels,
+-+            paragraphs: bidi.paragraphs, default_level }
+-+    }
+-+
+-+    /// Resolved level at an original UTF-8 byte; an out-of-range probe uses the requested base.
+-+    pub fn level_at(&self, byte: usize) -> u8 {
+-+        self.levels.get(byte).unwrap_or(&self.default_level).number()
+-+    }
+-+
+-+    /// Visual-to-logical indices of indivisible units in a line of the original text.
+-+    /// Starts must be increasing UTF-8 boundaries inside the line; each unit belongs
+-+    /// to one paragraph. Invalid ranges retain logical order rather than losing units.
+-+    /// L1 copies only intersecting line bytes; L2 moves whole units, never their glyphs.
+-+    pub fn visual_order(&self, text: &str, line: std::ops::Range<usize>, unit_starts: &[usize]) -> Vec<usize> {
+-+        let logical = || (0..unit_starts.len()).collect();
+-+        if text.len() != self.levels.len() || line.start > line.end || line.end > text.len()
+-+            || !text.is_char_boundary(line.start) || !text.is_char_boundary(line.end)
+-+            || unit_starts.windows(2).any(|pair| pair[0] >= pair[1])
+-+            || unit_starts.iter().any(|&start| start < line.start || start >= line.end || !text.is_char_boundary(start))
+-+        {
+-+            return logical();
+-+        }
+-+        let mut visual = Vec::with_capacity(unit_starts.len());
+-+        let first = self.paragraphs.partition_point(|paragraph| paragraph.range.end <= line.start);
+-+        for paragraph in self.paragraphs[first..].iter().take_while(|paragraph| paragraph.range.start < line.end) {
+-+            let range = line.start.max(paragraph.range.start)..line.end.min(paragraph.range.end);
+-+            if !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
+-+                return logical();
+-+            }
+-+            let begin = unit_starts.partition_point(|&start| start < range.start);
+-+            let end = unit_starts.partition_point(|&start| start < range.end);
+-+            if begin == end { continue; }
+-+            // Construct from the full paragraph's resolved context, not by resolving the line again.
+-+            let local = unicode_bidi::ParagraphBidiInfo {
+-+                text: &text[range.clone()],
+-+                original_classes: self.original_classes[range.clone()].to_vec(),
+-+                levels: self.levels[range.clone()].to_vec(),
+-+                paragraph_level: paragraph.level,
+-+                is_pure_ltr: false,
+-+            };
+-+            let adjusted = local.reordered_levels(0..range.len());
+-+            let levels: Vec<_> = unit_starts[begin..end].iter().map(|&start| adjusted[start - range.start]).collect();
+-+            visual.extend(unicode_bidi::BidiInfo::reorder_visual(&levels).into_iter().map(|index| begin + index));
+-+        }
+-+        visual
+-+    }
+-+}
+-+
+-+/// Logical runs of resolved embedding levels. Numbers, neutrals, controls and
+-+/// paragraph boundaries follow the Unicode algorithm rather than the last strong character.
+- fn direction_runs(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
++-fn direction_runs(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+ -    let mut runs: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+ -    let mut cur: Option<bool> = None;
+ -    let mut start = 0;
+@@ -2931,34 +2868,23 @@
+ -                runs.push((start..i, a));
+ -                start = i;
+ -                cur = Some(d);
+-+    let bidi = unicode_bidi::BidiInfo::new(text, None);
+-+    let mut runs = Vec::new();
+-+    for paragraph in &bidi.paragraphs {
+-+        let mut start = paragraph.range.start;
+-+        let Some(mut level) = bidi.levels.get(start).copied() else { continue };
+-+        for (local, _) in text[paragraph.range.clone()].char_indices().skip(1) {
+-+            let offset = paragraph.range.start + local;
+-+            let next = bidi.levels[offset];
+-+            if next != level {
+-+                runs.push((start..offset, level.is_rtl()));
+-+                start = offset;
+-+                level = next;
+-             }
++-            }
+ -            _ => {}
+ -        }
+ -    }
+ -    runs.push((start..text.len(), cur.unwrap_or(false)));
+-+        }
+-+        runs.push((start..paragraph.range.end, level.is_rtl()));
+-+    }
+-     runs
+- }
+- 
++-    runs
++-}
++-
+ -/// Shape `text` with `face`. `chars` lets callers substitute characters (e.g. uppercase for All
+ -/// Caps) while keeping clusters pointing into the original string. Glyphs come in logical
+ -/// order: right-to-left runs are shaped right to left, then their clusters put back in text
+ -/// order (each cluster's glyphs keep the shaper's order); line layout reorders them visually.
+ -pub fn shape(face: &FontFace, text: &str, features: &[Feature], map: impl Fn(char) -> char) -> Vec<ShapedGlyph> {
+++// Shared paragraph resolution keeps Word and Deck on the same bidi implementation.
+++pub use zfm_office_fonts::bidi::ResolvedBidi;
+++use zfm_office_fonts::bidi::direction_runs;
+++
+ +/// A shaping failure; callers must not treat partial glyphs as complete text.
+ +#[derive(Clone, Debug, PartialEq, Eq)]
+ +pub enum FontShapeError {
+@@ -2998,7 +2924,7 @@
+  #[derive(Clone, Copy, Debug, Default)]
+  pub struct ShapeContext<'a> {
+      pub before: &'a str,
+-@@ -198,91 +277,93 @@
++@@ -198,91 +198,93 @@
+  }
+  
+  impl<'a> ShapeContext<'a> {
+@@ -3150,7 +3076,7 @@
+                  out.push(ShapedGlyph {
+                      gid: info.glyph_id,
+                      cluster: info.cluster as usize,
+-@@ -292,19 +373,8 @@
++@@ -292,19 +294,8 @@
+                  });
+              }
+          }
+@@ -3172,7 +3098,7 @@
+  }
+  
+  /// How many shape plans each thread keeps: the oldest is dropped to make room, so a thread never
+-@@ -340,22 +410,21 @@
++@@ -340,22 +331,21 @@
+  /// oldest dropped past [`MAX_SHAPE_PLANS`]). A kept plan is used only for the same face and when
+  /// harfrust's own [`ShapePlanKey::matches`] accepts it (script, direction, language, the face's
+  /// variation instance and the features). `None` leaves making it to the shaper.
+@@ -3199,7 +3125,7 @@
+          if plans.len() >= MAX_SHAPE_PLANS {
+              plans.remove(0);
+          }
+-@@ -377,7 +446,124 @@
++@@ -377,7 +367,124 @@
+  
+  #[cfg(test)]
+  mod tests {
+@@ -3324,7 +3250,7 @@
+  
+      /// The shortcut before the Hebrew block gives the bidi class's answer for every character.
+      #[test]
+-@@ -410,7 +596,7 @@
++@@ -410,7 +517,7 @@
+      #[test]
+      fn shaping_produces_clusters_and_advances() {
+          let face = FontDb::global().face(DEFAULT_FAMILY, "Regular");
+@@ -3333,7 +3259,7 @@
+          assert_eq!(g.len(), 5);
+          assert_eq!(g.iter().map(|g| g.cluster).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
+          assert!(g.iter().all(|g| g.x_advance > 0 && g.gid != 0));
+-@@ -420,20 +606,17 @@
++@@ -420,20 +527,17 @@
+      #[test]
+      fn kept_shape_plans_shape_as_fresh_ones() {
+          let fresh = |face: &FontFace, text: &str, features: &[Feature], rtl: bool| -> Vec<(u32, u32, i32, i32, i32)> {
+@@ -3360,7 +3286,7 @@
+          };
+          let db = FontDb::global();
+          let faces = [db.face(DEFAULT_FAMILY, "Regular"), db.face(DEFAULT_FAMILY, "Italic"), db.face("Source Sans 3", "Regular")];
+-@@ -456,20 +639,19 @@
++@@ -456,20 +560,19 @@
+      fn kept_shape_plans_are_bounded() {
+          let face = FontDb::global().face(DEFAULT_FAMILY, "Regular");
+          let fresh = |features: &[Feature], rtl: bool| -> Vec<(u32, i32)> {
+@@ -3387,7 +3313,7 @@
+              assert_eq!(kept, fresh(&features, rtl), "{n}");
+              assert!(kept_shape_plans() <= MAX_SHAPE_PLANS, "{}", kept_shape_plans());
+          }
+-@@ -479,8 +661,8 @@
++@@ -479,8 +582,8 @@
+      #[test]
+      fn ligatures_can_be_disabled() {
+          let face = FontDb::global().face(DEFAULT_FAMILY, "Regular");
+@@ -3398,7 +3324,7 @@
+          assert!(on.len() <= off.len());
+          assert_eq!(off.len(), 6);
+      }
+-@@ -488,7 +670,7 @@
++@@ -488,7 +591,7 @@
+      #[test]
+      fn mapping_keeps_clusters() {
+          let face = FontDb::global().face(DEFAULT_FAMILY, "Regular");
+@@ -3407,7 +3333,7 @@
+          assert_eq!(g[0].gid, face.glyph_for('A'));
+          assert_eq!(g[1].cluster, 1);
+      }
+-@@ -505,9 +687,9 @@
++@@ -505,9 +608,9 @@
+          };
+          let db = FontDb::global();
+          db.add_font(data.clone());
+@@ -3419,7 +3345,7 @@
+          }) else {
+              return;
+          };
+-@@ -518,7 +700,7 @@
++@@ -518,7 +621,7 @@
+          let heavy = faces.iter().max_by(|a, b| a.weight.total_cmp(&b.weight)).unwrap();
+          assert!(heavy.weight > light.weight, "{light:?} {heavy:?}");
+          let ink = |f: &FontFace| {
+@@ -3428,7 +3354,7 @@
+              let b = kurbo::Shape::bounding_box(&*db.outline(f, g[0].gid));
+              ((b.area() * 100.0).round() as i64, g[0].x_advance)
+          };
+-@@ -560,14 +742,14 @@
++@@ -560,14 +663,14 @@
+          db.set_system_fallback(false);
+          for cf in fonts {
+              // Inspect the embedded face directly so this cannot pass through an OS fallback.
+@@ -3447,7 +3373,7 @@
+              assert_eq!(horizontal.len(), vertical.len());
+              assert!(horizontal.iter().zip(&vertical).any(|(h, v)| h.gid != v.gid), "{} has vertical forms", cf.family);
+          }
+-@@ -595,8 +777,8 @@
++@@ -595,8 +698,8 @@
+          }
+          let face = db.fallback_for('ع', latin.id()).unwrap();
+          // Joined forms: the same letter gets a different glyph alone and inside a word.
+@@ -3458,7 +3384,7 @@
+          assert_eq!((alone.len(), joined.len()), (1, 3));
+          assert!(joined.iter().all(|g| g.gid != 0));
+          assert!(joined.iter().any(|g| g.gid != alone[0].gid), "letters take their joining forms");
+-@@ -648,7 +830,7 @@
++@@ -648,7 +751,7 @@
+          let db = FontDb::with_font_dirs(Vec::new());
+          db.set_system_fallback(false);
+          assert_eq!(db.face(DEFAULT_FAMILY, "Regular").family, DEFAULT_FAMILY);
+--- a/native/render/patches/deckcraft.patch
++++ b/native/render/patches/deckcraft.patch
+@@ -3063,81 +3063,16 @@
+          if rtl {
+              // Visual (clusters descending) → logical; the sort is stable, so each cluster's
+              // glyphs keep the shaper's order.
+-@@ -133,34 +133,99 @@
++@@ -133,34 +133,20 @@
+          }
+          out.extend(g);
+      }
+ -    out
+--}
+--
+++    Ok(out)
++ }
++ 
+ -/// Maximal runs of one direction (neutrals join the run they're in): (byte range, right-to-left).
+-+    Ok(out)
+-+}
+-+
+-+/// Resolved paragraph context shared by shaping, line layout and hit geometry.
+-+/// Keep the matching original text at the caller; this owns no duplicate text buffer.
+-+pub struct ResolvedBidi {
+-+    original_classes: Vec<unicode_bidi::BidiClass>,
+-+    levels: Vec<unicode_bidi::Level>,
+-+    paragraphs: Vec<unicode_bidi::ParagraphInfo>,
+-+    default_level: unicode_bidi::Level,
+-+}
+-+
+-+impl ResolvedBidi {
+-+    pub fn new(text: &str, default_rtl: bool) -> Self {
+-+        let default_level = if default_rtl { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
+-+        let bidi = unicode_bidi::BidiInfo::new(text, Some(default_level));
+-+        Self { original_classes: bidi.original_classes, levels: bidi.levels,
+-+            paragraphs: bidi.paragraphs, default_level }
+-+    }
+-+
+-+    /// Resolved level at an original UTF-8 byte; an out-of-range probe uses the requested base.
+-+    pub fn level_at(&self, byte: usize) -> u8 {
+-+        self.levels.get(byte).unwrap_or(&self.default_level).number()
+-+    }
+-+
+-+    /// Visual-to-logical indices of indivisible units in a line of the original text.
+-+    /// Starts must be increasing UTF-8 boundaries inside the line; each unit belongs
+-+    /// to one paragraph. Invalid ranges retain logical order rather than losing units.
+-+    /// L1 copies only intersecting line bytes; L2 moves whole units, never their glyphs.
+-+    pub fn visual_order(&self, text: &str, line: std::ops::Range<usize>, unit_starts: &[usize]) -> Vec<usize> {
+-+        let logical = || (0..unit_starts.len()).collect();
+-+        if text.len() != self.levels.len() || line.start > line.end || line.end > text.len()
+-+            || !text.is_char_boundary(line.start) || !text.is_char_boundary(line.end)
+-+            || unit_starts.windows(2).any(|pair| pair[0] >= pair[1])
+-+            || unit_starts.iter().any(|&start| start < line.start || start >= line.end || !text.is_char_boundary(start))
+-+        {
+-+            return logical();
+-+        }
+-+        let mut visual = Vec::with_capacity(unit_starts.len());
+-+        let first = self.paragraphs.partition_point(|paragraph| paragraph.range.end <= line.start);
+-+        for paragraph in self.paragraphs[first..].iter().take_while(|paragraph| paragraph.range.start < line.end) {
+-+            let range = line.start.max(paragraph.range.start)..line.end.min(paragraph.range.end);
+-+            if !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
+-+                return logical();
+-+            }
+-+            let begin = unit_starts.partition_point(|&start| start < range.start);
+-+            let end = unit_starts.partition_point(|&start| start < range.end);
+-+            if begin == end { continue; }
+-+            // Construct from the full paragraph's resolved context, not by resolving the line again.
+-+            let local = unicode_bidi::ParagraphBidiInfo {
+-+                text: &text[range.clone()],
+-+                original_classes: self.original_classes[range.clone()].to_vec(),
+-+                levels: self.levels[range.clone()].to_vec(),
+-+                paragraph_level: paragraph.level,
+-+                is_pure_ltr: false,
+-+            };
+-+            let adjusted = local.reordered_levels(0..range.len());
+-+            let levels: Vec<_> = unit_starts[begin..end].iter().map(|&start| adjusted[start - range.start]).collect();
+-+            visual.extend(unicode_bidi::BidiInfo::reorder_visual(&levels).into_iter().map(|index| begin + index));
+-+        }
+-+        visual
+-+    }
+-+}
+-+
+-+/// Logical runs of resolved embedding levels. Numbers, neutrals, controls and
+-+/// paragraph boundaries follow the Unicode algorithm rather than the last strong character.
+- fn direction_runs(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
++-fn direction_runs(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+ -    let mut runs: Vec<(std::ops::Range<usize>, bool)> = Vec::new();
+ -    let mut cur: Option<bool> = None;
+ -    let mut start = 0;
+@@ -3155,28 +3090,15 @@
+ -                runs.push((start..i, a));
+ -                start = i;
+ -                cur = Some(d);
+-+    let bidi = unicode_bidi::BidiInfo::new(text, None);
+-+    let mut runs = Vec::new();
+-+    for paragraph in &bidi.paragraphs {
+-+        let mut start = paragraph.range.start;
+-+        let Some(mut level) = bidi.levels.get(start).copied() else { continue };
+-+        for (local, _) in text[paragraph.range.clone()].char_indices().skip(1) {
+-+            let offset = paragraph.range.start + local;
+-+            let next = bidi.levels[offset];
+-+            if next != level {
+-+                runs.push((start..offset, level.is_rtl()));
+-+                start = offset;
+-+                level = next;
+-             }
++-            }
+ -            _ => {}
+ -        }
+ -    }
+ -    runs.push((start..text.len(), cur.unwrap_or(false)));
+-+        }
+-+        runs.push((start..paragraph.range.end, level.is_rtl()));
+-+    }
+-     runs
+-+}
++-    runs
+++// Shared paragraph resolution keeps Word and Deck on the same bidi implementation.
+++pub use zfm_office_fonts::bidi::ResolvedBidi;
+++use zfm_office_fonts::bidi::direction_runs;
+ +
+ +/// Shape one resolved-direction run, preserving logical cluster order.
+ +pub fn shape_with_direction(
+--- /dev/null
++++ b/native/render/office-fonts/src/bidi.rs
+@@ -0,0 +1,132 @@
++/*
++MIT License
++
++Copyright (c) 2026 ArtCraft Team and the WordCraft contributors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++*/
++/*
++MIT License
++
++Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++*/
++//! Shared paragraph bidi resolution for Word and Deck layout/shaping.
++//! Moved verbatim from the selected AllDoc font implementations.
++
++/// Resolved paragraph context shared by shaping, line layout and hit geometry.
++/// Keep the matching original text at the caller; this owns no duplicate text buffer.
++pub struct ResolvedBidi {
++    original_classes: Vec<unicode_bidi::BidiClass>,
++    levels: Vec<unicode_bidi::Level>,
++    paragraphs: Vec<unicode_bidi::ParagraphInfo>,
++    default_level: unicode_bidi::Level,
++}
++
++impl ResolvedBidi {
++    pub fn new(text: &str, default_rtl: bool) -> Self {
++        let default_level = if default_rtl { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
++        let bidi = unicode_bidi::BidiInfo::new(text, Some(default_level));
++        Self { original_classes: bidi.original_classes, levels: bidi.levels,
++            paragraphs: bidi.paragraphs, default_level }
++    }
++
++    /// Resolved level at an original UTF-8 byte; an out-of-range probe uses the requested base.
++    pub fn level_at(&self, byte: usize) -> u8 {
++        self.levels.get(byte).unwrap_or(&self.default_level).number()
++    }
++
++    /// Visual-to-logical indices of indivisible units in a line of the original text.
++    /// Starts must be increasing UTF-8 boundaries inside the line; each unit belongs
++    /// to one paragraph. Invalid ranges retain logical order rather than losing units.
++    /// L1 copies only intersecting line bytes; L2 moves whole units, never their glyphs.
++    pub fn visual_order(&self, text: &str, line: std::ops::Range<usize>, unit_starts: &[usize]) -> Vec<usize> {
++        let logical = || (0..unit_starts.len()).collect();
++        if text.len() != self.levels.len() || line.start > line.end || line.end > text.len()
++            || !text.is_char_boundary(line.start) || !text.is_char_boundary(line.end)
++            || unit_starts.windows(2).any(|pair| pair[0] >= pair[1])
++            || unit_starts.iter().any(|&start| start < line.start || start >= line.end || !text.is_char_boundary(start))
++        {
++            return logical();
++        }
++        let mut visual = Vec::with_capacity(unit_starts.len());
++        let first = self.paragraphs.partition_point(|paragraph| paragraph.range.end <= line.start);
++        for paragraph in self.paragraphs[first..].iter().take_while(|paragraph| paragraph.range.start < line.end) {
++            let range = line.start.max(paragraph.range.start)..line.end.min(paragraph.range.end);
++            if !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
++                return logical();
++            }
++            let begin = unit_starts.partition_point(|&start| start < range.start);
++            let end = unit_starts.partition_point(|&start| start < range.end);
++            if begin == end { continue; }
++            // Construct from the full paragraph's resolved context, not by resolving the line again.
++            let local = unicode_bidi::ParagraphBidiInfo {
++                text: &text[range.clone()],
++                original_classes: self.original_classes[range.clone()].to_vec(),
++                levels: self.levels[range.clone()].to_vec(),
++                paragraph_level: paragraph.level,
++                is_pure_ltr: false,
++            };
++            let adjusted = local.reordered_levels(0..range.len());
++            let levels: Vec<_> = unit_starts[begin..end].iter().map(|&start| adjusted[start - range.start]).collect();
++            visual.extend(unicode_bidi::BidiInfo::reorder_visual(&levels).into_iter().map(|index| begin + index));
++        }
++        visual
++    }
++}
++
++/// Logical runs of resolved embedding levels. Numbers, neutrals, controls and
++/// paragraph boundaries follow the Unicode algorithm rather than the last strong character.
++#[doc(hidden)]
++pub fn direction_runs(text: &str) -> Vec<(std::ops::Range<usize>, bool)> {
++    let bidi = unicode_bidi::BidiInfo::new(text, None);
++    let mut runs = Vec::new();
++    for paragraph in &bidi.paragraphs {
++        let mut start = paragraph.range.start;
++        let Some(mut level) = bidi.levels.get(start).copied() else { continue };
++        for (local, _) in text[paragraph.range.clone()].char_indices().skip(1) {
++            let offset = paragraph.range.start + local;
++            let next = bidi.levels[offset];
++            if next != level {
++                runs.push((start..offset, level.is_rtl()));
++                start = offset;
++                level = next;
++            }
++        }
++        runs.push((start..paragraph.range.end, level.is_rtl()));
++    }
++    runs
++}
+--- a/native/render/office-fonts/src/lib.rs
++++ b/native/render/office-fonts/src/lib.rs
+@@ -1,5 +1,6 @@
+ //! Bounded admission of public Android system font files for the isolated renderer.
+ //! No user directory, recursive discovery, document-supplied path or network input.
++pub mod bidi;
+ pub mod managed;
+ use std::collections::HashMap;
+ use std::fs::File;
+--- a/native/render/office-fonts/Cargo.toml
++++ b/native/render/office-fonts/Cargo.toml
+@@ -6,6 +6,7 @@
+ publish = false
+ 
+ [dependencies]
++unicode-bidi = "=0.3.18"
+ sha2 = "=0.11.1"
+ serde_json = "1"
+ skrifa = "=0.49.0"
+--- a/native/render/core/Cargo.lock
++++ b/native/render/core/Cargo.lock
+@@ -3053,6 +3053,7 @@
+  "serde_json",
+  "sha2",
+  "skrifa",
++ "unicode-bidi",
+ ]
+ 
+ [[package]]

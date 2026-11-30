@@ -1,0 +1,18 @@
+--- a/crates/merman/src/render/prepared.rs
++++ b/crates/merman/src/render/prepared.rs
+@@ -68,6 +68,15 @@
+         }
+         match self.state.parsed.model() {
+             RenderSemanticModel::Flowchart(model) => Some(model),
++            _ => None,
++        }
++    }
++
++    /// Borrows the flat Treemap hierarchy and source-owned styles used for this presentation.
++    #[cfg(feature = "diagram-treemap")]
++    pub fn treemap_model(&self) -> Option<&merman_model::families::treemap::TreemapDiagramRenderModel> {
++        match self.state.parsed.model() {
++            merman_model::presentation::RenderSemanticModel::Treemap(model) => Some(model),
+             _ => None,
+         }
+     }

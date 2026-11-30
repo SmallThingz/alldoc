@@ -1,0 +1,460 @@
+{
+  "schema": 1,
+  "scope": "Historical original ZFM renderer notice evidence. These records do not describe the current shipped dependency inventory.",
+  "originalProvenance": {
+    "file": "native/render/zfm-provenance.json",
+    "sha256": "34f8e326dc4a86ffcc0e04d0f9769ccbf18ae52fbe23c1c1af5590661bfacea9",
+    "archivePath": "native/render/provenance-notices/zfm-provenance.original.json"
+  },
+  "currentDependencyInventory": "native/render/dependencies-upstream.json",
+  "notices": [
+    {
+      "originalPath": "native/render/notices/arbitrary-1.5.0-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/arbitrary-1.5.0-LICENSE-APACHE",
+      "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "bytes": 10847,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/arbitrary-1.5.0-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/arbitrary-1.5.0-LICENSE-MIT",
+      "sha256": "15656cc11a8331f28c0986b8ab97220d3e76f98e60ed388b5ffad37dfac4710c",
+      "bytes": 1074,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/crc32fast-1.5.2-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/crc32fast-1.5.2-LICENSE-APACHE",
+      "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+      "bytes": 11358,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/crc32fast-1.5.2-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/crc32fast-1.5.2-LICENSE-MIT",
+      "sha256": "61d383b05b87d78f94d2937e2580cce47226d17823c0430fbcad09596537efcf",
+      "bytes": 1097,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/crunchy-0.2.4-LICENSE",
+      "archivePath": "native/render/provenance-notices/zfm-original/crunchy-0.2.4-LICENSE",
+      "sha256": "3eab77734a181b2a2e8418af9004f960f715f04aac4d76a26cf774f63a7b13d1",
+      "bytes": 1082,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/derive_arbitrary-1.5.0-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/derive_arbitrary-1.5.0-LICENSE-APACHE",
+      "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "bytes": 10847,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/derive_arbitrary-1.5.0-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/derive_arbitrary-1.5.0-LICENSE-MIT",
+      "sha256": "15656cc11a8331f28c0986b8ab97220d3e76f98e60ed388b5ffad37dfac4710c",
+      "bytes": 1074,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/epaint_default_fonts-0.36.2-fonts_Hack-Regular.txt",
+      "archivePath": "native/render/provenance-notices/zfm-original/epaint_default_fonts-0.36.2-fonts_Hack-Regular.txt",
+      "sha256": "47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87",
+      "bytes": 3734,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/epaint_default_fonts-0.36.2-fonts_OFL.txt",
+      "archivePath": "native/render/provenance-notices/zfm-original/epaint_default_fonts-0.36.2-fonts_OFL.txt",
+      "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+      "bytes": 4301,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/epaint_default_fonts-0.36.2-fonts_UFL.txt",
+      "archivePath": "native/render/provenance-notices/zfm-original/epaint_default_fonts-0.36.2-fonts_UFL.txt",
+      "sha256": "2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002",
+      "bytes": 4673,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/epaint_default_fonts-0.36.2-fonts_emoji-icon-font-mit-license.txt",
+      "archivePath": "native/render/provenance-notices/zfm-original/epaint_default_fonts-0.36.2-fonts_emoji-icon-font-mit-license.txt",
+      "sha256": "b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1",
+      "bytes": 1069,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/equivalent-1.0.2-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/equivalent-1.0.2-LICENSE-APACHE",
+      "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "bytes": 10847,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/equivalent-1.0.2-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/equivalent-1.0.2-LICENSE-MIT",
+      "sha256": "7365cc8878a1d7ce155a58c4ca09c3d7a6be413efa5334a80ea842912b669349",
+      "bytes": 1049,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/fearless_simd-0.4.1-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/fearless_simd-0.4.1-LICENSE-APACHE",
+      "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+      "bytes": 10173,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/fearless_simd-0.4.1-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/fearless_simd-0.4.1-LICENSE-MIT",
+      "sha256": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e",
+      "bytes": 1055,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/font-types-0.12.6-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/font-types-0.12.6-LICENSE-APACHE",
+      "sha256": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+      "bytes": 9701,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/font-types-0.12.6-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/font-types-0.12.6-LICENSE-MIT",
+      "sha256": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427",
+      "bytes": 1065,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/glifo-0.3.0-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/glifo-0.3.0-LICENSE-APACHE",
+      "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "bytes": 9723,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/glifo-0.3.0-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/glifo-0.3.0-LICENSE-MIT",
+      "sha256": "3252fc481fda4d2bad9e1ae675065889abd35c8abb500499ac01e70aaffa02b9",
+      "bytes": 1057,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/harfrust-0.13.3-LICENSE",
+      "archivePath": "native/render/provenance-notices/zfm-original/harfrust-0.13.3-LICENSE",
+      "sha256": "3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2",
+      "bytes": 1117,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/quick-xml-0.38.4-LICENSE-MIT.md",
+      "archivePath": "native/render/provenance-notices/zfm-original/quick-xml-0.38.4-LICENSE-MIT.md",
+      "sha256": "5b2c207dcf571267ebe0bbdd5bf321f561ddc22ff597e7b363e96f4539507a29",
+      "bytes": 1105,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/read-fonts-0.43.3-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/read-fonts-0.43.3-LICENSE-APACHE",
+      "sha256": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+      "bytes": 9701,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/read-fonts-0.43.3-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/read-fonts-0.43.3-LICENSE-MIT",
+      "sha256": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427",
+      "bytes": 1065,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/read-fonts-0.44.0-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/read-fonts-0.44.0-LICENSE-APACHE",
+      "sha256": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+      "bytes": 9701,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/read-fonts-0.44.0-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/read-fonts-0.44.0-LICENSE-MIT",
+      "sha256": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427",
+      "bytes": 1065,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/serde_json-1.0.151-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/serde_json-1.0.151-LICENSE-APACHE",
+      "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "bytes": 9723,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/serde_json-1.0.151-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/serde_json-1.0.151-LICENSE-MIT",
+      "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+      "bytes": 1023,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/skrifa-0.47.0-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/skrifa-0.47.0-LICENSE-APACHE",
+      "sha256": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+      "bytes": 9701,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/skrifa-0.47.0-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/skrifa-0.47.0-LICENSE-MIT",
+      "sha256": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427",
+      "bytes": 1065,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/smallvec-1.16.2-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/smallvec-1.16.2-LICENSE-APACHE",
+      "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "bytes": 10847,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/smallvec-1.16.2-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/smallvec-1.16.2-LICENSE-MIT",
+      "sha256": "0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9",
+      "bytes": 1072,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-deckcraft-ATTRIBUTION.md",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-deckcraft-ATTRIBUTION.md",
+      "sha256": "f5f8563947278a63e982534718dfc4035edafdb440252619264fdb68c4bf9d65",
+      "bytes": 5124,
+      "reason": "Replaced by the current upstream/projected engine notice"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-deckcraft-NOTICE",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-deckcraft-NOTICE",
+      "sha256": "77b755b4c3c7c2076076547580001a2ecdefd270dcd6536ed8a7da1b64960a45",
+      "bytes": 1498,
+      "reason": "Replaced by the current upstream/projected engine notice"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-gridcraft-ATTRIBUTION.md",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-gridcraft-ATTRIBUTION.md",
+      "sha256": "9da50e18b7cad550f61f3204843c9f677d039f918af9ce0efb8accea04bbed89",
+      "bytes": 7601,
+      "reason": "Replaced by the current upstream/projected engine notice"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-photocraft-ATTRIBUTION.md",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-photocraft-ATTRIBUTION.md",
+      "sha256": "7b00cfd27548e4f5f9a2a70a84f9b633fa5faf5cd0bbf2570e593e70f853f5db",
+      "bytes": 10628,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-photocraft-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-photocraft-LICENSE-APACHE",
+      "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+      "bytes": 10174,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-photocraft-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-photocraft-LICENSE-MIT",
+      "sha256": "1a8f66d8a86b146f5336fa0d4b1186576c8aa98e60823080c85c7811cfd810af",
+      "bytes": 1102,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-photocraft-NOTICE",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-photocraft-NOTICE",
+      "sha256": "fb7d6f0e57c396b6c94f6315d3dba13048a296d81e7546d33e2b7c77c71ea147",
+      "bytes": 1399,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-photocraft-assets_app-icon_LICENSE.txt",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-photocraft-assets_app-icon_LICENSE.txt",
+      "sha256": "a5cf25f3f3c2fe2c6d294db04f1bfea7259ac21e8edde5c7fabaa4c379e94795",
+      "bytes": 586,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-photocraft-assets_dict_LICENSE-SCOWL.txt",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-photocraft-assets_dict_LICENSE-SCOWL.txt",
+      "sha256": "e2a852424fe4ee684225a6a8a34c73f8944f11ad825b7fc3a58ddcee617ed23d",
+      "bytes": 12561,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-photocraft-assets_fonts_OFL-Inter.txt",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-photocraft-assets_fonts_OFL-Inter.txt",
+      "sha256": "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a",
+      "bytes": 4380,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-photocraft-assets_fonts_OFL-JetBrainsMono.txt",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-photocraft-assets_fonts_OFL-JetBrainsMono.txt",
+      "sha256": "a76abf002c49097d146e86740a3105a5d00450b1592e820a1109a8c5680cd697",
+      "bytes": 4399,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-photocraft-assets_icons_LICENSE-lucide.txt",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-photocraft-assets_icons_LICENSE-lucide.txt",
+      "sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+      "bytes": 3208,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-photocraft-assets_icons_LICENSE-noun-magnetic-lasso.txt",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-photocraft-assets_icons_LICENSE-noun-magnetic-lasso.txt",
+      "sha256": "667185ed8a375d40aff0d19f02ce880e786e355253b7c5adba2be7471b70c36a",
+      "bytes": 20102,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-wordcraft-ATTRIBUTION.md",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-wordcraft-ATTRIBUTION.md",
+      "sha256": "c9fde90ab7de68768dad1ccc23ea916eea32577b2faa065d8f7a72ab934dbfdd",
+      "bytes": 13402,
+      "reason": "Replaced by the current upstream/projected engine notice"
+    },
+    {
+      "originalPath": "native/render/notices/storytold-wordcraft-NOTICE",
+      "archivePath": "native/render/provenance-notices/zfm-original/storytold-wordcraft-NOTICE",
+      "sha256": "b5d978d17cdec6a62eaa8cffb46085604650cd9c9eaf8d4f1ed6654e91cdf7fb",
+      "bytes": 1986,
+      "reason": "Replaced by the current upstream/projected engine notice"
+    },
+    {
+      "originalPath": "native/render/notices/syn-3.0.6-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/syn-3.0.6-LICENSE-APACHE",
+      "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "bytes": 9723,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/syn-3.0.6-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/syn-3.0.6-LICENSE-MIT",
+      "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+      "bytes": 1023,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/tiff-0.11.3-tests_COPYRIGHT",
+      "archivePath": "native/render/provenance-notices/zfm-original/tiff-0.11.3-tests_COPYRIGHT",
+      "sha256": "c6d1d56bb6e2fe4f0aed4aa8553261dd65247db6db50c87c9e9f3fbe095e2202",
+      "bytes": 513,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/unicode-ident-1.0.26-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/unicode-ident-1.0.26-LICENSE-APACHE",
+      "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+      "bytes": 9723,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/unicode-ident-1.0.26-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/unicode-ident-1.0.26-LICENSE-MIT",
+      "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+      "bytes": 1023,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/unicode-ident-1.0.26-LICENSE-UNICODE",
+      "archivePath": "native/render/provenance-notices/zfm-original/unicode-ident-1.0.26-LICENSE-UNICODE",
+      "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1",
+      "bytes": 1995,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/vello_common-0.2.0-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/vello_common-0.2.0-LICENSE-APACHE",
+      "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+      "bytes": 10173,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/vello_common-0.2.0-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/vello_common-0.2.0-LICENSE-MIT",
+      "sha256": "adf157330f722fe7cfd5964a2a6974eff851b718228c6735724a11706e6f4dec",
+      "bytes": 1057,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/vello_cpu-0.2.0-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/vello_cpu-0.2.0-LICENSE-APACHE",
+      "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+      "bytes": 10173,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/vello_cpu-0.2.0-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/vello_cpu-0.2.0-LICENSE-MIT",
+      "sha256": "adf157330f722fe7cfd5964a2a6974eff851b718228c6735724a11706e6f4dec",
+      "bytes": 1057,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/zerocopy-0.8.61-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/zerocopy-0.8.61-LICENSE-APACHE",
+      "sha256": "9d185ac6703c4b0453974c0d85e9eee43e6941009296bb1f5eb0b54e2329e9f3",
+      "bytes": 11350,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/zerocopy-0.8.61-LICENSE-BSD",
+      "archivePath": "native/render/provenance-notices/zfm-original/zerocopy-0.8.61-LICENSE-BSD",
+      "sha256": "83c1763356e822adde0a2cae748d938a73fdc263849ccff6b27776dff213bd32",
+      "bytes": 1275,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/zerocopy-0.8.61-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/zerocopy-0.8.61-LICENSE-MIT",
+      "sha256": "1a2f5c12ddc934d58956aa5dbdd3255fe55fd957633ab7d0d39e4f0daa73f7df",
+      "bytes": 1060,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/zerocopy-derive-0.8.61-LICENSE-APACHE",
+      "archivePath": "native/render/provenance-notices/zfm-original/zerocopy-derive-0.8.61-LICENSE-APACHE",
+      "sha256": "9d185ac6703c4b0453974c0d85e9eee43e6941009296bb1f5eb0b54e2329e9f3",
+      "bytes": 11350,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/zerocopy-derive-0.8.61-LICENSE-BSD",
+      "archivePath": "native/render/provenance-notices/zfm-original/zerocopy-derive-0.8.61-LICENSE-BSD",
+      "sha256": "83c1763356e822adde0a2cae748d938a73fdc263849ccff6b27776dff213bd32",
+      "bytes": 1275,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/zerocopy-derive-0.8.61-LICENSE-MIT",
+      "archivePath": "native/render/provenance-notices/zfm-original/zerocopy-derive-0.8.61-LICENSE-MIT",
+      "sha256": "1a2f5c12ddc934d58956aa5dbdd3255fe55fd957633ab7d0d39e4f0daa73f7df",
+      "bytes": 1060,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/zip-3.0.0-LICENSE",
+      "archivePath": "native/render/provenance-notices/zfm-original/zip-3.0.0-LICENSE",
+      "sha256": "04dc52136d82400b11df5f474949863a70a5d05d2278dec45b99c479494450a6",
+      "bytes": 1217,
+      "reason": "Retired from the current runtime notice set"
+    },
+    {
+      "originalPath": "native/render/notices/zopfli-0.8.3-COPYING",
+      "archivePath": "native/render/provenance-notices/zfm-original/zopfli-0.8.3-COPYING",
+      "sha256": "018b1cb87efdf7a04c2fcc13d57ed63f62149113fb207b27ea13430d64f13513",
+      "bytes": 11341,
+      "reason": "Retired from the current runtime notice set"
+    }
+  ]
+}

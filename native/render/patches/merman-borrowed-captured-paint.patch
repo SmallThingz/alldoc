@@ -1,0 +1,200 @@
+--- a/crates/merman-render/src/svg.rs
++++ b/crates/merman-render/src/svg.rs
+@@ -79,20 +79,82 @@
+ #[cfg(feature = "diagram-block")]
+ pub(crate) use parity::block_edge_is_visible;
+ 
++/// The default XML parse of one complete normalized SVG. Every paint inspection still
++/// checks the lexical document against the caller's current limits and cancellation.
++pub struct CapturedPaintDocument<'s>(roxmltree::Document<'s>);
++
++#[cfg(test)]
++thread_local! { static CAPTURED_DOM_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
++
++impl<'s> CapturedPaintDocument<'s> {
++    pub fn parse(svg: &'s str) -> Result<Self, roxmltree::Error> {
++        #[cfg(test)]
++        CAPTURED_DOM_PARSES.set(CAPTURED_DOM_PARSES.get() + 1);
++        roxmltree::Document::parse(svg).map(Self)
++    }
++
++    pub fn visible_ranges(&self, session: &crate::environment::RenderSession) -> crate::Result<Vec<usize>> {
++        PaintInput::Parsed(self).ranges(session, true)
++    }
++
++    pub fn validate_without_labels(&self, session: &crate::environment::RenderSession) -> crate::Result<()> {
++        PaintInput::Parsed(self).ranges(session, false).map(|_| ())
++    }
++
++    pub fn frames(&self, session: &crate::environment::RenderSession) -> crate::Result<Vec<CapturedPaintFrame>> {
++        PaintInput::Parsed(self).frames(session, false, None)
++    }
++
++    pub fn clipped_frames(&self, session: &crate::environment::RenderSession) -> crate::Result<Vec<CapturedPaintFrame>> {
++        PaintInput::Parsed(self).frames(session, true, None)
++    }
++
++    pub fn usecase_frames(&self, session: &crate::environment::RenderSession, shells: &mut Vec<(usize, f64)>,
++        note_shadows: bool) -> crate::Result<Vec<CapturedPaintFrame>> {
++        PaintInput::Parsed(self).frames(session, true, Some((shells, note_shadows)))
++    }
++}
++
++impl<'s> std::ops::Deref for CapturedPaintDocument<'s> {
++    type Target = roxmltree::Document<'s>;
++    fn deref(&self) -> &Self::Target { &self.0 }
++}
++
++#[derive(Clone, Copy)]
++enum PaintInput<'doc, 's> {
++    Text(&'s str),
++    Parsed(&'doc CapturedPaintDocument<'s>),
++}
++
++impl<'s> PaintInput<'_, 's> {
++    fn text(self) -> &'s str {
++        match self { Self::Text(svg) => svg, Self::Parsed(doc) => doc.input_text() }
++    }
++
++    fn ranges(self, session: &crate::environment::RenderSession, publish: bool) -> crate::Result<Vec<usize>> {
++        let execution = SvgPostprocessExecution::new(session);
++        let structure = pipeline::final_validation::validate_well_formed_svg_with_execution(self.text(), execution)?;
++        fallback::captured_visible_paint_ranges(self, execution, (!publish).then_some(structure.max_tree_depth))
++    }
++
++    fn frames(self, session: &crate::environment::RenderSession, clipped: bool,
++        shells: Option<(&mut Vec<(usize, f64)>, bool)>) -> crate::Result<Vec<CapturedPaintFrame>> {
++        let execution = SvgPostprocessExecution::new(session);
++        pipeline::final_validation::validate_well_formed_svg_with_execution(self.text(), execution)?;
++        fallback::captured_paint_frames(self, execution, clipped, shells)
++    }
++}
++
+ /// Resolves supported final-SVG paint contexts for owned captured-font groups.
+ /// Unknown clipping, masking, filters or reference contexts receive no semantic credit.
+ pub fn captured_visible_paint_ranges(svg:&str,session:&crate::environment::RenderSession)->crate::Result<Vec<usize>>{
+-    let execution=SvgPostprocessExecution::new(session);
+-    pipeline::final_validation::validate_well_formed_svg_with_execution(svg,execution)?;
+-    fallback::captured_visible_paint_ranges(svg,execution,None)
++    PaintInput::Text(svg).ranges(session, true)
+ }
+ 
+ /// Validate final captured paint input when the caller does not publish logical label credit.
+ /// Uncertain projections retain the same full cascade checks as a label-producing request.
+ pub fn validate_captured_paint_without_labels(svg: &str, session: &crate::environment::RenderSession) -> crate::Result<()> {
+-    let execution = SvgPostprocessExecution::new(session);
+-    let structure = pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
+-    fallback::captured_visible_paint_ranges(svg, execution, Some(structure.max_tree_depth)).map(|_| ())
++    PaintInput::Text(svg).ranges(session, false).map(|_| ())
+ }
+ 
+ /// Identifies a visible prepared group at its final paint occurrence. The pair
+@@ -106,9 +168,7 @@
+ 
+ pub fn captured_paint_frames(svg: &str, session: &crate::environment::RenderSession)
+     -> crate::Result<Vec<CapturedPaintFrame>> {
+-    let execution = SvgPostprocessExecution::new(session);
+-    pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
+-    fallback::captured_paint_frames(svg, execution, false, None)
++    PaintInput::Text(svg).frames(session, false, None)
+ }
+ 
+ /// Visible captured frames and conservative stroke extents of simple Usecase shells.
+@@ -120,16 +180,12 @@
+ 
+ pub fn usecase_paint_candidates_for_viewport(svg:&str,session:&crate::environment::RenderSession,
+     shells:&mut Vec<(usize,f64)>, note_shadows:bool) -> crate::Result<Vec<CapturedPaintFrame>> {
+-    let execution = SvgPostprocessExecution::new(session);
+-    pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
+-    fallback::captured_paint_frames(svg, execution, true, Some((shells,note_shadows)))
++    PaintInput::Text(svg).frames(session, true, Some((shells,note_shadows)))
+ }
+ 
+ /// A projected label can live inside a clipped foreign-object viewport. The
+ /// caller must check the exact local clipping bounds before exposing any candidate.
+ pub fn clipped_label_frame_candidates(svg: &str, session: &crate::environment::RenderSession)
+     -> crate::Result<Vec<CapturedPaintFrame>> {
+-    let execution = SvgPostprocessExecution::new(session);
+-    pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
+-    fallback::captured_paint_frames(svg, execution, true, None)
++    PaintInput::Text(svg).frames(session, true, None)
+ }
+--- a/crates/merman-render/src/svg/fallback.rs
++++ b/crates/merman-render/src/svg/fallback.rs
+@@ -3515,12 +3515,12 @@
+     execution:SvgPostprocessExecution<'_>,structure:SvgStructureMetrics)->crate::Result<String>{
+     direct_text::lower(svg,text_measurer,execution,structure)
+ }
+-pub(crate) fn captured_visible_paint_ranges(svg:&str,execution:SvgPostprocessExecution<'_>,
++pub(super) fn captured_visible_paint_ranges(svg:super::PaintInput<'_, '_>,execution:SvgPostprocessExecution<'_>,
+     validation_only_depth:Option<usize>)->crate::Result<Vec<usize>>{
+     direct_text::inspect_visible_paint(svg,execution,None,validation_only_depth,false,None)
+ }
+ 
+-pub(crate) fn captured_paint_frames(svg: &str, execution: SvgPostprocessExecution<'_>, clipped_class_candidate: bool,
++pub(super) fn captured_paint_frames(svg: super::PaintInput<'_, '_>, execution: SvgPostprocessExecution<'_>, clipped_class_candidate: bool,
+     shells: Option<(&mut Vec<(usize, f64)>,bool)>)
+     -> crate::Result<Vec<super::CapturedPaintFrame>> {
+     let mut frames = Vec::new();
+--- a/crates/merman-render/src/svg/fallback/direct_text.rs
++++ b/crates/merman-render/src/svg/fallback/direct_text.rs
+@@ -432,10 +432,19 @@
+         })
+ }
+ 
+-pub(super) fn inspect_visible_paint(svg:&str,execution:SvgPostprocessExecution<'_>,
++pub(super) fn inspect_visible_paint(input:crate::svg::PaintInput<'_, '_>,execution:SvgPostprocessExecution<'_>,
+     mut frames: Option<&mut Vec<crate::svg::CapturedPaintFrame>>, validation_only_depth:Option<usize>, clipped_class_candidate:bool,
+     shells:Option<(&mut Vec<(usize,f64)>,bool)>) -> Result<Vec<usize>> {
+-    let doc=Document::parse(svg).map_err(|_|failure("Invalid captured SVG visibility input"))?;
++    let parsed;
++    let doc = match input {
++        crate::svg::PaintInput::Parsed(doc) => doc,
++        crate::svg::PaintInput::Text(svg) => {
++            parsed = crate::svg::CapturedPaintDocument::parse(svg)
++                .map_err(|_| failure("Invalid captured SVG visibility input"))?;
++            &parsed
++        }
++    };
++    let svg = doc.input_text();
+     let cascade=CascadeIndex::new(svg,&mut||execution.checkpoint(),&mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum)))?;
+     if let Some(depth) = validation_only_depth
+         && frames.is_none()
+@@ -777,6 +786,37 @@
+         }
+     }
+     #[test]
++    fn captured_dom_reuses_each_default_parse_and_keeps_per_call_admission() {
++        use crate::svg::{CAPTURED_DOM_PARSES, CapturedPaintDocument};
++        let svg = run(r#"<text x="10" y="20">AB</text>"#, &Paint::default()).unwrap();
++        let session = RenderEnvironment::deterministic().begin_session().unwrap();
++        let start = CAPTURED_DOM_PARSES.get();
++        let doc = CapturedPaintDocument::parse(&svg).unwrap();
++        let group = doc.descendants().find(|node| node.has_attribute("data-merman-prepared-paint")).unwrap();
++        let expected = crate::svg::captured_visible_paint_ranges(&svg, &session).unwrap();
++        let raw_frames = crate::svg::captured_paint_frames(&svg, &session).unwrap();
++        assert_eq!(CAPTURED_DOM_PARSES.get() - start, 3);
++        assert_eq!(expected, [group.range().start]);
++        let frames = doc.frames(&session).unwrap();
++        assert_eq!(doc.visible_ranges(&session).unwrap(), expected);
++        assert_eq!((frames.len(), raw_frames.len()), (1, 1));
++        assert_eq!(frames[0].group_offset, raw_frames[0].group_offset);
++        assert_eq!(frames[0].occurrence_offset, raw_frames[0].occurrence_offset);
++        assert_eq!(frames[0].matrix, raw_frames[0].matrix);
++        doc.validate_without_labels(&session).unwrap();
++        let mut limits = session.resource_policy();
++        limits.apply_override("max_svg_elements", 1).unwrap();
++        let limited = RenderEnvironment::deterministic().with_resource_policy(limits).begin_session().unwrap();
++        assert!(matches!(doc.frames(&limited), Err(Error::ResourceLimitExceeded(_))));
++        let control = merman_model::OperationControl::new();
++        let stopped = RenderEnvironment::deterministic().begin_session_with_control(control.clone()).unwrap();
++        control.cancel();
++        assert!(matches!(doc.visible_ranges(&stopped), Err(Error::Cancelled(_))));
++        assert!(matches!(crate::svg::captured_paint_frames("<svg>", &stopped), Err(Error::Cancelled(_))));
++        assert_eq!(CAPTURED_DOM_PARSES.get() - start, 3);
++    }
++
++    #[test]
+     fn timeline_selection_guards_brightness_and_owned_solid_glyphs() {
+         let output = run(r#"<text x="2" y="10">AB</text>"#, &Paint::default()).unwrap();
+         let doc = Document::parse(&output).unwrap();

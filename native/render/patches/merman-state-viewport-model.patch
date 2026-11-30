@@ -1,0 +1,19 @@
+--- a/crates/merman/src/render/prepared.rs
++++ b/crates/merman/src/render/prepared.rs
+@@ -72,6 +72,16 @@
+         }
+     }
+ 
++    /// Borrows the node and transition owners of the frozen State render model.
++    #[cfg(feature = "diagram-state")]
++    pub fn state_model(&self) -> Option<&merman_model::families::state::StateDiagramRenderModel> {
++        use merman_model::presentation::RenderSemanticModel;
++        match self.state.parsed.model() {
++            RenderSemanticModel::State(model) => Some(model),
++            _ => None,
++        }
++    }
++
+     /// Borrows the actual entity and relationship owners of the built-in ER family.
+     #[cfg(feature = "diagram-er")]
+     pub fn er_model(&self) -> Option<&merman_model::families::er::ErDiagramModel> {

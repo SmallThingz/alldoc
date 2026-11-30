@@ -4,127 +4,61 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.Window
 import android.view.WindowManager
-import android.view.inspector.WindowInspector
-import androidx.activity.ComponentDialog
-import androidx.activity.compose.setContent
-import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Text
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Modifier
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
-import app.smallthingz.alldoc.ReaderTestActivity
-import org.junit.Assert.assertEquals
-import org.junit.Assert.fail
+import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 29)
 class ReaderModalWindowTest {
-    @Test fun topPanelsAndBottomSheetsPreserveFullscreenAcrossFocusAndModeChanges() {
-        for (top in listOf(true, false)) {
-            val immersive = mutableStateOf(true)
-            val open = mutableStateOf(false)
-            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+    @Test fun panelsPreserveFullscreenAcrossFocusAndModeChanges() = ReaderPersistenceTest().Fixture().use { fixture ->
+        fixture.launch(width = 0)
+        fixture.await { it.compoundSettingsReady }
+        for (name in listOf("about", "appearance")) {
+            launchReaderTestActivity().use { scenario ->
+                lateinit var panel: NativeReaderPanels
+                var closed = false
                 scenario.onActivity { activity ->
                     WindowCompat.setDecorFitsSystemWindows(activity.window, false)
-                    activity.setContent {
-                        ReaderTheme {
-                            CompositionLocalProvider(LocalReaderImmersive provides immersive.value) {
-                                SideEffect { configureHost(activity.window, immersive.value) }
-                                Box(Modifier.fillMaxSize()) { Text("Reader") }
-                                if (open.value) {
-                                    if (top) ReaderTopPanel("File info", { open.value = false }) { Text("Details") }
-                                    else ReaderSheet("Appearance", { open.value = false }, showTitle = false) { Text("Themes") }
-                                }
+                    configureHost(activity.window, true)
+                    panel = NativeReaderPanels(activity, fixture.reader, fixture.reader.documentId,
+                        { closed = true }, {}, {}, {})
+                    panel.syncWindow(true)
+                    panel.show(name)
+                }
+                fun assertMode(immersive: Boolean) {
+                    await("Focused dialog preserves immersive=$immersive") {
+                        var ready = false
+                        scenario.onActivity { activity ->
+                            val window = panel.currentDialog?.window
+                            val insets = window?.decorView?.let(ViewCompat::getRootWindowInsets)
+                            if (window != null && insets != null && window.decorView.hasWindowFocus()) {
+                                ready = if (immersive) barsHidden(window) else insets.isVisible(WindowInsetsCompat.Type.statusBars())
+                                if (ready) assertEquals(activity.window.attributes.layoutInDisplayCutoutMode, window.attributes.layoutInDisplayCutoutMode)
                             }
                         }
+                        ready
                     }
                 }
-                await("Host enters fullscreen") {
+                assertMode(true)
+                scenario.onActivity { configureHost(it.window, false); panel.syncWindow(false) }
+                assertMode(false)
+                scenario.onActivity { configureHost(it.window, true); panel.syncWindow(true) }
+                assertMode(true)
+                scenario.onActivity { requireNotNull(panel.currentDialog).cancel() }
+                await("Closing dialog restores immersive reader") {
                     var ready = false
-                    scenario.onActivity { ready = barsHidden(it.window) }
+                    scenario.onActivity { ready = closed && it.window.decorView.hasWindowFocus() && barsHidden(it.window) }
                     ready
                 }
-                scenario.onActivity { open.value = true }
-                assertDialogChrome(scenario, immersive = true)
-                scenario.onActivity { immersive.value = false }
-                assertDialogChrome(scenario, immersive = false)
-                scenario.onActivity { immersive.value = true }
-                assertDialogChrome(scenario, immersive = true)
-                scenario.onActivity {
-                    val owner = WindowInspector.getGlobalWindowViews().single { view -> view.hasWindowFocus() }
-                        .findViewTreeOnBackPressedDispatcherOwner() as ComponentDialog
-                    owner.onBackPressedDispatcher.onBackPressed()
-                }
-                await("Closing a modal restores an immersive reader") {
-                    var ready = false
-                    scenario.onActivity { ready = !open.value && it.window.decorView.hasWindowFocus() && barsHidden(it.window) }
-                    ready
-                }
+                scenario.onActivity { panel.dispose() }
             }
-        }
-    }
-
-    @Test fun actionDismissalClosesThePanelBeforeLaunchingExactlyOneAction() {
-        val open = mutableStateOf(true)
-        val events = ArrayList<String>()
-        var dismiss: ((() -> Unit) -> Unit)? = null
-        ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
-            scenario.onActivity { activity -> activity.setContent {
-                ReaderTheme {
-                    if (open.value) ReaderTopPanel("Export", {
-                        events += "dismiss"
-                        open.value = false
-                    }) { close ->
-                        SideEffect { dismiss = close }
-                        Text("Export formats")
-                    }
-                }
-            } }
-            await("Panel content is ready") {
-                var ready = false
-                scenario.onActivity { ready = dismiss != null }
-                ready
-            }
-            scenario.onActivity {
-                requireNotNull(dismiss) { "Panel must expose animated dismissal" }.invoke { events += "export" }
-                requireNotNull(dismiss).invoke { events += "duplicate" }
-            }
-            await("The exit transition completes the first action") {
-                var done = false
-                scenario.onActivity { done = events.size >= 2 }
-                done
-            }
-            scenario.onActivity { assertEquals(listOf("dismiss", "export"), events) }
-        }
-    }
-
-    private fun assertDialogChrome(scenario: ActivityScenario<ReaderTestActivity>, immersive: Boolean) {
-        await("Focused dialog preserves immersive=$immersive") {
-            var ready = false
-            scenario.onActivity { activity ->
-                val owner = WindowInspector.getGlobalWindowViews().filter { it.isShown && it.hasWindowFocus() }
-                    .mapNotNull { it.findViewTreeOnBackPressedDispatcherOwner() as? ComponentDialog }.singleOrNull()
-                val window = owner?.window
-                val insets = window?.decorView?.let(ViewCompat::getRootWindowInsets)
-                if (window != null && insets != null) {
-                    ready = if (immersive) barsHidden(window) else insets.isVisible(WindowInsetsCompat.Type.statusBars())
-                    if (ready) assertEquals("Modal must keep the reader's cutout mode", activity.window.attributes.layoutInDisplayCutoutMode,
-                        window.attributes.layoutInDisplayCutoutMode)
-                }
-            }
-            ready
         }
     }
 

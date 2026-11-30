@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
+import app.smallthingz.alldoc.core.DescriptorFlags
 import android.system.OsConstants
 import android.system.StructPollfd
 import app.smallthingz.alldoc.core.DocumentProbe
@@ -56,8 +57,8 @@ internal object LibraryInput {
     /** At most 8 KiB, or 64 KiB for ZIP metadata; a stalled pipe cannot hold discovery indefinitely. */
     fun mime(context: Context, uri: Uri, signal: CancellationSignal): DocumentProbe.Identification = open(context, uri, signal).use { fd ->
         val seekable = try { Os.pread(fd.fileDescriptor, ByteArray(1), 0, 1, 0); true } catch (_: ErrnoException) { false }
-        val flags = if (seekable) null else Os.fcntlInt(fd.fileDescriptor, OsConstants.F_GETFL, 0)
-        if (flags != null) Os.fcntlInt(fd.fileDescriptor, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
+        val flags = if (seekable) null else DescriptorFlags.fcntl(fd, OsConstants.F_GETFL, 0)
+        if (flags != null) DescriptorFlags.fcntl(fd, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
         val deadline = SystemClock.elapsedRealtime() + 2_000
         val poll = arrayOf(StructPollfd().apply { this.fd = fd.fileDescriptor; events = OsConstants.POLLIN.toShort() })
         var position = 0L
@@ -88,8 +89,8 @@ internal object LibraryInput {
         try { DocumentProbe.read(::read) { signal.isCanceled } }
         finally {
             if (flags != null) {
-                val current = Os.fcntlInt(fd.fileDescriptor, OsConstants.F_GETFL, 0)
-                Os.fcntlInt(fd.fileDescriptor, OsConstants.F_SETFL, (current and OsConstants.O_NONBLOCK.inv()) or (flags and OsConstants.O_NONBLOCK))
+                val current = DescriptorFlags.fcntl(fd, OsConstants.F_GETFL, 0)
+                DescriptorFlags.fcntl(fd, OsConstants.F_SETFL, (current and OsConstants.O_NONBLOCK.inv()) or (flags and OsConstants.O_NONBLOCK))
             }
         }
     }
@@ -118,28 +119,36 @@ internal object LibraryInput {
     data class Fingerprint(val hash: String, val detected: DocumentProbe.Identification?)
 
     fun hash(context: Context, uri: Uri, signal: CancellationSignal, expectedSize: Long? = null,
-        expectedStamp: LibraryStamp? = null): String = readHash(context, uri, signal, expectedSize, expectedStamp, null).hash
+        expectedStamp: LibraryStamp? = null): String =
+        readHash(context, uri, signal, expectedSize, expectedStamp, null).hash
+
+    /** Copy the same bounded read that verifies an indexed recovery location. The caller owns the file. */
+    fun snapshotHash(context: Context, uri: Uri, snapshot: File, signal: CancellationSignal,
+        expectedSize: Long?): String =
+        readHash(context, uri, signal, expectedSize, null, null, snapshot).hash
 
     /** Final provider classification uses the same bytes as its digest, with no retained copy. */
     fun fingerprint(context: Context, uri: Uri, signal: CancellationSignal, expectedSize: Long?): Fingerprint =
         readHash(context, uri, signal, expectedSize, null, ByteArray(64 * 1024))
 
     private fun readHash(context: Context, uri: Uri, signal: CancellationSignal, expectedSize: Long?,
-        expectedStamp: LibraryStamp?, prefix: ByteArray?): Fingerprint = open(context, uri, signal).use { fd ->
-        val size = fd.statSize
-        if (expectedSize != null && size >= 0 && size != expectedSize) throw IOException("The document has changed.")
-        val before = if (uri.scheme == "file") Os.fstat(fd.fileDescriptor).stamp() else null
-        if (expectedStamp != null && before != expectedStamp) throw IOException("The document has changed.")
-        val seekable = try { Os.pread(fd.fileDescriptor, ByteArray(1), 0, 1, 0); true } catch (_: ErrnoException) { false }
-        val digest = MessageDigest.getInstance("SHA-256")
-        val bytes = DocumentEngine.copyInput(fd, null, DocumentEngine.PDF_INPUT_LIMIT, seekable, signal, digest, prefix = prefix)
-        if (expectedSize != null && bytes != expectedSize || before != null &&
-            (before != Os.fstat(fd.fileDescriptor).stamp() || before != Os.lstat(requireNotNull(uri.path)).stamp()))
-            throw IOException("The document has changed.")
-        val detected = prefix?.let {
-            DocumentProbe.identify(if (bytes < it.size) it.copyOf(bytes.toInt()) else it,
-                truncated = bytes > it.size, cancel = { signal.isCanceled })
+        expectedStamp: LibraryStamp?, prefix: ByteArray?, snapshot: File? = null): Fingerprint =
+        open(context, uri, signal).use { fd ->
+            val size = fd.statSize
+            if (expectedSize != null && size >= 0 && size != expectedSize) throw IOException("The document has changed.")
+            val before = if (uri.scheme == "file") Os.fstat(fd.fileDescriptor).stamp() else null
+            if (expectedStamp != null && before != expectedStamp) throw IOException("The document has changed.")
+            val seekable = try { Os.pread(fd.fileDescriptor, ByteArray(1), 0, 1, 0); true } catch (_: ErrnoException) { false }
+            val digest = MessageDigest.getInstance("SHA-256")
+            val bytes = DocumentEngine.copyInput(fd, snapshot, DocumentEngine.PDF_INPUT_LIMIT,
+                seekable, signal, digest, prefix = prefix)
+            if (expectedSize != null && bytes != expectedSize || before != null &&
+                (before != Os.fstat(fd.fileDescriptor).stamp() || before != Os.lstat(requireNotNull(uri.path)).stamp()))
+                throw IOException("The document has changed.")
+            val detected = prefix?.let {
+                DocumentProbe.identify(if (bytes < it.size) it.copyOf(bytes.toInt()) else it,
+                    truncated = bytes > it.size, cancel = { signal.isCanceled })
+            }
+            Fingerprint(digest.digest().hex(), detected)
         }
-        Fingerprint(digest.digest().hex(), detected)
-    }
 }

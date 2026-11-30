@@ -272,15 +272,6 @@
       "description": ""
     },
     {
-      "id": "office-dot",
-      "title": "Field guide",
-      "asset": "examples/office/office-guide.dot",
-      "mime": "application/msword",
-      "extension": "dot",
-      "category": "Documents",
-      "description": ""
-    },
-    {
       "id": "office-xls",
       "title": "Reading plan",
       "asset": "examples/office/office-guide.xls",

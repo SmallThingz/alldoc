@@ -1,0 +1,70 @@
+--- a/crates/merman-render/src/svg/parity/cynefin.rs
++++ b/crates/merman-render/src/svg/parity/cynefin.rs
+@@ -2,6 +2,7 @@
+ use crate::diagram_theme::{ResolvedStyleProperty, ThemeTarget};
+ use crate::family::{TerminalPaint, TerminalPaintPlan};
+ use merman_model::families::cynefin::CynefinDiagramModel;
++use merman_model::presentation::{PalettePaintAuthority, PresentationConfig};
+ 
+ fn domain_ordinal(name: &str) -> usize {
+     match name {
+@@ -79,6 +80,25 @@
+     let overridden = fill.is_some();
+     write_paint_style(out, plan, fill, None)?;
+     Ok(overridden)
++}
++
++fn white_reader_disorder_ink(config: &PresentationConfig, base: &crate::cynefin::CynefinTheme,
++    white_raster_background: bool, has_typed_theme: bool) -> bool {
++    white_raster_background
++        && !has_typed_theme
++        && config.palette_paint_authority() == PalettePaintAuthority::PropertyInputs
++        && config.get_str("theme").is_none_or(|theme| theme == "default")
++        && ["themeVariables", "themeCSS", "look", "cynefin"]
++            .into_iter().all(|path| !config.config_path_overrides_typed_default(path))
++        && match config.as_value().get("themeCSS") {
++            None | Some(serde_json::Value::Null) => true,
++            Some(serde_json::Value::String(css)) => css.trim().is_empty(),
++            _ => false,
++        }
++        && base.text_color == "#333"
++        && base.confusion_bg.eq_ignore_ascii_case("#f3e5f5")
++        && base.cliff_color.eq_ignore_ascii_case("#8b0000")
++        && base.boundary_color == "#333333"
+ }
+ 
+ pub(crate) fn render_cynefin_diagram_svg_model(
+@@ -181,6 +201,12 @@
+             base,
+             &mut paint_plan,
+             &mut surface_receipt,
++            white_reader_disorder_ink(
++                typography_theme.config(),
++                base,
++                options.family.session().white_raster_background(),
++                options.resolved_theme().is_some(),
++            ),
+         )?;
+     }
+     push_items(
+@@ -518,6 +544,7 @@
+     base: &crate::cynefin::CynefinTheme,
+     paint_plan: &mut TerminalPaintPlan<'_>,
+     surface_receipt: &mut crate::cynefin::CynefinSurfaceReceipt,
++    reader_disorder_ink: bool,
+ ) -> Result<()> {
+     out.push_str(r#"<g class="cynefin-subtitles">"#);
+     out.checkpoint()?;
+@@ -568,7 +595,11 @@
+         fmt(layout.width / 2.0),
+         fmt(layout.height / 2.0 + 8.0)
+     );
+-    if write_label_paint(
++    // The stock 50% confusion fill overlays both guides and the red cliff. Darken
++    // only this generated subtitle on the reader's white raster policy.
++    if reader_disorder_ink {
++        out.push_str(r#" style="fill:#202020;""#);
++    } else if write_label_paint(
+         out,
+         paint_plan,
+         ThemeTarget::NodeLabel,

@@ -21,7 +21,7 @@ class ReaderRestorationTest {
     private fun verifyCancelledRestore() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val intent = Intent(context, MainActivity::class.java)
-            .setAction(Intent.ACTION_VIEW).setDataAndType(fixture("one"), "text/html")
+            .setAction(Intent.ACTION_VIEW).setDataAndType(fixture("one"), "application/x-fictionbook+xml")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             awaitDocument(scenario)
@@ -68,7 +68,7 @@ class ReaderRestorationTest {
             scenario.onActivity { activity ->
                 val model = ViewModelProvider(activity)[ReaderModel::class.java]
                 assertNull(model.error)
-                ready = model.info?.title == "one.html" && !model.loading
+                ready = model.info?.title == "one.fb2" && !model.loading
             }
             if (ready) return
             SystemClock.sleep(25)

@@ -1,0 +1,4080 @@
+{
+  "schema": "alldoc.diagram-source-closure.v1",
+  "complete": true,
+  "scope": "Corresponding source URLs/digests and conservative dependency notice superset for offline Mermaid and Graphviz rendering; shared dependency archives are retained by workspace cache.",
+  "components": [
+    {
+      "id": "viz-js-3.31.0",
+      "license": "MIT",
+      "scope": "Corresponding upstream source for local diagram runtime; archive may contain unused upstream code",
+      "source": {
+        "file": "viz-js-c8ce050d.tar.gz",
+        "url": "https://codeload.github.com/mdaines/viz-js/tar.gz/c8ce050d28eb0dc1ed1629ea32ab7f3dc117db0f",
+        "sha256": "141777800f04e526fdd74c722f58f51538997e9435e87b7e810e01aa019244a4",
+        "bytes": 110602
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-viz-js-3.31.0.txt",
+          "sha256": "91a37087ca9cc9a3041b0baab539123558921e4672f6143289985f7fc45c7996",
+          "bytes": 1136,
+          "members": [
+            {
+              "member": "viz-js-c8ce050d28eb0dc1ed1629ea32ab7f3dc117db0f/LICENSE",
+              "sha256": "f1fb91bf7cbcb42b2af56949e4fa909e1979d5b57c2826cabacdb4b631457720",
+              "bytes": 1066
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Graphviz-16.1.0",
+      "license": "EPL-2.0",
+      "scope": "Corresponding upstream source for local diagram runtime; archive may contain unused upstream code",
+      "source": {
+        "file": "graphviz-16.1.0.tar.gz",
+        "url": "https://gitlab.com/api/v4/projects/4207231/packages/generic/graphviz-releases/16.1.0/graphviz-16.1.0.tar.gz",
+        "sha256": "beea483ab130f456c1c3905f4f2e40778a9c493c3d73ae8012367d552d71ca84",
+        "bytes": 26846071
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-Graphviz-16.1.0.txt",
+          "sha256": "4ae50b4bd00760d82309fc6818851262d5f163e5edff7edf1451a93a9353caf9",
+          "bytes": 150073,
+          "members": [
+            {
+              "member": "graphviz-16.1.0/lib/rbtree/LICENSE",
+              "sha256": "fcb423209a3a3909f41e629a4973eab3995ceb93136dd72485fb12ad3de29dfc",
+              "bytes": 1048
+            },
+            {
+              "member": "graphviz-16.1.0/libltdl/COPYING.LIB",
+              "sha256": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+              "bytes": 26530
+            },
+            {
+              "member": "graphviz-16.1.0/macosx/build/English.lproj/License.rtf",
+              "sha256": "460e502d6c5d2b0d060b0d174a1cd016033db3aa68f04ce4cd0a1769287c3d99",
+              "bytes": 81135
+            },
+            {
+              "member": "graphviz-16.1.0/plugin.demo/xgtk/COPYING",
+              "sha256": "7b47225a5b77cb7825efc6a4d7e0ac57864c790542cf92f5080ec2bf310c00e5",
+              "bytes": 11613
+            },
+            {
+              "member": "graphviz-16.1.0/debian/copyright",
+              "sha256": "6a182af6b36ab5b2b5705eb750446aabb8e3df0ed5a687c9a999cf9034c36ef2",
+              "bytes": 15241
+            },
+            {
+              "member": "graphviz-16.1.0/COPYING",
+              "sha256": "0becf16567beb77fa252b7664631dd177c8f9a1889e48995b45379c7130e5303",
+              "bytes": 14198
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Expat-2.8.5",
+      "license": "MIT",
+      "scope": "Corresponding upstream source for local diagram runtime; archive may contain unused upstream code",
+      "source": {
+        "file": "expat-2.8.5.tar.gz",
+        "url": "https://github.com/libexpat/libexpat/releases/download/R_2_8_5/expat-2.8.5.tar.gz",
+        "sha256": "920dde485e15eda0cce8d2310b41d492c534e5e3d89ad407a0b4176dd2ff88fe",
+        "bytes": 838183
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-Expat-2.8.5.txt",
+          "sha256": "9cd4495778e9aa56e26c9baf346de49c8c3613ffd2f808c5e362dab1ebab7004",
+          "bytes": 1178,
+          "members": [
+            {
+              "member": "expat-2.8.5/COPYING",
+              "sha256": "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87",
+              "bytes": 1144
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Emscripten-runtime-6.0.10",
+      "license": "MIT OR NCSA; embedded runtimes retain their own notices",
+      "scope": "Corresponding upstream source for local diagram runtime; archive may contain unused upstream code",
+      "source": {
+        "file": "emscripten-6.0.10.tar.gz",
+        "url": "https://codeload.github.com/emscripten-core/emscripten/tar.gz/refs/tags/6.0.10",
+        "sha256": "182f4b8aa2b649c434da199886c637f32b017259f97907554e7c31385cf401b6",
+        "bytes": 32906716
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-Emscripten-runtime-6.0.10.txt",
+          "sha256": "fc130ff78c93400ec71bb87d6dc258e275d5f505c0b581962659d4720c325258",
+          "bytes": 315098,
+          "members": [
+            {
+              "member": "emscripten-6.0.10/LICENSE",
+              "sha256": "620a78084fc7ca97c0b5dea9abf891f3ffcadfdbf305276f099c9c4e12fc1d86",
+              "bytes": 5093
+            },
+            {
+              "member": "emscripten-6.0.10/system/lib/compiler-rt/LICENSE.TXT",
+              "sha256": "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d",
+              "bytes": 16708
+            },
+            {
+              "member": "emscripten-6.0.10/system/lib/dlmalloc.c",
+              "sha256": "175ef7cab6d59b858471ad8ba16ee8a2f0536ddf666742b5e044b187171695d6",
+              "bytes": 236570
+            },
+            {
+              "member": "emscripten-6.0.10/system/lib/libc/musl/COPYRIGHT",
+              "sha256": "b870108ec5e7790e9f9919064f1b9421d62d5f9b0e6c230c6adf7ea2da62e97b",
+              "bytes": 6196
+            },
+            {
+              "member": "emscripten-6.0.10/system/lib/libcxx/LICENSE.TXT",
+              "sha256": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b",
+              "bytes": 16703
+            },
+            {
+              "member": "emscripten-6.0.10/system/lib/libcxxabi/LICENSE.TXT",
+              "sha256": "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c",
+              "bytes": 16706
+            },
+            {
+              "member": "emscripten-6.0.10/system/lib/libunwind/LICENSE.TXT",
+              "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+              "bytes": 16706
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@antfu/install-pkg-1.1.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "antfu-install-pkg-1.1.0.tgz",
+        "url": "https://registry.npmjs.org/@antfu/install-pkg/-/install-pkg-1.1.0.tgz",
+        "sha256": "2e64d0d2fba6d4307cbe8f886fc24683862819302689a33d4d93e532d3d473b5",
+        "bytes": 3783
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_antfu_install-pkg-1.1.0.txt",
+          "sha256": "1bec947710b5cbe518622d540e79beaa2559c70d2f054541b91410cada65c126",
+          "bytes": 1124,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "67cd5e903c1f908edfa27c25606fa806ce629d9a8ddb7d83019d9fd1f83f7fde",
+              "bytes": 1094
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@antfu/utils-9.2.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "antfu-utils-9.2.0.tgz",
+        "url": "https://registry.npmjs.org/@antfu/utils/-/utils-9.2.0.tgz",
+        "sha256": "ec9f65e231015ff1d5316f4cb5a8c604b3825fe8a8827df430bf8035d3392793",
+        "bytes": 13136
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_antfu_utils-9.2.0.txt",
+          "sha256": "1bec947710b5cbe518622d540e79beaa2559c70d2f054541b91410cada65c126",
+          "bytes": 1124,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "67cd5e903c1f908edfa27c25606fa806ce629d9a8ddb7d83019d9fd1f83f7fde",
+              "bytes": 1094
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@braintree/sanitize-url-7.1.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "braintree-sanitize-url-7.1.2.tgz",
+        "url": "https://registry.npmjs.org/@braintree/sanitize-url/-/sanitize-url-7.1.2.tgz",
+        "sha256": "fd9a220c24c5cdd406433cce1c3db7f09222d8f7977f0fe087aec914e1a63dc0",
+        "bytes": 8567
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_braintree_sanitize-url-7.1.2.txt",
+          "sha256": "21c36a4fefba77672b0e15a86f3fcd9c50499a6c39b7e74376d6134f0f0a72b7",
+          "bytes": 1096,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "0984740e0c3d725c8044dec7edcefe1dbce180ef5a7bc710c251e19607000158",
+              "bytes": 1066
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@chevrotain/cst-dts-gen-13.2.0",
+      "license": "Apache-2.0",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "chevrotain-cst-dts-gen-13.2.0.tgz",
+        "url": "https://registry.npmjs.org/@chevrotain/cst-dts-gen/-/cst-dts-gen-13.2.0.tgz",
+        "sha256": "c157cd28cf92702c3af7a2634dfb12524cdc38b91243fe1ddcc0b2c09a53c32b",
+        "bytes": 8977
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_chevrotain_cst-dts-gen-13.2.0.txt",
+          "sha256": "87d3c0733b450be30a30fad5c674f2818b41ffd8ef69e8e78d54f51132e72b6e",
+          "bytes": 11392,
+          "members": [
+            {
+              "member": "package/LICENSE.txt",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "bytes": 11358
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@chevrotain/gast-13.2.0",
+      "license": "Apache-2.0",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "chevrotain-gast-13.2.0.tgz",
+        "url": "https://registry.npmjs.org/@chevrotain/gast/-/gast-13.2.0.tgz",
+        "sha256": "9e30e0bc48ef56a23b8c2138587b39a0805ae9a4679e56f9d8855d95875805eb",
+        "bytes": 11724
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_chevrotain_gast-13.2.0.txt",
+          "sha256": "87d3c0733b450be30a30fad5c674f2818b41ffd8ef69e8e78d54f51132e72b6e",
+          "bytes": 11392,
+          "members": [
+            {
+              "member": "package/LICENSE.txt",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "bytes": 11358
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@chevrotain/regexp-to-ast-13.2.0",
+      "license": "Apache-2.0",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "chevrotain-regexp-to-ast-13.2.0.tgz",
+        "url": "https://registry.npmjs.org/@chevrotain/regexp-to-ast/-/regexp-to-ast-13.2.0.tgz",
+        "sha256": "7ad58991f3bb9da70513559746faf373103bae4857c4e77fbf4efa1d3bd9ef0b",
+        "bytes": 19972
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_chevrotain_regexp-to-ast-13.2.0.txt",
+          "sha256": "87d3c0733b450be30a30fad5c674f2818b41ffd8ef69e8e78d54f51132e72b6e",
+          "bytes": 11392,
+          "members": [
+            {
+              "member": "package/LICENSE.txt",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "bytes": 11358
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@chevrotain/types-13.2.0",
+      "license": "Apache-2.0",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "chevrotain-types-13.2.0.tgz",
+        "url": "https://registry.npmjs.org/@chevrotain/types/-/types-13.2.0.tgz",
+        "sha256": "3efd6ebce360fc1d22016dc8bfb97fa6b50143d6cf1c4aa0cb7842d0dcda682c",
+        "bytes": 23554
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_chevrotain_types-13.2.0.txt",
+          "sha256": "87d3c0733b450be30a30fad5c674f2818b41ffd8ef69e8e78d54f51132e72b6e",
+          "bytes": 11392,
+          "members": [
+            {
+              "member": "package/LICENSE.txt",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "bytes": 11358
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@chevrotain/utils-13.2.0",
+      "license": "Apache-2.0",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "chevrotain-utils-13.2.0.tgz",
+        "url": "https://registry.npmjs.org/@chevrotain/utils/-/utils-13.2.0.tgz",
+        "sha256": "f80040e4e1e6880a9c404e2ee33cff3329ae455efb3505bd9693cfe5bb5c93b9",
+        "bytes": 6528
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_chevrotain_utils-13.2.0.txt",
+          "sha256": "87d3c0733b450be30a30fad5c674f2818b41ffd8ef69e8e78d54f51132e72b6e",
+          "bytes": 11392,
+          "members": [
+            {
+              "member": "package/LICENSE.txt",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "bytes": 11358
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@iconify/types-2.0.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "iconify-types-2.0.0.tgz",
+        "url": "https://registry.npmjs.org/@iconify/types/-/types-2.0.0.tgz",
+        "sha256": "5f7e04471bc860469083c4678e531de379a74dcf569c2715052e40cc8b25fce4",
+        "bytes": 8876
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_iconify_types-2.0.0.txt",
+          "sha256": "d9ba19682b4e31f52ea9fc3155b3c914b6e4ee347717810046dc3188f96ab8fd",
+          "bytes": 1130,
+          "members": [
+            {
+              "member": "package/license.txt",
+              "sha256": "045ce74712fc613fdd74d1c55f5140a08d623836ff2aca44132b38d68fbc67ad",
+              "bytes": 1096
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@iconify/utils-3.0.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "iconify-utils-3.0.2.tgz",
+        "url": "https://registry.npmjs.org/@iconify/utils/-/utils-3.0.2.tgz",
+        "sha256": "7f1b0f8bd152444d962bbcb258f57583bea55bb05e437eedf4cc950b9b56f969",
+        "bytes": 55031
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_iconify_utils-3.0.2.txt",
+          "sha256": "4ec919d80ddae5c467bc8b5cc0219838c317d2f320c991842575e01c99e4512f",
+          "bytes": 1117,
+          "members": [
+            {
+              "member": "package/license.txt",
+              "sha256": "a86793ac023162ce98b91899601c15f6712f44943163c4f92a0a4bf89152b3bf",
+              "bytes": 1083
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-7.4.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-7.4.3.tgz",
+        "url": "https://registry.npmjs.org/@types/d3/-/d3-7.4.3.tgz",
+        "sha256": "3fd352705678674ffe9022856274f991b20faf6e4f9f74bf7f8eb4b3fcf0c6cc",
+        "bytes": 2346
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-7.4.3.txt",
+          "sha256": "4f3d80a33c1233f3a6d267400d17f776cea84af7d831e902cfd92aebc05ad82c",
+          "bytes": 1166,
+          "members": [
+            {
+              "member": "d3/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-array-3.2.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-array-3.2.2.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-array/-/d3-array-3.2.2.tgz",
+        "sha256": "a08744f78ca2ffc4ce3fbdbedb17db9fac85dd1d3d67e33800e2e2d0859da0a0",
+        "bytes": 10030
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-array-3.2.2.txt",
+          "sha256": "2c4ad7f132129055443d00610cbbb343cba67f3bdb2fe362bb897caded9fb28f",
+          "bytes": 1172,
+          "members": [
+            {
+              "member": "d3-array/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-axis-3.0.6",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-axis-3.0.6.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-axis/-/d3-axis-3.0.6.tgz",
+        "sha256": "7316baf6d56ed5cb910111fd245f5ee3dd16b1074391fe1471c04556506bb14b",
+        "bytes": 4502
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-axis-3.0.6.txt",
+          "sha256": "e8fe6fdfdad75cc0d4ff457258653faabb2d6465706e4969548ec45bdb8e8d3d",
+          "bytes": 1171,
+          "members": [
+            {
+              "member": "d3-axis/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-brush-3.0.6",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-brush-3.0.6.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-brush/-/d3-brush-3.0.6.tgz",
+        "sha256": "480cb4bc0947d6b211de0d874fd5325869b379cffde54bb9db8d6316821a4088",
+        "bytes": 4498
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-brush-3.0.6.txt",
+          "sha256": "73accda2f2519bb1a0e3390c89173d9733c1c78549580a83a9e3a883d0c97159",
+          "bytes": 1172,
+          "members": [
+            {
+              "member": "d3-brush/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-chord-3.0.6",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-chord-3.0.6.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-chord/-/d3-chord-3.0.6.tgz",
+        "sha256": "0962277afebb6f467f0d1faeafd1e2d041d4e898779221a20902bf26476c9a1e",
+        "bytes": 4769
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-chord-3.0.6.txt",
+          "sha256": "c59da09b5d97e9e854a1c3a54305c9fb7943f34430875f1f037c8be799b10b1c",
+          "bytes": 1172,
+          "members": [
+            {
+              "member": "d3-chord/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-color-3.1.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-color-3.1.3.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-color/-/d3-color-3.1.3.tgz",
+        "sha256": "ca73ea290f4a58c9ae961e0abb5c6a42d7c90cc720cd855758d4b1b636ff6792",
+        "bytes": 4453
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-color-3.1.3.txt",
+          "sha256": "e46ecb29716f1ba4e79abd32837649736853de17c1c6d95c36765ba67821390e",
+          "bytes": 1172,
+          "members": [
+            {
+              "member": "d3-color/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-contour-3.0.6",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-contour-3.0.6.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-contour/-/d3-contour-3.0.6.tgz",
+        "sha256": "e76fe597543a6590b6ca93552ed20bdaeb1c94df83764c24c40d7f4f50d37958",
+        "bytes": 3952
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-contour-3.0.6.txt",
+          "sha256": "fff8f9c46599efd11a363baa2e02578695ec336804ad9a25bcbde9be3ee80a31",
+          "bytes": 1174,
+          "members": [
+            {
+              "member": "d3-contour/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-delaunay-6.0.4",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-delaunay-6.0.4.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-delaunay/-/d3-delaunay-6.0.4.tgz",
+        "sha256": "9be95e09c4ba94e7273133d039346b48e45f3e2e04fb2382a9220f8c381fbbd6",
+        "bytes": 4137
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-delaunay-6.0.4.txt",
+          "sha256": "0b693da6deccb0c748192e1fa0b226abf44497a2bd73eca791c1b4244b7fb0d3",
+          "bytes": 1175,
+          "members": [
+            {
+              "member": "d3-delaunay/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-dispatch-3.0.7",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-dispatch-3.0.7.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-dispatch/-/d3-dispatch-3.0.7.tgz",
+        "sha256": "82516795bb8e4145edb99e0193eee642b005db7ec939f5ebd287e1a2b22f3206",
+        "bytes": 2962
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-dispatch-3.0.7.txt",
+          "sha256": "ef164a4c9591f385e529b04af69e2b68d963f5107db00da5dc6fb8edc84b3f25",
+          "bytes": 1175,
+          "members": [
+            {
+              "member": "d3-dispatch/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-drag-3.0.7",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-drag-3.0.7.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-drag/-/d3-drag-3.0.7.tgz",
+        "sha256": "4e8144e5a8b1d065aa9dbee8f7b4abb23c35fa5c957e6145f650bf00824c0244",
+        "bytes": 5988
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-drag-3.0.7.txt",
+          "sha256": "139cc68ff3d440e345f07ba7bd4863e2b9bf9af25a52eed5e42063afd39a2adc",
+          "bytes": 1171,
+          "members": [
+            {
+              "member": "d3-drag/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-dsv-3.0.7",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-dsv-3.0.7.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-dsv/-/d3-dsv-3.0.7.tgz",
+        "sha256": "6ca3213b4cb4053dcda8fa1c5c030ff7dc92de86ffb3c8932160521e8b458257",
+        "bytes": 4582
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-dsv-3.0.7.txt",
+          "sha256": "a917ba8b8f7240faaa72b7a1cf76343d21fe54fb2ca087640a7acc50b3e04943",
+          "bytes": 1170,
+          "members": [
+            {
+              "member": "d3-dsv/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-ease-3.0.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-ease-3.0.2.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-ease/-/d3-ease-3.0.2.tgz",
+        "sha256": "774af5b0978c27bea8048512a103da7ccae1f74dbd45abc066cd6bd2015922cd",
+        "bytes": 2840
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-ease-3.0.2.txt",
+          "sha256": "819142a8f398749535a0620ccb7f4418a2b82e4abac31e5eb40ce36b5c306287",
+          "bytes": 1171,
+          "members": [
+            {
+              "member": "d3-ease/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-fetch-3.0.7",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-fetch-3.0.7.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-fetch/-/d3-fetch-3.0.7.tgz",
+        "sha256": "36834373583ef2fd6a94fc1d0323beb0fb84f31083fdf6e67bcfaf8bc1f89995",
+        "bytes": 3045
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-fetch-3.0.7.txt",
+          "sha256": "f7b368d1067c419ddbeb31bc04ad7fc4945c32e28d46b3d921c7e8f4e36e9053",
+          "bytes": 1172,
+          "members": [
+            {
+              "member": "d3-fetch/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-force-3.0.10",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-force-3.0.10.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-force/-/d3-force-3.0.10.tgz",
+        "sha256": "8a44894e1fdb67399826cd1e653e6bdfe10328d26a5551702d60510f571ab96d",
+        "bytes": 10124
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-force-3.0.10.txt",
+          "sha256": "2483bce81f5e3587680584f87ad9923b836531716b652e9be5833330e999dce4",
+          "bytes": 1172,
+          "members": [
+            {
+              "member": "d3-force/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-format-3.0.4",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-format-3.0.4.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-format/-/d3-format-3.0.4.tgz",
+        "sha256": "b43a1f77a8c98cdf1113bb6a2f2f9c0b3e96c46ceab534200315d2e04398c3e7",
+        "bytes": 4410
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-format-3.0.4.txt",
+          "sha256": "9a96e083d0bf75df835ffc638a172927badd0b11688a34d06a2a26708c00e22b",
+          "bytes": 1173,
+          "members": [
+            {
+              "member": "d3-format/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-geo-3.1.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-geo-3.1.0.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-geo/-/d3-geo-3.1.0.tgz",
+        "sha256": "77299ffea998f7a0e1bccfc8d4dc9cd37dcd7b3286670d762f2149d95dac2641",
+        "bytes": 13678
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-geo-3.1.0.txt",
+          "sha256": "a3f779a4e4714aa8c4ba057aa4ec868c6b543774a3fb26ae11397ab8a9a8f306",
+          "bytes": 1170,
+          "members": [
+            {
+              "member": "d3-geo/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-hierarchy-3.1.7",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-hierarchy-3.1.7.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-hierarchy/-/d3-hierarchy-3.1.7.tgz",
+        "sha256": "07760d864b5e74e480baa87f3b66e15df62cc59c1cbc38025076e2599c8fafec",
+        "bytes": 7853
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-hierarchy-3.1.7.txt",
+          "sha256": "8fc4a0144236ff702289b6921693474cbab043e44b0172430a41f807bbf7d9b2",
+          "bytes": 1176,
+          "members": [
+            {
+              "member": "d3-hierarchy/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-interpolate-3.0.4",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-interpolate-3.0.4.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-interpolate/-/d3-interpolate-3.0.4.tgz",
+        "sha256": "1600127c3e338461c6fa93fb88f5438151041f56ec4b40cdbb07c0ab3e5c4217",
+        "bytes": 6102
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-interpolate-3.0.4.txt",
+          "sha256": "77ca9d685fac9b74f69ca5eaea1272c7deb62fa2fcb1797ad764af06135824c4",
+          "bytes": 1178,
+          "members": [
+            {
+              "member": "d3-interpolate/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-path-3.1.1",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-path-3.1.1.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-path/-/d3-path-3.1.1.tgz",
+        "sha256": "183820edea912d644ccfee38570482991eacc7fec71a93fe793d2e75d06c368f",
+        "bytes": 2887
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-path-3.1.1.txt",
+          "sha256": "f393d803907e3b42836c4dd14b303b1cdde7b25e11b5b24558139e2b8ec19631",
+          "bytes": 1171,
+          "members": [
+            {
+              "member": "d3-path/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-polygon-3.0.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-polygon-3.0.2.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-polygon/-/d3-polygon-3.0.2.tgz",
+        "sha256": "2cef4f1bf9b1a536cc53f7eebd95b76ce71108d685ac7d0549c694dfb5841b61",
+        "bytes": 2153
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-polygon-3.0.2.txt",
+          "sha256": "332a742a15cd50981128d584685d4c752e29e65a6a979f6b10e8cf1649348457",
+          "bytes": 1174,
+          "members": [
+            {
+              "member": "d3-polygon/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-quadtree-3.0.6",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-quadtree-3.0.6.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-quadtree/-/d3-quadtree-3.0.6.tgz",
+        "sha256": "7da5abdf99bb9492deae3e3867f37777c5acf1e8980b5f033349cef7b36665f8",
+        "bytes": 3752
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-quadtree-3.0.6.txt",
+          "sha256": "3c1748eebdd7dc01bdfd2930809537f96f4715774800be375b1693b9b01f07fc",
+          "bytes": 1175,
+          "members": [
+            {
+              "member": "d3-quadtree/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-random-3.0.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-random-3.0.3.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-random/-/d3-random-3.0.3.tgz",
+        "sha256": "d233a2697e08acdebf98d4f208f4ff45eafd615497b91b74e602691787ded196",
+        "bytes": 3671
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-random-3.0.3.txt",
+          "sha256": "1db265dc54ab288c2b5559ad7170c311df4151a6bbde2d444165dffe074f73e6",
+          "bytes": 1173,
+          "members": [
+            {
+              "member": "d3-random/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-scale-4.0.9",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-scale-4.0.9.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-scale/-/d3-scale-4.0.9.tgz",
+        "sha256": "0b14f6c961064f7890e02991393f88bf35b804737f844da73083535dd0c5c13c",
+        "bytes": 16198
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-scale-4.0.9.txt",
+          "sha256": "c446fb7e58efd772bfbe5b57afc1dab731dafc8602bae4d3ca45df54317cf1aa",
+          "bytes": 1172,
+          "members": [
+            {
+              "member": "d3-scale/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-scale-chromatic-3.1.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-scale-chromatic-3.1.0.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-scale-chromatic/-/d3-scale-chromatic-3.1.0.tgz",
+        "sha256": "76d4a06292f4c308e5e3504a145ab38f9caba3f9b56ff3585b8f07809f85f6d8",
+        "bytes": 3381
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-scale-chromatic-3.1.0.txt",
+          "sha256": "33c5acc192867b28de3e12ea5b9e0ef4ee1132aab39c2b5c445177f257aa47ae",
+          "bytes": 1182,
+          "members": [
+            {
+              "member": "d3-scale-chromatic/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-selection-3.0.11",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-selection-3.0.11.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-selection/-/d3-selection-3.0.11.tgz",
+        "sha256": "14eb308880c570428b2a5597230d3aeff21cfe583ac33a40752b9f3d1e55c1e4",
+        "bytes": 12691
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-selection-3.0.11.txt",
+          "sha256": "c0e0a70e566ccc80e4e5f2054598e626bad03bb383d9855a6bb308ede7fe38e6",
+          "bytes": 1176,
+          "members": [
+            {
+              "member": "d3-selection/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-shape-3.1.8",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-shape-3.1.8.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-shape/-/d3-shape-3.1.8.tgz",
+        "sha256": "86371ab832ecc2fdbb6db369624bc97472a051eff00a7363b3e88c11a59698b6",
+        "bytes": 17761
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-shape-3.1.8.txt",
+          "sha256": "3b71a71b1112c70cc1db7b02c4258f104b5807c44d2d0481b08ce2d318bd79c6",
+          "bytes": 1172,
+          "members": [
+            {
+              "member": "d3-shape/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-time-3.0.4",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-time-3.0.4.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-time/-/d3-time-3.0.4.tgz",
+        "sha256": "5094327f228e2a2d010edb087b920b87a1363fedd2a7836ab012589a8231d313",
+        "bytes": 5355
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-time-3.0.4.txt",
+          "sha256": "dd35b7e08edfe4e79104a54280576c63837e319c8eba6227e97f2bf0d1512c18",
+          "bytes": 1171,
+          "members": [
+            {
+              "member": "d3-time/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-time-format-4.0.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-time-format-4.0.3.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-time-format/-/d3-time-format-4.0.3.tgz",
+        "sha256": "9297fd008937821e938921da6e5f4ef8271bd47524aa62940bf9450bb323fa73",
+        "bytes": 4029
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-time-format-4.0.3.txt",
+          "sha256": "9bac6e926b5e5983061a1d2ada5f161f616b1168f53e9032e26fcef6b3160f93",
+          "bytes": 1178,
+          "members": [
+            {
+              "member": "d3-time-format/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-timer-3.0.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-timer-3.0.2.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-timer/-/d3-timer-3.0.2.tgz",
+        "sha256": "ecb68f05d34ecabb443cf14de5ef9ab675d5f32f3e6dcadda25ae9191cf5b7ad",
+        "bytes": 2485
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-timer-3.0.2.txt",
+          "sha256": "b90ade67f408e978ab71294887357d13c999d33a68d8c8111e50d17cbefe8280",
+          "bytes": 1172,
+          "members": [
+            {
+              "member": "d3-timer/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-transition-3.0.9",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-transition-3.0.9.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-transition/-/d3-transition-3.0.9.tgz",
+        "sha256": "c2bb47a6737215473c81785812e5af1c354dbc5a2e0739a554b36fdbb10c30db",
+        "bytes": 7602
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-transition-3.0.9.txt",
+          "sha256": "e39faa1b9b2d400f1804379fc0466a7d924c14af4d2df6836b3f2f940400dd88",
+          "bytes": 1177,
+          "members": [
+            {
+              "member": "d3-transition/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/d3-zoom-3.0.8",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-d3-zoom-3.0.8.tgz",
+        "url": "https://registry.npmjs.org/@types/d3-zoom/-/d3-zoom-3.0.8.tgz",
+        "sha256": "c342ffc416e3ebb966ebb75d1ffdee436b2c5affb0074434152df568504c780f",
+        "bytes": 8320
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_d3-zoom-3.0.8.txt",
+          "sha256": "54c623888dabff728a331360b54a763b805a28c52c9db86c0bffc9a005dad718",
+          "bytes": 1171,
+          "members": [
+            {
+              "member": "d3-zoom/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/geojson-7946.0.16",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-geojson-7946.0.16.tgz",
+        "url": "https://registry.npmjs.org/@types/geojson/-/geojson-7946.0.16.tgz",
+        "sha256": "5275058028351e9656972a31295f81b61637c641df6cc13766f48a5fdab1b39e",
+        "bytes": 3385
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_geojson-7946.0.16.txt",
+          "sha256": "60bc3f8863787b9a455d97e37d828f45844839217dbc342d061002465ec41083",
+          "bytes": 1171,
+          "members": [
+            {
+              "member": "geojson/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@types/trusted-types-2.0.7",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "types-trusted-types-2.0.7.tgz",
+        "url": "https://registry.npmjs.org/@types/trusted-types/-/trusted-types-2.0.7.tgz",
+        "sha256": "28521d6d9bcb45f9527cf45b9346e9e2142e81b17c6518229973df04044941d3",
+        "bytes": 2997
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_types_trusted-types-2.0.7.txt",
+          "sha256": "022d371237995fab6a182838e15d9f9b903a5bec1cf4c692bef008eaab1111da",
+          "bytes": 1177,
+          "members": [
+            {
+              "member": "trusted-types/LICENSE",
+              "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+              "bytes": 1141
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-@upsetjs/venn.js-2.0.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "upsetjs-venn.js-2.0.0.tgz",
+        "url": "https://registry.npmjs.org/@upsetjs/venn.js/-/venn.js-2.0.0.tgz",
+        "sha256": "23c5da5de5c23351c6c6ed891d6416284c05c618e2774bd55484a4c4bef321e4",
+        "bytes": 66162
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-_upsetjs_venn.js-2.0.0.txt",
+          "sha256": "d052d33356741c7da0bcc6ad1aec3ed17b31713bfee8eacf68c92b3ca05fc46d",
+          "bytes": 1136,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "6a3508febf2cfccfee96597394543a6154a4bb0b1f91f28404be42c09e9fcb54",
+              "bytes": 1106
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-acorn-8.15.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "acorn-8.15.0.tgz",
+        "url": "https://registry.npmjs.org/acorn/-/acorn-8.15.0.tgz",
+        "sha256": "e46eae89bd9761f16d1d25563b837b55b4b78f3ece06ee0b9789cb2644f523b3",
+        "bytes": 130851
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-acorn-8.15.0.txt",
+          "sha256": "e3d5d97bc79f0102045126e9140d07bf29a3cd761e1b9d3b252a7816cb7d6f8f",
+          "bytes": 1129,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "76a876cf886ff9be2a8b5e2e86514fed06223c8c9f0c1e9ee9606e93841e00b7",
+              "bytes": 1099
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-chevrotain-13.2.0",
+      "license": "Apache-2.0",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "chevrotain-13.2.0.tgz",
+        "url": "https://registry.npmjs.org/chevrotain/-/chevrotain-13.2.0.tgz",
+        "sha256": "ce84df5e0b1e990a5f5f5b2e1b719ac63391489ad28ef6b9ae2703dde1c42233",
+        "bytes": 272820
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-chevrotain-13.2.0.txt",
+          "sha256": "87d3c0733b450be30a30fad5c674f2818b41ffd8ef69e8e78d54f51132e72b6e",
+          "bytes": 11392,
+          "members": [
+            {
+              "member": "package/LICENSE.txt",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "bytes": 11358
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-chevrotain-allstar-0.5.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "chevrotain-allstar-0.5.0.tgz",
+        "url": "https://registry.npmjs.org/chevrotain-allstar/-/chevrotain-allstar-0.5.0.tgz",
+        "sha256": "86e2f455a782a9fcfaa0e7a3e4f06acad6cf2126becfe6d5d17ff7bc8b3dd17b",
+        "bytes": 32565
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-chevrotain-allstar-0.5.0.txt",
+          "sha256": "93be568355552fed0872aa9cacb86c1ec4c138d90b36ed518b5e234a77e530e5",
+          "bytes": 1098,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "1db2cfbc7ce5fa3b82699b4ac4badce8984084d25b5308ece00f5c9b1381a0a5",
+              "bytes": 1068
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-commander-7.2.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "commander-7.2.0.tgz",
+        "url": "https://registry.npmjs.org/commander/-/commander-7.2.0.tgz",
+        "sha256": "cbb0895e31309d01f270ba9e94a0bea386acab0165672f6a1539df8b3a6448f6",
+        "bytes": 38162
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-commander-7.2.0.txt",
+          "sha256": "ae98f3e7dc91ec1b6d9bc9f944a2971bdb9936bc8ae865652a4fad79d2ae00bb",
+          "bytes": 1128,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "04512a63dce4d2d506ad612dc0bd7681ccf6e3655f7b6eaef7dfac8323d1ec0b",
+              "bytes": 1098
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-confbox-0.1.8",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "confbox-0.1.8.tgz",
+        "url": "https://registry.npmjs.org/confbox/-/confbox-0.1.8.tgz",
+        "sha256": "5c724e253283101ec70e721e0b917a71bd73c70a3a73e1e0ac5f4ca6ddbb4c82",
+        "bytes": 73509
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-confbox-0.1.8.txt",
+          "sha256": "ea8c1d1f300a604c4ec76422811a00086501c9c543d5f66845266e3e218d6b9c",
+          "bytes": 7404,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "2b2bbe4244586c068b33c4aba13f06cda14d66b076e474141d92c4a4f5910992",
+              "bytes": 7374
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-confbox-0.2.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "confbox-0.2.2.tgz",
+        "url": "https://registry.npmjs.org/confbox/-/confbox-0.2.2.tgz",
+        "sha256": "b5fdb8d4cfd3eeb9318615495a5cad19901cbc75e56bcddef5aa6680a30c5cff",
+        "bytes": 39652
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-confbox-0.2.2.txt",
+          "sha256": "71c0cbe35d11216cb7f8120ec5f73324c6f62be6042dbb4786e8db06391cb388",
+          "bytes": 8208,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "b745584e685e10a0a44d19f3e915a4257e5189761d1e0a495592fcf5d29e53d4",
+              "bytes": 8178
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-cose-base-1.0.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "cose-base-1.0.3.tgz",
+        "url": "https://registry.npmjs.org/cose-base/-/cose-base-1.0.3.tgz",
+        "sha256": "a20640fb8c1a2cf226eb9195785e9f714ba1cce1e80cb8f48d131d1bc0909d18",
+        "bytes": 22534
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-cose-base-1.0.3.txt",
+          "sha256": "61b922ce765740e7700dbd0ed9a2eb16f0359d2458eeeaea76c339997811d3b5",
+          "bytes": 1111,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "5fb3cf4a14c3c5af6e473a192df8bca10c77754e3a0c6492c79fb92a76a5478a",
+              "bytes": 1081
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-cose-base-2.2.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "cose-base-2.2.0.tgz",
+        "url": "https://registry.npmjs.org/cose-base/-/cose-base-2.2.0.tgz",
+        "sha256": "612ec91a30b7f2dc158cca4846eeea1b7f89a97fc672951da3c1932107de6da8",
+        "bytes": 45826
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-cose-base-2.2.0.txt",
+          "sha256": "61b922ce765740e7700dbd0ed9a2eb16f0359d2458eeeaea76c339997811d3b5",
+          "bytes": 1111,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "5fb3cf4a14c3c5af6e473a192df8bca10c77754e3a0c6492c79fb92a76a5478a",
+              "bytes": 1081
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-cytoscape-3.34.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "cytoscape-3.34.0.tgz",
+        "url": "https://registry.npmjs.org/cytoscape/-/cytoscape-3.34.0.tgz",
+        "sha256": "4155f863f4408d18bb637afb5808dff7840ca7361437067faf45bbe8c970e768",
+        "bytes": 1376375
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-cytoscape-3.34.0.txt",
+          "sha256": "9f03d94e71850dbb054f41a31acd8e79a8f219e1779ee7e48fd8349d7fa6e0e4",
+          "bytes": 2569,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "eb319c6e6f233607f71e8e2f450391751883cfc0eeb3ca7ef574c13d1d9c2203",
+              "bytes": 1082
+            },
+            {
+              "member": "package/license-update.mjs",
+              "sha256": "4a5a644717fc90d678e8fbbc537a08452d0566726710eef47b196abd6363e635",
+              "bytes": 1416
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-cytoscape-cose-bilkent-4.1.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "cytoscape-cose-bilkent-4.1.0.tgz",
+        "url": "https://registry.npmjs.org/cytoscape-cose-bilkent/-/cytoscape-cose-bilkent-4.1.0.tgz",
+        "sha256": "9df46b10952452b1d2a5d4cd942f70709a037bc6b7ef25cf1d9fb70be73bb950",
+        "bytes": 17457
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-cytoscape-cose-bilkent-4.1.0.txt",
+          "sha256": "3e358b6e22e0bf0fca52f90ede69f71b59bca26750505b4848dc8bb860ca6114",
+          "bytes": 1114,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "440fc58a56a12814e417d2b341da89b050da052dc75bdb235607d37ec5fe74ef",
+              "bytes": 1084
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-cytoscape-fcose-2.2.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "cytoscape-fcose-2.2.0.tgz",
+        "url": "https://registry.npmjs.org/cytoscape-fcose/-/cytoscape-fcose-2.2.0.tgz",
+        "sha256": "4e1f30e1821fdd4b66f21043c8ea40a8e2ad0ba75e4ccdd2c24d289cf5595432",
+        "bytes": 7604808
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-cytoscape-fcose-2.2.0.txt",
+          "sha256": "964acaceb8c5895b1699e8b14977c8ec307474ad72a06caabffdad85d5a07aa3",
+          "bytes": 1109,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "2837634f403949215760fcdd2fa1ed0c64875d02099ecc8318c704b852f1421d",
+              "bytes": 1079
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-7.9.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-7.9.0.tgz",
+        "url": "https://registry.npmjs.org/d3/-/d3-7.9.0.tgz",
+        "sha256": "7e36605710a2ba54846797c8c6d888911341b215ae53257dc32a49a0b824355e",
+        "bytes": 233671
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-7.9.0.txt",
+          "sha256": "11a80e267120deac60360aed67c7a46bcef0615b3ebd4f13a95c949b76021416",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "3e6849627f74ff73c257a3ae1efb574015d94fc1035c05ec3c15805165efcbc4",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-array-2.12.1",
+      "license": "BSD-3-Clause",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-array-2.12.1.tgz",
+        "url": "https://registry.npmjs.org/d3-array/-/d3-array-2.12.1.tgz",
+        "sha256": "3795da9bd345fc440b82be032400c538298e021b559ca48342fe9647e44bb86b",
+        "bytes": 31975
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-array-2.12.1.txt",
+          "sha256": "42863891a41bc46246919794075c6237293da6643dfaed87ff1523c4228cbf41",
+          "bytes": 1505,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "0747bebeb06b10954913149be9b9a8bdf6fad3e6fdcbd9f9524e7a94c13d2cea",
+              "bytes": 1475
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-array-3.2.4",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-array-3.2.4.tgz",
+        "url": "https://registry.npmjs.org/d3-array/-/d3-array-3.2.4.tgz",
+        "sha256": "6dbf3f2be39e48f86775be6e166a5d3e5a585ca7144453cd6ad1912f5ae4417f",
+        "bytes": 38377
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-array-3.2.4.txt",
+          "sha256": "11a80e267120deac60360aed67c7a46bcef0615b3ebd4f13a95c949b76021416",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "3e6849627f74ff73c257a3ae1efb574015d94fc1035c05ec3c15805165efcbc4",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-axis-3.0.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-axis-3.0.0.tgz",
+        "url": "https://registry.npmjs.org/d3-axis/-/d3-axis-3.0.0.tgz",
+        "sha256": "b5ca6e00b9a2503d6b473485684670564a370733cdc8565a45b63f9fb4d944f6",
+        "bytes": 7618
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-axis-3.0.0.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-brush-3.0.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-brush-3.0.0.tgz",
+        "url": "https://registry.npmjs.org/d3-brush/-/d3-brush-3.0.0.tgz",
+        "sha256": "fde88a49b16f92d067401df00abf88bf07eec3e091343eb902caf9cab02bdf2a",
+        "bytes": 14219
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-brush-3.0.0.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-chord-3.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-chord-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-chord/-/d3-chord-3.0.1.tgz",
+        "sha256": "84c47d193e5e8c5fd3a28783a55b34f08dfaa1c8d764e96d9b49c78a3b6b40b5",
+        "bytes": 8600
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-chord-3.0.1.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-color-3.1.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-color-3.1.0.tgz",
+        "url": "https://registry.npmjs.org/d3-color/-/d3-color-3.1.0.tgz",
+        "sha256": "d41bbcd99dd4f00e696546bffc73fed9b8fb6c3354905b6ea1721bff25f33b42",
+        "bytes": 14297
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-color-3.1.0.txt",
+          "sha256": "810c5695fd122ae93c48b6ff5d3886d47bcf9bc77781ecd9b5570ec507ce5cf5",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "faa682e3e430941f958d26180458f5934a62f58dac4d70ccdd15608c15d0f884",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-contour-4.0.2",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-contour-4.0.2.tgz",
+        "url": "https://registry.npmjs.org/d3-contour/-/d3-contour-4.0.2.tgz",
+        "sha256": "fa347e237c259a987fc3cfd890e2fcb0f2ec42ed125a2c9363854509e86db8f4",
+        "bytes": 11549
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-contour-4.0.2.txt",
+          "sha256": "7bf906f2c5d6a4f71758574bc560159dce68d33006588c0cac365380442cd440",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e51cba0e4fa1d8c078e15319868f2b90188f413f9ce9dac1043b62db32901e93",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-delaunay-6.0.4",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-delaunay-6.0.4.tgz",
+        "url": "https://registry.npmjs.org/d3-delaunay/-/d3-delaunay-6.0.4.tgz",
+        "sha256": "935113ffa78d545505c8f1accf95be0e48594737eab34db8f50c9d6319907971",
+        "bytes": 25941
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-delaunay-6.0.4.txt",
+          "sha256": "bcabdc6845ad1d4173ad07310b40ce6943e6fd41166131a81f1b22dcab5138a2",
+          "bytes": 787,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "582c3022bd01942336095f92b58a90b1be624dc547d987555c6c956512dd24c1",
+              "bytes": 757
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-dispatch-3.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-dispatch-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-dispatch/-/d3-dispatch-3.0.1.tgz",
+        "sha256": "3d1a0b5c003e0e9608ad57f6ca21a0c8368031fcbe5f5317fe4e50b3f797ea23",
+        "bytes": 5011
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-dispatch-3.0.1.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-drag-3.0.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-drag-3.0.0.tgz",
+        "url": "https://registry.npmjs.org/d3-drag/-/d3-drag-3.0.0.tgz",
+        "sha256": "a3ccc9d31d85135f35a4eda3ec0fae6ac22435d4e3fe2d2e0c73b5246460d4db",
+        "bytes": 11088
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-drag-3.0.0.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-dsv-3.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-dsv-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-dsv/-/d3-dsv-3.0.1.tgz",
+        "sha256": "fdafcae0362205e2fc63fe3e87fed54822227d9370ce5150914f863ec36153cb",
+        "bytes": 12063
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-dsv-3.0.1.txt",
+          "sha256": "09ffc0d50926646d476c40efd389d389be0e33695d396298e5531c58a9c7a58e",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "7842a82012622e5a37bfe4f6c1b67cd3bae6350716b5bf87f36cea0bdc1319dc",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-ease-3.0.1",
+      "license": "BSD-3-Clause",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-ease-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-ease/-/d3-ease-3.0.1.tgz",
+        "sha256": "b249afe4aa8b741beeaf2d14f625ccf49270adb645e3f1c755d11476c1fdbe2a",
+        "bytes": 7848
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-ease-3.0.1.txt",
+          "sha256": "8e6d0497603570092982dd80012e7e088acb5d0e40b7858c19f3448c8b557764",
+          "bytes": 1534,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "b989d9085148d21ff64a75e14462aefa06b2589a55553b07b1460c70081c7d08",
+              "bytes": 1504
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-fetch-3.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-fetch-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-fetch/-/d3-fetch-3.0.1.tgz",
+        "sha256": "8a3d61af2bed2b4899df1a90dfed41c0e10ad79d1bea93a18155f5d4e11a526f",
+        "bytes": 4735
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-fetch-3.0.1.txt",
+          "sha256": "1983a4bf4887a735413108027e77363b6333f8998916645e16c20f1d88ef7d30",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "ffdc17dc9040006bddeb891c95bfbb492e86d6bc64a4a4233666febab1be35e0",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-force-3.0.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-force-3.0.0.tgz",
+        "url": "https://registry.npmjs.org/d3-force/-/d3-force-3.0.0.tgz",
+        "sha256": "deacfa7ecb466f88717fe1863347dd65e5a5422d9f8c893d771cb2a7f987fa15",
+        "bytes": 19189
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-force-3.0.0.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-format-3.1.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-format-3.1.0.tgz",
+        "url": "https://registry.npmjs.org/d3-format/-/d3-format-3.1.0.tgz",
+        "sha256": "5439103fc9b6f033e02bf68fbeb13ecd2c33442f77ea772a4b2b1bc4f4cee5ba",
+        "bytes": 14827
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-format-3.1.0.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-geo-3.1.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-geo-3.1.1.tgz",
+        "url": "https://registry.npmjs.org/d3-geo/-/d3-geo-3.1.1.tgz",
+        "sha256": "fe1f2dd81a87d942790c5a7786f4aab03df2b357d46d8af56b613fb8a1bb9be5",
+        "bytes": 61257
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-geo-3.1.1.txt",
+          "sha256": "0ca830b169870a4bd58630760fe329fbf9088b761961eefb2ffb8aa5c7bb2e4f",
+          "bytes": 1887,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "3e3edc1224eec9c39cd26491a21304a62883c1e5b6a65c5283ccc7a6cc94baee",
+              "bytes": 1857
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-hierarchy-3.1.2",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-hierarchy-3.1.2.tgz",
+        "url": "https://registry.npmjs.org/d3-hierarchy/-/d3-hierarchy-3.1.2.tgz",
+        "sha256": "7681875f06440c088afda1fd834d853dd560166c945e731382ee0c636332360b",
+        "bytes": 37342
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-hierarchy-3.1.2.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-interpolate-3.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-interpolate-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-interpolate/-/d3-interpolate-3.0.1.tgz",
+        "sha256": "7e8df78d233cd102a0bb518658dc0b7d5c38442b6f2dbc8b95ffc14ba87c7c33",
+        "bytes": 18040
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-interpolate-3.0.1.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-path-1.0.9",
+      "license": "BSD-3-Clause",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-path-1.0.9.tgz",
+        "url": "https://registry.npmjs.org/d3-path/-/d3-path-1.0.9.tgz",
+        "sha256": "2c10702bad9be578f0827d00e45010ae59cb67165f65462e5c781913a5505db1",
+        "bytes": 5697
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-path-1.0.9.txt",
+          "sha256": "cf0c5a96718364c3ca6be3ec99acf7ed5bb1cf8b6da71396460bb9dca106408f",
+          "bytes": 1505,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "b8265327ab678f554800e71188b1cc6b1ff57522e292d2b1c0be66f27cf328b6",
+              "bytes": 1475
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-path-3.1.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-path-3.1.0.tgz",
+        "url": "https://registry.npmjs.org/d3-path/-/d3-path-3.1.0.tgz",
+        "sha256": "94e9b69f82f113ed4ada36703c05f6b7406723c55affe2a443d69729d6d5da14",
+        "bytes": 5755
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-path-3.1.0.txt",
+          "sha256": "fd0840efe88c02b70dcf057109a690f31bf1151e000b226dcd0d812babed0dc0",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "a09b0d6d76e768fca2085fad05743ee81ddd11946bcda160a3cf5e1081a479aa",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-polygon-3.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-polygon-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-polygon/-/d3-polygon-3.0.1.tgz",
+        "sha256": "6a33e6b083bd596a08e6f9e973fdb0d098f9ac8348cdc86346bb3e9c15614aca",
+        "bytes": 4870
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-polygon-3.0.1.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-quadtree-3.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-quadtree-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-quadtree/-/d3-quadtree-3.0.1.tgz",
+        "sha256": "d4145e9cecca8a6077e1099de96375ec9923b0de0df4004bd98aafa17c2d557f",
+        "bytes": 10707
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-quadtree-3.0.1.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-random-3.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-random-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-random/-/d3-random-3.0.1.tgz",
+        "sha256": "c35794d70beff4e2e2da799cd7fb0e3e763574f24c0fad38c1841770c12b99e8",
+        "bytes": 8791
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-random-3.0.1.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-sankey-0.12.3",
+      "license": "BSD-3-Clause",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-sankey-0.12.3.tgz",
+        "url": "https://registry.npmjs.org/d3-sankey/-/d3-sankey-0.12.3.tgz",
+        "sha256": "6bd8cdb143d4088ff38179def70954419868d4b95f136c168ffef2dad004ff22",
+        "bytes": 9981
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-sankey-0.12.3.txt",
+          "sha256": "8f59bc0b44525a72d532d092e45eb98e03d0f0324401129917b3b781d58acbee",
+          "bytes": 1501,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "2bf785e778d67a4f5266cffcd4f2cc5bb98cde73791666e7efeb8002ba32dfa5",
+              "bytes": 1471
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-scale-4.0.2",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-scale-4.0.2.tgz",
+        "url": "https://registry.npmjs.org/d3-scale/-/d3-scale-4.0.2.tgz",
+        "sha256": "bf50a1f34ba0e6fa25cb7ae902abe0b9e2f85ced39fdca7b18fbe863fbaa39a7",
+        "bytes": 33190
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-scale-4.0.2.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-scale-chromatic-3.1.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-scale-chromatic-3.1.0.tgz",
+        "url": "https://registry.npmjs.org/d3-scale-chromatic/-/d3-scale-chromatic-3.1.0.tgz",
+        "sha256": "2573f980e0acbbecc919f5c5fdf7cd3a8110eda2497da7b94ae303fab9c32aa4",
+        "bytes": 20179
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-scale-chromatic-3.1.0.txt",
+          "sha256": "1f55086f9df50870f9732b45c4a38b97500c903d3a2feec4587abbc0450b34d8",
+          "bytes": 1453,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "0986d93944902cca9af86824b6a641b4b7c2d10602fc510c433a8bcd443919fe",
+              "bytes": 1423
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-selection-3.0.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-selection-3.0.0.tgz",
+        "url": "https://registry.npmjs.org/d3-selection/-/d3-selection-3.0.0.tgz",
+        "sha256": "a1f872f30dca23b76de89cae9e882f56c325433e7f3aee87b95fa830d12789f3",
+        "bytes": 33016
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-selection-3.0.0.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-shape-1.3.7",
+      "license": "BSD-3-Clause",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-shape-1.3.7.tgz",
+        "url": "https://registry.npmjs.org/d3-shape/-/d3-shape-1.3.7.tgz",
+        "sha256": "d19261dad8ff192357db2720d57c1786dbfb8c9f42eafe577cb7c4d5b473fd0e",
+        "bytes": 48026
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-shape-1.3.7.txt",
+          "sha256": "25d0fb27325f83c4a8d9ad74e28cb75c57949375543a7f87135369b7690eea98",
+          "bytes": 1505,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "7eea8533ea92bd8c32a901e89ecb0305890905bb12711449565ddff96891146d",
+              "bytes": 1475
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-shape-3.2.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-shape-3.2.0.tgz",
+        "url": "https://registry.npmjs.org/d3-shape/-/d3-shape-3.2.0.tgz",
+        "sha256": "8b4b2bc9daa99a957abe17656c5944fd3f28efb88f788e6b4fdba346cb80e602",
+        "bytes": 51395
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-shape-3.2.0.txt",
+          "sha256": "810c5695fd122ae93c48b6ff5d3886d47bcf9bc77781ecd9b5570ec507ce5cf5",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "faa682e3e430941f958d26180458f5934a62f58dac4d70ccdd15608c15d0f884",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-time-3.1.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-time-3.1.0.tgz",
+        "url": "https://registry.npmjs.org/d3-time/-/d3-time-3.1.0.tgz",
+        "sha256": "a9f2c8e177b76e7068e7c9c77722c4924c71c9e54f9b1e245d27ef11b28dbc08",
+        "bytes": 13544
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-time-3.1.0.txt",
+          "sha256": "810c5695fd122ae93c48b6ff5d3886d47bcf9bc77781ecd9b5570ec507ce5cf5",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "faa682e3e430941f958d26180458f5934a62f58dac4d70ccdd15608c15d0f884",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-time-format-4.1.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-time-format-4.1.0.tgz",
+        "url": "https://registry.npmjs.org/d3-time-format/-/d3-time-format-4.1.0.tgz",
+        "sha256": "46f1492ef6be8afe04a844876a644a4a964da7f87937e90e93f9585acff9d30e",
+        "bytes": 21389
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-time-format-4.1.0.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-timer-3.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-timer-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-timer/-/d3-timer-3.0.1.tgz",
+        "sha256": "05cdf901e1876a7f24f4c365a879252752e22e3cc52b131ca616639f07e8ed05",
+        "bytes": 5774
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-timer-3.0.1.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-transition-3.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-transition-3.0.1.tgz",
+        "url": "https://registry.npmjs.org/d3-transition/-/d3-transition-3.0.1.tgz",
+        "sha256": "260eb8eaed565581afc00634ec83c83fd3b7e830e2a6b73b49f3f744dce0254c",
+        "bytes": 22980
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-transition-3.0.1.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-d3-zoom-3.0.0",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "d3-zoom-3.0.0.tgz",
+        "url": "https://registry.npmjs.org/d3-zoom/-/d3-zoom-3.0.0.tgz",
+        "sha256": "846d28725c4889d6a2069c6cf084ca7e7730ee917a9b87960ecc53247f840f85",
+        "bytes": 18107
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-d3-zoom-3.0.0.txt",
+          "sha256": "a1db3f271bf20eb9189e376111bf64d9ea35d0294398b9c980cbf1ff97c6bc09",
+          "bytes": 761,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+              "bytes": 731
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-dagre-d3-es-7.0.14",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "dagre-d3-es-7.0.14.tgz",
+        "url": "https://registry.npmjs.org/dagre-d3-es/-/dagre-d3-es-7.0.14.tgz",
+        "sha256": "488d146fc076978029da937a54628f840dbbcb48e6f95ea79e6c58cc384fe157",
+        "bytes": 64093
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-dagre-d3-es-7.0.14.txt",
+          "sha256": "d0458a47fd08be703f38581c6436214b57c820180c57063579d8cc0738d5e15b",
+          "bytes": 1361,
+          "members": [
+            {
+              "member": "package/LICENSE.md",
+              "sha256": "d01eb84ccce437dbf5fd40853bceea0f287930920acea066597a4a25ead63858",
+              "bytes": 1328
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-dayjs-1.11.21",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "dayjs-1.11.21.tgz",
+        "url": "https://registry.npmjs.org/dayjs/-/dayjs-1.11.21.tgz",
+        "sha256": "290ec8bf81878ae4927581d9be74125f07722ea8bbea2ff77a2226dce12df876",
+        "bytes": 147879
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-dayjs-1.11.21.txt",
+          "sha256": "1c17f0e930f7d0dfae6f72080da05bbd0159d63afce5a3f42c21a1a76db2fbd2",
+          "bytes": 1102,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "5faab7526d055651be3aab769d58897be6bd91f3d39d137f25f12dba1b31d5dc",
+              "bytes": 1072
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-debug-4.4.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "debug-4.4.3.tgz",
+        "url": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz",
+        "sha256": "89c1ac9c946ee8905a875837114528e97eeae35e03be3190584b2216af43e4a7",
+        "bytes": 13449
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-debug-4.4.3.txt",
+          "sha256": "5d01a1568af5e0945d25e01dd20072efcfa10124f34f08fcf1e9053be99d186f",
+          "bytes": 1169,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "3a61c6c96caf5c1d9b623fb9b04c822b783dfcb78aa7e49c76a3f643e6ed7f95",
+              "bytes": 1139
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-delaunator-5.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "delaunator-5.0.1.tgz",
+        "url": "https://registry.npmjs.org/delaunator/-/delaunator-5.0.1.tgz",
+        "sha256": "6b30e6cf0aa49bf7882a3fb6dd2b5d3c33478d3693356d8a74a88f65df411f55",
+        "bytes": 12504
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-delaunator-5.0.1.txt",
+          "sha256": "78774300e32b2b7b0651024d6ffab0f8b9c6d3b2015278e2309b6a6bdcc45799",
+          "bytes": 768,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "b8878372a0d7d1c303f48659ddbd6881807cd2196e4af2f548d8da0c0f7c4d71",
+              "bytes": 738
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-es-toolkit-1.45.1",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "es-toolkit-1.45.1.tgz",
+        "url": "https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.45.1.tgz",
+        "sha256": "0ab10ae18c0853f0c989ee187cecd9d5b2dd561bdf2b3c9f314bbc981aab427f",
+        "bytes": 348481
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-es-toolkit-1.45.1.txt",
+          "sha256": "aa817850bdf2388d86367d0f192f1316819fc0aa4a1c627fa5c8613e139934d7",
+          "bytes": 1454,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "ed68888a2a28f32a05e88f24d4d4ee75075a1bda2b6372a1f2e00fa0576a5524",
+              "bytes": 1424
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-exsolve-1.0.7",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "exsolve-1.0.7.tgz",
+        "url": "https://registry.npmjs.org/exsolve/-/exsolve-1.0.7.tgz",
+        "sha256": "d7a7eaf511c773eb393a71390e05ab191749cccebc0a5916c473224d4f7acbb8",
+        "bytes": 15666
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-exsolve-1.0.7.txt",
+          "sha256": "b24ee42710692951db66316ac131ecb29c20a4a2f6da8e10096e25a63a7a01c4",
+          "bytes": 4801,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "d37af134e0d0b998393188394202052e2ff6cd5d18efb2fcc81ba7b00ad77b75",
+              "bytes": 4771
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-globals-15.15.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "globals-15.15.0.tgz",
+        "url": "https://registry.npmjs.org/globals/-/globals-15.15.0.tgz",
+        "sha256": "c637fabd69d31e10d9b008a3496ae8bb77b6ab15c703e4af123d5d042168b3e5",
+        "bytes": 25441
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-globals-15.15.0.txt",
+          "sha256": "ad69260c6995861ffb4aef951352a8cd01f0f2eb2231f48a7b820fc5ed96c702",
+          "bytes": 1147,
+          "members": [
+            {
+              "member": "package/license",
+              "sha256": "5c932d88256b4ab958f64a856fa48e8bd1f55bc1d96b8149c65689e0c61789d3",
+              "bytes": 1117
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-hachure-fill-0.5.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "hachure-fill-0.5.2.tgz",
+        "url": "https://registry.npmjs.org/hachure-fill/-/hachure-fill-0.5.2.tgz",
+        "sha256": "d816b83fea8b39161ef35c46f5080a0a7e406dce39ebf26f1ec8a1daea06a837",
+        "bytes": 3314
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-hachure-fill-0.5.2.txt",
+          "sha256": "a38766d8c123a89ff335d542b4d25982c29cb10bcddc8837c83331759980b173",
+          "bytes": 1098,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "5e807b516a9be9229ed459880bf353a336e2d947867247290680d437017be391",
+              "bytes": 1068
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-iconv-lite-0.6.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "iconv-lite-0.6.3.tgz",
+        "url": "https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.6.3.tgz",
+        "sha256": "7127ec148f994f031eff658a50dc0629f6010775a8202213b0526ec5e30fc8f4",
+        "bytes": 190667
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-iconv-lite-0.6.3.txt",
+          "sha256": "96aedd2ab120060532d970968de79a294274cdaf8909bb414154cd15fe9dac2e",
+          "bytes": 1094,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "ac779f7314c74f232ef847ea86e714abe25cf6eeb5cc97b69451b74e2af6492d",
+              "bytes": 1064
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-internmap-1.0.1",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "internmap-1.0.1.tgz",
+        "url": "https://registry.npmjs.org/internmap/-/internmap-1.0.1.tgz",
+        "sha256": "284029c70c1dd2df59dac1eaa5adb5e8cf8585a01011b86341ba61505eaa4324",
+        "bytes": 3578
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-internmap-1.0.1.txt",
+          "sha256": "93681f0c8dd4c3a2aef09a77b8ce996e50660b49032b3df2ce2ef6c602b83180",
+          "bytes": 756,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "9ea8903938dab5f12c4572d60725069bec2d1b0dc3bcc210b09bae946a5ebb1f",
+              "bytes": 726
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-internmap-2.0.3",
+      "license": "ISC",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "internmap-2.0.3.tgz",
+        "url": "https://registry.npmjs.org/internmap/-/internmap-2.0.3.tgz",
+        "sha256": "39d1936831a4d3f2bd6e088db28a10de4458d823f652c36b2c808bf5b978c48d",
+        "bytes": 3608
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-internmap-2.0.3.txt",
+          "sha256": "93681f0c8dd4c3a2aef09a77b8ce996e50660b49032b3df2ce2ef6c602b83180",
+          "bytes": 756,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "9ea8903938dab5f12c4572d60725069bec2d1b0dc3bcc210b09bae946a5ebb1f",
+              "bytes": 726
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-khroma-2.1.0",
+      "license": null,
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "khroma-2.1.0.tgz",
+        "url": "https://registry.npmjs.org/khroma/-/khroma-2.1.0.tgz",
+        "sha256": "8963d209f3a682374d7f7e45e5fa361a58fc060c8528df6656fae0fc7c508110",
+        "bytes": 32965
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-khroma-2.1.0.txt",
+          "sha256": "9f153c04474dbe270a589b83c5dd565d7ceeaac23d15b2174dec9d4e405d69a0",
+          "bytes": 1135,
+          "members": [
+            {
+              "member": "package/license",
+              "sha256": "66b333b0f66759a0b710459e03f7029abe17f4358114a128d2c972e642961b49",
+              "bytes": 1105
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-kolorist-1.8.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "kolorist-1.8.0.tgz",
+        "url": "https://registry.npmjs.org/kolorist/-/kolorist-1.8.0.tgz",
+        "sha256": "22aed52913a114f4d2d32ca746fc8af03ab682b1e24236247d374984dc3c9eb2",
+        "bytes": 8955
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-kolorist-1.8.0.txt",
+          "sha256": "ffbaf026c64f647b5eb85b346bb21f4755b7f3e5649b2f484430516d4963f881",
+          "bytes": 1122,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "34633a99cb90325a8d0d343a1b34eede6d355fcc11dafcff845a854c3719bc70",
+              "bytes": 1092
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-langium-4.4.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "langium-4.4.0.tgz",
+        "url": "https://registry.npmjs.org/langium/-/langium-4.4.0.tgz",
+        "sha256": "d3bfb230ec50ed70632f9f8aeb90ba6b5c570a580211df38fb193f9c937dc6d3",
+        "bytes": 652547
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-langium-4.4.0.txt",
+          "sha256": "a9d7daeef0f18f965b6eed34b5e839a7d099e3f11ad64789ebaf680c893c7a34",
+          "bytes": 1082,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "599bf70b4e55f06250571d103dbd8441e0c47cb7f858c0147ca312ce38e9ef2a",
+              "bytes": 1052
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-layout-base-1.0.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "layout-base-1.0.2.tgz",
+        "url": "https://registry.npmjs.org/layout-base/-/layout-base-1.0.2.tgz",
+        "sha256": "efea1306903d9d043c42c1e7931b2d97b4f519cff04b1347fa308032a52eebab",
+        "bytes": 120071
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-layout-base-1.0.2.txt",
+          "sha256": "e56f5b443bc3e4d6b4be247ae3f3f09c6cb39544e8958d9d90a854e7a7605388",
+          "bytes": 1099,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "eabb762d8a95109a39c9be3247325529a5239a7aca327d909c3ccdc41f3a06bf",
+              "bytes": 1069
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-layout-base-2.0.1",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "layout-base-2.0.1.tgz",
+        "url": "https://registry.npmjs.org/layout-base/-/layout-base-2.0.1.tgz",
+        "sha256": "34165e46d8c4b9d719a592e39a60fa5f7324c21a3edd02733e1116b17013defd",
+        "bytes": 175302
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-layout-base-2.0.1.txt",
+          "sha256": "e56f5b443bc3e4d6b4be247ae3f3f09c6cb39544e8958d9d90a854e7a7605388",
+          "bytes": 1099,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "eabb762d8a95109a39c9be3247325529a5239a7aca327d909c3ccdc41f3a06bf",
+              "bytes": 1069
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-local-pkg-1.1.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "local-pkg-1.1.2.tgz",
+        "url": "https://registry.npmjs.org/local-pkg/-/local-pkg-1.1.2.tgz",
+        "sha256": "388a6188d1596f8e1356f03bff3428c64c8d1a01a03359f682a7791421738d66",
+        "bytes": 4445
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-local-pkg-1.1.2.txt",
+          "sha256": "1bec947710b5cbe518622d540e79beaa2559c70d2f054541b91410cada65c126",
+          "bytes": 1124,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "67cd5e903c1f908edfa27c25606fa806ce629d9a8ddb7d83019d9fd1f83f7fde",
+              "bytes": 1094
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-lodash-es-4.18.1",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "lodash-es-4.18.1.tgz",
+        "url": "https://registry.npmjs.org/lodash-es/-/lodash-es-4.18.1.tgz",
+        "sha256": "b0c810e5cd4cd580ed7b18fc71384b9a80c151dc5c85b1729bd656a49e3f16f8",
+        "bytes": 149990
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-lodash-es-4.18.1.txt",
+          "sha256": "a58a9b4d58cd597bcd772f3951f3397bb3f2d1b6841c088648c7cc90d66ecb00",
+          "bytes": 1982,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "f71e8ed126b46346494aad5486874cd8f0aafe95092ed67d2e3cb6110f939abc",
+              "bytes": 1952
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-marked-16.3.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "marked-16.3.0.tgz",
+        "url": "https://registry.npmjs.org/marked/-/marked-16.3.0.tgz",
+        "sha256": "c333c47cd3802a1d631dfdd8c6cfc411a88599a872c04ce8cd2291381a7767a0",
+        "bytes": 106636
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-marked-16.3.0.txt",
+          "sha256": "3af70449258798b808a39297c67861e2d71a7b12d8a9e64b0b1caa3c7fa4a946",
+          "bytes": 2975,
+          "members": [
+            {
+              "member": "package/LICENSE.md",
+              "sha256": "8e3a3f82f59a60958f56ca08f445647c32a4733dc7ca6c2c46f6eb898471ab9c",
+              "bytes": 2942
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-mlly-1.8.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "mlly-1.8.0.tgz",
+        "url": "https://registry.npmjs.org/mlly/-/mlly-1.8.0.tgz",
+        "sha256": "69d373de5db3378d34f0a5b5670edb7e22e47bd6493aeafdac9dfa1b27bd4f9e",
+        "bytes": 51436
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-mlly-1.8.0.txt",
+          "sha256": "cc41203a92e1d94b408530eb537d1eec5ce4592116472d8a6d9aacad6ff0be40",
+          "bytes": 1108,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "46231df5a7733c3f52f11b71f3df61813007745b62b09031acfb45fb42d75082",
+              "bytes": 1078
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-ms-2.1.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "ms-2.1.3.tgz",
+        "url": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+        "sha256": "f6616e15e530ed552f9daa2d3ce71963947c6bc7c98c9b64fd3e673fd02622c6",
+        "bytes": 2967
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-ms-2.1.3.txt",
+          "sha256": "224e770b0c1d03b5f95c758569fd7275db6c85daf03b77e2d573be9e0d378a6c",
+          "bytes": 1112,
+          "members": [
+            {
+              "member": "package/license.md",
+              "sha256": "1662fae9b5314d11cf51284e2dcd1f006a354f7343f08712a730fcff9a359801",
+              "bytes": 1079
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-package-manager-detector-1.3.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "package-manager-detector-1.3.0.tgz",
+        "url": "https://registry.npmjs.org/package-manager-detector/-/package-manager-detector-1.3.0.tgz",
+        "sha256": "70a2f10256c3b59ff28448c1beda0979d346f2c2c71b2f883fc9f8b7e5fe6934",
+        "bytes": 6825
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-package-manager-detector-1.3.0.txt",
+          "sha256": "7c494face2fa8f6bb20416ba640b47ee86741873bb0bab8f9ad8e8861e4e0872",
+          "bytes": 1132,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "05c365176db3cc00e951c44b921c809c75b8e99d2d724f7daf00381e26fb0850",
+              "bytes": 1102
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-path-data-parser-0.1.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "path-data-parser-0.1.0.tgz",
+        "url": "https://registry.npmjs.org/path-data-parser/-/path-data-parser-0.1.0.tgz",
+        "sha256": "09be555fc313a8e831b55d4cc727699655f5c224fde2d8062f3f52bc9386d3b0",
+        "bytes": 7360
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-path-data-parser-0.1.0.txt",
+          "sha256": "fee7dbe6b5e8635f2394d686ab9ad46d9fb0af1c9955411623a457c1013eee7c",
+          "bytes": 1098,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e9754a00aebde654e80f40bcf41dab667d6a41dfbbd2912bcf14fb07d468bf71",
+              "bytes": 1068
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-pathe-2.0.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "pathe-2.0.3.tgz",
+        "url": "https://registry.npmjs.org/pathe/-/pathe-2.0.3.tgz",
+        "sha256": "6e3b73bc5dbb7f8a108ff5d8459b07da04062e822c662339416525510696df36",
+        "bytes": 10514
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-pathe-2.0.3.txt",
+          "sha256": "497064241970d69e666c59372a9df62d871b276070fd135552a0bb3bcc0325c9",
+          "bytes": 3385,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "52e92576851154bad7737e90cc72818936f43665cb0e3f7428ed8edc8cc5709b",
+              "bytes": 3355
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-pkg-types-1.3.1",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "pkg-types-1.3.1.tgz",
+        "url": "https://registry.npmjs.org/pkg-types/-/pkg-types-1.3.1.tgz",
+        "sha256": "d32e2e9cb1ee0afae285d7770f1d471cea39e4e4a8f21f910fffd2d98fda8998",
+        "bytes": 9935
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-pkg-types-1.3.1.txt",
+          "sha256": "6813a5a26cc2708656a5b3cc74b919265e67be8e49686e791cbad975776dac63",
+          "bytes": 2297,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "cb00dc7c358014d300dba2462e57d3f477299c169c7ab14d8fe5e347eca44f48",
+              "bytes": 2267
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-pkg-types-2.3.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "pkg-types-2.3.0.tgz",
+        "url": "https://registry.npmjs.org/pkg-types/-/pkg-types-2.3.0.tgz",
+        "sha256": "b89161cfe3e219cf100c4249f7048f84bd2ed38ac640d05919f6e57cd7a40594",
+        "bytes": 12037
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-pkg-types-2.3.0.txt",
+          "sha256": "6813a5a26cc2708656a5b3cc74b919265e67be8e49686e791cbad975776dac63",
+          "bytes": 2297,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "cb00dc7c358014d300dba2462e57d3f477299c169c7ab14d8fe5e347eca44f48",
+              "bytes": 2267
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-points-on-curve-0.2.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "points-on-curve-0.2.0.tgz",
+        "url": "https://registry.npmjs.org/points-on-curve/-/points-on-curve-0.2.0.tgz",
+        "sha256": "adc00f4d5ae800c315aea316822fb6f8dd4529f76107facbdccf356372e5ddbf",
+        "bytes": 5522
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-points-on-curve-0.2.0.txt",
+          "sha256": "fee7dbe6b5e8635f2394d686ab9ad46d9fb0af1c9955411623a457c1013eee7c",
+          "bytes": 1098,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e9754a00aebde654e80f40bcf41dab667d6a41dfbbd2912bcf14fb07d468bf71",
+              "bytes": 1068
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-points-on-path-0.2.1",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "points-on-path-0.2.1.tgz",
+        "url": "https://registry.npmjs.org/points-on-path/-/points-on-path-0.2.1.tgz",
+        "sha256": "eb57ddbb156d4e73cbc8d9416e1b666ace0d8abf9dc783f8c934ab63dbae6e44",
+        "bytes": 3429
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-points-on-path-0.2.1.txt",
+          "sha256": "6c14c6039206be691382d11c9774e93c5190cf7bbb168d970b5584d9a01c4bd1",
+          "bytes": 1092,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "b6fc1f7f1d96a48bc97176f3dcef959e364c5c17ba44167511de421500a86c6c",
+              "bytes": 1062
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-quansync-0.2.11",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "quansync-0.2.11.tgz",
+        "url": "https://registry.npmjs.org/quansync/-/quansync-0.2.11.tgz",
+        "sha256": "880f9cc8423194bcc7dc4b70a6b9f29b3bbae03a0a98cd22ee87721bd4ba039b",
+        "bytes": 5324
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-quansync-0.2.11.txt",
+          "sha256": "d7522a77b9df2a622b5971a77e5a8fda7f115db8dbfeec9447dfa6752de21387",
+          "bytes": 1176,
+          "members": [
+            {
+              "member": "package/LICENSE.md",
+              "sha256": "fd8a6a9b107d6591b3efe305f0a4b2344d3c3d9e90a0420c78733c958e564714",
+              "bytes": 1143
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-robust-predicates-3.0.2",
+      "license": "Unlicense",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "robust-predicates-3.0.2.tgz",
+        "url": "https://registry.npmjs.org/robust-predicates/-/robust-predicates-3.0.2.tgz",
+        "sha256": "962cacbec5dc58976307fa534c335331c11a1f8f315fc698776c4e1fc931e17e",
+        "bytes": 40958
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-robust-predicates-3.0.2.txt",
+          "sha256": "d246ad0d2252d001045e9b59a8b6b2defaf526f11a3e762e96aa21e4729b191f",
+          "bytes": 1240,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "88d9b4eb60579c191ec391ca04c16130572d7eedc4a86daa58bf28c6e14c9bcd",
+              "bytes": 1210
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-roughjs-4.6.6",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "roughjs-4.6.6.tgz",
+        "url": "https://registry.npmjs.org/roughjs/-/roughjs-4.6.6.tgz",
+        "sha256": "373873b2c3f1b7ddba878525c774816057c5818029780c7fba081f06018ba78c",
+        "bytes": 32624
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-roughjs-4.6.6.txt",
+          "sha256": "141d0f800f4d2911945904aa0706c9c50ff004466b0c1f4f4c7cb491a29760d7",
+          "bytes": 1098,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "dca9a392272606ac748ac0976a2a1133f14eef841c27beaa51a844d53c56a09d",
+              "bytes": 1068
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-rw-1.3.3",
+      "license": "BSD-3-Clause",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "rw-1.3.3.tgz",
+        "url": "https://registry.npmjs.org/rw/-/rw-1.3.3.tgz",
+        "sha256": "2dcde28200167d3774d1f0f2b66942790c762dc37ad211fb1135959e87fb85fb",
+        "bytes": 6737
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-rw-1.3.3.txt",
+          "sha256": "784655b4d41c0ba992cc2ed4ab9b89387b15794b480efa5439ea07f9674046a3",
+          "bytes": 1459,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "e273680c43c2ab5bb3b50af28de6a08000b333396834db7bf6129cd6f130c9cd",
+              "bytes": 1429
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-safer-buffer-2.1.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "safer-buffer-2.1.2.tgz",
+        "url": "https://registry.npmjs.org/safer-buffer/-/safer-buffer-2.1.2.tgz",
+        "sha256": "78812f65ae3b98071ce1c9bacbe0666f4220d0b2753c2a11530eb27df440a3b3",
+        "bytes": 12035
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-safer-buffer-2.1.2.txt",
+          "sha256": "2cf73087c8647e9e425f600b67380d9469a09ba8b336993c537108823ea0c8ac",
+          "bytes": 1124,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "4bc935e71be198c67ddf3c2b5fddb195f6edc182bfc155a96a6db61b44b494b9",
+              "bytes": 1094
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-stylis-4.3.6",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "stylis-4.3.6.tgz",
+        "url": "https://registry.npmjs.org/stylis/-/stylis-4.3.6.tgz",
+        "sha256": "57bd37727276e7e30d2f15472a43c5d5b8ae6cd9cebd36dbb84880c500de568e",
+        "bytes": 41641
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-stylis-4.3.6.txt",
+          "sha256": "6b76d38ff2d178ffb0a92bcb5e7ecd955cb9f6ca6d66580ba90c2e026016480b",
+          "bytes": 1108,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "88c579c6ee44b41137a21321190d177982e5b17d4fa1b83a4a2e3ea325a8fc9a",
+              "bytes": 1078
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-tinyexec-1.2.4",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "tinyexec-1.2.4.tgz",
+        "url": "https://registry.npmjs.org/tinyexec/-/tinyexec-1.2.4.tgz",
+        "sha256": "ec38cc26184bd21d8f5f88fe434972247b8a9280d1ceaba2cdb14fa6858657cc",
+        "bytes": 8336
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-tinyexec-1.2.4.txt",
+          "sha256": "d01dd169e215563c0de0edcd1debfe97171efaaba56463361c6d171a65cdedf5",
+          "bytes": 1095,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "f95f668fe64081ddb4153b322e34fdd719b991285ed08177d5ad7133b7988d92",
+              "bytes": 1065
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-ts-dedent-2.2.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "ts-dedent-2.2.0.tgz",
+        "url": "https://registry.npmjs.org/ts-dedent/-/ts-dedent-2.2.0.tgz",
+        "sha256": "f04cddc15ce3aad91287aebdcb0d6b6997b85222769c35c910038f59bfd2234d",
+        "bytes": 5920
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-ts-dedent-2.2.0.txt",
+          "sha256": "90ad04015901142d25c9d76ae8d0bd07059735eaca1a33403e38bd02f3ac6748",
+          "bytes": 1103,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "eff13095d9d762c3bd9dda74370c81e2130c28f2691bc455603abf973bac25b9",
+              "bytes": 1073
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-ufo-1.6.1",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "ufo-1.6.1.tgz",
+        "url": "https://registry.npmjs.org/ufo/-/ufo-1.6.1.tgz",
+        "sha256": "9e43ad57860231dd7373f34537cae685c9be14a2a89dc0d20e46f75f3ef0a8c2",
+        "bytes": 20356
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-ufo-1.6.1.txt",
+          "sha256": "cc41203a92e1d94b408530eb537d1eec5ce4592116472d8a6d9aacad6ff0be40",
+          "bytes": 1108,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "46231df5a7733c3f52f11b71f3df61813007745b62b09031acfb45fb42d75082",
+              "bytes": 1078
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-vscode-jsonrpc-9.0.2",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "vscode-jsonrpc-9.0.2.tgz",
+        "url": "https://registry.npmjs.org/vscode-jsonrpc/-/vscode-jsonrpc-9.0.2.tgz",
+        "sha256": "146324fd6311a6b791f57d99906033778ea1d64cada1f5f71707df677e9f04dd",
+        "bytes": 37461
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-vscode-jsonrpc-9.0.2.txt",
+          "sha256": "496a50862cd526043d415b95cbeff36546e2adaccd7f9d32fd3c3714f9cf89c7",
+          "bytes": 1129,
+          "members": [
+            {
+              "member": "package/License.txt",
+              "sha256": "ec9ee83580841e8eb687aca9867f221503809ba6426c7f876ede17d91b9fcfd0",
+              "bytes": 1095
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-vscode-jsonrpc-9.0.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "vscode-jsonrpc-9.0.3.tgz",
+        "url": "https://registry.npmjs.org/vscode-jsonrpc/-/vscode-jsonrpc-9.0.3.tgz",
+        "sha256": "282d3d574a565ab9bea0af6518eadac91221dfd0cd55cfd308662b816a7920a7",
+        "bytes": 37477
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-vscode-jsonrpc-9.0.3.txt",
+          "sha256": "496a50862cd526043d415b95cbeff36546e2adaccd7f9d32fd3c3714f9cf89c7",
+          "bytes": 1129,
+          "members": [
+            {
+              "member": "package/License.txt",
+              "sha256": "ec9ee83580841e8eb687aca9867f221503809ba6426c7f876ede17d91b9fcfd0",
+              "bytes": 1095
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-vscode-languageserver-10.1.1",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "vscode-languageserver-10.1.1.tgz",
+        "url": "https://registry.npmjs.org/vscode-languageserver/-/vscode-languageserver-10.1.1.tgz",
+        "sha256": "df9ae342fa8ce417ad9484af94242a1bf33943ee8c668f9feaa4ad4460cf30be",
+        "bytes": 34238
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-vscode-languageserver-10.1.1.txt",
+          "sha256": "496a50862cd526043d415b95cbeff36546e2adaccd7f9d32fd3c3714f9cf89c7",
+          "bytes": 1129,
+          "members": [
+            {
+              "member": "package/License.txt",
+              "sha256": "ec9ee83580841e8eb687aca9867f221503809ba6426c7f876ede17d91b9fcfd0",
+              "bytes": 1095
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-vscode-languageserver-protocol-3.18.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "vscode-languageserver-protocol-3.18.3.tgz",
+        "url": "https://registry.npmjs.org/vscode-languageserver-protocol/-/vscode-languageserver-protocol-3.18.3.tgz",
+        "sha256": "7ea23f403fcd2678d8c220b749d225e59c03a14cd9269ce947304b5179e1769f",
+        "bytes": 64408
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-vscode-languageserver-protocol-3.18.3.txt",
+          "sha256": "496a50862cd526043d415b95cbeff36546e2adaccd7f9d32fd3c3714f9cf89c7",
+          "bytes": 1129,
+          "members": [
+            {
+              "member": "package/License.txt",
+              "sha256": "ec9ee83580841e8eb687aca9867f221503809ba6426c7f876ede17d91b9fcfd0",
+              "bytes": 1095
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-vscode-languageserver-protocol-3.18.4",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "vscode-languageserver-protocol-3.18.4.tgz",
+        "url": "https://registry.npmjs.org/vscode-languageserver-protocol/-/vscode-languageserver-protocol-3.18.4.tgz",
+        "sha256": "76ff8f83f7f1bac53e351cd30740ff75610277b65b4043141d359660d88f0dcd",
+        "bytes": 64345
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-vscode-languageserver-protocol-3.18.4.txt",
+          "sha256": "496a50862cd526043d415b95cbeff36546e2adaccd7f9d32fd3c3714f9cf89c7",
+          "bytes": 1129,
+          "members": [
+            {
+              "member": "package/License.txt",
+              "sha256": "ec9ee83580841e8eb687aca9867f221503809ba6426c7f876ede17d91b9fcfd0",
+              "bytes": 1095
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-vscode-languageserver-textdocument-1.0.15",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "vscode-languageserver-textdocument-1.0.15.tgz",
+        "url": "https://registry.npmjs.org/vscode-languageserver-textdocument/-/vscode-languageserver-textdocument-1.0.15.tgz",
+        "sha256": "2a133b20d5c5b1ff6d8627c628807c28d771b8741c8c6fca2aef3dd77cac669c",
+        "bytes": 8372
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-vscode-languageserver-textdocument-1.0.15.txt",
+          "sha256": "496a50862cd526043d415b95cbeff36546e2adaccd7f9d32fd3c3714f9cf89c7",
+          "bytes": 1129,
+          "members": [
+            {
+              "member": "package/License.txt",
+              "sha256": "ec9ee83580841e8eb687aca9867f221503809ba6426c7f876ede17d91b9fcfd0",
+              "bytes": 1095
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-vscode-languageserver-types-3.18.3",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "vscode-languageserver-types-3.18.3.tgz",
+        "url": "https://registry.npmjs.org/vscode-languageserver-types/-/vscode-languageserver-types-3.18.3.tgz",
+        "sha256": "8f61029dba7382ef8edeb75022f085daba1e456602aec84899279dc01a26c1cf",
+        "bytes": 79475
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-vscode-languageserver-types-3.18.3.txt",
+          "sha256": "496a50862cd526043d415b95cbeff36546e2adaccd7f9d32fd3c3714f9cf89c7",
+          "bytes": 1129,
+          "members": [
+            {
+              "member": "package/License.txt",
+              "sha256": "ec9ee83580841e8eb687aca9867f221503809ba6426c7f876ede17d91b9fcfd0",
+              "bytes": 1095
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-vscode-languageserver-types-3.18.4",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "vscode-languageserver-types-3.18.4.tgz",
+        "url": "https://registry.npmjs.org/vscode-languageserver-types/-/vscode-languageserver-types-3.18.4.tgz",
+        "sha256": "83c119b73d1895194087e9376d0916161b5550c210e9e892b65a3e04a43ea68e",
+        "bytes": 79419
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-vscode-languageserver-types-3.18.4.txt",
+          "sha256": "496a50862cd526043d415b95cbeff36546e2adaccd7f9d32fd3c3714f9cf89c7",
+          "bytes": 1129,
+          "members": [
+            {
+              "member": "package/License.txt",
+              "sha256": "ec9ee83580841e8eb687aca9867f221503809ba6426c7f876ede17d91b9fcfd0",
+              "bytes": 1095
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-vscode-uri-3.1.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "vscode-uri-3.1.0.tgz",
+        "url": "https://registry.npmjs.org/vscode-uri/-/vscode-uri-3.1.0.tgz",
+        "sha256": "c6ec752d7a4858237389b23fb4d5ac05c2f1f606071cd212a9b54730e43cfc54",
+        "bytes": 59768
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-vscode-uri-3.1.0.txt",
+          "sha256": "48a87720ab444154418eda60550567d45900483d52ad925553abd9ada342c7e7",
+          "bytes": 1103,
+          "members": [
+            {
+              "member": "package/LICENSE.md",
+              "sha256": "c669138cb1eb01fbb745e8e460b291e4f2869c14a40061390b6095d845ed4c82",
+              "bytes": 1070
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-12.3.0",
+      "license": "MIT",
+      "scope": "Corresponding upstream source for local diagram runtime; archive may contain unused upstream code",
+      "source": {
+        "file": "mermaid-2086904e.tar.gz",
+        "url": "https://codeload.github.com/mermaid-js/mermaid/tar.gz/2086904e76c692331e34a45d7cc3bc30860d040e",
+        "sha256": "04077bb929196318ead77bb37db35455044705f426d6ca9d527b611000cbf914",
+        "bytes": 7726728
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-12.3.0.txt",
+          "sha256": "8a0c61bf72e4075ad302f2b536d8da493b312cb8f0452b7aa361534e4ac1dc1b",
+          "bytes": 2324,
+          "members": [
+            {
+              "member": "mermaid-2086904e76c692331e34a45d7cc3bc30860d040e/LICENSE",
+              "sha256": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
+              "bytes": 1089
+            },
+            {
+              "member": "mermaid-2086904e76c692331e34a45d7cc3bc30860d040e/packages/parser/LICENSE",
+              "sha256": "d374061c40bfb6f99c5033290caefda97a9b3e7e477e5ee02f487143ef2177e8",
+              "bytes": 1077
+            }
+          ]
+        }
+      ],
+      "localModifications": {
+        "patch": {
+          "path": "third_party/patches/mermaid-12.3.0-flowchart-semantics.patch",
+          "sha256": "c3a801d61c2874f1e4d6d12e3cb8abbd8708c54f137be2d75424f79489f76672",
+          "bytes": 14086
+        },
+        "scope": "Existing bounded flowchart semantics, lazy generic renderer imports and unused sequence definition cleanup, plus a pinned DOMPurify 3.4.18 dependency manifest update; no sanitizer configuration change.",
+        "producer": {
+          "path": "third_party/mermaid/build-tiny-esm.mts",
+          "sha256": "13095205e8a277dad2e9fe62537e32bb365a142d6de41c46d12bc45379fe6f35",
+          "bytes": 2783
+        }
+      },
+      "priorDerivedRuntime": {
+        "asset": "app/src/main/assets/diagrams/mermaid/mermaid.esm.tiny.min.mjs",
+        "sha256": "8df575680c89960e505a8761e1a70b2747cdc163ff73ee805f1d6aad7d8a6b04",
+        "bytes": 30166,
+        "moduleFormat": "esm",
+        "runtimeAssetManifest": {
+          "path": "third_party/mermaid-runtime-assets.json",
+          "sha256": "32311401b4bdcd6f3a9eea01a01b24bf02f192cc39be147b87c3f79854b82251",
+          "bytes": 21356
+        },
+        "runtimeBytes": 2809202,
+        "producerEvidence": {
+          "execution": {
+            "path": "build/current-mermaid-lazy-internals-corrected-build-20261110.json",
+            "bytes": 2003,
+            "sha256": "6749eb8d4ec3de34b89a2dca0445b12a8c46f342accad43888e9404f1753806a"
+          },
+          "log": {
+            "path": "build/current-mermaid-lazy-internals-corrected-build-20261110.log",
+            "bytes": 2152,
+            "sha256": "9ce706eb4abc5190e0f061142c33489f5b11d3988b1c924af9a90cafcfc776cf"
+          },
+          "script": {
+            "path": "third_party/mermaid/build-tiny-esm.mts",
+            "bytes": 2783,
+            "sha256": "13095205e8a277dad2e9fe62537e32bb365a142d6de41c46d12bc45379fe6f35"
+          },
+          "sourceGuard": {
+            "path": "build/native/mermaid/lazy-internals-candidate/build-result.json",
+            "bytes": 350,
+            "sha256": "a2f391f380a63f05d6896a8f2df7923c7378802e87ff8e2cfc8bbae6d42e2f20"
+          },
+          "metafile": {
+            "path": "build/native/mermaid/lazy-internals-candidate/metafile.json",
+            "bytes": 2414729,
+            "sha256": "8d1f46626ddc48f77130fa8bed98b95d1293bfb5752970e3062cfc7d158e13aa"
+          },
+          "qualification": {
+            "path": "build/native/mermaid/lazy-internals-candidate/qualification.json",
+            "bytes": 32929,
+            "sha256": "8b9c41f665a81168b7692395ff4552128526400375a765176dcce0c0e8c8f397"
+          },
+          "qualificationScript": {
+            "path": "build/native/mermaid/lazy-internals-candidate/qualify.mjs",
+            "bytes": 13882,
+            "sha256": "a96972ba31918a738abd27e26965c67fc71bad13cb2c9f427595c23697e0585d"
+          },
+          "sourceBefore": {
+            "path": "build/native/mermaid/lazy-internals-candidate/source-before.json",
+            "bytes": 211820,
+            "sha256": "d6930b9aedfab20c99ec59b0274df517d939fa343942689950526c25bf7383ea"
+          },
+          "functionalExecution": {
+            "path": "build/current-mermaid-lazy-internals-qualification-20261110.json",
+            "bytes": 1821,
+            "sha256": "8ac69258ff3ce600185b9520125ddaba67d7e8cee57a2a8c0ed7d100742bad04"
+          },
+          "functionalLog": {
+            "path": "build/current-mermaid-lazy-internals-qualification-20261110.log",
+            "bytes": 1214,
+            "sha256": "0e7cdac35c107acc1a67687c053434bee9f1bc150278cdbed90a276a2408280e"
+          },
+          "parserPrerequisite": {
+            "path": "build/current-mermaid-lazy-internals-parser-20261110.json",
+            "bytes": 1992,
+            "sha256": "f3722300322bc143e5ceb9f234760c040463bb32a3ef11e5447ca00b545ac1e8"
+          },
+          "prerequisiteReconciliation": {
+            "path": "build/current-mermaid-lazy-internals-prerequisite-20261110.json",
+            "bytes": 1486,
+            "sha256": "44ca62294a9afd0e7b50df53fdce633e026715c06d6dd129f02b63d27164482e"
+          },
+          "layoutRegistrationTests": {
+            "path": "build/current-mermaid-lazy-internals-layout-tests-20261110.json",
+            "bytes": 2018,
+            "sha256": "cc2307a6da9b74bd96f9934cf4b8e0a9750cf3130c0287d45371ddd68f9e6bac"
+          },
+          "layoutRegistrationTestsLog": {
+            "path": "build/current-mermaid-lazy-internals-layout-tests-20261110.log",
+            "bytes": 16992,
+            "sha256": "fa9cbd402e0608eaaf5f168766d92ae6547925db4af872cb12076aa713a4f648"
+          },
+          "started": "2026-11-10T13:33:01.290883+00:00",
+          "ended": "2026-11-10T13:33:09.323224+00:00",
+          "exitCode": 0,
+          "authoredSourceFilesBeforeAfterEqual": 1270,
+          "registeredDetectorsMatched": 36,
+          "parserFixtureOutcomesMatched": 34,
+          "renderedSemanticStructureMatched": true,
+          "realRenderOrder": [
+            "sequence",
+            "flowchart",
+            "sequence"
+          ],
+          "layoutRegistrationTestsPassed": 12,
+          "geometry": "Existing upstream jsdomIt mocked BBox/text lengths; real Mermaid modules and structural output only, not physical layout or AndroidSVG fidelity",
+          "rendererRuntimeQualified": false,
+          "performanceMeasured": false,
+          "loadingProof": {
+            "internalsEntry": "chunks/mermaid.esm.tiny.min/internals-V2F7TBIC.mjs",
+            "initialGenericInputs": [],
+            "sequenceGenericInputs": [],
+            "genericFlowIncludesInternalsAndShapes": true,
+            "initialAndSequenceExcludeInternals": true,
+            "renderRetainsDynamicInternalsEdge": true,
+            "scope": "Static emitted-module reachability; overlapping closure totals are not additive. No timing or transfer-size saving is inferred."
+          },
+          "closures": {
+            "initial": {
+              "files": 13,
+              "bytes": 483602,
+              "rawDeflate6Bytes": 122695
+            },
+            "sequence": {
+              "files": 16,
+              "bytes": 604622,
+              "rawDeflate6Bytes": 155644
+            },
+            "flowchart": {
+              "files": 25,
+              "bytes": 757793,
+              "rawDeflate6Bytes": 205461
+            },
+            "flowchartDagreAndInternals": {
+              "files": 32,
+              "bytes": 908670,
+              "rawDeflate6Bytes": 253824
+            },
+            "all": {
+              "files": 104,
+              "bytes": 2809202,
+              "rawDeflate6Bytes": 788637
+            }
+          },
+          "failedPreparatoryAttemptsRetained": [
+            "build/current-mermaid-lazy-internals-build-20261110.json"
+          ]
+        }
+      },
+      "derivedRuntime": {
+        "asset": "app/src/main/assets/diagrams/mermaid/mermaid.esm.tiny.min.mjs",
+        "sha256": "48828d408a8004861ed207c9635409d40eff7910e0f43dda8af8956f081c2dfe",
+        "bytes": 30166,
+        "moduleFormat": "esm",
+        "runtimeAssetManifest": {
+          "path": "third_party/mermaid-runtime-assets.json",
+          "sha256": "6e1c6db5aa19e306be7b0c5c3a701630ab776e67cef819785b6e818d8435570e",
+          "bytes": 21356
+        },
+        "runtimeBytes": 2808605,
+        "producerEvidence": {
+          "execution": {
+            "path": "build/current-dompurify-3418-build-20261115.json",
+            "sha256": "16f4d0c88104590e236a096d8b3b1d186e41160bb773f53a832135d2a99ac96a",
+            "bytes": 2110
+          },
+          "log": {
+            "path": "build/current-dompurify-3418-build-20261115.log",
+            "sha256": "f445fec05b7dc6d636fd9d039ec68b2bb4190970de1fe55158f290e591c172d5",
+            "bytes": 3855
+          },
+          "script": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/build.mts",
+            "sha256": "acccfad418c4c8ec9815738b53e836f07cc6dff6bf7ce6b2631c54588a00da4c",
+            "bytes": 5623
+          },
+          "sourceGuard": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/build-result.json",
+            "sha256": "77acff903e82b1d8dc1f3611be462e2a1c162cb25fbb1faac214d15b7c6ea278",
+            "bytes": 2469
+          },
+          "sourceBefore": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/source-before.json",
+            "sha256": "3127a2134ea9a8765380b08700da81e64b9183ae588943ee23ce8369b738c213",
+            "bytes": 211820
+          },
+          "metafile": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/metafile.json",
+            "sha256": "bad60e6e2d7fe3177e147cdb9e2363a45235aa799eec2deeae495cd8654607cf",
+            "bytes": 2416569
+          },
+          "qualification": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/qualification.json",
+            "sha256": "d07e22ce1348bd043b68ee12a50893421f83344901eb970dfd9e77b79187b581",
+            "bytes": 59553
+          },
+          "qualificationScript": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/qualify.mjs",
+            "sha256": "54c4b86d3b5301f8664e76aa049f06ff0088d74b971daa3938860724f9fe8af1",
+            "bytes": 25677
+          },
+          "functionalExecution": {
+            "path": "build/current-dompurify-3418-functional-20261115.json",
+            "sha256": "2be6f114e53d605e98f9d88e1b652362b182485b3120e069115dd71bc4aedfa8",
+            "bytes": 1824
+          },
+          "functionalLog": {
+            "path": "build/current-dompurify-3418-functional-20261115.log",
+            "sha256": "63f634a11545fd679f29dff926e7e72f8d370c2cec2b90962cb1836ecdb46e91",
+            "bytes": 1357
+          },
+          "acquisition": {
+            "path": ".tmp/dompurify-3.4.18-maintenance/acquisition.json",
+            "sha256": "5e8356b35bbe146d990c4c5ff82cd6d5e79091b079078fc08124703884330b8f",
+            "bytes": 6782
+          },
+          "dependencyManifestPatch": {
+            "path": ".tmp/dompurify-3.4.18-maintenance/dependency-lock.patch",
+            "sha256": "117822419366a932c330c0b26175c96dd36f01db521c257359b83bf090e2876f",
+            "bytes": 2490
+          },
+          "exitCode": 0,
+          "authoredSourceFilesBeforeAfterEqual": 1270,
+          "dependencyResolution": "Only DOMPurify bare imports were resolved to the verified 3.4.18 ESM; canonical source and old lock remained unchanged during this offside build. Reviewed integration updates the three manifests and ordinary dependency cache separately.",
+          "registeredDetectorsMatched": 36,
+          "parserFixtureOutcomesMatched": 34,
+          "realRenderOrder": [
+            "sequence",
+            "flowchart",
+            "sequence"
+          ],
+          "geometry": "Existing upstream jsdomIt mocked BBox/text lengths; real Mermaid modules and structural output only, not physical layout or AndroidSVG fidelity",
+          "rendererRuntimeQualified": false,
+          "performanceMeasured": false,
+          "loadingProof": {
+            "internalsEntry": "chunks/mermaid.esm.tiny.min/internals-H3ADW3GA.mjs",
+            "initialGenericInputs": [],
+            "sequenceGenericInputs": [],
+            "genericFlowIncludesInternalsAndShapes": true,
+            "initialAndSequenceExcludeInternals": true,
+            "renderRetainsDynamicInternalsEdge": true,
+            "scope": "Static emitted-module reachability; overlapping closure totals are not additive. No timing or transfer-size saving is inferred."
+          },
+          "closures": {
+            "initial": {
+              "files": 13,
+              "bytes": 483080,
+              "rawDeflate6Bytes": 122617
+            },
+            "sequence": {
+              "files": 16,
+              "bytes": 604025,
+              "rawDeflate6Bytes": 155553
+            },
+            "flowchart": {
+              "files": 25,
+              "bytes": 757271,
+              "rawDeflate6Bytes": 205388
+            },
+            "flowchartDagreAndInternals": {
+              "files": 32,
+              "bytes": 908148,
+              "rawDeflate6Bytes": 253746
+            },
+            "all": {
+              "files": 104,
+              "bytes": 2808605,
+              "rawDeflate6Bytes": 788530
+            }
+          },
+          "rawStructuralComparisons": 10,
+          "hostStructuralComparisons": 11
+        }
+      }
+    },
+    {
+      "id": "DOMPurify-3.4.18",
+      "license": "MPL-2.0 OR Apache-2.0",
+      "scope": "Corresponding upstream source for local diagram runtime; archive may contain unused upstream code",
+      "source": {
+        "file": "DOMPurify-37abc335.tar.gz",
+        "url": "https://codeload.github.com/cure53/DOMPurify/tar.gz/37abc335c6a0aad2ac4f9dce6bd256d40c17acc4",
+        "sha256": "eaf8218cd1c06251100d285c7ba67b0dd760cbb6015f1000abbdae9c13351c06",
+        "bytes": 467384
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-DOMPurify-3.4.18.txt",
+          "sha256": "ba811ef30f76d6ca68663da2368d0ee923de50fb320773407ff1e054638fb0e5",
+          "bytes": 28510,
+          "members": [
+            {
+              "member": "DOMPurify-37abc335c6a0aad2ac4f9dce6bd256d40c17acc4/LICENSE",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "bytes": 11358
+            },
+            {
+              "member": "DOMPurify-37abc335c6a0aad2ac4f9dce6bd256d40c17acc4/LICENSE-MPL",
+              "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
+              "bytes": 16726
+            },
+            {
+              "member": "DOMPurify-37abc335c6a0aad2ac4f9dce6bd256d40c17acc4/src/license_header",
+              "sha256": "5803fa925ae1703b9c752921c95a321570e6cabf06fcf2de895ddaf1687cebef",
+              "bytes": 192
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-commander-15.0.0",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "commander-15.0.0.tgz",
+        "url": "https://registry.npmjs.org/commander/-/commander-15.0.0.tgz",
+        "sha256": "632c1e039b31e98fa79c4fae5b10a5ffbbf9df0f21c9ffb3d74e95734b30696f",
+        "bytes": 52736
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-commander-15.0.0.txt",
+          "sha256": "ae98f3e7dc91ec1b6d9bc9f944a2971bdb9936bc8ae865652a4fad79d2ae00bb",
+          "bytes": 1128,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "04512a63dce4d2d506ad612dc0bd7681ccf6e3655f7b6eaef7dfac8323d1ec0b",
+              "bytes": 1098
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-dompurify-3.4.18",
+      "license": "MPL-2.0 OR Apache-2.0",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "dompurify-3.4.18.tgz",
+        "url": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.18.tgz",
+        "sha256": "8b86f79c6481fec23dd81d4de32179422668912ed033c0c47e786a6e70cb3379",
+        "bytes": 325179
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-dompurify-3.4.18.txt",
+          "sha256": "a67906ab378ea99aac8b096e3d58cdac9fe0d74a15d4b7545b10d4ad218d4567",
+          "bytes": 28381,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+              "bytes": 11358
+            },
+            {
+              "member": "package/src/license_header",
+              "sha256": "5803fa925ae1703b9c752921c95a321570e6cabf06fcf2de895ddaf1687cebef",
+              "bytes": 192
+            },
+            {
+              "member": "package/LICENSE-MPL",
+              "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
+              "bytes": 16726
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-elkjs-0.12.0",
+      "license": "EPL-2.0 OR GPL-3.0-or-later",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "elkjs-0.12.0.tgz",
+        "url": "https://registry.npmjs.org/elkjs/-/elkjs-0.12.0.tgz",
+        "sha256": "c1d7719723e020b10724e3ccbc935696a2884f1e78d361cdd03766309e8e8e2a",
+        "bytes": 1685655
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-elkjs-0.12.0.txt",
+          "sha256": "7426fab48a20ec7e53332cf3a503ff3d9d46db1e45b95e332dc36fce452b96cb",
+          "bytes": 14476,
+          "members": [
+            {
+              "member": "package/LICENSE.md",
+              "sha256": "637e81f4a1b6b4079535c499fca05e238cf7605c1ff5b76d60d7da7ce96700c9",
+              "bytes": 14443
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mermaid-dependency-katex-0.18.11",
+      "license": "MIT",
+      "scope": "Conservative upstream locked Mermaid runtime dependency closure plus generated parser Langium runtime; not proof every dependency is emitted in tiny",
+      "source": {
+        "file": "katex-0.18.11.tgz",
+        "url": "https://registry.npmjs.org/katex/-/katex-0.18.11.tgz",
+        "sha256": "a11d6ab44180c6e25a09108c6c391866d0600b49a61ef725368d567f4918ffc3",
+        "bytes": 1499755
+      },
+      "notices": [
+        {
+          "file": "app/src/main/assets/diagrams/licenses/closure-mermaid-dependency-katex-0.18.11.txt",
+          "sha256": "7b7584742a7e2b5043dd0045e583a8b7ec10b72d2397a9ee2803ef81aa52e11e",
+          "bytes": 1137,
+          "members": [
+            {
+              "member": "package/LICENSE",
+              "sha256": "766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3",
+              "bytes": 1107
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "runtime_assets": [
+    {
+      "source": {
+        "file": "tiny-12.3.0.tgz",
+        "url": "https://registry.npmjs.org/@mermaid-js/tiny/-/tiny-12.3.0.tgz",
+        "sha256": "e2d771a4cb702510fa0a0fb3e9e40f5ec172ff9819268b1fa5c6bd472397a6d2",
+        "bytes": 769464
+      },
+      "upstream_asset": {
+        "sha256": "c41f5236091b83f524c4940f97a16b2b14a76f21ff84aea4fd6b66421d8a2a9a",
+        "bytes": 2852578,
+        "member": "package/dist/mermaid.tiny.js"
+      },
+      "role": "Reference upstream IIFE; packaged maintained-source runtime is the exact derived module manifest",
+      "derivedRuntimeAssetManifest": {
+        "path": "third_party/mermaid-runtime-assets.json",
+        "sha256": "6e1c6db5aa19e306be7b0c5c3a701630ab776e67cef819785b6e818d8435570e",
+        "bytes": 21356
+      }
+    },
+    {
+      "source": {
+        "file": "viz-3.31.0.tgz",
+        "url": "https://registry.npmjs.org/@viz-js/viz/-/viz-3.31.0.tgz",
+        "sha256": "7dc0189874849cca2fed7cbe88bf334cd0e6e012db16657794a812ad6f2b8c70",
+        "bytes": 1907571
+      },
+      "asset": {
+        "file": "app/src/main/assets/diagrams/viz-global.js",
+        "sha256": "c9e0b310f9883910e01c66054b48b7ff4be3d8695141116635e72b0af152692e",
+        "bytes": 1329882,
+        "member": "package/dist/viz-global.js"
+      }
+    },
+    {
+      "source": {
+        "file": "dompurify-3.4.18.tgz",
+        "url": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.18.tgz",
+        "sha256": "8b86f79c6481fec23dd81d4de32179422668912ed033c0c47e786a6e70cb3379",
+        "bytes": 325179
+      },
+      "asset": {
+        "file": "app/src/main/assets/diagrams/purify.min.js",
+        "sha256": "8053ee2a6a09f9d50f7fcd6fb7f07072f52c7f3fa9aa12147cab4feaf65ee970",
+        "bytes": 29298,
+        "member": "package/dist/purify.min.js"
+      }
+    }
+  ],
+  "evidence": {
+    "mermaid_commit": "2086904e76c692331e34a45d7cc3bc30860d040e",
+    "mermaid_lock_sha256": "e178b71207e05118353db831808bc249b0aeb0874ec2a0ec38c603bf9078779c",
+    "viz_commit": "c8ce050d28eb0dc1ed1629ea32ab7f3dc117db0f",
+    "graphviz_version": "16.1.0",
+    "graphviz_commit": "e41c710710be080ad37af1b51c6e2f8beffa9ee5",
+    "viz_build_recipe": "packages/viz/backend/Dockerfile pins Graphviz16.1.0, Expat2.8.5, emscripten/emsdk6.0.10",
+    "mermaid_patches": "Pinned upstream archive plus the maintained nine-member patch, including exact DOMPurify package/override/lock identities; downloaded dependency archives are unchanged originals.",
+    "mermaid_runtime_format": "Tiny ESM with includeLargeFeatures=false; finite local module import graph, same source and notice closure.",
+    "dompurify_commit": "37abc335c6a0aad2ac4f9dce6bd256d40c17acc4"
+  },
+  "unresolved": []
+}

@@ -1,0 +1,23 @@
+--- a/crates/merman-model/src/presentation/config.rs
++++ b/crates/merman-model/src/presentation/config.rs
+@@ -319,6 +319,20 @@
+             family_paint_inputs: self.family_paint_inputs,
+             materialized_theme: self.materialized_theme,
+         }
++    }
++
++    /// The reader site assigns its stock font independently of the diagram palette.
++    pub fn has_theme_variable_overrides_except_site_font(&self) -> bool {
++        let owns_variables = |path: &str| dotted_paths_overlap(path, "themeVariables");
++        self.explicit_config_paths().any(|path| {
++            owns_variables(path)
++                && (path != "themeVariables.fontFamily"
++                    || self.get_str(path) != Some("sans-serif"))
++        }) || self
++            .theme_compatibility
++            .mermaid_fields()
++            .flat_map(ThemeCompatibilityField::surviving_assignment_paths)
++            .any(owns_variables)
+     }
+ 
+     pub fn config_path_overrides_typed_default(&self, dotted_path: &str) -> bool {

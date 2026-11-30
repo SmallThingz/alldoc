@@ -6,24 +6,30 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.MainActivity
+import app.smallthingz.alldoc.state.DocumentStore
+import kotlinx.coroutines.runBlocking
 import app.smallthingz.alldoc.theme.ReadingMode
+import app.smallthingz.alldoc.theme.ImageTreatment
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ReaderActivityTest {
+    @get:Rule val persistence = ReaderActivityPersistenceRule()
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private fun fixture(name: String) = Uri.parse("content://app.smallthingz.alldoc.test.reader-fixtures/$name")
-    private fun launch() = ActivityScenario.launch<MainActivity>(
+    private fun launch(block: (ActivityScenario<MainActivity>) -> Unit) = persistence.run(
         Intent(instrumentation.targetContext, MainActivity::class.java)
-            .setAction(Intent.ACTION_VIEW).setDataAndType(fixture("one"), "text/html")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .setAction(Intent.ACTION_VIEW).setDataAndType(fixture("one"), "application/x-fictionbook+xml")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), block
     )
     private fun model(scenario: ActivityScenario<MainActivity>, action: (ReaderModel) -> Unit) {
         scenario.onActivity { action(ViewModelProvider(it)[ReaderModel::class.java]) }
@@ -43,12 +49,24 @@ class ReaderActivityTest {
     }
 
     @Test fun opensTextAsPagesAndRetainsSessionOnRecreation() {
-        launch().use { scenario ->
+        launch { scenario ->
+            fun assertEditorOwnerIsPrivate() = scenario.onActivity { activity ->
+                val provider = ViewModelProvider(activity)
+                val readerApp = provider[ReaderModel::class.java].getApplication<android.app.Application>()
+                val editing = provider[MarkdownEditModel::class.java]
+                val editorApp = editing.getApplication<android.app.Application>()
+                assertSame("Eager draft recovery must use the reader's private Application", readerApp, editorApp)
+                assertEquals(persistence.context.filesDir, editorApp.filesDir)
+                assertNotEquals(instrumentation.targetContext.filesDir, editorApp.filesDir)
+                assertFalse("MainActivity retains ordinary editing semantics", editing.externalResultOnly)
+            }
+            assertEditorOwnerIsPrivate()
             await(scenario) { it.info != null && it.text != null && !it.textLoading && it.bitmap != null && !it.pageLoading }
             var retained: ReaderModel? = null
             model(scenario) { retained = it; it.loadText() }
             await(scenario) { it.text != null }
             scenario.recreate()
+            assertEditorOwnerIsPrivate()
             model(scenario) {
                 assertSame(retained, it)
                 assertTrue(it.text!!.contains("café, क्षि"))
@@ -61,7 +79,7 @@ class ReaderActivityTest {
     }
 
     @Test fun queuedCancelAfterReadinessPreservesTheDocument() {
-        launch().use { scenario ->
+        launch { scenario ->
             await(scenario) { it.info != null && it.text != null && !it.textLoading && it.bitmap != null && !it.pageLoading }
             model(scenario) {
                 val identity = it.documentId
@@ -92,14 +110,14 @@ class ReaderActivityTest {
     }
 
     @Test fun supersededOpenCannotPublishAndCancelledOpenRecovers() {
-        launch().use { scenario ->
+        launch { scenario ->
             await(scenario) { it.info != null }
             model(scenario) { it.open(fixture("slow")) }
             SystemClock.sleep(60)
             model(scenario) { it.open(fixture("two")) }
-            await(scenario) { it.info?.title == "two.html" && it.text != null && !it.textLoading }
+            await(scenario) { it.info?.title == "two.fb2" && it.text != null && !it.textLoading }
             SystemClock.sleep(500)
-            model(scenario) { assertEquals("two.html", it.info?.title); it.open(fixture("slow")) }
+            model(scenario) { assertEquals("two.fb2", it.info?.title); it.open(fixture("slow")) }
             SystemClock.sleep(60)
             model(scenario) { it.cancelLoading() }
             SystemClock.sleep(500)
@@ -108,18 +126,18 @@ class ReaderActivityTest {
                 assertNull(it.error)
                 it.open(fixture("one"))
             }
-            await(scenario) { it.info?.title == "one.html" && it.text != null && !it.textLoading }
+            await(scenario) { it.info?.title == "one.fb2" && it.text != null && !it.textLoading }
         }
     }
 
     @Test fun stalledExportCancelsAndLeavesTheDocumentUsable() {
         try {
-            launch().use { scenario ->
+            launch { scenario ->
                 model(scenario) { it.open(fixture("large")) }
-                await(scenario) { it.info?.title == "large.html" && it.text != null && !it.textLoading }
+                await(scenario) { it.info?.title == "large.fb2" && it.text != null && !it.textLoading }
                 model(scenario) { it.prepareExport(ReaderModel.ExportKind.TEXT); it.export(fixture("stalled")) }
                 SystemClock.sleep(250)
-                model(scenario) { assertTrue(it.exporting); it.cancelExport() }
+                model(scenario) { assertTrue(it.exporting); it.cancelExportAction().invoke() }
                 await(scenario, 4000) { !it.exporting }
                 model(scenario) {
                     assertNull(it.error)
@@ -137,10 +155,10 @@ class ReaderActivityTest {
 
     @Test fun textAndJsonExportPreserveUnicodeAcrossWriterChunks() {
         val content = "a".repeat(8191) + "😀".repeat(5000) + "b" + "😀".repeat(5000) + " café, क्षि, 🇦🇺"
-        val input = File.createTempFile("export-unicode-", ".html", instrumentation.targetContext.cacheDir).canonicalFile
+        val input = File.createTempFile("export-unicode-", ".fb2", instrumentation.targetContext.cacheDir).canonicalFile
         try {
-            input.writeText("<html><body><pre>$content</pre></body></html>", Charsets.UTF_8)
-            launch().use { scenario ->
+            input.writeText("<FictionBook><body><section><p>$content</p></section></body></FictionBook>", Charsets.UTF_8)
+            launch { scenario ->
                 model(scenario) { it.open(Uri.fromFile(input)) }
                 await(scenario) { it.info?.title == input.name && !it.loading }
                 for (kind in listOf(ReaderModel.ExportKind.TEXT, ReaderModel.ExportKind.JSON)) {
@@ -164,58 +182,104 @@ class ReaderActivityTest {
         } finally { input.delete() }
     }
 
-    @Test fun accessibleAppearanceControlsPersistAcrossActivityLifetimes() {
-        launch().use { scenario ->
-            await(scenario) { it.info != null }
-            model(scenario) { it.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)) }
-            clickLabel("Reading appearance")
-            clickLabel("Paper")
-            await(scenario) { it.settings.mode == ReadingMode.SEPIA }
-            // Appearance stays open so image handling can be adjusted without reopening.
-            clickLabel("Recolor")
-            await(scenario) { !it.settings.preserveImages }
-            assertTrue(instrumentation.uiAutomation.performGlobalAction(
-                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
-            awaitAppearanceDismissed()
+    @SdkSuppress(minSdkVersion = 30)
+    @Test fun accessibleAppearanceControlsPersistAcrossActivityLifetimes() = preservingFixtureAppearance { capture ->
+        val legacy = ThemeSettings(ReadingMode.ADAPTIVE_LIGHT, ImageTreatment.RECOLOR, paper = false, tint = true)
+        val expected = legacy.copy(mode = ReadingMode.ADAPTIVE, paper = true)
+        launch { scenario ->
+            await(scenario) { it.info != null && !it.loading }
+            model(scenario) { capture(it); it.setAppearance(legacy) }
+            clickLabel(scenario, "Reading appearance")
+            clickLabel(scenario, "Dark")
+            await(scenario) { it.settings == legacy.copy(mode = ReadingMode.ADAPTIVE) }
+            // The accessible switch is the merged title and description, and the sheet stays open.
+            clickLabel(scenario, documentPaperLabel)
+            await(scenario) { it.settings == expected }
+            ReaderActivityWindows(scenario).use { it.back() }
+            awaitAppearanceDismissed(scenario)
         }
-        launch().use { scenario ->
-            await(scenario) { it.info != null && it.settings == ThemeSettings(ReadingMode.SEPIA, false) }
-            model(scenario) { it.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)) }
+        launch { scenario ->
+            await(scenario) { it.info != null && it.settings == expected }
         }
     }
 
-    private fun awaitAppearanceDismissed() {
-        val deadline = SystemClock.uptimeMillis() + 5000
-        var diagnostic = "No active window"
-        while (SystemClock.uptimeMillis() < deadline) {
-            val root = instrumentation.uiAutomation.rootInActiveWindow
-            val labels = StringBuilder()
-            val dismissed = root != null &&
-                findControl(root, "Reading appearance", 0, intArrayOf(0), labels, activate = false) &&
-                !findControl(root, "Paper", 0, intArrayOf(0), labels, activate = false)
-            diagnostic = "package=${root?.packageName}, labels=$labels"
-            @Suppress("DEPRECATION")
-            root?.recycle()
-            if (dismissed) return
-            SystemClock.sleep(25)
+    /** Preserve fixture-one reading state; neither test changes the app's default appearance. */
+    private fun preservingFixtureAppearance(block: ((ReaderModel) -> Unit) -> Unit) {
+        var original: Pair<String, ThemeSettings>? = null
+        var failure: Throwable? = null
+        try {
+            block { reader ->
+                check(reader.source == fixture("one") && reader.info != null && !reader.loading)
+                check(original == null) { "Capture appearance before the first fixture mutation" }
+                original = requireNotNull(reader.documentHash) to reader.settings
+            }
+        } catch (caught: Throwable) {
+            failure = caught
+            throw caught
+        } finally {
+            original?.let { (hash, restored) ->
+                try {
+                    // The previous scope may already be closed after either success or failure.
+                    // Restore through the current model in a new exact-display Activity scope.
+                    launch { scenario ->
+                        await(scenario) { it.source == fixture("one") && it.info != null && !it.loading }
+                        model(scenario) {
+                            assertEquals("Restore only the captured fixture document", hash, it.documentHash)
+                            it.setAppearance(restored)
+                            assertEquals("Restore the fixture's actual previous appearance", restored, it.settings)
+                            it.flushDocumentState()
+                        }
+                    }
+                    // Closing also flushes state. Drain those writes before checking the stored
+                    // record; an immediate model assertion cannot establish persistence.
+                    val saved = runBlocking {
+                        ReaderModel.orderedStateRead {
+                            DocumentStore(persistence.context).use { store ->
+                                requireNotNull(store.get(hash)) { "Restored fixture state is missing" }.state.appearance
+                            }
+                        }
+                    }
+                    assertEquals("Persist the fixture's actual previous appearance", restored, saved)
+                } catch (cleanup: Throwable) {
+                    failure?.addSuppressed(cleanup) ?: throw cleanup
+                }
+            }
         }
-        fail("Appearance did not dismiss before closing its activity: $diagnostic")
     }
 
-    private fun clickLabel(label: String) {
-        val deadline = SystemClock.uptimeMillis() + 5000
-        var diagnostic = "No active window"
-        while (SystemClock.uptimeMillis() < deadline) {
-            val root = instrumentation.uiAutomation.rootInActiveWindow
-            val labels = StringBuilder()
-            val clicked = root?.let { findControl(it, label, 0, intArrayOf(0), labels) } == true
-            diagnostic = "package=${root?.packageName}, class=${root?.className}, labels=$labels"
-            @Suppress("DEPRECATION")
-            root?.recycle()
-            if (clicked) return
-            SystemClock.sleep(25)
+    private val documentPaperLabel = "Document paper\nTexture and softer page background"
+
+    private fun awaitAppearanceDismissed(scenario: ActivityScenario<MainActivity>) {
+        ReaderActivityWindows(scenario).use { windows ->
+            val deadline = SystemClock.uptimeMillis() + 5000
+            var diagnostic = "No focused reader window"
+            while (SystemClock.uptimeMillis() < deadline) {
+                val labels = StringBuilder()
+                val dismissed = windows.visitRoot { root ->
+                    findControl(root, "Reading appearance", 0, intArrayOf(0), labels, activate = false) &&
+                        !findControl(root, documentPaperLabel, 0, intArrayOf(0), labels, activate = false)
+                }
+                diagnostic = "${windows.diagnostic()}, labels=$labels"
+                if (dismissed) return
+                SystemClock.sleep(25)
+            }
+            fail("Appearance did not dismiss before closing its activity: $diagnostic")
         }
-        fail("No labeled clickable accessibility control: $label; $diagnostic")
+    }
+
+    private fun clickLabel(scenario: ActivityScenario<MainActivity>, label: String) {
+        ReaderActivityWindows(scenario).use { windows ->
+            val deadline = SystemClock.uptimeMillis() + 5000
+            var diagnostic = "No focused reader window"
+            while (SystemClock.uptimeMillis() < deadline) {
+                val labels = StringBuilder()
+                val clicked = windows.visitRoot { root -> findControl(root, label, 0, intArrayOf(0), labels) }
+                diagnostic = "${windows.diagnostic()}, labels=$labels"
+                if (clicked) return
+                SystemClock.sleep(25)
+            }
+            fail("No labeled clickable accessibility control: $label; $diagnostic")
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -248,11 +312,12 @@ class ReaderActivityTest {
         return try { clickControl(parent, depth + 1) } finally { parent.recycle() }
     }
 
-    @Test fun appearanceAndExportUseTheSelectedDocument() {
-        launch().use { scenario ->
+    @Test fun appearanceAndExportUseTheSelectedDocument() = preservingFixtureAppearance { capture ->
+        launch { scenario ->
             await(scenario) { it.info != null && it.text != null && !it.textLoading }
             var firstIdentity = 0L
             model(scenario) {
+                capture(it)
                 firstIdentity = it.documentId
                 it.setAppearance(it.settings.copy(mode = ReadingMode.ADAPTIVE))
                 assertEquals("one.txt", it.prepareExport(ReaderModel.ExportKind.TEXT, firstIdentity))
@@ -260,7 +325,7 @@ class ReaderActivityTest {
                 assertNull(it.prepareExport(ReaderModel.ExportKind.JSON))
                 it.export(fixture("export"))
             }
-            await(scenario) { !it.exporting && it.info?.title == "two.html" }
+            await(scenario) { !it.exporting && it.info?.title == "two.fb2" }
             val text = instrumentation.context.contentResolver.openInputStream(fixture("export"))!!.bufferedReader().use { it.readText() }
             assertTrue(text.contains("fixture one"))
             assertFalse(text.contains("fixture two"))
@@ -278,7 +343,7 @@ class ReaderActivityTest {
             val currentText = instrumentation.context.contentResolver.openInputStream(fixture("export"))!!.bufferedReader().use { it.readText() }
             assertTrue(currentText.contains("fixture two"))
             assertFalse(currentText.contains("fixture one"))
-            model(scenario) { assertNull(it.error); it.setAppearance(it.settings.copy(mode = ReadingMode.ORIGINAL)) }
+            model(scenario) { assertNull(it.error) }
         }
     }
 }

@@ -1,22 +1,12 @@
 package app.smallthingz.alldoc.ui
 
+import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup
-import android.view.inspector.WindowInspector
-import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.text.TextRange
+import android.widget.EditText
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -40,30 +30,11 @@ class ReaderPageJumpTest {
         }
     }
 
-    private fun nodes(node: SemanticsNode): Sequence<SemanticsNode> = sequence {
-        yield(node)
-        for (child in node.children) yieldAll(nodes(child))
-    }
-
-    private fun composeRoot(view: View): ViewRootForTest? = (view as? ViewRootForTest)
-        ?: (view as? ViewGroup)?.let { group ->
-            (0 until group.childCount).firstNotNullOfOrNull { composeRoot(group.getChildAt(it)) }
-        }
-
-    // testSemantics supplies the existing Activity/token ownership check. Raw descendants are
-    // inspected while input is disabled; no semantic focus, text, click or IME action is invoked.
-    private fun ReaderTestActivity.jumpField(): Pair<View, SemanticsNode>? {
-        val owned = testSemantics(includeDialogs = true).map { it.id }.toSet()
-        return WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull { decor ->
-            if (!decor.isAttachedToWindow || !decor.isShown ||
-                decor.display?.displayId != window.decorView.display?.displayId) return@firstNotNullOfOrNull null
-            val root = composeRoot(decor)?.semanticsOwner?.unmergedRootSemanticsNode
-                ?: return@firstNotNullOfOrNull null
-            if (root.id !in owned) return@firstNotNullOfOrNull null
-            nodes(root).firstOrNull { it.config.getOrNull(SemanticsActions.SetText) != null }
+    private fun ReaderTestActivity.jumpField(): Pair<View, EditText>? =
+        testViewWindows(includeDialogs = true).firstNotNullOfOrNull { decor ->
+            nativeTestViews(decor).filterIsInstance<EditText>().firstOrNull { it.contentDescription == "Page number" }
                 ?.let { decor to it }
         }
-    }
 
     private fun frames(scenario: ActivityScenario<ReaderTestActivity>, decor: View) {
         val ready = CountDownLatch(1)
@@ -80,54 +51,59 @@ class ReaderPageJumpTest {
 
     @Test fun jumpWaitsForInputEligibilityThenHardwareKeysNavigateOnce() {
         launchReaderTestActivity().use { scenario ->
-            val allowed = mutableStateOf(false)
-            val open = mutableStateOf(true)
+            var allowed = false
             val pages = AtomicInteger()
             val destination = AtomicInteger(-1)
-            val dismissals = AtomicInteger()
-            scenario.onActivity { activity -> activity.setContent {
-                CompositionLocalProvider(LocalReaderInputAllowed provides { allowed.value }) {
-                    MaterialTheme {
-                        if (open.value) ReaderPageJump(0, 217, onDismiss = {
-                            dismissals.incrementAndGet()
-                            open.value = false
-                        }, onPage = { destination.set(it); pages.incrementAndGet() })
-                    }
-                }
-            } }
-            lateinit var dialog: View
-            await("The owned Jump dialog did not attach and gain window focus") {
-                var ready = false
-                scenario.onActivity { activity ->
-                    activity.jumpField()?.let { (decor, field) ->
-                        ready = decor.hasWindowFocus() && field.boundsInWindow.width > 0f
-                        if (ready) dialog = decor
-                    }
-                }
-                ready
-            }
-            // Let the original one-shot effect exhaust its frame wait while the parent denies
-            // input. A later permission change must cause a new focus attempt, without a tap.
-            frames(scenario, dialog)
+            lateinit var chrome: NativeDocumentChrome
+            fun state(active: Boolean) = NativeDocumentChromeState(
+                identity = 1, active = active, title = "Document", loading = false, hasDocument = true,
+                searching = false, query = "", searchCount = "", searchCanStep = false,
+                searchUnavailable = false, searchTextFallback = false, searchRetry = false,
+                canSearch = true, canShare = true, canExport = true, canContents = true,
+                canNotes = true, notesVisible = false, textMode = false, horizontal = false,
+                textAvailable = true, presentationAvailable = true, continuous = false,
+                page = 0, pageCount = 217, sheets = emptyList(), selectedSheet = 0, working = null,
+                palette = NativeReaderPalette(false, -1, -1, -1, -16777216, -16777216, -16777216))
             scenario.onActivity { activity ->
-                val field = requireNotNull(activity.jumpField()).second
-                assertEquals("1", field.config[SemanticsProperties.EditableText].text)
-                assertEquals(TextRange(0, 1), field.config[SemanticsProperties.TextSelectionRange])
-                assertFalse("Disabled Jump must not take field focus",
-                    field.config.getOrNull(SemanticsProperties.Focused) == true)
-                assertEquals(0, pages.get())
-                assertEquals(0, dismissals.get())
-                allowed.value = true
+                val saved = Bundle().apply {
+                    putBoolean("readerChromeShown", true)
+                    putString("readerChromeDialog", "jump")
+                    putLong("readerChromeDialogIdentity", 1L)
+                }
+                chrome = NativeDocumentChrome(activity, NativeDocumentChromeCallbacks(
+                    allowed = { allowed }, home = {}, info = {}, share = {}, export = {}, cancelWork = {},
+                    openSearch = {}, query = { _, _ -> }, step = { _, _ -> }, closeSearch = {}, searchFallback = {},
+                    contents = {}, notes = {}, appearance = {}, pageView = { _, _ -> }, textView = {},
+                    jump = { _, page -> destination.set(page); pages.incrementAndGet() }, sheet = { _, _ -> }), saved)
+                activity.setContentView(chrome)
+                chrome.bind(state(false))
             }
-            await("Jump did not automatically focus when its input became eligible") {
+            var activityDecor: View? = null
+            scenario.onActivity { activityDecor = it.window.decorView }
+            frames(scenario, requireNotNull(activityDecor))
+            scenario.onActivity { activity ->
+                assertNull("Suspended Jump must not take field focus", activity.jumpField())
+                assertEquals(0, pages.get())
+                allowed = true
+                chrome.bind(state(true))
+            }
+            lateinit var dialog: View
+            await("Jump did not automatically focus when input became eligible") {
                 var focused = false
                 scenario.onActivity { activity ->
                     activity.jumpField()?.let { (decor, field) ->
-                        focused = decor === dialog && decor.hasWindowFocus() &&
-                            field.config.getOrNull(SemanticsProperties.Focused) == true
+                        focused = decor.hasWindowFocus() && field.isFocused && field.width > 0
+                        if (focused) dialog = decor
                     }
                 }
                 focused
+            }
+            scenario.onActivity { activity ->
+                val field = requireNotNull(activity.jumpField()).second
+                assertEquals("1", field.text.toString())
+                assertEquals(0, field.selectionStart)
+                assertEquals(1, field.selectionEnd)
+                assertEquals(0, pages.get())
             }
             fun key(code: Int) {
                 scenario.onActivity { activity ->
@@ -136,7 +112,7 @@ class ReaderPageJumpTest {
                     assertSame(dialog, decor)
                     assertTrue(decor.isAttachedToWindow && decor.hasWindowFocus())
                     assertTrue("Hardware keys must reach the actually focused field",
-                        field.config.getOrNull(SemanticsProperties.Focused) == true)
+                        field.isFocused)
                     val time = SystemClock.uptimeMillis()
                     fun event(action: Int) = KeyEvent(time, SystemClock.uptimeMillis(), action,
                         code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
@@ -150,14 +126,14 @@ class ReaderPageJumpTest {
             await("Hardware digit keys did not replace the initially selected page") {
                 var typed = false
                 scenario.onActivity { activity ->
-                    typed = activity.jumpField()?.second?.config?.getOrNull(SemanticsProperties.EditableText)?.text == "215"
+                    typed = activity.jumpField()?.second?.text?.toString() == "215"
                 }
                 typed
             }
             assertEquals("Typing must not navigate before Enter", 0, pages.get())
             key(KeyEvent.KEYCODE_ENTER)
             await("Hardware Enter did not navigate and dismiss Jump") {
-                pages.get() == 1 && destination.get() == 214 && dismissals.get() == 1
+                pages.get() == 1 && destination.get() == 214
             }
             await("Dismissed Jump retained its editable content") {
                 var absent = false
@@ -166,7 +142,7 @@ class ReaderPageJumpTest {
             }
             assertEquals(1, pages.get())
             assertEquals(214, destination.get())
-            assertEquals(1, dismissals.get())
+            scenario.onActivity { chrome.dispose() }
         }
     }
 }

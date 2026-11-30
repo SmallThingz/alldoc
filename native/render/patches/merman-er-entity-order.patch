@@ -1,0 +1,142 @@
+--- a/crates/merman-render/src/er.rs
++++ b/crates/merman-render/src/er.rs
+@@ -34,6 +34,18 @@
+ pub(crate) type ErEntity = merman_model::families::er::ErEntity;
+ pub(crate) type ErRelationship = merman_model::families::er::ErRelationship;
+ pub(crate) type ErSubgraph = merman_model::families::er::ErSubgraph;
++
++// Geometry and Redux palette indices use the same Mermaid insertion order.
++#[inline(never)]
++pub(crate) fn sort_entities_by_insertion_order(entities: &mut [&ErEntity]) {
++    fn key(entity: &ErEntity) -> (Option<usize>, &str) {
++        let id = entity.id.as_str();
++        let counter = id.rsplit_once('-').and_then(|(_, tail)| tail.parse().ok());
++        (counter, id)
++    }
++
++    entities.sort_by(|left, right| key(left).cmp(&key(right)));
++}
+ 
+ // HTML rem resolves against the document root, rather than the SVG's inherited font size.
+ const HTML_DOCUMENT_ROOT_FONT_SIZE_PX: f64 = 16.0;
+@@ -1903,11 +1915,6 @@
+     let rankdir = graph_label.rankdir;
+     g.set_graph(graph_label);
+ 
+-    fn parse_entity_counter_from_id(id: &str) -> Option<usize> {
+-        let (_prefix, tail) = id.rsplit_once('-')?;
+-        tail.parse::<usize>().ok()
+-    }
+-
+     // Groups are first-class compound nodes in Mermaid's ER graph. Keep the source names in the
+     // semantic model and translate entity members to their renderer-facing `entity-*` ids only
+     // at this boundary.
+@@ -1955,11 +1962,7 @@
+ 
+     // Nodes.
+     let mut entities_in_layout_order: Vec<&ErEntity> = model.entities.values().collect();
+-    entities_in_layout_order.sort_by(|a, b| {
+-        let a_key = (parse_entity_counter_from_id(&a.id), a.id.as_str());
+-        let b_key = (parse_entity_counter_from_id(&b.id), b.id.as_str());
+-        a_key.cmp(&b_key)
+-    });
++    sort_entities_by_insertion_order(&mut entities_in_layout_order);
+ 
+     for e in entities_in_layout_order {
+         // Mermaid's `getData()` omits an entity whose source name collides with a subgraph id.
+@@ -2756,12 +2759,7 @@
+         .iter()
+         .filter_map(|(name, entity)| (!subgraph_ids.contains(name.as_str())).then_some(entity))
+         .collect();
+-    entities.sort_by(|left, right| {
+-        fn counter(id: &str) -> Option<usize> {
+-            id.rsplit_once('-')?.1.parse().ok()
+-        }
+-        (counter(&left.id), left.id.as_str()).cmp(&(counter(&right.id), right.id.as_str()))
+-    });
++    sort_entities_by_insertion_order(&mut entities);
+ 
+     let entity_nodes = entities
+         .into_iter()
+@@ -2872,6 +2870,37 @@
+ mod tests {
+     use crate::resources::OperationWorkMeter;
+     use crate::text::{DeterministicTextMeasurer, TextMeasurer, TextMetrics, TextStyle, WrapMode};
++
++    #[test]
++    fn entity_sort_preserves_numeric_suffix_order_and_equal_id_stability() {
++        let entities = [
++            "Z-2", "same-2", "plain", "A-10", "empty-", "bad-x",
++            "overflow-184467440737095516160", "same-2", "A-02", "many-hyphens-2", "Z-0",
++        ].map(|id| super::ErEntity { id: id.to_owned(), ..Default::default() });
++        let mut ordered: Vec<_> = entities.iter().collect();
++        super::sort_entities_by_insertion_order(&mut ordered);
++        let expected = [5, 4, 6, 2, 10, 8, 0, 9, 1, 7, 3];
++        for (entity, index) in ordered.into_iter().zip(expected) {
++            assert!(std::ptr::eq(entity, &entities[index]));
++        }
++    }
++
++    #[test]
++    fn entity_sort_keeps_equal_ids_stable_in_a_large_shuffled_slice() {
++        let ids = ["A-4", "Z-10", "bad-x", "Z-2", "A-04", "plain", "Z-02", "Z-4"];
++        let entities: Vec<_> = (0..97)
++            .map(|index| super::ErEntity {
++                id: ids[(index * 37 % 97) % ids.len()].to_owned(),
++                ..Default::default()
++            })
++            .collect();
++        let mut ordered: Vec<_> = entities.iter().collect();
++        super::sort_entities_by_insertion_order(&mut ordered);
++
++        let expected_ids = ["bad-x", "plain", "Z-02", "Z-2", "A-04", "A-4", "Z-4", "Z-10"];
++        let expected = expected_ids.iter().flat_map(|id| entities.iter().filter(move |entity| entity.id == *id));
++        assert!(ordered.into_iter().map(std::ptr::from_ref).eq(expected.map(std::ptr::from_ref)));
++    }
+ 
+     #[cfg(feature = "layout-elk")]
+     #[test]
+--- a/crates/merman-render/src/er/swimlane.rs
++++ b/crates/merman-render/src/er/swimlane.rs
+@@ -1,7 +1,7 @@
+ //! ER's measured compound graph boundary for the registered Swimlane provider.
+ 
+ use super::{
+-    ErEntity, ErLayoutSettings, ErPreparedLabels, ErPreparedRelationshipLabel, er_layout_bounds,
++    ErLayoutSettings, ErPreparedLabels, ErPreparedRelationshipLabel, er_layout_bounds,
+     er_marker_id, er_subgraph_title_metrics, er_swimlane_title_metrics,
+ };
+ use crate::model::{
+@@ -343,12 +343,7 @@
+         .filter(|(name, _)| !subgraph_by_id.contains_key(name.as_str()))
+         .map(|(_, entity)| entity)
+         .collect::<Vec<_>>();
+-    fn insertion_index(entity: &ErEntity) -> Option<usize> {
+-        entity.id.rsplit_once('-')?.1.parse().ok()
+-    }
+-    entities.sort_by(|left, right| {
+-        (insertion_index(left), left.id.as_str()).cmp(&(insertion_index(right), right.id.as_str()))
+-    });
++    super::sort_entities_by_insertion_order(&mut entities);
+     for entity in entities {
+         let measure = prepared_labels
+             .entity(&entity.id)
+--- a/crates/merman-render/src/svg/parity/er/render.rs
++++ b/crates/merman-render/src/svg/parity/er/render.rs
+@@ -60,15 +60,8 @@
+ fn er_color_indices(
+     model: &merman_model::families::er::ErDiagramModel,
+ ) -> std::collections::HashMap<String, usize> {
+-    fn insertion_index(id: &str) -> Option<usize> {
+-        id.rsplit_once('-')?.1.parse().ok()
+-    }
+-
+     let mut entities: Vec<_> = model.entities.values().collect();
+-    entities.sort_by(|left, right| {
+-        (insertion_index(&left.id), left.id.as_str())
+-            .cmp(&(insertion_index(&right.id), right.id.as_str()))
+-    });
++    crate::er::sort_entities_by_insertion_order(&mut entities);
+     entities
+         .into_iter()
+         .enumerate()

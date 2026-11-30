@@ -1,0 +1,12 @@
+--- a/crates/merman-render/src/svg/parity/cynefin.rs
++++ b/crates/merman-render/src/svg/parity/cynefin.rs
+@@ -88,7 +88,8 @@
+         && !has_typed_theme
+         && config.palette_paint_authority() == PalettePaintAuthority::PropertyInputs
+         && config.get_str("theme").is_none_or(|theme| theme == "default")
+-        && ["themeVariables", "themeCSS", "look", "cynefin"]
++        && !config.has_theme_variable_overrides_except_site_font()
++        && ["themeCSS", "look", "cynefin"]
+             .into_iter().all(|path| !config.config_path_overrides_typed_default(path))
+         && match config.as_value().get("themeCSS") {
+             None | Some(serde_json::Value::Null) => true,

@@ -1,11 +1,11 @@
 <resources>
     <style name="Theme.AllDoc.Base" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">@color/native_default_light_background</item>
     </style>
     <style name="Theme.AllDoc" parent="Theme.AllDoc.Base">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:colorAccent">#425AC8</item>
-        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

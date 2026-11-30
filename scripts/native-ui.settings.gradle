@@ -1,0 +1,56 @@
+import groovy.json.JsonSlurper
+import groovy.io.FileType
+import java.security.MessageDigest
+
+// Every consumer builds the same explicitly recorded library sources.
+def pinFile = new File(settingsDir, 'third_party/native-ui/source.json')
+def pin = new JsonSlurper().parse(pinFile)
+if (pin.schema != 1 || !(pin.files instanceof Map) ||
+    !(pin.base_commit instanceof String) || !(pin.base_commit ==~ /[0-9a-f]{40}/)) {
+    throw new GradleException('Invalid native-ui source pin.')
+}
+def nativeUiDirectory = new File(providers.gradleProperty('nativeUiDir')
+    .orElse(providers.environmentVariable('NATIVE_UI_DIR'))
+    .getOrElse("${System.getProperty('user.home')}/kotlin/native-ui-frozen/${pin.base_commit}"))
+if (!nativeUiDirectory.isAbsolute()) nativeUiDirectory = new File(settingsDir, nativeUiDirectory.path)
+def inputs = [:]
+['build.gradle', 'gradle.properties'].each { name ->
+    inputs[name] = new File(nativeUiDirectory, name)
+}
+// The upstream preBuild verifier is executable build input outside src/.
+['scripts/generate_reverb_brand_plate.py'].each { name ->
+    def entry = new File(nativeUiDirectory, name)
+    if (entry.exists()) inputs[name] = entry
+}
+def sources = new File(nativeUiDirectory, 'src')
+if (!sources.isDirectory()) {
+    throw new GradleException('Missing the pinned Reverb native-ui checkout. See docs/NATIVE_UI.md or set -PnativeUiDir.')
+}
+// Older UI revisions have no exporter; present build-tool sources belong to the same exact pin.
+[sources, new File(nativeUiDirectory, 'scripts/foreground-resource-exporter'),
+ new File(nativeUiDirectory, 'docs/resource-provenance')].findAll { it.exists() }.each { directory ->
+    if (!directory.isDirectory()) {
+        throw new GradleException("Invalid native-ui source directory: ${directory}")
+    }
+    directory.eachFileRecurse(FileType.FILES) { entry ->
+        inputs[nativeUiDirectory.toPath().relativize(entry.toPath()).toString().replace('\\', '/')] = entry
+    }
+}
+if (inputs.keySet() != pin.files.keySet()) {
+    throw new GradleException('native-ui source files changed. Update the reviewed source pin before building; see docs/NATIVE_UI.md.')
+}
+inputs.each { name, entry ->
+    if (!entry.isFile()) throw new GradleException("Missing native-ui input: ${name}")
+    def digest = MessageDigest.getInstance('SHA-256')
+    entry.withInputStream { input ->
+        byte[] buffer = new byte[65536]
+        int count
+        while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count)
+    }
+    if (digest.digest().encodeHex().toString() != pin.files[name]) {
+        throw new GradleException("native-ui input changed: ${name}. Update the reviewed source pin before building; see docs/NATIVE_UI.md.")
+    }
+}
+gradle.ext.alldocNativeUiBaseCommit = pin.base_commit
+include ':native-ui'
+project(':native-ui').projectDir = nativeUiDirectory

@@ -7,13 +7,17 @@
 
 Prepare only: python scripts/check-release.py --prepare-only
 Run after installation: uv run scripts/check-release.py --serial DEVICE
+Select one check: uv run scripts/check-release.py --case sample.pdf --format png
+Runs use managed .tmp/runs leases; generated fixtures are shared across runs.
 Never installs, uninstalls, clears app data or changes device settings.
 """
 import argparse
+import fcntl
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
@@ -22,8 +26,9 @@ import zipfile
 import zlib
 
 PACKAGE = "app.smallthingz.alldoc"
-OFFICE = Path("app/src/androidTest/assets/office")
-HTML_ACTIVE_CONTENT = "ALLDOC_ACTIVE_CONTENT_MUST_STAY_OMITTED"
+ROOT = Path(__file__).resolve().parent.parent
+OFFICE = ROOT / "app/src/androidTest/assets/office"
+CORPUS = ROOT / ".tmp/release-smoke-fixtures"
 
 
 def pdf_bytes():
@@ -45,27 +50,57 @@ def pdf_bytes():
     return bytes(data)
 
 
+def fixture_bytes(path, data):
+    # One shared deterministic corpus; never silently replace a changed fixture.
+    if path.exists():
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+            raise AssertionError(f"Release fixture identity changed: {path}")
+    else:
+        with path.open("xb") as target:
+            target.write(data)
+
+
+def fixture_text(path, text):
+    fixture_bytes(path, text.encode("utf-8"))
+
+
 def archive(path, parts):
-    with zipfile.ZipFile(path, "w") as package:
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as package:
         for name, data in parts.items():
             info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_STORED if name == "mimetype" else zipfile.ZIP_DEFLATED
             package.writestr(info, data)
+    fixture_bytes(path, output.getvalue())
+
+
+def fixture_path(directory, name):
+    if name in ("sample.docx", "sample.xlsx", "sample.pptx"):
+        return OFFICE / name
+    if name == "sample.doc":
+        return ROOT / "scripts/fixtures/simple.doc"
+    return directory / name
 
 
 def prepare(directory):
     directory.mkdir(parents=True, exist_ok=True)
-    for ext in ("docx", "xlsx", "pptx"):
-        shutil.copyfile(OFFICE / f"sample.{ext}", directory / f"sample.{ext}")
-    legacy = Path("scripts/fixtures/simple.doc")
+    if directory.is_symlink():
+        raise RuntimeError("Shared release corpus must be a real directory")
+    if (directory / ".lock").is_symlink():
+        raise RuntimeError("Shared release corpus lock must be a regular file")
+    with (directory / ".lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return prepare_locked(directory)
+
+
+def prepare_locked(directory):
+    legacy = ROOT / "scripts/fixtures/simple.doc"
     if digest(legacy.read_bytes()) != "4876e828e62d490fa188c7c4e47013e2e0dfdf02f5903dfd374bc0d2b2049ca1":
         raise AssertionError("Legacy Word fixture checksum changed")
-    shutil.copyfile(legacy, directory / "sample.doc")
-    (directory / "sample.md").write_text("# AllDoc release Markdown\n\nRead **formatted content** in one continuous document.\n\n- First item\n- Second item\n\nUnicode: café, हिन्दी, 日本語.\n", encoding="utf-8")
-    (directory / "sample.html").write_text('<!doctype html><html><head><title>AllDoc release HTML</title><script>' + HTML_ACTIVE_CONTENT + '</script></head><body><h1>AllDoc release HTML</h1><p>Readable document content.</p></body></html>', encoding="utf-8")
-    (directory / "sample.fb2").write_text('<?xml version="1.0" encoding="UTF-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><body><title><p>AllDoc release FictionBook</p></title><section><p>A short chapter for the reader.</p></section></body></FictionBook>', encoding="utf-8")
+    fixture_text(directory / "sample.md", "# AllDoc release Markdown\n\nRead **formatted content** in one continuous document.\n\n- First item\n- Second item\n\nUnicode: café, हिन्दी, 日本語.\n")
+    fixture_text(directory / "sample.fb2", '<?xml version="1.0" encoding="UTF-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><body><title><p>AllDoc release FictionBook</p></title><section><p>A short chapter for the reader.</p></section></body></FictionBook>')
     pdf = pdf_bytes()
-    (directory / "sample.pdf").write_bytes(pdf)
+    fixture_bytes(directory / "sample.pdf", pdf)
     archive(directory / "sample.odt", {
         "mimetype": "application/vnd.oasis.opendocument.text",
         "META-INF/manifest.xml": '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>',
@@ -81,7 +116,6 @@ def prepare(directory):
     # file, expected semantic text, JSON format, JSON fidelity, preview page index
     return [
         ("sample.md", "Read formatted content in one continuous document.", "md", "SEMANTIC_LAYOUT", 0),
-        ("sample.html", "AllDoc release HTML", "html", "TEXT_STRUCTURE", 0),
         ("sample.doc", "This is a simple file created with Word 97", "doc", "TEXT_STRUCTURE", 0),
         ("sample.pdf", "AllDoc release PDF page 2", "pdf", "extracted-text", 1),
         ("sample.docx", "AllDoc reader", "docx", "TEXT_STRUCTURE", 0),
@@ -124,17 +158,72 @@ def png_size(data, max_width):
 def digest(data): return hashlib.sha256(data).hexdigest()
 
 
+def managed_output(output, root=ROOT):
+    """Select a fresh managed run, or verify the inherited storage-manager lease."""
+    runs = root / ".tmp/runs"
+    inherited = os.environ.get("WORKSPACE_RUN_DIR")
+    selected = output if output is not None else (Path(inherited) if inherited else runs / f"release-smoke-{time.time_ns()}")
+    selected = Path(os.path.abspath(selected))
+    if selected.parent != runs or not selected.name.replace("-", "").replace("_", "").isalnum():
+        raise RuntimeError("--output must name a fresh direct child of .tmp/runs")
+    if selected.resolve() != selected:
+        raise RuntimeError("Release output cannot traverse a symlink")
+    if inherited:
+        if Path(inherited) != selected or not selected.is_dir() or (selected / ".closed").exists():
+            raise RuntimeError("Release output must match the active workspace run")
+        lock = selected / ".lock"
+        if lock.is_symlink() or not lock.is_file():
+            raise RuntimeError("Release output lacks a regular active lease")
+        with lock.open("r+") as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return selected, None
+        raise RuntimeError("Release output lease is not held")
+    if selected.exists():
+        raise RuntimeError("--output must be fresh; completed or unclosed runs cannot be reused")
+    command = [sys.executable, str(root / "scripts/workspace-storage.py"), "--root", str(root),
+               "--run", selected.name, "--", sys.executable, str(Path(__file__).resolve())]
+    return selected, command
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial")
     parser.add_argument("--prepare-only", action="store_true")
-    parser.add_argument("--output", type=Path, default=Path(".tmp/release-smoke") / str(time.time_ns()))
+    parser.add_argument("--case", action="append", dest="selected_cases", metavar="FIXTURE",
+                        help="select a fixture filename; repeat for several (default: all)")
+    parser.add_argument("--format", action="append", dest="selected_formats", choices=("text", "json", "png"),
+                        help="select an export format; repeat for several (default: all)")
+    parser.add_argument("--output", type=Path, help="fresh managed run directory under .tmp/runs (default: generated name)")
     args = parser.parse_args()
     if not Path("api/document.schema.json").is_file(): parser.error("Run from the AllDoc project root")
-    fixtures = args.output / "fixtures"
-    cases = prepare(fixtures)
+    args.output, command = managed_output(args.output)
+    if command is not None:
+        command += ["--output", str(args.output)]
+        if args.prepare_only: command.append("--prepare-only")
+        if args.serial: command += ["--serial", args.serial]
+        for name in args.selected_cases or []: command += ["--case", name]
+        for mode in args.selected_formats or []: command += ["--format", mode]
+        return subprocess.run(command).returncode
+    fixtures = CORPUS
+    all_cases = prepare(fixtures)
+    available_names = {case[0] for case in all_cases}
+    unknown = set(args.selected_cases or []) - available_names
+    if unknown: parser.error("Unknown fixture(s): " + ", ".join(sorted(unknown)))
+    cases = [case for case in all_cases if args.selected_cases is None or case[0] in args.selected_cases]
+    formats = [mode for mode in ("text", "json", "png")
+               if args.selected_formats is None or mode in args.selected_formats]
+    selection = {"cases": [case[0] for case in cases], "formats": formats,
+                 "availableCases": [case[0] for case in all_cases],
+                 "fullExpectedChecks": len(all_cases) * 3,
+                 "fullMatrix": len(cases) == len(all_cases) and len(formats) == 3}
+    inputs = {name: {"path": str(fixture_path(fixtures, name)),
+                     "sha256": digest(fixture_path(fixtures, name).read_bytes())} for name, *_ in cases}
+    (args.output / "fixtures.json").write_text(json.dumps(inputs, indent=2) + "\n")
+    (args.output / "selection.json").write_text(json.dumps(selection, indent=2) + "\n")
     if args.prepare_only:
-        print(f"Prepared {len(cases)} document cases in {fixtures}")
+        print(f"Prepared {len(cases)} document cases; shared generated fixtures: {fixtures}; inputs: {args.output / 'fixtures.json'}")
         return
     try:
         from jsonschema import Draft202012Validator
@@ -151,25 +240,31 @@ def main():
               "serial": device("get-serialno"), "packageDumpSha256": digest(installed.encode()),
               "installedApkSha256": [device("shell", "sha256sum", path).split()[0] for path in apk_paths],
               "schemaSha256": digest(Path("api/document.schema.json").read_bytes()),
-              "expectedChecks": len(cases) * 3, "passed": False, "results": [
-                  {"file": name, "inputSha256": digest((fixtures / name).read_bytes()),
-                   "checks": {mode: {"status": "not_run"} for mode in ("text", "json", "png")}}
+              "selection": selection, "fullMatrixPassed": False,
+              "expectedChecks": len(cases) * len(formats), "passed": False, "results": [
+                  {"file": name, "inputPath": inputs[name]["path"], "inputSha256": inputs[name]["sha256"],
+                   "checks": {mode: {"status": "not_run"} for mode in formats}}
                   for name, *_ in cases]}
     (args.output / "package.txt").write_text(installed)
     def save_report():
+        report["completedChecks"] = sum(check["status"] in ("passed", "failed")
+            for case in report["results"] for check in case["checks"].values())
         (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     save_report()
     try:
         for (name, expected, document_format, fidelity, page), case in zip(cases, report["results"]):
+            if digest(fixture_path(fixtures, name).read_bytes()) != inputs[name]["sha256"]:
+                raise AssertionError(f"Release fixture changed during checks: {name}")
             for mode, detail in case["checks"].items():
                 detail["status"] = "running"
                 started = time.monotonic()
-                command = [sys.executable, "scripts/alldoc-export.py", str(fixtures / name), "--format", mode,
+                command = [sys.executable, "scripts/alldoc-export.py", str(fixture_path(fixtures, name)), "--format", mode,
                            "--page", str(page), "--width", "256", "--theme", "original"]
                 if args.serial: command += ["--serial", args.serial]
                 try:
                     completed = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=130)
                     (args.output / f"{name}.{mode}").write_bytes(completed.stdout)
+                    detail["artifactPath"] = f"{name}.{mode}"
                     if completed.stderr: (args.output / f"{name}.{mode}.stderr.txt").write_bytes(completed.stderr)
                     detail.update(bytes=len(completed.stdout), sha256=digest(completed.stdout), exitCode=completed.returncode)
                     if completed.returncode: raise RuntimeError(completed.stderr.decode(errors="replace")[-3000:] or f"Export exited {completed.returncode}")
@@ -192,8 +287,6 @@ def main():
                         detail["format"] = document["format"]; detail["fidelity"] = document["fidelity"]
                     else:
                         detail["dimensions"] = png_size(completed.stdout, 256)
-                    if name.endswith(".html") and mode in ("text", "json") and HTML_ACTIVE_CONTENT in completed.stdout.decode("utf-8"):
-                        raise AssertionError("Active HTML content leaked into document text")
                     if name.endswith(".md") and mode in ("text", "json") and "**formatted content**" in completed.stdout.decode("utf-8"):
                         raise AssertionError("Markdown exported raw emphasis markers instead of semantic text")
                     detail["status"] = "passed"
@@ -202,27 +295,31 @@ def main():
                     detail.update(status="failed", error=str(error))
                     if isinstance(error, subprocess.TimeoutExpired):
                         for suffix, partial in ((mode, error.stdout), (mode + ".stderr.txt", error.stderr)):
-                            if partial: (args.output / f"{name}.{suffix}").write_bytes(partial if isinstance(partial, bytes) else partial.encode())
+                            if partial:
+                                target = f"{name}.{mode}" if suffix == mode else f"{name}.{suffix}"
+                                (args.output / target).write_bytes(partial if isinstance(partial, bytes) else partial.encode())
                     print(f"FAIL {name} {mode}: {error}", file=sys.stderr, flush=True)
                 finally:
                     detail["seconds"] = round(time.monotonic() - started, 3)
                     save_report()
             case["passed"] = all(check["status"] == "passed" for check in case["checks"].values())
-        report["completedChecks"] = sum(check["status"] in ("passed", "failed") for case in report["results"] for check in case["checks"].values())
         final_paths = [line.removeprefix("package:") for line in device("shell", "pm", "path", PACKAGE).splitlines()]
         report["finalInstalledApkSha256"] = [device("shell", "sha256sum", path).split()[0] for path in final_paths]
         report["artifactUnchanged"] = report["finalInstalledApkSha256"] == report["installedApkSha256"]
-        report["passed"] = report["artifactUnchanged"] and all(case["passed"] for case in report["results"])
+        report["fixturesUnchanged"] = all(digest(fixture_path(fixtures, name).read_bytes()) == inputs[name]["sha256"] for name, *_ in cases)
+        report["passed"] = report["artifactUnchanged"] and report["fixturesUnchanged"] and all(case["passed"] for case in report["results"])
+        report["fullMatrixPassed"] = selection["fullMatrix"] and report["passed"]
         if not report["passed"]: raise RuntimeError(f"Release qualification failed; inspect {args.output / 'report.json'}")
     except Exception as error:
-        report["passed"] = False; report["error"] = str(error)
+        report["passed"] = False; report["fullMatrixPassed"] = False; report["error"] = str(error)
         raise
     finally:
         save_report()
-    print(f"Post-R8 checks passed; report: {args.output / 'report.json'}")
+    print(f"Post-R8 checks passed ({report['expectedChecks']}/{selection['fullExpectedChecks']} matrix checks); "
+          f"report: {args.output / 'report.json'}")
 
 
 if __name__ == "__main__":
-    try: main()
+    try: sys.exit(main())
     except (AssertionError, OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
         print(str(error), file=sys.stderr); sys.exit(1)

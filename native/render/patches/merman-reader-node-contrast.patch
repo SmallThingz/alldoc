@@ -1,0 +1,228 @@
+--- a/crates/merman-render/src/environment.rs
++++ b/crates/merman-render/src/environment.rs
+@@ -1763,6 +1763,7 @@
+ pub struct RenderEnvironment {
+     text_measurement: TextMeasurementPolicy,
+     white_raster_background: bool,
++    reader_node_contrast: bool,
+     #[cfg(feature = "diagram-pie")]
+     pie_selection: Option<Arc<OnceLock<crate::model::PieSelectionPaint>>>,
+     #[cfg(feature = "diagram-mindmap")]
+@@ -1812,6 +1813,7 @@
+         Self {
+             text_measurement: TextMeasurementPolicy::deterministic(),
+             white_raster_background: false,
++            reader_node_contrast: false,
+             #[cfg(feature = "diagram-pie")]
+             pie_selection: None,
+             #[cfg(feature = "diagram-mindmap")]
+@@ -1851,6 +1853,12 @@
+     #[cfg(feature="diagram-mindmap")]
+     pub fn with_mindmap_selection(mut self, target: Arc<crate::model::mindmap_witness::MindmapSelectionWitness>) -> Self {
+         self.mindmap_selection = Some(target); self
++    }
++
++    /// Opts the reader into contrast correction for generated Flowchart node label paint.
++    pub fn with_reader_node_contrast(mut self) -> Self {
++        self.reader_node_contrast = true;
++        self
+     }
+ 
+     /// Records the caller's opaque white raster backdrop for generated paint decisions.
+@@ -2112,6 +2120,7 @@
+         Ok(RenderSession {
+             text_measurement: self.text_measurement.clone(),
+             white_raster_background: self.white_raster_background,
++            reader_node_contrast: self.reader_node_contrast,
+             #[cfg(feature = "diagram-pie")]
+             pie_selection: self.pie_selection.clone(),
+             #[cfg(feature = "diagram-mindmap")]
+@@ -2254,6 +2263,7 @@
+     text_measurement: TextMeasurementPolicy,
+     #[cfg_attr(not(any(feature = "diagram-treemap", feature = "diagram-pie")), allow(dead_code))]
+     white_raster_background: bool,
++    reader_node_contrast: bool,
+     #[cfg(feature = "diagram-pie")]
+     pie_selection: Option<Arc<OnceLock<crate::model::PieSelectionPaint>>>,
+     #[cfg(feature = "diagram-mindmap")]
+@@ -2274,6 +2284,10 @@
+ }
+ 
+ impl RenderSession {
++    pub(crate) fn reader_node_contrast(&self) -> bool {
++        self.reader_node_contrast
++    }
++
+     #[cfg(feature="diagram-mindmap")]
+     pub(crate) fn mindmap_selection(&self) -> Option<&crate::model::mindmap_witness::MindmapSelectionWitness> { self.mindmap_selection.as_deref() }
+     #[cfg(feature = "diagram-pie")]
+--- a/crates/merman/src/render/environment.rs
++++ b/crates/merman/src/render/environment.rs
+@@ -228,6 +228,12 @@
+         self
+     }
+ 
++    /// Corrects low-contrast generated Flowchart node labels for a reader surface.
++    pub fn with_reader_node_contrast(mut self) -> Self {
++        self.backend = self.backend.with_reader_node_contrast();
++        self
++    }
++
+     /// Sets the host-owned ceiling for resources used while materializing a compiled theme.
+     ///
+     /// Session creation intersects this ceiling with the restriction captured by the theme
+--- a/crates/merman-render/src/svg/parity/flowchart/types.rs
++++ b/crates/merman-render/src/svg/parity/flowchart/types.rs
+@@ -26,6 +26,7 @@
+ }
+ 
+ pub(in crate::svg::parity) struct FlowchartRenderCtx<'a> {
++    pub(in crate::svg::parity::flowchart) reader_label_style: Option<&'static str>,
+     pub(in crate::svg::parity::flowchart) prepared_nodes:
+         &'a super::node_inventory::FlowchartPreparedNodes,
+     pub(in crate::svg::parity::flowchart) label_effects:
+--- a/crates/merman-render/src/svg/parity/flowchart/paint.rs
++++ b/crates/merman-render/src/svg/parity/flowchart/paint.rs
+@@ -233,7 +233,20 @@
+     let flowchart_edge_trace = options.debug.flowchart_edge_trace();
+     let checkpoint_emit = || options.checkpoint_emit();
+     let text_surface_paint = &prepared_theme.text_surface;
++    // Palette selection supplies defaults. Only an actual authored paint assignment owns ink.
++    let reader_label_style = (options.family.session().reader_node_contrast()
++        && options.family_id() == crate::DiagramFamilyId::FLOWCHART
++        && options.resolved_theme().is_none()
++        && !prepared_theme.compatibility.look.is_hand_drawn()
++        && model.class_defs.is_empty()
++        && !["themeCSS", "themeVariables.nodeTextColor", "themeVariables.primaryTextColor",
++             "themeVariables.textColor", "themeVariables.dropShadow"]
++            .iter().any(|path| effective_config.config_path_overrides_typed_default(path)))
++        .then(|| super::step::reader_label_style(&prepared_theme.compatibility.main_bkg,
++                                                &prepared_theme.compatibility.node_text_color))
++        .flatten();
+     let mut ctx = FlowchartRenderCtx {
++        reader_label_style,
+         prepared_nodes,
+         edges_by_key: edge_order
+             .iter()
+--- a/crates/merman-render/src/svg/parity/flowchart/step.rs
++++ b/crates/merman-render/src/svg/parity/flowchart/step.rs
+@@ -328,6 +328,21 @@
+         }
+     }
+     best
++}
++
++/// Reader adaptation only handles opaque CSS hex paints. Parse failures, alpha and
++/// document-dependent colors leave the original emitted paint in place.
++pub(super) fn reader_label_style(shell: &str, ink: &str) -> Option<&'static str> {
++    let opaque_hex = |value: &str| value.strip_prefix('#').is_some_and(|s|
++        matches!(s.len(), 3 | 6) && s.bytes().all(|b| b.is_ascii_hexdigit()));
++    if !opaque_hex(shell) || !opaque_hex(ink) || contrast(shell, ink) >= 4.5 {
++        return None;
++    }
++    Some(if contrast(shell, "#000") >= contrast(shell, "#fff") {
++        "fill:#000;color:#000"
++    } else {
++        "fill:#fff;color:#fff"
++    })
+ }
+ 
+ struct Badge {
+--- a/crates/merman-render/src/svg/parity/flowchart/render/node/label.rs
++++ b/crates/merman-render/src/svg/parity/flowchart/render/node/label.rs
+@@ -274,6 +274,18 @@
+     details: &mut FlowchartRenderDetails,
+     close_node_wrapper: bool,
+ ) -> super::emission::FlowchartNodeLabelEmissionReceipt {
++    // Both standard rectangle writers paint the native rect from mainBkg. Other
++    // shapes, source styles and subgraph terminals can supply different backgrounds.
++    let reader_style = ctx.reader_label_style.filter(|_| {
++        !common.wrapped_in_a && common.node_classes.is_empty() && common.node_styles.is_empty()
++            && !ctx.subgraphs_by_id.contains_key(common.node_id)
++            && common.fill_color == ctx.compatibility.main_bkg
++            && common.label_emission.typed_label_fill.is_none()
++            && matches!(crate::flowchart::FlowchartShape::resolve(common.shape),
++                        Ok(crate::flowchart::FlowchartShape::Process | crate::flowchart::FlowchartShape::RoundedRectangle))
++            && label.label_type != "markdown"
++            && !label.text.contains("$$")
++    });
+     let node_text_style = common.label_emission.text_style(ctx);
+     let wrapping_width =
+         crate::flowchart::bpmn::wrapping_width(Some(common.shape), ctx.wrapping_width);
+@@ -459,7 +471,8 @@
+                     .as_ref()
+                     .expect("non-Markdown SVG labels are prepared before emission"),
+                 true,
+-                typed_label_fill_style.as_deref(),
++                typed_label_fill_style.as_deref().or_else(||
++                    reader_style.filter(|_| !label.text.contains('<'))),
+             );
+         }
+         if label_effect_emitted {
+@@ -513,7 +526,15 @@
+         let final_style = common
+             .label_emission
+             .final_style(ctx, &node_text_style, None);
+-        let span_style_attr = OptionalStyleXmlAttr(final_style.as_str());
++        // Verify the actual emitted XHTML is an unstyled text run. A rich child
++        // may paint its own foreground or backing. Keep the outer SVG group and
++        // all layout/measurement and selection inputs unchanged.
++        let span_style = reader_style.filter(|_| {
++            final_style.is_empty() && !label_html.strip_prefix("<p>")
++                .and_then(|s| s.strip_suffix("</p>"))
++                .unwrap_or(label_html.as_ref()).contains('<')
++        }).unwrap_or(final_style.as_str());
++        let span_style_attr = OptionalStyleXmlAttr(span_style);
+         let is_math_html_label = ctx.node_wrap_mode == crate::text::WrapMode::HtmlLike
+             && label.text.contains("$$")
+             && (matches!(
+--- a/crates/merman-render/src/family/tests/mod.rs
++++ b/crates/merman-render/src/family/tests/mod.rs
+@@ -9272,6 +9272,47 @@
+             target: ThemeTarget::Node,
+         }]
+     );
++}
++
++#[test]
++fn reader_node_contrast_paints_both_rectangle_terminals_without_replacing_source_ink() {
++    use crate::environment::RenderEnvironment;
++
++    let source = "%%{init: {\"theme\":\"redux-color\",\"themeVariables\":{\"darkMode\":true}}}%%\n\
++                  flowchart LR\n A[Start] --> B(Rounded) --> C[Custom]\n style C color:#783456,fill:#182832\n";
++    for html in [false, true] {
++        let engine = MermaidEngine::new().with_site_config(
++            merman_core::presentation::SourcePresentationConfig::from_value(
++                json!({"htmlLabels": html, "flowchart": {"htmlLabels": html}}),
++            ),
++        );
++        let diagram = engine.parse_diagram_for_render_model_sync(source, ParseOptions::strict())
++            .unwrap().unwrap().into_presentation();
++        for reader in [false, true] {
++            let env = RenderEnvironment::deterministic();
++            let env = if reader { env.with_reader_node_contrast() } else { env };
++            let session = env.begin_session().unwrap();
++            let rendered = prepare(&diagram, &LayoutOptions::default(), session).unwrap()
++                .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default()).unwrap();
++            let document = crate::xml_dom::Document::parse(rendered.svg()).unwrap();
++            for id in ["A", "B", "C"] {
++                let owner = document.descendants().find(|n| n.attribute("data-id") == Some(id)
++                    && n.attribute("data-et") == Some("node")).unwrap();
++                assert!(owner.children().any(|n| n.has_tag_name("rect")));
++                let label = owner.children().find(|n| n.attribute("class") == Some("label")).unwrap();
++                let glyph = label.descendants().find(|n| n.is_element()
++                    && n.tag_name().name() == if html { "span" } else { "text" }).unwrap();
++                let style = glyph.attribute("style").unwrap_or("");
++                assert_eq!(style.contains("fill:#000;color:#000"), reader && id != "C");
++                if id == "C" {
++                    assert!(label.descendants().filter_map(|n| n.attribute("style"))
++                        .any(|s| s.contains("#783456")));
++                } else {
++                    assert!(!label.attribute("style").unwrap_or("").contains("fill:"));
++                }
++            }
++        }
++    }
+ }
+ 
+ #[test]

@@ -1,6 +1,5 @@
 package app.smallthingz.alldoc.ui
 
-import androidx.compose.ui.unit.IntSize
 import app.smallthingz.alldoc.engine.SheetGeometry
 import app.smallthingz.alldoc.engine.SheetInfo
 import app.smallthingz.alldoc.engine.SheetViewport
@@ -96,7 +95,7 @@ class ReaderWorksheetMathTest {
 
     @Test fun visibleExportsExcludeOverscanAndKeepDocumentExtentWhenDownsampled() {
         val pose = SheetPosition(3, 500.125, 1000.25, 1.75f)
-        for (size in listOf(IntSize(320, 240), IntSize(1080, 1920), IntSize(3840, 2160))) {
+        for (size in listOf(WorksheetPixelSize(320, 240), WorksheetPixelSize(1080, 1920), WorksheetPixelSize(3840, 2160))) {
             val density = 1.375
             val visible = requireNotNull(worksheetVisibleViewport(pose, size, density))
             val request = worksheetRequest(pose, size.width.toDouble(), size.height.toDouble(), density)
@@ -109,11 +108,11 @@ class ReaderWorksheetMathTest {
             assertTrue(request.width / request.scale + 1.0 / visible.scale >= visible.width / visible.scale)
             assertTrue(request.height / request.scale + 1.0 / visible.scale >= visible.height / visible.scale)
         }
-        val rotated = requireNotNull(worksheetVisibleViewport(pose, IntSize(2160, 3840), 1.375))
+        val rotated = requireNotNull(worksheetVisibleViewport(pose, WorksheetPixelSize(2160, 3840), 1.375))
         assertEquals(1575, rotated.width); assertEquals(2800, rotated.height)
-        assertNull(worksheetVisibleViewport(pose, IntSize.Zero, 1.375))
-        assertNull(worksheetVisibleViewport(pose, IntSize(1080, 0), 1.375))
-        assertNull(worksheetVisibleViewport(pose, IntSize(1080, 1920), Double.NaN))
+        assertNull(worksheetVisibleViewport(pose, WorksheetPixelSize.Zero, 1.375))
+        assertNull(worksheetVisibleViewport(pose, WorksheetPixelSize(1080, 0), 1.375))
+        assertNull(worksheetVisibleViewport(pose, WorksheetPixelSize(1080, 1920), Double.NaN))
     }
 
     @Test fun farWorksheetCoordinatesKeepSubpixelPanPrecision() {

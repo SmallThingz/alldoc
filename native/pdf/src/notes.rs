@@ -27,12 +27,21 @@ fn text(
     truncated: &mut bool,
 ) -> Option<String> {
     let value = doc.dereference(node.get(key).ok()?).ok()?.1;
-    if value.as_str().ok()?.len() > MAX_FIELD {
+    let encoded = value.as_str().ok()?;
+    if encoded.len() > MAX_FIELD {
         *truncated = true;
         return None;
     }
-    let decoded = lopdf::decode_text_string(value).ok()?;
-    let decoded = decoded.trim_start_matches('\u{feff}').trim();
+    let mut decoded = lopdf::decode_text_string(value).ok()?;
+    let decoded = if key == b"Contents" {
+        // The decoder removes only the encoded BOM. Further U+FEFF and whitespace
+        // belong to the note, including HT/LF/CR in PDFDocEncoding.
+        decoded.as_str()
+    } else {
+        // Author names are single-line labels regardless of the source encoding.
+        decoded.retain(|character| !matches!(character, '\t' | '\n' | '\r'));
+        decoded.trim_start_matches('\u{feff}').trim()
+    };
     let mut end = decoded.len().min(limit);
     while !decoded.is_char_boundary(end) {
         end -= 1;
@@ -163,7 +172,7 @@ mod tests {
             notes.entries,
             vec![
                 Entry {
-                    text: "Check 😀\nSecond line".into(),
+                    text: "  Check 😀\nSecond line  ".into(),
                     author: "माया".into(),
                     kind: "comment",
                     page: 0
@@ -174,8 +183,111 @@ mod tests {
                     kind: "highlight",
                     page: 0
                 },
+                Entry {
+                    text: " ".into(),
+                    author: "माया".into(),
+                    kind: "comment",
+                    page: 0
+                },
             ]
         );
+    }
+
+    #[test]
+    fn contents_preserve_edges_and_authored_feff_after_only_the_encoding_marker() {
+        let utf16 = |value: &str| -> Object {
+            let bytes = [0xfe, 0xff].into_iter()
+                .chain(value.encode_utf16().flat_map(u16::to_be_bytes)).collect::<Vec<_>>();
+            Object::String(bytes, lopdf::StringFormat::Hexadecimal)
+        };
+        let utf8 = |value: &str| -> Object {
+            let bytes = [0xef, 0xbb, 0xbf].into_iter()
+                .chain(value.as_bytes().iter().copied()).collect::<Vec<_>>();
+            Object::String(bytes, lopdf::StringFormat::Hexadecimal)
+        };
+        for body in ["    if flag:\n        execute()\n", "\t \r\n", "\u{feff}\u{feff}Authored\u{feff}", ""] {
+            let mut encodings = vec![utf16(body), utf8(body)];
+            if body.is_ascii() { encodings.push(Object::string_literal(body)); }
+            for contents in encodings {
+                let notes = read(&document(vec![dictionary! {
+                    "Subtype"=>"Text", "Contents"=>contents, "T"=>lopdf::text_string("  Author  ")
+                }.into()]));
+                assert!(!notes.truncated);
+                if body.is_empty() {
+                    assert!(notes.entries.is_empty());
+                } else {
+                    assert_eq!(notes.entries, vec![Entry {
+                        text: body.into(), author: "Author".into(), kind: "comment", page: 0,
+                    }]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn contents_byte_limit_counts_authored_whitespace_without_splitting_unicode() {
+        for suffix in ["", " ", "\t", "\r", "\n", "😀"] {
+            let body = "x".repeat(MAX_NOTE) + suffix;
+            let notes = read(&document(vec![dictionary! {
+                "Subtype"=>"Text", "Contents"=>lopdf::text_string(&body)
+            }.into()]));
+            assert_eq!(notes.entries[0].text, "x".repeat(MAX_NOTE));
+            assert_eq!(notes.truncated, !suffix.is_empty());
+        }
+        let prefix = "x".repeat(MAX_NOTE - 1);
+        let body = prefix.clone() + "😀\t";
+        let notes = read(&document(vec![dictionary! {
+            "Subtype"=>"Text", "Contents"=>lopdf::text_string(&body)
+        }.into()]));
+        assert_eq!(notes.entries[0].text, prefix);
+        assert!(notes.truncated);
+    }
+
+    #[test]
+    fn pdf_doc_contents_preserve_controls_without_reinterpreting_high_bytes_or_authors() {
+        let ascii = " \tA\n\rB\t ";
+        assert_eq!(lopdf::text_string(ascii).as_str().unwrap(), ascii.as_bytes());
+        let encoded = vec![b' ', b'\t', 0x80, 0xa0, b'\n', 0xfe, 0xff, b'\r',
+            0xef, 0xbb, 0xbf, b'\t', 0x00, 0x01, 0x0c, 0x7f, 0x9f, b' '];
+        let note = dictionary! {
+            "Subtype"=>"Text", "Contents"=>Object::string_literal(encoded),
+            "T"=>Object::string_literal(b" A\tB\nC\rD ".to_vec())
+        };
+        let notes = read(&document(vec![note.into()]));
+        assert_eq!(notes.entries, vec![Entry {
+            text: " \t•€\nþÿ\rï»¿\t ".into(), author: "ABCD".into(), kind: "comment", page: 0,
+        }]);
+        assert!(!notes.truncated);
+    }
+
+    #[test]
+    fn malformed_whole_string_bom_encodings_are_still_skipped() {
+        for encoded in [vec![0xef, 0xbb, 0xbf, 0xff, b'\n'], vec![0xfe, 0xff, 0xd8, 0x00, 0x00, 0x0a]] {
+            let notes = read(&document(vec![dictionary! {
+                "Subtype"=>"Text", "Contents"=>Object::string_literal(encoded)
+            }.into()]));
+            assert!(notes.entries.is_empty());
+            assert!(!notes.truncated);
+        }
+    }
+
+    #[test]
+    fn author_labels_drop_layout_controls_consistently_across_text_encodings() {
+        let author = " A\tB\nC\rD ";
+        let utf16 = [0xfe, 0xff].into_iter()
+            .chain(author.encode_utf16().flat_map(u16::to_be_bytes)).collect::<Vec<_>>();
+        let utf8 = [0xef, 0xbb, 0xbf].into_iter()
+            .chain(author.as_bytes().iter().copied()).collect::<Vec<_>>();
+        for author in [author.as_bytes().to_vec(), utf16, utf8] {
+            let notes = read(&document(vec![dictionary! {
+                "Subtype"=>"Text", "Contents"=>Object::string_literal("\t A\nB\r "),
+                "T"=>Object::String(author, lopdf::StringFormat::Hexadecimal)
+            }.into()]));
+            assert_eq!(notes.entries, vec![Entry {
+                text: "\t A\nB\r ".into(), author: "ABCD".into(), kind: "comment", page: 0,
+            }]);
+            assert!(!notes.truncated);
+        }
     }
 
     #[test]

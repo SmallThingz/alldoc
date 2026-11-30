@@ -29,12 +29,40 @@ fn alpha_only(doc: &Document, state: &Dictionary) -> bool {
         _ => false,
     })
 }
+// The current path is not graphics state: q/Q must never save, restore or clear it.
+// Only an uninterrupted single re may become a clipping candidate.
+#[derive(Clone, Copy)]
+enum Path {
+    Empty,
+    Rectangle([f64; 4]),
+    Other,
+}
+fn path_rectangle(matrix: [f64; 6], values: [f64; 4]) -> Option<[f64; 4]> {
+    let [a,b,c,d,e,f] = matrix;
+    if !((b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0) ||
+        (a == 0.0 && d == 0.0 && b != 0.0 && c != 0.0)) { return None; }
+    let [x,y,w,h] = values;
+    if w == 0.0 || h == 0.0 { return None; }
+    // re takes x/y/width/height, unlike MediaBox's two corners. Freeze the CTM now,
+    // not when a later clipping operator consumes the path.
+    let points = [[x,y], [x+w,y], [x,y+h], [x+w,y+h]];
+    let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for [x,y] in points {
+        let px = a*x + c*y + e; let py = b*x + d*y + f;
+        if !px.is_finite() || !py.is_finite() { return None; }
+        bounds[0] = bounds[0].min(px); bounds[1] = bounds[1].min(py);
+        bounds[2] = bounds[2].max(px); bounds[3] = bounds[3].max(py);
+    }
+    (bounds[0] < bounds[2] && bounds[1] < bounds[3]).then_some(bounds)
+}
 struct Placement {
     matrix: [f64; 6],
     alpha: f64,
     stack: Vec<([f64; 6], f64)>,
     rectangles: Vec<[f64; 4]>,
     text: bool,
+    path: Path,
+    clip_pending: bool,
 }
 impl Proof<'_> {
     pub(super) fn image_regions(&mut self, id: ObjectId) -> Option<Vec<[f64; 4]>> {
@@ -81,9 +109,9 @@ impl Proof<'_> {
             }
         }
         let xobjects = resolved(doc, resources.get(b"XObject").ok()?)?.as_dict().ok()?;
-        let mut placement = Placement { matrix: [1.0,0.0,0.0,1.0,0.0,0.0], alpha: 1.0, stack: Vec::new(), rectangles: Vec::new(), text: false };
+        let mut placement = Placement { matrix: [1.0,0.0,0.0,1.0,0.0,0.0], alpha: 1.0, stack: Vec::new(), rectangles: Vec::new(), text: false, path: Path::Empty, clip_pending: false };
         self.placed_content(page.get(b"Contents").ok()?, xobjects, states, media, &mut placement, 0)?;
-        if !placement.stack.is_empty() || placement.text { return None; }
+        if !placement.stack.is_empty() || placement.text || placement.clip_pending { return None; }
         Some(placement.rectangles)
     }
     fn placed_content(&mut self, value: &Object, images: &Dictionary, states: Option<&Dictionary>, media: [f64;4], state: &mut Placement, depth: usize) -> Option<()> {
@@ -91,7 +119,40 @@ impl Proof<'_> {
         match resolved(self.doc, value)? {
             Object::Array(parts) => { for part in parts { self.placed_content(part, images, states, media, state, depth + 1)?; } },
             Object::Stream(stream) => for op in self.operations(stream)? {
+                // W/W* takes effect when the path ends. This proof admits only its immediate
+                // nonpainting n consumer, including when the two operations span streams.
+                if state.clip_pending {
+                    if op.operator != "n" || !op.operands.is_empty() { return None; }
+                    state.clip_pending = false;
+                    state.path = Path::Empty;
+                    continue;
+                }
+                if matches!(state.path, Path::Rectangle(_)) && !matches!(op.operator.as_str(), "W" | "W*") {
+                    state.path = Path::Other;
+                }
                 match op.operator.as_str() {
+                    "re" if !state.text && op.operands.len() == 4 => {
+                        let values = [number(&op.operands[0])?, number(&op.operands[1])?,
+                            number(&op.operands[2])?, number(&op.operands[3])?];
+                        state.path = if matches!(state.path, Path::Empty) {
+                            path_rectangle(state.matrix, values).map(Path::Rectangle).unwrap_or(Path::Other)
+                        } else { Path::Other };
+                    },
+                    "m" | "l" | "c" | "v" | "y" | "h" if !state.text => {
+                        let count = match op.operator.as_str() { "m" | "l" => 2, "c" => 6, "v" | "y" => 4, _ => 0 };
+                        if op.operands.len() != count || op.operands.iter().any(|v| number(v).is_none()) { return None; }
+                        state.path = Path::Other;
+                    },
+                    "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" if !state.text && op.operands.is_empty() => {
+                        state.path = Path::Empty;
+                    },
+                    "W" | "W*" if !state.text && op.operands.is_empty() => {
+                        let Path::Rectangle(bounds) = state.path else { return None; };
+                        // Every admitted image already lies inside MediaBox. A clip containing
+                        // that whole box cannot restrict it. No tolerance may enlarge this proof.
+                        if bounds[0] > media[0] || bounds[1] > media[1] || bounds[2] < media[2] || bounds[3] < media[3] { return None; }
+                        state.clip_pending = true;
+                    },
                     "q" if !state.text && op.operands.is_empty() && state.stack.len() < 32 => state.stack.push((state.matrix, state.alpha)),
                     "Q" if !state.text && op.operands.is_empty() => (state.matrix, state.alpha) = state.stack.pop()?,
                     "gs" if op.operands.len() == 1 => {
@@ -140,8 +201,7 @@ impl Proof<'_> {
                     "BT" if !state.text => state.text = true,
                     "ET" if state.text => state.text = false,
                     "Tc" | "Tw" | "Tz" | "TL" | "Tf" | "Ts" | "Td" | "TD" | "Tm" | "T*" | "Tj" | "TJ" | "'" | "\"" if state.text => {},
-                    "w" | "J" | "j" | "M" | "d" | "ri" | "i" | "m" | "l" | "c" | "v" | "y" | "h" | "re" |
-                    "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" |
+                    "w" | "J" | "j" | "M" | "d" | "ri" | "i" |
                     "G" | "g" | "RG" | "rg" | "K" | "k" if !state.text => {},
                     _ => return None,
                 }

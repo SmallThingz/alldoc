@@ -1,0 +1,218 @@
+--- a/crates/merman-render/src/diagram_theme/admission.rs
++++ b/crates/merman-render/src/diagram_theme/admission.rs
+@@ -435,8 +435,22 @@
+     }
+ }
+ 
+-#[derive(Clone, Copy, PartialEq, Eq)]
+-struct ThemeCapabilities(u32);
++#[derive(Clone, Copy, Default, PartialEq, Eq)]
++pub(crate) struct ThemeCapabilities(u32);
++
++impl ThemeCapabilities {
++    pub(crate) fn contains(self, capability: ThemeCapability) -> bool {
++        self.0 & (1 << capability as u32) != 0
++    }
++}
++
++impl FromIterator<ThemeCapability> for ThemeCapabilities {
++    fn from_iter<T: IntoIterator<Item = ThemeCapability>>(capabilities: T) -> Self {
++        Self(capabilities.into_iter().fold(0, |mask, capability| {
++            mask | (1 << capability as u32)
++        }))
++    }
++}
+ 
+ impl Iterator for ThemeCapabilities {
+     type Item = ThemeCapability;
+@@ -520,11 +534,7 @@
+         mut self,
+         allowed: impl IntoIterator<Item = ThemeCapability>,
+     ) -> Self {
+-        self.allowed_capabilities = ThemeCapabilities(
+-            allowed
+-                .into_iter()
+-                .fold(0, |mask, capability| mask | (1 << capability as u32)),
+-        );
++        self.allowed_capabilities = allowed.into_iter().collect();
+         self
+     }
+ 
+--- a/crates/merman-render/src/diagram_theme/mod.rs
++++ b/crates/merman-render/src/diagram_theme/mod.rs
+@@ -58,7 +58,7 @@
+     ThemeSupportSubjectV1,
+ };
+ 
+-pub(crate) use admission::ResolvedThemeAdmission;
++pub(crate) use admission::{ResolvedThemeAdmission, ThemeCapabilities};
+ pub use admission::{
+     FontEmbeddingRequirement, FontSource, FontSourcePolicy, TextLayoutCapability,
+     ThemeAdmissionError, ThemeAdmissionPolicy, ThemeCapability, ThemeHostAdmissionReport,
+--- a/crates/merman-render/src/family.rs
++++ b/crates/merman-render/src/family.rs
+@@ -80,7 +80,7 @@
+ use crate::diagram_theme::{
+     FamilyThemeMechanismKey, ResolvedDiagramTheme, RootThemePlan, RootThemeReport,
+     SourceStyleChannel, SourceStyleOrigin, SourceStyleResidual, SourceStyleResidualReason,
+-    ThemeCapability, ThemePortabilityRequirement, ThemeRecipeFingerprint,
++    ThemeCapabilities, ThemeCapability, ThemePortabilityRequirement, ThemeRecipeFingerprint,
+ };
+ use crate::environment::{RenderSession, RenderSessionReport};
+ use crate::math::PreparedMathEvidenceLease;
+@@ -1005,15 +1005,8 @@
+     pub(crate) fn merge_borrowed(&mut self, other: &FamilyThemeOutcomes) {
+         for key in &other.applied {
+             if self.accepts(key) {
+-                self.outcomes.mark_applied_with_capabilities(
+-                    key.clone(),
+-                    other
+-                        .applied_capabilities
+-                        .get(key)
+-                        .into_iter()
+-                        .flatten()
+-                        .copied(),
+-                );
++                let capabilities = other.applied_capabilities.get(key).copied().unwrap_or_default();
++                self.outcomes.mark_applied_mask(key.clone(), capabilities);
+             }
+         }
+         for key in &other.not_applicable {
+@@ -1031,8 +1024,10 @@
+ 
+     pub(crate) fn merge_accounted_from(&mut self, mut other: FamilyThemeOutcomes) {
+         for key in other.applied {
+-            let capabilities = other.applied_capabilities.remove(&key).unwrap_or_default();
+-            self.mark_applied_with_capabilities(key, capabilities);
++            if self.accepts(&key) {
++                let capabilities = other.applied_capabilities.remove(&key).unwrap_or_default();
++                self.outcomes.mark_applied_mask(key, capabilities);
++            }
+         }
+         for key in other.not_applicable {
+             self.mark_not_applicable(key);
+@@ -1082,7 +1077,7 @@
+ pub(crate) struct FamilyThemeOutcomes {
+     accounted_index: BTreeSet<FamilyThemeMechanismKey>,
+     applied: Vec<FamilyThemeMechanismKey>,
+-    applied_capabilities: BTreeMap<FamilyThemeMechanismKey, BTreeSet<ThemeCapability>>,
++    applied_capabilities: BTreeMap<FamilyThemeMechanismKey, ThemeCapabilities>,
+     not_applicable: Vec<FamilyThemeMechanismKey>,
+     residuals: Vec<FamilyThemeResidual>,
+ }
+@@ -1094,12 +1089,21 @@
+         capabilities: impl IntoIterator<Item = ThemeCapability>,
+     ) {
+         if self.accounted_index.insert(key.clone()) {
+-            let capabilities = capabilities.into_iter().collect::<BTreeSet<_>>();
+-            if !capabilities.is_empty() {
+-                self.applied_capabilities.insert(key.clone(), capabilities);
+-            }
+-            self.applied.push(key);
+-        }
++            self.record_new_applied(key, capabilities.into_iter().collect());
++        }
++    }
++
++    fn mark_applied_mask(&mut self, key: FamilyThemeMechanismKey, capabilities: ThemeCapabilities) {
++        if self.accounted_index.insert(key.clone()) {
++            self.record_new_applied(key, capabilities);
++        }
++    }
++
++    fn record_new_applied(&mut self, key: FamilyThemeMechanismKey, capabilities: ThemeCapabilities) {
++        if capabilities.len() != 0 {
++            self.applied_capabilities.insert(key.clone(), capabilities);
++        }
++        self.applied.push(key);
+     }
+ 
+     pub(crate) fn mark_not_applicable(&mut self, key: FamilyThemeMechanismKey) {
+@@ -1167,8 +1171,8 @@
+             .applied_capabilities
+             .iter()
+             .filter(|(_, capabilities)| {
+-                capabilities.contains(&ThemeCapability::Shadow)
+-                    || capabilities.contains(&ThemeCapability::SvgFilter)
++                capabilities.contains(ThemeCapability::Shadow)
++                    || capabilities.contains(ThemeCapability::SvgFilter)
+             })
+             .map(|(key, _)| key.clone())
+             .collect::<BTreeSet<_>>();
+@@ -1202,14 +1206,15 @@
+     pub(crate) fn applied_capabilities(&self) -> BTreeSet<ThemeCapability> {
+         self.applied_capabilities
+             .values()
+-            .flat_map(|capabilities| capabilities.iter().copied())
++            .copied()
++            .flatten()
+             .collect()
+     }
+ 
+     pub(crate) fn merge_accounted_from(&mut self, mut other: Self) {
+         for key in other.applied {
+             let capabilities = other.applied_capabilities.remove(&key).unwrap_or_default();
+-            self.mark_applied_with_capabilities(key, capabilities);
++            self.mark_applied_mask(key, capabilities);
+         }
+         for key in other.not_applicable {
+             self.mark_not_applicable(key);
+@@ -1374,12 +1379,9 @@
+             .outcomes
+             .applied_capabilities
+             .values()
+-            .flatten()
+-            .any(|capability| {
+-                matches!(
+-                    capability,
+-                    ThemeCapability::Shadow | ThemeCapability::SvgFilter
+-                )
++            .any(|capabilities| {
++                capabilities.contains(ThemeCapability::Shadow)
++                    || capabilities.contains(ThemeCapability::SvgFilter)
+             });
+         if !effect_capabilities_applied {
+             self.native_filter_receipt = None;
+@@ -4454,5 +4456,42 @@
+     Ok(artifact)
+ }
+ 
++#[cfg(test)]
++mod capability_ledger_tests {
++    use super::*;
++    use crate::diagram_theme::ThemeTarget;
++
++    #[test]
++    fn records_capabilities_once_and_removes_only_effect_owners() {
++        let key = |index| FamilyThemeMechanismKey::Rule { index, target: ThemeTarget::Node };
++        let mut ledger = FamilyThemeOutcomes::default();
++        ledger.mark_applied_with_capabilities(key(0), []);
++        ledger.mark_applied_with_capabilities(key(0), std::iter::from_fn(|| {
++            panic!("a duplicate key must not consume its capability iterator")
++        }));
++        assert!(!ledger.applied_capabilities.contains_key(&key(0)));
++
++        let mut other = FamilyThemeOutcomes::default();
++        other.mark_applied_with_capabilities(key(0), [ThemeCapability::Opacity]);
++        other.mark_applied_with_capabilities(key(1), [ThemeCapability::SolidPaint]);
++        other.mark_applied_with_capabilities(
++            key(2),
++            ThemeCapability::ALL.iter().copied().rev().chain([ThemeCapability::Shadow]),
++        );
++        other.mark_applied_with_capabilities(key(3), [ThemeCapability::Shadow]);
++        other.mark_applied_with_capabilities(key(4), [ThemeCapability::SvgFilter]);
++        ledger.merge_accounted_from(other);
++        assert_eq!(ledger.applied(), &[key(0), key(1), key(2), key(3), key(4)]);
++        assert!(!ledger.applied_capabilities.contains_key(&key(0)));
++        assert_eq!(ledger.applied_capabilities[&key(2)].collect::<Vec<_>>(), ThemeCapability::ALL);
++
++        ledger.mark_effect_emission_unverified();
++        assert_eq!(ledger.applied(), &[key(0), key(1)]);
++        assert_eq!(ledger.applied_capabilities(), BTreeSet::from([ThemeCapability::SolidPaint]));
++        let moved: Vec<_> = ledger.residuals().iter().map(|residual| &residual.key).collect();
++        assert_eq!(moved, [&key(2), &key(3), &key(4)]);
++    }
++}
++
+ #[cfg(all(test, feature = "all-diagrams"))]
+ mod tests;

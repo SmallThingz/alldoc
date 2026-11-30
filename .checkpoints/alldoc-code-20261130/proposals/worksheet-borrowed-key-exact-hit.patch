@@ -1,0 +1,298 @@
+--- a/native/render/patches/gridcraft.patch
++++ b/native/render/patches/gridcraft.patch
+@@ -6580,10 +6580,17 @@
+ +}
+ --- a/gridcraft/crates/pdf/src/raster/text_cache.rs
+ +++ b/gridcraft/crates/pdf/src/raster/text_cache.rs
+-@@ -0,0 +1,393 @@
++@@ -0,0 +1,545 @@
+ +//! Session-owned reuse of immutable primary-face shaping, never viewport/raster results.
+-+use std::{collections::{HashMap, VecDeque}, ops::Deref, sync::{Arc, Mutex}, time::Instant};
+-+use wordcraft_fonts::FontDb;
+++use std::{
+++    borrow::Borrow,
+++    collections::{HashMap, VecDeque},
+++    hash::{Hash, Hasher},
+++    ops::Deref,
+++    sync::{Arc, Mutex},
+++    time::Instant,
+++};
+++use wordcraft_fonts::{FaceRef, FontDb};
+ +use super::{Font, Text, Run, coverage_optional, resolve, shape};
+ +
+ +const CACHE_BYTES: usize = 4 * 1024 * 1024;
+@@ -6620,20 +6627,34 @@
+ +    bold: bool,
+ +    italic: bool,
+ +}
+++// Test-only work oracle; no shipping counter or timing hook.
+++#[cfg(test)]
+++std::thread_local! { static COVERAGE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+++
+ +impl Key {
+-+    fn current(font: Font, size: f32, text: &str) -> Option<Self> {
+++    // Resolution and managed-font usage accounting still happen on every eligible request.
+++    fn resolved(font: Font, size: f32) -> (Self, FaceRef) {
+ +        let db = FontDb::global();
+ +        let generation = db.generation();
+ +        let primary = resolve(font);
+++        (Self { database: std::ptr::from_ref(db) as usize, generation, font,
+++            size: size.to_bits(), face: primary.face.id(), bold: primary.synth_bold, italic: primary.synth_italic }, primary.face)
+++    }
+++    fn current(font: Font, size: f32, text: &str) -> Option<Self> {
+++        let (key, primary) = Self::resolved(font, size);
+++        key.admitted(primary, text)
+++    }
+++    fn admitted(self, primary: FaceRef, text: &str) -> Option<Self> {
+++        #[cfg(test)]
+++        COVERAGE_SCANS.with(|count| count.set(count.get() + 1));
+ +        // Uncertain clusters remain on the original path. In shape(), a fully covered
+ +        // grapheme uses this exact primary face; there is no script/emoji override.
+ +        if text.chars().any(|c| c.is_control() || matches!(c, '\u{ad}' | '\u{200c}' | '\u{200d}' |
+ +            '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}') ||
+-+            (!coverage_optional(c) && !primary.face.covers(c))) || db.generation() != generation {
+++            (!coverage_optional(c) && !primary.covers(c))) || FontDb::global().generation() != self.generation {
+ +            return None;
+ +        }
+-+        Some(Self { database: std::ptr::from_ref(db) as usize, generation, font,
+-+            size: size.to_bits(), face: primary.face.id(), bold: primary.synth_bold, italic: primary.synth_italic })
+++        Some(self)
+ +    }
+ +    fn owns(self, text: &Text) -> bool {
+ +        text.runs.iter().all(|run| run.face.id() == self.face && run.bold == self.bold &&
+@@ -6641,8 +6662,33 @@
+ +    }
+ +}
+ +
+-+#[derive(Clone, PartialEq, Eq, Hash)]
+++#[derive(Clone, PartialEq, Eq)]
+ +struct CacheKey { shape: Key, text: Arc<str> }
+++
+++// Borrow the full key for std HashMap lookups. Only the map and clock queue own the text.
+++trait CacheKeyView {
+++    fn parts(&self) -> (Key, &str);
+++}
+++impl CacheKeyView for CacheKey {
+++    fn parts(&self) -> (Key, &str) { (self.shape, &self.text) }
+++}
+++impl CacheKeyView for (Key, &str) {
+++    fn parts(&self) -> (Key, &str) { (self.0, self.1) }
+++}
+++impl<'a> Borrow<dyn CacheKeyView + 'a> for CacheKey {
+++    fn borrow(&self) -> &(dyn CacheKeyView + 'a) { self }
+++}
+++impl PartialEq for dyn CacheKeyView + '_ {
+++    fn eq(&self, other: &Self) -> bool { self.parts() == other.parts() }
+++}
+++impl Eq for dyn CacheKeyView + '_ {}
+++impl Hash for dyn CacheKeyView + '_ {
+++    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+++}
+++impl Hash for CacheKey {
+++    fn hash<H: Hasher>(&self, state: &mut H) { self.parts().hash(state); }
+++}
+++
+ +struct Entry { value: Arc<Text>, bytes: usize, recent: bool }
+ +struct Cache {
+ +    namespace: Option<(usize, u64)>,
+@@ -6742,8 +6788,34 @@
+ +        RasterTextStats { resident_entries: cache.count, charged_bytes: cache.bytes, ..cache.stats }
+ +    }
+ +    pub(super) fn shaped(&self, font: Font, size: f32, text: &str, usage: ShapeUse) -> Result<Shaped, &'static str> {
+-+        let key = (self.enabled && text.len() <= KEY_TEXT_BYTES).then(|| Key::current(font, size, text)).flatten();
+++        let resolved = (self.enabled && text.len() <= KEY_TEXT_BYTES).then(|| Key::resolved(font, size));
+++        if let Some((key, _)) = resolved {
+++            if let Some(value) = self.try_exact_hit(key, text, &usage) {
+++                return Ok(Shaped::Shared(value));
+++            }
+++        }
+++        // A failed probe changes no cache state. Misses use the original full scan,
+++        // same resolved face, and generation check; post-shape validation resolves afresh.
+++        let key = resolved.and_then(|(key, primary)| key.admitted(primary, text));
+ +        self.shaped_with_key(font, size, text, usage, key, || Key::current(font, size, text))
+++    }
+++    fn try_exact_hit(&self, key: Key, text: &str, usage: &ShapeUse) -> Option<Arc<Text>> {
+++        let mut cache = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+++        if cache.budget == 0 || cache.entry_limit == 0 ||
+++            cache.namespace != Some((key.database, key.generation)) { return None; }
+++        let lookup = (key, text);
+++        let entry = cache.entries.get_mut(&lookup as &dyn CacheKeyView)?;
+++        // Exact retained bytes already passed full admission for this immutable face.
+++        // Recheck replacement after lookup, before touching recency or counters.
+++        if FontDb::global().generation() != key.generation { return None; }
+++        entry.recent = true;
+++        let value = Arc::clone(&entry.value);
+++        match usage {
+++            ShapeUse::Measure => cache.stats.measure_requests = cache.stats.measure_requests.saturating_add(1),
+++            ShapeUse::Paint => cache.stats.paint_requests = cache.stats.paint_requests.saturating_add(1),
+++        }
+++        cache.stats.hits = cache.stats.hits.saturating_add(1);
+++        Some(value)
+ +    }
+ +    fn shaped_with_key(&self, font: Font, size: f32, text: &str, usage: ShapeUse,
+ +        key: Option<Key>, current: impl Fn() -> Option<Key>) -> Result<Shaped, &'static str> {
+@@ -6753,12 +6825,10 @@
+ +            ShapeUse::Paint => cache.stats.paint_requests = cache.stats.paint_requests.saturating_add(1),
+ +        }
+ +        let eligible = key.filter(|_| cache.budget > 0 && cache.entry_limit > 0);
+-+        // A simple exact key: the lookup string allocation is included in benchmarked cost.
+-+        // Queue and map share it; there is no fingerprint/collision side index.
+-+        let lookup = eligible.map(|shape| CacheKey { shape, text: Arc::from(text) });
+ +        if let Some(key) = eligible {
+ +            cache.namespace(key);
+-+            let hit = lookup.as_ref().and_then(|key| cache.entries.get_mut(key))
+++            let lookup = (key, text);
+++            let hit = cache.entries.get_mut(&lookup as &dyn CacheKeyView)
+ +                .map(|entry| { entry.recent = true; Arc::clone(&entry.value) });
+ +            if let Some(value) = hit {
+ +                // User-font replacement can race lookup. No fallback-dependent product is retained.
+@@ -6786,11 +6856,11 @@
+ +        };
+ +        cache.namespace(key);
+ +        // Another raster of this session may have filled the same key while shaping ran.
+-+        let Some(lookup) = lookup else { return Ok(Shaped::Owned(value)) };
+-+        if let Some(value) = cache.entries.get(&lookup).map(|entry| Arc::clone(&entry.value)) {
+++        let lookup = (key, text);
+++        if let Some(value) = cache.entries.get(&lookup as &dyn CacheKeyView).map(|entry| Arc::clone(&entry.value)) {
+ +            return Ok(Shaped::Shared(value));
+ +        }
+-+        let bytes = value.runs.iter().fold(ENTRY_OVERHEAD.saturating_add(lookup.text.len())
+++        let bytes = value.runs.iter().fold(ENTRY_OVERHEAD.saturating_add(text.len())
+ +            .saturating_add(std::mem::size_of::<Text>())
+ +            .saturating_add(value.runs.capacity().saturating_mul(std::mem::size_of::<Run>())),
+ +            |bytes, run| bytes.saturating_add(run.glyphs.capacity().saturating_mul(std::mem::size_of::<vello_cpu::Glyph>())));
+@@ -6802,8 +6872,9 @@
+ +            if !cache.evict() { return Ok(Shaped::Owned(value)); }
+ +        }
+ +        let value = Arc::new(value);
+-+        cache.order.push_back(lookup.clone());
+-+        cache.entries.insert(lookup, Entry { value: Arc::clone(&value), bytes, recent: true });
+++        let stored_key = CacheKey { shape: key, text: Arc::from(text) };
+++        cache.order.push_back(stored_key.clone());
+++        cache.entries.insert(stored_key, Entry { value: Arc::clone(&value), bytes, recent: true });
+ +        cache.bytes += bytes; cache.count += 1;
+ +        cache.high_water = cache.high_water.max(cache.count);
+ +        Ok(Shaped::Shared(value))
+@@ -6838,13 +6909,94 @@
+ +            for size in [9.0f32, 12.0, 12.000001] {
+ +                let text = "Quarter 2026: 12345.67";
+ +                let expected = shape(font, size, text).unwrap();
+-+                same(&expected, &cache.shaped(font, size, text, ShapeUse::Measure).unwrap());
+++                let measured = {
+++                    let temporary = text.to_owned();
+++                    cache.shaped(font, size, &temporary, ShapeUse::Measure).unwrap()
+++                };
+ +                let before = cache.stats();
+-+                same(&expected, &cache.shaped(font, size, text, ShapeUse::Paint).unwrap());
+-+                assert_eq!(before.shape_calls, cache.stats().shape_calls);
+++                let scans_before_hit = COVERAGE_SCANS.with(std::cell::Cell::get);
+++                let painted = cache.shaped(font, size, text, ShapeUse::Paint).unwrap();
+++                same(&expected, &measured);
+++                same(&expected, &painted);
+++                assert_eq!(COVERAGE_SCANS.with(std::cell::Cell::get), scans_before_hit,
+++                    "a verified exact hit must not repeat character coverage admission");
+++                let (Shaped::Shared(measured), Shaped::Shared(painted)) = (measured, painted) else {
+++                    panic!("covered text must use the retained shaping product");
+++                };
+++                assert!(Arc::ptr_eq(&measured, &painted));
+++
+++                let after = cache.stats();
+++                assert_eq!(before.shape_calls, after.shape_calls);
+++                assert_eq!(before.hits + 1, after.hits);
+++                assert_eq!((before.resident_entries, before.charged_bytes),
+++                    (after.resident_entries, after.charged_bytes));
+++
+++                let key = Key::current(font, size, text).unwrap();
+++                let lookup = (key, text);
+++                let inner = cache.inner.lock().unwrap();
+++                let (stored, _) = inner.entries.get_key_value(&lookup as &dyn CacheKeyView).unwrap();
+++                let queued = inner.order.iter().find(|queued| *queued == stored).unwrap();
+++                assert!(Arc::ptr_eq(&stored.text, &queued.text));
+++                let neighbour = (key, "Quarter 2026: 12345.68");
+++                assert!(!inner.entries.contains_key(&neighbour as &dyn CacheKeyView));
+++
+++                // The old derived hash wrote the shape, then the owned string.
+++                let mut old = std::collections::hash_map::DefaultHasher::new();
+++                key.hash(&mut old);
+++                stored.text.hash(&mut old);
+++                let mut owned = std::collections::hash_map::DefaultHasher::new();
+++                stored.hash(&mut owned);
+++                let mut borrowed = std::collections::hash_map::DefaultHasher::new();
+++                (&lookup as &dyn CacheKeyView).hash(&mut borrowed);
+++                assert_eq!((owned.finish(), borrowed.finish()), (old.finish(), old.finish()));
+ +            }
+ +        }
+ +        assert!(cache.stats().hits >= 9);
+++    }
+++    #[test]
+++    fn provisional_hit_rejections_leave_cache_state_unchanged() {
+++        let cache = RasterTextCache::default();
+++        let text = "12345.67";
+++        cache.shaped(Font::Helvetica, 12.0, text, ShapeUse::Measure).unwrap();
+++        let (key, _) = Key::resolved(Font::Helvetica, 12.0);
+++        {
+++            let mut inner = cache.inner.lock().unwrap();
+++            inner.entries.get_mut(&(key, text) as &dyn CacheKeyView).unwrap().recent = false;
+++        }
+++        let snapshot = || {
+++            let inner = cache.inner.lock().unwrap();
+++            (inner.namespace, inner.owner_epoch, inner.budget, inner.entry_limit, inner.bytes,
+++                inner.count, inner.high_water, inner.order.len(), inner.entries.len(),
+++                inner.entries.values().any(|entry| entry.recent), format!("{:?}", inner.stats))
+++        };
+++        let before = snapshot();
+++        for changed in [Key { database: key.database.wrapping_add(1), ..key },
+++            Key { generation: key.generation.wrapping_add(1), ..key },
+++            Key { font: Font::Symbol, ..key }, Key { size: 13.0f32.to_bits(), ..key },
+++            Key { face: key.face.wrapping_add(1), ..key }, Key { bold: !key.bold, ..key },
+++            Key { italic: !key.italic, ..key }]
+++        {
+++            assert!(cache.try_exact_hit(changed, text, &ShapeUse::Paint).is_none());
+++            assert_eq!(snapshot(), before);
+++        }
+++        assert!(cache.try_exact_hit(key, "12345.68", &ShapeUse::Paint).is_none());
+++        assert_eq!(snapshot(), before);
+++        for (budget, limit) in [(0, CACHE_ENTRIES), (CACHE_BYTES, 0)] {
+++            { let mut inner = cache.inner.lock().unwrap(); inner.budget = budget; inner.entry_limit = limit; }
+++            let disabled = snapshot();
+++            assert!(cache.try_exact_hit(key, text, &ShapeUse::Paint).is_none());
+++            assert_eq!(snapshot(), disabled);
+++        }
+++        { let mut inner = cache.inner.lock().unwrap(); inner.budget = CACHE_BYTES; inner.entry_limit = CACHE_ENTRIES; }
+++        let scans = COVERAGE_SCANS.with(std::cell::Cell::get);
+++        let expected = shape(Font::Helvetica, 12.0, "12345.68").unwrap();
+++        same(&expected, &cache.shaped(Font::Helvetica, 12.0, "12345.68", ShapeUse::Paint).unwrap());
+++        assert_eq!(COVERAGE_SCANS.with(std::cell::Cell::get), scans + 2,
+++            "a miss still performs full admission before and after shaping");
+++        cache.clear();
+++        let cleared = snapshot();
+++        assert!(cache.try_exact_hit(key, text, &ShapeUse::Paint).is_none());
+++        assert_eq!(snapshot(), cleared);
+ +    }
+ +    #[test]
+ +    fn uncertain_or_uncovered_text_is_identical_and_never_retained() {
+@@ -6869,15 +7021,15 @@
+ +        }
+ +        assert!(cache.stats().evictions > 0);
+ +        // Under the text-length cutoff, but above this cache's shaped-product byte budget.
+-+        let bytes_oversize = "x".repeat(128);
+-+        let before = cache.stats().resident_entries;
+-+        same(&shape(Font::Helvetica, 12.0, &bytes_oversize).unwrap(),
+-+            &cache.shaped(Font::Helvetica, 12.0, &bytes_oversize, ShapeUse::Paint).unwrap());
+-+        assert_eq!(before, cache.stats().resident_entries);
+-+        let text = "x".repeat(KEY_TEXT_BYTES + 1);
+-+        let before = cache.stats().resident_entries;
+-+        same(&shape(Font::Helvetica, 12.0, &text).unwrap(), &cache.shaped(Font::Helvetica, 12.0, &text, ShapeUse::Paint).unwrap());
+-+        assert_eq!(before, cache.stats().resident_entries);
+++        for text in ["x".repeat(128), "x".repeat(KEY_TEXT_BYTES + 1)] {
+++            let before = cache.stats();
+++            let shaped = cache.shaped(Font::Helvetica, 12.0, &text, ShapeUse::Paint).unwrap();
+++            assert!(matches!(&shaped, Shaped::Owned(_)));
+++            same(&shape(Font::Helvetica, 12.0, &text).unwrap(), &shaped);
+++            let after = cache.stats();
+++            assert_eq!((before.resident_entries, before.charged_bytes, before.evictions),
+++                (after.resident_entries, after.charged_bytes, after.evictions));
+++        }
+ +        cache.clear();
+ +        assert_eq!((cache.stats().resident_entries, cache.stats().charged_bytes), (0, 0));
+ +    }

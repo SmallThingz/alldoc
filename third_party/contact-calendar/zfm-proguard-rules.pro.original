@@ -1,0 +1,36 @@
+# Preserve JNI entry points and script interfaces while shrinking release code.
+-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }
+# The native matcher calls these on callback implementations using
+# GetMethodID; their Java call sites alone do not describe that dependency.
+-keep interface dev.zfm.search.FuzzyMatcher$Cancellation { public boolean isCancelled(); }
+-keepclassmembers class * implements dev.zfm.search.FuzzyMatcher$Cancellation { public boolean isCancelled(); }
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
+# Keep source positions for retracing with the release mapping.
+-keepattributes SourceFile,LineNumberTable
+# TM4E's root configuration is populated by Gson reflection; its nested rules use adapters.
+-keepattributes Signature
+-keep class org.eclipse.tm4e.languageconfiguration.internal.model.LanguageConfiguration {
+    <init>();
+    <fields>;
+}
+# Contact/calendar parameter factories reflect over named constants and these constructors.
+-keepclassmembers class ezvcard.parameter.** extends ezvcard.parameter.VCardParameter {
+    public static <fields>;
+    <init>(java.lang.String);
+    <init>(java.lang.String,java.lang.String,java.lang.String);
+}
+-keepclassmembers class biweekly.parameter.** extends biweekly.parameter.EnumParameterValue {
+    public static <fields>;
+    <init>(java.lang.String);
+    <init>(java.lang.String,biweekly.ICalVersion[]);
+}
+-keepclassmembers class ezvcard.VCardDataType { public static ezvcard.VCardDataType *; }
+-keepclassmembers class biweekly.ICalDataType { public static biweekly.ICalDataType *; }
+# Official libsu/Shizuku loaders create these classes by their public component names.
+-keep class dev.zfm.storage.RootStorageService {
+    public <init>();
+    public android.os.IBinder onBind(android.content.Intent);
+}
+-keep class dev.zfm.storage.ShizukuStorageService {
+    public <init>(android.content.Context);
+}

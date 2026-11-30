@@ -50,10 +50,11 @@ internal object RecentDocuments {
     private fun missing(context: Context, uri: Uri, roots: List<File>, signal: CancellationSignal): Boolean {
         signal.throwIfCanceled()
         if (uri.scheme == "file") {
-            val file = File(uri.path ?: return false).canonicalFile
+            val original = File(uri.path ?: return false)
+            val file = File(original.parentFile?.canonicalFile ?: return false, original.name)
             val root = roots.firstOrNull { file != it && file.toPath().startsWith(it.toPath()) } ?: return false
             if (!Os.access(root.path, OsConstants.R_OK or OsConstants.X_OK)) return false
-            return try { !OsConstants.S_ISREG(Os.stat(file.path).st_mode) }
+            return try { !OsConstants.S_ISREG(Os.lstat(file.path).st_mode) }
             catch (failure: ErrnoException) { failure.errno == OsConstants.ENOENT || failure.errno == OsConstants.ENOTDIR }
         }
         if (uri.scheme != "content" || !localVolumeMounted(context, uri)) return false

@@ -195,7 +195,6 @@ def main():
             ooxml(sources[base], ext, title, family, content_type, mime)
     for ext, original, filter_name, mime, category in [
         ('doc','fodt','MS Word 97','application/msword','Documents'),
-        ('dot','fodt','MS Word 97 Vorlage','application/msword','Documents'),
         ('xls','fods','MS Excel 97','application/vnd.ms-excel','Spreadsheets'),
         ('ppt','fodp','MS PowerPoint 97','application/vnd.ms-powerpoint','Presentations'),
         ('pps','fodp','MS PowerPoint 97 AutoPlay','application/vnd.ms-powerpoint','Presentations'),

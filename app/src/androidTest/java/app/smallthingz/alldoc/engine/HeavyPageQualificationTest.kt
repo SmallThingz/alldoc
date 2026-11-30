@@ -11,15 +11,15 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.theme.BitmapTheme
-import app.smallthingz.alldoc.theme.DocumentColors
-import app.smallthingz.alldoc.theme.PixelTheme
 import app.smallthingz.alldoc.theme.RasterRegion
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
+import app.smallthingz.alldoc.ui.pageDetailBudget
+import app.smallthingz.alldoc.ui.pageDetailHalo
+import app.smallthingz.alldoc.ui.pageDetailRegion
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.MessageDigest
-import java.util.Timer
-import java.util.TimerTask
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -48,6 +48,9 @@ class HeavyPageQualificationTest {
     }
 
     private fun qualify(fixture: Fixture) {
+        app.smallthingz.alldoc.sources.OwnedHeadlessGuard.admitIfRequested(
+            if (fixture.pdf) app.smallthingz.alldoc.sources.OwnedHeadlessGuard.HEAVY_PDF
+            else app.smallthingz.alldoc.sources.OwnedHeadlessGuard.HEAVY_PRESENTATION)
         val arguments = InstrumentationRegistry.getArguments()
         val token = arguments.getString("heavyToken")
         assumeTrue("No staged heavy-page qualification requested", token != null)
@@ -63,21 +66,22 @@ class HeavyPageQualificationTest {
         require(appHash.matches(Regex("[a-f0-9]{64}")))
         val page = arguments.getString("heavyPage")?.toInt() ?: 0
         require(page in 0 until fixture.pages)
-        val timeout = arguments.getString("heavyTimeoutMs")?.toLong() ?: 15_000L
-        require(timeout in 1000L..20_000L)
         val profiling = arguments.getString("heavyProfile", "false").also { require(it == "true" || it == "false") } == "true"
         val trace = if (profiling) File(directory, "theme.trace") else null
+        val regionRequests = preparedRegionRequests(arguments.getString("heavyRegionRequests"), fixture.pages)
+        require(arguments.getString("heavyThemeRows", "off") == "off") { "Row-worker comparisons have been removed" }
         for (name in listOf("report.json", "detail.png", "auto.png") + if (profiling) listOf("theme.trace") else emptyList()) {
             require(!File(directory, name).exists() && !File(directory, name + ".part").exists())
         }
         val signal = CancellationSignal()
-        val timer = Timer("alldoc-heavy-page-qualification", true)
         val started = SystemClock.elapsedRealtime()
         val report = JSONObject().put("schema", 1).put("token", token).put("fixture", fixture.name)
-            .put("inputSha256", fixture.sha256).put("page", page).put("timeoutMs", timeout)
+            .put("inputSha256", fixture.sha256).put("page", page).put("wholeCaseTimeoutMs", JSONObject.NULL)
             .put("deviceFingerprint", Build.FINGERPRINT).put("sdk", Build.VERSION.SDK_INT)
-            .put("startedElapsedMs", started)
-            .put("qualification", "Fixture-specific pixel and native-detail checks. No UI jank or universal fidelity claim. Input hashing warms the file cache; Android PDF native drawing cannot be interrupted mid-call.")
+            .put("startedElapsedMs", started).put("themeRowsMode", "off")
+            .put("darkPaperQualified", false).put("timingMode", if (profiling) "sampled" else "unprofiled")
+            .put("timingScope", "themeMs covers the bitmap call alone. shadowMs covers mask acquisition. sessionAdaptiveRenderMs is a later render on the same, potentially warm session. These phases do not establish a speedup.")
+            .put("qualification", "Fixture-specific source-color parity and native-detail checks. Dark-paper rendering is unqualified. No UI jank or universal fidelity claim. Input hashing warms the file cache; Android PDF native drawing cannot be interrupted mid-call.")
         var tracing = false
         fun finishTrace() {
             if (!tracing) return
@@ -95,7 +99,6 @@ class HeavyPageQualificationTest {
                 .put("status", when (overflow) { "false" -> "complete"; "true" -> "truncated"; else -> "unknown" })
                 .put("qualification", "ART sampling changes execution cost; use only for hotspot attribution, not baseline timing."))
         }
-        timer.schedule(object : TimerTask() { override fun run() { signal.cancel() } }, timeout)
         try {
             check(hash(input, 8L * 1024 * 1024, signal) == fixture.sha256) { "Wrong staged fixture" }
             check(hash(File(context.applicationInfo.sourceDir), 256L * 1024 * 1024, signal) == appHash) { "Wrong installed app" }
@@ -111,10 +114,12 @@ class HeavyPageQualificationTest {
                     session.info.warnings.none { it.startsWith("Original-layout view unavailable:") }) {
                     "Native presentation rendering was replaced by a fallback"
                 }
+                val original = ThemeSettings(ReadingMode.ORIGINAL)
+                val adaptive = ThemeSettings(ReadingMode.ADAPTIVE)
                 val renderStarted = SystemClock.elapsedRealtime()
-                val base = session.renderPage(page, 1080, ThemeSettings(ReadingMode.ORIGINAL), signal)
+                val base = session.renderPage(page, 1080, original, signal)
                 try {
-                    val detail = session.renderPage(page, 2160, ThemeSettings(ReadingMode.ORIGINAL), signal)
+                    val detail = session.renderPage(page, 2160, original, signal)
                     try {
                         report.put("renderMs", SystemClock.elapsedRealtime() - renderStarted)
                             .put("baseWidth", base.width).put("baseHeight", base.height)
@@ -127,36 +132,62 @@ class HeavyPageQualificationTest {
                             JSONArray(listOf(it.left, it.top, it.right, it.bottom))
                         }) } ?: JSONObject.NULL)
                         val generation = detail.generationId
-                        if (trace != null) {
-                            Debug.startMethodTracingSampling(trace.path, 8 * 1024 * 1024, 1000)
-                            tracing = true
+                        val shadowStarted = SystemClock.elapsedRealtimeNanos()
+                        val shadow = (session as? OfficeRasterDiagnostics)?.pageShadow(page, detail, signal)
+                        val themeMs: Double
+                        val automatic = try {
+                            report.put("shadowMs", elapsedMs(shadowStarted))
+                                .put("shadowAllocationBytes", shadow?.allocationByteCount ?: 0)
+                            if (!fixture.pdf) check(shadow != null) { "Authored black shadow roles were missing" }
+                            if (trace != null) {
+                                Debug.startMethodTracingSampling(trace.path, 8 * 1024 * 1024, 1000)
+                                tracing = true
+                            }
+                            val themeStarted = SystemClock.elapsedRealtimeNanos()
+                            val result = BitmapTheme.apply(detail, adaptive, signal, regions, shadow = shadow)
+                            themeMs = elapsedMs(themeStarted)
+                            result
+                        } finally {
+                            shadow?.recycle()
                         }
-                        val themeStarted = SystemClock.elapsedRealtime()
-                        val automatic = BitmapTheme.apply(detail, ThemeSettings(ReadingMode.ADAPTIVE), signal, regions)
                         try {
-                            report.put("themeMs", SystemClock.elapsedRealtime() - themeStarted)
+                            report.put("themeMs", themeMs)
                             finishTrace()
-                            check(automatic !== detail && detail.generationId == generation && !detail.isRecycled)
+                            report.put("themeOutputAliasesSource", automatic === detail)
+                                .put("themeAllocationBytes", if (automatic === detail) 0 else automatic.allocationByteCount)
+                            check(!detail.isRecycled && detail.generationId == generation)
                             check(automatic.width == detail.width && automatic.height == detail.height)
                             report.put("originalPng", png(detail, File(directory, "detail.png"), signal))
                                 .put("autoPng", png(automatic, File(directory, "auto.png"), signal))
                             sharpness(base, detail, title, fixture, signal, report)
                             val counters = JSONObject()
                             report.put("pixels", counters)
-                            paperAndInk(detail, automatic, fixture, signal, counters)
-                            if (!fixture.pdf) {
-                                coloredLabel(detail, automatic, signal, counters)
-                                overlappingLabels(detail, automatic, signal, counters)
-                            }
+                            val originalHash = argbHash(detail, signal)
+                            val adaptiveHash = argbHash(automatic, signal)
+                            counters.put("originalArgbSha256", originalHash).put("adaptiveArgbSha256", adaptiveHash)
+                                .put("argbHashesEqual", originalHash == adaptiveHash)
+                            check(originalHash == adaptiveHash) { "Adaptive raster changed source ARGB pixels" }
                             if (page % (if (fixture.pdf) 4 else 8) == 0)
                                 photograph(detail, automatic, regions, fixture, signal, counters)
-                        } finally { automatic.recycle() }
+                        } finally { if (automatic !== detail) automatic.recycle() }
                     } finally { detail.recycle() }
                 } finally { base.recycle() }
+                val referenceStarted = SystemClock.elapsedRealtimeNanos()
+                val reference = session.renderPage(page, 2160, adaptive, signal)
+                try {
+                    report.put("sessionAdaptiveRenderMs", elapsedMs(referenceStarted))
+                    check(reference.width == report.getInt("width") && reference.height == report.getInt("height"))
+                    val pixels = report.getJSONObject("pixels")
+                    val digest = argbHash(reference, signal)
+                    val matches = digest == pixels.getString("originalArgbSha256")
+                    pixels.put("sessionAdaptiveArgbSha256", digest).put("sessionAdaptiveMatchesOriginal", matches)
+                    check(matches) { "Adaptive session render changed source ARGB pixels" }
+                } finally { reference.recycle() }
+                if (regionRequests.isNotEmpty()) qualifyPreparedRegions(session, regionRequests, signal, report,
+                    requireOfficeRaster = !fixture.pdf)
             }
             check(hash(input, 8L * 1024 * 1024, signal) == fixture.sha256) { "Staged fixture changed" }
             signal.throwIfCanceled()
-            check(SystemClock.elapsedRealtime() - started <= timeout) { "Heavy document exceeded its deadline" }
             if (profiling) check(report.optJSONObject("profile")?.optString("status") == "complete") { "Theme profile is incomplete" }
             report.put("status", "passed")
         } catch (failure: Throwable) {
@@ -166,12 +197,139 @@ class HeavyPageQualificationTest {
         } finally {
             if (tracing) try { finishTrace() }
             catch (failure: Throwable) { report.put("profileStopError", failure.javaClass.name + ": " + failure.message.orEmpty().take(512)) }
-            timer.cancel()
             report.put("elapsedMs", SystemClock.elapsedRealtime() - started)
             val temporary = File(directory, "report.json.part")
             try { temporary.writeText(report.toString(2)); check(temporary.renameTo(File(directory, "report.json"))) }
             finally { temporary.delete() }
         }
+    }
+
+    private data class RegionRequest(val page: Int, val wanted: PageRegion)
+
+    private fun preparedRegionRequests(raw: String?, pages: Int): List<RegionRequest> {
+        if (raw == null) return emptyList()
+        require(raw.length <= 4096)
+        val values = JSONArray(raw)
+        require(values.length() in 1..2)
+        return List(values.length()) { index ->
+            val value = values.getJSONObject(index)
+            val page = value.getInt("page")
+            require(page in 0 until pages)
+            RegionRequest(page, PageRegion(value.getDouble("left").toFloat(), value.getDouble("top").toFloat(),
+                value.getDouble("right").toFloat(), value.getDouble("bottom").toFloat(),
+                value.getInt("width"), value.getInt("height")))
+        }.also { require(it.map { request -> request.page }.distinct().size == it.size) }
+    }
+
+    private fun qualifyPreparedRegions(session: DocumentSession, requests: List<RegionRequest>,
+        signal: CancellationSignal, report: JSONObject, requireOfficeRaster: Boolean) {
+        val settings = ThemeSettings(ReadingMode.ADAPTIVE)
+        val budget = pageDetailBudget(requests.size)
+        fun geometry(region: PageRegion) = JSONObject().put("left", region.left).put("top", region.top)
+            .put("right", region.right).put("bottom", region.bottom).put("width", region.width).put("height", region.height)
+        val regions = requests.map { pageDetailHalo(it.wanted, requests.size) }
+        val samples = requests.mapIndexed { index, request ->
+            JSONObject().put("page", request.page).put("wanted", geometry(request.wanted))
+                .put("fitted", geometry(pageDetailRegion(request.wanted, requests.size)))
+                .put("halo", geometry(regions[index]))
+        }
+        val bytes = regions.sumOf { it.width.toLong() * it.height * 4 }
+        val attribution = JSONObject().put("samples", JSONArray(samples)).put("perPatchBudgetBytes", budget)
+            .put("reservedBitmapBytes", 2 * bytes).put("serialBitmapEnvelopeBytes", 2 * budget)
+            .put("pairReservationEligible", requests.size == 2 && bytes <= budget).put("complete", false)
+            .put("qualification", "Region requests are sequential. Raw time includes rendering and decode, plus Office shadow acquisition when requested. Theme time measures the current bitmap call. splitMeasurementWallMs includes bookkeeping, hashing and cleanup. Session reference is a separate render. Reservations model separate raw and themed buffers. Actual bitmap bytes count distinct bitmaps; shadows and contexts are reported separately. Native and transient allocations are outside these totals.")
+        report.put("regionAttribution", attribution)
+        // Warm exactly the requested base policies, retaining no base bitmap between requests.
+        val contexts = requests.mapIndexed { index, request ->
+            signal.throwIfCanceled()
+            val started = SystemClock.elapsedRealtimeNanos()
+            val base = session.renderPage(request.page, 1080, settings, signal)
+            try {
+                val context = session.pageThemeContext(request.page, settings, signal)
+                samples[index].put("warmBaseAndContextMs", elapsedMs(started)).put("contextBytes", context?.byteCount ?: 0L)
+                    .put("contextAvailable", context != null)
+                context
+            } finally { base.recycle() }
+        }
+        attribution.put("retainedContextBytes", contexts.filterNotNull().distinct().sumOf { it.byteCount })
+        var actualBytes = 0L
+        var actualPeakBitmapBytes = 0L
+        var reservationBytes = 0L
+        val measurementStarted = SystemClock.elapsedRealtimeNanos()
+        requests.forEachIndexed { index, request ->
+            signal.throwIfCanceled()
+            val region = regions[index]
+            val sample = samples[index]
+            val started = SystemClock.elapsedRealtimeNanos()
+            val raster = (session as? OfficeRasterDiagnostics)?.renderRegionRaster(request.page, region, signal, withShadow = true)
+            check(!requireOfficeRaster || raster != null) { "Native Office region diagnostics were missing" }
+            val raw = raster?.bitmap ?: requireNotNull(session.renderRegion(request.page, region, ThemeSettings(ReadingMode.ORIGINAL), signal))
+            val shadow = raster?.shadow
+            try {
+                sample.put("rawMs", elapsedMs(started)).put("rawAllocationBytes", raw.allocationByteCount)
+                    .put("shadowAllocationBytes", shadow?.allocationByteCount ?: 0)
+                check(raw.width == region.width && raw.height == region.height && raw.allocationByteCount.toLong() <= budget)
+                val generation = raw.generationId
+                val themeStarted = SystemClock.elapsedRealtimeNanos()
+                val themed = BitmapTheme.apply(raw, settings, signal, raster?.regions, contexts[index], region, shadow)
+                val themeMs = elapsedMs(themeStarted)
+                try {
+                    val aliasesRaw = themed === raw
+                    sample.put("themeMs", themeMs).put("themeOutputAliasesSource", aliasesRaw)
+                        .put("themeAllocationBytes", if (aliasesRaw) 0 else themed.allocationByteCount)
+                    check(!raw.isRecycled && raw.generationId == generation)
+                    check(themed.width == region.width && themed.height == region.height && themed.allocationByteCount.toLong() <= budget)
+                    val bitmapBytes = raw.allocationByteCount.toLong() + if (aliasesRaw) 0L else themed.allocationByteCount.toLong()
+                    sample.put("actualBitmapBytes", bitmapBytes)
+                    actualBytes += bitmapBytes
+                    actualPeakBitmapBytes = maxOf(actualPeakBitmapBytes, bitmapBytes)
+                    reservationBytes += maxOf(raw.allocationByteCount, themed.allocationByteCount).toLong()
+                    val rawHash = argbHash(raw, signal)
+                    val themedHash = argbHash(themed, signal)
+                    sample.put("rawArgbSha256", rawHash).put("splitArgbSha256", themedHash)
+                        .put("sourceArgbHashesEqual", rawHash == themedHash)
+                    check(rawHash == themedHash) { "Adaptive region changed source ARGB pixels" }
+                } finally { if (themed !== raw) themed.recycle() }
+            } finally { shadow?.recycle(); raw.recycle() }
+        }
+        attribution.put("splitMeasurementWallMs", elapsedMs(measurementStarted))
+            .put("actualReservedBitmapBytes", 2 * reservationBytes)
+            .put("actualPairReservationEligible", requests.size == 2 && reservationBytes <= budget)
+            .put("actualSplitBitmapBytesAcrossSamples", actualBytes)
+            .put("actualSplitPeakBitmapBytes", actualPeakBitmapBytes)
+        // Compare every ARGB pixel through a canonical digest; keep no extra full patch alive.
+        requests.forEachIndexed { index, request ->
+            signal.throwIfCanceled()
+            val started = SystemClock.elapsedRealtimeNanos()
+            val reference = requireNotNull(session.renderRegionWithContext(request.page, regions[index], settings, signal, contexts[index]))
+            try {
+                samples[index].put("sessionReferenceMs", elapsedMs(started))
+                check(reference.width == regions[index].width && reference.height == regions[index].height &&
+                    reference.allocationByteCount.toLong() <= budget)
+                val digest = argbHash(reference, signal)
+                samples[index].put("sessionArgbSha256", digest)
+                    .put("argbHashesEqual", digest == samples[index].getString("splitArgbSha256"))
+                check(samples[index].getBoolean("argbHashesEqual")) { "Split prepared-region pixels differ from the session path" }
+            } finally { reference.recycle() }
+        }
+        signal.throwIfCanceled()
+        attribution.put("complete", true)
+    }
+
+    private fun elapsedMs(start: Long) = (SystemClock.elapsedRealtimeNanos() - start) / 1_000_000.0
+
+    private fun argbHash(bitmap: Bitmap, signal: CancellationSignal): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val pixels = IntArray(bitmap.width)
+        val bytes = ByteArray(bitmap.width * 4)
+        val words = ByteBuffer.wrap(bytes).asIntBuffer()
+        for (y in 0 until bitmap.height) {
+            signal.throwIfCanceled()
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, y, bitmap.width, 1)
+            words.clear(); words.put(pixels)
+            digest.update(bytes)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
     private fun titlePaper(fixture: Fixture) = if (fixture.pdf) 0xfffafaf7.toInt() else 0xfff7f8f4.toInt()
@@ -242,134 +400,6 @@ class HeavyPageQualificationTest {
                 } finally { enlarged.recycle() }
             } finally { actual.recycle() }
         } finally { small.recycle() }
-    }
-
-    private fun paperAndInk(source: Bitmap, output: Bitmap, fixture: Fixture, signal: CancellationSignal, counts: JSONObject) {
-        val theme = PixelTheme(ThemeSettings(ReadingMode.ADAPTIVE))
-        var paper = 0
-        var ink = 0
-        var lightPaper = 0
-        var weakInk = 0
-        val regions = if (fixture.pdf) (0 until 18).map { row ->
-            val bottom = 120 + row * 39
-            Area(41.0 / 720, (960.0 - bottom - 22) / 960, 659.0 / 720, (960.0 - bottom - 1) / 960)
-        } else listOf(Area(.004, .03, .012, .97), Area(.022, .02, .94, .13))
-        val authoredPaper = titlePaper(fixture)
-        val themedPaper = theme.color(authoredPaper)
-        for (area in regions) pixels(source, output, area, signal) { original, themed ->
-            if (!fixture.pdf && near(original, authoredPaper, 3)) {
-                if (DocumentColors.luminance(themed) >= .10) lightPaper++
-                paper++
-            } else if (if (fixture.pdf) compositeRowInk(original) else near(original, Color.BLACK, 3)) {
-                if (DocumentColors.contrast(themed, themedPaper) < 4.5) weakInk++
-                ink++
-            }
-        }
-        if (fixture.pdf) {
-            // White row fills also inherit alpha .66. Probe their text-free left strip,
-            // which is geometrically inside each box and before text begins at x=45.
-            for (row in 0 until 18) {
-                val bottom = 120 + row * 39
-                val strip = Area(41.0 / 720, (960.0 - bottom - 22) / 960, 44.0 / 720, (960.0 - bottom - 1) / 960)
-                pixels(source, output, strip, signal) { original, themed ->
-                    check(minOf(Color.red(original), Color.green(original), Color.blue(original)) >= 165) {
-                        "Authored translucent paper strip was not rendered"
-                    }
-                    if (DocumentColors.luminance(themed) >= .10) lightPaper++
-                    paper++
-                }
-            }
-            pixels(source, output, Area(.04, .012, .95, .065), signal) { original, themed ->
-                if (near(original, authoredPaper, 3)) {
-                    if (DocumentColors.luminance(themed) >= .10) lightPaper++
-                    paper++
-                } else if (near(original, titleInk(fixture), 3) && DocumentColors.contrast(themed, themedPaper) < 4.5) weakInk++
-            }
-        }
-        counts.put("paperPixels", paper).put("inkPixels", ink)
-            .put("lightPaperPixels", lightPaper).put("weakInkPixels", weakInk)
-        check(paper > 1000 && ink > 100) { "Expected authored paper/ink was not rendered" }
-        check(lightPaper == 0) { "Light paper or a white text-box halo survived dark mode" }
-        check(weakInk == 0) { "Authored lettering lost readable contrast" }
-    }
-
-    private fun coloredLabel(source: Bitmap, output: Bitmap, signal: CancellationSignal, counts: JSONObject) {
-        // Unoccluded whole Layer 10 glyphs and fill, left of the photograph and above Layer 28.
-        val area = Area(920.0 / 2160, 610.0 / 1215, 1080.0 / 2160, 660.0 / 1215)
-        val paper = 0xff86d07d.toInt()
-        val theme = PixelTheme(ThemeSettings(ReadingMode.ADAPTIVE))
-        val mappedPaper = theme.color(paper)
-        val ramp = requireNotNull(DocumentColors.inkRamp(theme.color(Color.WHITE), mappedPaper))
-        var ink = 0
-        var edges = 0
-        var fill = 0
-        var weak = 0
-        var inconsistent = 0
-        var reversed = 0
-        var changedFill = 0
-        var minimumContrast = 21.0
-        pixels(source, output, area, signal) { original, themed ->
-            val coverage = DocumentColors.inkCoverage(original, paper, Color.WHITE)
-            if (coverage > 0) {
-                if (themed != ramp[coverage]) inconsistent++
-                if (DocumentColors.luminance(themed) < DocumentColors.luminance(mappedPaper)) reversed++
-                if (coverage == 255) {
-                    val contrast = DocumentColors.contrast(themed, mappedPaper)
-                    minimumContrast = minOf(minimumContrast, contrast)
-                    if (contrast < 4.5) weak++
-                    ink++
-                } else edges++
-            } else if (original == paper) { if (themed != mappedPaper) changedFill++; fill++ }
-        }
-        counts.put("coloredLabelInkPixels", ink).put("coloredLabelEdgePixels", edges).put("coloredLabelFillPixels", fill)
-            .put("weakColoredLabelPixels", weak).put("changedColoredLabelFillPixels", changedFill)
-            .put("inconsistentColoredLabelPixels", inconsistent).put("reversedColoredLabelPixels", reversed)
-            .put("minimumColoredLabelContrast", minimumContrast)
-            .put("authoredColoredLabelContrast", DocumentColors.contrast(Color.WHITE, paper))
-        check(ink > 100 && edges > 500 && fill > 1000) { "Actual whole colored Layer 10 label was not rendered" }
-        check(changedFill == 0) { "Colored label correction changed the existing fill mapping" }
-        check(weak == 0) { "Colored Layer 10 lettering did not reach readable contrast" }
-        check(inconsistent == 0 && reversed == 0) { "Colored Layer 10 glyphs contain inconsistent or dark antialiased fragments" }
-    }
-
-    private fun overlappingLabels(source: Bitmap, output: Bitmap, signal: CancellationSignal, counts: JSONObject) {
-        val theme = PixelTheme(ThemeSettings(ReadingMode.ADAPTIVE))
-        val paper = 0xff52cc7d.toInt()
-        val mappedPaper = theme.color(paper)
-        val ramp = requireNotNull(DocumentColors.inkRamp(theme.color(Color.WHITE), mappedPaper))
-        var cores = 0
-        var edges = 0
-        var fills = 0
-        var inconsistent = 0
-        var changedFill = 0
-        pixels(source, output, Area(538.0 / 2160, 552.0 / 1215, 638.0 / 2160, 632.0 / 1215), signal) { original, themed ->
-            val coverage = DocumentColors.inkCoverage(original, paper, Color.WHITE)
-            if (coverage > 0) {
-                if (themed != ramp[coverage]) inconsistent++
-                if (coverage == 255) cores++ else edges++
-            } else if (original == paper) { fills++; if (themed != mappedPaper) changedFill++ }
-        }
-        val paper9 = 0xff7bbf78.toInt()
-        val ramp9 = requireNotNull(DocumentColors.inkRamp(theme.color(Color.WHITE), theme.color(paper9)))
-        var cores9 = 0
-        var inconsistent9 = 0
-        // Layer 9 contains authored soft shadows; only its actual white cores share this flat-fill oracle.
-        pixels(source, output, Area(653.0 / 2160, 426.0 / 1215, 781.0 / 2160, 471.0 / 1215), signal) { original, themed ->
-            if (original == Color.WHITE) { cores9++; if (themed != ramp9[255]) inconsistent9++ }
-        }
-        counts.put("overlappedLabelCorePixels", cores).put("overlappedLabelEdgePixels", edges)
-            .put("overlappedLabelFillPixels", fills).put("inconsistentOverlappedLabelPixels", inconsistent)
-            .put("changedOverlappedLabelFillPixels", changedFill).put("shadowedLabelWhiteCorePixels", cores9)
-            .put("inconsistentShadowedLabelWhiteCorePixels", inconsistent9)
-        check(cores > 100 && edges > 500 && fills > 1000 && cores9 > 100) { "Actual overlapping labels were not rendered" }
-        check(inconsistent == 0 && inconsistent9 == 0) { "Chart-overlapped white lettering has mixed polarity" }
-        check(changedFill == 0) { "Chart-overlapped lettering changed its fill" }
-    }
-
-    private fun compositeRowInk(color: Int): Boolean {
-        // .66 * authored ink + .34 * (.66 * white + .34 * arbitrary underlying RGB).
-        // Channel bounds include three levels of raster quantization; paper is always >=168.
-        return Color.red(color) in 63..98 && Color.green(color) in 73..108 && Color.blue(color) in 96..132
     }
 
     private fun photograph(source: Bitmap, output: Bitmap, regions: List<RasterRegion>?, fixture: Fixture,

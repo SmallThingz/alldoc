@@ -1,0 +1,933 @@
+{
+  "schema": 1,
+  "scope": "Pinned original local-package legal sources. Selected Android normal/build package attribution is separate from linked artifact contents.",
+  "exportRoot": "native/render/vendor/merman",
+  "sourceExport": {
+    "path": "native/render/merman-source.json",
+    "sha256": "537fd00d289af7f1eae84d4bd5e537c0ce26f1f3286c3acd22fc92e94f6e8263",
+    "bytes": 442854
+  },
+  "upstreamCommit": "e0e75bcab2fa8e39dd7a09465b7f2e035eda82ef",
+  "packages": [
+    {
+      "name": "dugong-graphlib",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/dugong-graphlib/Cargo.toml",
+        "bytes": 572,
+        "sha256": "ed82aaa46087c4e62f04a5e121f1522349c4813d534d517a74daea5fce8595db"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/dugong-graphlib/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/dugong-graphlib/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/dugong-graphlib/THIRD_PARTY_LICENSES/graphlib/LICENSE",
+          "bytes": 1062,
+          "sha256": "6a349742a6cb219d5a2fc8d0844f6d89a6efc62e20c664450d884fc7ff2d6015",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/dugong-graphlib/THIRD_PARTY_NOTICES.md",
+          "bytes": 507,
+          "sha256": "29f1be4fe88bcc425f597b2f6b6f375f135d762e624a3bfd85299566b5fba9f8",
+          "role": "packageThirdPartyNotice"
+        }
+      ]
+    },
+    {
+      "name": "dugong",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/dugong/Cargo.toml",
+        "bytes": 750,
+        "sha256": "e86c546185ef329a675b03d2d4b3a65ae3d953c9eb410c34c160f65434ec738f"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/dugong/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/dugong/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/dugong/THIRD_PARTY_LICENSES/dagre/LICENSE",
+          "bytes": 1062,
+          "sha256": "6a349742a6cb219d5a2fc8d0844f6d89a6efc62e20c664450d884fc7ff2d6015",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/dugong/THIRD_PARTY_NOTICES.md",
+          "bytes": 489,
+          "sha256": "023ed3aa39fabf32bf383d3458c25303dc7cfea49eebd7ee96da24c6c3221259",
+          "role": "packageThirdPartyNotice"
+        }
+      ]
+    },
+    {
+      "name": "manatee",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/manatee/Cargo.toml",
+        "bytes": 550,
+        "sha256": "a7eacfb8a513cc681f52dc5923138017d9fadf6756eb6e7b389603e404bde297"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/manatee/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/manatee/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/manatee/THIRD_PARTY_LICENSES/cose-base-v1/LICENSE",
+          "bytes": 1081,
+          "sha256": "5fb3cf4a14c3c5af6e473a192df8bca10c77754e3a0c6492c79fb92a76a5478a",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/manatee/THIRD_PARTY_LICENSES/cose-base-v2/LICENSE",
+          "bytes": 1081,
+          "sha256": "5fb3cf4a14c3c5af6e473a192df8bca10c77754e3a0c6492c79fb92a76a5478a",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/manatee/THIRD_PARTY_LICENSES/cytoscape-cose-bilkent/LICENSE",
+          "bytes": 1084,
+          "sha256": "440fc58a56a12814e417d2b341da89b050da052dc75bdb235607d37ec5fe74ef",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/manatee/THIRD_PARTY_LICENSES/cytoscape-fcose/LICENSE",
+          "bytes": 1079,
+          "sha256": "2837634f403949215760fcdd2fa1ed0c64875d02099ecc8318c704b852f1421d",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/manatee/THIRD_PARTY_LICENSES/cytoscape/LICENSE",
+          "bytes": 1082,
+          "sha256": "eb319c6e6f233607f71e8e2f450391751883cfc0eeb3ca7ef574c13d1d9c2203",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/manatee/THIRD_PARTY_LICENSES/layout-base-v1/LICENSE",
+          "bytes": 1069,
+          "sha256": "eabb762d8a95109a39c9be3247325529a5239a7aca327d909c3ccdc41f3a06bf",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/manatee/THIRD_PARTY_LICENSES/layout-base-v2/LICENSE",
+          "bytes": 1069,
+          "sha256": "eabb762d8a95109a39c9be3247325529a5239a7aca327d909c3ccdc41f3a06bf",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/manatee/THIRD_PARTY_NOTICES.md",
+          "bytes": 2703,
+          "sha256": "c06d40786103d54bae36e7ed04dbd03faf3a10cf096d48a6dd8b3408518024c0",
+          "role": "packageThirdPartyNotice"
+        }
+      ]
+    },
+    {
+      "name": "merman-analysis",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-analysis/Cargo.toml",
+        "bytes": 5150,
+        "sha256": "8e7356c9127dfd62565d4082e4b1beaad2de0161aeff64cf126b98a4fde31d72"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-analysis/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-analysis/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        }
+      ]
+    },
+    {
+      "name": "merman-ascii",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-ascii/Cargo.toml",
+        "bytes": 6313,
+        "sha256": "323ea6efe5e9a3bd51549c5490f078029e214dc1bcaeee9b2d3786ea9983a07a"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-ascii/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-ascii/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-ascii/LICENSES/beautiful-mermaid-MIT.txt",
+          "bytes": 1067,
+          "sha256": "f05f5a4009eae7fadfd4a55f77ffe10948f621982d56076667e68afbb54de894",
+          "role": "retainedSourceLocalLicenseAlias"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-ascii/LICENSES/mermaid-ascii-MIT.txt",
+          "bytes": 1073,
+          "sha256": "2568bfc33918af28d45f8ba672c93c8fbdcdfbc430b8ba86228b8ea1c2469b31",
+          "role": "retainedSourceLocalLicenseAlias"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-ascii/THIRD_PARTY_LICENSES/beautiful-mermaid/LICENSE",
+          "bytes": 1067,
+          "sha256": "f05f5a4009eae7fadfd4a55f77ffe10948f621982d56076667e68afbb54de894",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-ascii/THIRD_PARTY_LICENSES/mermaid-ascii/LICENSE",
+          "bytes": 1073,
+          "sha256": "2568bfc33918af28d45f8ba672c93c8fbdcdfbc430b8ba86228b8ea1c2469b31",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-ascii/THIRD_PARTY_LICENSES/mermaid-rs-renderer/LICENSE",
+          "bytes": 1089,
+          "sha256": "57ed7943c34463678a150769d4a4f6c95d2a190fe2c1977f74bc883492c94b86",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-ascii/THIRD_PARTY_LICENSES/mermaid/LICENSE",
+          "bytes": 1089,
+          "sha256": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-ascii/THIRD_PARTY_NOTICES.md",
+          "bytes": 1802,
+          "sha256": "cdab38c9ac16a49a4c7c1526a85bca4732e46a6d23e29cd8f8f744bdfb024e3d",
+          "role": "packageThirdPartyNotice"
+        }
+      ]
+    },
+    {
+      "name": "merman-core",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-core/Cargo.toml",
+        "bytes": 5232,
+        "sha256": "22cf55875b22dd9a7db0728410c8574c7ce957b96d0a145fc58b1610f2b7001e"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-core/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-core/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-core/THIRD_PARTY_LICENSES/dompurify/LICENSE",
+          "bytes": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-core/THIRD_PARTY_LICENSES/mermaid/LICENSE",
+          "bytes": 1089,
+          "sha256": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-core/THIRD_PARTY_LICENSES/sanitize-url/LICENSE",
+          "bytes": 1066,
+          "sha256": "0984740e0c3d725c8044dec7edcefe1dbce180ef5a7bc710c251e19607000158",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-core/THIRD_PARTY_LICENSES/zenuml-core/LICENSE",
+          "bytes": 1066,
+          "sha256": "d4a77cbf1dc0975cd4be7266972dc6d3a6c6d68d43235384d6e4b6f12934e978",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-core/THIRD_PARTY_NOTICES.md",
+          "bytes": 1844,
+          "sha256": "0d269c3682f78d5a1ba76122672bf249a8fb559ff6d821cc7ec07cec941df4b2",
+          "role": "packageThirdPartyNotice"
+        }
+      ]
+    },
+    {
+      "name": "merman-editor-core",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-editor-core/Cargo.toml",
+        "bytes": 6032,
+        "sha256": "efa8e26a8f4332312fd36b72662079b61e44ed2330a5cdac0e329273f39dcc2b"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-editor-core/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-editor-core/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        }
+      ]
+    },
+    {
+      "name": "merman-elk-layered",
+      "version": "0.10.0",
+      "license": "EPL-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-elk-layered/Cargo.toml",
+        "bytes": 491,
+        "sha256": "ec2bac3416f9d9f727e0f6ebe95d5b5e85024e6d6221c060ad3c7f9eb6be525f"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-elk-layered/LICENSES/EPL-2.0.txt",
+          "bytes": 14197,
+          "sha256": "8c349f80764d0648e645f41ef23772a70c995a0924b5235f735f4a3d09df127c",
+          "role": "packageLicense"
+        }
+      ]
+    },
+    {
+      "name": "merman-layout-elk",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-layout-elk/Cargo.toml",
+        "bytes": 523,
+        "sha256": "f96fdbc4ba98c8d43e6801529d21480025173b34bc41a2d8c2a8458f5c1dda22"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-layout-elk/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-layout-elk/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        }
+      ]
+    },
+    {
+      "name": "merman-markup",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-markup/Cargo.toml",
+        "bytes": 947,
+        "sha256": "45a1c4a2763a924c83d6668775917528336019a7bedfc9ab2bc23e372118e091"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-markup/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-markup/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-markup/THIRD_PARTY_LICENSES/dompurify/LICENSE",
+          "bytes": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-markup/THIRD_PARTY_LICENSES/mermaid/LICENSE",
+          "bytes": 1089,
+          "sha256": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-markup/THIRD_PARTY_LICENSES/sanitize-url/LICENSE",
+          "bytes": 1066,
+          "sha256": "0984740e0c3d725c8044dec7edcefe1dbce180ef5a7bc710c251e19607000158",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-markup/THIRD_PARTY_NOTICES.md",
+          "bytes": 1425,
+          "sha256": "2b2d2279c57e69368d296a6eed459e12a2df7e2512db4f999e0a2e98145c1cb5",
+          "role": "packageThirdPartyNotice"
+        }
+      ]
+    },
+    {
+      "name": "merman-model",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-model/Cargo.toml",
+        "bytes": 3380,
+        "sha256": "b11eae4201c5543b33c8adbb30617f16083b358962cb8bd55ff0371bf680ba27"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-model/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-model/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-model/THIRD_PARTY_LICENSES/mermaid/LICENSE",
+          "bytes": 1089,
+          "sha256": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-model/THIRD_PARTY_NOTICES.md",
+          "bytes": 680,
+          "sha256": "df27fdcd025d8f42854606a6df4722bf2bc24cfa05b02ea126c3e63c9c9a741e",
+          "role": "packageThirdPartyNotice"
+        }
+      ]
+    },
+    {
+      "name": "merman-render",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-render/Cargo.toml",
+        "bytes": 5639,
+        "sha256": "5b9f05813b491b6d7aa10c2782c0656b93b3c6ef1f8b8f4f0aa2a26f7599733b"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/d3-path/LICENSE",
+          "bytes": 731,
+          "sha256": "f5dff44740d51a1849b4d16b657eccf60577fb5d28d8ee46d33dcc780a11f94a",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/d3-shape/LICENSE",
+          "bytes": 731,
+          "sha256": "faa682e3e430941f958d26180458f5934a62f58dac4d70ccdd15608c15d0f884",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/fmin/LICENSE",
+          "bytes": 1475,
+          "sha256": "e4503e78185bff178d3ee91835f082d05771da1b3a2d795f17e03a40251bab77",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/mermaid/LICENSE",
+          "bytes": 1089,
+          "sha256": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/rough-rs/LICENSE",
+          "bytes": 1068,
+          "sha256": "0bef4264af5b4af4de4b01700f27afb7bdaf7498949692ff272ebf24489b0531",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/roughjs/LICENSE",
+          "bytes": 1068,
+          "sha256": "dca9a392272606ac748ac0976a2a1133f14eef841c27beaa51a844d53c56a09d",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/roxmltree-dom/LICENSE-APACHE",
+          "bytes": 10847,
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/roxmltree-dom/LICENSE-ISC",
+          "bytes": 751,
+          "sha256": "c6a4ae2a0565d17ac7fccae808275596fc5959ffdf507107d001bc4669189e45",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/roxmltree-dom/LICENSE-MIT",
+          "bytes": 1083,
+          "sha256": "fffe218c1e349e1d482a05677f2ce850502f88298174d77f6ac7c04821db7899",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/unicode-linebreak/LICENSE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/venn-js/LICENSE",
+          "bytes": 1106,
+          "sha256": "6a3508febf2cfccfee96597394543a6154a4bb0b1f91f28404be42c09e9fcb54",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_LICENSES/zenuml-core/LICENSE",
+          "bytes": 1066,
+          "sha256": "d4a77cbf1dc0975cd4be7266972dc6d3a6c6d68d43235384d6e4b6f12934e978",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/THIRD_PARTY_NOTICES.md",
+          "bytes": 4693,
+          "sha256": "276e15125a05e0761c22ea0d6157ed1faf2f15e7e1846a08750b50fe4af04c46",
+          "role": "packageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/src/xml_dom/LICENSE-APACHE",
+          "bytes": 10847,
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "role": "retainedSourceLocalLicenseAlias"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/src/xml_dom/LICENSE-ISC",
+          "bytes": 751,
+          "sha256": "c6a4ae2a0565d17ac7fccae808275596fc5959ffdf507107d001bc4669189e45",
+          "role": "retainedSourceLocalLicenseAlias"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-render/src/xml_dom/LICENSE-MIT",
+          "bytes": 1083,
+          "sha256": "fffe218c1e349e1d482a05677f2ce850502f88298174d77f6ac7c04821db7899",
+          "role": "retainedSourceLocalLicenseAlias"
+        }
+      ]
+    },
+    {
+      "name": "merman-theme-contract",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-theme-contract/Cargo.toml",
+        "bytes": 746,
+        "sha256": "d2da32f7f9427a884401a0682581eb34934a1f1514942525c4b063da742827ed"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-theme-contract/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-theme-contract/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        }
+      ]
+    },
+    {
+      "name": "merman-unicode-linebreak",
+      "version": "0.10.0",
+      "license": "Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman-unicode-linebreak/Cargo.toml",
+        "bytes": 566,
+        "sha256": "d12ce0dfd389b6044bb548f57b29f7e3232b7176acaa91eca3a80abffcb73bbf"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman-unicode-linebreak/LICENSE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-unicode-linebreak/THIRD_PARTY_LICENSES/unicode-linebreak/LICENSE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "bodyReferencedByPackageThirdPartyNotice"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman-unicode-linebreak/THIRD_PARTY_NOTICES.md",
+          "bytes": 802,
+          "sha256": "a929c305966ccb96aef3a2115d34bb6504569d86f3f96413d84aa4747d972358",
+          "role": "packageThirdPartyNotice"
+        }
+      ]
+    },
+    {
+      "name": "merman",
+      "version": "0.10.0",
+      "license": "MIT OR Apache-2.0",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/merman/Cargo.toml",
+        "bytes": 17197,
+        "sha256": "9e6e1b1c613af4c407548a8511e0429af8dc5631009311e31193874658100b95"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/merman/LICENSE-APACHE",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "role": "packageLicense"
+        },
+        {
+          "path": "native/render/vendor/merman/crates/merman/LICENSE-MIT",
+          "bytes": 1076,
+          "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+          "role": "packageLicense"
+        }
+      ]
+    },
+    {
+      "name": "roughr-merman",
+      "version": "0.12.6",
+      "license": "MIT",
+      "manifest": {
+        "path": "native/render/vendor/merman/crates/roughr/Cargo.toml",
+        "bytes": 1801,
+        "sha256": "2e6618dd0e2236970581d2d4a8625adae2af01f1e7b99fbd9021ef25510a22c3"
+      },
+      "requiredLegalFiles": [
+        {
+          "path": "native/render/vendor/merman/crates/roughr/LICENSE",
+          "bytes": 1099,
+          "sha256": "264e29cb740b57c65231f6f7532d00fe451c06b23bbd085342d2b35cce794f02",
+          "role": "packageLicense"
+        }
+      ]
+    }
+  ],
+  "rootAggregate": {
+    "scope": "Original upstream source-preservation collection. It can describe unselected packages, features, tools or assets; it is not an attribution of every item to the selected native artifact.",
+    "shippingPolicy": "Retain and verify these originals as source-preservation metadata; do not add this aggregate to the selected-package notice bundle.",
+    "legalFiles": [
+      {
+        "path": "native/render/vendor/merman/LICENSE-APACHE",
+        "bytes": 11357,
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/LICENSE-MIT",
+        "bytes": 1076,
+        "sha256": "645fe3acd17f0ec18b05a5cbc8071c16fc888bfa8356d9087c265df69464d893",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_NOTICES.md",
+        "bytes": 48309,
+        "sha256": "0f779c537324f386365d6514fa09c1d0249aae7798599bb27ce3c3b7e051f10e",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/beautiful-mermaid/LICENSE",
+        "bytes": 1067,
+        "sha256": "f05f5a4009eae7fadfd4a55f77ffe10948f621982d56076667e68afbb54de894",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/cose-base-v1/LICENSE",
+        "bytes": 1081,
+        "sha256": "5fb3cf4a14c3c5af6e473a192df8bca10c77754e3a0c6492c79fb92a76a5478a",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/cose-base-v2/LICENSE",
+        "bytes": 1081,
+        "sha256": "5fb3cf4a14c3c5af6e473a192df8bca10c77754e3a0c6492c79fb92a76a5478a",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/cytoscape-cose-bilkent/LICENSE",
+        "bytes": 1084,
+        "sha256": "440fc58a56a12814e417d2b341da89b050da052dc75bdb235607d37ec5fe74ef",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/cytoscape-fcose/LICENSE",
+        "bytes": 1079,
+        "sha256": "2837634f403949215760fcdd2fa1ed0c64875d02099ecc8318c704b852f1421d",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/cytoscape/LICENSE",
+        "bytes": 1082,
+        "sha256": "eb319c6e6f233607f71e8e2f450391751883cfc0eeb3ca7ef574c13d1d9c2203",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/d3-path/LICENSE",
+        "bytes": 731,
+        "sha256": "f5dff44740d51a1849b4d16b657eccf60577fb5d28d8ee46d33dcc780a11f94a",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/d3-shape/LICENSE",
+        "bytes": 731,
+        "sha256": "faa682e3e430941f958d26180458f5934a62f58dac4d70ccdd15608c15d0f884",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/dagre/LICENSE",
+        "bytes": 1062,
+        "sha256": "6a349742a6cb219d5a2fc8d0844f6d89a6efc62e20c664450d884fc7ff2d6015",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/dompurify/LICENSE",
+        "bytes": 11358,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/eclipse-elk/LICENSE.md",
+        "bytes": 14444,
+        "sha256": "22080908c4e8696d8ea137db9c51b0dd67c19a4440b3be689b9d06d397aa88fd",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/elkjs/LICENSE.md",
+        "bytes": 14443,
+        "sha256": "637e81f4a1b6b4079535c499fca05e238cf7605c1ff5b76d60d7da7ce96700c9",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/fmin/LICENSE",
+        "bytes": 1475,
+        "sha256": "e4503e78185bff178d3ee91835f082d05771da1b3a2d795f17e03a40251bab77",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/graphlib/LICENSE",
+        "bytes": 1062,
+        "sha256": "6a349742a6cb219d5a2fc8d0844f6d89a6efc62e20c664450d884fc7ff2d6015",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/katex-fonts/FONT_NOTICE.txt",
+        "bytes": 439,
+        "sha256": "752ba9eff7a281f5ad789528ea078b46149b10e72296625108c26a94695ad03e",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/katex-fonts/OFL.txt",
+        "bytes": 4069,
+        "sha256": "f19c674290e5dc79f02e8efe16139ab56a06a7128876f5b1579ffd0db5bc897e",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/layout-base-v1/LICENSE",
+        "bytes": 1069,
+        "sha256": "eabb762d8a95109a39c9be3247325529a5239a7aca327d909c3ccdc41f3a06bf",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/layout-base-v2/LICENSE",
+        "bytes": 1069,
+        "sha256": "eabb762d8a95109a39c9be3247325529a5239a7aca327d909c3ccdc41f3a06bf",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/mermaid-ascii/LICENSE",
+        "bytes": 1073,
+        "sha256": "2568bfc33918af28d45f8ba672c93c8fbdcdfbc430b8ba86228b8ea1c2469b31",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/mermaid-rs-renderer/LICENSE",
+        "bytes": 1089,
+        "sha256": "57ed7943c34463678a150769d4a4f6c95d2a190fe2c1977f74bc883492c94b86",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/mermaid/LICENSE",
+        "bytes": 1089,
+        "sha256": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/non-layered-tidy-tree-layout/LICENSE",
+        "bytes": 1069,
+        "sha256": "9e618475934f16f1966a1f47cacea53ec0e8fbf7cb0054a5063b9446794a25df",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/ratex/LICENSE",
+        "bytes": 1301,
+        "sha256": "f65e10eaa978c50a58c5e792110b4be5014b865edcb2ade49076bfcc98fa92b0",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/ratex/THIRD_PARTY_NOTICES.txt",
+        "bytes": 717,
+        "sha256": "e3cf753ddd8012543a3297b62b4cf5450db1d5a3ae7ddd7afae593db927c2980",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/rough-rs/LICENSE",
+        "bytes": 1068,
+        "sha256": "0bef4264af5b4af4de4b01700f27afb7bdaf7498949692ff272ebf24489b0531",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/roughjs/LICENSE",
+        "bytes": 1068,
+        "sha256": "dca9a392272606ac748ac0976a2a1133f14eef841c27beaa51a844d53c56a09d",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/roxmltree-dom/LICENSE-APACHE",
+        "bytes": 10847,
+        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/roxmltree-dom/LICENSE-ISC",
+        "bytes": 751,
+        "sha256": "c6a4ae2a0565d17ac7fccae808275596fc5959ffdf507107d001bc4669189e45",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/roxmltree-dom/LICENSE-MIT",
+        "bytes": 1083,
+        "sha256": "fffe218c1e349e1d482a05677f2ce850502f88298174d77f6ac7c04821db7899",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/sanitize-url/LICENSE",
+        "bytes": 1066,
+        "sha256": "0984740e0c3d725c8044dec7edcefe1dbce180ef5a7bc710c251e19607000158",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/sdk-cousine/OFL.txt",
+        "bytes": 4387,
+        "sha256": "b81c4d4dc0a9f72c9155e78187316e016e2012a8102468804173dc61468b906d",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/tree-sitter-mermaid-monaqa/LICENSE",
+        "bytes": 1072,
+        "sha256": "40e46efcec726e70cc95c553ac377674f0a5d2eec6089483ba237af7dae4c54c",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/tree-sitter-mermaid-pappasam/LICENSE",
+        "bytes": 1069,
+        "sha256": "66f5a051ab96d2bb3ecccf32f6db1d97245dfcee2f0563de3e3267e827717061",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/tree-sitter-mermaid-singularity/LICENSE",
+        "bytes": 1103,
+        "sha256": "601f9a3a5d582af11bd0386a3352435f8765b1d35bee882e5dc7ebb29cf3b540",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/tree-sitter/LICENSE",
+        "bytes": 1080,
+        "sha256": "c5cfb43042b6b72045f4ba997834d0a7786d2793d91680868b5815b39f14fc78",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/unicode-linebreak/LICENSE",
+        "bytes": 11357,
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/venn-js/LICENSE",
+        "bytes": 1106,
+        "sha256": "6a3508febf2cfccfee96597394543a6154a4bb0b1f91f28404be42c09e9fcb54",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/wasm-minimal-protocol/LICENSE",
+        "bytes": 1211,
+        "sha256": "6b0382b16279f26ff69014300541967a356a666eb0b91b422f6862f6b7dad17e",
+        "role": "originalRootCollection"
+      },
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/zenuml-core/LICENSE",
+        "bytes": 1066,
+        "sha256": "d4a77cbf1dc0975cd4be7266972dc6d3a6c6d68d43235384d6e4b6f12934e978",
+        "role": "originalRootCollection"
+      }
+    ],
+    "attributionMetadata": [
+      {
+        "path": "native/render/vendor/merman/THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
+        "bytes": 795258,
+        "sha256": "ddc0117c9ac0fd8b1f97d2cca27a458804a98c02d9f53bd8a77db389c0aea7d8",
+        "role": "originalUpstreamCatalogNotCurrentDependencyClosure"
+      }
+    ]
+  }
+}

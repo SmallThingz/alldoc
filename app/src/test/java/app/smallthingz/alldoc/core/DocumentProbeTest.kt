@@ -17,7 +17,7 @@ class DocumentProbeTest {
     @Test fun contentOverridesMisleadingNamesAndKeepsUsefulTextHints() {
         val pdf = DocumentProbe.mime("%PDF-1.7\n".toByteArray())
         assertEquals("application/pdf", pdf)
-        assertEquals("document.pdf", DocumentProbe.routingName("renamed.txt", "text/plain", pdf))
+        assertEquals("document.pdf", DocumentProbe.routingName("renamed.bin", "text/plain", pdf))
         assertEquals("text/plain", DocumentProbe.mime("नमस्ते · Document without an extension".toByteArray()))
         assertNull(DocumentProbe.documentName("not-pdf.pdf", "application/pdf", DocumentProbe.Identification("text/plain")))
         assertEquals("README.md", DocumentProbe.routingName("README.md", null, "text/plain"))
@@ -33,18 +33,21 @@ class DocumentProbeTest {
         val signature = byteArrayOf(0xd0.toByte(), 0xcf.toByte(), 0x11, 0xe0.toByte(), 0xa1.toByte(), 0xb1.toByte(), 0x1a, 0xe1.toByte())
         val detected = DocumentProbe.mime(signature)
         assertEquals("application/x-ole-storage", detected)
-        for (extension in listOf("jpg", "pdf", "svg", "docx", "txt")) {
+        for (extension in listOf("jpg", "pdf", "svg", "docx")) {
             assertEquals("document.cfb", DocumentProbe.routingName("renamed.$extension", null, detected))
             assertEquals("document.cfb", DocumentProbe.routingName("renamed.$extension", "image/png", detected))
             assertEquals("document.doc", DocumentProbe.routingName("renamed.$extension", "application/msword", detected))
         }
-        for (extension in listOf("doc", "dot", "xls", "ppt", "pps", "pot")) {
+        for (extension in listOf("doc", "xls", "ppt", "pps", "pot")) {
             val name = "original.$extension"
             assertEquals(name, DocumentProbe.routingName(name, "image/png", detected))
         }
+        assertEquals("document.doc", DocumentProbe.routingName("original.dot", "text/vnd.graphviz", detected))
+        assertEquals("document.doc", DocumentProbe.documentName("original.dot", null, DocumentProbe.Identification(detected)))
         val graphviz = DocumentProbe.mime("digraph AllDoc { library -> document; }".toByteArray())
-        assertEquals("text/plain", graphviz)
-        assertNull(DocumentProbe.documentName("graph.dot", "application/msword", DocumentProbe.Identification(graphviz)))
+        assertEquals("text/vnd.graphviz", graphviz)
+        assertEquals("document.gv", DocumentProbe.documentName("graph.dot", "text/vnd.graphviz", DocumentProbe.Identification(graphviz)))
+        assertEquals("document.gv", DocumentProbe.documentName("graph.dot", "application/msword", DocumentProbe.Identification(graphviz)))
     }
 
     @Test fun unclassifiedCompoundOpeningNeverAdvertisesOrIndexesGenericContainers() {
@@ -62,18 +65,21 @@ class DocumentProbeTest {
 
     @Test fun admissionRequiresAnActualDocumentRatherThanGenericReadableBytes() {
         val plain = DocumentProbe.identify("Ordinary text and code".toByteArray())
-        for (name in listOf("notes.txt", "script.kt", "mesh.obj", "mesh.stl", "data.json", "word.doc", "template.dot", "archive.zip", "image.svg", "mail.eml"))
+        for (name in listOf("script.kt", "mesh.obj", "mesh.stl", "data.json", "word.doc", "archive.zip", "image.svg", "mail.eml"))
             assertNull(name, DocumentProbe.documentName(name, null, plain))
-        for (name in listOf("readme.md", "readme.markdown", "page.html", "book.fb2"))
+        for (name in listOf("readme.md", "readme.markdown", "book.fb2", "graph.dot", "graph.gv", "flow.mmd", "flow.mermaid"))
             assertEquals(name, DocumentProbe.documentName(name, null, plain))
+        assertNull(DocumentProbe.documentName("template.dot", "application/msword", plain))
         assertEquals("document.md", DocumentProbe.documentName("shared", "text/markdown", plain))
         val der = DocumentProbe.identify(byteArrayOf(0x30, 0x82.toByte(), 0, 4, 0x30, 2, 0, 0))
         assertNull(DocumentProbe.documentName("certificate.md", "text/markdown", der))
         assertEquals("numbered.md", DocumentProbe.documentName("numbered.md", null,
             DocumentProbe.identify("0. Leading-number Markdown".toByteArray())))
         assertEquals("document.pdf", DocumentProbe.documentName("renamed.obj", "text/plain", DocumentProbe.identify("%PDF-1.7".toByteArray())))
-        for (mime in listOf("image/png", "image/svg+xml", "image/vnd.adobe.photoshop", "text/calendar", "text/vcard", "application/pkix-cert", "message/rfc822"))
+        for (mime in listOf("image/png", "image/svg+xml", "image/vnd.adobe.photoshop", "application/pkix-cert", "message/rfc822"))
             assertNull(mime, DocumentProbe.documentName("readme.md", "text/markdown", DocumentProbe.Identification(mime)))
+        assertNull(DocumentProbe.documentName("readme.md", "text/markdown", DocumentProbe.Identification("text/calendar")))
+        assertNull(DocumentProbe.documentName("readme.md", "text/markdown", DocumentProbe.Identification("text/vcard")))
         assertNull(DocumentProbe.documentName("readme.md", null, DocumentProbe.Identification(null)))
         val flat = DocumentProbe.identify("<office:document xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"/>".toByteArray())
         assertEquals("application/xml", flat.mime)
@@ -85,8 +91,23 @@ class DocumentProbeTest {
         assertNull(DocumentProbe.documentName("file.zip", null, uncertain))
     }
 
+    @Test fun plainTextAdmissionDoesNotIndexArbitrarySourceHints() {
+        val plain = DocumentProbe.Identification("text/plain")
+        assertNull(DocumentProbe.documentName("notes.TXT", "text/markdown", plain))
+        assertNull(DocumentProbe.documentName("events.log", null, plain))
+        assertNull(DocumentProbe.openingName("opaque", "text/plain", plain))
+        for (name in listOf("source.kt", "data.json", "mail.eml", "unknown.xyz")) {
+            assertNull(DocumentProbe.documentName(name, "text/plain", plain))
+            assertNull(DocumentProbe.openingName(name, "text/plain", plain))
+            assertNull(DocumentProbe.documentName(name, "text/plain", DocumentProbe.Identification("application/xml")))
+            assertFalse(DocumentProbe.supportedRecord(name, "text/plain"))
+            assertFalse("Legacy raw history is hidden from recent documents", DocumentProbe.supportedHistory(name, "text/plain"))
+        }
+        assertEquals("readme.md", DocumentProbe.openingName("readme.md", "text/plain", plain))
+    }
+
     @Test fun oldProviderHintsDoNotErasePotentiallyValidDocumentHistory() {
-        for (mime in listOf(null, "", "text/plain", "Application/Xml; charset=UTF-8", "text/xml", "application/octet-stream")) {
+        for (mime in listOf(null, "", "Application/Xml; charset=UTF-8", "text/xml", "application/octet-stream")) {
             assertTrue(DocumentProbe.supportedHistory("Report.pdf", mime))
             assertTrue(DocumentProbe.supportedHistory("Book.epub", mime))
             assertFalse(DocumentProbe.supportedHistory("Notes.txt", mime))
@@ -95,7 +116,7 @@ class DocumentProbeTest {
         assertNull("Opening still verifies actual bytes", DocumentProbe.documentName("Report.pdf", "application/pdf", DocumentProbe.Identification("text/plain")))
         assertFalse(DocumentProbe.supportedHistory("Report.pdf", "image/png"))
         assertFalse(DocumentProbe.supportedHistory("Report.pdf", "message/rfc822"))
-        assertTrue(DocumentProbe.supportedHistory("Renamed.txt", "application/pdf"))
+        assertFalse(DocumentProbe.supportedHistory("Renamed.txt", "application/pdf"))
     }
 
     @Test fun archiveProbeRecognizesDocumentsWithoutAdmittingArbitraryZipOrApk() {

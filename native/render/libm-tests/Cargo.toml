@@ -1,0 +1,14 @@
+[package]
+name = "alldoc-vello-libm-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+vello_common = { path = "../vendor/vello-common", default-features = false, features = ["libm"] }

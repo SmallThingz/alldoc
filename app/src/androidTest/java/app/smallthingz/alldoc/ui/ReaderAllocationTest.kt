@@ -10,11 +10,10 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
-import androidx.activity.compose.setContent
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.test.core.app.ActivityScenario
 import app.smallthingz.alldoc.ReaderTestActivity
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -25,10 +24,22 @@ import app.smallthingz.alldoc.engine.DocumentNote
 import app.smallthingz.alldoc.engine.DocumentOutlineEntry
 import app.smallthingz.alldoc.engine.DocumentSession
 import app.smallthingz.alldoc.engine.PageRegion
+import app.smallthingz.alldoc.engine.PageText
+import app.smallthingz.alldoc.engine.PageTextSelection
+import app.smallthingz.alldoc.engine.TextBoundary
+import app.smallthingz.alldoc.engine.TextBox
+import app.smallthingz.alldoc.engine.SheetCellRange
+import app.smallthingz.alldoc.engine.SheetGeometry
+import app.smallthingz.alldoc.engine.SheetInfo
+import app.smallthingz.alldoc.engine.SheetViewport
+import app.smallthingz.alldoc.engine.WorkbookInfo
 import app.smallthingz.alldoc.sources.DocumentSources
+import app.smallthingz.alldoc.sources.OwnedHeadlessGuard
 import app.smallthingz.alldoc.state.DocumentStore
+import app.smallthingz.alldoc.state.ViewportState
 import app.smallthingz.alldoc.theme.BitmapTheme
 import app.smallthingz.alldoc.theme.RegionThemeContext
+import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.Closeable
 import java.io.File
@@ -39,16 +50,255 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import app.smallthingz.alldoc.state.AppTheme
+import smallthingz.ui.animation.view.ViewColorTransition
+import smallthingz.ui.components.NativeMaterialButtonView
 
 @RunWith(AndroidJUnit4::class)
 class ReaderAllocationTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private fun main(action: () -> Unit) = instrumentation.runOnMainSync { action() }
+
+    @Test fun continuousDocumentsRejectPresentAndKeepTextUntilNormalIsSelected() {
+        OwnedHeadlessGuard.admitIfRequested(OwnedHeadlessGuard.READER_CONTINUOUS_VIEW)
+        val closes = AtomicInteger()
+        Fixture(closes).use { fixture ->
+            main {
+                // Match MarkdownSession's capability contract while retaining the isolated model/session fixture.
+                val info = requireNotNull(fixture.reader.info).copy(continuous = true, reflowable = true)
+                ReaderModel::class.java.getDeclaredMethod("setInfo", DocumentInfo::class.java)
+                    .apply { isAccessible = true }.invoke(fixture.reader, info)
+                fixture.session.info = info
+                assertFalse(fixture.reader.canPresent)
+                fixture.reader.chooseTextView()
+            }
+            fixture.await { it.text == "Recovered text" && !it.textLoading }
+            main {
+                assertTrue(fixture.reader.textMode)
+                fixture.reader.choosePageView(true)
+                assertFalse("An unavailable Present action must not change the page layout", fixture.reader.horizontalPages)
+                assertTrue("A stale Present callback must not leave the chosen Text view", fixture.reader.textMode)
+                fixture.reader.choosePageView(false)
+                assertFalse("Normal remains available for the styled continuous surface", fixture.reader.textMode)
+                assertFalse(fixture.reader.horizontalPages)
+                fixture.reader.setHorizontalPages(true)
+                assertFalse("The alternate model entry must enforce the same capability", fixture.reader.horizontalPages)
+                assertEquals("Recovered text", fixture.reader.text)
+                assertEquals(fixture.hash, fixture.reader.documentHash)
+                assertNull(fixture.reader.error)
+            }
+        }
+        assertEquals(1, closes.get())
+    }
+
+    @Test fun backgroundNotesRecreationDoesNotRestartMetadataAndForegroundResumesCancelledWork() {
+        val closes = AtomicInteger()
+        val entered = CountDownLatch(2)
+        val cancelled = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        val notesCalls = AtomicInteger()
+        val contentsCalls = AtomicInteger()
+        val blocking = java.util.concurrent.atomic.AtomicBoolean(true)
+        Fixture(closes).use { fixture ->
+            try {
+                var paneActive = true
+                val composed = AtomicInteger()
+                val notesLoaded = ReaderModel::class.java.getDeclaredField("notesLoaded").apply { isAccessible = true }
+                val contentsLoaded = ReaderModel::class.java.getDeclaredField("contentsLoaded").apply { isAccessible = true }
+                main {
+                    assertTrue(requireNotNull(fixture.reader.info).supportsNotes)
+                    assertTrue(requireNotNull(fixture.reader.info).supportsOutline)
+                    assertFalse(notesLoaded.getBoolean(fixture.reader))
+                    assertFalse(contentsLoaded.getBoolean(fixture.reader))
+                    fixture.session.beforeMetadata = { kind, signal ->
+                        if (kind == "notes") {
+                            if (notesCalls.incrementAndGet() == 1) throw java.io.IOException("Controlled notes failure")
+                        } else contentsCalls.incrementAndGet()
+                        // Independent model IO tasks; the fake session does not serialize metadata reads.
+                        if (blocking.get()) {
+                            signal.setOnCancelListener { cancelled.countDown() }
+                            entered.countDown()
+                            check(release.await(5, TimeUnit.SECONDS)) { "Controlled metadata worker was not released" }
+                        }
+                        signal.throwIfCanceled()
+                    }
+                }
+                launchReaderTestActivity().use { scenario ->
+                    lateinit var route: NativeReaderDocumentRoute
+                    var collector: Job? = null
+                    scenario.onActivity { activity ->
+                        route = NativeReaderDocumentRoute(activity, fixture.reader, {}, {}, {})
+                        activity.setContentView(route.view)
+                        collector = activity.lifecycleScope.launch { fixture.reader.changes.collect { route.bind(paneActive) } }
+                        route.bind(paneActive)
+                        route.view.postOnAnimation { composed.set(1) }
+                    }
+                    main { fixture.reader.setRenderWidth(720) }
+                    fixture.await { it.bitmap != null && it.notesLoadFailed && !it.notesLoading && it.notes.hasContent }
+                    main {
+                        assertEquals(1, notesCalls.get())
+                        // A real failed load creates the warning content that makes the Notes pane eligible.
+                        fixture.reader.setNotesVisible(true)
+                    }
+                    assertTrue("Initial Contents and the explicit Notes retry must enter", entered.await(5, TimeUnit.SECONDS))
+                    fixture.await { composed.get() == 1 && notesPaneVisible(route.view) }
+                    var jobs = emptyList<Job>()
+                    main {
+                        assertEquals(2, notesCalls.get())
+                        assertEquals(1, contentsCalls.get())
+                        jobs = listOf("annotating", "outlining").map { name ->
+                            val task = ReaderModel::class.java.getDeclaredField(name).apply { isAccessible = true }.get(fixture.reader)
+                            requireNotNull(task.javaClass.getDeclaredField("job").apply { isAccessible = true }.get(task) as? Job)
+                        }
+                        fixture.reader.setAppVisible(false)
+                        paneActive = false
+                        route.bind(false)
+                    }
+                    assertTrue("Backgrounding must cancel both actual session signals", cancelled.await(5, TimeUnit.SECONDS))
+                    release.countDown()
+                    runBlocking { withTimeout(5_000) { jobs.forEach { it.join() } } }
+                    main {
+                        assertTrue(fixture.reader.notesVisible && fixture.reader.notes.hasContent)
+                        assertTrue("Cancellation retains the actual earlier failure", fixture.reader.notesLoadFailed)
+                        assertFalse(fixture.reader.notesLoading)
+                        assertFalse(fixture.reader.contentsLoading)
+                        assertFalse(notesLoaded.getBoolean(fixture.reader))
+                        assertFalse(contentsLoaded.getBoolean(fixture.reader))
+                        assertTrue(fixture.reader.notes.entries.isEmpty())
+                        assertTrue(fixture.reader.outline.isEmpty())
+                    }
+                    scenario.onActivity { activity ->
+                        route.dispose()
+                        route = NativeReaderDocumentRoute(activity, fixture.reader, {}, {}, {})
+                        activity.setContentView(route.view)
+                        route.bind(false)
+                        route.view.postOnAnimation { composed.set(2) }
+                    }
+                    fixture.await { composed.get() == 2 && notesPaneVisible(route.view) }
+                    main {
+                        assertEquals("Hidden recreation must not restart cancelled Notes work", 2, notesCalls.get())
+                        assertEquals(1, contentsCalls.get())
+                        assertFalse(fixture.reader.notesLoading)
+                        assertFalse(notesLoaded.getBoolean(fixture.reader))
+                        blocking.set(false)
+                        paneActive = true
+                        fixture.reader.setAppVisible(true)
+                        route.bind(true)
+                    }
+                    fixture.await { notesLoaded.getBoolean(it) && contentsLoaded.getBoolean(it) && !it.notesLoading && !it.contentsLoading }
+                    main {
+                        assertEquals("Foreground resume must not depend on rerunning the same-key pane effect", 3, notesCalls.get())
+                        assertEquals(2, contentsCalls.get())
+                        assertFalse(fixture.reader.notesLoadFailed)
+                        assertEquals("Recovered notes", fixture.reader.notes.entries.single().text)
+                        assertEquals("Chapter", fixture.reader.outline.single().title)
+                        assertEquals(fixture.hash, fixture.reader.documentHash)
+                        assertNull(fixture.reader.error)
+                        assertEquals(0, closes.get())
+                    }
+                    scenario.onActivity { collector?.cancel(); route.dispose() }
+                }
+            } finally { release.countDown() } // Release blocked workers before Fixture.close joins them.
+        }
+        assertEquals("All metadata jobs must release their session leases", 1, closes.get())
+    }
+
+    private fun notesPaneVisible(view: android.view.View): Boolean {
+        if (view is NativeReaderNotesPane) return view.visibility == android.view.View.VISIBLE && view.isAttachedToWindow
+        if (view is android.view.ViewGroup) for (index in 0 until view.childCount) {
+            if (notesPaneVisible(view.getChildAt(index))) return true
+        }
+        return false
+    }
+
+    @Test fun retainedWorksheetResumesCancelledMetadataWithoutRerenderingOnForegroundOrReaderReturn() {
+        launchReaderTestActivity().use {
+            for (background in listOf(true, false)) {
+                val closes = AtomicInteger()
+                val entered = CountDownLatch(2)
+                val cancelled = CountDownLatch(2)
+                val release = CountDownLatch(1)
+                val notesCalls = AtomicInteger()
+                val contentsCalls = AtomicInteger()
+                val renders = AtomicInteger()
+                Fixture(closes, sheetSelection = true).use { fixture ->
+                    try {
+                        main {
+                            fixture.session.beforeSheet = { _, _, _ -> renders.incrementAndGet() }
+                            fixture.session.beforeMetadata = { kind, signal ->
+                                val call = if (kind == "notes") notesCalls.incrementAndGet() else contentsCalls.incrementAndGet()
+                                if (call == 1) {
+                                    signal.setOnCancelListener { cancelled.countDown() }
+                                    entered.countDown()
+                                    check(release.await(5, TimeUnit.SECONDS)) { "Controlled worksheet metadata was not released" }
+                                }
+                                signal.throwIfCanceled()
+                            }
+                            // The fixture replaces a PDF session after open. Run the normal workbook
+                            // admission before requesting sheet 0; the initial selection is still -1.
+                            fixture.reader.setAppVisible(true)
+                        }
+                        fixture.await { it.workbook != null && it.sheetGeometry?.sheet?.index == it.sheetPosition.sheet }
+                        main {
+                            assertEquals("Workbook admission resolves its actual active sheet", 0, fixture.reader.sheetPosition.sheet)
+                            assertNull("Geometry discovery alone must not publish pixels", fixture.reader.sheetFrame)
+                            assertEquals(0, renders.get())
+                            fixture.reader.requestSheetViewport(SheetViewport(0, 0.0, 0.0, 1.0, 600, 800))
+                        }
+                        assertTrue("Visible worksheet must discover both metadata types", entered.await(5, TimeUnit.SECONDS))
+                        lateinit var retained: Bitmap
+                        var jobs = emptyList<Job>()
+                        main {
+                            assertTrue(fixture.reader.sheetMode)
+                            assertNull(fixture.reader.bitmap)
+                            assertNull(fixture.reader.text)
+                            retained = requireNotNull(fixture.reader.sheetFrame).bitmap
+                            jobs = listOf("annotating", "outlining").map { name ->
+                                val task = ReaderModel::class.java.getDeclaredField(name).apply { isAccessible = true }.get(fixture.reader)
+                                requireNotNull(task.javaClass.getDeclaredField("job").apply { isAccessible = true }.get(task) as? Job)
+                            }
+                            if (background) fixture.reader.setAppVisible(false) else assertTrue(fixture.reader.showReader(false))
+                        }
+                        assertTrue("Leaving the visible worksheet must cancel both signals", cancelled.await(5, TimeUnit.SECONDS))
+                        release.countDown()
+                        runBlocking { withTimeout(5_000) { jobs.forEach { it.join() } } }
+                        main {
+                            // Retained callbacks must not bypass either background or Home admission.
+                            fixture.reader.loadNotes()
+                            fixture.reader.loadContents()
+                            assertFalse(fixture.reader.notesLoading)
+                            assertFalse(fixture.reader.contentsLoading)
+                            assertEquals(1, notesCalls.get())
+                            assertEquals(1, contentsCalls.get())
+                            assertTrue(fixture.reader.notes.entries.isEmpty())
+                            assertTrue(fixture.reader.outline.isEmpty())
+                            if (background) fixture.reader.setAppVisible(true) else assertTrue(fixture.reader.showReader(true))
+                        }
+                        fixture.await { it.notes.entries.isNotEmpty() && it.outline.isNotEmpty() && !it.notesLoading && !it.contentsLoading }
+                        main {
+                            assertEquals(2, notesCalls.get())
+                            assertEquals(2, contentsCalls.get())
+                            assertEquals("Recovered notes", fixture.reader.notes.entries.single().text)
+                            assertEquals("Chapter", fixture.reader.outline.single().title)
+                            assertSame("The unchanged visible sheet remains published", retained, fixture.reader.sheetFrame?.bitmap)
+                            assertEquals("Metadata resumption must not require another sheet render", 1, renders.get())
+                            assertEquals(fixture.hash, fixture.reader.documentHash)
+                            assertNull(fixture.reader.error)
+                            assertNull(fixture.reader.sheetsError)
+                        }
+                    } finally { release.countDown() }
+                }
+                assertEquals("Both metadata jobs release their session leases", 1, closes.get())
+            }
+        }
+    }
 
     @Test fun addingASecondViewportPatchRebudgetsAnUnchangedFirstRequest() {
         val closes = AtomicInteger()
@@ -102,7 +352,7 @@ class ReaderAllocationTest {
                     val pending = PageRegion(.1f, .1f, .6f, .6f, 512, 512)
                     val next = PageRegion(.3f, .3f, .8f, .8f, 384, 384)
                     main { fixture.reader.requestVisibleRegions(mapOf(0 to warm)) }
-                    fixture.await { it.pageDetails[0]?.region == warm && detailJob(it)?.isActive != true }
+                    fixture.await { it.pageDetails[0]?.region == pageDetailHalo(warm, 1) && detailJob(it)?.isActive != true }
                     lateinit var retained: Bitmap
                     var late: Bitmap? = null
                     var canceled: CancellationSignal? = null
@@ -128,8 +378,8 @@ class ReaderAllocationTest {
                             "superseded" -> fixture.reader.requestVisibleRegions(mapOf(0 to next))
                             "hidden" -> fixture.reader.showReader(false)
                             else -> {
-                                val file = File(fixture.context.root, "replacement.html").apply {
-                                    writeText("<html><body>Replacement document</body></html>")
+                                val file = File(fixture.context.root, "replacement.fb2").apply {
+                                    writeText("<FictionBook><body><section><p>Replacement document</p></section></body></FictionBook>")
                                 }
                                 fixture.reader.open(Uri.fromFile(file))
                             }
@@ -139,7 +389,7 @@ class ReaderAllocationTest {
                         if (exit != "document") assertSame(retained, fixture.reader.pageDetails[0]?.bitmap)
                     }
                     if (exit == "document") {
-                        fixture.await { it.currentTitle == "replacement.html" && it.info != null && !it.loading }
+                        fixture.await { it.currentTitle == "replacement.fb2" && it.info != null && !it.loading }
                         main {
                             assertTrue(fixture.reader.pageDetails.isEmpty())
                             fixture.reader.requestVisibleRegions(mapOf(0 to pending), identity)
@@ -157,9 +407,9 @@ class ReaderAllocationTest {
                             assertEquals(2, fixture.session.regionCalls.size)
                             fixture.reader.showReader(true)
                         }
-                        fixture.await { it.pageDetails[0]?.region == pending && detailJob(it)?.isActive != true }
+                        fixture.await { it.pageDetails[0]?.region == pageDetailHalo(pending, 1) && detailJob(it)?.isActive != true }
                     } else if (exit == "superseded") {
-                        fixture.await { it.pageDetails[0]?.region == next && detailJob(it)?.isActive != true }
+                        fixture.await { it.pageDetails[0]?.region == pageDetailHalo(next, 1) && detailJob(it)?.isActive != true }
                     } else fixture.await { closes.get() == 1 && it.bitmap != null && !it.pageLoading }
                     main {
                         assertNull(fixture.reader.error)
@@ -171,6 +421,182 @@ class ReaderAllocationTest {
             }
             assertEquals(1, closes.get())
         }
+    }
+
+    @Test fun failedViewportDetailKeepsPixelsAndRetriesThroughItsVisibleControl() {
+        val closes = AtomicInteger()
+        Fixture(closes).use { fixture ->
+            main {
+                fixture.reader.setAppearance(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL))
+                fixture.reader.setRenderWidth(720)
+            }
+            fixture.await { it.bitmap != null && !it.pageLoading }
+            val warm = PageRegion(0f, 0f, 1f, 1f, 128, 160)
+            val wanted = warm.copy(width = 256, height = 320)
+            main { fixture.reader.requestVisibleRegions(mapOf(0 to warm)) }
+            fixture.await { it.pageDetails[0]?.region == warm && detailJob(it)?.isActive != true }
+            val attempts = AtomicInteger()
+            fixture.session.before = { kind -> if (kind == "region" && attempts.incrementAndGet() == 1)
+                throw java.io.IOException("Controlled viewport failure") }
+            lateinit var base: Bitmap
+            lateinit var patch: Bitmap
+            main {
+                base = requireNotNull(fixture.reader.bitmap)
+                patch = requireNotNull(fixture.reader.pageDetails[0]).bitmap
+                fixture.reader.requestVisibleRegions(mapOf(0 to wanted))
+            }
+            fixture.await { 0 in it.failedPages && detailJob(it)?.isActive != true }
+            main {
+                assertSame(base, fixture.reader.bitmap)
+                assertSame(patch, fixture.reader.pageDetails[0]?.bitmap)
+                assertNull("Detail failure stays inline", fixture.reader.error)
+                repeat(20) { fixture.reader.requestVisibleRegions(mapOf(0 to wanted)) }
+                assertEquals("A failed viewport must wait for explicit retry", 1, attempts.get())
+            }
+            launchReaderTestActivity().use { scenario ->
+                lateinit var pages: NativeReaderPages
+                lateinit var failedState: NativeReaderPagesState
+                var callbackAllowed = true // Read and changed only on the Activity thread.
+                val retryDispatches = AtomicInteger()
+                scenario.onActivity { activity ->
+                    pages = NativeReaderPages(activity, NativeReaderPagesCallbacks(
+                        allowed = { callbackAllowed && it == fixture.reader.documentId }, visiblePages = { _, _ -> },
+                        position = { _, _, _ -> }, viewport = { _, _ -> }, gestureEnd = {},
+                        zoomAnimation = { _, _ -> }, currentPage = { _, _ -> }, navigationSettled = {},
+                        scrollDirection = { _, _ -> }, tap = {}, revealControls = { false },
+                        retryPage = { id, page -> retryDispatches.incrementAndGet(); fixture.reader.retryPage(page, id) }, readText = null,
+                        requestPageText = { _, _ -> }, selectPageText = null, visibleRegions = { _, _ -> }))
+                    activity.setContentView(pages)
+                    failedState = NativeReaderPagesState(
+                        identity = fixture.reader.documentId, count = 1, page = 0, fraction = 0f,
+                        viewport = ViewportState(), positionRevision = 0L, images = fixture.reader.pageImages,
+                        aspects = emptyMap(), details = fixture.reader.pageDetails, text = emptyMap(),
+                        failedPages = fixture.reader.failedPages, searchHighlight = null, horizontal = false,
+                        active = true, accessiblePageText = false, retainInactiveRegions = false,
+                        paper = android.graphics.Color.WHITE, leadingInset = 0, trailingInset = 0,
+                        selectionInsets = ReaderSelectionToolbarInsets())
+                    pages.bind(failedState)
+                }
+                val deadline = SystemClock.uptimeMillis() + 5_000
+                var failedRow: android.view.View? = null
+                while (failedRow == null && SystemClock.uptimeMillis() < deadline) {
+                    scenario.onActivity {
+                        failedRow = (0 until pages.childCount).map(pages::getChildAt).firstOrNull {
+                            it.contentDescription == "Page 1, Detail unavailable"
+                        }
+                    }
+                    if (failedRow == null) SystemClock.sleep(20)
+                }
+                val row = requireNotNull(failedRow) { "Retained detail failure must expose its state" }
+                scenario.onActivity { activity ->
+                    val retry = nativeTestViews(row).filterIsInstance<NativeMaterialButtonView>()
+                        .single { it.label.getText() == "Retry page 1" }
+                    fun assertRetryState(enabled: Boolean, ink: Int) {
+                        assertSame("Rebinding keeps the failed page", row, pages.getChildAt(0))
+                        assertSame("Rebinding keeps its Retry", retry,
+                            nativeTestViews(row).filterIsInstance<NativeMaterialButtonView>()
+                                .single { it.label.getText() == "Retry page 1" })
+                        assertTrue(retry.isAttachedToWindow && retry.isShown)
+                        assertEquals(enabled, retry.isEnabled)
+                        val node = requireNotNull(retry.createAccessibilityNodeInfo()) {
+                            "The mounted Retry must expose an accessibility node"
+                        }
+                        try { assertEquals("Mounted Retry exposes its final admission", enabled, node.isEnabled) }
+                        finally { node.recycle() }
+                        // Settle only this retained control's paint, as in ReaderTextRecoveryTest.
+                        (NativeMaterialButtonView::class.java.getDeclaredField("colorMotion")
+                            .apply { isAccessible = true }.get(retry) as ViewColorTransition).doFrame(Long.MAX_VALUE)
+                        assertEquals("Retry paints the final enabled/disabled semantic ink", ink,
+                            NativeMaterialButtonView::class.java.getDeclaredField("displayedInk")
+                                .apply { isAccessible = true }.getInt(retry))
+                        if (!enabled) assertFalse("Disabled Retry rejects activation", retry.performClick())
+                        assertEquals("No bind or rejected click dispatches Retry", 0, retryDispatches.get())
+                        assertEquals("The failed detail still waits for its explicit action", 1, attempts.get())
+                        assertSame(base, fixture.reader.bitmap)
+                        assertSame(patch, fixture.reader.pageDetails[0]?.bitmap)
+                    }
+                    val light = NativeReaderTheme.palette(activity, AppTheme.LIGHT)
+                    val dark = NativeReaderTheme.palette(activity, AppTheme.DARK)
+                    val lightControls = NativeControlStyle(light).palette
+                    val darkControls = NativeControlStyle(dark).palette
+                    pages.applyPalette(light)
+                    assertRetryState(true, lightControls.onAccent)
+                    // Admission may revoke between publications. The callback must still reject it;
+                    // only the following bind promises disabled paint and performClick=false.
+                    callbackAllowed = false
+                    retry.performClick()
+                    assertEquals("A revoked callback cannot dispatch before rebind", 0, retryDispatches.get())
+                    pages.bind(failedState)
+                    assertRetryState(false, lightControls.muted)
+                    callbackAllowed = true
+                    assertRetryState(false, lightControls.muted)
+                    // State changes first; a subsequent theme bind must not enable retained pixels.
+                    pages.bind(failedState.copy(active = false, retainInactiveRegions = true))
+                    assertRetryState(false, lightControls.muted)
+                    pages.applyPalette(dark)
+                    assertRetryState(false, darkControls.muted)
+                    for (paper in listOf(android.graphics.Color.BLACK, android.graphics.Color.WHITE)) {
+                        pages.bind(failedState.copy(active = false, retainInactiveRegions = true, paper = paper))
+                        assertRetryState(false, darkControls.muted)
+                    }
+                    // Active alone is insufficient: the callback owner still denies admission.
+                    callbackAllowed = false
+                    pages.bind(failedState)
+                    assertRetryState(false, darkControls.muted)
+                    pages.applyPalette(light)
+                    assertRetryState(false, lightControls.muted)
+                    // Restoring the callback does not implicitly execute or rebind the button.
+                    callbackAllowed = true
+                    assertRetryState(false, lightControls.muted)
+                    pages.bind(failedState)
+                    assertRetryState(true, lightControls.onAccent)
+                }
+                clickVisibleControl("Retry page 1")
+                fixture.await { it.pageDetails[0]?.region == wanted && it.failedPages.isEmpty() && detailJob(it)?.isActive != true }
+                scenario.onActivity {
+                    pages.bind(failedState.copy(images = fixture.reader.pageImages, details = fixture.reader.pageDetails,
+                        failedPages = fixture.reader.failedPages))
+                    assertSame(row, pages.getChildAt(0))
+                    assertEquals("Page 1, Ready", row.contentDescription)
+                    assertEquals("Ready", androidx.core.view.ViewCompat.getStateDescription(row))
+                    assertFalse(nativeTestViews(row).any { it.isShown &&
+                        it is smallthingz.ui.components.NativeMaterialButtonView && it.label.getText() == "Retry page 1" })
+                }
+                main {
+                    assertSame(base, fixture.reader.bitmap)
+                    assertNotSame(patch, fixture.reader.pageDetails[0]?.bitmap)
+                    assertFalse(patch.isRecycled)
+                    assertEquals(2, attempts.get())
+                    assertEquals("Only the final admitted control dispatched Retry", 1, retryDispatches.get())
+                    assertNull(fixture.reader.error)
+                }
+                val entered = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                try {
+                    fixture.session.before = { kind -> if (kind == "region") {
+                        entered.countDown()
+                        check(release.await(15, TimeUnit.SECONDS))
+                        throw java.io.IOException("Late cancelled viewport failure")
+                    } }
+                    lateinit var oldJob: Job
+                    main {
+                        fixture.reader.requestVisibleRegions(mapOf(0 to wanted.copy(width = 384, height = 480)))
+                        oldJob = requireNotNull(detailJob(fixture.reader))
+                    }
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    val next = File(fixture.context.root, "next-region.fb2").apply { writeText("<FictionBook><body><section><p>Replacement</p></section></body></FictionBook>") }
+                    main {
+                        fixture.reader.open(Uri.fromFile(next))
+                        assertTrue(oldJob.isCancelled)
+                    }
+                    release.countDown()
+                    runBlocking { withTimeout(15_000) { oldJob.join() } }
+                    fixture.await { it.currentTitle == "next-region.fb2" && it.info != null && !it.loading && it.bitmap != null }
+                    main { assertTrue(fixture.reader.failedPages.isEmpty()); assertNull(fixture.reader.error) }
+                } finally { release.countDown(); scenario.onActivity { pages.dispose() } }
+            }
+        }
+        assertEquals("Region requests release their session lease", 1, closes.get())
     }
 
     private fun detailJob(reader: ReaderModel): Job? {
@@ -190,7 +616,7 @@ class ReaderAllocationTest {
             fixture.await { it.bitmap != null && !it.pageLoading }
             val wanted = PageRegion(.1f, .2f, .6f, .7f, 512, 512)
             main { fixture.reader.requestVisibleRegions(mapOf(0 to wanted)) }
-            fixture.await { it.pageDetails[0]?.region == wanted && detailJob(it)?.isActive != true }
+            fixture.await { it.pageDetails[0]?.region == pageDetailHalo(wanted, 1) && detailJob(it)?.isActive != true }
             lateinit var first: Bitmap
             val appearance = ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ADAPTIVE)
             main {
@@ -198,10 +624,10 @@ class ReaderAllocationTest {
                 fixture.reader.setAppearance(appearance)
                 assertTrue(fixture.reader.pageDetails.isEmpty())
             }
-            fixture.await { it.pageDetails[0]?.region == wanted && it.pageDetails[0]?.bitmap !== first && detailJob(it)?.isActive != true }
+            fixture.await { it.pageDetails[0]?.region == pageDetailHalo(wanted, 1) && it.pageDetails[0]?.bitmap !== first && detailJob(it)?.isActive != true }
             main {
                 assertEquals(listOf(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL), appearance), appearances.toList())
-                assertEquals(listOf(0 to wanted, 0 to wanted), fixture.session.regionCalls.toList())
+                assertEquals(listOf(0 to pageDetailHalo(wanted, 1), 0 to pageDetailHalo(wanted, 1)), fixture.session.regionCalls.toList())
                 assertFalse(first.isRecycled)
                 assertNull(fixture.reader.error)
             }
@@ -249,8 +675,6 @@ class ReaderAllocationTest {
                 assertTrue("A known base upgrade must defer native detail work", contexts.isEmpty())
                 releaseBase.countDown()
                 fixture.await { it.pageImages[0]?.themeContext?.let { context -> context !== originalContext } == true }
-                // This headless fixture has no Compose owner to publish pending snapshot writes.
-                main { Snapshot.sendApplyNotifications() }
                 assertTrue(detailEntered.await(5, TimeUnit.SECONDS))
                 main {
                     assertSame("The queued request must capture the newly published base policy",
@@ -258,7 +682,7 @@ class ReaderAllocationTest {
                     assertTrue(fixture.reader.pageDetails.isEmpty())
                 }
                 releaseDetail.countDown()
-                fixture.await { it.pageDetails[0]?.region == wanted && detailJob(it)?.isActive != true }
+                fixture.await { it.pageDetails[0]?.region == pageDetailHalo(wanted, 1) && detailJob(it)?.isActive != true }
                 main {
                     assertEquals("A queued upgrade must need only one native detail render", 1, contexts.size)
                     assertSame(fixture.reader.pageImages[0]?.themeContext, contexts.single())
@@ -302,7 +726,7 @@ class ReaderAllocationTest {
                     fixture.session.cachedThemeContext?.first)
                 val wanted = PageRegion(.1f, .1f, .6f, .6f, 128, 128)
                 main { fixture.reader.requestVisibleRegions(mapOf(0 to wanted)) }
-                fixture.await { it.pageDetails[0]?.region == wanted && detailJob(it)?.isActive != true }
+                fixture.await { it.pageDetails[0]?.region == pageDetailHalo(wanted, 1) && detailJob(it)?.isActive != true }
                 assertSame("Detail must use the policy of the displayed base, not the engine's latest page",
                     firstContext, details.single().second)
                 assertEquals("Retained policy needs no extra complete-page render", listOf(0, 1, 2), fixture.session.pages.toList())
@@ -332,7 +756,12 @@ class ReaderAllocationTest {
                     assertTrue(fixture.reader.pageImages.values.sumOf { it.themeContext?.byteCount ?: 0 } <=
                         2 * RegionThemeContext.MAX_BYTE_COUNT)
                     assertFalse(thirdBitmap.isRecycled)
+                    fixture.reader.requestVisibleRegions(mapOf(0 to wanted, 2 to wanted))
+                    fixture.reader.requestVisibleRegions(mapOf(0 to wanted, 2 to wanted))
+                    val recency = ReaderModel::class.java.getDeclaredField("pageImageRecency").apply { isAccessible = true }
+                    val retainedRecency = recency.get(fixture.reader)
                     repeat(20) { fixture.reader.requestVisibleRegions(mapOf(0 to wanted, 2 to wanted)) }
+                    assertSame("Changed detail demand must settle to a reusable retention decision", retainedRecency, recency.get(fixture.reader))
                     assertNull(fixture.reader.error)
                 }
                 assertEquals("Only the requested discarded policy may be rebuilt", listOf(0, 1, 2, 2),
@@ -341,6 +770,67 @@ class ReaderAllocationTest {
             } finally { release.countDown() }
         }
         assertEquals(1, closes.get())
+    }
+
+    @Test fun optionalPageTextAllocationFailureKeepsPixelsAndOnlyExplicitlyRetries() {
+        val closes = AtomicInteger()
+        Fixture(closes, cachedSelection = true).use { fixture ->
+            val attempts = AtomicInteger()
+            val recovered = PageText("Recovered selection", listOf(TextBox(0, 19, .1f, .1f, .8f, .2f)))
+            fixture.session.pageTextRead = { _, signal ->
+                signal.throwIfCanceled()
+                if (attempts.incrementAndGet() <= 2) throw OutOfMemoryError("Controlled selection allocation failure")
+                recovered
+            }
+            fun selectionJob(): Job? {
+                val task = ReaderModel::class.java.getDeclaredField("selecting").apply { isAccessible = true }.get(fixture.reader)
+                return task.javaClass.getDeclaredField("job").apply { isAccessible = true }.get(task) as Job?
+            }
+            main {
+                fixture.reader.setAppearance(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL))
+                fixture.reader.setRenderWidth(720)
+            }
+            fixture.await { attempts.get() == 1 && selectionJob()?.isActive != true && it.bitmap != null && !it.pageLoading }
+            lateinit var retained: Bitmap
+            main {
+                retained = requireNotNull(fixture.reader.bitmap)
+                assertNull("Optional preload failure must not open a reader error", fixture.reader.error)
+                assertNull("Optional preload failure stays silent", fixture.reader.notice)
+                assertTrue(fixture.reader.pageText.isEmpty())
+                repeat(20) { fixture.reader.requestVisiblePages(0..0) }
+                assertTrue("Repeated viewport callbacks must not retry a failed optional selection", selectionJob()?.isActive != true)
+                assertEquals(1, attempts.get())
+                fixture.reader.requestPageText(0)
+            }
+            fixture.await { attempts.get() == 2 && selectionJob()?.isActive != true &&
+                it.notice == "Not enough memory for text selection." }
+            main {
+                assertSame(retained, fixture.reader.bitmap)
+                assertFalse(retained.isRecycled)
+                assertNull(fixture.reader.error)
+                assertTrue(fixture.reader.failedPages.isEmpty())
+                assertTrue(fixture.reader.pageText.isEmpty())
+                assertEquals(0, closes.get())
+                repeat(20) { fixture.reader.requestVisiblePages(0..0) }
+                assertTrue(selectionJob()?.isActive != true)
+                assertEquals("An explicit failure must not restart the background loop", 2, attempts.get())
+                fixture.reader.dismissNotice()
+                fixture.reader.requestPageText(0)
+            }
+            fixture.await { it.pageText[0] === recovered && selectionJob()?.isActive != true }
+            main {
+                assertSame(retained, fixture.reader.bitmap)
+                assertFalse(retained.isRecycled)
+                assertNull(fixture.reader.error)
+                assertNull(fixture.reader.notice)
+                assertEquals(fixture.hash, fixture.reader.documentHash)
+                repeat(20) { fixture.reader.requestVisiblePages(0..0) }
+                assertTrue(selectionJob()?.isActive != true)
+            }
+            assertEquals(3, attempts.get())
+            assertEquals(0, closes.get())
+        }
+        assertEquals("The selection task must release its session lease", 1, closes.get())
     }
 
     @Test fun pageTextAndContentsAllocationFailuresAllowRetryWithoutClosingTheDocument() {
@@ -425,9 +915,9 @@ class ReaderAllocationTest {
                     }
                     assertEquals("Blocked native rendering must remain serialized", 1, attempts.get())
                     if (replaceDocument) {
-                        val next = File(fixture.context.root, "next.html").apply { writeText("<html><body>New document</body></html>") }
+                        val next = File(fixture.context.root, "next.fb2").apply { writeText("<FictionBook><body><section><p>New document</p></section></body></FictionBook>") }
                         main { fixture.reader.open(Uri.fromFile(next)) }
-                        fixture.await { it.currentTitle == "next.html" && it.info != null && !it.loading }
+                        fixture.await { it.currentTitle == "next.fb2" && it.info != null && !it.loading }
                         main {
                             assertFalse("Replacement text documents open as pages", fixture.reader.textMode)
                             assertTrue("The new page waits for the serialized old worker", fixture.reader.pageLoading)
@@ -451,7 +941,7 @@ class ReaderAllocationTest {
                         assertFalse(fixture.reader.loading)
                         assertFalse(fixture.reader.pageLoading)
                         if (replaceDocument) {
-                            assertEquals("next.html", fixture.reader.currentTitle)
+                            assertEquals("next.fb2", fixture.reader.currentTitle)
                             assertFalse(fixture.reader.textMode)
                             assertFalse("The replacement document page remains valid", requireNotNull(fixture.reader.bitmap).isRecycled)
                         }
@@ -491,6 +981,105 @@ class ReaderAllocationTest {
         }
     }
 
+    @Test fun temporarySearchRetainsCurrentRasterButAppearanceAndExplicitTextStillInvalidate() {
+        OwnedHeadlessGuard.admitIfRequested(OwnedHeadlessGuard.READER_SEARCH_RASTER)
+        val closes = AtomicInteger()
+        Fixture(closes, pages = 4).use { fixture ->
+            fixture.session.renderSize = 720 to 1080
+            main {
+                fixture.reader.setAppearance(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL))
+                fixture.reader.requestVisiblePages(0..1)
+                fixture.reader.setRenderWidth(720)
+            }
+            val task = ReaderModel::class.java.getDeclaredField("rendering").apply { isAccessible = true }.get(fixture.reader)
+            val job = task.javaClass.getDeclaredField("job").apply { isAccessible = true }
+            fixture.await { it.pageImages.keys == setOf(0, 1, 2) && (job.get(task) as? Job)?.isActive != true }
+            main { fixture.reader.requestVisibleRegions(mapOf(0 to PageRegion(.1f, .1f, .7f, .7f, 128, 128))) }
+            fixture.await { 0 in it.pageDetails && detailJob(it)?.isActive != true }
+            lateinit var image: ReaderPageImage
+            lateinit var detail: ReaderPageDetail
+            val rendersBefore = fixture.session.pages.count { it == 0 }
+            main {
+                val reader = fixture.reader
+                image = requireNotNull(reader.pageImages[0])
+                detail = requireNotNull(reader.pageDetails[0])
+                val identity = reader.documentId
+                val pose = reader.viewport
+                reader.setTextMode(true, identity, retainRaster = true)
+                assertTrue(reader.textMode)
+                assertEquals("Temporary Search keeps only the current raster", setOf(0), reader.pageImages.keys)
+                assertSame(image, reader.pageImages[0])
+                assertSame(detail, reader.pageDetails[0])
+                assertEquals(pose, reader.viewport)
+                reader.setTextMode(false, identity - 1, retainRaster = true)
+                assertTrue("A stale document action cannot leave Search", reader.textMode)
+                reader.setTextMode(false, identity, retainRaster = true)
+                assertSame("Search close restores full-quality pixels synchronously", image.bitmap, reader.bitmap)
+                assertSame("Search close retains the existing full-detail patch", detail, reader.pageDetails[0])
+                assertFalse(reader.pageLoading)
+                assertFalse(image.bitmap.isRecycled)
+                assertFalse(detail.bitmap.isRecycled)
+            }
+            fixture.await { it.pageImages.keys == setOf(0, 1, 2) && (job.get(task) as? Job)?.isActive != true }
+            assertEquals("The retained current page must not render again", rendersBefore, fixture.session.pages.count { it == 0 })
+            main {
+                val reader = fixture.reader
+                reader.setTextMode(true, retainRaster = true)
+                reader.setAppearance(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.SEPIA))
+                assertTrue("Changed appearance cannot retain old page colors", reader.pageImages.isEmpty())
+                assertTrue(reader.pageDetails.isEmpty())
+                reader.setTextMode(false, retainRaster = true)
+                assertNull("Old appearance must not flash on Search close", reader.bitmap)
+            }
+            fixture.await { it.bitmap != null && it.bitmap !== image.bitmap && !it.pageLoading }
+            main {
+                assertNull(fixture.reader.error)
+                fixture.reader.setTextMode(true)
+                assertTrue("Persistent Text mode still releases page raster references", fixture.reader.pageImages.isEmpty())
+                assertTrue(fixture.reader.pageDetails.isEmpty())
+            }
+        }
+        assertEquals("Session ownership is released", 1, closes.get())
+    }
+
+    @Test fun stoppingReleasesAdjacentPageReferencesWithoutDowngradingTheVisibleWindow() {
+        OwnedHeadlessGuard.admitIfRequested(OwnedHeadlessGuard.READER_INACTIVE_CACHE)
+        val closes = AtomicInteger()
+        Fixture(closes, pages = 4).use { fixture ->
+            fixture.session.renderSize = 720 to 1080
+            main {
+                fixture.reader.setAppearance(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL))
+                fixture.reader.requestVisiblePages(0..1)
+                fixture.reader.setRenderWidth(720)
+            }
+            val task = ReaderModel::class.java.getDeclaredField("rendering").apply { isAccessible = true }.get(fixture.reader)
+            val job = task.javaClass.getDeclaredField("job").apply { isAccessible = true }
+            fixture.await { it.pageImages.keys == setOf(0, 1, 2) && (job.get(task) as? Job)?.isActive != true }
+            val before = fixture.session.pages.toList()
+            lateinit var retained: Map<Int, ReaderPageImage>
+            lateinit var current: Bitmap
+            main {
+                retained = fixture.reader.pageImages
+                current = requireNotNull(fixture.reader.bitmap)
+                val pose = fixture.reader.viewport
+                fixture.reader.setAppVisible(false)
+                assertEquals("Only the actual visible pages remain published while stopped", setOf(0, 1), fixture.reader.pageImages.keys)
+                for (index in 0..1) assertSame("Visible pixels retain their full-quality source", retained[index], fixture.reader.pageImages[index])
+                assertSame(current, fixture.reader.bitmap)
+                assertEquals(pose, fixture.reader.viewport)
+                assertTrue("Dropping references must not recycle images a retained view can still draw", retained.values.none { it.bitmap.isRecycled })
+                fixture.reader.setAppVisible(true)
+                assertSame("Foreground return keeps the current image immediately", current, fixture.reader.bitmap)
+            }
+            fixture.await { it.pageImages.keys == setOf(0, 1, 2) && (job.get(task) as? Job)?.isActive != true }
+            val after = fixture.session.pages.toList()
+            for (index in 0..1) assertEquals("Retained visible pages must not render again", before.count { it == index }, after.count { it == index })
+            assertEquals("Only the released adjacent page needs prefetch again", before.count { it == 2 } + 1, after.count { it == 2 })
+            main { assertSame(current, fixture.reader.bitmap); assertNull(fixture.reader.error) }
+        }
+        assertEquals(1, closes.get())
+    }
+
     @Test fun visibleWindowRenderingHasABoundedCacheAndDoesNotRepeatUnchangedRequests() {
         val closes = AtomicInteger()
         Fixture(closes, pages = 12).use { fixture ->
@@ -516,7 +1105,17 @@ class ReaderAllocationTest {
                 assertTrue("Every requested visible page must remain ready", fixture.reader.pageImages.keys.containsAll((0..10).toList()))
                 assertTrue("Published image memory must stay within 48 MiB", images.sumOf { it.allocationByteCount.toLong() } <= 48L * 1024 * 1024)
                 previousPage = requireNotNull(fixture.reader.bitmap)
+                // Settle the retention decision independently of worker completion.
+                fixture.reader.requestVisiblePages(0..10)
+                fixture.reader.requestVisiblePages(0..10)
+                val recency = ReaderModel::class.java.getDeclaredField("pageImageRecency").apply { isAccessible = true }
+                val retainedRecency = recency.get(fixture.reader)
+                val retainedImages = fixture.reader.pageImages
+                val orderedKeys = retainedImages.keys.toList()
                 repeat(30) { fixture.reader.requestVisiblePages(0..10) }
+                assertSame("Warm wakes must not rebuild/re-publish the retention order", retainedRecency, recency.get(fixture.reader))
+                assertEquals(orderedKeys, fixture.reader.pageImages.keys.toList())
+                retainedImages.forEach { (index, image) -> assertSame(image, fixture.reader.pageImages[index]) }
             }
             settled()
             assertEquals("Repeated viewport updates must not invoke native rendering", calls, fixture.session.pages.toList())
@@ -530,6 +1129,46 @@ class ReaderAllocationTest {
                 assertTrue(fixture.reader.pageImages.values.sumOf { it.bitmap.allocationByteCount.toLong() } <= 48L * 1024 * 1024)
                 assertNull(fixture.reader.error)
             }
+        }
+        assertEquals(1, closes.get())
+    }
+
+    @Test fun unchangedVisibleDemandStillWakesRenderingAfterBaseEviction() {
+        val closes = AtomicInteger()
+        Fixture(closes, pages = 3).use { fixture ->
+            main {
+                fixture.reader.setAppearance(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL))
+                fixture.reader.requestVisiblePages(0..1)
+                fixture.reader.setRenderWidth(720)
+            }
+            val task = ReaderModel::class.java.getDeclaredField("rendering").apply { isAccessible = true }.get(fixture.reader)
+            val job = task.javaClass.getDeclaredField("job").apply { isAccessible = true }
+            fixture.await { it.pageImages.keys == setOf(0, 1, 2) && (job.get(task) as? Job)?.isActive != true }
+            val before = fixture.session.pages.toList()
+            lateinit var old: ReaderPageImage
+            lateinit var neighbor: ReaderPageImage
+            main {
+                val reader = fixture.reader
+                repeat(3) { reader.requestVisiblePages(0..1) }
+                old = requireNotNull(reader.pageImages[0])
+                neighbor = requireNotNull(reader.pageImages[1])
+                // Model-owned cache publication, with the same public range demand.
+                ReaderModel::class.java.getDeclaredMethod("replacePageImages", Map::class.java)
+                    .apply { isAccessible = true }.invoke(reader, reader.pageImages - 0)
+                @Suppress("UNCHECKED_CAST")
+                val attempted = ReaderModel::class.java.getDeclaredField("attemptedPages")
+                    .apply { isAccessible = true }.get(reader) as MutableSet<Int>
+                attempted.remove(0)
+                reader.requestVisiblePages(0..1)
+            }
+            fixture.await { it.pageImages[0]?.let { image -> image !== old } == true &&
+                (job.get(task) as? Job)?.isActive != true }
+            main {
+                assertSame(neighbor, fixture.reader.pageImages[1])
+                assertFalse(old.bitmap.isRecycled)
+                assertNull(fixture.reader.error)
+            }
+            assertEquals(before + 0, fixture.session.pages.toList())
         }
         assertEquals(1, closes.get())
     }
@@ -942,10 +1581,15 @@ class ReaderAllocationTest {
                 fixture.session.afterRender = { it.eraseColor(android.graphics.Color.BLUE) }
                 main { fixture.reader.choosePageView(horizontal) }
                 try {
-                    ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
-                        scenario.onActivity { activity -> activity.setContent {
-                            ReaderScreen(fixture.reader, onOpen = {}, onExport = { _, _ -> })
-                        } }
+                    launchReaderTestActivity().use { scenario ->
+                        lateinit var app: NativeReaderApp
+                        scenario.onActivity { activity ->
+                            app = NativeReaderApp(activity, fixture.reader, null, onOpen = {}, onExport = { _, _ -> },
+                                onShare = {}, onChooseStorage = {}, onPrint = {}, onLibraryAccess = {},
+                                onInternalOpen = {}, onFullscreen = {}, externalDocument = { false }, savedState = null)
+                            activity.setContentView(app.view)
+                            app.start()
+                        }
                         fixture.await { it.bitmap != null && !it.pageLoading }
                         lateinit var original: Bitmap
                         main {
@@ -982,6 +1626,7 @@ class ReaderAllocationTest {
                             assertEquals(2f, fixture.reader.viewport.zoom, 0f)
                         }
                         assertEquals(3, attempts.get())
+                        scenario.onActivity { app.dispose() }
                     }
                 } finally { release.countDown() }
             }
@@ -1243,7 +1888,9 @@ class ReaderAllocationTest {
                         fixture.reader.pageImages.keys.containsAll(listOf(0, 1, 2)))
                     assertEquals(listOf(0, 1, 2), fixture.session.pages.take(3))
                     assertTrue(fixture.session.widths.take(3).all { it == 720 })
-                    assertEquals("The cover precedes adjacent prefetch", listOf(0, 1, 2, 0), fixture.session.pages.toList())
+                    assertTrue("The bounded next page must already be drawable while the cover is blocked", 3 in fixture.reader.pageImages)
+                    assertEquals("Adjacent readiness precedes optional cover rendering", listOf(0, 1, 2, 3, 0), fixture.session.pages.toList())
+                    assertEquals(720, fixture.session.widths[3])
                     assertTrue(fixture.session.widths.last() <= DocumentPreviews.WIDTH)
                     assertNull(fixture.reader.error)
                     fixture.reader.goToPage(6)
@@ -1296,6 +1943,447 @@ class ReaderAllocationTest {
         assertEquals("Each session closes once after its work drains", 2, closes.get())
     }
 
+    @Test fun explicitSelectionPreemptsOptionalPixelsAndResumesAfterSuccessFailureOrCancellation() {
+        OwnedHeadlessGuard.admitIfRequested(OwnedHeadlessGuard.EXPLICIT_SELECTION_PRIORITY)
+        for (kind in listOf("cached", "point", "error", "cancel")) {
+            val closes = AtomicInteger()
+            val cover = kind == "cached" || kind == "cancel"
+            val optionalEntered = CountDownLatch(1)
+            val optionalCancelled = CountDownLatch(1)
+            val optionalRelease = CountDownLatch(1)
+            val resumed = CountDownLatch(1)
+            val resumedRelease = CountDownLatch(if (kind == "cached") 1 else 0)
+            val selectionEntered = CountDownLatch(1)
+            val selectionRelease = CountDownLatch(1)
+            val attempts = AtomicInteger()
+            val selected = PageTextSelection("Selected", listOf(TextBox(0, 8, .1f, .1f, .8f, .2f)),
+                TextBoundary(0, .1f, .2f, false), TextBoundary(8, .8f, .2f, false))
+            Fixture(closes, pages = 8, savePreview = cover, cachedSelection = kind == "cached",
+                pointSelection = kind != "cached").use { fixture ->
+                try {
+                    var resumedSignal: CancellationSignal? = null
+                    var result: PageTextSelection? = null
+                    var failure: Throwable? = null
+                    var request: Job? = null
+                    // Keep the initial automatic text attempt uncached without blocking the cover.
+                    fixture.session.pageTextRead = { _, _ -> throw java.io.IOException("Controlled metadata miss") }
+                    fixture.session.beforeRender = { index, width, signal ->
+                        if (if (cover) width <= DocumentPreviews.WIDTH else index == 1) {
+                            if (attempts.incrementAndGet() == 1) {
+                                signal.setOnCancelListener { optionalCancelled.countDown(); optionalRelease.countDown() }
+                                optionalEntered.countDown()
+                                check(optionalRelease.await(15, TimeUnit.SECONDS))
+                            } else {
+                                resumedSignal = signal
+                                resumed.countDown()
+                                check(resumedRelease.await(15, TimeUnit.SECONDS))
+                            }
+                        }
+                    }
+                    main { fixture.reader.setRenderWidth(720) }
+                    assertTrue("$kind optional pixels must start", optionalEntered.await(5, TimeUnit.SECONDS))
+                    fun selection(signal: CancellationSignal): PageTextSelection {
+                        signal.setOnCancelListener { selectionRelease.countDown() }
+                        selectionEntered.countDown()
+                        check(selectionRelease.await(15, TimeUnit.SECONDS))
+                        signal.throwIfCanceled()
+                        if (kind == "error") throw java.io.IOException("Controlled point-selection failure")
+                        return selected
+                    }
+                    fixture.session.pageTextRead = { _, signal -> selection(signal).let { PageText(it.text, it.boxes) } }
+                    fixture.session.pointSelectionRead = ::selection
+                    main {
+                        if (kind == "cached") fixture.reader.requestPageText(0)
+                        else request = fixture.reader.viewModelScope.launch {
+                            try { result = fixture.reader.selectPageText(0, .1f, .2f, .8f, .2f) }
+                            catch (caught: Exception) { failure = caught }
+                        }
+                    }
+                    assertTrue("$kind explicit selection cancels optional work", optionalCancelled.await(5, TimeUnit.SECONDS))
+                    assertTrue("$kind explicit selection acquires its session", selectionEntered.await(5, TimeUnit.SECONDS))
+                    main {
+                        repeat(20) { fixture.reader.requestVisiblePages(0..0) }
+                        assertEquals("Viewport callbacks cannot restart optional work during selection", 1, attempts.get())
+                        assertFalse(requireNotNull(fixture.reader.bitmap).isRecycled)
+                        if (kind == "cancel") requireNotNull(request).cancel()
+                    }
+                    selectionRelease.countDown()
+                    assertTrue("$kind resumes optional rendering after settling", resumed.await(5, TimeUnit.SECONDS))
+                    main {
+                        when (kind) {
+                            "cached" -> {
+                                assertEquals("Selected", fixture.reader.pageText[0]?.text)
+                                repeat(20) { fixture.reader.requestPageText(0) }
+                                assertFalse("Cached text must not preempt resumed pixels", requireNotNull(resumedSignal).isCanceled)
+                            }
+                            "point" -> { assertSame(selected, result); assertNull(failure) }
+                            "error" -> { assertNull(result); assertEquals("Controlled point-selection failure", failure?.message) }
+                            "cancel" -> { assertNull(result); assertTrue(requireNotNull(request).isCancelled) }
+                        }
+                        assertTrue(fixture.reader.failedPages.isEmpty())
+                        assertNull(fixture.reader.error)
+                    }
+                    resumedRelease.countDown()
+                    fixture.await { 1 in it.pageImages && !it.pageLoading }
+                    assertEquals(0, closes.get())
+                } finally {
+                    optionalRelease.countDown(); resumedRelease.countDown(); selectionRelease.countDown()
+                }
+            }
+            assertEquals("$kind releases the document once", 1, closes.get())
+        }
+        for (kind in listOf("success", "error", "cancel", "deferred")) {
+            val closes = AtomicInteger()
+            val coverEntered = CountDownLatch(1)
+            val coverCancelled = CountDownLatch(1)
+            val coverRelease = CountDownLatch(1)
+            val pauseEntered = CountDownLatch(1)
+            val pauseRelease = CountDownLatch(if (kind == "deferred") 0 else 1)
+            val pausedAfterSelection = CountDownLatch(1)
+            val pauses = AtomicInteger()
+            val selectionEntered = CountDownLatch(1)
+            val selectionRelease = CountDownLatch(1)
+            val resumed = CountDownLatch(1)
+            val covers = AtomicInteger()
+            val visibleRenders = AtomicInteger()
+            Fixture(closes, savePreview = true, sheetSelection = true).use { fixture ->
+                try {
+                    val viewport = SheetViewport(0, 0.0, 0.0, 1.0, 600, 800)
+                    var result: String? = null
+                    var failure: Throwable? = null
+                    lateinit var request: Job
+                    lateinit var retained: Bitmap
+                    fixture.session.beforeSheet = { _, settings, signal ->
+                        if (settings.mode != ReadingMode.ORIGINAL) visibleRenders.incrementAndGet()
+                        else if (covers.incrementAndGet() == 1 && kind != "deferred") {
+                            signal.setOnCancelListener { coverCancelled.countDown(); coverRelease.countDown() }
+                            coverEntered.countDown()
+                            check(coverRelease.await(15, TimeUnit.SECONDS))
+                        } else resumed.countDown()
+                    }
+                    fixture.session.beforeSheetPause = {
+                        if (pauses.incrementAndGet() == 1) {
+                            pauseEntered.countDown()
+                            check(pauseRelease.await(15, TimeUnit.SECONDS))
+                        } else pausedAfterSelection.countDown()
+                    }
+                    fixture.session.sheetSelectionRead = { _, signal ->
+                        assertEquals("Text cannot restart a worker before its pause completes", 0L, pauseRelease.count)
+                        signal.setOnCancelListener { selectionRelease.countDown() }
+                        selectionEntered.countDown()
+                        check(selectionRelease.await(15, TimeUnit.SECONDS))
+                        signal.throwIfCanceled()
+                        if (kind == "error") throw java.io.IOException("Controlled worksheet selection failure")
+                        "Selected cell"
+                    }
+                    main {
+                        if (kind == "deferred") ReaderModel::class.java.getDeclaredField("sheetCoverDelay")
+                            .apply { isAccessible = true }.setLong(fixture.reader, 1_000L)
+                        fixture.reader.requestSheetViewport(viewport)
+                    }
+                    if (kind == "deferred") fixture.await { it.sheetFrame != null && !it.sheetsLoading }
+                    else assertTrue("$kind worksheet cover starts after visible pixels", coverEntered.await(5, TimeUnit.SECONDS))
+                    main {
+                        retained = requireNotNull(fixture.reader.sheetFrame).bitmap
+                        if (kind == "deferred") assertEquals("Copy is admitted during the cover delay", 0, covers.get())
+                        request = fixture.reader.viewModelScope.launch {
+                            try {
+                                result = fixture.reader.sheetSelectionText(SheetCellRange(0, 0, 0, 0, 0))
+                                if (kind == "success") fixture.reader.setAppVisible(false)
+                            } catch (caught: Exception) { failure = caught }
+                        }
+                    }
+                    if (kind != "deferred") {
+                        assertTrue("$kind Copy cancels only the optional cover", coverCancelled.await(5, TimeUnit.SECONDS))
+                        assertTrue("$kind old worker reaches retirement", pauseEntered.await(5, TimeUnit.SECONDS))
+                        assertEquals("Copy waits for the owned pause barrier", 1L, selectionEntered.count)
+                        pauseRelease.countDown()
+                    }
+                    assertTrue("$kind Copy acquires the available worker", selectionEntered.await(5, TimeUnit.SECONDS))
+                    if (kind == "deferred") SystemClock.sleep(1_100) // Cross the original deferred-cover admission point.
+                    main {
+                        repeat(20) { fixture.reader.requestSheetViewport(viewport) }
+                        assertSame(retained, fixture.reader.sheetFrame?.bitmap)
+                        assertFalse(retained.isRecycled)
+                        assertEquals(1, visibleRenders.get())
+                        assertEquals("Optional cover stays suppressed during Copy", if (kind == "deferred") 0 else 1, covers.get())
+                        if (kind == "deferred") assertFalse("A deferred cover cannot queue behind Copy's session monitor",
+                            ReaderModel::class.java.getDeclaredField("sheetCovering").apply { isAccessible = true }.getBoolean(fixture.reader))
+                        if (kind == "cancel") request.cancel()
+                    }
+                    selectionRelease.countDown()
+                    if (kind == "success") {
+                        assertTrue("Backgrounding after Copy retires its restarted worker", pausedAfterSelection.await(5, TimeUnit.SECONDS))
+                        main {
+                            assertSame(retained, fixture.reader.sheetFrame?.bitmap)
+                            assertFalse(retained.isRecycled)
+                            fixture.reader.setAppVisible(true)
+                        }
+                    }
+                    assertTrue("$kind unsaved cover resumes after selection", resumed.await(5, TimeUnit.SECONDS))
+                    main {
+                        when (kind) {
+                            "success", "deferred" -> { assertEquals("Selected cell", result); assertNull(failure) }
+                            "error" -> { assertNull(result); assertEquals("Controlled worksheet selection failure", failure?.message) }
+                            "cancel" -> { assertNull(result); assertTrue(request.isCancelled) }
+                        }
+                        assertSame(retained, fixture.reader.sheetFrame?.bitmap)
+                        assertFalse(retained.isRecycled)
+                        assertEquals("Resuming a cover never redraws the unchanged visible grid", 1, visibleRenders.get())
+                        assertNull(fixture.reader.sheetsError)
+                        assertNull(fixture.reader.error)
+                    }
+                } finally { coverRelease.countDown(); pauseRelease.countDown(); selectionRelease.countDown() }
+            }
+            assertEquals("$kind worksheet releases the document once", 1, closes.get())
+        }
+    }
+
+    @Test fun hiddenReadersCancelQueuedSelectionAndRecoverWithoutDroppingCompletedText() {
+        for (background in listOf(false, true)) {
+            val closes = AtomicInteger()
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            Fixture(closes, pages = 3, cachedSelection = true).use { fixture ->
+                try {
+                    val completed = PageText("Cached", listOf(TextBox(0, 6, .1f, .1f, .8f, .2f)))
+                    fixture.session.pageTextRead = { _, _ -> completed }
+                    main { fixture.reader.requestPageText(2) }
+                    fixture.await { it.pageText[2] === completed }
+                    val reads = CopyOnWriteArrayList<Int>()
+                    var signal: CancellationSignal? = null
+                    fixture.session.pageTextRead = { index, cancellation ->
+                        reads += index
+                        signal = cancellation
+                        entered.countDown()
+                        check(release.await(15, TimeUnit.SECONDS))
+                        throw java.io.IOException("Late hidden selection failure")
+                    }
+                    main {
+                        fixture.reader.setAppearance(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL))
+                        fixture.reader.setRenderWidth(720)
+                    }
+                    assertTrue("Visible pixels start automatic selection prefetch", entered.await(5, TimeUnit.SECONDS))
+                    lateinit var oldJob: Job
+                    main {
+                        val task = ReaderModel::class.java.getDeclaredField("selecting").apply { isAccessible = true }.get(fixture.reader)
+                        oldJob = task.javaClass.getDeclaredField("job").apply { isAccessible = true }.get(task) as Job
+                        fixture.reader.requestPageText(0) // The active request becomes explicit.
+                        fixture.reader.requestPageText(1) // A second extraction is waiting behind it.
+                        if (background) fixture.reader.setAppVisible(false) else fixture.reader.showReader(false)
+                        assertTrue(requireNotNull(signal).isCanceled)
+                        assertTrue(oldJob.isCancelled)
+                        repeat(10) { fixture.reader.requestPageText(1) }
+                    }
+                    release.countDown()
+                    runBlocking { withTimeout(15_000) { oldJob.join() } }
+                    main {
+                        assertEquals(listOf(0), reads.toList())
+                        assertSame(completed, fixture.reader.pageText[2])
+                        assertFalse(0 in fixture.reader.pageText || 1 in fixture.reader.pageText)
+                        assertNull(fixture.reader.notice)
+                        assertNull(fixture.reader.error)
+                        assertEquals(0, closes.get())
+                    }
+                    val recovered = PageText("Recovered", listOf(TextBox(0, 9, .1f, .1f, .8f, .2f)))
+                    fixture.session.pageTextRead = { _, cancellation -> cancellation.throwIfCanceled(); recovered }
+                    main {
+                        if (background) fixture.reader.setAppVisible(true) else fixture.reader.showReader(true)
+                        fixture.reader.requestPageText(0)
+                    }
+                    fixture.await { it.pageText[0] === recovered }
+                    main {
+                        assertSame(completed, fixture.reader.pageText[2])
+                        assertNull(fixture.reader.notice)
+                        assertNull(fixture.reader.error)
+                    }
+                } finally { release.countDown() }
+            }
+            assertEquals("Cancelled and replacement selection leases close once", 1, closes.get())
+        }
+    }
+
+    @Test fun visiblePixelsPreemptOnlyAutomaticPageText() {
+        val closes = AtomicInteger()
+        val optionalEntered = CountDownLatch(1)
+        val optionalCancelled = CountDownLatch(1)
+        val optionalRelease = CountDownLatch(1)
+        val explicitEntered = CountDownLatch(1)
+        val explicitCancelled = CountDownLatch(1)
+        val explicitRelease = CountDownLatch(1)
+        val firstAutomatic = AtomicInteger(-1)
+        Fixture(closes, pages = 8, cachedSelection = true).use { fixture ->
+            try {
+                fixture.session.pageTextRead = { index, signal ->
+                    when {
+                        firstAutomatic.compareAndSet(-1, index) -> {
+                            signal.setOnCancelListener {
+                                optionalCancelled.countDown()
+                                optionalRelease.countDown()
+                            }
+                            optionalEntered.countDown()
+                            check(optionalRelease.await(15, TimeUnit.SECONDS))
+                        }
+                        index == 5 -> {
+                            signal.setOnCancelListener { explicitCancelled.countDown() }
+                            explicitEntered.countDown()
+                            check(explicitRelease.await(15, TimeUnit.SECONDS))
+                        }
+                    }
+                    signal.throwIfCanceled()
+                    val text = "Page $index selection"
+                    PageText(text, listOf(TextBox(0, text.length, .1f, .1f, .8f, .2f)))
+                }
+                main {
+                    fixture.reader.updateViewport(ViewportState(zoom = 2f))
+                    fixture.reader.requestVisiblePages(0..2)
+                    fixture.reader.setRenderWidth(720)
+                }
+                assertTrue("Automatic page text must eventually start", optionalEntered.await(5, TimeUnit.SECONDS))
+                main {
+                    assertTrue("All visible bases must precede optional metadata",
+                        fixture.reader.pageImages.keys.containsAll(listOf(0, 1, 2)))
+                    assertEquals(listOf(0, 1, 2), fixture.session.pages.take(3))
+                    fixture.reader.goToPage(6)
+                }
+                assertTrue("New visible pixels must cancel active optional metadata",
+                    optionalCancelled.await(5, TimeUnit.SECONDS))
+                fixture.await { it.page == 6 && it.bitmap != null && !it.pageLoading && 6 in it.pageText }
+
+                main { fixture.reader.requestPageText(5) }
+                assertTrue("Explicit selection metadata must start", explicitEntered.await(5, TimeUnit.SECONDS))
+                main { fixture.reader.goToPage(7) }
+                assertFalse("Visible work must not cancel an explicit selection request",
+                    explicitCancelled.await(300, TimeUnit.MILLISECONDS))
+                main { assertFalse("Visible rendering must wait for the explicit session operation", 7 in fixture.session.pages) }
+                explicitRelease.countDown()
+                fixture.await { it.page == 7 && it.bitmap != null && !it.pageLoading && it.pageText[5]?.text == "Page 5 selection" }
+                main {
+                    assertTrue(7 in fixture.session.pages)
+                    assertTrue(fixture.reader.failedPages.isEmpty())
+                    assertNull(fixture.reader.error)
+                    assertEquals(fixture.hash, fixture.reader.documentHash)
+                }
+                assertEquals("The active session remains leased", 0, closes.get())
+            } finally {
+                optionalRelease.countDown()
+                explicitRelease.countDown()
+            }
+        }
+        assertEquals("The session closes after both metadata workers drain", 1, closes.get())
+    }
+
+    @Test fun adjacentAllocationFailureStillSavesCurrentCoverWithoutMoreBaseWork() = adjacentOomCover(coverOom = false)
+
+    @Test fun adjacentAndCoverAllocationFailuresRetainExistingCoverWithoutMoreBaseWork() = adjacentOomCover(coverOom = true)
+
+    private fun adjacentOomCover(coverOom: Boolean) {
+        val closes = AtomicInteger()
+        Fixture(closes, pages = 5, savePreview = true, isolatedCache = true).use { fixture ->
+            val source = File(fixture.context.root, "memory.pdf")
+            val sourceBytes = source.readBytes()
+            val folder = File(fixture.context.cacheDir, DocumentPreviews.RECENT_CACHE_DIRECTORY).apply { mkdirs() }
+            val key = DocumentPreviews.key(fixture.hash, fixture.session.info.mimeType)
+            val file = File(folder, "$key.png")
+            val oldCover = Bitmap.createBitmap(24, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.RED) }
+            val expected = Bitmap.createBitmap(24, 32, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(if (coverOom) android.graphics.Color.RED else android.graphics.Color.BLUE)
+            }
+            try {
+                // A valid cached cover is deliberately from another page. The new schedule
+                // must still render and replace it, preserving current-page cover semantics.
+                DocumentPreviews.write(folder, file, oldCover, fontDependency = PreviewFontDependency.NONE)
+                fixture.session.afterRender = { it.eraseColor(android.graphics.Color.BLUE) }
+                fixture.session.beforeRender = { index, width, _ ->
+                    if (index == 3 && width > DocumentPreviews.WIDTH)
+                        throw OutOfMemoryError("Controlled adjacent allocation failure")
+                    if (coverOom && width <= DocumentPreviews.WIDTH)
+                        throw OutOfMemoryError("Controlled optional cover allocation failure")
+                }
+                main {
+                    fixture.reader.setAppearance(ThemeSettings(ReadingMode.ORIGINAL))
+                    fixture.reader.goToPage(2)
+                    fixture.reader.setRenderWidth(720)
+                }
+                val task = ReaderModel::class.java.getDeclaredField("rendering").apply { isAccessible = true }.get(fixture.reader)
+                val job = task.javaClass.getDeclaredField("job").apply { isAccessible = true }
+                fixture.await { (job.get(task) as? Job)?.isActive != true && it.bitmap != null && !it.pageLoading }
+                main {
+                    assertEquals("One current base, failed next neighbor, one current cover; no other base allocation",
+                        listOf(2, 3, 2), fixture.session.pages.toList())
+                    assertEquals(listOf(720, 720), fixture.session.widths.take(2))
+                    assertTrue(fixture.session.widths.last() <= DocumentPreviews.WIDTH)
+                    assertEquals(setOf(2), fixture.reader.pageImages.keys)
+                    assertEquals(setOf(3), fixture.reader.failedPages)
+                    assertNull(fixture.reader.error)
+                    assertFalse(requireNotNull(fixture.reader.bitmap).isRecycled)
+                    assertTrue(fixture.reader.pageImages.values.sumOf { it.bitmap.allocationByteCount.toLong() } <= 48L * 1024 * 1024)
+                    assertEquals(fixture.hash, fixture.reader.documentHash)
+                }
+                val cache = ReaderModel::class.java.getDeclaredField("previews").apply { isAccessible = true }
+                    .get(fixture.reader) as DocumentPreviews
+                // Validate after the queued writer, never race destructive cache validation
+                // against an in-progress PNG/metadata publication.
+                runBlocking {
+                    assertTrue(cache.hasPageCover(key, 1, CancellationSignal(), PreviewFontDependency.NONE))
+                }
+                val saved = requireNotNull(DocumentPreviews.readCached(file))
+                try {
+                    assertEquals(PreviewFontDependency.NONE, saved.fontDependency)
+                    assertTrue(if (coverOom) "Failed optional cover must retain the existing exact pixels"
+                        else "The real cover output replaces the old page at its original quality", expected.sameAs(saved.image))
+                } finally { saved.recycle() }
+                assertArrayEquals("Scheduling must not change original document bytes", sourceBytes, source.readBytes())
+                assertEquals("The active session remains leased", 0, closes.get())
+            } finally { oldCover.recycle(); expected.recycle() }
+        }
+        assertEquals(1, closes.get())
+    }
+
+    @Test fun failedVisibleBasesDoNotAdmitTheAdjacentOomCoverFallback() {
+        for (failure in listOf("current-oom", "visible-oom", "visible-error-then-adjacent-oom")) {
+            val closes = AtomicInteger()
+            Fixture(closes, pages = 4, savePreview = true, isolatedCache = true).use { fixture ->
+                fixture.session.beforeRender = { index, _, _ ->
+                    when {
+                        failure == "current-oom" && index == 0 -> throw OutOfMemoryError("Controlled current allocation failure")
+                        failure == "visible-oom" && index == 1 -> throw OutOfMemoryError("Controlled visible allocation failure")
+                        failure == "visible-error-then-adjacent-oom" && index == 1 -> throw java.io.IOException("Controlled visible failure")
+                        failure == "visible-error-then-adjacent-oom" && index == 2 -> throw OutOfMemoryError("Controlled adjacent allocation failure")
+                    }
+                }
+                main {
+                    fixture.reader.requestVisiblePages(0..1)
+                    fixture.reader.setRenderWidth(720)
+                }
+                val task = ReaderModel::class.java.getDeclaredField("rendering").apply { isAccessible = true }.get(fixture.reader)
+                val job = task.javaClass.getDeclaredField("job").apply { isAccessible = true }
+                fixture.await { (job.get(task) as? Job)?.isActive != true && !it.pageLoading }
+                main {
+                    val expectedPages = when (failure) {
+                        "current-oom" -> listOf(0)
+                        "visible-oom" -> listOf(0, 1)
+                        else -> listOf(0, 1, 2)
+                    }
+                    assertEquals("$failure must stop base work without an optional cover", expectedPages, fixture.session.pages.toList())
+                    assertTrue(fixture.session.widths.all { it == 720 })
+                    if (failure == "current-oom") {
+                        assertNull(fixture.reader.bitmap)
+                        assertEquals("Not enough memory.", fixture.reader.error)
+                        assertEquals(setOf(0), fixture.reader.failedPages)
+                    } else {
+                        assertNotNull(fixture.reader.bitmap)
+                        assertFalse(requireNotNull(fixture.reader.bitmap).isRecycled)
+                        assertNull(fixture.reader.error)
+                        assertEquals(if (failure == "visible-oom") setOf(1) else setOf(1, 2), fixture.reader.failedPages)
+                    }
+                    assertEquals(fixture.hash, fixture.reader.documentHash)
+                }
+            }
+            assertEquals(1, closes.get())
+        }
+    }
+
     @Test fun anOptionalCoverFailureSettlesOnceWithoutRestartingVisibleWork() {
         val closes = AtomicInteger()
         val previews = AtomicInteger()
@@ -1313,7 +2401,7 @@ class ReaderAllocationTest {
             fixture.await { (job.get(task) as? Job)?.isActive != true && it.bitmap != null && !it.pageLoading }
             val rendered = fixture.session.pages.toList()
             main {
-                assertEquals("One failed optional attempt, then adjacent prefetch", listOf(0, 0, 1), rendered)
+                assertEquals("Adjacent readiness precedes the single failed optional attempt", listOf(0, 1, 0), rendered)
                 repeat(20) { fixture.reader.requestVisiblePages(0..0) }
                 assertTrue("Stable demand stays settled", (job.get(task) as? Job)?.isActive != true)
                 assertNull(fixture.reader.error)
@@ -1367,7 +2455,7 @@ class ReaderAllocationTest {
                     main {
                         previous = job.get(task) as Job
                         published = requireNotNull(fixture.reader.bitmap)
-                        assertEquals(listOf(0, if (cover) 0 else 1), fixture.session.pages.toList())
+                        assertEquals(if (cover) listOf(0, 1, 0) else listOf(0, 1), fixture.session.pages.toList())
                         assertNotNull(fixture.reader.prepareExport(ReaderModel.ExportKind.TEXT))
                         fixture.reader.export(Uri.fromFile(destination))
                         assertTrue(fixture.reader.exporting)
@@ -1385,7 +2473,7 @@ class ReaderAllocationTest {
                         assertSame(published, fixture.reader.bitmap)
                         assertFalse(published.isRecycled)
                         assertEquals("Export and reader still own the session", 0, closes.get())
-                        if (!cover) fixture.reader.cancelExport()
+                        if (!cover) fixture.reader.cancelExportAction().invoke()
                     }
                     releaseExport.countDown()
                     fixture.await { !it.exporting && attempts.get() >= 2 && 1 in it.pageImages }
@@ -1454,7 +2542,7 @@ class ReaderAllocationTest {
                         assertFalse(fixture.reader.textLoading)
                         assertEquals(1, attempts.get())
                         assertEquals(0, closes.get())
-                        if (cancelExport) fixture.reader.cancelExport()
+                        if (cancelExport) fixture.reader.cancelExportAction().invoke()
                     }
                     releaseExport.countDown()
                     fixture.await { !it.exporting }
@@ -1476,8 +2564,189 @@ class ReaderAllocationTest {
 
     }
 
-    private class FakeSession(override val info: DocumentInfo, private val closes: AtomicInteger) : DocumentSession {
+    @Test fun acceptedLaterSlideAndRegionPublishSessionWarningsOnce() {
+        app.smallthingz.alldoc.sources.OwnedHeadlessGuard.admitIfRequested(
+            app.smallthingz.alldoc.sources.OwnedHeadlessGuard.READER_WARNING_SUCCESS)
+        val closes = AtomicInteger()
+        Fixture(closes, pages = 2).use { fixture ->
+            val pageNote = "Some path gradient geometry is approximated"
+            val regionNote = "Region receipt limitation"
+            fixture.session.beforeRender = { index, _, _ ->
+                if (index == 1) fixture.session.info = fixture.session.info.copy(warnings = listOf(pageNote))
+            }
+            main {
+                fixture.reader.setAppearance(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL))
+                fixture.reader.goToPage(1)
+                fixture.reader.setRenderWidth(720)
+            }
+            fixture.await { it.pageImages[1] != null && pageNote in it.info!!.warnings }
+            fixture.session.afterRegion = { _, _, _, _ ->
+                fixture.session.info = fixture.session.info.copy(warnings = listOf(pageNote, regionNote, regionNote))
+            }
+            val region = PageRegion(.1f, .1f, .7f, .7f, 128, 128)
+            main { fixture.reader.requestVisibleRegions(mapOf(1 to region)) }
+            fixture.await { it.pageDetails[1] != null && detailJob(it)?.isActive != true }
+            main {
+                assertEquals(1, fixture.reader.info!!.warnings.count { it == pageNote })
+                assertEquals(1, fixture.reader.info!!.warnings.count { it == regionNote })
+            }
+        }
+        assertEquals(1, closes.get())
+    }
+
+    @Test fun failedPageAndRegionDoNotPublishSessionWarnings() {
+        app.smallthingz.alldoc.sources.OwnedHeadlessGuard.admitIfRequested(
+            app.smallthingz.alldoc.sources.OwnedHeadlessGuard.READER_WARNING_FAILURE)
+        for (region in listOf(false, true)) {
+            val closes = AtomicInteger()
+            Fixture(closes).use { fixture ->
+                val note = "Failed receipt must stay private"
+                if (region) {
+                    main { fixture.reader.setRenderWidth(720) }
+                    fixture.await { it.bitmap != null && !it.pageLoading }
+                    fixture.session.afterRegion = { _, _, _, _ ->
+                        fixture.session.info = fixture.session.info.copy(warnings = listOf(note))
+                        throw java.io.IOException("authored region failure")
+                    }
+                    main { fixture.reader.requestVisibleRegions(mapOf(0 to PageRegion(.1f,.1f,.7f,.7f,128,128))) }
+                } else {
+                    fixture.session.afterRender = {
+                        fixture.session.info = fixture.session.info.copy(warnings = listOf(note))
+                        throw java.io.IOException("authored page failure")
+                    }
+                    main { fixture.reader.setRenderWidth(720) }
+                }
+                fixture.await { 0 in it.failedPages }
+                main { assertFalse(note in fixture.reader.info!!.warnings) }
+            }
+            assertEquals(1, closes.get())
+        }
+
+        val closes = AtomicInteger()
+        Fixture(closes).use { fixture ->
+            main {
+                fixture.reader.setAppearance(ThemeSettings(ReadingMode.ORIGINAL))
+                fixture.reader.setRenderWidth(720)
+            }
+            fixture.await { it.bitmap != null && !it.pageLoading }
+            val warm = PageRegion(0f, 0f, .2f, .2f, 64, 64)
+            val pending = PageRegion(.1f, .1f, .6f, .6f, 128, 128)
+            main { fixture.reader.requestVisibleRegions(mapOf(0 to warm)) }
+            fixture.await { it.pageDetails[0]?.region == pageDetailHalo(warm, 1) && detailJob(it)?.isActive != true }
+            lateinit var retained: Bitmap
+            lateinit var base: Bitmap
+            lateinit var warnings: List<String>
+            main {
+                retained = requireNotNull(fixture.reader.pageDetails[0]).bitmap
+                base = requireNotNull(fixture.reader.bitmap)
+                warnings = requireNotNull(fixture.reader.info).warnings
+            }
+            val replacements = CopyOnWriteArrayList<Bitmap>()
+            val warningReads = AtomicInteger()
+            fixture.session.afterRegion = { _, _, image, _ ->
+                replacements += image
+                fixture.session.info = fixture.session.info.copy(warnings = object : AbstractList<String>() {
+                    override val size = 1
+                    override fun get(index: Int): String {
+                        warningReads.incrementAndGet()
+                        throw OutOfMemoryError("authored warning preparation failure")
+                    }
+                })
+            }
+            main { fixture.reader.requestVisibleRegions(mapOf(0 to pending)) }
+            fixture.await { 0 in it.failedPages && detailJob(it)?.isActive != true }
+            main {
+                assertTrue("The rendered replacement must reach warning preparation", warningReads.get() > 0)
+                assertSame("Failed preparation preserves the preceding detail", retained, fixture.reader.pageDetails[0]?.bitmap)
+                assertSame("The usable base page remains published", base, fixture.reader.bitmap)
+                assertFalse(retained.isRecycled)
+                assertFalse(base.isRecycled)
+                assertEquals(warnings, fixture.reader.info!!.warnings)
+                assertNull(fixture.reader.error)
+            }
+            assertEquals(1, replacements.size)
+            assertTrue("Only the unpublished failed replacement is recycled", replacements.single().isRecycled)
+            val note = "Recovered region receipt"
+            fixture.session.afterRegion = { _, _, image, _ ->
+                replacements += image
+                fixture.session.info = fixture.session.info.copy(warnings = listOf(note, note))
+            }
+            main { fixture.reader.retryPage(0) }
+            fixture.await { it.pageDetails[0]?.region == pageDetailHalo(pending, 1) && detailJob(it)?.isActive != true }
+            main {
+                assertEquals(2, replacements.size)
+                assertSame(replacements.last(), fixture.reader.pageDetails[0]?.bitmap)
+                assertFalse(replacements.last().isRecycled)
+                assertFalse("A View may still retain the preceding detail", retained.isRecycled)
+                assertSame(base, fixture.reader.bitmap)
+                assertTrue(fixture.reader.failedPages.isEmpty())
+                assertEquals(1, fixture.reader.info!!.warnings.count { it == note })
+                assertNull(fixture.reader.error)
+            }
+        }
+        assertEquals(1, closes.get())
+    }
+
+    @Test fun cancelledOrReplacedPageAndRegionDoNotPublishLateWarnings() {
+        app.smallthingz.alldoc.sources.OwnedHeadlessGuard.admitIfRequested(
+            app.smallthingz.alldoc.sources.OwnedHeadlessGuard.READER_WARNING_LIFECYCLE)
+        for (region in listOf(false, true)) for (replace in listOf(false, true)) {
+            val closes = AtomicInteger()
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            Fixture(closes).use { fixture ->
+                try {
+                    if (region) {
+                        main { fixture.reader.setRenderWidth(720) }
+                        fixture.await { it.bitmap != null && !it.pageLoading }
+                    }
+                    val note = "Late receipt must stay private"
+                    val late = {
+                        entered.countDown()
+                        check(release.await(15, TimeUnit.SECONDS))
+                        fixture.session.info = fixture.session.info.copy(warnings = listOf(note))
+                    }
+                    if (region) fixture.session.afterRegion = { _, _, _, _ -> late() }
+                    else fixture.session.afterRender = { late() }
+                    lateinit var work: Job
+                    main {
+                        if (region) {
+                            fixture.reader.requestVisibleRegions(mapOf(0 to PageRegion(.1f,.1f,.7f,.7f,128,128)))
+                            work = requireNotNull(detailJob(fixture.reader))
+                        } else {
+                            fixture.reader.setRenderWidth(720)
+                            val task = ReaderModel::class.java.getDeclaredField("rendering").apply { isAccessible = true }.get(fixture.reader)
+                            work = task.javaClass.getDeclaredField("job").apply { isAccessible = true }.get(task) as Job
+                        }
+                    }
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    main {
+                        if (replace) {
+                            val file = File(fixture.context.root, "warning-replacement.fb2").apply {
+                                writeText("<FictionBook><body><section><p>Replacement document</p></section></body></FictionBook>")
+                            }
+                            fixture.reader.open(Uri.fromFile(file))
+                        } else fixture.reader.showReader(false)
+                        assertTrue(work.isCancelled)
+                    }
+                    release.countDown()
+                    runBlocking { withTimeout(15_000) { work.join() } }
+                    if (replace) fixture.await { it.currentTitle == "warning-replacement.fb2" && it.info != null && !it.loading }
+                    main { assertFalse(note in fixture.reader.info!!.warnings) }
+                } finally { release.countDown() }
+            }
+            assertEquals(1, closes.get())
+        }
+    }
+
+    private class FakeSession(@Volatile override var info: DocumentInfo, private val closes: AtomicInteger) : DocumentSession {
+        @Volatile var pageTextRead: ((Int, CancellationSignal) -> PageText?)? = null
+        @Volatile var pointSelectionRead: ((CancellationSignal) -> PageTextSelection?)? = null
+        @Volatile var beforeSheet: (SheetViewport, ThemeSettings, CancellationSignal) -> Unit = { _, _, _ -> }
+        @Volatile var beforeSheetPause: () -> Unit = {}
+        @Volatile var sheetSelectionRead: ((SheetCellRange, CancellationSignal) -> String?)? = null
         @Volatile var before: (String) -> Unit = {}
+        @Volatile var beforeMetadata: (String, CancellationSignal) -> Unit = { _, _ -> }
         @Volatile var beforeRender: (Int, Int, CancellationSignal) -> Unit = { _, _, _ -> }
         @Volatile var afterRender: (Bitmap) -> Unit = {}
         @Volatile var afterRegion: (Int, PageRegion, Bitmap, CancellationSignal) -> Unit = { _, _, _, _ -> }
@@ -1492,6 +2761,23 @@ class ReaderAllocationTest {
         val pages = CopyOnWriteArrayList<Int>()
         val widths = CopyOnWriteArrayList<Int>()
         val regionCalls = CopyOnWriteArrayList<Pair<Int, PageRegion>>()
+        @Synchronized override fun workbook(signal: CancellationSignal): WorkbookInfo? {
+            signal.throwIfCanceled()
+            return if (info.supportsSheets) WorkbookInfo(listOf(SheetInfo(0, "Sheet", 100, 100, 20, 20, 10_000.0, 10_000.0)), 0) else null
+        }
+        @Synchronized override fun sheetGeometry(index: Int, signal: CancellationSignal): SheetGeometry? =
+            workbook(signal)?.sheets?.firstOrNull { it.index == index }?.let { SheetGeometry(it) }
+        @Synchronized override fun renderSheet(viewport: SheetViewport, settings: ThemeSettings, signal: CancellationSignal): Bitmap {
+            beforeSheet(viewport, settings, signal); signal.throwIfCanceled()
+            return Bitmap.createBitmap(viewport.width, viewport.height, Bitmap.Config.ARGB_8888)
+        }
+        @Synchronized override fun sheetText(range: SheetCellRange, signal: CancellationSignal): String? =
+            sheetSelectionRead?.invoke(range, signal)
+        @Synchronized override fun pauseSheets() { beforeSheetPause() }
+        override fun pageText(index: Int, signal: CancellationSignal): PageText? =
+            pageTextRead?.invoke(index, signal) ?: super<DocumentSession>.pageText(index, signal)
+        override fun selectPageText(index: Int, startX: Float, startY: Float, endX: Float, endY: Float,
+            signal: CancellationSignal): PageTextSelection? = pointSelectionRead?.invoke(signal)
         override fun pageAspect(index: Int, signal: CancellationSignal): Float {
             signal.throwIfCanceled()
             return aspect?.invoke(index) ?: super<DocumentSession>.pageAspect(index, signal)
@@ -1533,18 +2819,20 @@ class ReaderAllocationTest {
         override fun markdown(signal: CancellationSignal): MarkdownDocument? { signal.throwIfCanceled(); return rich }
         override fun text(signal: CancellationSignal): String { before("text"); signal.throwIfCanceled(); return "Recovered text" }
         override fun notes(signal: CancellationSignal): DocumentNotes {
-            before("notes"); signal.throwIfCanceled()
+            beforeMetadata("notes", signal); before("notes"); signal.throwIfCanceled()
             return DocumentNotes(listOf(DocumentNote("Recovered notes")))
         }
         override fun json(signal: CancellationSignal) = "{}"
         override fun outline(signal: CancellationSignal): List<DocumentOutlineEntry> {
-            before("contents"); signal.throwIfCanceled(); return listOf(DocumentOutlineEntry("Chapter", 0))
+            beforeMetadata("contents", signal); before("contents"); signal.throwIfCanceled(); return listOf(DocumentOutlineEntry("Chapter", 0))
         }
         override fun close() { closes.incrementAndGet() }
     }
 
-    private inner class Fixture(closes: AtomicInteger, pages: Int = 1, savePreview: Boolean = false) : Closeable {
-        val context = ScopedContext(instrumentation.targetContext)
+    private inner class Fixture(closes: AtomicInteger, pages: Int = 1, savePreview: Boolean = false,
+        cachedSelection: Boolean = false, pointSelection: Boolean = false, sheetSelection: Boolean = false,
+        private val isolatedCache: Boolean = false) : Closeable {
+        val context = ScopedContext(instrumentation.targetContext, isolatedCache)
         private val store = DocumentStore(context)
         private val sources = DocumentSources(context)
         private val application = object : Application() { init { attachBaseContext(context) } }
@@ -1558,8 +2846,16 @@ class ReaderAllocationTest {
             await { it.info != null && !it.loading }
             main {
                 hash = requireNotNull(reader.documentHash)
-                val info = requireNotNull(reader.info)
+                val info = requireNotNull(reader.info).let {
+                    if (cachedSelection || pointSelection || sheetSelection) it.copy(supportsPointSelection = pointSelection,
+                        supportsSheets = sheetSelection, pageCount = if (sheetSelection) 0 else it.pageCount) else it
+                }
                 assertTrue(info.textAvailable)
+                if (cachedSelection || pointSelection || sheetSelection) {
+                    // Exercise either admission path independently of the fixture PDF's platform API.
+                    ReaderModel::class.java.getDeclaredMethod("setInfo", DocumentInfo::class.java)
+                        .apply { isAccessible = true }.invoke(reader, info)
+                }
                 session = FakeSession(info, closes)
                 // Allocation stressors isolate viewport work; scheduling tests also enable the small cover.
                 // Native cover sizing and ownership are covered by DocumentPreviewsTest and LibraryPreviewsTest.
@@ -1568,9 +2864,15 @@ class ReaderAllocationTest {
                 // Replace only the worker session; exercise the real model's normal public commands.
                 val field = ReaderModel::class.java.getDeclaredField("current").apply { isAccessible = true }
                 val previous = requireNotNull(field.get(reader))
-                previous.javaClass.getDeclaredMethod("retire").apply { isAccessible = true }.invoke(previous)
-                val constructor = previous.javaClass.getDeclaredConstructor(DocumentSession::class.java).apply { isAccessible = true }
-                field.set(reader, constructor.newInstance(session))
+                val retire = previous.javaClass.getDeclaredMethod("retire").apply { isAccessible = true }
+                val editSource = ReaderModel::class.java.declaredClasses.single { it.simpleName == "EditSourceAdmission" }
+                val constructor = previous.javaClass.getDeclaredConstructor(DocumentSession::class.java,
+                    app.smallthingz.alldoc.sources.OriginalSnapshot::class.java, editSource,
+                    String::class.java, Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+                // FakeSession has no original/edit source or font generation; match its Lease defaults.
+                val replacement = constructor.newInstance(session, null, null, null, false)
+                field.set(reader, replacement)
+                retire.invoke(previous)
             }
         }
         fun await(ready: (ReaderModel) -> Boolean) {
@@ -1591,13 +2893,26 @@ class ReaderAllocationTest {
                 val field = ReaderModel::class.java.getDeclaredField(name).apply { isAccessible = true }
                 (field.get(null) as ExecutorService).submit {}.get(15, TimeUnit.SECONDS)
             }
-            store.close(); sources.close(); context.clear()
+            store.close(); sources.close()
+            if (isolatedCache) {
+                // Owner close cancels demand, but an already admitted PNG writer may still
+                // finish. Drain both existing workers off-main before deleting this root,
+                // including assertion-failure paths that never reached hasPageCover.
+                for (type in listOf(LibraryPreviews::class.java, DocumentPreviews::class.java)) {
+                    val worker = type.getDeclaredField("worker").apply { isAccessible = true }.get(null) as java.util.concurrent.Executor
+                    val drained = CountDownLatch(1)
+                    worker.execute { drained.countDown() }
+                    assertTrue("${type.simpleName} must finish before isolated-cache deletion", drained.await(15, TimeUnit.SECONDS))
+                }
+            }
+            context.clear()
         }
     }
 
-    private class ScopedContext(base: Context) : ContextWrapper(base) {
+    private class ScopedContext(base: Context, private val isolatedCache: Boolean = false) : ContextWrapper(base) {
         val root = File(base.cacheDir, "reader-allocation-${UUID.randomUUID()}").apply { mkdirs() }
         override fun getApplicationContext(): Context = this
+        override fun getCacheDir(): File = if (isolatedCache) File(root, "cache").apply { mkdirs() } else super.getCacheDir()
         override fun getDatabasePath(name: String): File = File(root, name)
         override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?): SQLiteDatabase =
             SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name), factory)

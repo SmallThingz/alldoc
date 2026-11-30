@@ -10,15 +10,15 @@ class TextSearchTest {
         val result = old.evaluate()
         assertArrayEquals(intArrayOf(0, 8), result.forRequest(old))
         val current = TextSearchRequest(old.text, "absent")
-        assertEquals(0, result.forRequest(current).size)
-        assertEquals(0, current.evaluate().forRequest(current).size)
+        assertNull(result.forRequest(current))
+        assertEquals(0, current.evaluate().forRequest(current)!!.size)
     }
 
     @Test fun changingDocumentsRejectsResultsEvenWhenTheQueryIsTheSame() {
         val old = TextSearchRequest("match at the start", "match")
         val result = old.evaluate()
         val current = TextSearchRequest("new match position", "match")
-        assertEquals(0, result.forRequest(current).size)
+        assertNull(result.forRequest(current))
         assertArrayEquals(intArrayOf(4), current.evaluate().forRequest(current))
     }
 

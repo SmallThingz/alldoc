@@ -2,6 +2,15 @@
   "version": 1,
   "examples": [
     {
+      "id": "text-tex",
+      "title": "Integral and series",
+      "asset": "examples/text/integral-and-series.tex",
+      "mime": "application/x-tex",
+      "extension": "tex",
+      "description": "Two equations with surrounding TeX source",
+      "category": "Documents"
+    },
+    {
       "id": "text-md",
       "title": "Trail guide",
       "asset": "examples/text/trail-guide.md",
@@ -17,33 +26,6 @@
       "mime": "text/markdown",
       "extension": "markdown",
       "description": "Headings, emphasis, lists and code in one continuous document",
-      "category": "Documents"
-    },
-    {
-      "id": "text-html",
-      "title": "Coastal guide",
-      "asset": "examples/text/coastal-guide.html",
-      "mime": "text/html",
-      "extension": "html",
-      "description": "",
-      "category": "Documents"
-    },
-    {
-      "id": "text-htm",
-      "title": "Coastal guide",
-      "asset": "examples/text/coastal-guide.htm",
-      "mime": "text/html",
-      "extension": "htm",
-      "description": "",
-      "category": "Documents"
-    },
-    {
-      "id": "text-xhtml",
-      "title": "Coastal guide",
-      "asset": "examples/text/coastal-guide.xhtml",
-      "mime": "application/xhtml+xml",
-      "extension": "xhtml",
-      "description": "",
       "category": "Documents"
     },
     {

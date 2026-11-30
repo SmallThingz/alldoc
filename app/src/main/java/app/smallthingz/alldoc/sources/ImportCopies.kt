@@ -300,7 +300,13 @@ internal class ImportCopies(private val context: Context) {
                 val entry = checkNotNull(existing)
                 val sameSource = source != null && entry.uri?.let { sameLocation(Uri.parse(it), source) } == true
                 if (sameSource || matches(entry, hash, signal)) {
-                    val updated = rename(entry.copy(mime = sourceMime ?: entry.mime), logicalName(name)).copy(touched = now())
+                    // Equal bytes from another source do not convey ownership of this copy's name.
+                    // A FileProvider may expose our physical tokenized filename.
+                    val ownedName = sameSource || origin?.let {
+                        it.token == entry.token && it.target == entry.target
+                    } == true
+                    val metadata = entry.copy(mime = sourceMime ?: entry.mime)
+                    val updated = (if (ownedName) rename(metadata, logicalName(name)) else metadata).copy(touched = now())
                     save(updated)
                     requireRoom(settings, 0, false, ownSource, updated.uri, warning)
                     val retained = find("hash=? AND pending=0", arrayOf(hash))?.uri?.let(Uri::parse)
@@ -591,7 +597,8 @@ internal class ImportCopies(private val context: Context) {
                 ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE or ParcelFileDescriptor.MODE_WRITE_ONLY)
                 else resolver.openFileDescriptor(uri, "w", signal) ?: throw IOException("Cannot write the saved copy.")
             destination.use { fd ->
-                DescriptorOutput(fd, signal, MAX_INPUT, 30_000).use { output ->
+                DescriptorOutput(fd, signal, if (entry.mime == "text/plain") Long.MAX_VALUE else MAX_INPUT, 30_000,
+                    idleTimeout = entry.mime == "text/plain").use { output ->
                     source.inputStream().use { input ->
                         val buffer = ByteArray(32768)
                         while (true) { signal.throwIfCanceled(); val count = input.read(buffer); if (count < 0) break; output.write(buffer, 0, count) }
@@ -649,7 +656,8 @@ internal class ImportCopies(private val context: Context) {
         val length = fd.use {
             val prefix = ByteArray(1)
             val seekable = try { android.system.Os.pread(it.fileDescriptor, prefix, 0, 1, 0); true } catch (_: android.system.ErrnoException) { false }
-            DocumentEngine.copyInput(it, null, MAX_INPUT, seekable, signal, digest)
+            DocumentEngine.copyInput(it, null, if (entry.mime == "text/plain") Long.MAX_VALUE else MAX_INPUT, seekable, signal, digest,
+                idleTimeout = entry.mime == "text/plain")
         }
         // Only a completed read can establish a mismatch; provider failures preserve ownership.
         return length == entry.bytes && digest.digest().hex() == hash

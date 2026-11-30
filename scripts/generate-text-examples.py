@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the authored Markdown, HTML and FictionBook examples using Python 3."""
+"""Regenerate the authored Markdown, TeX and FictionBook examples."""
 import json
 from pathlib import Path
 
@@ -17,6 +17,21 @@ def group(extensions, title, content, category='Documents', mime='text/markdown'
 
 
 def examples():
+    group('tex', 'Integral and series', r"""\documentclass{article}
+\begin{document}
+An integral measures the area under the curve on the unit interval.
+
+\[
+\int_0^1 x^2\,dx = \frac{1}{3}
+\]
+
+This sum gives the same value as a convergent series.
+
+\[
+\sum_{n=1}^{\infty} \frac{1}{4^n} = \frac{1}{3}
+\]
+\end{document}
+""", mime='application/x-tex', description='Two equations with surrounding TeX source')
     group('md markdown', 'Trail guide', """# AllDoc trail guide
 
 Walk the coastal path from **North cove** to the lighthouse. Allow *two hours* for the return trip.
@@ -55,9 +70,6 @@ The sea was calm and the path was clear. We watched the birds settle on the rock
 
 Take a break before the return walk. **Check the tide again** if you plan to cross the beach.
 """, description='Headings, emphasis, lists and code in one continuous document')
-    body = '<h1>AllDoc coastal guide</h1><p>Explore the shoreline from North cove to the lighthouse.</p><h2>Before you leave</h2><ul><li>Check the tide</li><li>Pack water</li></ul><table><tr><th>Stop</th><th>Distance</th></tr><tr><td>Lighthouse</td><td>5 km</td></tr></table>'
-    group('html htm', 'Coastal guide', '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>AllDoc coastal guide</title></head><body>'+body+'</body></html>\n', 'Documents', 'text/html')
-    group('xhtml', 'Coastal guide', '<?xml version="1.0" encoding="UTF-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head><title>AllDoc coastal guide</title></head><body>'+body+'</body></html>\n', 'Documents', 'application/xhtml+xml')
     group('fb2', 'Coastal story', '<?xml version="1.0" encoding="UTF-8"?>\n<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><genre>short_story</genre><author><first-name>AllDoc</first-name><last-name>Examples</last-name></author><book-title>Coastal story</book-title><lang>en</lang></title-info><document-info><author><nickname>AllDoc</nickname></author><date value="2026-10-15">15 October 2026</date><id>alldoc-coastal-story</id><version>1.0</version></document-info></description><body><title><p>AllDoc coastal story</p></title><section><title><p>North cove</p></title><p>The tide had left small pools between the rocks. We paused to watch the birds before walking to the lighthouse.</p></section></body></FictionBook>\n', 'Books', 'application/x-fictionbook+xml')
 
 

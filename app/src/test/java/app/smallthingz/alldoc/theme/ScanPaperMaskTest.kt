@@ -1,10 +1,13 @@
 package app.smallthingz.alldoc.theme
 
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
 import java.io.DataInputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import java.util.zip.GZIPInputStream
+import javax.imageio.ImageIO
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -85,6 +88,57 @@ class ScanPaperMaskTest {
         // Final mask has no borrowed mutable row storage.
         requireNotNull(buffer).fill(0)
         assertTrue(mask.contains(1000, 704))
+    }
+
+    @Test fun opaqueInlineChartKeepsItsAuthoredPaperAcrossSamplingSizes() {
+        val image = javaClass.getResourceAsStream("/scan-paper/word-inline-chart.png")?.use { ImageIO.read(it) }
+        requireNotNull(image)
+        assertEquals(384, image.width)
+        assertEquals(216, image.height)
+        val color = 0xfff7f8f4.toInt()
+        assertEquals(color, image.getRGB(165, 24)) // Ground connected to the outside.
+        assertEquals(color, image.getRGB(87, 108)) // The same ground behind layered artwork.
+        fun assertPreserved(input: BufferedImage) {
+            assertNull("Original picture at ${input.width}×${input.height}",
+                ScanPaperMask.detect(input.width, input.height, { y, row ->
+                    input.getRGB(0, y, input.width, 1, row, 0, input.width)
+                }))
+        }
+        assertPreserved(image)
+        // Sizes around the image footprint of the 512px full-page theme sample.
+        for (width in 208..211) for (height in 117..120) {
+            val sample = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+            val canvas = sample.createGraphics()
+            try {
+                canvas.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                canvas.drawImage(image, 0, 0, width, height, null)
+            } finally { canvas.dispose() }
+            assertPreserved(sample)
+        }
+    }
+
+    @Test fun widePalePhotoDetailAndTableCellDoNotBlockScanText() {
+        val width = 192
+        val height = 144
+        // Vary which protected area owns the widest enclosed paper-like span.
+        for (skyRight in listOf(80, 130)) for (notch in listOf(false, true)) {
+            val mask = requireNotNull(ScanPaperMask.detect(width, height, { y, row ->
+                for (x in row.indices) row[x] = when {
+                    y in 50 until 120 && x in 63 until skyRight -> -1 // Wide bright sky inside a solid photo.
+                    notch && y in 72 until 78 && x in 39 until 44 -> -1 // Small irregular edge.
+                    y in 38 until 132 && x in 40 until 152 -> 0xff235d75.toInt()
+                    y in 60 until 92 && x in 5 until 38 ->
+                        if (y in 61 until 91 && x in 6 until 37) -1 else 0xff222222.toInt()
+                    y in 16 until 22 && x in 18 until 23 -> 0xff202020.toInt() // Body text.
+                    else -> -1
+                }
+            }))
+            assertTrue("Paper still adapts", mask.contains(1, 1))
+            assertTrue("Dark body text still adapts", mask.contains(20, 18))
+            assertFalse("Bright photo detail stays original", mask.contains(70, 60))
+            assertFalse("Photo colors stay original", mask.contains(144, 60))
+            assertFalse("Enclosed pale table cell stays original", mask.contains(20, 80))
+        }
     }
 
     @Test fun clippedNeutralInkNeedsThreePaperSidesAndKeepsNeutralPhotoDetails() {

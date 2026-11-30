@@ -1,0 +1,372 @@
+{
+  "schema": "alldoc.diagram-sources.v1",
+  "components": [
+    {
+      "package": "@mermaid-js/tiny",
+      "version": "12.3.0",
+      "license": "MIT",
+      "asset": "app/src/main/assets/diagrams/mermaid/mermaid.esm.tiny.min.mjs",
+      "origin": "maintained-source-build",
+      "sha256": "48828d408a8004861ed207c9635409d40eff7910e0f43dda8af8956f081c2dfe",
+      "bytes": 30166,
+      "upstreamOriginal": {
+        "package": "@mermaid-js/tiny",
+        "version": "12.3.0",
+        "license": "MIT",
+        "archive": "https://registry.npmjs.org/@mermaid-js/tiny/-/tiny-12.3.0.tgz",
+        "archive_sha256": "e2d771a4cb702510fa0a0fb3e9e40f5ec172ff9819268b1fa5c6bd472397a6d2",
+        "sha256": "c41f5236091b83f524c4940f97a16b2b14a76f21ff84aea4fd6b66421d8a2a9a",
+        "bytes": 2852578,
+        "member": "package/dist/mermaid.tiny.js",
+        "role": "Reference upstream IIFE; not the packaged runtime"
+      },
+      "source": {
+        "file": "mermaid-2086904e.tar.gz",
+        "url": "https://codeload.github.com/mermaid-js/mermaid/tar.gz/2086904e76c692331e34a45d7cc3bc30860d040e",
+        "sha256": "04077bb929196318ead77bb37db35455044705f426d6ca9d527b611000cbf914",
+        "bytes": 7726728,
+        "commit": "2086904e76c692331e34a45d7cc3bc30860d040e",
+        "localPatch": {
+          "path": "third_party/patches/mermaid-12.3.0-flowchart-semantics.patch",
+          "sha256": "c3a801d61c2874f1e4d6d12e3cb8abbd8708c54f137be2d75424f79489f76672",
+          "bytes": 14086
+        }
+      },
+      "build": {
+        "managedDirectory": "build/native/mermaid",
+        "sourceSubdirectory": "source",
+        "dependencyStore": "store",
+        "node": {
+          "version": "24.16.0",
+          "archiveSha256": "d804845d34eddc21dc1092b519d643ef40b1f58ec5dec5c22b1f4bd8fabde6c9",
+          "executableSha256": "b2959781cc5a74c357ffa02367efa8a0330cbb1c9cb347732fdfaaaca381cbcd"
+        },
+        "pnpm": {
+          "version": "10.30.3",
+          "archiveSha512": "c961d1e0a2d8e354ecaa5166b822516668b7f44cb5bd95122d590dd81922f606f5473b6d23ec4a5be05e7fcd18e8488d47d978bbe981872f1145d06e9a740017"
+        },
+        "lockFile": "pnpm-lock.yaml",
+        "lockSha256": "e178b71207e05118353db831808bc249b0aeb0874ec2a0ec38c603bf9078779c",
+        "sourcePreparation": [
+          "Verify the pinned upstream source archive and its original lock SHA256 491bd71f2f09902927380c6c51b1ef0dcf31b4751a96129b039f7612c424c599; extract within the single managed source directory. After applying the maintained patch, verify the updated lock against build.lockSha256.",
+          "Apply the maintained nine-member semantics/lazy-internals/sequence patch with patch -p1 at the upstream root.",
+          "The maintained patch includes the DOMPurify 3.4.18 package/override/lock update. Install the exact lock with lifecycle scripts disabled before the normal producer; do not use the old linked 3.4.17 dependency cache.",
+          "After frozen-lock dependency setup, reuse the three recorded generated Langium inputs when present. On clean extraction they are absent: invoke the existing generateLangium() export from .build/generateLangium.ts with packages/parser/langium-config.json before the parser core prerequisite. Historical build/mermaid-12.3-update-build.json records generation; the current parser-core-only helper reused those exact generated inputs.",
+          "Copy the unchanged maintained tiny ESM producer into a fresh sibling directory under build/native/mermaid and run it from source using the pinned toolchain; do not rerun the qualification overlay against already-patched source or reuse closed outputs.",
+          "Package exactly the qualified local import closure, update its manifest and sorted allowlist, and exclude unreachable emitted chunks."
+        ],
+        "dependencyCommand": [
+          "pnpm",
+          "install",
+          "--frozen-lockfile",
+          "--ignore-scripts",
+          "--store-dir",
+          "../store"
+        ],
+        "command": [
+          "pnpm",
+          "exec",
+          "tsx",
+          "../<fresh-sibling-output>/build.mts"
+        ],
+        "environment": {
+          "CI": "1"
+        },
+        "toolSelection": "Use the local pinned Node/pnpm toolchain on PATH; do not enable the root prepare lifecycle during dependency installation.",
+        "output": "../<fresh-sibling-output>/runtime/mermaid.esm.tiny.min.mjs",
+        "prerequisiteCommand": [
+          "pnpm",
+          "exec",
+          "tsx",
+          "../lazy-internals-candidate/build-parser.mts"
+        ],
+        "producerSource": {
+          "path": "third_party/mermaid/build-tiny-esm.mts",
+          "sha256": "13095205e8a277dad2e9fe62537e32bb365a142d6de41c46d12bc45379fe6f35",
+          "bytes": 2783
+        },
+        "outputAssetManifest": {
+          "path": "third_party/mermaid-runtime-assets.json",
+          "sha256": "6e1c6db5aa19e306be7b0c5c3a701630ab776e67cef819785b6e818d8435570e",
+          "bytes": 21356
+        },
+        "configuration": {
+          "entry": "packageOptions.mermaid",
+          "format": "esm",
+          "minify": true,
+          "includeLargeFeatures": false,
+          "metafile": true,
+          "sourcemap": false,
+          "outdir": "build/native/mermaid/<fresh-sibling-output>/runtime"
+        },
+        "prerequisiteProducer": {
+          "path": "build/native/mermaid/lazy-internals-candidate/build-parser.mts",
+          "bytes": 382,
+          "sha256": "478ee772a848dc890245a92778d70b5eb09b1142779c11d27b7cf954a6057c5a"
+        },
+        "priorProducerEvidence": {
+          "execution": {
+            "path": "build/current-mermaid-sequence-unused-defs-build-20261112.json",
+            "sha256": "097504f0e16112c52ab1ddcc8d1217becaf495ff1e9eaf9f3fae1a3a25d4be25",
+            "bytes": 2044
+          },
+          "log": {
+            "path": "build/current-mermaid-sequence-unused-defs-build-20261112.log",
+            "sha256": "09db79899f3b1adc7e61c2e34d89b86b111b6e950317605a588822f927f21753",
+            "bytes": 2478
+          },
+          "script": {
+            "path": "build/native/mermaid/sequence-unused-defs-candidate/build.mts",
+            "sha256": "97e7574a1de8678a4005c37fab6db4b001e74a42865b8801d0087ca49a6eeff3",
+            "bytes": 4484
+          },
+          "sourceGuard": {
+            "path": "build/native/mermaid/sequence-unused-defs-candidate/build-result.json",
+            "sha256": "085cec7a39a97e69e38ec924103fdf5cfff1baddb3fecdce0e3addbb659ad73e",
+            "bytes": 725
+          },
+          "metafile": {
+            "path": "build/native/mermaid/sequence-unused-defs-candidate/metafile.json",
+            "sha256": "2b2a041cfc0f7128ffdec0fc2386a6bcecdbc8ff48c1e8f452ff225075532779",
+            "bytes": 2420753
+          },
+          "qualification": {
+            "path": "build/native/mermaid/sequence-unused-defs-candidate/qualification.json",
+            "sha256": "b16c5a94da14f0e38c1e8e59108d684cb7038dfe4ad51946093ff9e4984916d8",
+            "bytes": 64988
+          },
+          "qualificationScript": {
+            "path": "build/native/mermaid/sequence-unused-defs-candidate/qualify.mjs",
+            "sha256": "00dfd61afb5bf12f45f6f60a500e8e866c81b772025c7b56f9943a966148582d",
+            "bytes": 25734
+          },
+          "functionalExecution": {
+            "path": "build/current-mermaid-sequence-unused-defs-qualification-20261112.json",
+            "sha256": "ee27ab745e0895c3b11432e8d3446f3e513c1f425d9155c1cb22b6e0be8a2820",
+            "bytes": 1902
+          },
+          "functionalLog": {
+            "path": "build/current-mermaid-sequence-unused-defs-qualification-20261112.log",
+            "sha256": "b6cddb95baa76e604377ea914f76b42170afa2a76b25be68c6c5da6eb9117cec",
+            "bytes": 1357
+          },
+          "producerMode": "Exact one-member preimage overlay for qualification; canonical source stayed unchanged during the producer. Published source now has that same postimage.",
+          "sourceOverlay": {
+            "member": "packages/mermaid/src/diagrams/sequence/sequenceRenderer.ts",
+            "beforeSha256": "dc715189fee677a89badd2c2400a99718aaff8e189c81fa07dd28ec5f2aa66af",
+            "afterSha256": "f990dbde15a3d41add780e8d63f4cc51d3d0ecae980ac84de653663a64e02747",
+            "beforeBytes": 72435,
+            "afterBytes": 72308,
+            "loads": 1,
+            "canonicalUnchanged": true
+          },
+          "authoredSourceFilesBeforeAfterEqual": 1270,
+          "hostStructuralComparisons": 11,
+          "rawStructuralComparisons": 10,
+          "actorVariants": 7,
+          "parserFixtureOutcomesMatched": 34,
+          "acceptedParserCases": 31,
+          "importedModules": 104,
+          "actualEngineErrorRecovery": true,
+          "geometry": "Existing JSDOM mock geometry; real Mermaid and packaged host structural parity, not browser/Android layout.",
+          "rendererRuntimeQualified": false,
+          "performanceMeasured": false,
+          "closures": {
+            "initial": {
+              "files": 13,
+              "bytes": 483602,
+              "rawDeflate6Bytes": 122696
+            },
+            "sequence": {
+              "files": 16,
+              "bytes": 604547,
+              "rawDeflate6Bytes": 155631
+            },
+            "flowchart": {
+              "files": 25,
+              "bytes": 757793,
+              "rawDeflate6Bytes": 205462
+            },
+            "flowchartDagreAndInternals": {
+              "files": 32,
+              "bytes": 908670,
+              "rawDeflate6Bytes": 253825
+            },
+            "all": {
+              "files": 104,
+              "bytes": 2809127,
+              "rawDeflate6Bytes": 788624
+            }
+          },
+          "loadingProof": {
+            "internalsEntry": "chunks/mermaid.esm.tiny.min/internals-V2F7TBIC.mjs",
+            "initialGenericInputs": [],
+            "sequenceGenericInputs": [],
+            "genericFlowIncludesInternalsAndShapes": true,
+            "initialAndSequenceExcludeInternals": true,
+            "renderRetainsDynamicInternalsEdge": true,
+            "scope": "Static emitted-module reachability; overlapping closure totals are not additive. No timing or transfer-size saving is inferred."
+          },
+          "priorQualification": {
+            "path": "build/native/mermaid/lazy-internals-candidate/qualification.json",
+            "bytes": 32929,
+            "sha256": "8b9c41f665a81168b7692395ff4552128526400375a765176dcce0c0e8c8f397"
+          },
+          "parserPrerequisite": {
+            "path": "build/current-mermaid-lazy-internals-parser-20261110.json",
+            "bytes": 1992,
+            "sha256": "f3722300322bc143e5ceb9f234760c040463bb32a3ef11e5447ca00b545ac1e8"
+          },
+          "prerequisiteReconciliation": {
+            "path": "build/current-mermaid-lazy-internals-prerequisite-20261110.json",
+            "bytes": 1486,
+            "sha256": "44ca62294a9afd0e7b50df53fdce633e026715c06d6dd129f02b63d27164482e"
+          }
+        },
+        "producerEvidence": {
+          "execution": {
+            "path": "build/current-dompurify-3418-build-20261115.json",
+            "sha256": "16f4d0c88104590e236a096d8b3b1d186e41160bb773f53a832135d2a99ac96a",
+            "bytes": 2110
+          },
+          "log": {
+            "path": "build/current-dompurify-3418-build-20261115.log",
+            "sha256": "f445fec05b7dc6d636fd9d039ec68b2bb4190970de1fe55158f290e591c172d5",
+            "bytes": 3855
+          },
+          "script": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/build.mts",
+            "sha256": "acccfad418c4c8ec9815738b53e836f07cc6dff6bf7ce6b2631c54588a00da4c",
+            "bytes": 5623
+          },
+          "sourceGuard": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/build-result.json",
+            "sha256": "77acff903e82b1d8dc1f3611be462e2a1c162cb25fbb1faac214d15b7c6ea278",
+            "bytes": 2469
+          },
+          "sourceBefore": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/source-before.json",
+            "sha256": "3127a2134ea9a8765380b08700da81e64b9183ae588943ee23ce8369b738c213",
+            "bytes": 211820
+          },
+          "metafile": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/metafile.json",
+            "sha256": "bad60e6e2d7fe3177e147cdb9e2363a45235aa799eec2deeae495cd8654607cf",
+            "bytes": 2416569
+          },
+          "qualification": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/qualification.json",
+            "sha256": "d07e22ce1348bd043b68ee12a50893421f83344901eb970dfd9e77b79187b581",
+            "bytes": 59553
+          },
+          "qualificationScript": {
+            "path": "build/native/mermaid/dompurify-3.4.18-candidate/qualify.mjs",
+            "sha256": "54c4b86d3b5301f8664e76aa049f06ff0088d74b971daa3938860724f9fe8af1",
+            "bytes": 25677
+          },
+          "functionalExecution": {
+            "path": "build/current-dompurify-3418-functional-20261115.json",
+            "sha256": "2be6f114e53d605e98f9d88e1b652362b182485b3120e069115dd71bc4aedfa8",
+            "bytes": 1824
+          },
+          "functionalLog": {
+            "path": "build/current-dompurify-3418-functional-20261115.log",
+            "sha256": "63f634a11545fd679f29dff926e7e72f8d370c2cec2b90962cb1836ecdb46e91",
+            "bytes": 1357
+          },
+          "acquisition": {
+            "path": ".tmp/dompurify-3.4.18-maintenance/acquisition.json",
+            "sha256": "5e8356b35bbe146d990c4c5ff82cd6d5e79091b079078fc08124703884330b8f",
+            "bytes": 6782
+          },
+          "dependencyManifestPatch": {
+            "path": ".tmp/dompurify-3.4.18-maintenance/dependency-lock.patch",
+            "sha256": "117822419366a932c330c0b26175c96dd36f01db521c257359b83bf090e2876f",
+            "bytes": 2490
+          },
+          "exitCode": 0,
+          "authoredSourceFilesBeforeAfterEqual": 1270,
+          "dependencyResolution": "Only DOMPurify bare imports were resolved to the verified 3.4.18 ESM; canonical source and old lock remained unchanged during this offside build. Reviewed integration updates the three manifests and ordinary dependency cache separately.",
+          "registeredDetectorsMatched": 36,
+          "parserFixtureOutcomesMatched": 34,
+          "realRenderOrder": [
+            "sequence",
+            "flowchart",
+            "sequence"
+          ],
+          "geometry": "Existing upstream jsdomIt mocked BBox/text lengths; real Mermaid modules and structural output only, not physical layout or AndroidSVG fidelity",
+          "rendererRuntimeQualified": false,
+          "performanceMeasured": false,
+          "loadingProof": {
+            "internalsEntry": "chunks/mermaid.esm.tiny.min/internals-H3ADW3GA.mjs",
+            "initialGenericInputs": [],
+            "sequenceGenericInputs": [],
+            "genericFlowIncludesInternalsAndShapes": true,
+            "initialAndSequenceExcludeInternals": true,
+            "renderRetainsDynamicInternalsEdge": true,
+            "scope": "Static emitted-module reachability; overlapping closure totals are not additive. No timing or transfer-size saving is inferred."
+          },
+          "closures": {
+            "initial": {
+              "files": 13,
+              "bytes": 483080,
+              "rawDeflate6Bytes": 122617
+            },
+            "sequence": {
+              "files": 16,
+              "bytes": 604025,
+              "rawDeflate6Bytes": 155553
+            },
+            "flowchart": {
+              "files": 25,
+              "bytes": 757271,
+              "rawDeflate6Bytes": 205388
+            },
+            "flowchartDagreAndInternals": {
+              "files": 32,
+              "bytes": 908148,
+              "rawDeflate6Bytes": 253746
+            },
+            "all": {
+              "files": 104,
+              "bytes": 2808605,
+              "rawDeflate6Bytes": 788530
+            }
+          },
+          "rawStructuralComparisons": 10,
+          "hostStructuralComparisons": 11
+        }
+      },
+      "moduleFormat": "esm",
+      "runtimeAssetManifest": {
+        "path": "third_party/mermaid-runtime-assets.json",
+        "sha256": "6e1c6db5aa19e306be7b0c5c3a701630ab776e67cef819785b6e818d8435570e",
+        "bytes": 21356
+      },
+      "runtimeBytes": 2808605
+    },
+    {
+      "package": "@viz-js/viz",
+      "version": "3.31.0",
+      "license": "MIT",
+      "archive": "https://registry.npmjs.org/@viz-js/viz/-/viz-3.31.0.tgz",
+      "archive_sha256": "7dc0189874849cca2fed7cbe88bf334cd0e6e012db16657794a812ad6f2b8c70",
+      "asset": "app/src/main/assets/diagrams/viz-global.js",
+      "sha256": "c9e0b310f9883910e01c66054b48b7ff4be3d8695141116635e72b0af152692e",
+      "bytes": 1329882
+    },
+    {
+      "package": "dompurify",
+      "version": "3.4.18",
+      "license": "(MPL-2.0 OR Apache-2.0)",
+      "archive": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.18.tgz",
+      "archive_sha256": "8b86f79c6481fec23dd81d4de32179422668912ed033c0c47e786a6e70cb3379",
+      "asset": "app/src/main/assets/diagrams/purify.min.js",
+      "sha256": "8053ee2a6a09f9d50f7fcd6fb7f07072f52c7f3fa9aa12147cab4feaf65ee970",
+      "bytes": 29298,
+      "archive_bytes": 325179
+    }
+  ],
+  "graphviz_version": "16.1.0",
+  "source_status": "Mermaid 12.3.0 preserves the maintained rendering/semantics/lazy-loading changes and adds the pinned DOMPurify 3.4.18 manifest update. Both the bundled ESM and standalone host sanitizer use 3.4.18. Existing 34 parser outcomes, 10 raw SVG and 11 host SVG structural comparisons, seven actor variants and malformed-sequence recovery match the prior current runtime without deleting SVG nodes for comparison. JSDOM geometry is mocked; Android rendering and latency remain unqualified for this dependency candidate."
+}

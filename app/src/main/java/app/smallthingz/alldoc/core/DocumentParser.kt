@@ -2,17 +2,14 @@ package app.smallthingz.alldoc.core
 
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.Charset
 import java.util.concurrent.CancellationException
 import java.util.zip.ZipFile
 import javax.xml.parsers.SAXParserFactory
-import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
-import org.jsoup.nodes.Node
-import org.jsoup.nodes.TextNode
-import org.jsoup.select.NodeVisitor
 import org.xml.sax.Attributes
 import org.xml.sax.SAXException
 import org.xml.sax.InputSource
@@ -22,6 +19,7 @@ import org.xml.sax.helpers.DefaultHandler
 object DocumentParser {
     const val INPUT_LIMIT = 16 * 1024 * 1024
     const val TEXT_LIMIT = 512 * 1024
+    const val DIAGRAM_SOURCE_LIMIT = 64 * 1024
     private const val BLOCK_LIMIT = 4096
 
     fun parse(file: File, name: String = file.name, mime: String? = null, cancel: () -> Boolean = { false }): Document {
@@ -29,11 +27,11 @@ object DocumentParser {
         val detected = DocumentProbe.file(file, cancel)
         val hint = DocumentProbe.openingName(name, mime, detected)
             ?: throw IOException("This file type is not supported.")
-        return parseDocument(file, hint, cancel)
+        return parseDocument(file, hint, displayName = name, cancel = cancel)
     }
 
     /** The engine already inspected this snapshot; do not scan its archive a second time. */
-    internal fun parseDocument(file: File, name: String, cancel: () -> Boolean): Document {
+    internal fun parseDocument(file: File, name: String, displayName: String = name, cancel: () -> Boolean): Document {
         check(cancel)
         // Internal signature routes only: native validation determines the supported document type.
         if (name == "document.cfb" || name == "document.zip")
@@ -43,38 +41,78 @@ object DocumentParser {
         if (format.id == "pdf") throw IOException("PDF requires the page reader.")
         if (DocumentFormats.isNative(name))
             return NativeDocuments.preview(read(file, INPUT_LIMIT, cancel), name, NativeDocuments.Cancellation { cancel() })
+        if (format.id == "mermaid" || format.id == "graphviz") {
+            if (file.length() > DIAGRAM_SOURCE_LIMIT)
+                throw IOException("This diagram exceeds the 64 KiB source limit.")
+            val source = decode(read(file, DIAGRAM_SOURCE_LIMIT, cancel), false)
+            check(cancel)
+            if (source.toByteArray(Charsets.UTF_8).size > DIAGRAM_SOURCE_LIMIT)
+                throw IOException("This diagram exceeds the 64 KiB source limit.")
+            val engine = if (format.id == "graphviz") "dot" else "mermaid"
+            return Document(format.id, "SOURCE_TEXT", sections = listOf(Section("", blocks = listOf(Block("code", source)))),
+                markdown = MarkdownDocument.diagram(source, engine))
+        }
         val bytes = read(file, TEXT_LIMIT + 4, cancel, excerpt = true)
         val truncated = file.length() > bytes.size || bytes.size > TEXT_LIMIT
         val text = decode(bytes, truncated)
         check(cancel)
         return when (format.id) {
             "markdown" -> MarkdownDocument.parse(text, truncated, cancel).toDocument()
-            "html" -> html(text, truncated, cancel)
+            TexSource.FORMAT -> TexSource.document(text, truncated, bytes.size <= TexSource.PREVIEW_INPUT_LIMIT, cancel)
             "fictionbook" -> fictionBook(text, truncated, cancel)
             else -> throw IOException("This file type is not supported.")
         }
+    }
+
+    internal fun texPreview(file: File, cancel: () -> Boolean): Document? {
+        check(cancel)
+        if (file.length() > TexSource.PREVIEW_INPUT_LIMIT) return null
+        val bytes = read(file, TexSource.PREVIEW_INPUT_LIMIT + 1, cancel, excerpt = true)
+        if (bytes.size > TexSource.PREVIEW_INPUT_LIMIT) return null
+        val document = TexSource.document(decode(bytes, false), truncated = false, allowPreviews = true, cancel = cancel)
+        return document.takeIf { TexSource.isPreview(it.fidelity) }
     }
 
     internal fun check(cancel: () -> Boolean) {
         if (Thread.currentThread().isInterrupted || cancel()) throw CancellationException("Document read cancelled")
     }
 
+    internal fun removeHiddenSubtrees(root: Element, cancel: () -> Boolean) {
+        // Static text retains searchable until-found content, but not ordinary hidden subtrees.
+        for (element in root.select("[hidden]")) {
+            check(cancel)
+            val value = element.attr("hidden")
+            if (!(value.equals("until-found", ignoreCase = true) && value.all { it <= '\u007f' })) element.remove()
+        }
+    }
+
     private fun ByteArray.startsWith(prefix: ByteArray): Boolean = size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 
     private fun read(file: File, limit: Int, cancel: () -> Boolean, excerpt: Boolean = false): ByteArray {
-        if (!excerpt && file.length() > limit) throw IOException("Document exceeds the ${limit / (1024 * 1024)} MiB input limit.")
+        val expected = file.length()
+        if (!excerpt && expected > limit) throw IOException("Document exceeds the ${limit / (1024 * 1024)} MiB input limit.")
         return file.inputStream().use { input ->
-            val output = java.io.ByteArrayOutputStream(minOf(file.length(), limit.toLong()).toInt().coerceAtLeast(0))
-            val buffer = ByteArray(16 * 1024)
-            while (output.size() < limit) {
+            // Owned snapshots have a stable length: fill the final JNI input directly instead
+            // of retaining a stream buffer and then copying the whole compressed document.
+            // Treat length as a hint so other callers still accept bounded growth/shrinkage.
+            var bytes = ByteArray(minOf(expected, limit.toLong()).toInt().coerceAtLeast(0))
+            var used = 0
+            while (used < limit) {
                 check(cancel)
-                val count = input.read(buffer, 0, minOf(buffer.size, limit - output.size()))
+                if (used == bytes.size) {
+                    val next = input.read()
+                    if (next < 0) break
+                    bytes = bytes.copyOf(minOf(limit, maxOf(16 * 1024, bytes.size * 2)))
+                    bytes[used++] = next.toByte()
+                    continue
+                }
+                val count = input.read(bytes, used, minOf(16 * 1024, bytes.size - used))
                 if (count < 0) break
-                output.write(buffer, 0, count)
+                used += count
             }
             check(cancel)
             if (!excerpt && input.read() != -1) throw IOException("Document exceeds its input limit.")
-            output.toByteArray()
+            if (used == bytes.size) bytes else bytes.copyOf(used)
         }
     }
 
@@ -117,115 +155,17 @@ object DocumentParser {
         return value
     }
 
-    private fun html(text: String, truncated: Boolean, cancel: () -> Boolean): Document {
-        val document = Jsoup.parse(text)
-        check(cancel)
-        document.select("script,style,noscript,template").remove()
-        val blocks = ArrayList<Block>()
-        val buffer = StringBuilder()
-        var remaining = TEXT_LIMIT
-        var omitted = truncated
-        var level = 0
-        var pre = 0
-        var cells = 0
-        var rowDepth = 0
-        val columns = ArrayDeque<Int>()
-        data class ListCounter(var next: Long, val step: Long)
-        val lists = ArrayDeque<ListCounter?>()
-        fun flush() {
-            val value = if (pre > 0) buffer.toString().trimEnd()
-                else if (rowDepth > 0) buffer.toString().trimEnd(' ', '\r', '\n') else buffer.toString().trim()
-            buffer.setLength(0)
-            if (value.isBlank()) return
-            if (blocks.size == BLOCK_LIMIT || remaining == 0) { omitted = true; return }
-            val part = value.takeScalarSafe(remaining)
-            omitted = omitted || part.length != value.length
-            remaining -= part.length
-            blocks += Block(if (level > 0) "heading" else "paragraph", part, level = level)
-        }
-        fun boundary() {
-            if (cells == 0) flush()
-            else if (buffer.isNotEmpty() && buffer.last() !in "\n\t") buffer.append('\n')
-        }
-        val tableContainers = setOf("table", "thead", "tbody", "tfoot", "tr")
-        val joinedContainers = setOf("table", "thead", "tbody", "tfoot", "td", "th")
-        document.body().traverse(object : NodeVisitor {
-            override fun head(node: Node, depth: Int) {
-                check(cancel)
-                if (node is TextNode) {
-                    val value = node.wholeText
-                    if (node.parent()?.nodeName() in tableContainers && value.isBlank()) return
-                    if (pre > 0) buffer.append(value)
-                    else for (char in value) {
-                        if (char in " \t\r\n\u000c") {
-                            if (buffer.isNotEmpty() && buffer.last() !in " \n\t") buffer.append(' ')
-                        } else buffer.append(char)
-                    }
-                    return
-                }
-                if (node !is Element) return
-                val tag = node.normalName()
-                if ((node.isBlock || tag == "summary" || tag == "legend") && tag !in joinedContainers) boundary()
-                when (tag) {
-                    "pre" -> pre++
-                    "br" -> buffer.append('\n')
-                    "ol" -> {
-                        val reversed = node.hasAttr("reversed")
-                        val start = node.attr("start").trim().toIntOrNull()?.toLong()
-                            ?: if (reversed) node.children().count { it.normalName() == "li" }.toLong() else 1L
-                        lists.addLast(ListCounter(start, if (reversed) -1L else 1L))
-                    }
-                    "ul" -> lists.addLast(null)
-                    "li" -> {
-                        val counter = lists.lastOrNull()
-                        if (counter == null) buffer.append("• ") else {
-                            val number = node.attr("value").trim().toIntOrNull()?.toLong() ?: counter.next
-                            buffer.append("$number. ")
-                            counter.next = number + counter.step
-                        }
-                    }
-                    "tr" -> { rowDepth++; columns.addLast(0) }
-                    "td", "th" -> {
-                        val column = if (columns.isEmpty()) 0 else columns.removeLast()
-                        if (column > 0) buffer.append('\t')
-                        columns.addLast(column + 1)
-                        cells++
-                    }
-                    "h1", "h2", "h3", "h4", "h5", "h6" -> level = tag[1] - '0'
-                }
-            }
-            override fun tail(node: Node, depth: Int) {
-                if (node !is Element) return
-                val tag = node.normalName()
-                if ((node.isBlock || tag == "summary" || tag == "legend") && tag !in joinedContainers) boundary()
-                when (tag) {
-                    "pre" -> pre--
-                    "td", "th" -> {
-                        while (buffer.isNotEmpty() && buffer.last() in " \r\n") buffer.setLength(buffer.length - 1)
-                        cells--
-                    }
-                    "tr" -> { rowDepth--; if (columns.isNotEmpty()) columns.removeLast() }
-                    "ol", "ul" -> if (lists.isNotEmpty()) lists.removeLast()
-                    "h1", "h2", "h3", "h4", "h5", "h6" -> level = 0
-                }
-            }
-        })
-        flush()
-        val originalTitle = document.title()
-        val title = originalTitle.takeScalarSafe(1024)
-        return Document("html", truncated = omitted || title != originalTitle,
-            warnings = listOf("Text reading order; images, styling and external resources are omitted.") +
-                if (title != originalTitle) listOf("Document title was shortened.") else emptyList(),
-            sections = listOf(Section(title, blocks = blocks)))
-    }
-
     private fun fictionBook(text: String, excerpt: Boolean, cancel: () -> Boolean): Document {
         if (excerpt) throw IOException("FictionBook exceeds the 512 KiB XML input limit.")
         if (text.contains("<!DOCTYPE") || text.contains("<!ENTITY")) throw IOException("FictionBook document types and entities are unsupported.")
         val blocks = ArrayList<Block>()
         val body = StringBuilder()
-        var depth = 0; var capture = 0; var title = false; var events = 0; var truncated = false
+        var depth = 0; var capture = 0; var events = 0; var truncated = false
         var row = -1; var column = -1; var capturedKind = "paragraph"
+        var bodyDepth = 0
+        var sectionDepth = 0
+        var titleDepth = 0
+        var headingLevel = 0
         val capturedTags = setOf("p", "v", "subtitle", "td", "th")
         val factory = SAXParserFactory.newInstance().apply {
             isNamespaceAware = true
@@ -238,69 +178,83 @@ object DocumentParser {
                 check(cancel)
                 if (depth == 0 && localName != "FictionBook") throw SAXException("Not a FictionBook document")
                 if (++depth > 64 || ++events > 100_000) throw SAXException("XML structure limit")
-                if (localName == "title") title = true
+                // Description metadata includes revision history; only direct bodies are reading content.
+                if (depth == 2 && localName == "body") bodyDepth = depth
+                if (bodyDepth == 0) return
+                if (localName == "section") sectionDepth++
+                if (localName == "title" && titleDepth == 0) titleDepth = depth
                 if (localName == "tr") { row++; column = -1 }
                 if (localName == "td" || localName == "th") column++
                 if (localName in capturedTags) {
                     capture++
                     if (capture == 1) {
                         body.setLength(0)
-                        capturedKind = if (localName == "td" || localName == "th") "cell"
-                            else if (title || localName == "subtitle") "heading" else "paragraph"
+                        val cell = localName == "td" || localName == "th"
+                        headingLevel = when {
+                            cell -> 0
+                            localName == "subtitle" -> (sectionDepth + 2).coerceAtMost(6)
+                            titleDepth > 0 -> (sectionDepth + 1).coerceAtMost(6)
+                            else -> 0
+                        }
+                        capturedKind = if (cell) "cell" else if (headingLevel > 0) "heading" else "paragraph"
                     }
                 }
             }
             override fun characters(chars: CharArray, start: Int, length: Int) { if (capture > 0 && body.length < TEXT_LIMIT) body.append(chars, start, minOf(length, TEXT_LIMIT - body.length)) }
             override fun endElement(uri: String?, localName: String, qName: String?) {
-                if (localName in capturedTags && --capture == 0) {
+                if (bodyDepth > 0 && localName in capturedTags && --capture == 0) {
                     if (blocks.size < BLOCK_LIMIT) blocks += Block(capturedKind, body.toString(),
                         row = if (capturedKind == "cell") row.coerceAtLeast(0) else -1,
                         column = if (capturedKind == "cell") column.coerceAtLeast(0) else -1,
-                        level = if (capturedKind == "heading") 1 else 0) else truncated = true
+                        level = headingLevel) else truncated = true
                 }
-                if (localName == "title") title = false
+                if (bodyDepth > 0 && localName == "section") sectionDepth--
+                if (depth == titleDepth) titleDepth = 0
+                if (depth == bodyDepth) bodyDepth = 0
                 depth--
             }
         })
         return Document("fb2", truncated = truncated, sections = listOf(Section("", blocks = blocks)))
     }
 
-    private fun iwork(file: File, cancel: () -> Boolean): Document {
-        if (file.length() > INPUT_LIMIT) throw IOException("iWork preview input exceeds 16 MiB.")
-        val entries = ZipFile(file).use { zip ->
-            check(cancel)
-            if (zip.size() > 4096) throw IOException("iWork package has too many entries.")
-            zip.entries().asSequence().filter { it.name in previewNames }.map { it.name }.toList()
-        }
-        return Document("iwork", "EMBEDDED_PREVIEW_ONLY", warnings = listOf(
-            if (entries.isEmpty()) "This iWork package has no supported embedded preview. Export it as PDF or Office format."
-            else "Only the saved embedded preview is available; iWork text and structure are not decoded."),
-            sections = listOf(Section("Saved previews", blocks = entries.map { Block("metadata", it) })))
-    }
-
     private val previewNames = setOf("QuickLook/Preview.pdf", "preview.jpg", "preview-web.jpg", "QuickLook/Thumbnail.jpg", "preview-micro.jpg")
-    data class EmbeddedPreview(val name: String, val mime: String, val bytes: ByteArray)
-    fun embeddedPreview(file: File, cancel: () -> Boolean = { false }): EmbeddedPreview? {
+
+    internal fun iwork(file: File, cancel: () -> Boolean, previewOutput: ((String) -> OutputStream)? = null): Document {
+        check(cancel)
         if (file.length() > INPUT_LIMIT) throw IOException("iWork preview input exceeds 16 MiB.")
         return ZipFile(file).use { zip ->
+            check(cancel)
             if (zip.size() > 4096) throw IOException("iWork package has too many entries.")
-            val entry = previewNames.firstNotNullOfOrNull { zip.getEntry(it) } ?: return null
-            if (entry.size < 0 || entry.size > INPUT_LIMIT) throw IOException("Embedded preview exceeds input limits.")
-            val output = java.io.ByteArrayOutputStream()
-            val checksum = java.util.zip.CRC32()
-            zip.getInputStream(entry).use { input ->
+            val entries = zip.entries().asSequence().filter { it.name in previewNames }.map { it.name }.toList()
+            if (previewOutput != null) copyPreview(zip, cancel, previewOutput)
+            Document("iwork", "EMBEDDED_PREVIEW_ONLY", warnings = listOf(
+                if (entries.isEmpty()) "This iWork package has no supported embedded preview. Export it as PDF or Office format."
+                else "Only the saved embedded preview is available; iWork text and structure are not decoded."),
+                sections = listOf(Section("Saved previews", blocks = entries.map { Block("metadata", it) })))
+        }
+    }
+
+    private fun copyPreview(zip: ZipFile, cancel: () -> Boolean, openOutput: (String) -> OutputStream) {
+        val entry = previewNames.firstNotNullOfOrNull { zip.getEntry(it) } ?: return
+        if (entry.size !in 0L..INPUT_LIMIT.toLong()) throw IOException("Embedded preview exceeds input limits.")
+        val checksum = java.util.zip.CRC32()
+        var written = 0L
+        zip.getInputStream(entry).use { input ->
+            check(cancel)
+            openOutput(entry.name).use { output ->
                 val buffer = ByteArray(8192)
                 while (true) {
                     check(cancel)
                     val count = input.read(buffer)
                     if (count < 0) break
-                    if (output.size() + count > INPUT_LIMIT) throw IOException("Embedded preview exceeds input limits.")
+                    written += count
+                    if (written > INPUT_LIMIT) throw IOException("Embedded preview exceeds input limits.")
                     checksum.update(buffer, 0, count)
                     output.write(buffer, 0, count)
                 }
             }
-            if (output.size().toLong() != entry.size || entry.crc != checksum.value) throw IOException("Corrupted embedded preview.")
-            EmbeddedPreview(entry.name, if (entry.name.endsWith(".pdf")) "application/pdf" else "image/jpeg", output.toByteArray())
         }
+        check(cancel)
+        if (written != entry.size || entry.crc != checksum.value) throw IOException("Corrupted embedded preview.")
     }
 }

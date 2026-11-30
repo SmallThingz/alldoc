@@ -5,8 +5,9 @@ import kotlin.math.min
 
 /** Only for small ink components already isolated from a proven scanned page's images. */
 internal class ScanInk(private val theme: PixelTheme, settings: ThemeSettings) {
-    // PaperTexture adds at most this many channel levels; only sepia uses grain.
-    private val grain = if (settings.mode == ReadingMode.SEPIA) settings.paperRoughness.coerceIn(0, 100) / 10 else 0
+    // PaperTexture adds at most this many levels around the selected paper surface.
+    private val grain = if (settings.paper && settings.allowsModifiers) settings.paperRoughness.coerceIn(0, 100) / 10 else 0
+    private val paper = DocumentColors.palette(settings).background
     private val white = theme.color(-1)
     private val shade = theme.color(0xfff5f5f5.toInt())
     private val lowPaper = DocumentColors.luminance(paperBound(false))
@@ -30,8 +31,8 @@ internal class ScanInk(private val theme: PixelTheme, settings: ThemeSettings) {
 
     private fun contrast(color: Int): Double {
         val r = color ushr 16 and 255; val g = color ushr 8 and 255; val b = color and 255
-        val textured = grain > 0 && kotlin.math.abs(r - 244) <= 8 &&
-            kotlin.math.abs(g - 236) <= 8 && kotlin.math.abs(b - 216) <= 8
+        val textured = grain > 0 && kotlin.math.abs(r - (paper ushr 16 and 255)) <= 8 &&
+            kotlin.math.abs(g - (paper ushr 8 and 255)) <= 8 && kotlin.math.abs(b - (paper and 255)) <= 8
         fun shifted(delta: Int): Int = 0xff000000.toInt() or
             ((r + delta).coerceIn(0, 255) shl 16) or ((g + delta).coerceIn(0, 255) shl 8) or (b + delta).coerceIn(0, 255)
         val lowInk = DocumentColors.luminance(if (textured) shifted(-grain) else color)

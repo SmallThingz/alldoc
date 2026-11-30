@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build all native readers and ABI-specific AllDoc APKs from the project root."""
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-ABIS = ("arm64-v8a", "x86_64")
+ABIS = ("arm64-v8a",)
 LIBRARIES = ("liballdoc.so", "liballpdf.so", "liballrender.so", "liballrun.so")
 
 def run(command, **kwargs):
@@ -29,9 +30,20 @@ def java_environment(chosen):
         env["JAVA_HOME"] = str(Path(home).resolve())
     return env
 
+def native_builder():
+    spec = importlib.util.spec_from_file_location("alldoc_native_build", "native/render/build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def submodules(check_only):
+    builder = native_builder()
     manifest = json.loads(Path("native/render/projection.json").read_text())
     for name, item in manifest.items():
+        if builder.component_kind(item) == "crate":
+            builder.read_crate(item)
+            continue
         path = Path("upstream")/name
         if not (path/".git").exists():
             if check_only:
@@ -47,34 +59,38 @@ def main():
     parser.add_argument("--abis", nargs="+", choices=ABIS, default=list(ABIS))
     parser.add_argument("--debug", action="store_true", help="build debug APKs instead of release")
     parser.add_argument("--java-home", help="JDK 21 location (otherwise JAVA_HOME or java on PATH)")
-    parser.add_argument("--ndk", help="Android NDK 29.0.14206865 location")
-    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--ndk", help="Android NDK 30.0.16248370 location")
+    parser.add_argument("--cmake", help="CMake executable for the native diagram dependencies")
+    parser.add_argument("--jobs", type=int, default=None)
     parser.add_argument("--check", action="store_true", help="check prerequisites and packaged reader presence without building")
     args = parser.parse_args()
     if not Path("settings.gradle").is_file():
         parser.error("Run scripts/build from the AllDoc project root")
-    if not 1 <= args.jobs <= 4:
-        parser.error("jobs must be 1 through 4")
+    if args.jobs is not None and args.jobs <= 0:
+        parser.error("jobs must be positive")
+    run([sys.executable, str(Path(__file__).resolve().parent / 'workspace-storage.py')])
     env = java_environment(args.java_home)
     for tool in ["git", "cargo", "rustup", "patch"]:
         if not shutil.which(tool):
             raise RuntimeError(f"Required build tool is missing: {tool}")
     sdk = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")
-    ndk = Path(args.ndk) if args.ndk else (Path(sdk)/"ndk/29.0.14206865" if sdk else Path("../../.android/sdk/ndk/29.0.14206865"))
-    if not (ndk/"source.properties").is_file() or "Pkg.Revision = 29.0.14206865" not in (ndk/"source.properties").read_text():
-        raise RuntimeError("Install Android NDK 29.0.14206865, set ANDROID_HOME, or pass --ndk PATH")
+    ndk = Path(args.ndk) if args.ndk else Path(sdk or Path.home()/".android/sdk")/"ndk/30.0.16248370"
+    if not (ndk/"source.properties").is_file() or "Pkg.Revision = 30.0.16248370" not in (ndk/"source.properties").read_text():
+        raise RuntimeError("Install Android NDK 30.0.16248370, set ANDROID_HOME, or pass --ndk PATH")
     if not sdk:
         env["ANDROID_HOME"] = str(ndk.parent.parent.resolve())
     targets = subprocess.check_output(["rustup", "target", "list", "--installed"], text=True).splitlines()
-    for abi in args.abis:
-        target = "aarch64-linux-android" if abi == "arm64-v8a" else "x86_64-linux-android"
-        if target not in targets:
-            raise RuntimeError(f"Install the Rust target: rustup target add {target}")
+    if "aarch64-linux-android" not in targets:
+        raise RuntimeError("Install the Rust target: rustup target add aarch64-linux-android")
     submodules(args.check)
     if not args.check:
-        shared = ["--ndk", str(ndk), "--jobs", str(args.jobs)]
+        shared = ["--ndk", str(ndk)]
+        if args.jobs is not None:
+            shared += ["--jobs", str(args.jobs)]
         run([sys.executable, "native/build_documents.py", *args.abis, *shared], env=env)
         run([sys.executable, "native/build_pdf.py", *args.abis, *shared], env=env)
+        if args.cmake:
+            shared += ["--cmake", args.cmake]
         run([sys.executable, "native/render/build.py", "--abis", *args.abis, *shared], env=env)
     for abi in args.abis:
         for library in LIBRARIES:
@@ -85,7 +101,8 @@ def main():
         print("Build prerequisites, reviewed submodules and native readers are present")
         return
     variant = "Debug" if args.debug else "Release"
-    run(["./gradlew", "--no-daemon", "-PalldocAbis="+",".join(args.abis), ":app:assemble"+variant, ":app:test"+variant+"UnitTest"], env=env)
+    # The configured host unit-test component is Debug for both APK variants.
+    run(["./gradlew", "--no-daemon", "-PalldocAbis="+",".join(args.abis), ":app:assemble"+variant, ":app:testDebugUnitTest"], env=env)
     print("APKs: app/build/outputs/apk/"+variant.lower())
 
 if __name__ == "__main__":

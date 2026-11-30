@@ -8,6 +8,7 @@ import android.system.Os
 import android.system.OsConstants
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.smallthingz.alldoc.sources.OwnedHeadlessGuard
 import java.io.IOException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -60,16 +61,55 @@ class DocumentInputTest {
         } finally { pipe.forEach { it.close() } }
     }
 
-    @Test fun emptyNonblockingSourceRetriesUntilProviderWrites() = delayedProvider(cancel = false)
-    @Test fun emptyNonblockingSourceRemainsCancellable() = delayedProvider(cancel = true)
+    @Test fun emptyNonblockingSourceRetriesUntilProviderWrites() {
+        OwnedHeadlessGuard.admitIfRequested(OwnedHeadlessGuard.INPUT_DELAYED_SUCCESS)
+        delayedProvider(cancel = false)
+    }
+    @Test fun emptyNonblockingSourceRemainsCancellable() {
+        OwnedHeadlessGuard.admitIfRequested(OwnedHeadlessGuard.INPUT_DELAYED_CANCEL)
+        delayedProvider(cancel = true)
+    }
 
-    private fun delayedProvider(cancel: Boolean) {
+    @Test fun genericMimeKeepsVerifiedPdfPromotionAndIndependentSeekableInput() {
+        val source = java.io.File.createTempFile("bounded-plain-pdf-", ".pdf", context.cacheDir)
+        try {
+            StreamingInputFixture.pdf(source)
+            assertTrue(source.length() > app.smallthingz.alldoc.core.DocumentParser.INPUT_LIMIT)
+            val length = source.length()
+            fun verify(descriptor: ParcelFileDescriptor) {
+                val handle = descriptor.fileDescriptor
+                DocumentEngine.open(context, descriptor, "unnamed.data", "text/plain", CancellationSignal()).use { session ->
+                    assertEquals("application/pdf", session.info.mimeType)
+                    assertEquals(1, session.info.pageCount)
+                }
+                assertFalse("PDF admission must consume the original handle", handle.valid())
+                assertEquals(length, source.length())
+            }
+            // One streamed fixture, reused for the direct seekable and header-promoted copied routes.
+            verify(ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY))
+            StreamingInputFixture.pipe(source) { verify(it) }
+        } finally { assertTrue(source.delete()) }
+    }
+
+    @Test fun genericMimeProviderStillWaitsForDelayedBytes() = delayedProvider(cancel = false, genericMime = true)
+
+    @Test fun genericMimeProviderCancellationClosesInputAndRestoresFlags() = delayedProvider(cancel = true, genericMime = true)
+
+    private fun delayedProvider(cancel: Boolean, genericMime: Boolean = false) {
         val pipe = ParcelFileDescriptor.createReliablePipe()
         val observer = ParcelFileDescriptor.dup(pipe[0].fileDescriptor)
         val originalFlags = Os.fcntlInt(observer.fileDescriptor, OsConstants.F_GETFL, 0)
         val signal = CancellationSignal()
         val worker = Executors.newSingleThreadExecutor()
-        val result = worker.submit<String> { open(pipe[0], signal).use { it.text(signal) } }
+        val inputHandle = pipe[0].fileDescriptor
+        val result = worker.submit<String> {
+            val session = if (genericMime) DocumentEngine.open(context, pipe[0], "stream.md", "text/plain", signal) else open(pipe[0], signal)
+            session.use {
+                val output = java.io.StringWriter()
+                it.writeText(output, signal)
+                output.toString()
+            }
+        }
         try {
             val deadline = SystemClock.elapsedRealtime() + 3000
             while (Os.fcntlInt(observer.fileDescriptor, OsConstants.F_GETFL, 0) and OsConstants.O_NONBLOCK == 0 && SystemClock.elapsedRealtime() < deadline)
@@ -84,6 +124,7 @@ class DocumentInputTest {
                 ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { it.write("Delayed provider document".toByteArray()) }
                 assertEquals("Delayed provider document", result.get(3, TimeUnit.SECONDS))
             }
+            assertFalse("Completed/cancelled admission must consume its input", inputHandle.valid())
             assertEquals("Shared descriptor flags must be restored", originalFlags,
                 Os.fcntlInt(observer.fileDescriptor, OsConstants.F_GETFL, 0))
         } finally {

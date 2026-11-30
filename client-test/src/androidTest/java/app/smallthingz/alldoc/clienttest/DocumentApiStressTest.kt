@@ -69,9 +69,9 @@ class DocumentApiStressTest {
         require(hex(hash.digest()) == expected) { "Staged document hash differs" }
         val report = JSONObject().put("schema", 1).put("name", name).put("sourceSha256", expected)
             .put("sourceBytes", source.length()).put("device", Build.MODEL).put("androidApi", Build.VERSION.SDK_INT)
-            .put("requestedRounds", rounds).put("readerWidth", width).put("theme", theme).put("apiPreserveImages", true).put("imageTreatment", "legacy-keep").put("phaseTimeoutSeconds", timeout)
+            .put("requestedRounds", rounds).put("readerWidth", width).put("theme", theme).put("imageTreatment", "keep").put("phaseTimeoutSeconds", timeout)
             .put("budgetSeconds", budget).put("completed", false).put("allOperationsSucceeded", false)
-            .put("notes", "Elapsed time is Android elapsedRealtimeNanos. Open measures the public API path: a seekable PDF can open directly without the UI import/hash/copy path; other formats may snapshot and parse; PNG includes render/encode/pipe transfer and client streaming CRC/SHA validation. Client CPU/heap/ART counters exclude the AllDoc service. Source hash verification warms its file cache; first-open is not OS-cold. Reopen closes the session, not the app process. Cancellation may race completed rendering; outcomes are reported without assuming cancellation won. Public preserveImages=true uses legacy KEEP, not the reader default AUTO image classifier. App PSS/CPU/thermal/load require external sampling.")
+            .put("notes", "Elapsed time is Android elapsedRealtimeNanos. Open measures the public API path: a seekable PDF can open directly without the UI import/hash/copy path; other formats may snapshot and parse; PNG includes render/encode/pipe transfer and client streaming CRC/SHA validation. Client CPU/heap/ART counters exclude the AllDoc service. Source hash verification warms its file cache; first-open is not OS-cold. Reopen closes the session, not the app process. Cancellation may race completed rendering; outcomes are reported without assuming cancellation won. This stress request explicitly uses imageTreatment=keep, not the reader default AUTO image classifier. App PSS/CPU/thermal/load require external sampling.")
         val samples = JSONArray(); report.put("samples", samples)
         fun save() { output.writeText(report.toString(2)) }
         val worker = Executors.newSingleThreadExecutor { Thread(it, "alldoc-stress-read").apply { isDaemon = true } }
@@ -128,7 +128,7 @@ class DocumentApiStressTest {
         }
         fun render(label: String, page: Int, requestedWidth: Int = width) = measure(label) {
             val id = ++requestId
-            val pipe = checkNotNull(current.get()).read(id, "png", page, requestedWidth, theme, true)
+            val pipe = checkNotNull(current.get()).read(id, "png", page, requestedWidth, theme, "keep")
             descriptor.set(pipe)
             try { png(pipe, requestedWidth).put("page", page).put("requestedWidth", requestedWidth) }
             finally { descriptor.compareAndSet(pipe, null) }
@@ -183,7 +183,7 @@ class DocumentApiStressTest {
                     measure("round-$round-cancel-$burst") {
                         val id = ++requestId
                         val session = checkNotNull(current.get())
-                        val pipe = session.read(id, "png", (pages - 1 - burst).coerceAtLeast(0), width, theme, true)
+                        val pipe = session.read(id, "png", (pages - 1 - burst).coerceAtLeast(0), width, theme, "keep")
                         descriptor.set(pipe)
                         try {
                             val before = SystemClock.elapsedRealtimeNanos()

@@ -1,0 +1,6 @@
+# AllDoc's pinned Word language inputs, identical for Android and host tests.
+# force=true intentionally overrides caller environment values for these inputs.
+[env]
+CRAFT_I18N_DIR = { value = "native/render/vendor/craft-i18n", relative = true, force = true }
+CRAFT_I18N_REQUIRED = { value = "1", force = true }
+CRAFT_PROOF_EMBED = { value = "de,pl,pt,it,ru", force = true }

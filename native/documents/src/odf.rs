@@ -13,9 +13,72 @@ fn retain_text(text: &str, remaining: &mut usize, truncated: &mut bool) -> Optio
     *remaining -= part.len();
     (!part.is_empty()).then(|| part.into())
 }
+// ODF 1.3 6.1.2: collapse ordinary XML whitespace before expanding explicit
+// text:s/tab/line-break elements. Each paragraph owns its pending separator.
+#[derive(Default)]
+struct Spaces {
+    started: bool,
+    pending: bool,
+}
+impl Spaces {
+    fn literal(&mut self, value: &str, text: &mut TextBuffer, truncated: &mut bool) {
+        if self.pending {
+            append(text, " ", truncated);
+        }
+        append(text, value, truncated);
+        self.started = true;
+        self.pending = false;
+    }
+    fn prose(&mut self, value: &str, text: &mut TextBuffer, truncated: &mut bool, cx: &mut Context) -> Result<()> {
+        for (i, part) in value.split_inclusive([' ', '\t', '\r', '\n']).enumerate() {
+            if i % 1024 == 0 { cx.check()?; }
+            let word = part.trim_end_matches([' ', '\t', '\r', '\n']);
+            if !word.is_empty() {
+                self.literal(word, text, truncated);
+            }
+            if word.len() != part.len() { self.pending = self.started; }
+        }
+        Ok(())
+    }
+}
+const TEXT_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+
+// Paragraph text is already buffered. Keep only a checkpoint, not another text copy,
+// so a saved hidden-paragraph field near the end can discard the whole paragraph.
+struct Visibility {
+    checkpoint: (usize, bool),
+    truncated: bool,
+    hidden: bool,
+    visible: bool,
+}
+impl Visibility {
+    fn new(text: &TextBuffer, truncated: bool) -> Self {
+        Self { checkpoint: text.checkpoint(), truncated, hidden: false, visible: false }
+    }
+    fn field(&mut self, value: Option<&str>) {
+        // ODF 1.3 makes is-hidden optional with no schema default. Only a saved
+        // true value suppresses content; absent/false values never evaluate a condition.
+        if matches!(value, Some("true" | "1")) { self.hidden = true; }
+        else { self.visible = true; }
+    }
+    fn discard(&self, text: &mut TextBuffer, truncated: &mut bool) -> bool {
+        if self.hidden && !self.visible {
+            text.restore(self.checkpoint);
+            *truncated = self.truncated;
+            true
+        } else { false }
+    }
+}
 pub fn parse(bytes: &[u8], cx: &mut Context) -> Result<Document> {
+    parse_with_package(bytes, cx, None)
+}
+pub(super) fn parse_with_package(
+    bytes: &[u8], cx: &mut Context, package: Option<&mut crate::package::Package>,
+) -> Result<Document> {
+    let mut odt = crate::odt_styles::Bindings::default();
+    let mut frames = Some(crate::odp_frames::Draft::default());
     let source = xml::source(bytes)?;
-    let mut xml = Xml::new(&source);
+    let mut xml = Xml::namespaced(&source);
     let mut doc = Document::new("ODF");
     let mut section = None;
     let (mut root, mut body, mut found, mut in_cell, mut in_para) =
@@ -28,14 +91,61 @@ pub fn parse(bytes: &[u8], cx: &mut Context) -> Result<Document> {
     let mut row_remaining = TEXT;
     let mut total_records = 0usize;
     let mut heading = 0;
+    let mut paragraph_spaces: Vec<Spaces> = vec![];
+    // Text boxes own their inner paragraphs without replacing the surrounding paragraph.
+    let mut text_boxes: Vec<usize> = vec![];
+    let mut cell_has_paragraph = false;
+    let mut cell_suppressed_text = false;
     let mut notes_depth = 0;
     let mut footnote_depth = 0;
     let mut footnote = TextBuffer::default();
     let mut note_paragraphs = 0;
     let mut note_text_depth = 0;
+    let mut note_spaces = Spaces::default();
+    let mut hidden_depth = 0usize;
+    let mut visibility: Vec<Visibility> = vec![];
+    let mut note_visibility: Vec<(usize, Visibility, usize)> = vec![];
     loop {
-        match xml.next(cx)? {
+        let token = xml.next(cx)?;
+        if frames.as_mut().is_some_and(|f| f.observe(&token, &xml, &doc).is_none()) {
+            frames = None;
+        }
+        match token {
             Token::Start(n, a) => {
+                if hidden_depth > 0 { hidden_depth += 1; continue; }
+                if body && matches!(n.as_str(), "hidden-text" | "hidden-paragraph") && xml.element_in(TEXT_NS) {
+                    let saved = xml.attr_in(&a, TEXT_NS, "is-hidden");
+                    if n == "hidden-text" {
+                        let value = xml.attr_in(&a, TEXT_NS, "string-value");
+                        if matches!(saved, Some("true" | "1")) || value.is_some() {
+                            if in_cell && notes_depth == 0 { cell_suppressed_text = true; }
+                            if !matches!(saved, Some("true" | "1")) && notes_depth == 0 {
+                                if let Some(value) = value.filter(|value| !value.is_empty()) {
+                                    if footnote_depth > 0 && note_text_depth > 0 {
+                                        note_spaces.literal(value, &mut footnote, &mut doc.truncated);
+                                    } else if footnote_depth == 0 && in_para &&
+                                        text_boxes.last().map_or(true, |depth| paragraph_spaces.len() > *depth) {
+                                        paragraph_spaces.last_mut().unwrap().literal(value, &mut paragraph, &mut doc.truncated);
+                                    }
+                                }
+                            }
+                            // Saved visible string-value wins over stale body text; absent value
+                            // keeps the existing character-data fallback. No expression is evaluated.
+                            hidden_depth = 1;
+                            continue;
+                        }
+                    }
+                    if n == "hidden-paragraph" {
+                        if notes_depth == 0 {
+                            if footnote_depth > 0 {
+                                if let Some((_, state, _)) = note_visibility.last_mut() { state.field(saved); }
+                            } else if let Some(state) = visibility.last_mut() { state.field(saved); }
+                        }
+                        // The field controls visibility; its own character data is not prose.
+                        hidden_depth = 1;
+                        continue;
+                    }
+                }
                 if notes_depth > 0 {
                     notes_depth += 1;
                     continue;
@@ -48,8 +158,10 @@ pub fn parse(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                     footnote_depth += 1;
                     if matches!(n.as_str(), "note-citation" | "p" | "h") {
                         note_text_depth = footnote_depth;
+                        note_spaces = Spaces::default();
                     }
                     if n == "p" || n == "h" {
+                        note_visibility.push((footnote_depth, Visibility::new(&footnote, doc.truncated), note_paragraphs));
                         if !footnote.is_empty() {
                             append(
                                 &mut footnote,
@@ -65,27 +177,25 @@ pub fn parse(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                                 if count > 65536 {
                                     return Err(limit("ODF space repetition exceeds bounds"));
                                 }
-                                append(
-                                    &mut footnote,
-                                    &" ".repeat(count as usize),
-                                    &mut doc.truncated,
-                                );
+                                note_spaces.literal(&" ".repeat(count as usize), &mut footnote, &mut doc.truncated);
                             }
-                            "tab" => append(&mut footnote, "\t", &mut doc.truncated),
-                            "line-break" => append(&mut footnote, "\n", &mut doc.truncated),
+                            "tab" => note_spaces.literal("\t", &mut footnote, &mut doc.truncated),
+                            "line-break" => note_spaces.literal("\n", &mut footnote, &mut doc.truncated),
                             _ => {}
                         }
                     }
                     continue;
                 }
+                // Change history stores deleted body and editor comments, not current prose.
+                if body && matches!(n.as_str(), "annotation" | "notes" | "tracked-changes") {
+                    notes_depth = 1;
+                    continue;
+                }
+                odt.enter(&n, &a, &xml, in_para);
                 if body && in_para && n == "note" {
                     footnote_depth = 1;
                     footnote.clear();
                     note_paragraphs = 0;
-                    continue;
-                }
-                if body && matches!(n.as_str(), "annotation" | "notes") {
-                    notes_depth = 1;
                     continue;
                 }
                 if !root {
@@ -156,6 +266,8 @@ pub fn parse(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                         }
                         in_cell = true;
                         cell.clear();
+                        cell_has_paragraph = false;
+                        cell_suppressed_text = false;
                         repeat_cell = number(&a, "number-columns-repeated", 1)?;
                         if repeat_cell == 0
                             || column
@@ -186,63 +298,100 @@ pub fn parse(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                             return Err(limit("ODF cell record limit exceeded"));
                         }
                     }
+                    "text-box" => text_boxes.push(paragraph_spaces.len()),
                     "p" | "h" => {
+                        let mut state = Visibility::new(&paragraph, doc.truncated);
                         if in_para {
-                            return Err(bad("Nested ODF paragraphs"));
+                            if text_boxes.last().copied() != Some(paragraph_spaces.len()) {
+                                return Err(bad("Nested ODF paragraphs"));
+                            }
+                            if !paragraph.is_empty() && !paragraph.ends_with('\n') {
+                                append(&mut paragraph, "\n", &mut doc.truncated);
+                            }
+                        } else {
+                            paragraph.clear();
+                            state = Visibility::new(&paragraph, doc.truncated);
+                            heading = if n == "h" {
+                                number(&a, "outline-level", 1)?.clamp(1, 6) as i32
+                            } else {
+                                0
+                            };
                         }
                         in_para = true;
-                        paragraph.clear();
-                        heading = if n == "h" {
-                            number(&a, "outline-level", 1)?.clamp(1, 6) as i32
-                        } else {
-                            0
-                        };
+                        paragraph_spaces.push(Spaces::default());
+                        visibility.push(state);
                     }
                     "s" if in_para => {
                         let count = number(&a, "c", 1)?;
                         if count > 65536 {
                             return Err(limit("ODF space repetition exceeds bounds"));
                         }
-                        append(
-                            &mut paragraph,
-                            &" ".repeat(count as usize),
-                            &mut doc.truncated,
-                        );
+                        paragraph_spaces.last_mut().unwrap().literal(&" ".repeat(count as usize), &mut paragraph, &mut doc.truncated);
                     }
-                    "tab" if in_para => append(&mut paragraph, "\t", &mut doc.truncated),
-                    "line-break" if in_para => append(&mut paragraph, "\n", &mut doc.truncated),
+                    "tab" if in_para => paragraph_spaces.last_mut().unwrap().literal("\t", &mut paragraph, &mut doc.truncated),
+                    "line-break" if in_para => paragraph_spaces.last_mut().unwrap().literal("\n", &mut paragraph, &mut doc.truncated),
                     _ => {}
                 }
             }
+            Token::Text(_) if hidden_depth > 0 => {}
+            Token::End(_) if hidden_depth > 0 => hidden_depth -= 1,
             Token::Text(_) if notes_depth > 0 => {}
             Token::End(_) if notes_depth > 0 => notes_depth -= 1,
             Token::Text(t) if footnote_depth > 0 => {
                 if note_text_depth > 0 {
-                    append(&mut footnote, &t, &mut doc.truncated);
+                    note_spaces.prose(&t, &mut footnote, &mut doc.truncated, cx)?;
                 }
             }
             Token::End(_) if footnote_depth > 0 => {
+                if note_visibility.last().is_some_and(|(depth, _, _)| *depth == footnote_depth) {
+                    let (_, state, paragraphs) = note_visibility.pop().unwrap();
+                    if state.discard(&mut footnote, &mut doc.truncated) { note_paragraphs = paragraphs; }
+                }
                 if note_text_depth == footnote_depth {
                     note_text_depth = 0;
                 }
                 footnote_depth -= 1;
                 if footnote_depth == 0 {
+                    let spaces = paragraph_spaces.last_mut().unwrap();
+                    spaces.pending = false; // The synthetic note separator supplies this space.
+                    spaces.started = true;
                     append(&mut paragraph, " [", &mut doc.truncated);
                     paragraph.append_buffer(&footnote, &mut doc.truncated);
                     append(&mut paragraph, "]", &mut doc.truncated);
                 }
             }
-            Token::Text(t) if in_para => append(&mut paragraph, &t, &mut doc.truncated),
+            Token::Text(t)
+                if in_para && text_boxes.last().map_or(true, |depth| paragraph_spaces.len() > *depth) =>
+            {
+                paragraph_spaces.last_mut().unwrap().prose(&t, &mut paragraph, &mut doc.truncated, cx)?;
+            }
             Token::End(n) => {
                 match n.as_str() {
+                    "text-box" => {
+                        text_boxes.pop();
+                    }
+                    "p" | "h" if paragraph_spaces.len() > 1 => {
+                        paragraph_spaces.pop();
+                        let state = visibility.pop().unwrap();
+                        if !state.discard(&mut paragraph, &mut doc.truncated) {
+                            append(&mut paragraph, "\n", &mut doc.truncated);
+                        }
+                    }
                     "p" | "h" if in_para => {
+                        paragraph_spaces.pop();
                         in_para = false;
+                        if visibility.pop().unwrap().discard(&mut paragraph, &mut doc.truncated) {
+                            if in_cell { cell_suppressed_text = true; }
+                            continue;
+                        }
                         if in_cell {
-                            if !cell.is_empty() {
+                            if cell_has_paragraph {
                                 append(&mut cell, "\n", &mut doc.truncated);
                             }
                             cell.append_buffer(&paragraph, &mut doc.truncated);
+                            cell_has_paragraph = true;
                         } else {
+                            let before = doc.blocks;
                             doc.push(
                                 section,
                                 if heading > 0 { "heading" } else { "paragraph" },
@@ -251,11 +400,16 @@ pub fn parse(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                                 -1,
                                 heading,
                             );
+                            if doc.blocks > before {
+                                if let Some(s) = section {
+                                    odt.emitted(s, doc.sections[s].blocks.len() - 1);
+                                }
+                            }
                         }
                     }
                     "table-cell" | "covered-table-cell" if in_cell => {
                         in_cell = false;
-                        if cell.is_empty() {
+                        if cell.is_empty() && !cell_suppressed_text {
                             append(&mut cell, &scalar, &mut doc.truncated);
                         }
                         if let Some(text) =
@@ -303,12 +457,118 @@ pub fn parse(bytes: &[u8], cx: &mut Context) -> Result<Document> {
     if !found {
         return Err(unsupported("OpenDocument body type is unsupported"));
     }
+    if doc.format == "ODT" {
+        odt.apply(&mut doc, &source, package, cx)?;
+    } else if let Some(frames) = frames {
+        match frames.finish(&doc, package, cx) {
+            Ok(table) => doc.odp_placement = table,
+            Err(e) if e.code == "CANCELLED" => return Err(e),
+            Err(_) => {} // Optional styles cannot make the semantic document unreadable.
+        }
+        cx.check()?;
+    }
     Ok(doc)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paragraph_xml_whitespace_collapses_across_spans_without_losing_explicit_controls() {
+        let source = br#"<document><body><text>
+            <p>  Alpha
+                <span> beta </span>   gamma  </p>
+            <p><s c="2"/>A<s/> <span>B</span><tab/>C<line-break/>D<s c="2"/></p>
+            <p> &#160; <span>X</span> &#160; </p>
+            <p><line-break/>A<line-break/><line-break/></p>
+            <p>   </p>
+        </text></body></document>"#;
+        let doc = parse(source, &mut Context::new(&mut || false)).unwrap();
+        assert_eq!(doc.sections[0].blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+            ["Alpha beta gamma", "  A  B\tC\nD  ", "\u{a0} X \u{a0}", "\nA\n\n", ""]);
+        assert!(!doc.truncated);
+    }
+
+    #[test]
+    fn normalized_cells_and_footnotes_keep_independent_paragraph_state() {
+        let source = br#"<document><body><spreadsheet><table><table-row><table-cell>
+            <p>  Cell <span> one </span> </p><p><s c="2"/>Next<s/></p>
+            </table-cell><table-cell><p> Body <note><note-citation> 1 </note-citation><note-body>
+                <p> Alpha <span> beta </span> </p><p>Next<s c="2"/>note</p>
+            </note-body></note> after </p></table-cell></table-row></table></spreadsheet></body></document>"#;
+        let doc = parse(source, &mut Context::new(&mut || false)).unwrap();
+        let blocks = &doc.sections[0].blocks;
+        assert_eq!(blocks[0].text, "Cell one\n  Next ");
+        assert_eq!(blocks[1].text, "Body [1: Alpha beta\nNext  note] after");
+        assert_eq!((blocks[0].row, blocks[0].column, blocks[1].column), (0, 0, 1));
+        assert!(!doc.truncated);
+    }
+
+    #[test]
+    fn prose_normalization_preserves_prefix_limits_and_checks_cancellation() {
+        let prefix = "x".repeat(TEXT - 1);
+        let source = format!("<document><body><text><p> {prefix}<span>😀</span>Z </p><p>Next</p></text></body></document>");
+        let doc = parse(source.as_bytes(), &mut Context::new(&mut || false)).unwrap();
+        assert_eq!(doc.sections[0].blocks[0].text, prefix);
+        assert_eq!(doc.sections[0].blocks[1].text, "N");
+        assert!(doc.truncated);
+        let mut polls = 0;
+        let source = format!("<document><body><text><p>{}</p></text></body></document>", " ".repeat(8192));
+        let error = parse(source.as_bytes(), &mut Context::new(&mut || {
+            polls += 1;
+            polls >= 2
+        })).unwrap_err();
+        assert_eq!(error.code, "CANCELLED");
+    }
+
+    #[test]
+    fn inline_text_boxes_preserve_outer_and_inner_paragraphs() {
+        let source = br#"<document><body><text><h outline-level="2">Before<frame><text-box>
+            <p>Box first</p><p/><p>Box second</p>
+        </text-box></frame>After</h><p>Last</p></text></body></document>"#;
+        let doc = parse(source, &mut Context::new(&mut || false)).unwrap();
+        let blocks = &doc.sections[0].blocks;
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].text, "Before\nBox first\n\nBox second\nAfter");
+        assert_eq!((blocks[0].kind, blocks[0].level), ("heading", 2));
+        assert_eq!(blocks[1].text, "Last");
+        assert!(!doc.truncated);
+    }
+
+    #[test]
+    fn text_box_paragraph_nesting_is_scoped_and_keeps_spreadsheet_cells() {
+        let source = br#"<document><body><spreadsheet><table><table-row><table-cell><p>Outer<frame><text-box><p>Box<frame><text-box><p>Nested</p></text-box></frame> tail</p></text-box></frame> end</p><p>Next paragraph</p></table-cell><table-cell><p>Next cell</p></table-cell></table-row></table></spreadsheet></body></document>"#;
+        let doc = parse(source, &mut Context::new(&mut || false)).unwrap();
+        let blocks = &doc.sections[0].blocks;
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].row, blocks[0].column), (0, 0));
+        assert_eq!(blocks[0].text, "Outer\nBox\nNested\n tail\n end\nNext paragraph");
+        assert_eq!((blocks[1].row, blocks[1].column, blocks[1].text.as_str()), (0, 1, "Next cell"));
+        for content in [
+            "<p>Outer<p>Invalid</p></p>",
+            "<p>Outer<frame><text-box><p>Box<p>Invalid</p></p></text-box></frame></p>",
+        ] {
+            let source = format!("<document><body><text>{content}</text></body></document>");
+            assert_eq!(parse(source.as_bytes(), &mut Context::new(&mut || false)).unwrap_err().code, "MALFORMED");
+        }
+        let slide = br#"<document><body><presentation><page><frame><text-box><p>First</p><p/><p>Last</p></text-box></frame></page></presentation></body></document>"#;
+        let doc = parse(slide, &mut Context::new(&mut || false)).unwrap();
+        assert_eq!(doc.sections[0].blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+            ["First", "", "Last"]);
+    }
+
+    #[test]
+    fn spreadsheet_cells_preserve_empty_paragraph_boundaries() {
+        let xml = br#"<document><body><spreadsheet><table><table-row><table-cell><p/><p>value</p><p/><p/></table-cell><table-cell><p/><p/></table-cell><table-cell number-columns-repeated="2"/><table-cell><p>next</p></table-cell></table-row></table></spreadsheet></body></document>"#;
+        let doc = parse(xml, &mut Context::new(&mut || false)).unwrap();
+        assert_eq!(
+            doc.sections[0].blocks.iter()
+                .map(|b| (b.row, b.column, b.text.as_str())).collect::<Vec<_>>(),
+            vec![(0, 0, "\nvalue\n\n"), (0, 1, "\n"), (0, 4, "next")]
+        );
+        assert!(!doc.truncated);
+    }
 
     #[test]
     fn inline_footnotes_keep_body_and_note_text_without_nested_paragraph_failure() {
@@ -445,4 +705,110 @@ mod tests {
         assert_eq!(document.sections[1].title, "After preview capacity");
         assert!(document.sections[1].blocks.is_empty());
     }
+
+    #[test]
+    fn tracked_change_history_does_not_enter_current_body() {
+        let source = br#"<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+        xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+      <office:body><office:text>
+        <text:tracked-changes>
+          <text:changed-region text:id="del-1"><text:deletion>
+            <office:change-info><text:p>Remove stale wording.</text:p></office:change-info>
+            <text:p>Old wording.</text:p>
+          </text:deletion></text:changed-region>
+          <text:changed-region text:id="ins-1"><text:insertion>
+            <office:change-info><text:p>Add new wording.</text:p></office:change-info>
+          </text:insertion></text:changed-region>
+        </text:tracked-changes>
+        <text:p>Before.</text:p>
+        <text:p>Current <text:change text:change-id="del-1"/>replacement.</text:p>
+        <text:p><text:change-start text:change-id="ins-1"/>Added text.<text:change-end text:change-id="ins-1"/></text:p>
+        <text:p>After.</text:p>
+      </office:text></office:body></office:document>"#;
+        let doc = parse(source, &mut Context::new(&mut || false)).unwrap();
+        assert_eq!(doc.sections[0].blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+            ["Before.", "Current replacement.", "Added text.", "After."]);
+        assert!(!doc.truncated);
+    }
+    fn saved_visibility_document(body: &str, mode: &str) -> Document {
+        let source = format!(r#"<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:foreign="urn:foreign"
+            xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+            xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><office:body>
+            <office:{mode}>{body}</office:{mode}></office:body></office:document>"#);
+        parse(source.as_bytes(), &mut Context::new(&mut || false)).unwrap()
+    }
+
+    #[test]
+    fn saved_hidden_text_keeps_visible_values_and_namespace_ownership() {
+        for hidden in ["true", "1"] {
+            let doc = saved_visibility_document(&format!(r#"<t:p>A<t:hidden-text t:condition="never executed"
+                t:is-hidden="{hidden}" t:string-value="secret">secret</t:hidden-text>B</t:p>"#), "text");
+            assert_eq!(doc.sections[0].blocks[0].text, "AB");
+            assert!(!doc.truncated);
+        }
+        for saved in [r#"t:is-hidden="false""#, r#"t:is-hidden="0""#, ""] {
+            let doc = saved_visibility_document(&format!(r#"<t:p>A<t:hidden-text t:condition="never executed"
+                {saved} t:string-value="  Visible  ">stale</t:hidden-text>B</t:p>
+                <t:p><t:hidden-text {saved}>Fallback</t:hidden-text></t:p>"#), "text");
+            assert_eq!(doc.sections[0].blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+                ["A  Visible  B", "Fallback"]);
+        }
+        let doc = saved_visibility_document(r#"<t:p>A
+            <foreign:hidden-text t:is-hidden="true">B</foreign:hidden-text>
+            <t:hidden-text foreign:is-hidden="true">C</t:hidden-text>
+            <t:hidden-text is-hidden="true">D</t:hidden-text>
+            <t:span xmlns:t="urn:foreign"><t:hidden-text t:is-hidden="true">E</t:hidden-text></t:span>
+            <t:span xmlns:t="urn:foreign"/>
+            <t:hidden-text t:is-hidden="true">discard</t:hidden-text>F
+            <x:hidden-text xmlns:x="urn:oasis:names:tc:opendocument:xmlns:text:1.0" x:is-hidden="true"/>
+            <t:hidden-text t:is-hidden="true">discard</t:hidden-text>G</t:p>"#, "text");
+        assert_eq!(doc.sections[0].blocks[0].text, "A B C D E F G");
+        let doc = saved_visibility_document(r#"<t:p>A<x:hidden-text
+            xmlns:x="urn:oasis:names:tc:opendocument:xmlns:text:1.&#48;" x:is-hidden="true">secret</x:hidden-text>B</t:p>"#, "text");
+        assert_eq!(doc.sections[0].blocks[0].text, "AB");
+    }
+
+    #[test]
+    fn saved_hidden_paragraphs_keep_cells_notes_and_neighbor_boundaries() {
+        let doc = saved_visibility_document(r#"<t:p>Before</t:p>
+            <t:p>Hidden<t:hidden-paragraph t:condition="never executed" t:is-hidden="true"/></t:p>
+            <t:h t:outline-level="2">Heading<t:hidden-paragraph t:condition="x" t:is-hidden="true"/>
+                <t:hidden-paragraph t:condition="y" t:is-hidden="false"/></t:h>
+            <t:p>After<draw:frame><draw:text-box><t:p>Box hidden<t:hidden-paragraph t:condition="x" t:is-hidden="1"/></t:p>
+                </draw:text-box></draw:frame>tail</t:p>
+            <t:p>Body <t:note><t:note-citation>1</t:note-citation><t:note-body>
+                <t:p>Hidden note<t:hidden-paragraph t:condition="x" t:is-hidden="true"/></t:p>
+                <t:p>Visible <t:hidden-text t:is-hidden="false" t:string-value="note">stale</t:hidden-text></t:p>
+            </t:note-body></t:note> after</t:p>"#, "text");
+        assert_eq!(doc.sections[0].blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+            ["Before", "Heading", "Aftertail", "Body [1: Visible note] after"]);
+        assert_eq!((doc.sections[0].blocks[1].kind, doc.sections[0].blocks[1].level), ("heading", 2));
+        assert!(!doc.truncated);
+        let doc = saved_visibility_document(r#"<table:table><table:table-row>
+            <table:table-cell office:string-value="Hidden"><t:p>Hidden<t:hidden-paragraph t:condition="x" t:is-hidden="true"/></t:p></table:table-cell>
+            <table:table-cell><t:p>A</t:p><t:p>hidden<t:hidden-paragraph t:condition="x" t:is-hidden="true"/></t:p><t:p>B</t:p></table:table-cell>
+            <table:table-cell office:string-value="Hidden"><t:p><t:hidden-text t:is-hidden="true">Hidden</t:hidden-text></t:p></table:table-cell>
+            <table:table-cell office:string-value="Scalar"/>
+            </table:table-row></table:table>"#, "spreadsheet");
+        assert_eq!(doc.sections[0].blocks.iter().map(|b| (b.column, b.text.as_str())).collect::<Vec<_>>(),
+            [(1, "A\nB"), (3, "Scalar")]);
+        assert!(!doc.truncated);
+    }
+
+    #[test]
+    fn discarded_hidden_paragraph_restores_text_budget_and_keeps_cancellation() {
+        let body = format!(r#"<t:p>{}<t:hidden-paragraph t:condition="x" t:is-hidden="true"/></t:p>
+            <t:p>Visible</t:p>"#, "x".repeat(TEXT + 16));
+        let doc = saved_visibility_document(&body, "text");
+        assert_eq!(doc.sections[0].blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Visible"]);
+        assert!(!doc.truncated, "discarded paragraph must not exhaust the following visible buffer");
+        let xml = format!(r#"<document xmlns:t="{TEXT_NS}"><body><text><t:p>
+            <t:hidden-text t:is-hidden="true">{}</t:hidden-text></t:p></text></body></document>"#,
+            "<t:span>hidden</t:span>".repeat(100));
+        let mut polls = 0;
+        let failure = parse(xml.as_bytes(), &mut Context::new(&mut || { polls += 1; polls > 3 })).unwrap_err();
+        assert_eq!(failure.code, "CANCELLED");
+    }
+
 }

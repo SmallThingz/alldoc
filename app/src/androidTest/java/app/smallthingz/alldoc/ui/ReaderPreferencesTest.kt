@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.theme.ReadingMode
+import app.smallthingz.alldoc.theme.ImageTreatment
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -59,7 +60,7 @@ class ReaderPreferencesTest {
                 assertEquals(ReadingMode.SYSTEM, model.appearanceForControls.mode)
                 model.setAppearance(ThemeSettings(ReadingMode.INVERT))
                 model.setAppearance(ThemeSettings(ReadingMode.SEPIA))
-                model.setAppearance(ThemeSettings(ReadingMode.HIGH_CONTRAST, false))
+                model.setAppearance(ThemeSettings(ReadingMode.HIGH_CONTRAST, ImageTreatment.RECOLOR))
             }
             await { preferences.getString("mode", null) == "HIGH_CONTRAST" }
             assertEquals("RECOLOR", preferences.getString("imageTreatment", null))
@@ -71,7 +72,7 @@ class ReaderPreferencesTest {
             await {
                 var restored = false
                 instrumentation.runOnMainSync {
-                    restored = model.settings == ThemeSettings(ReadingMode.HIGH_CONTRAST, false)
+                    restored = model.settings == ThemeSettings(ReadingMode.HIGH_CONTRAST, ImageTreatment.RECOLOR)
                 }
                 restored
             }
@@ -103,11 +104,23 @@ class ReaderPreferencesTest {
         }
         val store = ViewModelStore()
         lateinit var model: ReaderModel
-        fun awaitMode(mode: ReadingMode) = await {
+        val restored = ThemeSettings(ReadingMode.ADAPTIVE_LIGHT, paperRoughness = 0, paper = true, tint = true)
+        val newer = ThemeSettings(ReadingMode.HIGH_CONTRAST, ImageTreatment.RECOLOR)
+        fun awaitAppearance(expected: ThemeSettings) = await {
             var matched = false
-            instrumentation.runOnMainSync { matched = model.appearanceForControls.mode == mode && model.settings.mode == mode }
+            instrumentation.runOnMainSync { matched = model.appearanceForControls == expected && model.settings == expected }
             matched
         }
+        fun assertStoredAppearance(expected: ThemeSettings) {
+            val values = mapOf<String, Any>("mode" to expected.mode.name, "imageTreatment" to expected.imageTreatment.name,
+                "paperRoughness" to expected.paperRoughness, "paper" to expected.paper, "tint" to expected.tint)
+            for (stored in listOf(preferences, failing)) {
+                assertEquals("Rollback and later saves retain the complete canonical appearance", values,
+                    stored.all.filterKeys { it in values })
+            }
+        }
+        assertEquals("SEPIA", preferences.getString("mode", null))
+        assertEquals("SEPIA", failing.getString("mode", null))
         val initializationEntered = CountDownLatch(1)
         val initialize = CountDownLatch(1)
         val field = ReaderModel::class.java.getDeclaredField("StateWorker").apply { isAccessible = true }
@@ -124,26 +137,27 @@ class ReaderPreferencesTest {
                 model.setAppearance(ThemeSettings(ReadingMode.INVERT))
             }
             initialize.countDown()
-            awaitMode(ReadingMode.SEPIA)
+            awaitAppearance(restored)
             assertFalse("The appearance commit must consume the injected failure", failNext.get())
             instrumentation.runOnMainSync { assertEquals("Could not save appearance.", model.notice) }
-            assertEquals("SEPIA", preferences.getString("mode", null))
-            assertEquals("SEPIA", failing.getString("mode", null))
+            // A rollback publishes the equivalent canonical form, not the old SEPIA encoding.
+            assertStoredAppearance(restored)
             instrumentation.runOnMainSync {
                 store.clear()
                 model = ReaderModel(application)
                 store.put("reader", model)
             }
-            awaitMode(ReadingMode.SEPIA)
+            awaitAppearance(restored)
+            assertStoredAppearance(restored)
             blockFailure.set(true)
             failNext.set(true)
             instrumentation.runOnMainSync { model.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)) }
             assertTrue(entered.await(3, TimeUnit.SECONDS))
-            instrumentation.runOnMainSync { model.setAppearance(ThemeSettings(ReadingMode.HIGH_CONTRAST, false)) }
+            instrumentation.runOnMainSync { model.setAppearance(newer) }
             release.countDown()
             await { preferences.getString("mode", null) == "HIGH_CONTRAST" }
-            awaitMode(ReadingMode.HIGH_CONTRAST)
-            assertEquals("RECOLOR", preferences.getString("imageTreatment", null))
+            awaitAppearance(newer)
+            assertStoredAppearance(newer)
         } finally {
             initialize.countDown()
             release.countDown()

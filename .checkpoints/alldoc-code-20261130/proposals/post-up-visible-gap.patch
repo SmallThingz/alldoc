@@ -1,0 +1,127 @@
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/PhysicalPdfFlingTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/PhysicalPdfFlingTest.kt
+@@ -533,7 +533,7 @@
+                     check(coasting.getBoolean(pages)) { "$label did not start a fling" }
+                     if (capture != null) {
+                         coastPixels = 0
+-                        capture.start { coastPixels }
++                        capture.start(upNs, System.nanoTime()) { coastPixels }
+                     }
+                     pages.postOnAnimation(watch)
+                 }
+@@ -581,6 +581,9 @@
+             private var accepted: Bitmap? = null
+             private var observedNs = 0L
+             private var observedTravel = 0
++            private var upReturnedNs = 0L
++            private var missingVisibleNs = 0L
++            private var motionOwner: ViewportState? = null
+ 
+             init { phases.put(row) }
+ 
+@@ -598,15 +601,64 @@
+                     .put(stage + "Visible", JSONArray(exposed)).put(stage + "CheckNs", System.nanoTime())
+             }
+ 
+-            fun start(distance: () -> Int) {
++            fun start(upNs: Long, returnedNs: Long, distance: () -> Int) {
++                owner(activity)
++                check(upNs > 0L && returnedNs >= upNs && coasting.getBoolean(pages) && !gesture.getBoolean(pages))
++                val started = requireNotNull(modelMotion.get(reader) as? ViewportState)
++                check(started.zoom == 2f && started.rotation == 0 &&
++                    started.zoom == reader.viewport.zoom && started.rotation == reader.viewport.rotation)
++                motionOwner = started
++                upReturnedNs = returnedNs
+                 travel = distance
++                row.put("upDispatchNs", upNs).put("upReturnedNs", returnedNs)
++                    .put("initialStableZoom", started.zoom).put("initialStableRotation", started.rotation)
++                    .put("missingVisibleObservation", "not_yet_observed")
+                 observer = root.viewTreeObserver.also { it.addOnPreDrawListener(this) }
++            }
++
++            // Observe an actual positive-area missing page after UP, never synthesize
++            // visible demand or call the private rendering-admission predicate.
++            private fun observeMissingVisible() {
++                owner(activity)
++                if (!coasting.getBoolean(pages) || gesture.getBoolean(pages) || travel() <= 0 ||
++                    SystemClock.uptimeMillis() >= deadline) return
++                val started = requireNotNull(motionOwner)
++                check(modelMotion.get(reader) === started && reader.viewport.zoom == started.zoom &&
++                    reader.viewport.rotation == started.rotation) { "Original stable coast motion changed" }
++                if (missingVisibleNs != 0L || pages.isLayoutRequested || pages.hasPendingAdapterUpdates()) return
++                val pane = windowBounds(pages)
++                if (!pane.intersect(windowBounds(window.decorView))) return
++                val exposed = readerExposedPageIndexes(pane, (0 until pages.childCount).map {
++                    val child = pages.getChildAt(it)
++                    val at = IntArray(2).also(child::getLocationInWindow)
++                    val shown = Rect()
++                    if (child.getLocalVisibleRect(shown)) shown.offset(at[0] - child.scrollX, at[1] - child.scrollY)
++                    else shown.setEmpty()
++                    pages.getChildAdapterPosition(child) to shown
++                }).filter { it >= 0 }
++                val demand = ReaderModel::class.java.getDeclaredField("visiblePages").apply { isAccessible = true }
++                    .get(reader) as IntRange
++                if (1 !in exposed || (reader.page != 1 && 1 !in demand) || 1 in reader.pageImages) return
++                check(1 !in reader.failedPages) { "Target page already failed during visible coast" }
++                val now = System.nanoTime()
++                check(now > upReturnedNs)
++                missingVisibleNs = now
++                row.put("missingVisibleObservation", "actual_post_up_missing_visible")
++                    .put("missingVisibleNs", now).put("missingVisibleTravelPx", travel())
++                    .put("missingVisiblePages", JSONArray(exposed)).put("missingCurrentPage", reader.page)
++                    .put("missingDemandFirst", demand.first).put("missingDemandLast", demand.last)
++                    .put("missingResidentPages", JSONArray(reader.pageImages.keys.sorted()))
++                    .put("missingBaseRenderRunning", baseRenderRunning())
++                    .put("missingVisibleEpoch", reader.documentId)
+             }
+ 
+             private fun stamp(): Frame? {
+                 owner(activity)
+                 if (gesture.getBoolean(pages) || modelMotion.get(reader) == null || travel() <= 0 ||
+-                    SystemClock.uptimeMillis() >= deadline) return null
++                    SystemClock.uptimeMillis() >= deadline || missingVisibleNs == 0L) return null
++                val started = requireNotNull(motionOwner)
++                check(modelMotion.get(reader) === started && reader.viewport.zoom == started.zoom &&
++                    reader.viewport.rotation == started.rotation) { "Original stable coast motion changed" }
+                 return currentFrame(1, movingCoast = true)
+             }
+ 
+@@ -624,6 +676,7 @@
+                     commit?.let { if (!tree.unregisterFrameCommitCallback(it)) return@observe }
+                     commit = null
+                     probes++
++                    observeMissingVisible()
+                     val frame = stamp() ?: return@observe
+                     val callback = Runnable {
+                         commit = null
+@@ -684,9 +737,28 @@
+             }
+ 
+             fun finish(leg: Stroke) {
+-                failure?.let { throw it }
++                // Preserve the actual interval even when the stronger observation cannot qualify.
++                row.put("upNs", leg.upNs).put("settledNs", leg.coast.settledNs)
++                    .put("postUpTravelPx", leg.coast.pixels).put("movesNs", JSONArray(leg.moves.toList()))
++                failure?.let {
++                    row.put("status", "failed").put("failure", it.toString().take(1024))
++                    throw it
++                }
++                if (missingVisibleNs == 0L) {
++                    row.put("status", "observation_not_qualified")
++                        .put("reason", "No natural post-UP missing-visible sample; no product-defect inference")
++                    error("Post-UP missing-visible state was not observed; do not credit this case")
++                }
++                if (accepted == null) {
++                    row.put("status", "failed_no_correct_coast_capture")
++                        .put("reason", "Missing-visible state observed but strict moving capture did not qualify")
++                }
+                 val image = requireNotNull(accepted) { "No owned target capture before coast ended" }
+-                check(leg.upNs < observedNs && observedNs < leg.coast.settledNs && leg.coast.pixels > observedTravel)
++                check(leg.upNs <= upReturnedNs && upReturnedNs < missingVisibleNs && missingVisibleNs < observedNs &&
++                    observedNs < leg.coast.settledNs && leg.coast.pixels > observedTravel)
++                row.put("missingVisibleToCorrectCopyUpperBoundNs", observedNs - missingVisibleNs)
++                    .put("upReturnToCorrectCopyUpperBoundNs", observedNs - upReturnedNs)
++                    .put("timingScope", "First accepted sampled correct PixelCopy; not first presentation or continuous blank duration")
+                 val png = File(directory, "uncached-coast.png")
+                 check(png.createNewFile())
+                 png.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }

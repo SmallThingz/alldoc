@@ -1,0 +1,19 @@
+--- a/crates/merman/src/render/prepared.rs
++++ b/crates/merman/src/render/prepared.rs
+@@ -102,6 +102,16 @@
+         }
+     }
+ 
++    /// Borrows the authored task and section data of the built-in Gantt family.
++    #[cfg(feature = "diagram-gantt")]
++    pub fn gantt_model(&self) -> Option<&merman_model::families::gantt::GanttDiagramRenderModel> {
++        use merman_model::presentation::RenderSemanticModel;
++        match self.state.parsed.model() {
++            RenderSemanticModel::Gantt(model) => Some(model),
++            _ => None,
++        }
++    }
++
+     /// Borrows the actual entity and relationship owners of the built-in ER family.
+     #[cfg(feature = "diagram-er")]
+     pub fn er_model(&self) -> Option<&merman_model::families::er::ErDiagramModel> {

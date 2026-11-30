@@ -15,9 +15,14 @@ class RegionThemeContext internal constructor(
     internal val scans: Array<ScanPaperMask?>?,
     internal val treatments: Array<PixelTheme.Tile>,
     internal val ink: RegionInkContext?,
+    // A complete old-fit capture: missing spans mean no correction, not permission to infer crop ink.
+    internal val authoritativeVectorInk: Boolean = false,
+    // Optional owner token for the exact vector source and retained fit geometry; not classification data.
+    internal val vectorSource: Any? = null,
+    internal val pdfPanel: PdfPanel? = null,
 ) {
     /** Conservative retained arrays/list/object storage; callers include this with their page bitmap budget. */
-    val byteCount: Long = 192L + (sourceRegions?.let { 128L + it.size * 64L } ?: 0L) +
+    val byteCount: Long = 192L + (if (pdfPanel == null) 0L else 56L) + (sourceRegions?.let { 128L + it.size * 64L } ?: 0L) +
         (sourceBounds?.let { 24L + it.size * 4L } ?: 0L) +
         (scans?.let { values -> 24L + values.size * 8L + values.sumOf { it?.storageBytes ?: 0L } } ?: 0L) +
         24L + treatments.size * 8L + (backdrops?.byteCount ?: 0L) + (ink?.byteCount ?: 0L)
@@ -60,32 +65,60 @@ class RegionThemeContext internal constructor(
     }
 }
 
-/** Underlying fill of proven white-ink spans, never a cached glyph/output color. */
+/** Source paint of proven vector ink spans, never a cached glyph/output color. */
 internal class RegionInkContext {
     private var spans = IntArray(0)
     private var count = 0
     private var borrowed = LongArray(0)
-    val byteCount: Long get() = 104L + spans.size * 4L + borrowed.size * 8L
+    private var ganttTaskInk = LongArray(0)
+    val byteCount: Long get() = 128L + spans.size * 4L + (borrowed.size + ganttTaskInk.size) * 8L
+    internal val hasTaskInk: Boolean get() = ganttTaskInk.isNotEmpty()
 
-    fun append(y: Int, papers: IntArray, seeds: IntArray? = null, rejections: Boolean = false) {
+    private fun markTaskInk(index: Int) {
+        if (index / 64 >= ganttTaskInk.size) ganttTaskInk = ganttTaskInk.copyOf((spans.size / 4 + 63) / 64)
+        ganttTaskInk[index / 64] = ganttTaskInk[index / 64] or (1L shl (index % 64))
+    }
+
+    private fun isTaskInk(index: Int) = index / 64 < ganttTaskInk.size && PixelTheme.marked(ganttTaskInk, index)
+
+    fun append(y: Int, papers: IntArray, seeds: IntArray? = null, rejections: Boolean = false,
+        taskInk: BooleanArray? = null) {
         var left = 0
         while (left < papers.size && count < MAX_SPANS) {
             val paper = papers[left]
             val support = seeds != null && seeds[left] == 0
+            val task = taskInk?.get(left) == true
             var right = left + 1
             while (right < papers.size && papers[right] == paper &&
-                (seeds == null || (seeds[right] == 0) == support)) right++
+                (taskInk == null || taskInk[right] == task) && (seeds == null || (seeds[right] == 0) == support)) right++
             if (paper != 0 && (paper == REJECTED) == rejections) {
                 if (count * 4 == spans.size) spans = spans.copyOf(minOf(MAX_SPANS * 4, maxOf(64, spans.size * 2)))
                 if (support) {
                     if (count / 64 >= borrowed.size) borrowed = borrowed.copyOf((spans.size / 4 + 63) / 64)
                     borrowed[count / 64] = borrowed[count / 64] or (1L shl (count % 64))
                 }
+                if (task) markTaskInk(count)
                 val at = count++ * 4
                 spans[at] = y; spans[at + 1] = left; spans[at + 2] = right; spans[at + 3] = paper
             }
             left = right
         }
+    }
+
+    /** Capture admits the whole row or reports overflow; the ordinary sampled append stays unchanged. */
+    internal fun appendExact(y: Int, papers: IntArray, taskInk: BooleanArray? = null): Boolean {
+        var additions = 0
+        var left = 0
+        while (left < papers.size) {
+            val paper = papers[left]
+            var right = left + 1
+            while (right < papers.size && papers[right] == paper &&
+                (taskInk == null || taskInk[right] == taskInk[left])) right++
+            if (paper != 0 && paper != REJECTED && ++additions > MAX_SPANS - count) return false
+            left = right
+        }
+        append(y, papers, taskInk = taskInk)
+        return true
     }
 
     /** One source-cell allowance for independently rasterized glyph edges, not glyph dilation. */
@@ -164,24 +197,29 @@ internal class RegionInkContext {
     }
 
     fun row(pageX: IntArray, y: Int, pixels: IntArray, offset: Int, images: LongArray?, backdrops: LongArray?,
-        colors: IntArray, rampForPaper: (Int) -> IntArray?) {
+        colors: IntArray, rampForPaper: (Int) -> IntArray?) =
+        row(pageX, y, pixels, offset, images, backdrops, colors, null, rampForPaper)
+
+    fun row(pageX: IntArray, y: Int, pixels: IntArray, offset: Int, images: LongArray?, backdrops: LongArray?,
+        colors: IntArray, taskRamp: IntArray?, rampForPaper: (Int) -> IntArray?) {
         var index = firstSpan(y)
         var x = 0
         while (index < count && spans[index * 4] == y) {
             val support = index / 64 < borrowed.size && borrowed[index / 64] and (1L shl (index % 64)) != 0L
+            val task = isTaskInk(index)
             val at = index++ * 4
             val left = spans[at + 1]
             val right = spans[at + 2]
             val paper = spans[at + 3]
             while (x < pageX.size && pageX[x] < left) x++
-            var ramp: IntArray? = null
+            var ramp = if (task) taskRamp else null
             while (x < pageX.size && pageX[x] < right) {
                 val pixel = offset + x
                 if ((!support || colors[x] == 0) && pixels[pixel] ushr 24 == 255 && (images == null || !PixelTheme.marked(images, pixel)) &&
                     (backdrops == null || !PixelTheme.marked(backdrops, pixel))) {
-                    val coverage = DocumentColors.inkCoverage(pixels[pixel], paper, -1)
+                    val coverage = DocumentColors.inkCoverage(pixels[pixel], paper, if (task) GANTT_TASK_INK else -1)
                     if (coverage > 0) {
-                        if (ramp == null) ramp = rampForPaper(paper)
+                        if (ramp == null && !task) ramp = rampForPaper(paper)
                         ramp?.let { colors[x] = it[coverage] }
                     }
                 }
@@ -194,5 +232,26 @@ internal class RegionInkContext {
         private const val MAX_SPANS = 8192
         // Transient detector exclusion, never an opaque paper or a retained output color.
         const val REJECTED = 1
+
+        /** The two workers own disjoint ascending rows. Merge only a complete bounded capture. */
+        internal fun mergeExact(first: RegionInkContext, second: RegionInkContext): RegionInkContext? {
+            val total = first.count + second.count
+            if (total > MAX_SPANS || first.borrowed.any { it != 0L } || second.borrowed.any { it != 0L }) return null
+            val result = RegionInkContext()
+            result.spans = IntArray(total * 4)
+            var left = 0
+            var right = 0
+            for (out in 0 until total) {
+                val fromFirst = right == second.count || left < first.count &&
+                    (first.spans[left * 4] < second.spans[right * 4] ||
+                        first.spans[left * 4] == second.spans[right * 4] && first.spans[left * 4 + 1] <= second.spans[right * 4 + 1])
+                val source = if (fromFirst) first.spans else second.spans
+                val index = if (fromFirst) left++ else right++
+                source.copyInto(result.spans, out * 4, index * 4, index * 4 + 4)
+                if ((if (fromFirst) first else second).isTaskInk(index)) result.markTaskInk(out)
+            }
+            result.count = total
+            return result
+        }
     }
 }

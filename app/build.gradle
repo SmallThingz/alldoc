@@ -6,48 +6,126 @@ import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.file.FileSystemOperations
 import javax.inject.Inject
 import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Input
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 
-plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.plugin.compose' }
-def readerAbis = providers.gradleProperty('alldocAbis').getOrElse('arm64-v8a,x86_64').split(',').collect { it.trim() }.unique()
-if (readerAbis.isEmpty() || readerAbis.any { !(it in ['arm64-v8a', 'x86_64']) }) throw new GradleException('alldocAbis must contain arm64-v8a and/or x86_64')
+plugins { id 'com.android.application' }
+// Historical browser inputs remain source references, never debug or release APK payload.
+// Native notices retain the complete Expat and libunwind bodies used by current readers.
+def legacyDiagramAssets = [
+ 'diagrams/*.html', 'diagrams/*.js', 'diagrams/mermaid/**',
+ 'diagrams/licenses/closure-viz-js-3.31.0.txt',
+ 'diagrams/licenses/closure-Emscripten-runtime-6.0.10.txt',
+ 'diagrams/licenses/closure-Expat-2.8.5.txt'
+] + providers.fileContents(layout.projectDirectory.file('src/main/legacy-diagram-declaration-notices.txt')).asText.get().readLines()
+def readerAbis = providers.gradleProperty('alldocAbis').getOrElse('arm64-v8a').split(',').collect { it.trim() }.unique()
+if (readerAbis != ['arm64-v8a']) throw new GradleException('The native diagram renderer supports the arm64-v8a Android ABI.')
+// Supply a digest only for an allpdf worker qualified for semantic paper grain.
+def qualifiedPdfPaperWorker = providers.gradleProperty('alldocQualifiedPdfPaperWorkerSha256').getOrElse('')
+if (!qualifiedPdfPaperWorker.isEmpty() && !(qualifiedPdfPaperWorker ==~ /[a-f0-9]{64}/)) {
+ throw new GradleException('Invalid qualified PDF paper worker SHA-256.')
+}
+def signingNames = ['SIGNING_KEYSTORE', 'SIGNING_KEY_ALIAS', 'SIGNING_STORE_PASSWORD', 'SIGNING_KEY_PASSWORD']
+def releaseSigning = signingNames.collectEntries { name -> [(name): providers.environmentVariable(name).orNull] }
+def hasReleaseSigning = releaseSigning.values().any { it != null }
+if (hasReleaseSigning && releaseSigning.values().any { it == null || it.isEmpty() }) {
+ throw new GradleException('Incomplete release signing configuration; set all SIGNING_KEYSTORE, SIGNING_KEY_ALIAS, SIGNING_STORE_PASSWORD and SIGNING_KEY_PASSWORD variables, or unset them all.')
+}
 android {
  namespace 'app.smallthingz.alldoc'
  compileSdk 37
- defaultConfig { applicationId 'app.smallthingz.alldoc'; minSdk 28; targetSdk 37; versionCode 1; versionName '0.1.0'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
- buildFeatures { compose true; aidl true; buildConfig true }
+ defaultConfig {
+  applicationId 'app.smallthingz.alldoc'; minSdk 28; targetSdk 37; versionCode 1; versionName '0.1.0'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+  // Ordinary builds omit content-free diagram phase logs; opt in only for an owned QA measurement.
+  buildConfigField 'boolean', 'DIAGRAM_TIMING', providers.gradleProperty('alldocDiagramTiming').map { it.toBoolean().toString() }.getOrElse('false')
+  buildConfigField 'boolean', 'READER_TIMING', providers.gradleProperty('alldocReaderTiming').map { it.toBoolean().toString() }.getOrElse('false')
+  buildConfigField 'boolean', 'PDF_PAPER_GRAIN_QUALIFIED', (!qualifiedPdfPaperWorker.isEmpty()).toString()
+  // Separate, finite opt-in: names, URIs and content never enter Library observations.
+  buildConfigField 'boolean', 'LIBRARY_OBSERVATION', providers.gradleProperty('alldocLibraryObservation').map { it.toBoolean().toString() }.getOrElse('false')
+  // Finite numeric-only placement evidence for owned reader QA; absent in ordinary builds.
+  buildConfigField 'boolean', 'MATH_GRIP_OBSERVATION', providers.gradleProperty('alldocMathGripObservation').map { it.toBoolean().toString() }.getOrElse('false')
+ }
+ buildFeatures { aidl true; buildConfig true }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  // Compress the installable download; Android extracts native code and prepares DEX for execution.
- packaging { dex { useLegacyPackaging = true }; jniLibs { useLegacyPackaging = true }; resources { merges += ['META-INF/LICENSE*','META-INF/NOTICE*','META-INF/DEPENDENCIES'] } }
+ packaging {
+  dex { useLegacyPackaging = true }
+  jniLibs {
+   useLegacyPackaging = true
+   // Old local build products must not reintroduce the removed recognition engine.
+   excludes += ['**/liballocr.so']
+  }
+  resources {
+   merges += ['META-INF/LICENSE*','META-INF/NOTICE*','META-INF/DEPENDENCIES']
+  }
+ }
  splits { abi { enable true; reset(); include(*readerAbis); universalApk false } }
- buildTypes { release { minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'; signingConfig signingConfigs.debug } }
- testOptions { unitTests.returnDefaultValues = true }
+ signingConfigs {
+  if (hasReleaseSigning) {
+   production {
+    storeFile rootProject.file(releaseSigning.SIGNING_KEYSTORE)
+    storePassword releaseSigning.SIGNING_STORE_PASSWORD
+    keyAlias releaseSigning.SIGNING_KEY_ALIAS
+    keyPassword releaseSigning.SIGNING_KEY_PASSWORD
+    enableV1Signing = false
+    enableV2Signing = true
+    enableV3Signing = true
+   }
+  }
+ }
+ buildTypes { release { buildConfigField 'boolean', 'READER_TIMING', 'false'; minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'; if (hasReleaseSigning) signingConfig signingConfigs.production } }
+ testOptions {
+  unitTests.returnDefaultValues = true
+  unitTests.all {
+   systemProperty 'markdown.edit.fixtureRoot', rootProject.layout.buildDirectory.dir('test-fixtures/markdown-edit-result').get().asFile.absolutePath
+   def nativeHostTests = rootProject.providers.gradleProperty('alldocNativeHostTests').map { it.toBoolean() }.getOrElse(false)
+   systemProperty 'alldoc.nativeHostTests', nativeHostTests.toString()
+   if (nativeHostTests) {
+    def hostLibrary = rootProject.layout.buildDirectory.file('native/documents/liballdoc.so')
+    inputs.file(hostLibrary).withPropertyName('alldocHostLibrary')
+    systemProperty 'java.library.path', hostLibrary.get().asFile.parent
+   }
+  }
+ }
  // Keep renderer fixtures in place; only debug builds bundle the example gallery.
  sourceSets {
+  androidTest.kotlin.directories.add(rootProject.file('test-support/headless').absolutePath)
   main.assets.setSrcDirs([])
-  debug.assets.srcDir('src/main/assets')
+  debug.assets.setSrcDirs([])
  }
 }
+apply from: rootProject.file('scripts/native-ui-notices.gradle')
+
+// Activity's navigation-event metadata uses binary Compose annotations only.
+// Keep compile metadata available while the native app packages no Compose runtime classes.
+configurations.configureEach {
+ if (name.endsWith('RuntimeClasspath')) {
+  exclude group: 'androidx.compose.runtime', module: 'runtime-annotation'
+  exclude group: 'androidx.compose.runtime', module: 'runtime-annotation-android'
+ }
+}
+
 dependencies {
+ implementation project(':native-ui')
+ implementation 'androidx.recyclerview:recyclerview:1.4.0'
  implementation project(':api')
  implementation project(':oacp-sdk')
- implementation platform('androidx.compose:compose-bom:2026.05.01')
- implementation 'androidx.activity:activity-compose:1.13.0'
- implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.10.0'
- implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0'
- implementation 'androidx.paging:paging-compose:3.5.3'
- implementation 'androidx.compose.foundation:foundation'
- implementation 'androidx.compose.material3:material3'
- implementation 'androidx.compose.material:material-icons-extended:1.7.8'
- implementation 'androidx.compose.ui:ui'
- implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
- implementation 'org.jsoup:jsoup:1.21.2'
+ implementation 'androidx.activity:activity-ktx:1.13.0'
+ implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.11.0'
+ implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.0'
+ implementation 'androidx.paging:paging-runtime:3.5.3'
+ implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
+ implementation 'org.jsoup:jsoup:1.24.1'
+ implementation project(':androidsvg')
  implementation 'org.jetbrains:markdown:0.7.18'
- implementation 'androidx.core:core-ktx:1.17.0'
+ implementation 'androidx.core:core-ktx:1.19.1'
  testImplementation 'junit:junit:4.13.2'
+ testImplementation 'org.json:json:20260814'
  androidTestImplementation 'androidx.test:core:1.7.0'
  androidTestImplementation 'androidx.test:runner:1.7.0'
  androidTestImplementation 'androidx.test:rules:1.7.0'
@@ -55,16 +133,51 @@ dependencies {
 }
 
 // A standalone Gradle invocation must not silently ship an app missing its readers.
+// Resolve paths now so the execution action captures values, not the build script.
+def nativeReaderChecks = readerAbis.collectMany { abi ->
+ ['liballdoc.so', 'liballpdf.so', 'liballrender.so', 'liballrun.so'].collect { name ->
+  [library: file("src/main/jniLibs/${abi}/${name}"), label: "${abi}/${name}".toString()]
+ }
+}
+// Verify the actual pair Gradle merges against the native producer that compiled the
+// reader command dispatcher, wire implementation and Word projection used by this checkout.
+def wordReceipt = rootProject.file('build/native/render/receipt-arm64-v8a.json')
+def wordProducerInputs = ['native/render/core/src/bin/render.rs', 'native/render/core/src/lib.rs',
+ 'native/render/core/src/word_reader_cli.rs', 'native/render/core/src/reader_wire.rs',
+ 'native/render/patches/wordcraft.patch', 'native/render/projection.json', 'native/runner/allrun.c']
+ .collectEntries { path -> [(path): rootProject.file(path)] }
 def verifyNativeReaders = tasks.register('verifyNativeReaders') {
  doLast {
   def missing = []
-  readerAbis.each { abi ->
-   ['liballdoc.so', 'liballpdf.so', 'liballrender.so', 'liballrun.so'].each { name ->
-    def library = file("src/main/jniLibs/${abi}/${name}")
-    if (!library.isFile() || library.length() < 256) missing.add("${abi}/${name}")
-   }
+  nativeReaderChecks.each { check ->
+   if (!check.library.isFile() || check.library.length() < 256) missing.add(check.label)
   }
   if (!missing.isEmpty()) throw new GradleException("Missing native readers: ${missing.join(', ')}. Run scripts/build from the project root.")
+  if (!wordReceipt.isFile()) throw new GradleException("Build the Android Word renderer with native/render/build.py before packaging.")
+  def receipt = new groovy.json.JsonSlurper().parse(wordReceipt)
+  def digest = { File file ->
+   def sha = java.security.MessageDigest.getInstance('SHA-256')
+   file.withInputStream { stream ->
+    byte[] buffer = new byte[65536]
+    int count
+    while ((count = stream.read(buffer)) != -1) sha.update(buffer, 0, count)
+   }
+   sha.digest().encodeHex().toString()
+  }
+  if (!qualifiedPdfPaperWorker.isEmpty()) {
+   def pdf = nativeReaderChecks.find { it.library.name == 'liballpdf.so' }.library
+   if (digest(pdf) != qualifiedPdfPaperWorker) {
+    throw new GradleException('Packaged PDF worker differs from the qualified paper-grain worker.')
+   }
+  }
+  if (receipt.abi != 'arm64-v8a' || wordProducerInputs.any { path, file ->
+   receipt.sources_sha256?.get(path) != digest(file)
+  }) throw new GradleException("Rebuild the Word renderer for the current reader sources before packaging.")
+  nativeReaderChecks.findAll { it.library.name in ['liballrender.so', 'liballrun.so'] }.each { entry ->
+   def artifact = receipt.binaries?.get(entry.library.name)
+   if (artifact?.bytes != entry.library.length() || artifact.sha256 != digest(entry.library))
+    throw new GradleException("Packaged ${entry.label} differs from the native build output.")
+  }
  }
 }
 tasks.configureEach {
@@ -87,6 +200,9 @@ abstract class GenerateAllDocNotices extends DefaultTask {
   if (!directory.isDirectory() && !directory.mkdirs()) throw new GradleException('Could not create license assets directory')
   new File(directory, 'alldoc-notices.txt').setText(
    licenseFile.get().asFile.getText('UTF-8') + '\n\n' + noticeFile.get().asFile.getText('UTF-8'), 'UTF-8')
+  // This task owns this generated directory; retire outputs from the old OCR task.
+  new File(directory, 'tesseract-license.txt').delete()
+  new File(directory, 'leptonica-license.txt').delete()
  }
 }
 
@@ -96,9 +212,15 @@ def generateAllDocNotices = tasks.register('generateAllDocNotices', GenerateAllD
  outputDirectory.set(layout.buildDirectory.dir('generated/assets/alldoc-notices'))
 }
 @CacheableTask
-abstract class GenerateAllDocReleaseAssets extends DefaultTask {
+abstract class GenerateAllDocAssets extends DefaultTask {
+ @Input
+ abstract ListProperty<String> getExcludedRuntimeAssets()
+ @Input
+ abstract Property<Boolean> getReleaseVariant()
  @InputDirectory @PathSensitive(PathSensitivity.RELATIVE)
  abstract DirectoryProperty getSourceDirectory()
+ @InputFile @PathSensitive(PathSensitivity.RELATIVE)
+ abstract RegularFileProperty getNoticeAliasesFile()
  @OutputDirectory
  abstract DirectoryProperty getOutputDirectory()
  @Inject
@@ -106,21 +228,132 @@ abstract class GenerateAllDocReleaseAssets extends DefaultTask {
 
  @TaskAction
  void generate() {
+  def indexFile = noticeAliasesFile.get().asFile
+  def indexBytes = indexFile.bytes
+  def lines = new String(indexBytes, 'UTF-8').readLines()
+  if (lines.isEmpty() || lines.first() != 'AllDoc notice aliases v1')
+   throw new GradleException('Unsupported notice alias index')
+  def pathPattern = ~/diagrams\/licenses\/[A-Za-z0-9_.-]+\.txt/
+  def aliases = lines.drop(1).findAll { !it.isEmpty() }.collect { line ->
+   def fields = line.split('\t', -1)
+   if (fields.length != 4 || !(fields[0] ==~ pathPattern) || !(fields[1] ==~ pathPattern) ||
+       fields[0] == fields[1] || !(fields[2] ==~ /[a-f0-9]{64}/) || !(fields[3] ==~ /[1-9][0-9]*/))
+    throw new GradleException('Invalid notice alias identity')
+   [logical: fields[0], stored: fields[1], hash: fields[2], size: Long.parseLong(fields[3])]
+  }
+  def excluded = aliases.collect { it.logical }
+  if (excluded.toSet().size() != aliases.size() || aliases.any { it.stored in excluded })
+   throw new GradleException('Duplicate or chained notice alias')
+  def source = sourceDirectory.get().asFile
+  def identities = [:]
+  aliases.each { alias ->
+   [alias.logical, alias.stored].each { path ->
+    def identity = identities[path]
+    if (identity == null) {
+     def original = new File(source, path)
+     if (!original.isFile()) throw new GradleException("Missing source notice: $path")
+     def bytes = original.bytes
+     identity = [size: (long) bytes.length,
+      hash: java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()]
+     identities[path] = identity
+    }
+    if (identity.size != alias.size || identity.hash != alias.hash)
+     throw new GradleException("Notice body changed; review alias mapping: $path")
+   }
+  }
   files.sync {
-   from(sourceDirectory) { exclude 'examples/**' }
+   from(sourceDirectory) {
+    if (releaseVariant.get()) { exclude 'examples/**'; exclude excluded }
+    exclude excludedRuntimeAssets.get()
+   }
    into(outputDirectory)
   }
+  if (releaseVariant.get()) new File(outputDirectory.get().asFile, 'notice-aliases.tsv').bytes = indexBytes
  }
 }
 
-def generateAllDocReleaseAssets = tasks.register('generateAllDocReleaseAssets', GenerateAllDocReleaseAssets) {
+def generateAllDocReleaseAssets = tasks.register('generateAllDocReleaseAssets', GenerateAllDocAssets) {
+ excludedRuntimeAssets.set(legacyDiagramAssets)
+ releaseVariant.set(true)
  sourceDirectory.set(layout.projectDirectory.dir('src/main/assets'))
+ noticeAliasesFile.set(layout.projectDirectory.file('src/main/notice-aliases.tsv'))
  outputDirectory.set(layout.buildDirectory.dir('generated/assets/alldoc-release'))
+}
+def generateAllDocDebugAssets = tasks.register('generateAllDocDebugAssets', GenerateAllDocAssets) {
+ excludedRuntimeAssets.set(legacyDiagramAssets)
+ releaseVariant.set(false)
+ sourceDirectory.set(layout.projectDirectory.dir('src/main/assets'))
+ noticeAliasesFile.set(layout.projectDirectory.file('src/main/notice-aliases.tsv'))
+ outputDirectory.set(layout.buildDirectory.dir('generated/assets/alldoc-debug'))
 }
 androidComponents {
  onVariants(selector().all()) { variant ->
   variant.sources.assets.addGeneratedSourceDirectory(generateAllDocNotices) { task -> task.outputDirectory }
-  if (variant.buildType == 'release')
+  if (variant.buildType == 'release') {
    variant.sources.assets.addGeneratedSourceDirectory(generateAllDocReleaseAssets) { task -> task.outputDirectory }
+  } else if (variant.buildType == 'debug')
+   variant.sources.assets.addGeneratedSourceDirectory(generateAllDocDebugAssets) { task -> task.outputDirectory }
+ }
+}
+
+// Optional shared QA. Project exact public-API fixtures from the pinned library checkout.
+@CacheableTask
+abstract class ProjectScrollPainterSelector extends DefaultTask {
+ @InputFile @PathSensitive(PathSensitivity.NAME_ONLY)
+ abstract RegularFileProperty getSharedTest()
+ @InputFile @PathSensitive(PathSensitivity.NAME_ONLY)
+ abstract RegularFileProperty getGridFocusTest()
+ @InputFile @PathSensitive(PathSensitivity.NAME_ONLY)
+ abstract RegularFileProperty getReaderIconAlphaTest()
+ @InputFile @PathSensitive(PathSensitivity.NAME_ONLY)
+ abstract RegularFileProperty getGroupDividerTest()
+ @OutputDirectory
+ abstract DirectoryProperty getOutputDirectory()
+ @Inject
+ abstract FileSystemOperations getFileOperations()
+
+ @TaskAction
+ void projectTest() {
+  fileOperations.sync {
+   from(sharedTest)
+   from(gridFocusTest)
+   from(readerIconAlphaTest)
+   into(outputDirectory)
+  }
+  def source = groupDividerTest.get().asFile.getText('UTF-8')
+  def start = '    @Test fun optedInGroupDividersTextureOnlyTheRetainedOnePixelRowStroke() {'
+  def end = '    @Test fun surfaceRetainsRippleDuringIntensityChangesAndStyleRebind()'
+  def helper = '    private fun onMain(block: (android.content.Context) -> Unit) {'
+  if ([start, end, helper, '@RunWith'].any { source.indexOf(it) < 0 || source.indexOf(it) != source.lastIndexOf(it) } ||
+      source.indexOf(start) >= source.indexOf(end) || source.indexOf(end) >= source.indexOf(helper))
+   throw new GradleException('Pinned divider projection boundaries differ')
+  def projected = source.substring(0, source.indexOf('@RunWith')) +
+   '@RunWith(AndroidJUnit4::class)\nclass NativeForegroundGrainIntegrationTest {\n' +
+   source.substring(source.indexOf(start), source.indexOf(end)) + source.substring(source.indexOf(helper))
+  if (java.security.MessageDigest.getInstance('SHA-256').digest(projected.getBytes('UTF-8')).encodeHex().toString() != 'c8720fdbd6530d5457ae06cf43de30fdd56a331345bd03592a02c34989c1e63a')
+   throw new GradleException('Pinned divider method/helper projection differs')
+  new File(outputDirectory.get().asFile, 'NativeForegroundGrainIntegrationTest.kt').setText(projected, 'UTF-8')
+ }
+}
+
+if (providers.gradleProperty('alldocScrollPainterQa').getOrElse('false') == 'true') {
+ if (gradle.ext.alldocNativeUiBaseCommit != '0ff58737d181e7801a42662d5c211e749afe4b4e') {
+  throw new GradleException('Scroll, Home grid, and reader glyph qualification require the reviewed Kotlin-UI pin.')
+ }
+ def projectSelector = tasks.register('projectScrollPainterSelector', ProjectScrollPainterSelector) {
+  sharedTest.set(project(':native-ui').layout.projectDirectory.file(
+   'src/androidTest/java/smallthingz/ui/scroll/NativeScrollIndicatorHorizontalScrollViewTest.kt'))
+  gridFocusTest.set(project(':native-ui').layout.projectDirectory.file(
+   'src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt'))
+  readerIconAlphaTest.set(project(':native-ui').layout.projectDirectory.file(
+   'src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt'))
+  groupDividerTest.set(project(':native-ui').layout.projectDirectory.file(
+   'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'))
+  outputDirectory.set(layout.buildDirectory.dir('generated/androidTest/scroll-painter-selector'))
+ }
+ androidComponents.onVariants(androidComponents.selector().withBuildType('debug')) { variant ->
+  def testSources = variant.androidTest.sources.kotlin
+  testSources.addGeneratedSourceDirectory(projectSelector) { task -> task.outputDirectory }
+  testSources.addStaticSourceDirectory(rootProject.file('test-support/scroll-painter').absolutePath)
  }
 }

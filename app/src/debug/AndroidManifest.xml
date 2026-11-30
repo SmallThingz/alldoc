@@ -7,7 +7,7 @@
     </queries>
     <application>
         <activity android:name="app.smallthingz.alldoc.ReaderTestActivity"
-            android:exported="false" />
+            android:exported="false" android:taskAffinity="${applicationId}.reader.fixture" />
         <provider android:name="app.smallthingz.alldoc.ui.ReaderFixtures"
             android:authorities="app.smallthingz.alldoc.test.reader-fixtures"
             android:exported="false" />

@@ -1,0 +1,1912 @@
+--- a/vello-common/src/flatten.rs
++++ b/vello-common/src/flatten.rs
+@@ -22,9 +22,9 @@
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct Point {
+     /// The x coordinate of the point.
+-    pub x: f32,
++    pub x: f64,
+     /// The y coordinate of the point.
+-    pub y: f32,
++    pub y: f64,
+ }
+ 
+ impl Point {
+@@ -32,7 +32,7 @@
+     pub const ZERO: Self = Self::new(0., 0.);
+ 
+     /// Create a new point.
+-    pub const fn new(x: f32, y: f32) -> Self {
++    pub const fn new(x: f64, y: f64) -> Self {
+         Self { x, y }
+     }
+ }
+@@ -41,8 +41,8 @@
+     #[inline(always)]
+     fn from(value: kurbo::Point) -> Self {
+         Self {
+-            x: value.x as f32,
+-            y: value.y as f32,
++            x: value.x,
++            y: value.y,
+         }
+     }
+ }
+@@ -63,10 +63,10 @@
+     }
+ }
+ 
+-impl core::ops::Mul<f32> for Point {
++impl core::ops::Mul<f64> for Point {
+     type Output = Self;
+ 
+-    fn mul(self, rhs: f32) -> Self {
++    fn mul(self, rhs: f64) -> Self {
+         Self::new(self.x * rhs, self.y * rhs)
+     }
+ }
+@@ -284,3 +284,101 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod precision_tests {
++    use super::*;
++
++    fn point_bits(p: Point) -> [u64; 2] {
++        [p.x.to_bits(), p.y.to_bits()]
++    }
++
++    #[test]
++    fn expanded_join_endpoints_keep_all_f64_bits() {
++        // Expanded Trend-series fixture derived from the authenticated A trace.
++        let coordinates = [
++            [0x409082f7305bf9b5, 0x40713ca5b74f18d0],
++            [0x40913bb6a7388d68, 0x406f812171794424],
++            [0x40913fd358c77298, 0x406fc12d0e86bbdc],
++            [0x409085344fa4064b, 0x40715f8408b0e730],
++        ];
++        let original =
++            coordinates.map(|[x, y]| kurbo::Point::new(f64::from_bits(x), f64::from_bits(y)));
++        for shift in [-512.0, -256.0, -3.0, -1.0, 0.0, 1.0, 3.0, 256.0, 512.0] {
++            let points = original.map(|p| kurbo::Point::new(p.x + shift, p.y));
++            let path = [
++                PathEl::MoveTo(points[0]),
++                PathEl::LineTo(points[1]),
++                PathEl::LineTo(points[2]),
++                PathEl::LineTo(points[3]),
++                PathEl::ClosePath,
++            ];
++            let mut lines = Vec::new();
++            fill(
++                Level::baseline(),
++                path,
++                Affine::IDENTITY,
++                &mut lines,
++                &mut FlattenCtx::default(),
++                RectU16::new(0, 0, 4096, 4096),
++            );
++            assert_eq!(lines.len(), 4);
++            for (index, line) in lines.iter().enumerate() {
++                let p0 = points[index];
++                let p1 = points[(index + 1) % points.len()];
++                assert_eq!(point_bits(line.p0), [p0.x.to_bits(), p0.y.to_bits()]);
++                assert_eq!(point_bits(line.p1), [p1.x.to_bits(), p1.y.to_bits()]);
++            }
++        }
++        for (p, bits) in original.into_iter().zip(coordinates) {
++            assert_eq!(point_bits(p.into()), bits);
++        }
++    }
++
++    #[test]
++    fn scalar_arithmetic_and_closure_retain_f64() {
++        let fraction = 1.0 / 1_099_511_627_776.0;
++        let p = Point::new(1.0 + fraction, 2.0 + fraction);
++        let q = Point::new(0.5, 0.25);
++        assert_eq!(
++            point_bits(p + q),
++            [(1.5 + fraction).to_bits(), (2.25 + fraction).to_bits()]
++        );
++        assert_eq!(
++            point_bits(p - q),
++            [(0.5 + fraction).to_bits(), (1.75 + fraction).to_bits()]
++        );
++        assert_eq!(
++            point_bits(p * 2.0),
++            [
++                (2.0 + 2.0 * fraction).to_bits(),
++                (4.0 + 2.0 * fraction).to_bits()
++            ]
++        );
++        let a = kurbo::Point::new(12.0 + fraction, 16.0 + fraction);
++        let b = kurbo::Point::new(24.0 + fraction, 18.0 + fraction);
++        let c = kurbo::Point::new(30.0 + fraction, 26.0 + fraction);
++        let affine = Affine::new([1.5, 0.25, -0.5, 2.0, 64.0, 32.0]);
++        let mut lines = Vec::new();
++        fill(
++            Level::baseline(),
++            [
++                PathEl::MoveTo(a),
++                PathEl::LineTo(b),
++                PathEl::ClosePath,
++                PathEl::LineTo(c),
++            ],
++            affine,
++            &mut lines,
++            &mut FlattenCtx::default(),
++            RectU16::new(0, 0, 4096, 4096),
++        );
++        assert_eq!(lines.len(), 4);
++        for (line, (start, end)) in lines.iter().zip([(a, b), (b, a), (a, c), (c, a)]) {
++            let start = affine * start;
++            let end = affine * end;
++            assert_eq!(point_bits(line.p0), [start.x.to_bits(), start.y.to_bits()]);
++            assert_eq!(point_bits(line.p1), [end.x.to_bits(), end.y.to_bits()]);
++        }
++    }
++}
+--- a/vello-common/src/flatten_simd.rs
++++ b/vello-common/src/flatten_simd.rs
+@@ -219,10 +219,9 @@
+                 {
+                     callback.callback(LinePathEl::LineTo(p3));
+                 } else {
+-                    // The cubic is flattened in `f32`, which has too little precision far away
+-                    // from the origin, so we flatten it relative to its start point instead. This
+-                    // way, the same curve is flattened the same way regardless of its position.
+-                    let origin = p0.to_vec2();
++                    // Use an integer local origin so the SIMD approximation preserves
++                    // its subpixel phase under integer translations.
++                    let origin = Point::new(p0.x.floor(), p0.y.floor()).to_vec2();
+                     let c = CubicBez::new(p0 - origin, p1 - origin, p2 - origin, p3 - origin);
+                     let max = flatten_cubic_simd(simd, c, flatten_ctx);
+ 
+@@ -688,10 +687,12 @@
+     use crate::flatten::{self, FlattenCtx, Line, Point};
+     use crate::flatten_simd::{MAX_QUADS, estimate};
+     use crate::geometry::RectU16;
++    #[cfg(not(feature = "std"))]
++    use crate::kurbo::common::FloatFuncs as _;
+     use crate::kurbo::{Affine, BezPath};
+     use alloc::vec::Vec;
+ 
+-    fn p(x: f32, y: f32) -> Point {
++    fn p(x: f64, y: f64) -> Point {
+         Point::new(x, y)
+     }
+
+@@ -782,10 +783,9 @@
+
+             for (a, b) in at_origin.iter().zip(&translated) {
+                 for (pa, pb) in [(a.p0, b.p0), (a.p1, b.p1)] {
+-                    // Only rounding the translated points to `f32` remains.
+                     assert!((pa.x - pb.x).abs() <= 1e-2, "{a:?} vs {b:?} at {dy}");
+                     assert!(
+-                        (pa.y - (pb.y - dy as f32)).abs() <= 1e-2,
++                        (pa.y - (pb.y - dy)).abs() <= 1e-2,
+                         "{a:?} vs {b:?} at {dy}"
+                     );
+                 }
+@@ -806,3 +806,219 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod precision_tests {
++    use super::*;
++    #[cfg(not(feature = "std"))]
++    use crate::kurbo::common::FloatFuncs as _;
++
++    #[derive(Default)]
++    struct Recorder(Vec<(bool, Point)>);
++
++    impl Callback for Recorder {
++        fn callback(&mut self, el: LinePathEl) {
++            self.0.push(match el {
++                LinePathEl::MoveTo(p) => (true, p),
++                LinePathEl::LineTo(p) => (false, p),
++            });
++        }
++    }
++
++    fn collect(path: &[PathEl], affine: Affine, bbox: RectU16) -> Vec<(bool, Point)> {
++        let mut output = Recorder::default();
++        let mut ctx = FlattenCtx::default();
++        dispatch!(Level::baseline(), simd => flatten(simd, path.iter().copied(), affine, &mut output, &mut ctx, bbox));
++        output.0
++    }
++
++    fn bits(output: &[(bool, Point)]) -> Vec<(bool, [u64; 2])> {
++        output
++            .iter()
++            .map(|(is_move, p)| (*is_move, [p.x.to_bits(), p.y.to_bits()]))
++            .collect()
++    }
++
++    #[test]
++    fn minimal_cubic_emits_original_endpoint_once() {
++        let p0 = Point::new(1000.125, 1000.25);
++        let p1 = Point::new(999.125, 1000.25);
++        let p2 = Point::new(1002.125, 1000.25);
++        let p3 = Point::new(1001.125 + 1.0 / 1_073_741_824.0, 1000.25);
++        let line = Line::new(p0, p3);
++        assert!(line.nearest(p1, 0.0).distance_sq > 16.0 / 9.0 * TOL_2);
++        let origin = Point::new(p0.x.floor(), p0.y.floor()).to_vec2();
++        let local = CubicBez::new(p0 - origin, p1 - origin, p2 - origin, p3 - origin);
++        let mut ctx = FlattenCtx::default();
++        let max = dispatch!(Level::baseline(), simd => flatten_cubic_simd(simd, local, &mut ctx));
++        assert_eq!(
++            max, 2,
++            "collinear overshoot exercises the one-segment SIMD result"
++        );
++        let output = collect(
++            &[PathEl::MoveTo(p0), PathEl::CurveTo(p1, p2, p3)],
++            Affine::IDENTITY,
++            RectU16::new(0, 0, 4096, 4096),
++        );
++        assert_eq!(bits(&output), bits(&[(true, p0), (false, p3), (false, p0)]));
++    }
++
++    #[test]
++    fn curved_contour_integer_translations_are_exact() {
++        let contour = [
++            PathEl::MoveTo(Point::new(0.125, 0.375)),
++            PathEl::CurveTo(
++                Point::new(12.625, -6.875),
++                Point::new(24.875, 18.125),
++                Point::new(6.375, 30.625),
++            ),
++            PathEl::CurveTo(
++                Point::new(-6.875, 24.875),
++                Point::new(-3.625, 6.125),
++                Point::new(0.125, 0.375),
++            ),
++            PathEl::ClosePath,
++        ];
++        let bbox = RectU16::new(0, 0, u16::MAX, u16::MAX);
++        for anchor in [1024.0, 60000.0] {
++            let base = collect(&contour, Affine::translate((anchor, anchor)), bbox);
++            assert!(
++                base.len() > 4,
++                "both curved segments must reach subdivision"
++            );
++            let endpoint = Point::new(anchor + 6.375, anchor + 30.625);
++            assert_eq!(
++                base.iter()
++                    .filter(|(is_move, p)| !is_move && *p == endpoint)
++                    .count(),
++                1
++            );
++            assert_eq!(
++                base.last(),
++                Some(&(false, Point::new(anchor + 0.125, anchor + 0.375)))
++            );
++            for shift in [-512.0, -256.0, -3.0, -1.0, 1.0, 3.0, 256.0, 512.0] {
++                for delta in [(shift, 0.0), (0.0, shift), (shift, -shift)] {
++                    let translated = collect(
++                        &contour,
++                        Affine::translate((anchor + delta.0, anchor + delta.1)),
++                        bbox,
++                    );
++                    let expected: Vec<_> = base
++                        .iter()
++                        .map(|(is_move, p)| (*is_move, Point::new(p.x + delta.0, p.y + delta.1)))
++                        .collect();
++                    assert_eq!(
++                        bits(&translated),
++                        bits(&expected),
++                        "anchor={anchor}, delta={delta:?}"
++                    );
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn absolute_culling_and_near_line_keep_original_endpoints() {
++        let bbox = RectU16::new(0, 0, 64, 64);
++        let fixtures = [
++            // Fully right, above and below use MoveTo; fully left retains winding as a line.
++            (
++                [
++                    Point::new(80.125, 12.25),
++                    Point::new(90.375, 40.5),
++                    Point::new(72.625, 50.75),
++                    Point::new(82.875, 20.125),
++                ],
++                true,
++            ),
++            (
++                [
++                    Point::new(12.125, -20.25),
++                    Point::new(30.375, -10.5),
++                    Point::new(42.625, -40.75),
++                    Point::new(22.875, -30.125),
++                ],
++                true,
++            ),
++            (
++                [
++                    Point::new(12.125, 80.25),
++                    Point::new(30.375, 90.5),
++                    Point::new(42.625, 70.75),
++                    Point::new(22.875, 82.125),
++                ],
++                true,
++            ),
++            (
++                [
++                    Point::new(-20.125, 12.25),
++                    Point::new(-10.375, 40.5),
++                    Point::new(-40.625, 50.75),
++                    Point::new(-30.875, 20.125),
++                ],
++                false,
++            ),
++            (
++                [
++                    Point::new(10.125, 10.25),
++                    Point::new(20.375, 10.25),
++                    Point::new(30.625, 10.25),
++                    Point::new(40.875, 10.25),
++                ],
++                false,
++            ),
++        ];
++        for ([p0, p1, p2, p3], culled) in fixtures {
++            let output = collect(
++                &[PathEl::MoveTo(p0), PathEl::CurveTo(p1, p2, p3)],
++                Affine::IDENTITY,
++                bbox,
++            );
++            let expected = [(true, p0), (culled, p3), (false, p0)];
++            // Upstream culling also omits the closing line on a fully culled subpath.
++            let endpoints = if culled { &expected[..2] } else { &expected[..] };
++            assert_eq!(bits(&output), bits(endpoints));
++        }
++    }
++
++    #[test]
++    fn mixed_curves_preserve_affine_and_post_close_state() {
++        let a = Point::new(4.125, 8.375);
++        let b = Point::new(30.625, 20.875);
++        let end = Point::new(50.125, 12.375);
++        let path = [
++            PathEl::MoveTo(a),
++            PathEl::QuadTo(Point::new(12.875, 36.125), b),
++            PathEl::ClosePath,
++            PathEl::CurveTo(Point::new(12.625, -6.875), Point::new(24.875, 30.125), end),
++        ];
++        let affine = Affine::new([1.5, 0.25, -0.5, 2.0, 1024.0, 2048.0]);
++        let transformed: Vec<_> = path.iter().map(|el| affine * *el).collect();
++        let bbox = RectU16::new(0, 0, 4096, 4096);
++        let actual = collect(&path, affine, bbox);
++        assert_eq!(
++            bits(&actual),
++            bits(&collect(&transformed, Affine::IDENTITY, bbox))
++        );
++        let start = affine * a;
++        let closed_at = actual
++            .iter()
++            .position(|(is_move, p)| !is_move && *p == start)
++            .unwrap();
++        let cubic = collect(
++            &[PathEl::MoveTo(start), transformed[3]],
++            Affine::IDENTITY,
++            bbox,
++        );
++        assert_eq!(bits(&actual[closed_at + 1..]), bits(&cubic[1..]));
++        assert_eq!(
++            actual
++                .iter()
++                .filter(|(is_move, p)| !is_move && *p == affine * end)
++                .count(),
++            1
++        );
++        assert_eq!(actual.last(), Some(&(false, start)));
++    }
++}
+--- a/vello-common/src/tile.rs
++++ b/vello-common/src/tile.rs
+@@ -44,7 +44,7 @@
+ #[derive(Debug, Clone, Default)]
+ pub struct CulledWindings {
+     /// Fractional winding coverage for each individual scanline in a row.
+-    pub partial: Vec<[f32; Tile::HEIGHT as usize]>,
++    pub partial: Vec<[f64; Tile::HEIGHT as usize]>,
+     // Note that this will cause issues if we have windings greater/less than i16,
+     // but this should only occur in pathological cases.
+     /// Accumulated integer winding deltas for each tile row.
+@@ -529,7 +529,7 @@
+     #[inline(always)]
+     fn make_tiles_analytic_aa_impl<S: Simd>(
+         &mut self,
+-        s: S,
++        _s: S,
+         lines: &[Line],
+         width: u16,
+         height: u16,
+@@ -550,18 +550,15 @@
+         let tile_columns = width.div_ceil(Tile::WIDTH);
+         let tile_rows = height.div_ceil(Tile::HEIGHT);
+ 
+-        let px_top = f32x4::from_slice(s, &[0.0, 1.0, 2.0, 3.0]);
+-        let px_bottom = px_top + f32x4::splat(s, 1.0);
+-        let simd_zero = f32x4::splat(s, 0.0);
+-        let tile_height_f32 = Tile::HEIGHT as f32;
++        let tile_height_f64 = f64::from(Tile::HEIGHT);
+ 
+         for (line_idx, line) in lines.iter().take(MAX_LINES_PER_PATH as usize).enumerate() {
+             let line_idx = line_idx as u32;
+ 
+-            let p0_x = line.p0.x / f32::from(Tile::WIDTH);
+-            let p0_y = line.p0.y / f32::from(Tile::HEIGHT);
+-            let p1_x = line.p1.x / f32::from(Tile::WIDTH);
+-            let p1_y = line.p1.y / f32::from(Tile::HEIGHT);
++            let p0_x = line.p0.x / f64::from(Tile::WIDTH);
++            let p0_y = line.p0.y / f64::from(Tile::HEIGHT);
++            let p1_x = line.p1.x / f64::from(Tile::WIDTH);
++            let p1_y = line.p1.y / f64::from(Tile::HEIGHT);
+ 
+             let (line_left_x, line_right_x) = if p0_x < p1_x {
+                 (p0_x, p1_x)
+@@ -570,7 +567,7 @@
+             };
+ 
+             // Lines whose left-most endpoint exceed the right edge of the viewport are culled
+-            if line_left_x > tile_columns as f32 {
++            if line_left_x > tile_columns as f64 {
+                 continue;
+             }
+ 
+@@ -595,19 +592,18 @@
+             }
+ 
+             let dir = if p0_y >= p1_y { 1 } else { -1 };
+-            let f_dir = dir as f32;
+-            let f_dir_v = f32x4::splat(s, f_dir);
++            let f_dir = dir as f64;
+ 
+             macro_rules! calc_fractional_coverage {
+                 ($y_idx:expr, $segment_top_y:expr, $segment_bottom_y:expr) => {{
+-                    let y_idx_f32 = f32::from($y_idx);
+-                    let local_y_start = ($segment_top_y - y_idx_f32) * tile_height_f32;
+-                    let local_y_end = ($segment_bottom_y - y_idx_f32) * tile_height_f32;
+-
+-                    let start_v = f32x4::splat(s, local_y_start);
+-                    let end_v = f32x4::splat(s, local_y_end);
+-
+-                    (px_bottom.min(end_v) - px_top.max(start_v)).max(simd_zero)
++                    let y_idx_f64 = f64::from($y_idx);
++                    let local_y_start = ($segment_top_y - y_idx_f64) * tile_height_f64;
++                    let local_y_end = ($segment_bottom_y - y_idx_f64) * tile_height_f64;
++
++                    core::array::from_fn::<_, { Tile::HEIGHT as usize }, _>(|row| {
++                        let top = row as f64;
++                        ((top + 1.0).min(local_y_end) - top.max(local_y_start)).max(0.0)
++                    })
+                 }};
+             }
+ 
+@@ -625,7 +621,7 @@
+                     // Note: In theory, == should be enough, but just as
+                     // additional safety against numerical precision errors we
+                     // use <=.
+-                    let at_top_of_tile = line_top_y <= f32::from(y_top_tiles);
++                    let at_top_of_tile = line_top_y <= f64::from(y_top_tiles);
+                     if at_top_of_tile {
+                         self.windings.coarse[y_top_tiles as usize] += dir;
+                     }
+@@ -633,13 +629,11 @@
+                     let fractional_coverage =
+                         calc_fractional_coverage!(y_top_tiles, line_top_y, line_bottom_y);
+                     let target_row = &mut self.windings.partial[y_top_tiles as usize];
+-                    let current = f32x4::from_slice(s, target_row);
+-
+                     // See comment below on the double counting risk!
+-                    let double_count =
+-                        mask32x4::splat(s, at_top_of_tile).select(f_dir_v, f32x4::splat(s, 0.0));
+-                    let next = fractional_coverage.mul_add(f_dir_v, current - double_count);
+-                    next.store_slice(target_row);
++                    let double_count = if at_top_of_tile { f_dir } else { 0.0 };
++                    for (current, coverage) in target_row.iter_mut().zip(fractional_coverage) {
++                        *current = coverage.mul_add(f_dir, *current - double_count);
++                    }
+                 }
+ 
+                 let y_start_middle = if is_start_culled {
+@@ -668,10 +662,10 @@
+                     let fractional_coverage =
+                         calc_fractional_coverage!(y_end_middle, line_top_y, line_bottom_y);
+                     let target_row = &mut self.windings.partial[y_end_middle as usize];
+-                    let current = f32x4::from_slice(s, target_row);
+                     // Subtract the inverse direction to avoid double counting with the coarse winding.
+-                    let next = fractional_coverage.mul_add(f_dir_v, current - f_dir_v);
+-                    next.store_slice(target_row);
++                    for (current, coverage) in target_row.iter_mut().zip(fractional_coverage) {
++                        *current = coverage.mul_add(f_dir, *current - f_dir);
++                    }
+                 }
+ 
+                 self.windings.culled = true;
+@@ -696,7 +690,7 @@
+                     let is_start_culled = line_top_y < 0.0;
+                     if !is_start_culled {
+                         let winding =
+-                            ((f32::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT;
++                            ((f64::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT;
+                         let tile = Tile::new_clamped(x, y_top_tiles, line_idx, winding);
+                         self.tile_buf.push(tile);
+                     }
+@@ -728,8 +722,8 @@
+                         #[inline(always)]
+                         |tile_buf: &mut Vec<Tile>,
+                          y_idx: u16,
+-                         row_left_x: f32,
+-                         row_right_x: f32,
++                         row_left_x: f64,
++                         row_right_x: f64,
+                          w_start: u32,
+                          w_end: u32,
+                          w_single: u32| {
+@@ -755,8 +749,8 @@
+                     let mut push_row = {
+                         #[inline(always)]
+                         |y_idx: u16,
+-                         row_top_y: f32,
+-                         row_bottom_y: f32,
++                         row_top_y: f64,
++                         row_bottom_y: f64,
+                          w_start: u32,
+                          w_end: u32,
+                          w_single: u32| {
+@@ -764,8 +758,8 @@
+                             let row_bottom_x = p0_x + (row_bottom_y - p0_y) * x_slope;
+ 
+                             // TODO: Evaluate whether we need the second max/min.
+-                            let row_left_x = f32::min(row_top_x, row_bottom_x).max(line_left_x);
+-                            let row_right_x = f32::max(row_top_x, row_bottom_x).min(line_right_x);
++                            let row_left_x = f64::min(row_top_x, row_bottom_x).max(line_left_x);
++                            let row_right_x = f64::max(row_top_x, row_bottom_x).min(line_right_x);
+ 
+                             if row_left_x < 0.0 {
+                                 self.windings.culled = true;
+@@ -784,13 +778,12 @@
+                                     let fractional_coverage =
+                                         calc_fractional_coverage!(y_idx, row_top_y, row_bottom_y);
+                                     let target_row = &mut self.windings.partial[y_idx as usize];
+-                                    let current = f32x4::from_slice(s, target_row);
+-
+-                                    let double_count = mask32x4::splat(s, crosses_top)
+-                                        .select(f_dir_v, f32x4::splat(s, 0.0));
+-                                    let next = fractional_coverage
+-                                        .mul_add(f_dir_v, current - double_count);
+-                                    next.store_slice(target_row);
++                                    let double_count = if crosses_top { f_dir } else { 0.0 };
++                                    for (current, coverage) in
++                                        target_row.iter_mut().zip(fractional_coverage)
++                                    {
++                                        *current = coverage.mul_add(f_dir, *current - double_count);
++                                    }
+ 
+                                     return;
+                                 } else {
+@@ -802,9 +795,9 @@
+ 
+                                     let (off_screen_top_y, off_screen_bottom_y) = if row_top_x < 0.0
+                                     {
+-                                        (row_top_y, f32::min(row_bottom_y, y_intersect))
++                                        (row_top_y, f64::min(row_bottom_y, y_intersect))
+                                     } else {
+-                                        (f32::max(row_top_y, y_intersect), row_bottom_y)
++                                        (f64::max(row_top_y, y_intersect), row_bottom_y)
+                                     };
+ 
+                                     if off_screen_top_y < off_screen_bottom_y {
+@@ -815,9 +808,11 @@
+                                             off_screen_bottom_y
+                                         );
+                                         let target_row = &mut self.windings.partial[y_idx as usize];
+-                                        let current = f32x4::from_slice(s, target_row);
+-                                        let next = fractional_coverage.mul_add(f_dir_v, current);
+-                                        next.store_slice(target_row);
++                                        for (current, coverage) in
++                                            target_row.iter_mut().zip(fractional_coverage)
++                                        {
++                                            *current = coverage.mul_add(f_dir, *current);
++                                        }
+                                     }
+                                 }
+                             }
+@@ -838,9 +833,9 @@
+                     // This branch is taken in case the line is completely inside
+                     // the viewport, allowing us to save many calculations that
+                     // otherwise would need to be made viewport culling work.
+-                    if line_left_x >= 0.0 && line_right_x < tile_columns as f32 {
++                    if line_left_x >= 0.0 && line_right_x < tile_columns as f64 {
+                         if !is_start_culled {
+-                            let y = f32::from(y_top_tiles);
++                            let y = f64::from(y_top_tiles);
+                             let row_bottom_y = (y + 1.0).min(line_bottom_y);
+                             let row_bottom_x = if row_bottom_y == line_bottom_y {
+                                 line_bottom_x
+@@ -851,8 +846,8 @@
+                             push_row_extents(
+                                 &mut self.tile_buf,
+                                 y_top_tiles,
+-                                f32::min(line_top_x, row_bottom_x),
+-                                f32::max(line_top_x, row_bottom_x),
++                                f64::min(line_top_x, row_bottom_x),
++                                f64::max(line_top_x, row_bottom_x),
+                                 w_start_base & mask,
+                                 w_end_base & mask,
+                                 W & mask,
+@@ -866,9 +861,9 @@
+                         };
+ 
+                         if y_start < y_bottom_tiles {
+-                            let mut row_top_x = p0_x + (f32::from(y_start) - p0_y) * x_slope;
++                            let mut row_top_x = p0_x + (f64::from(y_start) - p0_y) * x_slope;
+                             for y_idx in y_start..y_bottom_tiles {
+-                                let y = f32::from(y_idx);
++                                let y = f64::from(y_idx);
+                                 // Note: We purposefully don't precompute it once
+                                 // and just increment by `x_slope` after every iteration
+                                 // to avoid errors due to floating point inaccuracies.
+@@ -880,8 +875,8 @@
+                                 push_row_extents(
+                                     &mut self.tile_buf,
+                                     y_idx,
+-                                    f32::min(row_top_x, row_bottom_x),
+-                                    f32::max(row_top_x, row_bottom_x),
++                                    f64::min(row_top_x, row_bottom_x),
++                                    f64::max(row_top_x, row_bottom_x),
+                                     w_start_base,
+                                     w_end_base,
+                                     W,
+@@ -891,7 +886,7 @@
+                         }
+                     } else {
+                         if !is_start_culled {
+-                            let y = f32::from(y_top_tiles);
++                            let y = f64::from(y_top_tiles);
+                             let row_bottom_y = (y + 1.0).min(line_bottom_y);
+                             let mask = ((y >= line_top_y) as u32) << WINDING_SHIFT;
+                             push_row(
+@@ -911,7 +906,7 @@
+                         };
+ 
+                         for y_idx in y_start..y_bottom_tiles {
+-                            let y = f32::from(y_idx);
++                            let y = f64::from(y_idx);
+                             let row_bottom_y = (y + 1.0).min(line_bottom_y);
+                             push_row(y_idx, y, row_bottom_y, w_start_base, w_end_base, W);
+                         }
+@@ -923,7 +918,7 @@
+                     (line_left_x as u16).min(tile_columns + 1),
+                     y_top_tiles,
+                     line_idx,
+-                    ((f32::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT,
++                    ((f64::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT,
+                 );
+                 self.tile_buf.push(tile);
+             }
+@@ -975,10 +970,10 @@
+         for (line_idx, line) in lines.iter().take(MAX_LINES_PER_PATH as usize).enumerate() {
+             let line_idx = line_idx as u32;
+ 
+-            let p0_x = line.p0.x / f32::from(Tile::WIDTH);
+-            let p0_y = line.p0.y / f32::from(Tile::HEIGHT);
+-            let p1_x = line.p1.x / f32::from(Tile::WIDTH);
+-            let p1_y = line.p1.y / f32::from(Tile::HEIGHT);
++            let p0_x = line.p0.x / f64::from(Tile::WIDTH);
++            let p0_y = line.p0.y / f64::from(Tile::HEIGHT);
++            let p1_x = line.p1.x / f64::from(Tile::WIDTH);
++            let p1_y = line.p1.y / f64::from(Tile::HEIGHT);
+ 
+             let (line_left_x, line_right_x) = if p0_x < p1_x {
+                 (p0_x, p1_x)
+@@ -987,7 +982,7 @@
+             };
+ 
+             // Lines whose left-most endpoint exceed the right edge of the viewport are culled
+-            if line_left_x > tile_columns as f32 {
++            if line_left_x > tile_columns as f64 {
+                 continue;
+             }
+ 
+@@ -1031,7 +1026,7 @@
+                     let is_start_culled = line_top_y < 0.0;
+                     if !is_start_culled {
+                         let winding =
+-                            ((f32::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT;
++                            ((f64::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT;
+                         let intersection_mask = B | winding;
+                         let tile = Tile::new_clamped(x, y_top_tiles, line_idx, intersection_mask);
+                         self.tile_buf.push(tile);
+@@ -1125,8 +1120,8 @@
+                             mask |= (1 ^ canonical_row_end) << dx_dir << LEFT_SHIFT;
+ 
+                             // Corner
+-                            let x_left_f = x_idx as f32;
+-                            let x_right_f = (x_idx + 1) as f32;
++                            let x_left_f = x_idx as f64;
++                            let x_right_f = (x_idx + 1) as f64;
+                             let trc = (($row_top_x == x_right_f) as u32) & (1 ^ start_tile);
+                             let tlc = (($row_top_x == x_left_f) as u32) & (1 ^ start_tile);
+                             let brc = (($row_bottom_x == x_right_f) as u32) & (1 ^ end_tile);
+@@ -1151,13 +1146,13 @@
+                             let row_bottom_x = p0_x + ($row_bottom_y - p0_y) * x_slope;
+ 
+                             let (row_left_x, row_right_x, x_end) = if $clamped {
+-                                let lx = f32::min(row_top_x, row_bottom_x).max(line_left_x);
+-                                let rx = f32::max(row_top_x, row_bottom_x).min(line_right_x);
++                                let lx = f64::min(row_top_x, row_bottom_x).max(line_left_x);
++                                let rx = f64::max(row_top_x, row_bottom_x).min(line_right_x);
+                                 let xe = (rx as u16).min(tile_columns.saturating_sub(1));
+                                 (lx, rx, xe)
+                             } else {
+-                                let lx = f32::min(row_top_x, row_bottom_x);
+-                                let rx = f32::max(row_top_x, row_bottom_x);
++                                let lx = f64::min(row_top_x, row_bottom_x);
++                                let rx = f64::max(row_top_x, row_bottom_x);
+                                 let xe = rx as u16; // Safe because we checked bounds earlier
+                                 (lx, rx, xe)
+                             };
+@@ -1211,7 +1206,7 @@
+                             // Top Row
+                             let is_start_culled = line_top_y < 0.0;
+                             if !is_start_culled {
+-                                let y = f32::from(y_top_tiles);
++                                let y = f64::from(y_top_tiles);
+                                 let row_bottom_y = (y + 1.0).min(line_bottom_y);
+                                 let mask = ((y >= line_top_y) as u32) << WINDING_SHIFT;
+                                 process_row!(
+@@ -1238,7 +1233,7 @@
+ 
+                             if y_start_middle < y_end_middle {
+                                 for y_idx in y_start_middle..y_end_middle {
+-                                    let y = f32::from(y_idx);
++                                    let y = f64::from(y_idx);
+                                     let row_bottom_y = (y + 1.0).min(line_bottom_y);
+                                     let is_last_middle = y_idx == y_end_middle - 1;
+                                     let check_end = is_last_middle && !has_separate_bottom_row;
+@@ -1258,7 +1253,7 @@
+                             // Bottom Row
+                             if has_separate_bottom_row {
+                                 let y_idx = y_end_middle;
+-                                let y = f32::from(y_idx);
++                                let y = f64::from(y_idx);
+                                 process_row!(
+                                     y_idx,
+                                     y,
+@@ -1284,7 +1279,7 @@
+                     (line_left_x as u16).min(tile_columns + 1),
+                     y_top_tiles,
+                     line_idx,
+-                    ((f32::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT,
++                    ((f64::from(y_top_tiles) >= line_top_y) as u32) << WINDING_SHIFT,
+                 );
+                 self.tile_buf.push(tile);
+             }
+@@ -1297,11 +1292,11 @@
+     use crate::flatten::{Line, Point};
+     use crate::tile::CulledWindings;
+     use crate::tile::{B, L, R, T, Tile, Tiles, W};
++    use alloc::vec::Vec;
+     use fearless_simd::Level;
+-    use std::vec::Vec;
+ 
+     const VIEW_DIM: u16 = 100;
+-    const F_V_DIM: f32 = VIEW_DIM as f32;
++    const F_V_DIM: f64 = VIEW_DIM as f64;
+ 
+     fn new_tiles() -> Tiles {
+         Tiles::new(
+@@ -2219,8 +2214,8 @@
+         const WIDTH: u16 = Tile::WIDTH * 35;
+         const HEIGHT: u16 = Tile::HEIGHT * 7;
+ 
+-        let tile_width = f32::from(Tile::WIDTH);
+-        let tile_height = f32::from(Tile::HEIGHT);
++        let tile_width = f64::from(Tile::WIDTH);
++        let tile_height = f64::from(Tile::HEIGHT);
+         let lines = [Line {
+             p0: Point {
+                 x: 32.89 * tile_width,
+@@ -2578,3 +2573,184 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod precision_tests {
++    use super::*;
++    use crate::flatten::Point;
++
++    const EPS: f64 = 1.0 / (1_u64 << 30) as f64;
++
++    fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> Line {
++        Line {
++            p0: Point { x: x0, y: y0 },
++            p1: Point { x: x1, y: y1 },
++        }
++    }
++
++    fn analytic(lines: &[Line], width: u16, height: u16) -> Tiles {
++        let mut tiles = Tiles::new(Level::baseline(), width, height);
++        tiles.make_tiles_analytic_aa(Level::baseline(), lines, width, height);
++        tiles
++    }
++
++    #[test]
++    fn left_culled_fraction_keeps_sub_f32_precision_and_direction() {
++        for reverse in [false, true] {
++            let mut edge = line(-1.0, 1.0 + EPS, -1.0, 3.0 + EPS);
++            if reverse {
++                core::mem::swap(&mut edge.p0, &mut edge.p1);
++            }
++            let tiles = analytic(&[edge], 8, 8);
++            let sign = if reverse { -1.0 } else { 1.0 };
++            assert!(tiles.tile_buf.is_empty());
++            assert!(tiles.windings.culled);
++            assert_eq!(tiles.windings.coarse, [0, 0]);
++            assert_eq!(
++                tiles.windings.partial[0],
++                [0.0, EPS - 1.0, -1.0, -EPS].map(|v| v * sign)
++            );
++            assert_eq!(tiles.windings.partial[1], [0.0; 4]);
++            assert_eq!(tiles.windings.active, [1]);
++        }
++    }
++
++    #[test]
++    fn left_culled_start_and_end_compensate_coarse_winding_exactly() {
++        for start in [0.0, 3.25 + EPS] {
++            let tiles = analytic(&[line(-2.0, start, -1.0, 5.5 + EPS)], 8, 8);
++            assert!(tiles.tile_buf.is_empty());
++            assert_eq!(
++                tiles.windings.coarse,
++                [if start == 0.0 { -1 } else { 0 }, -1]
++            );
++            assert_eq!(
++                tiles.windings.partial[0],
++                if start == 0.0 {
++                    [0.0; 4]
++                } else {
++                    [0.0, 0.0, 0.0, EPS - 0.75]
++                }
++            );
++            assert_eq!(tiles.windings.partial[1], [0.0, 0.5 - EPS, 1.0, 1.0]);
++            assert_eq!(tiles.windings.active, [3]);
++        }
++    }
++
++    #[test]
++    fn general_line_fully_left_row_keeps_fractional_winding() {
++        let tiles = analytic(&[line(-2.0, 0.25 + EPS, 2.0, 8.25 + EPS)], 8, 12);
++        assert_eq!(tiles.windings.coarse[0], 0);
++        assert_eq!(tiles.windings.partial[0], [EPS - 0.75, -1.0, -1.0, -1.0]);
++        assert!(tiles.tile_buf.iter().all(|tile| tile.y != 0));
++        assert_ne!(tiles.windings.active[0] & 1, 0);
++    }
++
++    #[test]
++    fn partial_left_crossing_keeps_fractional_winding() {
++        let tiles = analytic(&[line(-1.0, 0.25 + EPS, 1.0, 2.25 + EPS)], 8, 8);
++        assert_eq!(tiles.windings.coarse, [0, 0]);
++        assert_eq!(
++            tiles.windings.partial[0],
++            [EPS - 0.75, -0.25 - EPS, 0.0, 0.0]
++        );
++        assert_eq!(tiles.tile_buf, [Tile::new(0, 0, 0, 0)]);
++        assert_eq!(tiles.windings.active, [1]);
++    }
++
++    #[test]
++    fn translated_sub_f32_edges_keep_exact_tile_membership() {
++        // Odd shifts change the tile grouping; use explicit integer boundary ownership.
++        for shift in [-512, -3, -1, 0, 1, 3, 512] {
++            let boundary = 1024 + shift;
++            let position = f64::from(boundary);
++            let edge = line(
++                position - EPS,
++                position - EPS,
++                position - EPS,
++                position + EPS,
++            );
++            let before = ((boundary - 1) / 4) as u16;
++            let after = (boundary / 4) as u16;
++            let expected = if before == after {
++                vec![Tile::new(before, before, 0, 0)]
++            } else {
++                vec![
++                    Tile::new(before, before, 0, 0),
++                    Tile::new(before, after, 0, W),
++                ]
++            };
++            assert_eq!(
++                analytic(&[edge], 2048, 2048).tile_buf,
++                expected,
++                "shift {shift}"
++            );
++            let mut msaa = Tiles::new(Level::baseline(), 2048, 2048);
++            msaa.make_tiles_msaa(&[edge], 2048, 2048);
++            let expected = if before == after {
++                vec![Tile::new(before, before, 0, 0)]
++            } else {
++                vec![
++                    Tile::new(before, before, 0, B),
++                    Tile::new(before, after, 0, W | T),
++                ]
++            };
++            assert_eq!(msaa.tile_buf, expected, "shift {shift}");
++        }
++    }
++
++    #[test]
++    fn msaa_vertical_negative_start_preserves_exact_bottom_ownership() {
++        for reverse in [false, true] {
++            let mut edge = line(4.0, -1.0, 4.0, 8.0);
++            if reverse {
++                core::mem::swap(&mut edge.p0, &mut edge.p1);
++            }
++            let mut tiles = Tiles::new(Level::baseline(), 12, 12);
++            tiles.make_tiles_msaa(&[edge], 12, 12);
++            assert_eq!(
++                tiles.tile_buf,
++                [Tile::new(1, 0, 0, W | T | B), Tile::new(1, 1, 0, W | T)]
++            );
++            assert_eq!(
++                analytic(&[edge], 12, 12).tile_buf,
++                [Tile::new(1, 0, 0, W), Tile::new(1, 1, 0, W)]
++            );
++        }
++    }
++
++    #[test]
++    fn msaa_translated_corner_ties_keep_endpoint_masks() {
++        for shift in [0_u16, 512] {
++            for reverse in [false, true] {
++                let origin = f64::from(shift);
++                let mut edge = line(origin + 3.0, origin + 5.0, origin + 5.0, origin + 3.0);
++                if reverse {
++                    core::mem::swap(&mut edge.p0, &mut edge.p1);
++                }
++                let tile_origin = shift / Tile::WIDTH;
++                let mut tiles = Tiles::new(Level::baseline(), 1024, 1024);
++                tiles.make_tiles_msaa(&[edge], 1024, 1024);
++                assert_eq!(
++                    tiles.tile_buf,
++                    [
++                        Tile::new(tile_origin + 1, tile_origin, 0, L),
++                        Tile::new(tile_origin, tile_origin + 1, 0, R),
++                        Tile::new(tile_origin + 1, tile_origin + 1, 0, W | L | T),
++                    ]
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn horizontal_grid_edges_and_empty_viewports_stay_empty() {
++        let edges = [line(-2.0, 4.0, 10.0, 4.0), line(4.0, 4.0, 4.0, 4.0)];
++        for (width, height) in [(12, 12), (0, 12), (12, 0)] {
++            assert!(analytic(&edges, width, height).tile_buf.is_empty());
++            let mut tiles = Tiles::new(Level::baseline(), width, height);
++            tiles.make_tiles_msaa(&edges, width, height);
++            assert!(tiles.tile_buf.is_empty());
++        }
++    }
++}
+--- a/vello-common/src/strip.rs
++++ b/vello-common/src/strip.rs
+@@ -7,10 +7,11 @@
+ use crate::geometry::RectU16;
+ use crate::peniko::Fill;
+ use crate::tile::{Tile, Tiles};
+-use crate::util::f32_to_u8;
+ use alloc::vec::Vec;
+ use core::ops::{Deref, DerefMut};
+ use fearless_simd::*;
++#[cfg(not(feature = "std"))]
++use peniko::kurbo::common::FloatFuncs as _;
+ 
+ /// A strip.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -308,6 +309,19 @@
+     }
+ }
+
++// Preserve the coverage equations through final byte quantization, using f64.
++#[inline(always)]
++fn coverage_byte(area: f64, fill_rule: Fill) -> u8 {
++    let coverage = match fill_rule {
++        Fill::NonZero => area.abs(),
++        Fill::EvenOdd => {
++            let periods = area.mul_add(0.5, 0.5).floor();
++            (-2.0_f64).mul_add(periods, area).abs()
++        }
++    };
++    coverage.mul_add(255.0, 0.5).min(255.0) as u8
++}
++
+ /// Render the tiles stored in `tiles` into the strip and alpha buffer.
+ pub fn render(
+     level: Level,
+@@ -376,10 +390,11 @@
+                 alphas.extend([255_u8; Tile::HEIGHT as usize * Tile::WIDTH as usize]);
+             }
+ 
+-            let mut acc = f32x4::splat(s, coarse_wd as f32);
++            let mut acc = [f64::from(coarse_wd); Tile::HEIGHT as usize];
+             if is_left_viewport {
+-                let fine_winding: f32x4<_> = tiles.windings.partial[y as usize].simd_into(s);
+-                acc += fine_winding;
++                for (value, fine) in acc.iter_mut().zip(tiles.windings.partial[y as usize]) {
++                    *value += fine;
++                }
+             }
+ 
+             (coarse_wd, acc)
+@@ -399,12 +414,11 @@
+ 
+     // The accumulated (fractional) winding of the tile-sized location we're currently at.
+     // Note multiple tiles can be at the same location.
+-    // Note that we are also implicitly assuming here that the tile height exactly fits into a
+-    // SIMD vector (i.e. 128 bits).
+-    let mut location_winding = [f32x4::splat(s, 0.0); Tile::WIDTH as usize];
++    // Each column retains one f64 winding value per pixel row.
++    let mut location_winding = [[0.0_f64; Tile::HEIGHT as usize]; Tile::WIDTH as usize];
+     // The accumulated (fractional) windings at this location's right edge. When we move to the
+     // next location, this is splatted to that location's starting winding.
+-    let mut accumulated_winding = f32x4::splat(s, 0.0);
++    let mut accumulated_winding = [0.0_f64; Tile::HEIGHT as usize];
+ 
+     let left_viewport = prev_tile.x == 0;
+     if has_culled_tiles {
+@@ -439,8 +453,8 @@
+ 
+     for (tile_idx, tile) in tiles.iter().copied().chain([Tile::SENTINEL]).enumerate() {
+         let line = lines[tile.line_idx() as usize];
+-        let tile_left_x = f32::from(tile.x) * f32::from(Tile::WIDTH);
+-        let tile_top_y = f32::from(tile.y) * f32::from(Tile::HEIGHT);
++        let tile_left_x = f64::from(tile.x) * f64::from(Tile::WIDTH);
++        let tile_top_y = f64::from(tile.y) * f64::from(Tile::HEIGHT);
+         let p0_x = line.p0.x - tile_left_x;
+         let p0_y = line.p0.y - tile_top_y;
+         let p1_x = line.p1.x - tile_left_x;
+@@ -449,45 +463,13 @@
+         // Push out the winding as an alpha mask when we move to the next location (i.e., a tile
+         // without the same location).
+         if !prev_tile.same_loc(&tile) {
+-            match fill_rule {
+-                Fill::NonZero => {
+-                    let p1 = f32x4::splat(s, 0.5);
+-                    let p2 = f32x4::splat(s, 255.0);
+-
+-                    #[expect(clippy::needless_range_loop, reason = "dimension clarity")]
+-                    for x in 0..Tile::WIDTH as usize {
+-                        let area = location_winding[x];
+-                        let coverage = area.abs();
+-                        let mulled = coverage.mul_add(p2, p1);
+-                        // Note that we are not storing the location winding here but the actual
+-                        // alpha value as f32, so we reuse the variable as a temporary storage.
+-                        // Also note that we need the `min` here because the winding can be > 1
+-                        // and thus the calculated alpha value need to be clamped to 255.
+-                        location_winding[x] = mulled.min(p2);
+-                    }
+-                }
+-                Fill::EvenOdd => {
+-                    let p1 = f32x4::splat(s, 0.5);
+-                    let p2 = f32x4::splat(s, -2.0);
+-                    let p3 = f32x4::splat(s, 255.0);
+-
+-                    #[expect(clippy::needless_range_loop, reason = "dimension clarity")]
+-                    for x in 0..Tile::WIDTH as usize {
+-                        let area = location_winding[x];
+-                        let im1 = area.mul_add(p1, p1).floor();
+-                        let coverage = p2.mul_add(im1, area).abs();
+-                        let mulled = p3.mul_add(coverage, p1);
+-                        // TODO: It is possible that, unlike for `NonZero`, we don't need the `min`
+-                        // here.
+-                        location_winding[x] = mulled.min(p3);
+-                    }
++            let mut bytes = [0_u8; Tile::WIDTH as usize * Tile::HEIGHT as usize];
++            for (x, column) in location_winding.iter().enumerate() {
++                for (y, &area) in column.iter().enumerate() {
++                    bytes[x * Tile::HEIGHT as usize + y] = coverage_byte(area, fill_rule);
+                 }
+-            };
+-
+-            let p1 = s.combine_f32x4(location_winding[0], location_winding[1]);
+-            let p2 = s.combine_f32x4(location_winding[2], location_winding[3]);
+-
+-            let mut u8_vals = f32_to_u8(s.combine_f32x8(p1, p2));
++            }
++            let mut u8_vals = u8x16::from_slice(s, &bytes);
+ 
+             if let Some(aliasing_threshold) = aliasing_threshold {
+                 u8_vals = s.select_u8x16(
+@@ -545,7 +527,7 @@
+                     accumulated_winding = acc;
+                 } else {
+                     winding_delta = 0;
+-                    accumulated_winding = f32x4::splat(s, 0.0);
++                    accumulated_winding = [0.0; Tile::HEIGHT as usize];
+                 };
+ 
+                 #[expect(clippy::needless_range_loop, reason = "dimension clarity")]
+@@ -555,7 +537,7 @@
+             } else {
+                 // Note: this fill is mathematically not necessary. It provides a way to reduce
+                 // accumulation of float rounding errors.
+-                accumulated_winding = f32x4::splat(s, winding_delta as f32);
++                accumulated_winding = [f64::from(winding_delta); Tile::HEIGHT as usize];
+             }
+ 
+             if is_sentinel {
+@@ -622,104 +604,40 @@
+ 
+         winding_delta += sign as i32 * i32::from(tile.winding());
+ 
+-        let line_top_y = f32x4::splat(s, line_top_y);
+-        let line_bottom_y = f32x4::splat(s, line_bottom_y);
+-
+-        // See the explanation of this term on the `line_px_left_yx` and `line_px_right_yx`
+-        // variables below.
+         let line_px_base_yx = line_top_y.mul_add(-x_slope, line_top_x);
+-
+-        let px_top_y = f32x4::simd_from(s, [0., 1., 2., 3.]);
+-        let px_bottom_y = 1. + px_top_y;
+-
+-        let ymin = line_top_y.max(px_top_y);
+-        let ymax = line_bottom_y.min(px_bottom_y);
+-
+-        let mut acc = f32x4::splat(s, 0.0);
+-
+-        for x_idx in 0..Tile::WIDTH {
+-            let x_idx_s = f32x4::splat(s, x_idx as f32);
+-            let px_left_x = x_idx_s;
+-            let px_right_x = 1.0 + x_idx_s;
+-
+-            // The y-coordinate of the intersections between the line and the pixel's left and
+-            // right edges respectively.
+-            //
+-            // There is some subtlety going on here: `y_slope` will usually be finite, but will
+-            // be `inf` for purely vertical lines (`p0_x == p1_x`).
+-            //
+-            // In the case of `inf`, the resulting slope calculation will be `-inf` or `inf`
+-            // depending on whether the pixel edge is left or right of the line, respectively
+-            // (from the viewport's coordinate system perspective). The `min` and `max`
+-            // y-clamping logic generalizes nicely, as a pixel edge to the left of the line is
+-            // clamped to `ymin`, and a pixel edge to the right is clamped to `ymax`.
+-            //
+-            // In the special case where a vertical line and pixel edge are at the exact same
+-            // x-position (collinear), the line belongs to the pixel on whose _left_ edge it is
+-            // situated. The resulting slope calculation for the edge the line is situated on
+-            // will be NaN, as `0 * inf` results in NaN. This is true for both the left and
+-            // right edge.
+-            //
+-            // We know `ymin` and `ymax` are finite. We require the `max` operation to pick `ymin`
+-            // if its first operand is NaN. On x86, that maps to the semantics of `_mm_max_ps`,
+-            // which `f32x4::max` emits: that instruction takes element-wise
+-            // `if first > second { first } else { second }`. For AArch64, we do require the
+-            // `f32x4::max_precise` semantics (as `vmax_f32` returns NaN if either operand is NaN);
+-            // however, for AArch64 the precise version should be comparatively less expensive than
+-            // on x86. For `min`, we then know both operands are finite, so we can unambiguously
+-            // use the relaxed version. If this ever breaks, tests should fail loudly, because NaNs
+-            // happen a lot here!
+-            trait F32x4MaxExt {
+-                fn max_if_first_nan_take_second(self, rhs: Self) -> Self;
+-            }
+-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+-            impl<S: Simd> F32x4MaxExt for f32x4<S> {
+-                #[inline(always)]
+-                fn max_if_first_nan_take_second(self, rhs: Self) -> Self {
+-                    self.max(rhs)
+-                }
+-            }
+-            #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+-            impl<S: Simd> F32x4MaxExt for f32x4<S> {
+-                #[inline(always)]
+-                fn max_if_first_nan_take_second(self, rhs: Self) -> Self {
+-                    self.max_precise(rhs)
+-                }
+-            }
+-            let line_px_left_y = (px_left_x - line_top_x)
+-                .mul_add(y_slope, line_top_y)
+-                .max_if_first_nan_take_second(ymin)
+-                .min(ymax);
+-            let line_px_right_y = (px_right_x - line_top_x)
+-                .mul_add(y_slope, line_top_y)
+-                .max_if_first_nan_take_second(ymin)
+-                .min(ymax);
+-
+-            // For each pixel we calculate the x-coordinates of the left- and rightmost points on
+-            // the line segment within that pixel. We do this based on the y-offsets of those two
+-            // points from the top of the line. This can be calculated as, e.g.,
+-            // `(line_px_left_y - line_top_y) * x_slope + line_top_x`.
+-            //
+-            // Rather than calculating that y-offset twice for each pixel within the loop through
+-            // subtracting from the points' y-coordinates, we get rid of that subtraction by baking
+-            // it into the algebraic "base" x-coordinate `line_px_base_yx` calculated above the
+-            // loop. When adding that term to `y * x_slope` it gives the x-coordinate of the point
+-            // along the line.
+-            //
+-            // Note `x_slope` is always finite, as horizontal geometry is elided.
+-            let line_px_left_yx = line_px_left_y.mul_add(x_slope, line_px_base_yx);
+-            let line_px_right_yx = line_px_right_y.mul_add(x_slope, line_px_base_yx);
+-            let h = (line_px_right_y - line_px_left_y).abs();
+-
+-            // The trapezoidal area enclosed between the line and the right edge of the pixel
+-            // square. More straightforwardly written as follows, but the `madd` is faster.
+-            // 0.5 * h * (2. * px_right_x - line_px_right_yx - line_px_left_yx).
+-            let area = h * (line_px_right_yx + line_px_left_yx).mul_add(-0.5, px_right_x);
+-            location_winding[x_idx as usize] += area.mul_add(sign, acc);
+-            acc = h.mul_add(sign, acc);
++        let mut acc = [0.0_f64; Tile::HEIGHT as usize];
++        for (x_idx, column) in location_winding.iter_mut().enumerate() {
++            let px_left_x = x_idx as f64;
++            let px_right_x = px_left_x + 1.0;
++            for (y_idx, (area_winding, horizontal_winding)) in
++                column.iter_mut().zip(acc.iter_mut()).enumerate()
++            {
++                let px_top_y = y_idx as f64;
++                let ymin = line_top_y.max(px_top_y);
++                let ymax = line_bottom_y.min(px_top_y + 1.0);
++                // Vertical collinear edges produce 0 * infinity = NaN. Select
++                // ymin then, preserving ownership by the pixel to the right.
++                // f64::max selects the other operand when one operand is NaN.
++                let line_px_left_y = (px_left_x - line_top_x)
++                    .mul_add(y_slope, line_top_y)
++                    .max(ymin)
++                    .min(ymax);
++                let line_px_right_y = (px_right_x - line_top_x)
++                    .mul_add(y_slope, line_top_y)
++                    .max(ymin)
++                    .min(ymax);
++                let line_px_left_yx = line_px_left_y.mul_add(x_slope, line_px_base_yx);
++                let line_px_right_yx = line_px_right_y.mul_add(x_slope, line_px_base_yx);
++                let h = (line_px_right_y - line_px_left_y).abs();
++                let width = (line_px_right_yx + line_px_left_yx).mul_add(-0.5, px_right_x);
++                // Keep the area product fused with its carried winding.
++                *area_winding = h.mul_add(sign * width, *area_winding + *horizontal_winding);
++                *horizontal_winding = h.mul_add(sign, *horizontal_winding);
++            }
++        }
++        for (winding, delta) in accumulated_winding.iter_mut().zip(acc) {
++            *winding += delta;
+         }
+-
+-        accumulated_winding += acc;
+     }
+ 
+     if has_culled_tiles {
+@@ -736,3 +654,383 @@
+ 
+     maybe_emit_sentinel_strip(strip_buf, alpha_buf);
+ }
++
++#[cfg(test)]
++mod precision_tests {
++    use super::*;
++    use crate::kurbo::{Affine, Cap, Join, PathEl, Point, Stroke};
++    use crate::strip_generator::{StripGenerator, StripStorage};
++    use alloc::vec;
++    #[cfg(not(feature = "std"))]
++    use peniko::kurbo::common::FloatFuncs as _;
++
++    fn samples(
++        path: Vec<PathEl>,
++        stroke: Option<&Stroke>,
++        fill: Fill,
++        size: (u16, u16),
++        points: &[(u16, u16)],
++        threshold: Option<u8>,
++    ) -> Vec<u8> {
++        let mut generator = StripGenerator::new(size.0, size.1, Level::baseline());
++        let mut storage = StripStorage::default();
++        if let Some(stroke) = stroke {
++            generator.generate_stroked_path(
++                path,
++                stroke,
++                Affine::IDENTITY,
++                threshold,
++                &mut storage,
++                None,
++            );
++        } else {
++            generator.generate_filled_path(
++                path,
++                fill,
++                Affine::IDENTITY,
++                threshold,
++                &mut storage,
++                None,
++            );
++        }
++        let mut result = vec![0; points.len()];
++        visit_strip_fill_segments(
++            &storage.strips,
++            RectU16::new(
++                0,
++                0,
++                size.0.div_ceil(Tile::WIDTH),
++                size.1.div_ceil(Tile::HEIGHT),
++            ),
++            &mut result,
++            |out, segment| {
++                for (index, &(x, y)) in points.iter().enumerate() {
++                    if x >= segment.x0()
++                        && x < segment.x1()
++                        && y >= segment.y()
++                        && y < segment.y() + Tile::HEIGHT
++                    {
++                        let alpha = segment.alpha_idx as usize
++                            + usize::from(x - segment.x0()) * usize::from(Tile::HEIGHT)
++                            + usize::from(y - segment.y());
++                        out[index] = storage.alphas[alpha];
++                    }
++                }
++            },
++            |out, segment| {
++                for (index, &(x, y)) in points.iter().enumerate() {
++                    if x >= segment.x0()
++                        && x < segment.x1()
++                        && y >= segment.y()
++                        && y < segment.y() + Tile::HEIGHT
++                    {
++                        out[index] = 255;
++                    }
++                }
++            },
++        );
++        result
++    }
++    fn captured_path(b: bool, dx: f64, dy: f64) -> Vec<PathEl> {
++        // Exact submitted values promoted from each captured f32 path. Keep
++        // B's different second point instead of silently normalizing evidence.
++        let points = if b {
++            [
++                (405.7579345703125, 312.64617919921875),
++                (452.179046630859375, 300.724151611328125),
++                (498.60015869140625, 288.8021240234375),
++                (545.021240234375, 276.880096435546875),
++                (591.4423828125, 253.036041259765625),
++            ]
++        } else {
++            [
++                (917.7579345703125, 312.64617919921875),
++                (964.17901611328125, 300.724151611328125),
++                (1010.60015869140625, 288.8021240234375),
++                (1057.021240234375, 276.880096435546875),
++                (1103.4423828125, 253.036041259765625),
++            ]
++        };
++        points
++            .into_iter()
++            .enumerate()
++            .map(|(i, (x, y))| {
++                let p = Point::new(x + dx, y + dy);
++                if i == 0 {
++                    PathEl::MoveTo(p)
++                } else {
++                    PathEl::LineTo(p)
++                }
++            })
++            .collect()
++    }
++    fn roi(x: u16, y: u16) -> Vec<(u16, u16)> {
++        (y - 4..=y + 4)
++            .flat_map(|py| (x - 4..=x + 4).map(move |px| (px, py)))
++            .collect()
++    }
++    fn captured_stroke() -> Stroke {
++        Stroke::new(2.25)
++            .with_join(Join::Round)
++            .with_caps(Cap::Butt)
++            .with_miter_limit(10.0)
++    }
++
++    #[test]
++    fn precision_skipped_join_captured_pair_has_mask_59_and_exact_roi() {
++        // Independent rational clipping of the original expanded f64 quad:
++        // area 0.22942910919951187, byte 59. Exercise actual Kurbo skipped join,
++        // flattening, analytic tiles, coverage accumulation and quantization.
++        let stroke = captured_stroke();
++        let a = samples(
++            captured_path(false, 0.0, 0.0),
++            Some(&stroke),
++            Fill::NonZero,
++            (1080, 720),
++            &roi(1066, 270),
++            None,
++        );
++        let b = samples(
++            captured_path(true, 0.0, 0.0),
++            Some(&stroke),
++            Fill::NonZero,
++            (1080, 720),
++            &roi(554, 270),
++            None,
++        );
++        assert_eq!(a[40], 59);
++        assert_eq!(b[40], 59);
++        assert_eq!(a, b, "captured corresponding 9x9 masks differ");
++    }
++    #[test]
++    fn precision_skipped_join_survives_odd_and_parent_translation_phases() {
++        let stroke = captured_stroke();
++        let base = samples(
++            captured_path(false, 512.0, 512.0),
++            Some(&stroke),
++            Fill::NonZero,
++            (2304, 1536),
++            &roi(1578, 782),
++            None,
++        );
++        assert_eq!(base[40], 59);
++        for shift in [-512_i32, -256, -3, -1, 1, 3, 256, 512] {
++            for (dx, dy) in [(shift, 0), (0, shift)] {
++                let moved = samples(
++                    captured_path(false, f64::from(512 + dx), f64::from(512 + dy)),
++                    Some(&stroke),
++                    Fill::NonZero,
++                    (2304, 1536),
++                    &roi((1578 + dx) as u16, (782 + dy) as u16),
++                    None,
++                );
++                assert_eq!(moved[40], 59, "target at ({dx}, {dy})");
++                assert_eq!(moved, base, "ROI at ({dx}, {dy})");
++            }
++        }
++    }
++    fn rectangle(r: (f64, f64, f64, f64), reverse: bool) -> Vec<PathEl> {
++        let mut corners = [(r.0, r.1), (r.2, r.1), (r.2, r.3), (r.0, r.3)];
++        if reverse {
++            corners.reverse();
++        }
++        let mut path: Vec<_> = corners
++            .into_iter()
++            .enumerate()
++            .map(|(i, (x, y))| {
++                let p = Point::new(x, y);
++                if i == 0 {
++                    PathEl::MoveTo(p)
++                } else {
++                    PathEl::LineTo(p)
++                }
++            })
++            .collect();
++        path.push(PathEl::ClosePath);
++        path
++    }
++    fn grid(w: u16, h: u16) -> Vec<(u16, u16)> {
++        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).collect()
++    }
++    fn rectangle_oracle(r: (f64, f64, f64, f64), points: &[(u16, u16)]) -> Vec<u8> {
++        // Independent unit-pixel/rectangle intersection, not the edge integrator.
++        points
++            .iter()
++            .map(|&(x, y)| {
++                let x = f64::from(x);
++                let y = f64::from(y);
++                let w = (r.2.min(x + 1.0) - r.0.max(x)).max(0.0);
++                let h = (r.3.min(y + 1.0) - r.1.max(y)).max(0.0);
++                (w * h * 255.0 + 0.5).floor() as u8
++            })
++            .collect()
++    }
++    #[test]
++    fn precision_vertical_and_fractional_edges_match_rectangle_area() {
++        let points = grid(16, 16);
++        for r in [
++            (4.0, 4.0, 12.0, 12.0),
++            (4.5, 4.0, 8.5, 12.0),
++            (4.25, 4.25, 8.75, 8.75),
++        ] {
++            let expected = rectangle_oracle(r, &points);
++            for reverse in [false, true] {
++                for fill in [Fill::NonZero, Fill::EvenOdd] {
++                    assert_eq!(
++                        samples(rectangle(r, reverse), None, fill, (16, 16), &points, None),
++                        expected,
++                        "rectangle {r:?}, reverse {reverse}, fill {fill:?}"
++                    );
++                }
++            }
++        }
++    }
++    #[test]
++    fn precision_left_culled_fractional_winding_matches_rectangle_area() {
++        let r = (-8.0, 1.25, 6.5, 5.75);
++        let points = grid(8, 8);
++        let expected = rectangle_oracle(r, &points);
++        for reverse in [false, true] {
++            for fill in [Fill::NonZero, Fill::EvenOdd] {
++                assert_eq!(
++                    samples(rectangle(r, reverse), None, fill, (8, 8), &points, None),
++                    expected
++                );
++            }
++        }
++    }
++    #[test]
++    fn precision_nonzero_evenodd_and_opposite_windings_are_preserved() {
++        let r = (1.0, 1.0, 7.0, 7.0);
++        let points = grid(8, 8);
++        let expected = rectangle_oracle(r, &points);
++        for reverse in [false, true] {
++            let mut path = rectangle(r, false);
++            path.extend(rectangle(r, reverse));
++            assert_eq!(
++                samples(path.clone(), None, Fill::NonZero, (8, 8), &points, None),
++                if reverse {
++                    vec![0; 64]
++                } else {
++                    expected.clone()
++                }
++            );
++            assert_eq!(
++                samples(path, None, Fill::EvenOdd, (8, 8), &points, None),
++                vec![0; 64]
++            );
++        }
++    }
++    #[test]
++    fn precision_degenerate_and_repeated_vertices_preserve_coverage() {
++        let points = grid(8, 8);
++        let horizontal = vec![
++            PathEl::MoveTo(Point::new(1.0, 4.0)),
++            PathEl::LineTo(Point::new(7.0, 4.0)),
++            PathEl::LineTo(Point::new(3.0, 4.0)),
++            PathEl::ClosePath,
++        ];
++        for fill in [Fill::NonZero, Fill::EvenOdd] {
++            assert_eq!(
++                samples(horizontal.clone(), None, fill, (8, 8), &points, None),
++                vec![0; 64]
++            );
++        }
++        let r = (2.0, 1.0, 5.0, 7.0);
++        let mut repeated = rectangle(r, false);
++        repeated.insert(1, PathEl::LineTo(Point::new(2.0, 1.0)));
++        repeated.insert(3, PathEl::LineTo(Point::new(5.0, 1.0)));
++        assert_eq!(
++            samples(repeated, None, Fill::NonZero, (8, 8), &points, None),
++            rectangle_oracle(r, &points)
++        );
++    }
++    #[test]
++    fn precision_byte_rounding_and_aliasing_threshold_are_preserved() {
++        for (area, nz, eo) in [
++            (0.0, 0, 0),
++            (0.25, 64, 64),
++            (0.5, 128, 128),
++            (0.75, 191, 191),
++            (1.0, 255, 255),
++            (1.25, 255, 191),
++            (1.75, 255, 64),
++            (2.0, 255, 0),
++        ] {
++            for sign in [-1.0, 1.0] {
++                assert_eq!(coverage_byte(area * sign, Fill::NonZero), nz);
++                assert_eq!(coverage_byte(area * sign, Fill::EvenOdd), eo);
++            }
++        }
++        let r = (2.5, 1.0, 5.5, 7.0);
++        let points = grid(8, 8);
++        let ordinary = rectangle_oracle(r, &points);
++        // Threshold affects emitted masks, not absent background; sample the
++        // explicit rectangle edges/interior for exact inclusive comparisons.
++        let selected: Vec<_> = points
++            .iter()
++            .copied()
++            .filter(|&(x, y)| (2..=5).contains(&x) && (1..7).contains(&y))
++            .collect();
++        for threshold in [0, 127, 128, 129, 255] {
++            let expected: Vec<u8> = selected
++                .iter()
++                .map(|&(x, y)| {
++                    if ordinary[usize::from(y) * 8 + usize::from(x)] >= threshold {
++                        255
++                    } else {
++                        0
++                    }
++                })
++                .collect();
++            assert_eq!(
++                samples(
++                    rectangle(r, false),
++                    None,
++                    Fill::NonZero,
++                    (8, 8),
++                    &selected,
++                    Some(threshold)
++                ),
++                expected
++            );
++        }
++    }
++    #[test]
++    fn precision_complement_area_keeps_adjacent_binary64_thresholds() {
++        let center = 0.6_f64.to_bits();
++        let points = [(50, 0), (49, 1), (51, 0), (0, 51)];
++        // The corner covers one quarter of the first pixel row's remaining
++        // height. Its exact binary64 area rounds to 26, but its next top
++        // coordinate must still round down to 25.
++        for (bits, expected) in [(center - 1, 26), (center, 26), (center + 1, 25)] {
++            let r = (0.25, f64::from_bits(bits), 50.25, 50.6);
++            for reverse in [false, true] {
++                for fill in [Fill::NonZero, Fill::EvenOdd] {
++                    assert_eq!(
++                        samples(rectangle(r, reverse), None, fill, (64, 64), &points, None),
++                        vec![expected, 255, 0, 0],
++                        "top bits {bits:x}, reverse {reverse}, fill {fill:?}"
++                    );
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn precision_fractional_opposite_contours_cancel_in_both_orders() {
++        let r = (0.25, 0.6, 50.25, 50.6);
++        let points = grid(64, 64);
++        for reverse in [false, true] {
++            let mut path = rectangle(r, reverse);
++            path.extend(rectangle(r, !reverse));
++            for fill in [Fill::NonZero, Fill::EvenOdd] {
++                assert_eq!(
++                    samples(path.clone(), None, fill, (64, 64), &points, None),
++                    vec![0; points.len()],
++                    "first reversed {reverse}, fill {fill:?}"
++                );
++            }
++        }
++    }
++}
+--- a/vello-common/src/rect.rs
++++ b/vello-common/src/rect.rs
+@@ -6,10 +6,8 @@
+ use crate::kurbo::Rect;
+ #[cfg(not(feature = "std"))]
+ use crate::kurbo::common::FloatFuncs as _;
+-use crate::simd::element_wise_splat;
+ use crate::strip::Strip;
+ use crate::tile::Tile;
+-use crate::util::f32_to_u8;
+ use alloc::vec::Vec;
+ use fearless_simd::*;
+ 
+@@ -48,10 +46,10 @@
+         return;
+     }
+ 
+-    let rect_x0 = rect.x0 as f32;
+-    let rect_y0 = rect.y0 as f32;
+-    let rect_x1 = rect.x1 as f32;
+-    let rect_y1 = rect.y1 as f32;
++    let rect_x0 = rect.x0;
++    let rect_y0 = rect.y0;
++    let rect_x1 = rect.x1;
++    let rect_y1 = rect.y1;
+ 
+     // Integer pixel bounds.
+     let px_x0 = rect_x0.floor() as u16;
+@@ -87,8 +85,8 @@
+     for tile_y in tile_start_y..tile_end_y {
+         let strip_y = tile_y * u32::from(Tile::HEIGHT);
+         let strip_y = strip_y as u16;
+-        let strip_y_f = strip_y as f32;
+-        let strip_y_end_f = strip_y as f32 + Tile::HEIGHT as f32;
++        let strip_y_f = f64::from(strip_y);
++        let strip_y_end_f = f64::from(strip_y) + f64::from(Tile::HEIGHT);
+ 
+         // A row is an "edge" if the rect's top or bottom boundary falls
+         // *inside* it (i.e. partial vertical coverage).
+@@ -140,12 +138,12 @@
+ 
+ /// Compute fractional pixel coverage for `N` consecutive pixels starting at `start`.
+ #[inline(always)]
+-fn coverage<const N: usize>(start: u16, rect_lo: f32, rect_hi: f32) -> [f32; N] {
+-    let mut cov = [0.0_f32; N];
++fn coverage<const N: usize>(start: u16, rect_lo: f64, rect_hi: f64) -> [f64; N] {
++    let mut cov = [0.0_f64; N];
+ 
+     #[allow(clippy::needless_range_loop, reason = "better clarity")]
+     for i in 0..N {
+-        let px = (start as usize + i) as f32;
++        let px = (start as usize + i) as f64;
+         cov[i] = (rect_hi.min(px + 1.0) - rect_lo.max(px)).clamp(0.0, 1.0);
+     }
+     cov
+@@ -154,12 +152,12 @@
+ /// Build an alpha mask for the 4x4 tile from the given horizontal coverages,
+ /// splatting them across the other dimension.
+ #[inline(always)]
+-fn alpha_mask_from_x_coverage<S: Simd>(s: S, cov: &[f32; Tile::WIDTH as usize]) -> u8x16<S> {
++fn alpha_mask_from_x_coverage<S: Simd>(s: S, cov: &[f64; Tile::WIDTH as usize]) -> u8x16<S> {
+     let mut buf = [0_u8; 16];
+ 
+     #[allow(clippy::needless_range_loop, reason = "better clarity")]
+     for col in 0..Tile::WIDTH as usize {
+-        let alpha = (cov[col] * 255.0 + 0.5) as u8;
++        let alpha = coverage_byte(cov[col]);
+         let base = col * Tile::HEIGHT as usize;
+         buf[base..base + Tile::HEIGHT as usize].fill(alpha);
+     }
+@@ -172,15 +170,25 @@
+ #[inline(always)]
+ fn combined_tile_alpha<S: Simd>(
+     s: S,
+-    x_cov: &[f32; Tile::WIDTH as usize],
+-    y_cov: &[f32; Tile::HEIGHT as usize],
++    x_cov: &[f64; Tile::WIDTH as usize],
++    y_cov: &[f64; Tile::HEIGHT as usize],
+ ) -> u8x16<S> {
+     // Tiles are stored in column-major order, so each x coverage is repeated
+     // for all rows, and the y coverages are repeated for all columns.
+-    let x_cov = element_wise_splat(s, f32x4::from_slice(s, x_cov));
+-    let y_cov = f32x16::block_splat(f32x4::from_slice(s, y_cov));
++    let mut buf = [0_u8; 16];
++    for (col, &x_coverage) in x_cov.iter().enumerate() {
++        for (row, &y_coverage) in y_cov.iter().enumerate() {
++            let area = x_coverage * y_coverage;
++            buf[col * Tile::HEIGHT as usize + row] = coverage_byte(area);
++        }
++    }
++    u8x16::from_slice(s, &buf)
++}
+
+-    f32_to_u8(x_cov * y_cov * 255.0 + 0.5)
++#[inline(always)]
++fn coverage_byte(coverage: f64) -> u8 {
++    // Match the general path's byte conversion without narrowing the area.
++    coverage.mul_add(255.0, 0.5).min(255.0) as u8
+ }
+ 
+ #[cfg(test)]
+@@ -224,3 +232,112 @@
+         assert!(strips[1].is_sentinel());
+     }
+ }
++
++#[cfg(test)]
++mod precision_tests {
++    use super::*;
++
++    fn rendered(rect: Rect) -> (Vec<Strip>, Vec<u8>) {
++        let mut strips = Vec::new();
++        let mut alphas = Vec::new();
++        render(Level::baseline(), rect, &mut strips, &mut alphas);
++        (strips, alphas)
++    }
++
++    #[test]
++    fn captured_binary64_edges_keep_their_coverage() {
++        let (_, horizontal) = rendered(Rect::new(0.0, 0.0, 3.9, 1.0));
++        assert_eq!(
++            horizontal.as_slice(),
++            &[255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 229, 0, 0, 0]
++        );
++        let (_, lower) = rendered(Rect::new(0.0, 0.0, 1.0, 8.9));
++        assert_eq!(lower.len(), 48);
++        assert_eq!(
++            &lower[32..],
++            &[230, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
++        );
++        let (_, farther) = rendered(Rect::new(0.0, 0.0, 1.0, 50.1));
++        assert_eq!(farther.len(), 208);
++        assert_eq!(
++            &farther[192..],
++            &[255, 255, 26, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
++        );
++    }
++
++    #[test]
++    fn adjacent_binary64_widths_straddle_the_byte_threshold() {
++        let half = 0.5_f64.to_bits();
++        for (bits, expected) in [(half - 1, 127), (half, 128), (half + 1, 128)] {
++            let (_, alphas) = rendered(Rect::new(0.0, 0.0, f64::from_bits(bits), 1.0));
++            let mut expected_alphas = [0_u8; 16];
++            expected_alphas[0] = expected;
++            assert_eq!(alphas.as_slice(), &expected_alphas);
++        }
++    }
++
++    #[test]
++    fn exact_translation_preserves_edge_masks_and_sparse_strips() {
++        let phase = 0.5 + 1.0 / 1_048_576.0;
++        let rect = Rect::new(phase, phase, 12.0 + phase, 12.0 + phase);
++        let (strips, alphas) = rendered(rect);
++        assert!(strips.iter().any(Strip::fill_gap));
++        for (dx, dy) in [(512_u16, 0_u16), (0, 512), (512, 512)] {
++            let translated = Rect::new(
++                rect.x0 + f64::from(dx),
++                rect.y0 + f64::from(dy),
++                rect.x1 + f64::from(dx),
++                rect.y1 + f64::from(dy),
++            );
++            for (original, shifted, delta) in [
++                (rect.x0, translated.x0, dx),
++                (rect.y0, translated.y0, dy),
++                (rect.x1, translated.x1, dx),
++                (rect.y1, translated.y1, dy),
++            ] {
++                assert_eq!((shifted - f64::from(delta)).to_bits(), original.to_bits());
++            }
++            let (shifted_strips, shifted_alphas) = rendered(translated);
++            assert_eq!(shifted_alphas, alphas);
++            assert_eq!(shifted_strips.len(), strips.len());
++            for (original, shifted) in strips.iter().zip(&shifted_strips) {
++                assert_eq!(shifted.is_sentinel(), original.is_sentinel());
++                assert_eq!(shifted.y, original.y + dy);
++                assert_eq!(
++                    shifted.x,
++                    if original.is_sentinel() {
++                        u16::MAX
++                    } else {
++                        original.x + dx
++                    }
++                );
++                assert_eq!(shifted.alpha_idx(), original.alpha_idx());
++                assert_eq!(shifted.fill_gap(), original.fill_gap());
++            }
++        }
++    }
++
++    #[test]
++    fn integer_edges_and_empty_rectangles_keep_their_layout() {
++        let (strips, alphas) = rendered(Rect::new(0.0, 0.0, 8.0, 8.0));
++        assert_eq!(
++            strips,
++            [
++                Strip::new(0, 0, 0, false),
++                Strip::new(8, 0, 16, true),
++                Strip::new(0, 4, 32, false),
++                Strip::new(8, 4, 48, true),
++                Strip::sentinel(4, 64),
++            ]
++        );
++        let mut expected_alphas = [0_u8; 64];
++        expected_alphas[..16].fill(255);
++        expected_alphas[32..48].fill(255);
++        assert_eq!(alphas.as_slice(), &expected_alphas);
++        for rect in [Rect::new(1.0, 2.0, 1.0, 8.0), Rect::new(1.0, 2.0, 8.0, 2.0)] {
++            let (strips, alphas) = rendered(rect);
++            assert!(strips.is_empty());
++            assert!(alphas.is_empty());
++        }
++    }
++}
+--- a/vello-common/src/clip.rs
++++ b/vello-common/src/clip.rs
+@@ -842,8 +842,8 @@
+     use crate::strip::Strip;
+     use crate::strip_generator::{StripGenerator, StripStorage};
+     use crate::tile::Tile;
++    use alloc::vec;
+     use fearless_simd::Level;
+-    use std::vec;
+ 
+     #[test]
+     fn rectangular_clip_metadata_tracks_intersections_and_pops() {
+@@ -1148,7 +1148,12 @@
+         let path_1 = path_ref(&path_1);
+         let path_2 = path_ref(&path_2);
+ 
+-        intersect(Level::new(), path_1, path_2, &mut write_target);
++        intersect(
++            Level::try_detect().unwrap_or(Level::baseline()),
++            path_1,
++            path_2,
++            &mut write_target,
++        );
+ 
+         assert_eq!(write_target, expected);
+     }

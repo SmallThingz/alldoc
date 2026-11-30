@@ -3,11 +3,15 @@ mod fuzzy;
 mod binary_ppt;
 mod binary_word;
 mod epub;
+mod epub_direction;
 mod legacy;
 mod odf;
+mod odp_frames;
+mod odt_styles;
 mod office;
 mod package;
 mod rtf;
+mod reflow_jpeg;
 mod xml;
 use std::{
     ffi::c_void,
@@ -96,7 +100,50 @@ pub struct Document {
     pub sections: Vec<Section>,
     bytes: usize,
     blocks: usize,
+    epub_direction_runs: usize,
+    odp_placement: Option<Vec<u8>>,
+    reflow_pictures: Vec<ReflowPicture>,
+    reflow_images: Vec<ReflowImage>,
 }
+const STRUCTURE_WARNING: &str = "Text and structure preview; page layout, drawings and embedded objects are omitted.";
+const REFLOW_WARNING: &str = "Reflow preview supports bounded standalone PNG pictures. Original layout, other drawings and embedded objects may be omitted.";
+const REFLOW_WIRE_OMISSION: &str = "Embedded PNG pictures were omitted because the preview reached its 2 MiB transport limit.";
+const MIXED_REFLOW_WARNING: &str = "Reflow preview supports bounded standalone PNG and 8-bit grayscale or three-component JPEG pictures. Original layout, other drawings and embedded objects may be omitted.";
+const JPEG_BUDGET_WARNING: &str = "Some JPEG pictures were omitted to keep standalone PNG pictures within preview limits.";
+const JPEG_PROFILE_WARNING: &str = "Some JPEG pictures were omitted because their encoding or metadata is unsupported.";
+const MIXED_WIRE_OMISSION: &str = "Embedded pictures were omitted because the preview reached its 2 MiB transport limit.";
+pub(crate) const MAX_REFLOW_PICTURES: usize = 8;
+pub(crate) const MAX_REFLOW_IMAGE_BYTES: usize = 128 * 1024;
+const REFLOW_ENCODED_BUDGET: usize = 512 * 1024;
+const REFLOW_PIXEL_BUDGET: usize = 1024 * 1024;
+
+#[derive(Debug)]
+struct ReflowPicture {
+    section: usize,
+    before_block: usize,
+    display_width: u32,
+    resource: usize,
+}
+
+#[derive(Debug)]
+struct ReflowImage {
+    kind: ReflowImageKind,
+    width: u32,
+    height: u32,
+    encoded: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum ReflowImageKind { Png = 1, Jpeg = 2 }
+
+fn png_dimensions(png: &[u8]) -> Option<(u32, u32)> {
+    if png.len() < 45 || !png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        || !png.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82") { return None; }
+    Some((u32::from_be_bytes(png[16..20].try_into().ok()?),
+        u32::from_be_bytes(png[20..24].try_into().ok()?)))
+}
+
 #[derive(Debug)]
 pub struct Section {
     pub title: String,
@@ -110,6 +157,15 @@ pub struct Block {
     pub row: i32,
     pub column: i32,
     pub level: i32,
+    odt: odt_styles::Paragraph,
+    pub styles: Vec<InlineStyle>,
+    pub direction: Option<epub_direction::ParagraphDirection>,
+}
+#[derive(Debug, PartialEq)]
+pub struct InlineStyle {
+    pub start: usize,
+    pub end: usize,
+    pub flags: u8,
 }
 fn prefix(s: &str, max: usize) -> &str {
     let mut n = s.len().min(max);
@@ -124,9 +180,87 @@ impl Document {
     }
     pub fn new(format: &str) -> Self {
         Self { format: format.into(), truncated: false,
-        warnings: vec!["Text and structure preview; page layout, drawings and embedded objects are omitted.".into()],
-        sections: vec![], bytes: 0, blocks: 0 }
+        warnings: vec![STRUCTURE_WARNING.into()],
+        sections: vec![], bytes: 0, blocks: 0, epub_direction_runs: 0, odp_placement: None, reflow_pictures: Vec::new(), reflow_images: Vec::new() }
     }
+    pub(crate) fn can_add_reflow_image(&self) -> bool {
+        self.reflow_pictures.len() < MAX_REFLOW_PICTURES || self.has_reflow_jpeg()
+    }
+
+    pub(crate) fn has_reflow_jpeg(&self) -> bool {
+        self.reflow_images.iter().any(|image| image.kind == ReflowImageKind::Jpeg)
+    }
+
+    fn reflow_fits(&self, extra_bytes: usize, extra_pixels: usize, png_only: bool) -> bool {
+        let placements = self.reflow_pictures.iter().filter(|p|
+            !png_only || self.reflow_images[p.resource].kind == ReflowImageKind::Png).count();
+        let (bytes, pixels) = self.reflow_images.iter()
+            .filter(|image| !png_only || image.kind == ReflowImageKind::Png)
+            .fold((extra_bytes, extra_pixels), |(bytes, pixels), image|
+                (bytes + image.encoded.len(), pixels + (image.width * image.height) as usize));
+        placements < MAX_REFLOW_PICTURES && bytes <= REFLOW_ENCODED_BUDGET && pixels <= REFLOW_PIXEL_BUDGET
+    }
+
+    fn make_reflow_room(&mut self, kind: ReflowImageKind, bytes: usize, pixels: usize) -> bool {
+        if self.reflow_fits(bytes, pixels, false) { return true; }
+        // Check the PNG-only projection before changing any accepted placement.
+        if kind != ReflowImageKind::Png || !self.reflow_fits(bytes, pixels, true) { return false; }
+        while !self.reflow_fits(bytes, pixels, false) {
+            let last = self.reflow_pictures.iter().rposition(|p|
+                self.reflow_images[p.resource].kind == ReflowImageKind::Jpeg)
+                .expect("PNG-only admission fits");
+            let resource = self.reflow_pictures.remove(last).resource;
+            if !self.reflow_pictures.iter().any(|p| p.resource == resource) {
+                self.reflow_images.remove(resource);
+                for p in &mut self.reflow_pictures {
+                    if p.resource > resource { p.resource -= 1; }
+                }
+            }
+        }
+        self.warn(JPEG_BUDGET_WARNING);
+        true
+    }
+
+    pub(crate) fn add_reflow_image(&mut self, section: usize, before_block: usize,
+        display_width: u32, kind: ReflowImageKind, encoded: Vec<u8>) -> bool {
+        if !matches!(self.format.as_str(), "EPUB" | "RTF") || !self.can_add_reflow_image()
+            || self.sections.get(section).is_none_or(|s| before_block > s.blocks.len())
+            || self.reflow_pictures.last().is_some_and(|p| (section, before_block) < (p.section, p.before_block))
+            || display_width > 4096 || encoded.len() > MAX_REFLOW_IMAGE_BYTES { return false; }
+        let existing = self.reflow_images.iter().find(|image| image.kind == kind && image.encoded == encoded);
+        let (width, height, new_bytes, new_pixels) = if let Some(image) = existing {
+            (image.width, image.height, 0, 0)
+        } else {
+            let dimensions = match kind {
+                ReflowImageKind::Png => png_dimensions(&encoded),
+                ReflowImageKind::Jpeg => reflow_jpeg::dimensions(&encoded),
+            };
+            let Some((width, height)) = dimensions else {
+                if kind == ReflowImageKind::Jpeg { self.warn(JPEG_PROFILE_WARNING); }
+                return false;
+            };
+            if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) { return false; }
+            (width, height, encoded.len(), (width * height) as usize)
+        };
+        if !self.make_reflow_room(kind, new_bytes, new_pixels) { return false; }
+        let resource = if new_bytes == 0 {
+            // Removing the final placement of an earlier JPEG can renumber a retained PNG.
+            self.reflow_images.iter().position(|image| image.kind == kind && image.encoded == encoded)
+                .expect("existing resource retained")
+        } else {
+            let index = self.reflow_images.len();
+            self.reflow_images.push(ReflowImage { kind, width, height, encoded });
+            index
+        };
+        if self.reflow_pictures.is_empty() || kind == ReflowImageKind::Jpeg {
+            if let Some(warning) = self.warnings.iter_mut().find(|w| matches!(w.as_str(), STRUCTURE_WARNING | REFLOW_WARNING)) {
+                *warning = (if kind == ReflowImageKind::Jpeg { MIXED_REFLOW_WARNING } else { REFLOW_WARNING }).into();
+            }
+        }
+        self.reflow_pictures.push(ReflowPicture { section, before_block, display_width, resource });
+        true
+    }
+
     pub fn warn(&mut self, text: &str) {
         if self.warnings.len() < 32 && !self.warnings.iter().any(|w| w == text) {
             self.warnings.push(text.into());
@@ -176,6 +310,9 @@ impl Document {
             row,
             column,
             level,
+            odt: Default::default(),
+            styles: vec![],
+            direction: None,
         });
     }
     pub fn paragraph(&mut self, section: Option<usize>, text: &str) {
@@ -195,6 +332,11 @@ impl TextBuffer {
     pub(crate) fn clear(&mut self) {
         self.text.clear();
         self.exhausted = false;
+    }
+    pub(crate) fn checkpoint(&self) -> (usize, bool) { (self.text.len(), self.exhausted) }
+    pub(crate) fn restore(&mut self, checkpoint: (usize, bool)) {
+        self.text.truncate(checkpoint.0);
+        self.exhausted = checkpoint.1;
     }
     fn append_limit(&mut self, text: &str, limit: usize, truncated: &mut bool) {
         if self.exhausted {
@@ -251,7 +393,7 @@ pub fn preview(input: &[u8], _name: &str, cancel: &mut dyn FnMut() -> bool) -> R
             office::presentation(&mut package, &mut cx)
         } else if package.has("content.xml") {
             let bytes = package.read("content.xml", &mut cx)?;
-            odf::parse(&bytes, &mut cx)
+            odf::parse_with_package(&bytes, &mut cx, Some(&mut package))
         } else {
             Err(unsupported(
                 "ZIP package is not a supported Office document",
@@ -282,7 +424,19 @@ fn put_string(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 pub fn encode(result: Result<Document>) -> Vec<u8> {
-    let mut out = b"ZFD1".to_vec();
+    let styled = result.as_ref().is_ok_and(|doc| doc.sections.iter()
+        .flat_map(|section| &section.blocks).any(|block| !block.styles.is_empty()));
+    let directional = result.as_ref().is_ok_and(|doc| doc.sections.iter()
+        .flat_map(|section| &section.blocks).any(|block| block.direction.is_some()));
+    let odt = !styled && !directional && result.as_ref().is_ok_and(|doc| doc.format == "ODT"
+        && doc.sections.iter().flat_map(|s| &s.blocks).any(|b| b.odt != Default::default()));
+    let magic = match (odt, directional, styled) {
+        (true, _, _) => b"ZFD5",
+        (_, true, _) => b"ZFD3",
+        (_, _, true) => b"ZFD2",
+        _ => b"ZFD1",
+    };
+    let mut out = magic.to_vec();
     match result {
         Err(e) => {
             out.push(1);
@@ -294,8 +448,12 @@ pub fn encode(result: Result<Document>) -> Vec<u8> {
             put_string(&mut out, &d.format);
             out.push(d.truncated as u8);
             put_int(&mut out, d.warnings.len() as i32);
+            let typed_images = d.has_reflow_jpeg();
+            let mut reflow_warning = None;
             for w in d.warnings {
+                let start = out.len();
                 put_string(&mut out, &w);
+                if w == REFLOW_WARNING || w == MIXED_REFLOW_WARNING { reflow_warning = Some(start..out.len()); }
             }
             put_int(&mut out, d.sections.len() as i32);
             for s in d.sections {
@@ -308,6 +466,70 @@ pub fn encode(result: Result<Document>) -> Vec<u8> {
                     put_int(&mut out, b.row);
                     put_int(&mut out, b.column);
                     put_int(&mut out, b.level);
+                    if odt {
+                        out.push(u8::from(b.odt.break_before));
+                        put_int(&mut out, b.odt.color.unwrap_or(-1));
+                    }
+                    if styled || directional {
+                        put_int(&mut out, b.styles.len() as i32);
+                        for style in b.styles {
+                            put_int(&mut out, style.start as i32);
+                            put_int(&mut out, style.end as i32);
+                            out.push(style.flags);
+                        }
+                    }
+                    if directional {
+                        let direction = b.direction.unwrap_or_default();
+                        out.push(direction.base);
+                        put_int(&mut out, direction.runs.len() as i32);
+                        for run in direction.runs {
+                            put_int(&mut out, run.start as i32);
+                            put_int(&mut out, run.end as i32);
+                            out.push(run.kind);
+                        }
+                    }
+                }
+            }
+            // The complete ordinary wire is still intact if the optional table cannot fit.
+            if !odt && !styled && !directional {
+                if let Some(table) = d.odp_placement {
+                    if out.len().checked_add(table.len()).is_some_and(|size| size <= 2 * 1024 * 1024) {
+                        out.extend_from_slice(&table);
+                        out[..4].copy_from_slice(b"ZFD4");
+                    }
+                }
+            }
+            if !d.reflow_pictures.is_empty() {
+                // An oversized optional table leaves the complete legacy text payload intact.
+                let resource_header = if typed_images { 13 } else { 4 };
+                let extra = 9 + 16 * d.reflow_pictures.len()
+                    + d.reflow_images.iter().map(|image| resource_header + image.encoded.len()).sum::<usize>();
+                if out.len() + extra <= 2 * 1024 * 1024 {
+                    out.insert(4, magic[3] - b'0');
+                    out[..4].copy_from_slice(if typed_images { b"ZFD7" } else { b"ZFD6" });
+                    put_int(&mut out, d.reflow_images.len() as i32);
+                    for image in d.reflow_images {
+                        if typed_images {
+                            out.push(image.kind as u8);
+                            put_int(&mut out, image.width as i32);
+                            put_int(&mut out, image.height as i32);
+                        }
+                        put_int(&mut out, image.encoded.len() as i32);
+                        out.extend_from_slice(&image.encoded);
+                    }
+                    put_int(&mut out, d.reflow_pictures.len() as i32);
+                    for p in d.reflow_pictures {
+                        put_int(&mut out, p.section as i32);
+                        put_int(&mut out, p.before_block as i32);
+                        put_int(&mut out, p.display_width as i32);
+                        put_int(&mut out, p.resource as i32);
+                    }
+                } else if let Some(range) = reflow_warning {
+                    // Both parsers retain the generic warning installed by add_reflow_image.
+                    // Its shorter replacement fits even when the text wire is already full.
+                    let mut warning = Vec::new();
+                    put_string(&mut warning, if typed_images { MIXED_WIRE_OMISSION } else { REFLOW_WIRE_OMISSION });
+                    out.splice(range, warning);
                 }
             }
         }
@@ -356,6 +578,7 @@ pub unsafe extern "C" fn alldoc_doc_free(buffer: Buffer) {
     drop(Vec::from_raw_parts(buffer.ptr, buffer.len, buffer.capacity));
 }
 extern "C" {
+    fn alldoc_descriptor_fcntl(fd: i32, command: i32, argument: i32) -> i32;
     fn alldoc_doc_jni(
         env: *mut c_void,
         cls: *mut c_void,
@@ -375,9 +598,108 @@ pub unsafe extern "C" fn Java_app_smallthingz_alldoc_core_NativeDocuments_previe
     alldoc_doc_jni(env, cls, input, name, cancel)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn Java_app_smallthingz_alldoc_core_DescriptorFlags_fcntlNative(
+    _env: *mut c_void,
+    _cls: *mut c_void,
+    fd: i32,
+    command: i32,
+    argument: i32,
+) -> i32 {
+    alldoc_descriptor_fcntl(fd, command, argument)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jpeg_wire_has_one_original_resource_and_two_ordered_placements() {
+        let jpeg = include_bytes!("../fixtures/reflow-checker.jpg");
+        let mut doc = Document::new("RTF");
+        let section = doc.section("Guide", "document").unwrap();
+        for width in [0, 96] {
+            assert!(doc.add_reflow_image(section, 0, width, ReflowImageKind::Jpeg, jpeg.to_vec()));
+        }
+        // Construct a complete expected wire independently, including the whole inner text body.
+        fn field(out: &mut Vec<u8>, data: &[u8]) {
+            out.extend_from_slice(&(data.len() as i32).to_be_bytes());
+            out.extend_from_slice(data);
+        }
+        let mut expected = b"ZFD7\x01\x00".to_vec();
+        field(&mut expected, b"RTF");
+        expected.push(0);
+        expected.extend_from_slice(&1i32.to_be_bytes());
+        field(&mut expected, b"Reflow preview supports bounded standalone PNG and 8-bit grayscale or three-component JPEG pictures. Original layout, other drawings and embedded objects may be omitted.");
+        expected.extend_from_slice(&1i32.to_be_bytes());
+        field(&mut expected, b"Guide");
+        field(&mut expected, b"document");
+        expected.extend_from_slice(&0i32.to_be_bytes()); // blocks
+        expected.extend_from_slice(&1i32.to_be_bytes()); // resources
+        expected.push(2);
+        for v in [16i32, 16] { expected.extend_from_slice(&v.to_be_bytes()); }
+        field(&mut expected, jpeg);
+        for v in [2i32, 0, 0, 0, 0, 0, 0, 96, 0] { expected.extend_from_slice(&v.to_be_bytes()); }
+        assert_eq!(encode(Ok(doc)), expected);
+    }
+
+    // The same 16x16 authored checker used by the RTF parser regressions.
+    const CHECKER_PNG: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x10\x00\x00\x00\x10\x08\x02\x00\x00\x00\x90\x91\x68\x36\x00\x00\x00\x21\x49\x44\x41\x54\x78\x9c\x63\x78\xa1\xc9\x8d\x15\x71\x24\x9d\xc3\x8a\x18\x46\x35\xd0\x44\x03\x2e\x09\x5c\x06\x8d\x6a\xa0\x89\x06\x00\x79\x48\x2a\x10\x51\xa7\x82\x4e\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+    #[test]
+    fn later_png_keeps_its_bytes_and_anchor_when_jpegs_fill_the_occurrence_limit() {
+        let jpeg = include_bytes!("../fixtures/reflow-checker.jpg");
+        let mut doc = Document::new("EPUB");
+        let first = doc.section("First", "document").unwrap();
+        let last = doc.section("Last", "document").unwrap();
+        for width in 0..MAX_REFLOW_PICTURES {
+            assert!(doc.add_reflow_image(first, 0, width as u32, ReflowImageKind::Jpeg, jpeg.to_vec()));
+        }
+        assert!(doc.can_add_reflow_image());
+        assert!(doc.add_reflow_image(last, 0, 93, ReflowImageKind::Png, CHECKER_PNG.to_vec()));
+        let pictures = &doc.reflow_pictures;
+        assert_eq!(pictures.len(), 8);
+        for (i, p) in pictures[..7].iter().enumerate() {
+            assert_eq!((p.section, p.before_block, p.display_width, p.resource), (first, 0, i as u32, 0));
+        }
+        let p = &pictures[7];
+        assert_eq!((p.section, p.before_block, p.display_width, p.resource), (last, 0, 93, 1));
+        assert_eq!(doc.reflow_images[0].encoded.as_slice(), jpeg);
+        assert_eq!(doc.reflow_images[1].encoded.as_slice(), CHECKER_PNG);
+        assert!(doc.warnings.iter().any(|w| w == JPEG_BUDGET_WARNING));
+    }
+
+    #[test]
+    fn pixel_budget_removes_unreferenced_jpeg_and_remaps_png_without_partial_loss() {
+        let mut jpeg = include_bytes!("../fixtures/reflow-checker.jpg").to_vec();
+        let frame = jpeg.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+        jpeg[frame+7..frame+9].copy_from_slice(&64u16.to_be_bytes());
+        let mut doc = Document::new("RTF");
+        let section = doc.section("Guide", "document").unwrap();
+        for (width, kind, bytes) in [(20, ReflowImageKind::Jpeg, jpeg.as_slice()),
+            (30, ReflowImageKind::Png, CHECKER_PNG), (40, ReflowImageKind::Jpeg, jpeg.as_slice())] {
+            assert!(doc.add_reflow_image(section, 0, width, kind, bytes.to_vec()));
+        }
+        // These mutations exercise native header admission only. A 1024x1024 PNG
+        // cannot coexist with the existing PNG, even after dropping all JPEGs.
+        let mut large = CHECKER_PNG.to_vec();
+        large[16..20].copy_from_slice(&1024u32.to_be_bytes());
+        large[20..24].copy_from_slice(&1024u32.to_be_bytes());
+        assert!(!doc.add_reflow_image(section, 0, 50, ReflowImageKind::Png, large.clone()));
+        assert_eq!(doc.reflow_pictures.len(), 3);
+        assert_eq!(doc.reflow_images.len(), 2);
+        assert!(!doc.warnings.iter().any(|w| w == JPEG_BUDGET_WARNING));
+
+        // The authored 16x16 PNG fits in the remaining 1024 pixels. The
+        // 64x16 header-admitted JPEG would put the document over its budget.
+        large[20..24].copy_from_slice(&1023u32.to_be_bytes());
+        assert!(doc.add_reflow_image(section, 0, 50, ReflowImageKind::Png, large.clone()));
+        assert_eq!(doc.reflow_pictures.iter().map(|p| (p.display_width, p.resource)).collect::<Vec<_>>(),
+            vec![(30, 0), (50, 1)]);
+        assert_eq!(doc.reflow_images[0].encoded.as_slice(), CHECKER_PNG);
+        assert_eq!(doc.reflow_images[1].encoded, large);
+        assert!(doc.warnings.iter().any(|w| w == JPEG_BUDGET_WARNING));
+    }
 
     #[test]
     fn contiguous_text_stops_after_the_first_omitted_scalar() {

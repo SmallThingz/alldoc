@@ -1,0 +1,195 @@
+package dev.zfm.formats
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import biweekly.io.text.ICalReader
+import ezvcard.io.text.VCardReader
+import dev.zfm.preview.PreviewContent
+import dev.zfm.preview.PreviewHandler
+import dev.zfm.preview.PreviewRegistry
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.util.Locale
+
+/** Bounded worker adapters. Library parsers never receive a URL or permission to load companions. */
+object ExtendedFormats {
+    private const val DOCUMENT_LIMIT = 4 * 1024 * 1024
+    private const val TEXT_LIMIT = 120_000
+    @JvmStatic fun register(builder: PreviewRegistry.Builder) {
+        fun add(id: String, kind: String, extensions: String, mime: String, limit: Int = DOCUMENT_LIMIT, sniffer: PreviewRegistry.Sniffer? = null, decoder: PreviewHandler) {
+            builder.prepend(PreviewRegistry.Format(id, kind, extensions, mime, extensions.substringBefore(' '), limit, true, false, sniffer, decoder))
+        }
+        add("contacts", "document", "vcf vcard", "text/vcard text/x-vcard", 1024 * 1024,
+            { prefix -> prefix.toString(Charsets.UTF_8).trimStart().startsWith("BEGIN:VCARD", true) }, ::contacts)
+        add("calendar", "document", "ics ifb ical", "text/calendar", 1024 * 1024,
+            { prefix -> prefix.toString(Charsets.UTF_8).trimStart().startsWith("BEGIN:VCALENDAR", true) }, ::calendar)
+        add("certificate", "document", "crt cer der pem p7b p7c", "application/pkix-cert application/x-x509-ca-cert application/x-pem-file application/pkcs7-mime", 1024 * 1024,
+            { prefix -> prefix.toString(Charsets.US_ASCII).trimStart().startsWith("-----BEGIN CERTIFICATE-----") }, ::certificates)
+        add("font", "image", "ttf otf ttc otc", "font/ttf font/otf font/collection application/x-font-ttf application/x-font-opentype", 16 * 1024 * 1024,
+            { prefix -> prefix.size >= 4 && (prefix.sliceArray(0..3).contentEquals(byteArrayOf(0, 1, 0, 0)) || prefix.toString(Charsets.ISO_8859_1).startsWith("OTTO") || prefix.toString(Charsets.ISO_8859_1).startsWith("ttcf")) }, ::font)
+    }
+    private fun bytes(source: PreviewRegistry.Source, request: PreviewContent.Request): ByteArray {
+        request.check()
+        if (source.size > source.byteLimit || request.inputTruncated) throw IOException("This file exceeds the ${source.byteLimit / (1024 * 1024)} MiB preview limit.")
+        val bytes = source.readPrefix(source.byteLimit + 1, request)
+        if (bytes.size > source.byteLimit) throw IOException("This file exceeds its preview limit.")
+        request.check(); return bytes
+    }
+    private fun result(document: StructuredDocument, truncated: Boolean = false): PreviewContent {
+        var remaining = TEXT_LIMIT
+        var partial = truncated
+        fun clip(value: String, limit: Int = TEXT_LIMIT): String {
+            val take = minOf(remaining, limit, value.length)
+            if (take < value.length) partial = true
+            remaining -= take
+            return value.take(take)
+        }
+        val title = clip(document.title, 512)
+        val sections = buildList {
+            for (section in document.sections) {
+                if (remaining == 0) { partial = true; break }
+                val heading = clip(section.title, 1024)
+                val fields = buildList {
+                    for ((label, value) in section.fields) {
+                        if (remaining == 0) { partial = true; break }
+                        add(clip(label, 128) to clip(value, 16_384))
+                    }
+                }
+                add(DocumentSection(heading, fields, clip(section.text)))
+            }
+        }
+        val body = clip(document.body)
+        val bounded = document.copy(title = title, sections = sections, body = body,
+            notice = if (partial) "Preview excerpt" else document.notice)
+        return PreviewContent().also {
+        it.kind = "document"; it.attachment = bounded
+        it.text = buildString {
+            appendLine(bounded.title)
+            if (bounded.notice.isNotEmpty()) appendLine(bounded.notice)
+            bounded.sections.forEach { section -> appendLine(section.title); section.fields.forEach { field -> appendLine("${field.first}: ${field.second}") }; appendLine(section.text) }
+            append(bounded.body)
+        }.take(PreviewContent.TEXT_LIMIT)
+        }
+    }
+    private fun clean(value: String?) = value.orEmpty().replace('\u0000', '\ufffd')
+    private fun contacts(source: PreviewRegistry.Source, request: PreviewContent.Request): PreviewContent {
+        val sections = ArrayList<DocumentSection>()
+        var truncated = false
+        VCardReader(ByteArrayInputStream(bytes(source, request))).use { reader ->
+            while (sections.size < 100) {
+                request.check()
+                val card = reader.readNext() ?: break
+                if (card.telephoneNumbers.size > 32 || card.emails.size > 32 || card.titles.size > 8 ||
+                    card.urls.size > 16 || card.addresses.size > 8 || card.notes.size > 4) truncated = true
+                val name = card.formattedName?.value ?: card.structuredName?.let { listOfNotNull(it.given, it.family).joinToString(" ") } ?: "Contact"
+                val fields = buildList<Pair<String, String>> {
+                    card.telephoneNumbers.take(32).forEach { add("Phone" to clean(it.text ?: it.uri?.toString())) }
+                    card.emails.take(32).forEach { add("Email" to clean(it.value)) }
+                    card.organization?.let { add("Organization" to clean(it.values.joinToString(" · "))) }
+                    card.titles.take(8).forEach { add("Title" to clean(it.value)) }
+                    card.urls.take(16).forEach { add("Website" to clean(it.value)) }
+                    card.addresses.take(8).forEach { address -> add("Address" to clean(listOfNotNull(address.streetAddress, address.locality, address.region, address.postalCode, address.country).filter(String::isNotEmpty).joinToString(", "))) }
+                }
+                sections += DocumentSection(clean(name), fields, card.notes.take(4).joinToString("\n") { clean(it.value) })
+            }
+            request.check()
+            truncated = reader.readNext() != null || truncated
+        }
+        if (sections.isEmpty()) throw IOException("No contacts found in this file.")
+        return result(StructuredDocument(source.name, "Contacts", sections), truncated)
+    }
+    private fun calendar(source: PreviewRegistry.Source, request: PreviewContent.Request): PreviewContent {
+        val sections = ArrayList<DocumentSection>()
+        var truncated = false
+        ICalReader(ByteArrayInputStream(bytes(source, request))).use { reader ->
+            var calendars = 0
+            var exhausted = false
+            while (calendars++ < 16 && sections.size < 100) {
+                request.check()
+                val calendar = reader.readNext()
+                if (calendar == null) { exhausted = true; break }
+                fun date(property: biweekly.property.DateOrDateTimeProperty?): String? {
+                    val value = property?.value ?: return null
+                    val raw = value.rawComponents
+                    val display = raw?.toString(value.hasTime(), true) ?: java.text.SimpleDateFormat(if (value.hasTime()) "yyyy-MM-dd HH:mm:ss" else "yyyy-MM-dd", Locale.ROOT).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(value)
+                    if (!value.hasTime()) return "$display · all day"
+                    val zone = if (calendar.timezoneInfo.isFloating(property)) "local time" else calendar.timezoneInfo.getTimezone(property)?.timeZone?.id ?: "UTC"
+                    return "$display · $zone"
+                }
+                val remaining = 100 - sections.size
+                calendar.events.take(remaining).forEach { event ->
+                    request.check()
+                    val fields = buildList<Pair<String, String>> {
+                        date(event.dateStart)?.let { add("Starts" to it) }
+                        date(event.dateEnd)?.let { add((if (event.dateEnd.value.hasTime()) "Ends" else "Ends (exclusive)") to it) }
+                        event.location?.value?.let { add("Location" to clean(it)) }
+                        event.organizer?.email?.let { add("Organizer" to clean(it)) }
+                        event.recurrenceRule?.value?.let { add("Repeats" to it.toString()) }
+                        event.status?.value?.let { add("Status" to clean(it)) }
+                    }
+                    sections += DocumentSection(clean(event.summary?.value).ifEmpty { "Event" }, fields, clean(event.description?.value))
+                }
+                if (calendar.events.size > remaining) truncated = true
+            }
+            request.check()
+            if (!exhausted && reader.readNext() != null) truncated = true
+        }
+        if (sections.isEmpty()) throw IOException("No calendar events found in this file.")
+        return result(StructuredDocument(source.name, "Calendar", sections), truncated)
+    }
+    private fun certificates(source: PreviewRegistry.Source, request: PreviewContent.Request): PreviewContent {
+        val raw = bytes(source, request)
+        if (raw.toString(Charsets.US_ASCII).contains("PRIVATE KEY-----")) return result(StructuredDocument(source.name, "Private key", emptyList(), "Private key contents are available in source view."))
+        val certificates = CertificateFactory.getInstance("X.509").generateCertificates(ByteArrayInputStream(raw)).filterIsInstance<X509Certificate>()
+        request.check()
+        if (certificates.isEmpty()) throw IOException("No X.509 certificates found.")
+        val sections = certificates.take(32).map { certificate ->
+            request.check()
+            DocumentSection(certificate.subjectX500Principal.name, listOf(
+                "Issuer" to certificate.issuerX500Principal.name,
+                "Valid from" to certificate.notBefore.toString(), "Valid until" to certificate.notAfter.toString(),
+                "Serial" to certificate.serialNumber.toString(16), "Signature" to certificate.sigAlgName,
+                "Public key" to certificate.publicKey.algorithm,
+                "SHA-256" to MessageDigest.getInstance("SHA-256").digest(certificate.encoded).joinToString(":") { "%02X".format(it.toInt() and 255) }))
+        }
+        return result(StructuredDocument(source.name, "Certificate details", sections), certificates.size > 32)
+    }
+    private fun font(source: PreviewRegistry.Source, request: PreviewContent.Request): PreviewContent {
+        request.check()
+        if (source.size > source.byteLimit || request.inputTruncated) throw IOException("Font exceeds the preview limit.")
+        val typeface = try {
+            Typeface.Builder(source.descriptor.fileDescriptor).build()
+        } catch (failure: RuntimeException) {
+            request.check()
+            throw IOException("This font could not be opened.", failure)
+        } ?: throw IOException("This font could not be opened.")
+        request.check()
+        val bitmap = Bitmap.createBitmap(1200, 1400, Bitmap.Config.ARGB_8888)
+        try {
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.rgb(247, 245, 240))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(24, 25, 28); this.typeface = typeface }
+        var y = 130f
+        for ((size, lines) in listOf(96f to listOf("Aa Bb Cc", "0123456789"), 52f to listOf("The quick brown fox", "jumps over the lazy dog."),
+            32f to listOf("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "! @ # $ % & * ( ) { } [ ]", "Sphinx of black quartz, judge my vow."))) {
+            paint.textSize = size
+            lines.forEach { line -> request.check(); canvas.drawText(line, 60f, y, paint); y += size * 1.5f }
+            y += 40
+        }
+        request.check()
+        val specimen = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            ?: throw IOException("Unable to retain the font preview.")
+        bitmap.recycle()
+        return PreviewContent().also { it.kind = "image"; it.bitmap = specimen; it.details = "Font specimen · ${source.name}" }
+        } catch (failure: Exception) {
+            bitmap.recycle()
+            throw failure
+        }
+    }
+}

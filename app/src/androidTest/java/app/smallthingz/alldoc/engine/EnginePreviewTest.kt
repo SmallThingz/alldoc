@@ -55,6 +55,35 @@ class EnginePreviewTest {
         checkIwork("key", "application/vnd.apple.keynote", "QuickLook/Thumbnail.jpg", image(Bitmap.CompressFormat.JPEG), false)
     }
 
+    @Test fun iworkWithoutSavedPreviewWarnsAndKeepsIwaPayloadOutOfExports() {
+        val source = File.createTempFile("iwork-no-preview-", ".pages", context.cacheDir)
+        val marker = "Visible-looking words inside the IWA member"
+        val signal = CancellationSignal()
+        try {
+            ZipOutputStream(source.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("Index/Document.iwa"))
+                zip.write(marker.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
+            DocumentEngine.open(context, descriptor, "Absent preview.pages", "application/vnd.apple.pages", signal).use { session ->
+                assertEquals("EMBEDDED_PREVIEW_ONLY", session.info.fidelity)
+                val notice = "no supported embedded preview"
+                assertTrue(session.info.warnings.any { notice in it })
+                assertFalse(marker in session.text(signal))
+                val json = JSONObject(session.json(signal))
+                assertEquals("EMBEDDED_PREVIEW_ONLY", json.getString("fidelity"))
+                val warnings = json.getJSONArray("warnings")
+                assertTrue((0 until warnings.length()).any { notice in warnings.getString(it) })
+                val sections = json.getJSONArray("sections")
+                for (index in 0 until sections.length()) {
+                    assertEquals(0, sections.getJSONObject(index).getJSONArray("blocks").length())
+                }
+                assertFalse(marker in json.toString())
+            }
+        } finally { source.delete() }
+    }
+
     private fun checkIwork(format: String, mime: String, previewPart: String, bytes: ByteArray, hasText: Boolean) {
         val source = File.createTempFile("iwork-preview-", ".zip", context.cacheDir)
         ZipOutputStream(source.outputStream()).use { zip ->
@@ -90,8 +119,7 @@ class EnginePreviewTest {
                     assertEquals(0, json.getJSONArray("sections").length())
                     try { session.text(CancellationSignal()); fail("JPEG preview claimed extracted text") }
                     catch (failure: IOException) {
-                        assertTrue(failure.message.orEmpty().contains("no extracted text"))
-                        assertTrue(failure.message.orEmpty().contains("OCR is not included"))
+                        assertEquals("Saved image preview has no extracted text.", failure.message)
                     }
                 }
                 val bitmap = session.renderPage(session.info.pageCount - 1, 96, ThemeSettings(ReadingMode.ORIGINAL), CancellationSignal())

@@ -1,0 +1,64 @@
+--- a/html5ever/src/tokenizer/char_ref/mod.rs
++++ b/html5ever/src/tokenizer/char_ref/mod.rs
+@@ -16,6 +16,8 @@
+ use std::borrow::Cow::{self, Borrowed};
+ use std::char::from_u32;
+ 
++mod named_index;
++
+ //§ tokenizing-character-references
+ pub(super) struct CharRef {
+     /// The resulting character(s)
+@@ -51,6 +53,7 @@
+     hex_marker: Option<char>,
+ 
+     name_buf_opt: Option<StrTendril>,
++    name_state: u16,
+     name_match: Option<(u32, u32)>,
+     name_len: usize,
+ }
+@@ -72,6 +75,7 @@
+             seen_digit: false,
+             hex_marker: None,
+             name_buf_opt: None,
++            name_state: 0,
+             name_match: None,
+             name_len: 0,
+         }
+@@ -265,9 +269,9 @@
+         };
+         tokenizer.discard_char(input);
+         self.name_buf_mut().push_char(c);
+-        match data::NAMED_ENTITIES.get(&self.name_buf()[..]) {
++        match named_index::advance(&mut self.name_state, c) {
+             // We have either a full match or a prefix of one.
+-            Some(&m) => {
++            Some(m) => {
+                 if m.0 != 0 {
+                     // We have a full match, but there might be a longer one to come.
+                     self.name_match = Some(m);
+--- /dev/null
++++ b/html5ever/src/tokenizer/char_ref/named_index.rs
+@@ -0,0 +1,22 @@
++// The generated tables use breadth-first state numbers. Each set bit owns one
++// child in symbol order. A zero output denotes a valid, nonterminal prefix.
++mod tables {
++    include!("named_tables.rs");
++}
++
++pub(super) fn advance(state: &mut u16, c: char) -> Option<(u32, u32)> {
++    let symbol = *tables::SYMBOLS.get(c as usize)?;
++    if symbol == u8::MAX {
++        return None;
++    }
++    let bit = 1u64 << symbol;
++    let (first_child, mask_id, _) = tables::STATES[usize::from(*state)];
++    let mask = tables::MASKS[usize::from(mask_id)];
++    if mask & bit == 0 {
++        return None;
++    }
++    let rank = (mask & (bit - 1)).count_ones() as u16;
++    *state = first_child + rank;
++    let (_, _, output_id) = tables::STATES[usize::from(*state)];
++    Some(tables::OUTPUTS[usize::from(output_id)])
++}

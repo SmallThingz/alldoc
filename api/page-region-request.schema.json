@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AllDoc protocol 4 PAGE region PNG request",
+  "description": "Requires ready supportsPageRegions=true. Rectangle coordinates are finite normalized original unrotated full-page coordinates: left < right and top < bottom. Exact width*height must not exceed 2,000,000 (wide arithmetic). The caller preserves physical page aspect when choosing output dimensions; both axes map to the requested output without padding. Cross-field bounds are checked by the service. No full-page substitute is returned.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "requestId",
+    "page",
+    "left",
+    "top",
+    "right",
+    "bottom",
+    "width",
+    "height",
+    "theme",
+    "imageTreatment"
+  ],
+  "properties": {
+    "requestId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "page": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "left": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "top": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "right": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "bottom": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2048
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2048
+    },
+    "theme": {
+      "enum": [
+        "original",
+        "adaptive",
+        "adaptive_light",
+        "system",
+        "sepia",
+        "high_contrast",
+        "invert"
+      ]
+    },
+    "imageTreatment": {
+      "enum": [
+        "auto",
+        "keep",
+        "all"
+      ]
+    }
+  }
+}

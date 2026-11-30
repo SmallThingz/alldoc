@@ -14,6 +14,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.smallthingz.alldoc.fonts.DocumentFontStores
 import app.smallthingz.alldoc.sources.DocumentSources
 import app.smallthingz.alldoc.state.CopySettings
 import app.smallthingz.alldoc.state.DocumentMetadata
@@ -22,9 +23,11 @@ import app.smallthingz.alldoc.state.LibraryCatalog
 import app.smallthingz.alldoc.state.TextPosition
 import app.smallthingz.alldoc.state.ViewportState
 import app.smallthingz.alldoc.theme.ReadingMode
+import app.smallthingz.alldoc.theme.ImageTreatment
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import app.smallthingz.alldoc.sources.TransientDocument
 import java.security.MessageDigest
 import java.util.UUID
@@ -43,9 +46,13 @@ class ReaderPersistenceTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private fun main(action: () -> Unit) = instrumentation.runOnMainSync { action() }
 
-    internal inner class Fixture : Closeable {
+    internal inner class Fixture(
+        storeClock: () -> Long = System::currentTimeMillis,
+        private val pdfPaperGrainQualified: Boolean = app.smallthingz.alldoc.BuildConfig.PDF_PAPER_GRAIN_QUALIFIED,
+        storeContext: (ScopedContext) -> Context = { it },
+    ) : Closeable {
         val context = ScopedContext(instrumentation.targetContext)
-        val store = DocumentStore(context)
+        val store = DocumentStore(storeContext(context), clock = storeClock)
         val sources = DocumentSources(context)
         val application = object : Application() { init { attachBaseContext(context) } }
         private var owner: ViewModelStore? = null
@@ -55,7 +62,7 @@ class ReaderPersistenceTest {
             stop()
             beforeCreate()
             main {
-                current = ReaderModel(application, store, sources)
+                current = ReaderModel(application, store, sources, pdfPaperGrainQualified)
                 reader.setRenderWidth(width)
                 owner = ViewModelStore().also { it.put("reader", reader) }
                 onCreate(reader)
@@ -87,14 +94,14 @@ class ReaderPersistenceTest {
             val hash = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
             val token = UUID.randomUUID().toString()
             val directory = File(context.filesDir, "imports").apply { mkdirs() }
-            val file = File(directory, "Retained-$token.html").apply { writeBytes(bytes) }
+            val file = File(directory, "Retained-$token.fb2").apply { writeBytes(bytes) }
             val uri = Uri.fromFile(file)
             SQLiteDatabase.openDatabase(context.getDatabasePath("imports.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use { database ->
                 database.execSQL("INSERT INTO copies(hash,name,mime,bytes,uri,target,token,pending,owner,touched) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    arrayOf<Any?>(hash, "Retained.html", "text/html", bytes.size, uri.toString(), "private", token, 0,
+                    arrayOf<Any?>(hash, "Retained.fb2", "application/x-fictionbook+xml", bytes.size, uri.toString(), "private", token, 0,
                         android.os.Process.myPid(), System.currentTimeMillis()))
             }
-            if (publishState) store.open(hash, DocumentMetadata("Retained.html", "text/html", bytes.size.toLong(),
+            if (publishState) store.open(hash, DocumentMetadata("Retained.fb2", "application/x-fictionbook+xml", bytes.size.toLong(),
                 original?.let { Uri.fromFile(it).toString() }, uri.toString()))
             return hash to uri
         }
@@ -121,11 +128,196 @@ class ReaderPersistenceTest {
         }
     }
 
+    @Test fun unavailableStartupHistoryAndCopySettingsRetryOnForegroundAndExplicitRefresh() {
+        for (foregroundRetry in listOf(false, true)) {
+            val unavailable = java.util.concurrent.atomic.AtomicBoolean()
+            val failedOpens = java.util.concurrent.atomic.AtomicInteger()
+            Fixture { scoped -> object : ContextWrapper(scoped) {
+                override fun getApplicationContext(): Context = this
+                override fun getDatabasePath(name: String): File {
+                    if (unavailable.get()) {
+                        failedOpens.incrementAndGet()
+                        throw android.database.sqlite.SQLiteCantOpenDatabaseException("Fixture history temporarily unavailable")
+                    }
+                    return scoped.getDatabasePath(name)
+                }
+            } }.use { fixture ->
+                val body = "History survives a temporary read failure " + UUID.randomUUID()
+                val original = File(fixture.context.root, "recover-history.md").apply { writeText(body) }
+                val hash = MessageDigest.getInstance("SHA-256").digest(original.readBytes()).toHexString()
+                val storedSettings = CopySettings(enabled = false, maxBytes = 32L * 1024 * 1024, maxCount = 17)
+                fixture.store.saveCopySettings(storedSettings)
+                val before = fixture.store.open(hash, DocumentMetadata(original.name, "text/markdown", original.length(),
+                    sourceUri = Uri.fromFile(original).toString()))
+                fixture.store.close() // Require the next real SQLite helper access to use the controlled context.
+                unavailable.set(true)
+                fixture.launch()
+                fixture.await { !it.recentLoading && it.compoundSettingsReady && failedOpens.get() > 0 }
+                fixture.act { assertTrue(it.recentDocuments.isEmpty()) }
+                val firstFailure = failedOpens.get()
+                // A failed explicit retry settles without declaring successful hydration.
+                fixture.act { it.refreshRecentDocuments() }
+                fixture.await { !it.recentLoading && failedOpens.get() > firstFailure }
+                unavailable.set(false)
+                fixture.act {
+                    if (foregroundRetry) { it.setAppVisible(false); it.setAppVisible(true) }
+                    else it.refreshRecentDocuments()
+                }
+                fixture.await { !it.recentLoading && !it.storageBusy && it.recentDocuments.singleOrNull()?.hash == hash }
+                fixture.act { assertEquals("The Settings UI must recover the stored disabled policy", storedSettings, it.copySettings) }
+                assertEquals("Hydration must not reopen/promote or rewrite saved reading state", before, fixture.store.get(hash))
+                assertEquals(body, original.readText())
+                assertEquals(storedSettings, fixture.store.copySettings())
+                // If both a later write and its recovery read fail, use the hydrated durable
+                // baseline rather than the constructor's enabled defaults.
+                fixture.stateBarrier()
+                fixture.store.close()
+                unavailable.set(true)
+                fixture.act { it.updateCopySettings(it.copySettings.copy(maxCount = 19)) }
+                fixture.stateBarrier()
+                fixture.await { it.copySettings == storedSettings }
+                unavailable.set(false)
+                fixture.act { it.updateCopySettings(it.copySettings.copy(maxCount = 19)) }
+                fixture.stateBarrier()
+                fixture.await { !it.storageBusy && it.copySettings == storedSettings.copy(maxCount = 19) }
+                assertEquals("Editing another field must preserve recovered disabled retention", storedSettings.copy(maxCount = 19), fixture.store.copySettings())
+            }
+        }
+    }
+
+    @Test fun hydrationCannotReplaceCopySettingsEditedWhileTheRetryReadIsPending() {
+        val unavailable = java.util.concurrent.atomic.AtomicBoolean()
+        val pause = java.util.concurrent.atomic.AtomicBoolean()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val stored = CopySettings(enabled = false, maxBytes = 32L * 1024 * 1024, maxCount = 17)
+        val edited = stored.copy(maxCount = 23)
+        try {
+            Fixture { scoped -> object : ContextWrapper(scoped) {
+                override fun getApplicationContext(): Context = this
+                override fun getDatabasePath(name: String): File {
+                    if (unavailable.get()) throw android.database.sqlite.SQLiteCantOpenDatabaseException("Fixture startup read unavailable")
+                    if (pause.compareAndSet(true, false)) {
+                        entered.countDown()
+                        check(release.await(15, TimeUnit.SECONDS)) { "Fixture did not release the selected history read" }
+                    }
+                    return scoped.getDatabasePath(name)
+                }
+            } }.use { fixture ->
+                fixture.store.saveCopySettings(stored)
+                fixture.store.close()
+                unavailable.set(true)
+                fixture.launch()
+                fixture.await { it.compoundSettingsReady && !it.recentLoading }
+                unavailable.set(false)
+                pause.set(true)
+                fixture.act { it.refreshRecentDocuments() }
+                try {
+                    assertTrue("Retry must reach the controlled database boundary", entered.await(15, TimeUnit.SECONDS))
+                    fixture.act {
+                        it.updateCopySettings(edited)
+                        assertEquals(edited, it.copySettings)
+                    }
+                } finally { release.countDown() }
+                fixture.stateBarrier()
+                fixture.await { !it.recentLoading && !it.storageBusy }
+                fixture.act { assertEquals("A late hydration reply must not overwrite newer user edits", edited, it.copySettings) }
+                assertEquals(edited, fixture.store.copySettings())
+            }
+        } finally { release.countDown() }
+    }
+
+    @Test fun startupHydrationRecoversReadableComponentsWhileTheOtherTableIsUnavailable() {
+        for (unavailableTable in listOf("documents", "settings")) Fixture().use { fixture ->
+            val original = File(fixture.context.root, "partial-history.md").apply {
+                writeText("Independent startup recovery " + UUID.randomUUID())
+            }
+            val originalBytes = original.readBytes()
+            val hash = MessageDigest.getInstance("SHA-256").digest(originalBytes).toHexString()
+            val storedSettings = CopySettings(enabled = false, maxBytes = 32L * 1024 * 1024, maxCount = 17)
+            fixture.store.saveCopySettings(storedSettings)
+            val before = fixture.store.open(hash, DocumentMetadata(original.name, "text/markdown", original.length(),
+                sourceUri = Uri.fromFile(original).toString()))
+            fixture.store.close()
+            val heldTable = "fixture_held_" + unavailableTable
+            fun rename(from: String, to: String) {
+                SQLiteDatabase.openDatabase(fixture.context.getDatabasePath("documents.db").path, null,
+                    SQLiteDatabase.OPEN_READWRITE).use { database ->
+                    database.execSQL("ALTER TABLE " + from + " RENAME TO " + to)
+                }
+            }
+            rename(unavailableTable, heldTable)
+            var primary: Throwable? = null
+            try {
+                fixture.launch()
+                fixture.await { it.compoundSettingsReady && !it.recentLoading }
+                fixture.act { it.refreshRecentDocuments() }
+                fixture.await {
+                    !it.recentLoading && !it.storageBusy &&
+                        if (unavailableTable == "documents") it.copySettings == storedSettings
+                        else it.recentDocuments.singleOrNull()?.hash == hash
+                }
+                fixture.act {
+                    if (unavailableTable == "documents") {
+                        assertEquals("Readable copy policy must publish despite failed history", storedSettings, it.copySettings)
+                        assertTrue(it.recentDocuments.isEmpty())
+                    } else {
+                        assertEquals("Readable history must publish despite failed copy settings", hash, it.recentDocuments.single().hash)
+                        assertNotEquals(storedSettings, it.copySettings)
+                    }
+                    it.refreshRecentDocuments()
+                }
+                fixture.await { !it.recentLoading && !it.storageBusy }
+                fixture.act {
+                    if (unavailableTable == "documents") assertEquals(storedSettings, it.copySettings)
+                    else assertEquals("A second failed settings retry must retain visible history", hash, it.recentDocuments.single().hash)
+                }
+            } catch (failure: Throwable) { primary = failure; throw failure }
+            finally {
+                try {
+                    try { fixture.stateBarrier() } finally { rename(heldTable, unavailableTable) }
+                } catch (cleanup: Throwable) { primary?.addSuppressed(cleanup) ?: throw cleanup }
+            }
+            fixture.act { it.refreshRecentDocuments() }
+            fixture.await {
+                !it.recentLoading && !it.storageBusy && it.copySettings == storedSettings &&
+                    it.recentDocuments.singleOrNull()?.hash == hash
+            }
+            assertEquals("Partial-read recovery must preserve the complete history row", before, fixture.store.get(hash))
+            assertEquals(storedSettings, fixture.store.copySettings())
+            assertArrayEquals(originalBytes, original.readBytes())
+        }
+    }
+
+    @Test fun successfullyEmptyHistoryDoesNotRehydrateDuringVisibilityRefreshes() {
+        val opens = java.util.concurrent.atomic.AtomicInteger()
+        Fixture { scoped -> object : ContextWrapper(scoped) {
+            override fun getApplicationContext(): Context = this
+            override fun getDatabasePath(name: String): File {
+                opens.incrementAndGet()
+                return scoped.getDatabasePath(name)
+            }
+        } }.use { fixture ->
+            fixture.store.saveCopySettings(CopySettings(enabled = false))
+            fixture.launch()
+            fixture.await { it.compoundSettingsReady && !it.recentLoading && !it.storageBusy }
+            fixture.stateBarrier()
+            fixture.store.close()
+            val hydrated = opens.get()
+            fixture.act { it.refreshRecentDocuments() }
+            fixture.await { !it.recentLoading }
+            fixture.act { it.setAppVisible(false); it.setAppVisible(true) }
+            fixture.await { !it.recentLoading }
+            assertEquals("Successful empty history must not reopen the database for visibility-only refreshes", hydrated, opens.get())
+            fixture.act { assertTrue(it.recentDocuments.isEmpty()) }
+        }
+    }
+
     @Test fun savedTextViewRestoresWithoutDiscardingItsTextAnchor() = Fixture().use { fixture ->
-        val file = File(fixture.context.root, "legacy.html").apply { writeText("<html><body>Legacy text " + UUID.randomUUID() + "</body></html>") }
+        val file = File(fixture.context.root, "legacy.fb2").apply { writeText("<FictionBook><body><section><p>Legacy text " + UUID.randomUUID() + "</p></section></body></FictionBook>") }
         val hash = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toHexString()
         val anchor = TextPosition(7, .25f)
-        fixture.store.open(hash, DocumentMetadata(file.name, "text/html", file.length(), Uri.fromFile(file).toString()),
+        fixture.store.open(hash, DocumentMetadata(file.name, "application/x-fictionbook+xml", file.length(), Uri.fromFile(file).toString()),
             app.smallthingz.alldoc.state.DocumentState(mode = app.smallthingz.alldoc.state.DocumentViewMode.TEXT,
                 textPosition = anchor, horizontalPages = true, notesVisible = true))
         fixture.launch()
@@ -140,7 +332,7 @@ class ReaderPersistenceTest {
     @Test fun pageDirectionNotesAndFractionFollowContentAcrossAliasesAndProcessRecreation() = Fixture().use { fixture ->
         val first = File(fixture.context.root, "first.pdf").also { writeReaderPdf(it, pages = 8) }
         val alias = File(fixture.context.root, "alias.pdf").also { first.copyTo(it) }
-        val other = File(fixture.context.root, "other.html").apply { writeText("<html><body>Separate content " + UUID.randomUUID() + "</body></html>") }
+        val other = File(fixture.context.root, "other.fb2").apply { writeText("<FictionBook><body><section><p>Separate content " + UUID.randomUUID() + "</p></section></body></FictionBook>") }
         fixture.launch()
         fixture.act { it.open(Uri.fromFile(first)) }
         fixture.await { it.info != null && it.bitmap != null && !it.loading && !it.pageLoading }
@@ -186,6 +378,148 @@ class ReaderPersistenceTest {
             assertFalse(it.horizontalPages); assertFalse(it.notesVisible)
             assertEquals(3, it.page); assertEquals(.375f, it.pageFraction, 0f)
         }
+    }
+
+    @Test fun dismissCurrentHistoryPreservesLiveReaderAndSurvivesAutomaticRestoreUntilExplicitReopen() = Fixture().use { fixture ->
+        val original = File(fixture.context.root, "dismiss-current.pdf").also { writeReaderPdf(it, pages = 3) }
+        val originalBytes = original.readBytes()
+        fixture.store.saveCopySettings(CopySettings(enabled = false))
+        fixture.launch(width = 320)
+        fixture.act { it.open(Uri.fromFile(original)) }
+        fixture.await { it.info != null && it.bitmap != null && !it.loading &&
+            it.recentDocuments.any { saved -> saved.hash == it.documentHash } }
+        val pose = ViewportState(2f, .25f, .4f)
+        var hash = ""
+        var identity = 0L
+        var loadedNotes: Any? = null
+        fixture.act {
+            hash = requireNotNull(it.documentHash); identity = it.documentId
+            assertTrue(requireNotNull(it.info).supportsNotes)
+            assertTrue(it.readerVisible)
+            it.updateViewport(pose); it.setNotesVisible(true); it.loadNotes(identity); it.flushDocumentState()
+        }
+        // The foreground fixture keeps this live session open. loadNotes synchronously starts
+        // loading unless the same request is already loading or has successfully completed.
+        fixture.await { !it.notesLoading }
+        fixture.act {
+            assertEquals(identity, it.documentId)
+            assertTrue(it.readerVisible)
+            assertFalse("The real notes request must succeed before testing its preservation", it.notesLoadFailed)
+            loadedNotes = it.notes
+            assertTrue(it.showReader(false, identity))
+        }
+        fixture.stateBarrier()
+        val savedBefore = requireNotNull(fixture.store.get(hash))
+        assertTrue(savedBefore.state.notesVisible)
+        fixture.act { assertTrue(it.dismissRecent(it.recentDocuments.single { entry -> entry.hash == hash })) }
+        fixture.await { it.recentDismissPending.isEmpty() && it.recentUndo != null && !it.currentRecentVisible &&
+            it.recentDocuments.none { entry -> entry.hash == hash } }
+        lateinit var firstUndo: app.smallthingz.alldoc.state.RecentDismissal
+        fixture.act {
+            firstUndo = requireNotNull(it.recentUndo)
+            assertEquals(identity, it.documentId); assertEquals(hash, it.documentHash)
+            assertFalse(it.readerVisible); assertNotNull(it.info)
+            assertEquals(Uri.fromFile(original), it.source)
+            assertEquals(pose, it.viewport); assertTrue(it.notesVisible)
+            assertSame("History dismissal must not replace loaded notes", loadedNotes, it.notes)
+        }
+        val hidden = requireNotNull(fixture.store.get(hash))
+        assertFalse(hidden.recentVisible)
+        assertEquals(savedBefore.metadata, hidden.metadata)
+        assertEquals(savedBefore.state, hidden.state)
+        assertArrayEquals(originalBytes, original.readBytes())
+        assertEquals(1L, fixture.store.count())
+        fixture.act { it.undoRecentDismissal(firstUndo) }
+        fixture.await { it.recentDismissPending.isEmpty() && it.currentRecentVisible &&
+            it.recentDocuments.any { entry -> entry.hash == hash } }
+        assertTrue(fixture.store.get(hash)!!.recentVisible)
+        fixture.act {
+            val restoration = requireNotNull(it.recentUndoRestoration)
+            assertEquals(firstUndo, restoration.dismissal)
+            assertEquals(savedBefore.recentRevision, restoration.dismissal.previousRevision)
+            assertEquals(it.recentDocuments.single { entry -> entry.hash == hash }.recentRevision, restoration.restoredRevision)
+            assertTrue(it.consumeRecentUndoRestoration(restoration))
+            assertFalse("A consumed presentation event cannot replay", it.consumeRecentUndoRestoration(restoration))
+        }
+        fixture.act { assertTrue(it.dismissRecent(it.recentDocuments.single { entry -> entry.hash == hash })) }
+        fixture.await { it.recentDismissPending.isEmpty() && it.recentUndo != null && !it.currentRecentVisible }
+        lateinit var secondUndo: app.smallthingz.alldoc.state.RecentDismissal
+        fixture.act {
+            secondUndo = requireNotNull(it.recentUndo)
+            assertNotEquals(firstUndo.revision, secondUndo.revision)
+            // Resume the existing session, without an explicit file open or membership write.
+            assertTrue(it.showReader(true, identity))
+        }
+        assertEquals(hash, fixture.activeHash())
+        assertFalse(fixture.store.get(hash)!!.recentVisible)
+        fixture.launch(resume = true, width = 320)
+        fixture.await { it.documentHash == hash && it.info != null && it.bitmap != null && !it.loading && !it.recentLoading }
+        fixture.act {
+            assertTrue(it.readerVisible); assertFalse(it.currentRecentVisible)
+            assertNull("Automatic restore is not Undo", it.recentUndoRestoration)
+            assertTrue(it.recentDocuments.none { entry -> entry.hash == hash })
+            assertTrue(it.notesVisible); assertEquals(pose, it.viewport)
+            assertEquals(Uri.fromFile(original), it.source)
+        }
+        assertEquals(secondUndo.revision, fixture.store.get(hash)!!.recentRevision)
+        assertFalse(fixture.store.get(hash)!!.recentVisible)
+        assertArrayEquals(originalBytes, original.readBytes())
+        fixture.act { it.reopenDocument(hash) }
+        fixture.await { it.documentHash == hash && !it.loading && it.currentRecentVisible &&
+            it.recentDocuments.any { entry -> entry.hash == hash } }
+        val reopened = requireNotNull(fixture.store.get(hash))
+        assertTrue(reopened.recentRevision > secondUndo.revision)
+        fixture.act { it.undoRecentDismissal(secondUndo) }
+        fixture.stateBarrier()
+        assertFalse("The durable guard also rejects Undo after a newer explicit open", fixture.store.undoRecentDismissal(secondUndo))
+        assertEquals(reopened.recentRevision, fixture.store.get(hash)!!.recentRevision)
+        fixture.act {
+            assertTrue(it.currentRecentVisible); assertTrue(it.recentDocuments.any { entry -> entry.hash == hash })
+            assertNull("Explicit reopen and stale Undo must not publish a viewport restoration", it.recentUndoRestoration)
+        }
+        assertEquals(savedBefore.metadata, fixture.store.get(hash)!!.metadata)
+        assertEquals(savedBefore.state, fixture.store.get(hash)!!.state)
+        assertArrayEquals(originalBytes, original.readBytes())
+    }
+
+    @Test fun reopeningPdfFromRecentsDoesNotAcquireTheUnusedFontLease() = Fixture().use { fixture ->
+        val file = File(fixture.context.root, "reopen.pdf").also { writeReaderPdf(it, pages = 3) }
+        val uri = Uri.fromFile(file)
+        fixture.store.saveCopySettings(CopySettings(enabled = false))
+
+        val fontStore = DocumentFontStores.forApplication(fixture.context)
+        val generation = fontStore.verifiedGeneration {}
+        // A broken abandoned lease affects full acquisition, while the registry itself is readable.
+        val brokenLease = File(fixture.context.filesDir, "document-fonts/leases/${UUID.randomUUID()}/.lease")
+        assertTrue(brokenLease.mkdirs())
+        assertThrows(IOException::class.java) { fontStore.acquire {}.close() }
+        assertEquals(generation, fontStore.verifiedGeneration {})
+
+        fixture.launch(width = 720)
+        fixture.act { it.open(uri) }
+        fixture.await { it.info?.mimeType == "application/pdf" && it.bitmap != null && !it.loading }
+        lateinit var hash: String
+        var identity = 0L
+        fixture.act {
+            assertEquals(generation, it.documentFontGeneration)
+            hash = requireNotNull(it.documentHash)
+            identity = it.documentId
+            it.goToPage(1)
+            it.showReader(false)
+        }
+        fixture.stateBarrier()
+        assertEquals(1, fixture.store.get(hash)?.state?.page)
+
+        fixture.act { it.reopenDocument(hash) }
+        fixture.await { it.documentId != identity && it.documentHash == hash && it.bitmap != null && !it.loading }
+        fixture.act {
+            assertEquals("Reopened PDF must bind the same verified cover generation", generation, it.documentFontGeneration)
+            assertEquals(uri, it.source)
+            assertEquals("Reopened PDF must restore the saved page", 1, it.page)
+            assertTrue(it.readerVisible)
+            assertFalse(it.notice.orEmpty().contains("Installed fonts are unavailable"))
+        }
+        assertTrue("PDF admission must leave the lease-only path untouched", brokenLease.isDirectory)
     }
 
     @Test fun deletedWarmDocumentStopsFeaturingButKeepsItsSessionAndRecoversAtANewAlias() = Fixture().use { fixture ->
@@ -265,16 +599,61 @@ class ReaderPersistenceTest {
         assertEquals(state, fixture.store.get(hash)!!.state)
     }
 
+    @Test fun indexedRecoveryRestoresSavedPdfPageAndTextMode() = Fixture().use { fixture ->
+        fixture.store.saveCopySettings(CopySettings(enabled = false))
+        fun indexedAlias(file: File, mime: String, state: app.smallthingz.alldoc.state.DocumentState): String {
+            val hash = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toHexString()
+            val missing = File(fixture.context.cacheDir, "missing-${file.name}")
+            fixture.store.open(hash, DocumentMetadata(file.name, mime, file.length(),
+                sourceUri = Uri.fromFile(missing).toString()), state)
+            LibraryCatalog(fixture.context).use { catalog ->
+                val entry = requireNotNull(catalog.discover(app.smallthingz.alldoc.state.LibraryFile(
+                    Uri.fromFile(file).toString(), file.name, mime, file.length(), 0)))
+                catalog.resolve(entry, hash)
+            }
+            return hash
+        }
+
+        val pdf = File(fixture.context.root, "indexed-alias.pdf").also { writeReaderPdf(it, pages = 3) }
+        val pdfState = app.smallthingz.alldoc.state.DocumentState(page = 1, pageFraction = .25f,
+            appearance = ThemeSettings(ReadingMode.ORIGINAL))
+        val pdfHash = indexedAlias(pdf, "application/pdf", pdfState)
+        val textFile = File(fixture.context.root, "indexed-alias.md").apply {
+            writeText("# Indexed recovery\n\nThe saved text view still works.")
+        }
+        val textPosition = TextPosition(0, .25f)
+        val textState = app.smallthingz.alldoc.state.DocumentState(
+            mode = app.smallthingz.alldoc.state.DocumentViewMode.TEXT, textPosition = textPosition)
+        val textHash = indexedAlias(textFile, "text/markdown", textState)
+
+        fixture.launch()
+        fixture.act { it.reopenDocument(pdfHash) }
+        fixture.await { it.documentHash == pdfHash && it.bitmap != null && !it.loading }
+        fixture.act {
+            assertEquals(Uri.fromFile(pdf), it.source)
+            assertEquals(1, it.page)
+            assertEquals(.25f, it.pageFraction, 0f)
+            assertFalse(it.textMode)
+            it.reopenDocument(textHash)
+        }
+        fixture.await { it.documentHash == textHash && it.text != null && !it.loading && !it.textLoading }
+        fixture.act {
+            assertEquals(Uri.fromFile(textFile), it.source)
+            assertTrue(it.textMode)
+            assertEquals(textPosition, it.textPosition)
+            assertTrue(requireNotNull(it.text).contains("The saved text view still works."))
+        }
+    }
+
     @Test fun recentPreviewsStayBoundedAndIgnoreUnrelatedPublications() = Fixture().use { fixture ->
         val hashes = (1..30).map { it.toString(16).padStart(64, '0') }
         val allowed = hashes.takeLast(6).toSet()
-        val folder = File(fixture.context.cacheDir, "previews-v8").apply { check(mkdirs()) }
+        val folder = File(fixture.context.cacheDir, DocumentPreviews.RECENT_CACHE_DIRECTORY).apply { check(mkdirs()) }
         val source = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
         val available = File(fixture.context.cacheDir, "preview-history.pdf").apply { writeText("Stored preview fixture") }
         try {
             hashes.forEachIndexed { index, hash ->
                 source.eraseColor(Color.rgb(index * 7 % 256, index * 11 % 256, index * 17 % 256))
-                DocumentPreviews.write(folder, File(folder, "$hash.png"), source)
                 val metadata = when (index) {
                     0 -> DocumentMetadata("Recent.PDF", null, 1)
                     1 -> DocumentMetadata("No extension", " \tAPPLICATION/PDF ; charset=utf-8", 1)
@@ -283,6 +662,8 @@ class ReaderPersistenceTest {
                     4 -> DocumentMetadata("Historical.PDF", "text/plain", 1)
                     else -> DocumentMetadata("Recent-$index.pdf", "application/pdf", 1)
                 }
+                val cacheKey = DocumentPreviews.key(hash, metadata.mimeType)
+                if (cacheKey.isNotEmpty()) DocumentPreviews.write(folder, File(folder, "$cacheKey.png"), source, fontDependency = PreviewFontDependency.NONE)
                 fixture.store.open(hash, metadata.copy(sourceUri = Uri.fromFile(available).toString()))
             }
         } finally { source.recycle() }
@@ -303,7 +684,10 @@ class ReaderPersistenceTest {
         fixture.await { it.recentDocuments.map { row -> row.hash }.toSet() == hashes.toSet() }
         assertEquals((hashes.size + removed.size).toLong(), fixture.store.count())
         assertEquals(preserved, fixture.store.get(removed.first()))
-        fixture.act { reader -> hashes.forEach(reader::requestRecentPreview) }
+        fixture.act { reader ->
+            reader.setRecentPreviewsVisible(reader.recentDocuments.filter { it.hash in allowed }, allowed.toList())
+            hashes.forEach(reader::requestRecentPreview)
+        }
         fixture.await { it.recentPreviews.keys == allowed }
         var published = emptyMap<String, Bitmap>()
         fixture.act { reader ->
@@ -320,22 +704,140 @@ class ReaderPersistenceTest {
         fixture.act { reader ->
             // A completed old-document save can arrive after that hash leaves Home's allowed set.
             val field = ReaderModel::class.java.getDeclaredField("previews\$delegate").apply { isAccessible = true }
-            ((field.get(reader) as Lazy<*>).value as DocumentPreviews).saveText(lateHash, "Late former document")
+            ((field.get(reader) as Lazy<*>).value as DocumentPreviews).saveText(DocumentPreviews.key(lateHash, "application/pdf"), "Late former document", fontDependency = PreviewFontDependency.NONE)
         }
         val drained = java.util.concurrent.CountDownLatch(1)
         DocumentPreviews({ File(fixture.context.root, "preview-barrier") }) { _, image, _ ->
             image.recycle(); drained.countDown()
         }.use { barrier ->
-            barrier.saveText("e".repeat(64), "Worker barrier")
+            barrier.saveText(DocumentPreviews.key("e".repeat(64), "text/plain"), "Worker barrier", fontDependency = PreviewFontDependency.NONE)
             assertTrue("The late preview worker must finish", drained.await(5, TimeUnit.SECONDS))
         }
-        assertTrue("The late result must pass through the actual cache worker", File(folder, "$lateHash.png").isFile)
+        assertTrue("The late result must pass through the actual cache worker", File(folder, "${DocumentPreviews.key(lateHash, "application/pdf")}.png").isFile)
         fixture.act { reader ->
             assertEquals("An unrelated result must not evict Home previews", allowed, reader.recentPreviews.keys)
+            val field = ReaderModel::class.java.getDeclaredField("previews\$delegate").apply { isAccessible = true }
+            val cache = (field.get(reader) as Lazy<*>).value as DocumentPreviews
+            assertNotNull("The drained outside-window request is warm before this admission check", cache.cached(DocumentPreviews.key(hashes[5], "application/pdf")))
+            hashes.forEach(reader::requestRecentPreview)
+            assertEquals("Warm requests outside the painted window stay cache-only", allowed, reader.recentPreviews.keys)
             published.forEach { (hash, image) ->
                 assertSame(image, reader.recentPreviews[hash])
                 assertFalse("Published thumbnails remain usable", image.isRecycled)
             }
+        }
+    }
+
+    @Test fun foregroundReplaysOnlyPaintedRecentDemandIncludingCurrentWithoutHistory() {
+        for (storedRow in listOf(false, true)) Fixture().use { fixture ->
+            val file = File(fixture.context.root, "foreground-cover.pdf").also { writeReaderPdf(it) }
+            fixture.launch(width = 0, onCreate = { it.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)) })
+            fixture.await { it.compoundSettingsReady }
+            fixture.act { it.open(Uri.fromFile(file)) }
+            fixture.await { it.info != null && !it.loading && it.documentHash != null }
+            val hash = requireNotNull(fixture.reader.documentHash)
+            fixture.await { it.recentDocuments.any { row -> row.hash == hash } }
+            val folder = File(fixture.context.cacheDir, DocumentPreviews.RECENT_CACHE_DIRECTORY).apply { mkdirs() }
+            val cover = File(folder, "${DocumentPreviews.key(hash, "application/pdf")}.png")
+            val source = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
+            try { DocumentPreviews.write(folder, cover, source, fontDependency = PreviewFontDependency.NONE) } finally { source.recycle() }
+            val original = cover.readBytes()
+            fun awaitPreviewWorker() {
+                val drained = java.util.concurrent.CountDownLatch(1)
+                DocumentPreviews({ File(fixture.context.root, "foreground-preview-barrier") }) { _, image, _ ->
+                    image.recycle(); drained.countDown()
+                }.use { barrier ->
+                    barrier.saveText(DocumentPreviews.key("e".repeat(64), "text/plain"), "Barrier", fontDependency = PreviewFontDependency.NONE)
+                    assertTrue("The shared preview worker must finish", drained.await(5, TimeUnit.SECONDS))
+                }
+            }
+            fun drainPreviews() {
+                awaitPreviewWorker()
+                fixture.act { /* Drain preceding main-thread publications too. */ }
+            }
+            fun coldCover() {
+                fixture.act { reader ->
+                    val field = ReaderModel::class.java.getDeclaredField("previews\$delegate").apply { isAccessible = true }
+                    val cache = (field.get(reader) as Lazy<*>).value as DocumentPreviews
+                    val memory = DocumentPreviews::class.java.getDeclaredField("memory").apply { isAccessible = true }
+                    (memory.get(cache) as PreviewMemory).onLowMemory()
+                }
+                assertTrue(cover.setLastModified(1_000L))
+            }
+            fixture.act { reader ->
+                assertTrue(reader.readerVisible)
+                reader.setRecentPreviewsVisible(emptyList(), emptyList()) // Retained Home is inactive.
+                reader.setAppVisible(false)
+            }
+            drainPreviews(); coldCover()
+            fixture.act { it.setAppVisible(true) }
+            drainPreviews()
+            fixture.act { reader ->
+                assertTrue("Resuming an open reader must not publish hidden Home covers", reader.recentPreviews.isEmpty())
+                assertTrue(reader.readerVisible)
+            }
+            assertEquals("No hidden cover read/decode may touch the original", 1_000L, cover.lastModified())
+            assertArrayEquals(original, cover.readBytes())
+
+            // Home can paint a current card even when no StoredDocument accompanies that card.
+            fixture.act { reader ->
+                reader.showReader(false)
+                val documents = if (storedRow) reader.recentDocuments.filter { it.hash == hash } else emptyList()
+                reader.setRecentPreviewsVisible(documents, listOf(hash))
+                reader.requestRecentPreview(hash)
+            }
+            drainPreviews()
+            fixture.await { it.recentPreviews[hash]?.getPixel(0, 0) == Color.MAGENTA }
+            fixture.act { it.setAppVisible(false) }
+            coldCover()
+            fixture.act { it.setAppVisible(true) }
+            drainPreviews()
+            fixture.await { it.recentPreviews[hash]?.getPixel(0, 0) == Color.MAGENTA }
+            assertTrue("Actually painted Home demand recovers the cold original", cover.lastModified() > 1_000L)
+            assertArrayEquals(original, cover.readBytes())
+
+            lateinit var warm: Bitmap
+            fixture.act { reader -> warm = requireNotNull(reader.recentPreviews[hash]); reader.setAppVisible(false) }
+            assertTrue(cover.setLastModified(1_000L))
+            fixture.act { it.setAppVisible(true) }
+            drainPreviews()
+            fixture.act { assertSame("Warm foreground recovery preserves the published cover", warm, it.recentPreviews[hash]) }
+            assertEquals("Warm return must not reread the original", 1_000L, cover.lastModified())
+
+            // Hold Main until the worker has decoded and queued its callback, then retire Home.
+            // Cancellation at the worker gate alone cannot reject this already-posted callback.
+            fixture.act { it.setAppVisible(false) }
+            coldCover()
+            fixture.act { reader ->
+                reader.setAppVisible(true)
+                awaitPreviewWorker()
+                assertTrue("The worker completed the requested cold load", cover.lastModified() > 1_000L)
+                assertTrue("Its Main publication is still queued behind this action", reader.recentPreviews.isEmpty())
+                reader.setRecentPreviewsVisible(emptyList(), emptyList())
+                reader.showReader(true)
+            }
+            fixture.act { assertTrue("A queued publication must recheck the retired painted demand", it.recentPreviews.isEmpty()) }
+            assertArrayEquals(original, cover.readBytes())
+            fixture.act { reader ->
+                reader.showReader(false)
+                val documents = if (storedRow) reader.recentDocuments.filter { it.hash == hash } else emptyList()
+                reader.setRecentPreviewsVisible(documents, listOf(hash))
+                reader.requestRecentPreview(hash)
+            }
+            drainPreviews()
+            fixture.await { it.recentPreviews[hash]?.getPixel(0, 0) == Color.MAGENTA }
+
+            // An actual Home exit replaces the retained viewport; a later resume stays quiet.
+            fixture.act { reader ->
+                reader.setRecentPreviewsVisible(emptyList(), emptyList())
+                reader.showReader(true)
+                reader.setAppVisible(false)
+            }
+            coldCover()
+            fixture.act { it.setAppVisible(true) }
+            drainPreviews()
+            fixture.act { assertTrue(it.recentPreviews.isEmpty()) }
+            assertEquals(1_000L, cover.lastModified())
         }
     }
 
@@ -409,14 +911,60 @@ class ReaderPersistenceTest {
         }
     }
 
+    @Test fun rejectedPlainTextNameCannotRetryTheSameOpen() = Fixture().use { fixture ->
+        val input = File(fixture.context.root, "excluded.txt").apply { writeText("Plain text fixture") }
+        val uri = Uri.fromFile(input)
+        fixture.launch()
+        fixture.act { it.open(uri) }
+        fixture.await(allowError = true) { !it.loading && it.error != null }
+        fixture.act { reader ->
+            assertEquals("This file type is not supported.", reader.error)
+            assertEquals(uri, reader.source)
+            assertNull(reader.info)
+            assertFalse(reader.canRetryOpening)
+            val identity = reader.documentId
+            reader.retryOpening()
+            assertEquals(identity, reader.documentId)
+            assertFalse(reader.loading)
+            assertEquals("This file type is not supported.", reader.error)
+        }
+        assertEquals("Plain text fixture", input.readText())
+    }
+
+    @Test fun rejectedLastLocationKeepsHashBackedOpenRetryable() = Fixture().use { fixture ->
+        fixture.store.saveCopySettings(CopySettings(enabled = false))
+        val book = "<FictionBook><body><section><p>Saved source</p></section></body></FictionBook>"
+        val original = File(fixture.context.root, "saved.fb2").apply { writeText(book) }
+        val originalUri = Uri.fromFile(original)
+        val fallback = File(fixture.context.root, "excluded.txt").apply { writeText("Excluded fallback") }
+        val fallbackUri = Uri.fromFile(fallback)
+        fixture.launch()
+        fixture.act { it.open(originalUri) }
+        fixture.await { !it.loading && it.info != null && it.documentHash != null }
+        var hash = ""
+        fixture.act { hash = requireNotNull(it.documentHash) }
+        assertEquals(originalUri.toString(), fixture.store.get(hash)?.metadata?.sourceUri)
+        assertTrue(original.delete())
+        fixture.act { it.reopenDocument(hash, fallbackUri) }
+        fixture.await(allowError = true) { !it.loading && it.error != null }
+        fixture.act {
+            assertEquals("This file type is not supported.", it.error)
+            assertTrue(it.canRetryOpening)
+        }
+        original.writeText(book)
+        fixture.act { it.retryOpening() }
+        fixture.await { !it.loading && it.info != null && it.documentHash == hash }
+        assertEquals(originalUri.toString(), fixture.store.get(hash)?.metadata?.sourceUri)
+    }
+
     @Test fun renamedSourceRestoresAllStateAndOldCallbacksCannotChangeTheNewHash() = Fixture().use { fixture ->
-        val first = File(fixture.context.root, "first.html")
-        val renamed = File(fixture.context.root, "renamed.html")
-        val other = File(fixture.context.root, "other.html")
+        val first = File(fixture.context.root, "first.fb2")
+        val renamed = File(fixture.context.root, "renamed.fb2")
+        val other = File(fixture.context.root, "other.fb2")
         val token = UUID.randomUUID().toString()
-        val contents = "<html><body><pre>" + (0 until 320).joinToString("\n") { "$token line $it" } + "</pre></body></html>"
-        other.writeText("<html><body>Different document $token</body></html>")
-        val appearance = ThemeSettings(ReadingMode.SEPIA, false)
+        val contents = "<FictionBook><body><section><p>" + (0 until 320).joinToString("\n") { "$token line $it" } + "</p></section></body></FictionBook>"
+        other.writeText("<FictionBook><body><section><p>Different document $token</p></section></body></FictionBook>")
+        val appearance = ThemeSettings(ReadingMode.SEPIA, ImageTreatment.RECOLOR)
         val viewport = ViewportState(2.5f, .25f, .75f, 3)
         val position = TextPosition(2500, .35f)
         fixture.launch()
@@ -451,7 +999,7 @@ class ReaderPersistenceTest {
             val identity = reader.documentId
             oldCancel = { reader.cancelLoading(identity) }
         }
-        fixture.await { it.currentTitle == "first.html" && !it.loading && !it.pageLoading && it.bitmap != null }
+        fixture.await { it.currentTitle == "first.fb2" && !it.loading && !it.pageLoading && it.bitmap != null }
         fixture.act { assertFalse(it.textMode); it.setTextMode(true) }
         fixture.await { it.text != null && !it.textLoading }
         fixture.act { reader ->
@@ -504,7 +1052,7 @@ class ReaderPersistenceTest {
             assertEquals("New opening error", it.error)
             it.dismissError()
         }
-        fixture.await { it.currentTitle == "other.html" && !it.loading }
+        fixture.await { it.currentTitle == "other.fb2" && !it.loading }
         fixture.act {
             // A completed old transition must not mutate the new document before recomposition.
             val currentHash = it.documentHash
@@ -538,10 +1086,10 @@ class ReaderPersistenceTest {
             assertEquals(0, it.page)
             it.open(Uri.fromFile(renamed))
         }
-        fixture.await { it.currentTitle == "renamed.html" && !it.loading && !it.pageLoading && it.bitmap != null }
+        fixture.await { it.currentTitle == "renamed.fb2" && !it.loading && !it.pageLoading && it.bitmap != null }
         fun checkState(reader: ReaderModel) {
             assertEquals(hash, reader.documentHash)
-            assertEquals("renamed.html", reader.currentTitle)
+            assertEquals("renamed.fb2", reader.currentTitle)
             assertEquals("The independent document-page anchor survives text utility use", 1, reader.page)
             assertNotNull(reader.bitmap)
             assertEquals(viewport, reader.viewport)
@@ -578,9 +1126,9 @@ class ReaderPersistenceTest {
     }
 
     @Test fun systemAppearanceFollowsTheDeviceWithoutReplacingHashBoundChoicesOrRasterizingText() = Fixture().use { fixture ->
-        val first = File(fixture.context.root, "system.html").apply { writeText("<html><body>System appearance " + UUID.randomUUID() + "</body></html>") }
-        val other = File(fixture.context.root, "chosen.html").apply { writeText("<html><body>Explicit appearance " + UUID.randomUUID() + "</body></html>") }
-        val fresh = File(fixture.context.root, "fresh.html").apply { writeText("<html><body>New document " + UUID.randomUUID() + "</body></html>") }
+        val first = File(fixture.context.root, "system.fb2").apply { writeText("<FictionBook><body><section><p>System appearance " + UUID.randomUUID() + "</p></section></body></FictionBook>") }
+        val other = File(fixture.context.root, "chosen.fb2").apply { writeText("<FictionBook><body><section><p>Explicit appearance " + UUID.randomUUID() + "</p></section></body></FictionBook>") }
+        val fresh = File(fixture.context.root, "fresh.fb2").apply { writeText("<FictionBook><body><section><p>New document " + UUID.randomUUID() + "</p></section></body></FictionBook>") }
         fun enterTextUtility(title: String) {
             fixture.await { it.currentTitle == title && !it.loading && !it.pageLoading && it.bitmap != null }
             fixture.act {
@@ -635,7 +1183,7 @@ class ReaderPersistenceTest {
     }
 
     @Test fun coldLaunchResumesTheLastDocumentButExplicitHomeStaysHome() = Fixture().use { fixture ->
-        val file = File(fixture.context.root, "resume.html").apply { writeText("<html><body>Recoverable fixture " + UUID.randomUUID() + "</body></html>") }
+        val file = File(fixture.context.root, "resume.fb2").apply { writeText("<FictionBook><body><section><p>Recoverable fixture " + UUID.randomUUID() + "</p></section></body></FictionBook>") }
         var hash: String? = null
         val viewport = ViewportState(2f, .3f, .6f, 1)
         fixture.store.saveCopySettings(CopySettings(enabled = false, maxCount = 7))
@@ -678,9 +1226,9 @@ class ReaderPersistenceTest {
     }
 
     @Test fun libraryReopenValidatesCurrentBytesEvenForTheRetainedHash() = Fixture().use { fixture ->
-        val body = "<html><body><pre>Library alias " + UUID.randomUUID() + "\n" + "Reading position\n".repeat(100) + "</pre></body></html>"
-        val first = File(fixture.context.root, "a.html").apply { writeText(body) }
-        val second = File(fixture.context.root, "b.html").also { first.copyTo(it) }
+        val body = "<FictionBook><body><section><p>Library alias " + UUID.randomUUID() + "\n" + "Reading position\n".repeat(100) + "</p></section></body></FictionBook>"
+        val first = File(fixture.context.root, "a.fb2").apply { writeText(body) }
+        val second = File(fixture.context.root, "b.fb2").also { first.copyTo(it) }
         val pose = ViewportState(3f, .3f, .7f, 1)
         val position = TextPosition(90, .4f)
         fixture.launch(width = 0)
@@ -737,9 +1285,9 @@ class ReaderPersistenceTest {
 
     @Test fun recentReopenUsesOnlyAnIndexedAliasWhoseCurrentBytesMatch() {
         for (changed in listOf(false, true)) Fixture().use { fixture ->
-            val body = "<html><body><pre>Alias recovery " + UUID.randomUUID() + "\n" + "Reading position\n".repeat(100) + "</pre></body></html>"
-            val first = File(fixture.context.root, "a.html").apply { writeText(body) }
-            val second = File(fixture.context.root, "b.html").also { first.copyTo(it) }
+            val body = "<FictionBook><body><section><p>Alias recovery " + UUID.randomUUID() + "\n" + "Reading position\n".repeat(100) + "</p></section></body></FictionBook>"
+            val first = File(fixture.context.root, "a.fb2").apply { writeText(body) }
+            val second = File(fixture.context.root, "b.fb2").also { first.copyTo(it) }
             val pose = ViewportState(3f, .3f, .7f, 1)
             val position = TextPosition(90, .4f)
             fixture.launch(width = 0)
@@ -785,9 +1333,9 @@ class ReaderPersistenceTest {
 
     @Test fun coldResumeRequiresARecoverableReferenceAndPreservesAnOlderAlias() = Fixture().use { fixture ->
         fixture.store.saveCopySettings(CopySettings(enabled = false))
-        val text = "<html><body>Unretained shared document " + UUID.randomUUID() + "</body></html>"
+        val text = "<FictionBook><body><section><p>Unretained shared document " + UUID.randomUUID() + "</p></section></body></FictionBook>"
         fixture.launch()
-        val shared = TransientDocument(text, "Shared.html")
+        val shared = TransientDocument(text, "Shared.fb2")
         try {
         fixture.act { it.open(shared.uri) }
         fixture.await { it.info != null && !it.loading && it.info!!.pageCount > 0 && !it.storageBusy }
@@ -801,12 +1349,12 @@ class ReaderPersistenceTest {
         fixture.await { !it.restoringLastDocument && !it.storageBusy }
         fixture.act { assertFalse(it.readerVisible); assertNull(it.info); assertNull(it.error) }
 
-        val alias = File(fixture.context.root, "recoverable-alias.html").apply { writeText(text) }
+        val alias = File(fixture.context.root, "recoverable-alias.fb2").apply { writeText(text) }
         fixture.act { it.open(Uri.fromFile(alias)) }
         fixture.await { it.documentHash == hash && it.info != null && !it.loading && it.info!!.pageCount > 0 && !it.storageBusy }
         val viewport = ViewportState(2f, .25f, .75f, 2)
         fixture.act { it.updateViewport(viewport); it.flushDocumentState(); it.open(shared.uri) }
-        fixture.await { it.currentTitle == "Shared.html" && it.info != null && !it.loading && it.info!!.pageCount > 0 && !it.storageBusy }
+        fixture.await { it.currentTitle == "Shared.fb2" && it.info != null && !it.loading && it.info!!.pageCount > 0 && !it.storageBusy }
         fixture.act { assertEquals(viewport, it.viewport) }
         assertEquals(Uri.fromFile(alias).toString(), fixture.store.get(hash)!!.metadata.sourceUri)
         assertEquals(hash, fixture.activeHash())
@@ -818,9 +1366,9 @@ class ReaderPersistenceTest {
 
     @Test fun failedReferenceCleanupKeepsItsWarningAndDoesNotResumeADeletedCopy() = Fixture().use { fixture ->
         val retainedBody = "Retained-only fixture " + UUID.randomUUID()
-        val retainedText = "<html><body>$retainedBody</body></html>"
+        val retainedText = "<FictionBook><body><section><p>$retainedBody</p></section></body></FictionBook>"
         val (hash, imported) = fixture.retained(retainedText)
-        val original = File(fixture.context.root, "original.html").apply { writeText("<html><body>Original remains " + UUID.randomUUID() + "</body></html>") }
+        val original = File(fixture.context.root, "original.fb2").apply { writeText("<FictionBook><body><section><p>Original remains " + UUID.randomUUID() + "</p></section></body></FictionBook>") }
         val (aliasHash, aliasImport) = fixture.retained(original.readText(), original)
         fixture.launch()
         fixture.act { it.reopenDocument(hash) }
@@ -916,15 +1464,18 @@ class ReaderPersistenceTest {
             var challenge = 0L
             fixture.act {
                 assertNull(it.source)
+                assertTrue("A typed PDF challenge exposes password entry", it.passwordRequired)
                 challenge = it.documentId
                 val displayed = requireNotNull(it.error)
                 val retryDisplayedPassword = { it.retryWithPassword("incorrect", challenge, displayed) }
                 it.showError("No readable document was provided.")
+                assertFalse("Another displayed error does not own the challenge", it.passwordRequired)
                 retryDisplayedPassword()
                 assertEquals("A stale password button must preserve the current request", challenge, it.documentId)
                 assertFalse(it.loading)
                 assertEquals("No readable document was provided.", it.error)
                 it.showError(displayed)
+                assertTrue("The same request can restore its actual challenge", it.passwordRequired)
                 retryDisplayedPassword()
                 assertTrue("The displayed challenge still accepts a password retry", it.loading)
             }
@@ -936,11 +1487,13 @@ class ReaderPersistenceTest {
                 it.retryWithPassword("alldoc-test", current)
             }
             fixture.await { it.documentHash == hash && it.bitmap != null }
+            fixture.act { assertFalse("An admitted document has no password challenge", it.passwordRequired) }
             fixture.launch(resume = true)
             fixture.await(allowError = true) { !it.loading && it.error.orEmpty().contains("password") }
             fixture.act {
                 val identity = it.documentId
                 it.showReader(false)
+                assertFalse("Home retires the password challenge", it.passwordRequired)
                 it.retryWithPassword("alldoc-test", identity)
                 assertEquals("Home cancels the pending password retry", identity, it.documentId)
                 it.reopenDocument(hash)
@@ -948,6 +1501,7 @@ class ReaderPersistenceTest {
             fixture.await(allowError = true) { !it.loading && it.error.orEmpty().contains("password") }
             fixture.act { it.retryWithPassword("alldoc-test") }
             fixture.await { it.documentHash == hash && it.bitmap != null }
+            fixture.act { assertFalse("An admitted document has no password challenge", it.passwordRequired) }
         }
     }
 
@@ -961,6 +1515,7 @@ class ReaderPersistenceTest {
             SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name).path, factory, handler)
         override fun getFilesDir(): File = File(root, "files").apply { mkdirs() }
         override fun getCacheDir(): File = File(root, "cache").apply { mkdirs() }
+        override fun getNoBackupFilesDir(): File = File(root, "no-backup").apply { mkdirs() }
         override fun getSharedPreferences(name: String, mode: Int) =
             super.getSharedPreferences(root.name + "-" + name, mode)
         fun clear() {

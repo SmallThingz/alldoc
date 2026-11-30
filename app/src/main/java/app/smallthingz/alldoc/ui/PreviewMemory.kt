@@ -9,26 +9,37 @@ import app.smallthingz.alldoc.theme.ThemeSettings
 
 /** Shared immutable covers. Eviction drops references; Compose may still be drawing a cover. */
 internal class PreviewMemory(private val maxBytes: Long) : ComponentCallbacks2 {
-    data class Key(val document: String, val width: Int, val height: Int, val appearance: ThemeSettings)
-    private data class Entry(val image: Bitmap, val bytes: Int)
+    data class Key(
+        val document: String,
+        val width: Int,
+        val height: Int,
+        val appearance: ThemeSettings,
+        val fontGeneration: String? = null,
+    ) {
+        init { PreviewCacheIdentity.requireFontGeneration(fontGeneration) }
+    }
+    private data class Entry(val image: Bitmap, val bytes: Int, val fontDependency: PreviewFontDependency?)
     private val images = LinkedHashMap<Key, Entry>(16, .75f, true)
     private var revision = 0L
     @Synchronized fun generation(): Long = revision
     internal var bytes = 0L
         private set
 
-    @Synchronized operator fun get(key: Key): Bitmap? {
+    @Synchronized operator fun get(key: Key): Bitmap? = get(key) { true }
+
+    @Synchronized fun get(key: Key, acceptsFonts: (PreviewFontDependency?) -> Boolean): Bitmap? {
         val entry = images[key] ?: return null
+        if (!acceptsFonts(entry.fontDependency)) return null
         if (!entry.image.isRecycled) return entry.image
         remove(key)
         return null
     }
 
-    @Synchronized fun put(key: Key, image: Bitmap, generation: Long = revision) {
+    @Synchronized fun put(key: Key, image: Bitmap, generation: Long = revision, fontDependency: PreviewFontDependency? = null) {
         if (generation != revision) return
         remove(key)
         if (image.isRecycled || image.allocationByteCount.toLong() > maxBytes) return
-        images[key] = Entry(image, image.allocationByteCount)
+        images[key] = Entry(image, image.allocationByteCount, fontDependency)
         bytes += image.allocationByteCount
         trim(maxBytes)
     }
@@ -61,6 +72,7 @@ internal class PreviewMemory(private val maxBytes: Long) : ComponentCallbacks2 {
                 level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> trim(maxBytes / 2)
         }
     }
+    @Suppress("OVERRIDE_DEPRECATION") // Retain the memory callback on older Android releases.
     override fun onLowMemory() = clear("")
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
 

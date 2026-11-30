@@ -26,10 +26,10 @@ class ReaderFixtures : ContentProvider() {
         return File(requireNotNull(context).cacheDir, "reader-shared/$name")
     }
     override fun getType(uri: Uri): String? {
-        if (shared(uri) != null) return if (uri.getQueryParameter("title")?.endsWith(".html") == true) "text/html" else "text/markdown"
+        if (shared(uri) != null) return "text/markdown"
         if (name(uri) == "pdfpipe") return null
         if (name(uri) == "metadata.md") throw UnsupportedOperationException("No type metadata")
-        return "text/html"
+        return if (name(uri).endsWith(".md")) "text/markdown" else "application/x-fictionbook+xml"
     }
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
         selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
@@ -43,7 +43,7 @@ class ReaderFixtures : ContentProvider() {
             "metadata-cancel.md" -> throw OperationCanceledException("Metadata request cancelled")
         }
         return MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply {
-            addRow(arrayOf<Any?>(name(uri) + ".html", body(uri).toByteArray(Charsets.UTF_8).size))
+            addRow(arrayOf<Any?>(name(uri) + ".fb2", body(uri).toByteArray(Charsets.UTF_8).size))
         }
     }
 
@@ -56,6 +56,7 @@ class ReaderFixtures : ContentProvider() {
         }
         val name = name(uri)
         try {
+            if (name == "password-filename") throw FileNotFoundException("Cannot open password-notes.pdf: No such file or directory")
             if (name == "slow") repeat(20) {
                 SystemClock.sleep(20)
                 signal?.throwIfCanceled()
@@ -78,7 +79,8 @@ class ReaderFixtures : ContentProvider() {
                 }, "alldoc-pdf-fixture").start()
                 return pipe[0]
             }
-            val file = File(requireNotNull(context).cacheDir, "reader-$name.html")
+            val extension = if (name.endsWith(".md")) "md" else "fb2"
+            val file = File(requireNotNull(context).cacheDir, "reader-$name.$extension")
             if (mode == "r") {
                 if (name != "export") file.writeText(body(uri), Charsets.UTF_8)
                 return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -92,12 +94,15 @@ class ReaderFixtures : ContentProvider() {
     }
 
     private fun name(uri: Uri): String = requireNotNull(uri.lastPathSegment).also {
-        require(it in setOf("one", "two", "slow", "export", "large", "stalled", "metadata.md", "metadata-cancel.md", "pdfpipe")) { "Unknown fixture" }
+        require(it in setOf("one", "two", "slow", "export", "large", "stalled", "metadata.md", "metadata-cancel.md", "pdfpipe", "password-filename")) { "Unknown fixture" }
     }
     private fun body(uri: Uri): String = name(uri).let {
         val text = if (it == "large") "AllDoc export fixture\n".repeat(8192)
             else "AllDoc fixture $it\n\nReadable Unicode: café, क्षि.\nLast line."
-        "<html><body><pre>$text</pre></body></html>"
+        // Metadata-failure probes keep their Markdown filename fallback; ordinary reader
+        // fixtures use paginated text so page-mode and presentation assertions stay meaningful.
+        if (it.endsWith(".md")) "```text\n$text\n```"
+        else "<FictionBook><body><section><p>$text</p></section></body></FictionBook>"
     }
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         require(method == "releasePipes") { "Unknown fixture action" }

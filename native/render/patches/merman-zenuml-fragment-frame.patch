@@ -1,0 +1,44 @@
+--- a/crates/merman-render/src/zenuml.rs
++++ b/crates/merman-render/src/zenuml.rs
+@@ -1032,20 +1032,29 @@
+         }
+         _ => unreachable!("fragment frames are only built for fragment statements"),
+     }
+-    let mut ordered = names
++    let mut positioned = names
+         .into_iter()
+-        .filter_map(|name| positions.get(&name).copied().map(|x| (x, name)))
+-        .collect::<Vec<_>>();
+-    ordered.sort_by(|left, right| left.0.total_cmp(&right.0));
++        .filter_map(|name| positions.get(&name).copied().map(|x| (x, name)));
++    let Some((position, name)) = positioned.next() else {
++        return FragmentFrame {
++            left: String::new(),
++            right: String::new(),
++            children,
++        };
++    };
++    let mut leftmost = (position, name.clone());
++    let mut rightmost = (position, name);
++    // Preserve the first minimum and last maximum of the stable ordering.
++    for participant in positioned {
++        if participant.0.total_cmp(&leftmost.0).is_lt() {
++            leftmost = participant;
++        } else if participant.0.total_cmp(&rightmost.0).is_ge() {
++            rightmost = participant;
++        }
++    }
+     FragmentFrame {
+-        left: ordered
+-            .first()
+-            .map(|(_, name)| name.clone())
+-            .unwrap_or_default(),
+-        right: ordered
+-            .last()
+-            .map(|(_, name)| name.clone())
+-            .unwrap_or_default(),
++        left: leftmost.1,
++        right: rightmost.1,
+         children,
+     }
+ }

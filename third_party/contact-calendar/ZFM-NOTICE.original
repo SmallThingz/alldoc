@@ -1,0 +1,114 @@
+zfm native archive engine
+
+7-Zip 26.05, Copyright (C) 1999-2026 Igor Pavlov.
+Official source: https://github.com/ip7z/7zip/releases/tag/26.05
+Upstream commit: b88c6bc09339de32f7d18bbab900686b244f42ba
+Source archive SHA-256:
+0b6080b8c3e7a579161d2d495224c0e51c467576cb4c7048b0ab485ef44cc22e
+
+This distribution builds the upstream full command-line engine with a zfm
+path-validation patch: technical listings reject decoded member paths with
+C0/DEL controls before console sanitization. Exact local patches and original/
+patched source hashes are in native/patches/manifest.json. Build for Android
+with the instructions in native/README.md and
+scripts/build-7zip.sh. The executable is packaged as lib7zz.so.
+
+7-Zip is principally GNU LGPL 2.1-or-later, with public-domain portions,
+BSD-2-Clause and BSD-3-Clause components, and the unRAR license restriction.
+Read the complete accompanying texts:
+  licenses/7zip-License.txt
+  licenses/LGPL-2.1.txt
+  licenses/unRarLicense.txt
+
+The unRAR-derived code may not be used to develop a RAR (WinRAR) compatible
+archiver. RAR functionality here is decompression only.
+
+The executable statically links the Android NDK C++ runtime and compiler
+support. Their applicable notices are in licenses/NDK-NOTICE and
+licenses/NDK-NOTICE.toolchain, reproduced from Android NDK 29.0.14206865.
+
+This component is distributed without warranty. zfm does not claim complete
+ZArchiver feature or format parity.
+
+Supplemental command-line executables:
+
+Zstandard 1.5.7 (libzstd.so)
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+Distributed under the BSD license in licenses/Zstandard-BSD.txt.
+
+LZ4 1.10.0 (liblz4.so)
+Copyright (c) Yann Collet and contributors.
+The LZ4 library uses the BSD-2-Clause license in licenses/LZ4-BSD.txt.
+The upstream command-line program uses GPL-2.0-or-later; the complete text
+is in licenses/LZ4-GPL-2.0.txt. This is a separate executable invoked through
+process arguments. Preserve its corresponding source with distributions.
+
+Exact source URLs, commits and SHA-256 checksums are in native/codecs.json.
+Rebuild with native/build_codecs.py. No upstream source modifications.
+
+libzfmfs.so is the original zfm filesystem JNI helper in native/fs/zfmfs.c.
+It uses Android NDK platform headers and links the platform libc and libdl.
+It contains no 7-Zip, LZ4, Zstandard or proprietary application code.
+Applicable NDK compiler-support notices are included above. Rebuild details
+and the Java/native contract are in native/FS.md.
+
+libzfmrun.so is the original zfm resource-limit launcher in native/runner/zfmrun.c.
+It uses Android NDK platform headers and the platform libc/libdl, with applicable
+NDK compiler-support notices included above. See native/RUNNER.md for rebuilding
+and the per-process AS/DATA/stack limits. This helper contains no proprietary code.
+
+libzfmmatch.so is the original zfm batch JNI bridge plus the Rust fuzzy-matcher
+0.3.7 SkimMatcherV2 implementation used by skim, Copyright (c) 2019 Jinzhou Zhang,
+under the MIT license (licenses/fuzzy-matcher-LICENSE.txt). Pinned dependencies
+thread_local 1.1.10 and cfg-if 1.0.5 use MIT OR Apache-2.0; full licenses are
+licenses/thread_local-LICENSE-MIT.txt, licenses/thread_local-LICENSE-APACHE.txt,
+licenses/cfg-if-LICENSE-MIT.txt and licenses/cfg-if-LICENSE-APACHE.txt.
+Exact crate checksums and source URLs: native/matcher/Cargo.lock and sources.json.
+Rebuild with native/build_matcher.py; API/limits: native/MATCHER.md.
+The statically linked Rust standard runtime is covered by the complete shipped
+toolchain library notice in licenses/Rust-COPYRIGHT-library.html, with primary
+MIT/Apache texts in licenses/Rust-MIT.txt and licenses/Rust-Apache-2.0.txt.
+Toolchain version and notice hash are recorded in native/matcher/rust-runtime.json.
+
+AndroidSVG 1.4, Copyright (c) 2013-2019 Paul LeBeau.
+Historical Apache-2.0 Canvas SVG renderer retained as source evidence.
+Production image rendering is delegated to Gallery; AndroidSVG is not a
+runtime dependency. Its complete original license remains in the source tree
+at native/licenses/AndroidSVG-Apache-2.0.txt, with Maven binary/source provenance
+and SHA-256 values in native/svg-source.json. No proprietary viewer code.
+
+Google Material Icons 4.0.0, Apache-2.0. Exact selected original Android
+vectors and commit provenance: icons-source.json; complete original license:
+licenses/Material-Icons-Apache-2.0.txt. The custom yellow folder/Z launcher
+has separate original zfm MIT terms and an editable SVG in upstream/zfm-brand.
+
+Android storage and sharing libraries include NanoHTTPD (BSD-3-Clause),
+Shizuku API (MIT), libsu, OkHttp and Okio (Apache-2.0). Historical source
+archives and complete original notices remain in native/android-sources.json
+and native/licenses. The admitted native/runtime-sources.json binds the
+selected runtime versions to their published source jars and original notices.
+
+Reverb contributors, including ItsMeSamey, GPL-3.0. The app uses adapted
+eye/jog audio controls; it does not package the background texture.
+Original source provenance is retained in audio-source.json, noise-source.json
+and upstream/reverb; full terms: licenses/Reverb-GPL-3.0.txt. The combined zfm
+application is distributed under GPL-3.0. Prior original zfm MIT terms are
+preserved in licenses/zfm-original-MIT.txt. Separately invoked bundled
+archive programs retain their own terms and source requirements above.
+
+Historical libzfmrender.so visual-preview sources and binary receipts are
+retained for source correspondence and legacy tests. The executable is
+excluded from the production APK by native/runtime-payload.json; production
+document and diagram rendering is delegated to AllDoc. Selected Storytold
+WordCraft, DeckCraft, SheetCraft and ImageCraft code uses MIT; all
+original license choices and asset/font conditions are preserved. Source
+closure, exact commits, selected-source projections, all Cargo crates, fonts
+and their notices: render/sources.json and render/notices. It bundles only
+fixed fonts; the first-party zfm-office-fonts helper (MIT) also permits bounded
+reads of public Android system fonts. Its full terms are in
+render/notices/zfm-office-fonts-LICENSE-MIT; device fonts are not redistributed.
+It does not fetch documents or resources over the network, and provides
+best-effort layout rather than complete Office/Photoshop fidelity.
+Rust runtime and Android NDK notices above also apply. Rebuild:
+render/build_render.py. The corresponding source bundle retains original
+source members, patches, resolved dependency pins and original build receipts.

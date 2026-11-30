@@ -1,0 +1,58 @@
+--- a/crates/merman-render/src/svg/parity/xychart/render.rs
++++ b/crates/merman-render/src/svg/parity/xychart/render.rs
+@@ -95,7 +95,12 @@
+         text: None,
+         visible_text: false,
+         uncertain_text: false,
+-        children: Vec::with_capacity(2),
++        // Only groups are parents in the XYChart arena.
++        children: if tag == "g" {
++            Vec::with_capacity(2)
++        } else {
++            Vec::new()
++        },
+         series_terminal: None,
+         paint_terminal: None,
+         shadow: None,
+@@ -911,6 +916,41 @@
+             out.write_attempts, 1,
+             "XYChart temporary-group emission must stop at the first failed sink checkpoint"
+         );
++    }
++
++    #[test]
++    fn xychart_leaf_nodes_start_without_child_storage() {
++        for tag in ["rect", "text", "path"] {
++            let leaf = node(tag);
++            assert!(leaf.children.is_empty(), "{tag}");
++            assert_eq!(leaf.children.capacity(), 0, "{tag}");
++        }
++        assert!(node("g").children.capacity() >= 2);
++    }
++
++    #[test]
++    fn xychart_nested_group_preserves_svg_and_terminal_order() {
++        let mut arena = vec![node("g")];
++        let group = push_child(&mut arena, 0, node("g"));
++        let mut bar = node("rect");
++        bar.attr("width", "4");
++        push_child(&mut arena, group, bar);
++        let mut text = node("text");
++        text.text = Some("A &amp; B".into());
++        push_child(&mut arena, group, text);
++        let mut line = node("path");
++        line.attr("d", "M0,0 L4,4");
++        push_child(&mut arena, group, line);
++
++        let mut svg = String::new();
++        let mut observed = Vec::new();
++        render_node(&mut svg, &arena, 0, &mut |node| observed.push(node.tag)).unwrap();
++
++        assert_eq!(
++            svg,
++            r#"<g><g><rect width="4"/><text>A &amp; B</text><path d="M0,0 L4,4"/></g></g>"#
++        );
++        assert_eq!(observed, ["rect", "text", "path", "g", "g"]);
+     }
+ 
+     #[test]

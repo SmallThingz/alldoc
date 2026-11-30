@@ -1,0 +1,136 @@
+--- a/crates/merman-render/src/family/tests/mod.rs
++++ b/crates/merman-render/src/family/tests/mod.rs
+@@ -9272,47 +9272,6 @@
+             target: ThemeTarget::Node,
+         }]
+     );
+-}
+-
+-#[test]
+-fn reader_node_contrast_paints_both_rectangle_terminals_without_replacing_source_ink() {
+-    use crate::environment::RenderEnvironment;
+-
+-    let source = "%%{init: {\"theme\":\"redux-color\",\"themeVariables\":{\"darkMode\":true}}}%%\n\
+-                  flowchart LR\n A[Start] --> B(Rounded) --> C[Custom]\n style C color:#783456,fill:#182832\n";
+-    for html in [false, true] {
+-        let engine = MermaidEngine::new().with_site_config(
+-            merman_core::presentation::SourcePresentationConfig::from_value(
+-                json!({"htmlLabels": html, "flowchart": {"htmlLabels": html}}),
+-            ),
+-        );
+-        let diagram = engine.parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+-            .unwrap().unwrap().into_presentation();
+-        for reader in [false, true] {
+-            let env = RenderEnvironment::deterministic();
+-            let env = if reader { env.with_reader_node_contrast() } else { env };
+-            let session = env.begin_session().unwrap();
+-            let rendered = prepare(&diagram, &LayoutOptions::default(), session).unwrap()
+-                .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default()).unwrap();
+-            let document = crate::xml_dom::Document::parse(rendered.svg()).unwrap();
+-            for id in ["A", "B", "C"] {
+-                let owner = document.descendants().find(|n| n.attribute("data-id") == Some(id)
+-                    && n.attribute("data-et") == Some("node")).unwrap();
+-                assert!(owner.children().any(|n| n.has_tag_name("rect")));
+-                let label = owner.children().find(|n| n.attribute("class") == Some("label")).unwrap();
+-                let glyph = label.descendants().find(|n| n.is_element()
+-                    && n.tag_name().name() == if html { "span" } else { "text" }).unwrap();
+-                let style = glyph.attribute("style").unwrap_or("");
+-                assert_eq!(style.contains("fill:#000;color:#000"), reader && id != "C");
+-                if id == "C" {
+-                    assert!(label.descendants().filter_map(|n| n.attribute("style"))
+-                        .any(|s| s.contains("#783456")));
+-                } else {
+-                    assert!(!label.attribute("style").unwrap_or("").contains("fill:"));
+-                }
+-            }
+-        }
+-    }
+ }
+ 
+ #[test]
+--- a/crates/merman-render/src/svg/parity/flowchart/step.rs
++++ b/crates/merman-render/src/svg/parity/flowchart/step.rs
+@@ -338,10 +338,12 @@
+     if !opaque_hex(shell) || !opaque_hex(ink) || contrast(shell, ink) >= 4.5 {
+         return None;
+     }
++    // CSS permits whitespace before a separator. It also keeps Mermaid's text escaper
++    // from decoding a generated #000; paint as a numeric entity inside the style attribute.
+     Some(if contrast(shell, "#000") >= contrast(shell, "#fff") {
+-        "fill:#000;color:#000"
++        "fill:#000 ;color:#000"
+     } else {
+-        "fill:#fff;color:#fff"
++        "fill:#fff ;color:#fff"
+     })
+ }
+ 
+@@ -567,3 +569,68 @@
+         assert_eq!(singleton.sample(0.25), Some(kurbo::Point::new(1.0, 2.0)));
+     }
+ }
++
++#[cfg(all(test, feature = "diagram-flowchart"))]
++#[test]
++fn reader_node_contrast_paints_both_rectangle_terminals_without_replacing_source_ink() {
++    use crate::environment::RenderEnvironment;
++    use crate::mermaid_style::parse_style_declaration;
++    use crate::svg::{SvgDebugOptions, SvgRenderOptions};
++    use merman_core::{MermaidEngine, ParseOptions};
++    use serde_json::json;
++
++    // Both generated colors must survive the same XHTML attribute writer.
++    for (backing, ink, expected) in [("#fff", "#eee", "#000"), ("#000", "#111", "#fff")] {
++        let style = reader_label_style(backing, ink).unwrap();
++        let escaped = super::util::OptionalStyleXmlAttr(style).to_string();
++        assert_eq!(escaped, format!(r#" style="fill:{expected} ;color:{expected}""#));
++    }
++    let source = "%%{init: {\"theme\":\"redux-color\",\"themeVariables\":{\"darkMode\":true}}}%%\n\
++                  flowchart LR\n A[Start] --> B(Rounded) --> C[Custom]\n style C color:#783456,fill:#182832\n";
++    for html in [false, true] {
++        let engine = MermaidEngine::new().with_site_config(
++            merman_core::presentation::SourcePresentationConfig::from_value(
++                json!({"htmlLabels": html, "flowchart": {"htmlLabels": html}}),
++            ),
++        );
++        let diagram = engine.parse_diagram_for_render_model_sync(source, ParseOptions::strict())
++            .unwrap().unwrap().into_presentation();
++        for reader in [false, true] {
++            let env = RenderEnvironment::deterministic();
++            let env = if reader { env.with_reader_node_contrast() } else { env };
++            let session = env.begin_session().unwrap();
++            let rendered = crate::family::prepare(&diagram, &crate::LayoutOptions::default(), session).unwrap()
++                .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default()).unwrap();
++            let document = crate::xml_dom::Document::parse(rendered.svg()).unwrap();
++            for id in ["A", "B", "C"] {
++                let owner = document.descendants().find(|n| n.attribute("data-id") == Some(id)
++                    && n.attribute("data-et") == Some("node")).unwrap();
++                assert!(owner.children().any(|n| n.has_tag_name("rect")));
++                let label = owner.children().find(|n| n.attribute("class") == Some("label")).unwrap();
++                let glyph = label.descendants().find(|n| n.is_element()
++                    && n.tag_name().name() == if html { "span" } else { "text" }).unwrap();
++                let style = glyph.attribute("style").unwrap_or("");
++                if reader && id != "C" {
++                    // Parse the actual serialized SVG text or XHTML span declarations, after
++                    // Mermaid shorthand decoding has had the opportunity to change their bytes.
++                    for property in ["fill", "color"] {
++                        let mut paints = style.split(';').filter_map(parse_style_declaration)
++                            .filter(|declaration| declaration.property() == property);
++                        let paint = paints.next().unwrap_or_else(|| panic!("{id} missing {property}: {style}"));
++                        assert_eq!(paint.value(), "#000", "{id} {property}: {style}");
++                        assert!(!paint.important());
++                        assert!(paints.next().is_none());
++                    }
++                } else {
++                    assert!(!style.contains("fill:#000 ;color:#000"));
++                }
++                if id == "C" {
++                    assert!(label.descendants().filter_map(|n| n.attribute("style"))
++                        .any(|s| s.contains("#783456")));
++                } else {
++                    assert!(!label.attribute("style").unwrap_or("").contains("fill:"));
++                }
++            }
++        }
++    }
++}

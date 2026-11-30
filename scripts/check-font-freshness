@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Exercise actual Cargo invalidation for the canonical optional-font build script.
+Run through workspace-storage.py --run NAME -- python3 scripts/check-font-freshness.
+The tiny fake font is a build-input witness, never a rendering/font oracle.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+ROOT = Path(__file__).resolve().parent.parent
+CACHE = ROOT / 'build/native/render'
+
+def main():
+    run = Path(os.environ['WORKSPACE_RUN_DIR'])
+    fixture = run / 'source'
+    inputs = [run / 'input-a', run / 'input-b']
+    CACHE.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env.setdefault('CARGO_INCREMENTAL', '0')
+    env.update(CARGO_TARGET_DIR=str(CACHE / 'target'), CARGO_BUILD_JOBS='1')
+    for name in ['CRAFT_FONTS_REQUIRED', 'CRAFT_HOST_TEST_NOTO_CJK', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS']:
+        env.pop(name, None)
+    with (CACHE / 'build.lock').open('w') as lock, (run / 'freshness.log').open('w') as log:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            (fixture / 'src').mkdir(parents=True)
+            (fixture / 'src/lib.rs').write_text('// Build-input regression only.\n')
+            build = ROOT / 'native/render/vendor/deckcraft/crates/fonts/build.rs'
+            (fixture / 'Cargo.toml').write_text('[package]\nname="font-input-freshness"\nversion="0.0.0"\nedition="2024"\nbuild='+json.dumps(str(build))+'\n[workspace]\n')
+            for index, directory in enumerate(inputs):
+                (directory / 'fonts').mkdir(parents=True)
+                (directory / 'fonts/fixture.ttf').write_bytes(b'build-input witness')
+                (directory / 'fonts/manifest.txt').write_text(f'Fixture Main {index} | Regular | fonts/fixture.ttf | Latn\n')
+            env['CRAFT_FONTS_DIR'] = str(inputs[0])
+            def check(label, expected, contains=None, absent=None, failure=None):
+                result = subprocess.run(['cargo', 'build', '--offline', '-vv', '--manifest-path', str(fixture / 'Cargo.toml')], cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                log.write('\n'+label+'\n'+result.stdout);log.flush()
+                if failure:
+                    assert result.returncode != 0 and failure in result.stdout, label
+                    return
+                assert result.returncode == 0, label
+                calls = sum('Running `' in line and 'build-script-build' in line for line in result.stdout.splitlines())
+                assert calls == expected, (label, calls, expected)
+                outputs = list((CACHE / 'target/debug/build').glob('font-input-freshness-*/out/craft_fonts.rs'))
+                assert outputs, label
+                source = max(outputs, key=lambda p:p.stat().st_mtime_ns).read_text()
+                if contains: assert contains in source, label
+                if absent: assert absent not in source, label
+                print(label+': PASS', flush=True)
+            check('initial', 1, contains='Fixture Main 0')
+            check('unchanged', 0)
+            latin = inputs[0] / 'fonts/latin-manifest.txt'
+            latin.write_text('Fixture Latin | Regular | fonts/fixture.ttf | Latn\n')
+            check('latin-created', 1, contains='Fixture Latin')
+            check('latin-unchanged', 0)
+            latin.write_text('Fixture Latin Changed | Regular | fonts/fixture.ttf | Latn\n')
+            check('latin-edited', 1, contains='Fixture Latin Changed')
+            latin.unlink();check('latin-removed', 1, absent='Fixture Latin')
+            check('after-latin-removal', 0)
+            chinese = inputs[0] / 'fonts/simplified-chinese-manifest.txt'
+            chinese.write_text('Fixture Chinese | Regular | fonts/fixture.ttf | Hans\n')
+            check('chinese-created', 1, contains='Fixture Chinese')
+            chinese.write_text('Fixture Chinese Changed | Regular | fonts/fixture.ttf | Hans\n')
+            check('chinese-edited', 1, contains='Fixture Chinese Changed')
+            chinese.unlink();check('chinese-removed', 1, absent='Fixture Chinese')
+            check('after-chinese-removal', 0)
+            env['CRAFT_FONTS_DIR'] = str(inputs[1]);check('input-directory-changed', 1, contains='Fixture Main 1')
+            env['CRAFT_FONTS_REQUIRED'] = '1'
+            check('required-missing-chinese', 1, failure='simplified-Chinese font manifest is missing')
+            env.pop('CRAFT_FONTS_REQUIRED');env.pop('CRAFT_FONTS_DIR')
+            check('input-unset', 1, absent='Fixture Main')
+            check('unset-unchanged', 0)
+        finally:
+            for path in [fixture, *inputs]:
+                if path.exists():shutil.rmtree(path)
+    print('Font input Cargo freshness: PASS', flush=True)
+
+if __name__ == '__main__':
+    main()

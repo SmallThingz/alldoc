@@ -23,12 +23,82 @@ class DocumentStoreTest {
         try { test(name) } finally { context.deleteDatabase(name) }
     }
 
+    @Test fun recentDismissalSurvivesReopenWithoutDeletingStateSourcesOrCurrentResumeData() = database { name ->
+        val savedState = DocumentState(page = 7, notesVisible = true, textPosition = TextPosition(80, .25f))
+        var revision = 0L
+        DocumentStore(context, name).use { store ->
+            val original = store.open(hash(41), metadata("History.md", "content://original/41", "content://retained/41"), savedState)
+            revision = original.recentRevision
+            val dismissed = requireNotNull(store.dismissRecent(original.hash, revision))
+            assertTrue(store.recentDocuments().isEmpty())
+            assertEquals(original.lastOpenedAt, store.get(original.hash)!!.lastOpenedAt)
+            assertEquals(1L, store.count())
+            assertEquals(listOf(original.hash), store.recent().map { it.hash })
+            assertTrue(store.saveState(original.hash, savedState.copy(page = 8)))
+            assertEquals(dismissed.revision, store.get(original.hash)!!.recentRevision)
+            assertFalse(store.get(original.hash)!!.recentVisible)
+        }
+        DocumentStore(context, name).use { store ->
+            val hidden = requireNotNull(store.get(hash(41)))
+            assertEquals(8, hidden.state.page)
+            assertTrue(hidden.state.notesVisible)
+            assertEquals("content://original/41", hidden.metadata.sourceUri)
+            assertEquals("content://retained/41", hidden.metadata.importUri)
+            val automatic = store.open(hidden.hash, hidden.metadata, addToRecents = false)
+            assertFalse(automatic.recentVisible)
+            assertEquals(hidden.recentRevision, automatic.recentRevision)
+            assertTrue(store.recentDocuments().isEmpty())
+            val explicit = store.open(hidden.hash, hidden.metadata)
+            assertTrue(explicit.recentVisible)
+            assertTrue(explicit.recentRevision > revision)
+            assertEquals(listOf(explicit.hash), store.recentDocuments().map { it.hash })
+            assertNull(store.dismissRecent(explicit.hash, revision))
+        }
+    }
+
+    @Test fun undoAffectsOnlyItsOwnDismissalAndDoesNotChangeReadingRecency() = database { name ->
+        DocumentStore(context, name).use { store ->
+            val first = store.open(hash(42), metadata("Undo.md"))
+            val old = requireNotNull(store.dismissRecent(first.hash, first.recentRevision))
+            val reopened = store.open(first.hash, first.metadata)
+            val newer = requireNotNull(store.dismissRecent(reopened.hash, reopened.recentRevision))
+            assertFalse(store.undoRecentDismissal(old))
+            assertFalse(store.get(first.hash)!!.recentVisible)
+            val stamp = store.get(first.hash)!!.lastOpenedAt
+            assertTrue(store.undoRecentDismissal(newer))
+            assertEquals(stamp, store.get(first.hash)!!.lastOpenedAt)
+            assertTrue(store.get(first.hash)!!.recentVisible)
+            assertFalse(store.undoRecentDismissal(newer))
+            assertNull(store.dismissRecent(first.hash, reopened.recentRevision))
+            assertEquals(1L, store.count())
+        }
+    }
+
+    @Test fun hiddenRecentsAreFilteredBeforeThePageLimitAndSchemaEightDataIsPreserved() = database { name ->
+        legacyDatabase(name, 8)
+        DocumentStore(context, name).use { store ->
+            val original = requireNotNull(store.get(hash(1)))
+            assertTrue(original.recentVisible)
+            assertEquals(7, original.state.page)
+            assertEquals(0L, original.recentRevision)
+            for (value in 2..140) {
+                val entry = store.open(hash(value), metadata("Hidden-$value.md"))
+                assertNotNull(store.dismissRecent(entry.hash, entry.recentRevision))
+            }
+            assertEquals(listOf(hash(1)), store.recentDocuments(1).map { it.hash })
+            assertEquals(140L, store.count())
+            assertEquals(original.state, store.get(hash(1))!!.state)
+        }
+    }
+
     @Test fun sameContentMergesMetadataWithoutResettingStateAndSurvivesReopen() = database { name ->
         val state = DocumentState(19, ViewportState(3f, .2f, .8f, 3), TextPosition(4800, .25f),
-            DocumentViewMode.TEXT, ThemeSettings(ReadingMode.SEPIA, false))
+            DocumentViewMode.TEXT, ThemeSettings(ReadingMode.ADAPTIVE_LIGHT, ImageTreatment.RECOLOR, paper = true, tint = true))
         DocumentStore(context, name).use { store ->
             store.open(hash(10), metadata(source = "content://documents/original", imported = "content://copies/retained"))
-            assertTrue(store.saveState(hash(10), state))
+            // Old callers may still submit SEPIA; storage returns its canonical independent controls.
+            assertTrue(store.saveState(hash(10), state.copy(
+                appearance = ThemeSettings(ReadingMode.SEPIA, ImageTreatment.RECOLOR))))
             val alias = store.open(hash(10).uppercase(), metadata("Renamed"), DocumentState(page = 2))
             assertEquals(state, alias.state)
             assertEquals("Renamed", alias.title)
@@ -113,7 +183,7 @@ class DocumentStoreTest {
     @Test fun versionOneUpgradePreservesRowsAndNewAppearanceAndMarginPreferencesRoundTrip() = database { name ->
         legacyDatabase(name, 1)
         val legacy = DocumentState(7, ViewportState(2.5f, .2f, .8f, 3), TextPosition(400, .25f),
-            DocumentViewMode.TEXT, ThemeSettings(ReadingMode.SEPIA, false))
+            DocumentViewMode.TEXT, ThemeSettings(ReadingMode.ADAPTIVE_LIGHT, ImageTreatment.RECOLOR, paperRoughness = 0, paper = true, tint = true))
         DocumentStore(context, name).use { store ->
             val saved = requireNotNull(store.get(hash(1)))
             assertEquals(legacy, saved.state)
@@ -127,7 +197,9 @@ class DocumentStoreTest {
             assertEquals(legacy, store.get(hash(1))!!.state)
             for (mode in ReadingMode.entries) {
                 val restored = store.get(hash(mode.ordinal + 2))!!.state
-                assertEquals(ThemeSettings(mode), restored.appearance)
+                val expectedAppearance = if (mode == ReadingMode.SEPIA)
+                    ThemeSettings(ReadingMode.ADAPTIVE_LIGHT, paper = true, tint = true) else ThemeSettings(mode)
+                assertEquals(expectedAppearance, restored.appearance)
                 assertTrue(restored.hideMargins)
                 assertEquals(legacy.viewport, restored.viewport)
                 assertEquals(legacy.textPosition, restored.textPosition)
@@ -139,7 +211,7 @@ class DocumentStoreTest {
     @Test fun versionTwoZoomedPageKeepsItsFocalAnchorUntilContinuousLayoutResolvesIt() = database { name ->
         legacyDatabase(name, 2)
         val legacy = DocumentState(7, ViewportState(2.5f, .2f, .8f, 3), TextPosition(400, .25f),
-            DocumentViewMode.PAGES, ThemeSettings(ReadingMode.SEPIA, ImageTreatment.KEEP), pageFraction = -1f)
+            DocumentViewMode.PAGES, ThemeSettings(ReadingMode.ADAPTIVE_LIGHT, ImageTreatment.KEEP, paperRoughness = 0, paper = true, tint = true), pageFraction = -1f)
         val resolved = legacy.copy(pageFraction = .375f, horizontalPages = true)
         DocumentStore(context, name).use { store ->
             assertEquals("Upgrade must preserve the old focal coordinates until layout is known", legacy, store.get(hash(1))!!.state)
@@ -155,7 +227,7 @@ class DocumentStoreTest {
     @Test fun versionThreeUpgradeDefaultsNotesHiddenAndPreservesPresentationAnchor() = database { name ->
         legacyDatabase(name, 3)
         val legacy = DocumentState(page = 7, viewport = ViewportState(2.5f, .2f, .8f, 3),
-            textPosition = TextPosition(400, .25f), appearance = ThemeSettings(ReadingMode.SEPIA, ImageTreatment.KEEP),
+            textPosition = TextPosition(400, .25f), appearance = ThemeSettings(ReadingMode.ADAPTIVE_LIGHT, ImageTreatment.KEEP, paperRoughness = 0, paper = true, tint = true),
             pageFraction = .375f, horizontalPages = true)
         DocumentStore(context, name).use { store ->
             assertEquals(legacy, store.get(hash(1))!!.state)
@@ -176,7 +248,7 @@ class DocumentStoreTest {
     @Test fun versionFourUpgradePreservesStateAndRoughnessFollowsHash() = database { name ->
         legacyDatabase(name, 4)
         val legacy = DocumentState(page = 7, viewport = ViewportState(2.5f, .2f, .8f, 3),
-            textPosition = TextPosition(400, .25f), appearance = ThemeSettings(ReadingMode.SEPIA, ImageTreatment.KEEP),
+            textPosition = TextPosition(400, .25f), appearance = ThemeSettings(ReadingMode.ADAPTIVE_LIGHT, ImageTreatment.KEEP, paperRoughness = 0, paper = true, tint = true),
             pageFraction = .375f, horizontalPages = true, notesVisible = true)
         DocumentStore(context, name).use { store ->
             assertEquals(legacy, store.get(hash(1))!!.state)
@@ -184,10 +256,11 @@ class DocumentStoreTest {
             store.open(hash(2), metadata("Other"))
             val alias = store.open(hash(1), metadata("Renamed", source = "content://alias/1"))
             assertEquals(67, alias.state.appearance.paperRoughness)
-            assertEquals(0, store.get(hash(2))!!.state.appearance.paperRoughness)
+            assertEquals("A new document starts with the new Paper intensity", 20, store.get(hash(2))!!.state.appearance.paperRoughness)
         }
         DocumentStore(context, name).use { store ->
             assertEquals(legacy.copy(appearance = legacy.appearance.copy(paperRoughness = 67)), store.get(hash(1))!!.state)
+            assertEquals("The new-document default survives reopen", 20, store.get(hash(2))!!.state.appearance.paperRoughness)
             for ((requested, expected) in listOf(-20 to 0, 200 to 100)) {
                 store.saveState(hash(1), legacy.copy(appearance = legacy.appearance.copy(paperRoughness = requested)))
                 assertEquals(expected, store.get(hash(1))!!.state.appearance.paperRoughness)
@@ -236,7 +309,174 @@ class DocumentStoreTest {
             assertEquals(SheetPosition(3, 90.5, 120.5, 28f), saved.sheetPosition)
         }
         SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-            assertEquals(8, db.version)
+            assertEquals(12, db.version)
+        }
+    }
+
+    @Test fun versionNineBackfillsPaperAndTintWithoutChangingSavedContentState() {
+        for ((legacyCode, canonicalMode) in listOf(2 to ReadingMode.ADAPTIVE_LIGHT, 1 to ReadingMode.ADAPTIVE)) database { name ->
+            legacyDatabase(name, 9)
+            SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                assertEquals(9, db.version)
+                db.execSQL("""UPDATE documents SET appearance=?,paper_roughness=67,
+                    text_zoom=3,text_horizontal_offset=1200,text_horizontal_fraction=-.375,
+                    sheet=3,sheet_x=90.5,sheet_y=120.5,sheet_zoom=28,
+                    recent_revision=73,recent_visible=0""", arrayOf<Any>(legacyCode))
+            }
+            val legacyPaper = legacyCode == 2
+            val state = DocumentState(page = 7, viewport = ViewportState(2.5f, .2f, .8f, 3),
+                textPosition = TextPosition(400, .25f, 3f, 1200, -.375f),
+                appearance = ThemeSettings(canonicalMode, ImageTreatment.KEEP, 67,
+                    paper = legacyPaper, tint = legacyPaper),
+                pageFraction = .375f, horizontalPages = true, notesVisible = true,
+                sheetPosition = SheetPosition(3, 90.5, 120.5, 28f))
+            val expected = StoredDocument(hash(1),
+                DocumentMetadata("Legacy", "application/pdf", 123, "content://original/1"),
+                state, 17L, 73L, false)
+            DocumentStore(context, name).use { store ->
+                assertEquals("Migration must preserve all metadata, anchors and recency", expected, store.get(hash(1)))
+                assertEquals(1L, store.count())
+            }
+            SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                assertEquals(12, db.version)
+                db.rawQuery("SELECT appearance,paper_enabled,tint_enabled,paper_roughness FROM documents", null).use { row ->
+                    assertTrue(row.moveToFirst())
+                    assertEquals(if (legacyCode == 2) 5 else 1, row.getInt(0))
+                    assertEquals(if (legacyPaper) 1 else 0, row.getInt(1))
+                    assertEquals(if (legacyPaper) 1 else 0, row.getInt(2))
+                    assertEquals("Dormant non-Paper roughness is retained too", 67, row.getInt(3))
+                    assertFalse(row.moveToNext())
+                }
+            }
+            val disabled = state.copy(appearance = state.appearance.copy(paper = false, tint = false))
+            DocumentStore(context, name, clock = { 100L }).use { store -> assertTrue(store.saveState(hash(1), disabled)) }
+            val afterWrite = expected.copy(state = disabled, lastOpenedAt = if (legacyPaper) 100L else 17L)
+            DocumentStore(context, name).use { store ->
+                assertEquals("Explicit false must survive; only a changed state advances recency", afterWrite, store.get(hash(1)))
+            }
+        }
+    }
+
+    @Test fun versionTenUpgradeLeavesPageTotalsUnknownAndPreservesAllSavedState() = database { name ->
+        legacyDatabase(name, 10)
+        val expected = StoredDocument(hash(1),
+            DocumentMetadata("Legacy", "application/pdf", 123, "content://original/1"),
+            DocumentState(page = 7, viewport = ViewportState(2.5f, .2f, .8f, 3),
+                textPosition = TextPosition(400, .25f),
+                appearance = ThemeSettings(ReadingMode.ADAPTIVE_LIGHT, ImageTreatment.KEEP, 0, paper = true, tint = true),
+                pageFraction = .375f, horizontalPages = true, notesVisible = true), 17L)
+        DocumentStore(context, name).use { store ->
+            assertEquals(expected, store.get(hash(1)))
+            assertNull(store.get(hash(1))!!.savedPageTotal)
+            assertEquals(1L, store.count())
+        }
+        SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            assertEquals(12, db.version)
+            db.rawQuery("SELECT fixed_page_format,fixed_page_count FROM documents", null).use { row ->
+                assertTrue(row.moveToFirst()); assertTrue(row.isNull(0)); assertTrue(row.isNull(1))
+                assertFalse(row.moveToNext())
+            }
+        }
+        DocumentStore(context, name).use { store ->
+            assertEquals(expected, store.get(hash(1)))
+            assertTrue(store.recordFixedPageTotal(hash(1), 17L, "pdf", "application/pdf", "ORIGINAL_LAYOUT", 12))
+            assertEquals(expected.copy(fixedPageTotal = FixedPageTotal(FixedPageFormat.PDF, 12)), store.get(hash(1)))
+            assertNull(store.get(hash(1))!!.savedPageTotal)
+        }
+        DocumentStore(context, name).use { store ->
+            assertEquals(expected.copy(fixedPageTotal = FixedPageTotal(FixedPageFormat.PDF, 12)), store.get(hash(1)))
+            assertNull(store.open(hash(2), metadata("Fresh.pdf").copy(mimeType = "application/pdf")).fixedPageTotal)
+        }
+    }
+
+    @Test fun fixedPageObservationPreservesRecencyAndRejectsNewerOpenOrInterpretation() = database { name ->
+        val mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        val initial = DocumentState(page = 4, visiblePage = 5, viewport = ViewportState(2f, .3f, .7f, 1),
+            textPosition = TextPosition(88, .4f), pageFraction = .6f,
+            appearance = ThemeSettings(ReadingMode.ADAPTIVE, ImageTreatment.DIM, 37, paper = true, tint = false))
+        DocumentStore(context, name, clock = { 100L }).use { store ->
+            val opened = store.open(hash(81), metadata("Authored.pptx").copy(mimeType = mime), initial)
+            val total = FixedPageTotal(FixedPageFormat.PPTX, 10)
+            assertTrue(store.recordFixedPageTotal(opened.hash, opened.lastOpenedAt, "PPTX", mime, "VISUAL_BEST_EFFORT", 10))
+            assertEquals(opened.copy(fixedPageTotal = total), store.get(opened.hash))
+            assertTrue(store.recordFixedPageTotal(opened.hash, opened.lastOpenedAt, "PPTX", mime, "VISUAL_BEST_EFFORT", 10))
+            assertEquals(opened.copy(fixedPageTotal = total), store.get(opened.hash))
+
+            val textState = initial.copy(mode = DocumentViewMode.TEXT, page = 6)
+            assertTrue(store.saveState(opened.hash, textState))
+            val newer = store.get(opened.hash)!!
+            assertEquals(total, newer.fixedPageTotal)
+            assertNull("Text-page positions must not borrow an authored slide total", newer.savedPageTotal)
+            assertFalse(store.recordFixedPageTotal(opened.hash, opened.lastOpenedAt, "PPTX", mime, "TEXT_STRUCTURE", 9))
+            assertEquals("A stale fallback cannot clear a newer observation", newer, store.get(opened.hash))
+            assertTrue(store.recordFixedPageTotal(opened.hash, newer.lastOpenedAt, "PPTX", mime, "TEXT_STRUCTURE", 9))
+            assertEquals("An admitted fallback clears only its fixed-page metadata", newer.copy(fixedPageTotal = null), store.get(opened.hash))
+
+            assertTrue(store.recordFixedPageTotal(opened.hash, newer.lastOpenedAt, "PPTX", mime, "VISUAL_BEST_EFFORT", 10))
+            val alias = store.open(opened.hash, metadata("Renamed.pptx").copy(mimeType = mime))
+            assertEquals(total, alias.fixedPageTotal)
+            assertFalse(store.recordFixedPageTotal(opened.hash, newer.lastOpenedAt, "PPTX", mime, "TEXT_STRUCTURE", 1))
+            assertEquals(alias, store.get(opened.hash))
+            val reinterpreted = store.open(opened.hash, metadata("As Markdown.md"))
+            assertNull(reinterpreted.state.visiblePage)
+            assertNull(reinterpreted.fixedPageTotal)
+            assertFalse(store.recordFixedPageTotal(opened.hash, reinterpreted.lastOpenedAt, "PPTX", mime, "VISUAL_BEST_EFFORT", 10))
+            assertEquals(reinterpreted, store.get(opened.hash))
+            assertFalse(store.recordFixedPageTotal(hash(82), 1L, "pdf", "application/pdf", "ORIGINAL_LAYOUT", 5))
+            assertNull(store.get(hash(82))); assertEquals(1L, store.count())
+        }
+    }
+
+    @Test fun positionedOdpTotalRoundTripsAndItsSemanticFallbackClearsIt() = database { name ->
+        val mime = "application/vnd.oasis.opendocument.presentation"
+        assertEquals(0, FixedPageFormat.PDF.code)
+        assertEquals(1, FixedPageFormat.PPTX.code)
+        assertEquals(1, FixedPageFormat.ODP.code)
+        DocumentStore(context, name).use { store ->
+            val opened = store.open(hash(92), metadata("Deck").copy(mimeType = mime), DocumentState(visiblePage = 1))
+            assertTrue(store.recordFixedPageTotal(opened.hash, opened.lastOpenedAt, "ODP", mime, "POSITIONED_TEXT", 4))
+            assertEquals(FixedPageTotal(FixedPageFormat.ODP, 4), store.get(opened.hash)?.fixedPageTotal)
+            assertEquals(4, store.get(opened.hash)?.savedPageTotal)
+            assertTrue(store.recordFixedPageTotal(opened.hash, opened.lastOpenedAt, "ODP", mime, "TEXT_STRUCTURE", 3))
+            assertNull(store.get(opened.hash)?.fixedPageTotal)
+            assertNull(store.get(opened.hash)?.savedPageTotal)
+            val flatMime = "application/vnd.oasis.opendocument.presentation-flat-xml"
+            val flat = store.open(hash(93), metadata("Flat deck").copy(mimeType = flatMime), DocumentState(visiblePage = 1))
+            assertTrue(store.recordFixedPageTotal(flat.hash, flat.lastOpenedAt, "ODP", flatMime, "POSITIONED_TEXT", 4))
+            assertEquals(FixedPageTotal(FixedPageFormat.FODP, 4), store.get(flat.hash)?.fixedPageTotal)
+            val reinterpreted = store.open(flat.hash, flat.metadata.copy(mimeType = mime))
+            assertNull(reinterpreted.fixedPageTotal)
+            assertNull(reinterpreted.state.visiblePage)
+        }
+    }
+
+    @Test fun onlyQualifiedFixedFormatsExposeTotalsForSavedPagePositions() = database { name ->
+        val pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        val cases = listOf(
+            Triple("pdf", "application/pdf", "ORIGINAL_LAYOUT") to FixedPageFormat.PDF,
+            Triple("PPTX", pptx, "VISUAL_BEST_EFFORT") to FixedPageFormat.PPTX,
+            Triple("PPTX", "application/vnd.ms-powerpoint.presentation.macroEnabled.12", "VISUAL_BEST_EFFORT") to FixedPageFormat.PPTX,
+            Triple("PPT", "application/vnd.ms-powerpoint", "TEXT_STRUCTURE") to null,
+            Triple("PPTX", pptx, "TEXT_STRUCTURE") to null,
+            Triple("DOCX", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "VISUAL_BEST_EFFORT") to null,
+            Triple("XLSX", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "VISUAL_BEST_EFFORT") to null,
+            Triple("pdf", pptx, "ORIGINAL_LAYOUT") to null)
+        DocumentStore(context, name).use { store ->
+            cases.forEachIndexed { index, (source, expectedFormat) ->
+                val (format, mime, fidelity) = source
+                val opened = store.open(hash(100 + index), metadata("Qualified").copy(mimeType = mime), DocumentState(page = 0, visiblePage = 1))
+                assertTrue(store.recordFixedPageTotal(opened.hash, opened.lastOpenedAt, format, mime, fidelity, 3))
+                val total = expectedFormat?.let { FixedPageTotal(it, 3) }
+                assertEquals(opened.copy(fixedPageTotal = total), store.get(opened.hash))
+                assertEquals(total?.count, store.get(opened.hash)!!.savedPageTotal)
+            }
+            val valid = store.get(hash(100))!!
+            assertTrue(store.saveState(valid.hash, valid.state.copy(visiblePage = 3)))
+            val outside = store.get(valid.hash)!!
+            assertEquals(valid.fixedPageTotal, outside.fixedPageTotal)
+            assertNull("Out-of-range saved pages stay unknown instead of clamping reported progress", outside.savedPageTotal)
+            assertTrue(store.recordFixedPageTotal(valid.hash, outside.lastOpenedAt, "pdf", "application/pdf", "ORIGINAL_LAYOUT", 0))
+            assertEquals(outside.copy(fixedPageTotal = null), store.get(valid.hash))
         }
     }
 
@@ -355,7 +595,50 @@ class DocumentStoreTest {
                 db.execSQL("ALTER TABLE documents ADD COLUMN sheet_zoom REAL NOT NULL DEFAULT 1")
             }
             if (version >= 7) db.execSQL("ALTER TABLE documents ADD COLUMN text_zoom REAL NOT NULL DEFAULT 1")
+            if (version >= 8) {
+                db.execSQL("ALTER TABLE documents ADD COLUMN text_horizontal_offset INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE documents ADD COLUMN text_horizontal_fraction REAL NOT NULL DEFAULT 0")
+            }
+            if (version >= 9) {
+                db.execSQL("ALTER TABLE documents ADD COLUMN recent_revision INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE documents ADD COLUMN recent_visible INTEGER NOT NULL DEFAULT 1 CHECK(recent_visible IN (0,1))")
+                db.execSQL("CREATE INDEX documents_visible_recency ON documents(recent_visible,opened DESC,hash DESC)")
+            }
+            if (version >= 10) {
+                db.execSQL("ALTER TABLE documents ADD COLUMN paper_enabled INTEGER NOT NULL DEFAULT 0 CHECK(paper_enabled IN (0,1))")
+                db.execSQL("ALTER TABLE documents ADD COLUMN tint_enabled INTEGER NOT NULL DEFAULT 0 CHECK(tint_enabled IN (0,1))")
+                db.execSQL("UPDATE documents SET paper_enabled=1,tint_enabled=1,appearance=5 WHERE appearance=2")
+            }
             db.version = version
+        }
+    }
+
+    @Test fun paperAndTintRoundTripIndependentlyForEveryReadingMode() = database { name ->
+        val expected = LinkedHashMap<String, DocumentState>()
+        DocumentStore(context, name).use { store ->
+            var nextHash = 20
+            for (mode in ReadingMode.entries) for (paper in listOf(false, true)) for (tint in listOf(false, true)) {
+                val key = hash(nextHash++)
+                val requested = DocumentState(page = 4, viewport = ViewportState(2f, .3f, .6f, 1),
+                    textPosition = TextPosition(120, .25f, 1.5f, 80, -.125f),
+                    appearance = ThemeSettings(mode, ImageTreatment.DIM, 67, paper = paper, tint = tint),
+                    hideMargins = true, pageFraction = .375f, horizontalPages = true, notesVisible = true,
+                    sheetPosition = SheetPosition(2, 19.5, 27.5, 1.25f))
+                val canonicalMode = if (mode == ReadingMode.SEPIA) ReadingMode.ADAPTIVE_LIGHT else mode
+                val canonical = requested.copy(appearance = ThemeSettings(canonicalMode, ImageTreatment.DIM, 67,
+                    paper = paper, tint = tint))
+                expected[key] = canonical
+                assertEquals("Legacy canonicalization must retain explicit flags", canonical,
+                    store.open(key, metadata("$mode paper=$paper tint=$tint"), requested).state)
+            }
+            assertEquals(DocumentState(), store.open(hash(99), metadata("New document defaults")).state)
+        }
+        DocumentStore(context, name).use { store ->
+            for ((key, state) in expected) {
+                assertEquals("Stored controls, images and positions must survive reopen for $key", state, store.get(key)!!.state)
+            }
+            assertEquals(DocumentState(), store.get(hash(99))!!.state)
+            assertEquals(expected.size.toLong() + 1, store.count())
         }
     }
 

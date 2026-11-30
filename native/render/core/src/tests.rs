@@ -1,4 +1,13 @@
 use super::*;
+mod word_semantic;
+mod detail_alpha;
+mod deck_fidelity;
+mod pptx_reader;
+#[cfg(target_os = "linux")]
+mod pptx_shaping;
+mod pixel_assertions;
+mod slide_occurrences;
+use pixel_assertions::assert_exact_pixels;
 use std::io::Write;
 use zip::write::SimpleFileOptions;
 
@@ -28,7 +37,7 @@ fn presentation(audio: &[u8], poster: &[u8]) -> Vec<u8> {
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for i in 0..source.len() {
         let mut part = source.by_index(i).unwrap();
-        let name = part.name().to_owned();
+        let name = part.name().unwrap().into_owned();
         let mut data = Vec::new();
         part.read_to_end(&mut data).unwrap();
         let insertion = match name.as_str() {
@@ -105,8 +114,12 @@ fn rotated_slide_picture_has_unknown_regions_instead_of_incomplete_enclosures() 
     assert!(parsed.slides[0].shapes.iter().any(|s| matches!(&s.kind, deckcraft_model::ShapeKind::Picture { .. })
         && s.geom.preset_name() == Some("roundRect")), "control must exercise actual picture clipping");
     assert!(render(&rounded, 2, 0, 320, || false).unwrap().raster_regions.is_none());
-    // RGBA permits transparency even when this tiny image happens to have opaque pixels.
-    assert!(render(&presentation(AUDIO, &picture(1)), 2, 0, 320, || false).unwrap().raster_regions.is_none());
+    // Actual nonopaque RGBA remains unknown; the encoding alone is no longer
+    // grounds to discard a complete opaque picture enclosure.
+    let mut nonopaque = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([217, 17, 191, 254]))
+        .write_to(&mut nonopaque, image::ImageFormat::Png).unwrap();
+    assert!(render(&presentation(AUDIO, &nonopaque.into_inner()), 2, 0, 320, || false).unwrap().raster_regions.is_none());
 }
 
 #[test]
@@ -147,13 +160,590 @@ fn rewrite_parts(base: &[u8], mut edit: impl FnMut(&str, Vec<u8>) -> Vec<u8>) ->
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for i in 0..source.len() {
         let mut part = source.by_index(i).unwrap();
-        let name = part.name().to_owned();
+        let name = part.name().unwrap().into_owned();
         let mut data = Vec::new();
         part.read_to_end(&mut data).unwrap();
         output.start_file(&name, options).unwrap();
         output.write_all(&edit(&name, data)).unwrap();
     }
     output.finish().unwrap().into_inner()
+}
+
+fn selected_words(text: &selection::PageText) -> Vec<String> {
+    let units: Vec<u16> = text.text.encode_utf16().collect();
+    text.boxes.iter().map(|b| {
+        assert!(b.start < b.end && b.end as usize <= units.len());
+        let [l, t, r, bottom] = b.bounds;
+        assert!([l, t, r, bottom].iter().all(|v| v.is_finite()));
+        assert!(l >= 0.0 && t >= 0.0 && r <= 1.0 && bottom <= 1.0 && r > l && bottom > t);
+        String::from_utf16(&units[b.start as usize..b.end as usize]).unwrap()
+    }).collect()
+}
+
+#[test]
+fn docx_selection_matches_page_and_includes_table_text_and_unicode() {
+    let wrapped = format!("{}tail", "wrap  ".repeat(30));
+    let input = rewrite_parts(include_bytes!("../../../../app/src/androidTest/assets/office/sample.docx"), |name, data| {
+        if name != "word/document.xml" { return data; }
+        String::from_utf8(data).unwrap().replace("café", "café😀")
+            .replace("<w:body>", r#"<w:body><w:p><w:r><w:br/><w:t>HardA</w:t><w:br/><w:cr/><w:t>HardB</w:t><w:br/></w:r></w:p>"#)
+            .replace("</w:tbl>", &format!(r#"</w:tbl><w:p><w:r><w:t xml:space="preserve">A😀  B</w:t><w:tab/><w:t xml:space="preserve">C </w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">{wrapped}</w:t></w:r></w:p>"#))
+            .into_bytes()
+    });
+    let first = render(&input, 1, 0, 1400, || false).unwrap();
+    let text = first.page_text.as_ref().expect("base receipt must preload text");
+    let words = selected_words(text);
+    for word in ["AllDoc", "café😀", "Table", "cell"] { assert!(words.iter().any(|w| w == word), "missing {word}"); }
+    assert!(text.text.starts_with("\nHardA\n\nHardB\n\nAllDoc"), "leading, repeated and trailing authored breaks must survive copying independently of paragraph boundaries");
+    let hard_a = &text.boxes[words.iter().position(|w| w == "HardA").unwrap()];
+    let hard_b = &text.boxes[words.iter().position(|w| w == "HardB").unwrap()];
+    let first_title = &text.boxes[words.iter().position(|w| w == "AllDoc").unwrap()];
+    assert_eq!(hard_a.start, 1);
+    assert_eq!(hard_b.start, hard_a.end + 2);
+    assert_eq!(first_title.start, hard_b.end + 2);
+    assert!(hard_b.bounds[1] > hard_a.bounds[3]);
+    assert!(text.text.contains("A😀  B\tC "), "authored double spaces, tab and trailing space must survive copying");
+    assert!(text.text.contains(&wrapped), "soft wrapping must not replace source spaces with newlines");
+    let a = &text.boxes[words.iter().position(|w| w == "A😀").unwrap()];
+    let b = &text.boxes[words.iter().position(|w| w == "B").unwrap()];
+    let c = &text.boxes[words.iter().position(|w| w == "C").unwrap()];
+    assert_eq!(b.start, a.end + 2); assert_eq!(c.start, b.end + 1);
+    assert!(a.bounds[2] < b.bounds[0] && b.bounds[2] < c.bounds[0]);
+    assert!(!words.iter().any(|w| w == "Second"));
+    let table = &text.boxes[words.iter().position(|w| w == "Table").unwrap()];
+    let title = &text.boxes[words.iter().position(|w| w == "AllDoc").unwrap()];
+    assert!(table.bounds[1] > title.bounds[3], "table geometry must occupy its own rendered line");
+    let (fallback, count) = page_text(&input, 1, 0, || false).unwrap();
+    assert_eq!(fallback.text, text.text); assert_eq!(count, first.pages);
+    let (last, _) = page_text(&input, 1, count - 1, || false).unwrap();
+    assert!(selected_words(&last).iter().any(|w| w == "Second"));
+    assert!(page_text(&input, 1, count, || false).is_err());
+    assert_eq!(page_text(&input, 1, 0, || true).unwrap_err(), "CANCELLED");
+    assert!(render(&input, 1, 0, 512, || false).unwrap().page_text.is_none(), "theme probes must not preload selection");
+}
+
+#[test]
+fn pptx_selection_uses_resolved_fields_and_rotated_layout() {
+    let input = rewrite_parts(BASE, |name, data| {
+        if name != "ppt/slides/slide1.xml" { return data; }
+        String::from_utf8(data).unwrap().replace("<a:r><a:t>AllDoc slides</a:t></a:r>",
+            r#"<a:fld id="{12345678-1234-1234-1234-123456789abc}" type="slidenum"><a:t>WRONG</a:t></a:fld><a:r><a:t xml:space="preserve"> slides😀  A&#x9;B </a:t></a:r><a:br/><a:r><a:t>BreakTail</a:t></a:r>"#)
+            .into_bytes()
+    });
+    let (text, count) = page_text(&input, 2, 0, || false).unwrap();
+    let words = selected_words(&text);
+    assert_eq!(count, 2); assert!(words.iter().any(|w| w == "1"));
+    assert!(words.iter().any(|w| w == "slides😀")); assert!(!text.text.contains("WRONG"));
+    assert!(text.text.contains("1 slides😀  A\tB "), "slide whitespace must retain authored copy text");
+    assert!(text.text.contains("A\tB \nBreakTail"), "an authored slide break copies as a newline, not a vertical tab");
+    assert!(!text.text.contains('\u{b}'));
+    let slides = &text.boxes[words.iter().position(|w| w == "slides😀").unwrap()];
+    let a = &text.boxes[words.iter().position(|w| w == "A").unwrap()];
+    let b = &text.boxes[words.iter().position(|w| w == "B").unwrap()];
+    assert_eq!(a.start, slides.end + 2); assert_eq!(b.start, a.end + 1);
+    let wrapped = rewrite_parts(&input, |name, data| {
+        if name != "ppt/slides/slide1.xml" { return data; }
+        String::from_utf8(data).unwrap().replacen("<p:spPr/>",
+            r#"<p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="1828800" cy="3810000"/></a:xfrm></p:spPr>"#, 1).into_bytes()
+    });
+    let (wrapped, _) = page_text(&wrapped, 2, 0, || false).unwrap();
+    assert!(wrapped.text.contains("1 slides😀  A\tB "), "slide wrapping must preserve source whitespace gaps");
+    let rotated = rewrite_parts(&input, |name, data| {
+        if name != "ppt/slides/slide1.xml" { return data; }
+        String::from_utf8(data).unwrap().replacen("<p:spPr/>",
+            r#"<p:spPr><a:xfrm rot="1800000"><a:off x="914400" y="914400"/><a:ext cx="5486400" cy="914400"/></a:xfrm></p:spPr>"#, 1).into_bytes()
+    });
+    let (turned, _) = page_text(&rotated, 2, 0, || false).unwrap();
+    assert_eq!(selected_words(&turned), words);
+    assert!(!turned.complete, "axis-aligned enclosures must not claim exact rotated highlights");
+    assert_ne!(turned.boxes[0].bounds, text.boxes[0].bounds);
+}
+
+#[test]
+fn pptx_selection_reuses_styled_merged_table_cells() {
+    let table = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="77" name="Selection table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="2540000"/><a:ext cx="5080000" cy="1016000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid><a:gridCol w="2540000"/><a:gridCol w="2540000"/></a:tblGrid><a:tr h="508000"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="1600"/><a:t>Table alpha</a:t></a:r></a:p></a:txBody><a:tcPr marL="254000"/></a:tc><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="1600"/><a:t>Cell café😀</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr><a:tr h="508000"><a:tc gridSpan="2"><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="1600"/><a:t>Merged entry</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:tc hMerge="1"><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Covered hidden</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#;
+    let input = rewrite_parts(BASE, |name, data| {
+        if name != "ppt/slides/slide1.xml" { return data; }
+        String::from_utf8(data).unwrap().replace("</p:spTree>", &format!("{table}</p:spTree>")).into_bytes()
+    });
+    let rendered = render(&input, 2, 0, 1400, || false).unwrap();
+    let text = rendered.page_text.as_ref().unwrap();
+    let words = selected_words(text);
+    for word in ["Table", "alpha", "Cell", "café😀", "Merged", "entry"] {
+        assert_eq!(words.iter().filter(|w| w.as_str() == word).count(), 1, "table word {word}");
+    }
+    assert!(!text.text.contains("Covered"), "merged-away cells are not painted/selectable");
+    let bounds = |word: &str| text.boxes[words.iter().position(|w| w == word).unwrap()].bounds;
+    let left = bounds("Table"); let right = bounds("Cell"); let merged = bounds("Merged");
+    assert!(left[2] < right[0] && merged[1] > left[3]);
+    // Authored x=72pt, first-cell left inset=20pt; the table uses real cell insets.
+    let pres = deckcraft_pptx::import(&input).unwrap();
+    assert!((f64::from(left[0]) * pres.slide_size.width - 92.0).abs() < 0.1);
+    let (fallback, _) = page_text(&input, 2, 0, || false).unwrap();
+    assert_eq!(fallback.text, text.text);
+    assert_eq!(fallback.boxes.iter().map(|b| b.bounds).collect::<Vec<_>>(),
+        text.boxes.iter().map(|b| b.bounds).collect::<Vec<_>>());
+}
+
+// Small authored paragraphs, with no imported document or layout-dependent text oracle.
+fn paragraph_selection_fixture(kind: u32, paragraphs: &[&str]) -> Vec<u8> {
+    if kind == 1 {
+        let paras: String = paragraphs.iter().map(|text|
+            format!(r#"<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)).collect();
+        rewrite_parts(include_bytes!("../../../../app/src/androidTest/assets/office/sample.docx"), |name, data| {
+            if name != "word/document.xml" { return data; }
+            let mut xml = String::from_utf8(data).unwrap();
+            let from = xml.find("<w:body>").unwrap() + "<w:body>".len();
+            let to = xml.find("<w:sectPr").unwrap();
+            xml.replace_range(from..to, &paras);
+            xml.into_bytes()
+        })
+    } else {
+        let paras: String = paragraphs.iter().map(|text|
+            format!(r#"<a:p><a:pPr><a:buNone/></a:pPr><a:r><a:rPr sz="1200"/><a:t xml:space="preserve">{text}</a:t></a:r><a:endParaRPr sz="1200"/></a:p>"#)).collect();
+        let shape = format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="70" name="Paragraph spacing"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="6096000" cy="4572000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>{paras}</p:txBody></p:sp>"#);
+        rewrite_parts(BASE, |name, data| {
+            if name != "ppt/slides/slide1.xml" { return data; }
+            let mut xml = String::from_utf8(data).unwrap();
+            let from = xml.find("<p:grpSpPr/>").unwrap() + "<p:grpSpPr/>".len();
+            let to = xml.find("</p:spTree>").unwrap();
+            xml.replace_range(from..to, &shape);
+            xml.into_bytes()
+        })
+    }
+}
+
+#[test]
+fn pptx_selection_omits_transparent_outlines_but_keeps_visible_outline_text() {
+    let label = "OutlineOnly";
+    let input = paragraph_selection_fixture(2, &[label]);
+    let blank = render(&paragraph_selection_fixture(2, &[""]), 2, 0, 1400, || false).unwrap();
+    let blank = image::load_from_memory(&blank.data).unwrap().into_rgba8();
+    for alpha in [0, 100_000] {
+        let fixture = rewrite_parts(&input, |name, data| {
+            if name != "ppt/slides/slide1.xml" { return data; }
+            let xml = String::from_utf8(data).unwrap();
+            let original = r#"<a:rPr sz="1200"/>"#;
+            assert_eq!(xml.matches(original).count(), 1);
+            let style = format!(r#"<a:rPr sz="1200"><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"><a:alpha val="{alpha}"/></a:srgbClr></a:solidFill></a:ln><a:noFill/></a:rPr>"#);
+            xml.replace(original, &style).into_bytes()
+        });
+        // Prove that the fixture reaches the real outline-only glyph path.
+        let pres = deckcraft_pptx::import(&fixture).unwrap();
+        let placed = deckcraft_render::place_slide(&pres, 0).expect("the Deck fixture must place successfully");
+        let run = placed.texts.iter().flat_map(|p| &p.layout.runs)
+            .find(|r| !r.glyphs.is_empty()).expect("authored text must shape to glyphs");
+        assert_eq!(run.alpha, 0.0);
+        assert_eq!(run.color.a, 0);
+        let (outline, width) = run.outline.expect("solid outline must survive import/layout");
+        assert_eq!(outline.a, if alpha == 0 { 0 } else { 255 });
+        assert!(width > 0.0);
+        let rendered = render(&fixture, 2, 0, 1400, || false).unwrap();
+        let pixels = image::load_from_memory(&rendered.data).unwrap().into_rgba8();
+        assert_eq!(pixels.dimensions(), blank.dimensions());
+        let text = rendered.page_text.as_ref().unwrap();
+        let (fallback, _) = page_text(&fixture, 2, 0, || false).unwrap();
+        assert_eq!(fallback.text, text.text);
+        assert_eq!(fallback.complete, text.complete);
+        assert_eq!(fallback.boxes.iter().map(|b| (b.start, b.end, b.bounds)).collect::<Vec<_>>(),
+            text.boxes.iter().map(|b| (b.start, b.end, b.bounds)).collect::<Vec<_>>());
+        if alpha == 0 {
+            assert!(pixels.as_raw() == blank.as_raw(), "transparent outline must add no painted glyph pixels");
+            assert!(text.text.is_empty(), "invisible outlined source must not be copied");
+            assert!(text.boxes.is_empty(), "invisible outlined source must not create selectable hit boxes");
+            assert!(!text.complete, "omitted authored source follows existing conservative completeness policy");
+        } else {
+            assert!(pixels.as_raw() != blank.as_raw(), "opaque outline control must paint real glyph pixels");
+            assert_eq!(text.text, label);
+            assert_eq!(selected_words(text), [label]);
+            assert!(text.complete);
+        }
+    }
+}
+
+
+fn ligature_selection_fixture(text: &str) -> Vec<u8> {
+    let input = paragraph_selection_fixture(1, &[text]);
+    rewrite_parts(&input, |name, data| {
+        if name != "word/document.xml" { return data; }
+        String::from_utf8(data).unwrap().replace("<w:r>",
+            r#"<w:r><w:rPr><w:rFonts w:ascii="Source Serif 4" w:hAnsi="Source Serif 4"/><w:sz w:val="32"/></w:rPr>"#).into_bytes()
+    })
+}
+
+#[test]
+fn docx_selection_keeps_bundled_font_ligature_continuations_and_measured_ink() {
+    let source = "😀 office file affinity";
+    let input = ligature_selection_fixture(source);
+    let doc = wordcraft_docx::read(&input).unwrap();
+    let layout = wordcraft_layout::layout(&doc, &mut wordcraft_layout::LayoutCache::new(),
+        &wordcraft_layout::LayoutOptions::default());
+    let page = &layout.pages[0];
+    let mut continuations = 0;
+    let mut owners = Vec::new();
+    let mut shares = Vec::new();
+    for item in &page.items {
+        let wordcraft_layout::Placed::Lines { story, path, para, l0, l1, x, y, turn } = item else { continue };
+        assert_eq!(*turn, wordcraft_doc::props::TextDirection::Horizontal, "fixture must retain horizontal text");
+        let paragraph = doc.para(*story, path).unwrap();
+        if paragraph.text != source { continue; }
+        let first = &para.lines[*l0];
+        for line in &para.lines[*l0..*l1] {
+            for k in line.c0..line.c1 {
+                let c = &para.clusters[k];
+                if c.kind == wordcraft_layout::para::ClKind::Text && c.g0 == c.g1
+                    && c.shaper_start < c.start {
+                    continuations += 1;
+                    let owner = para.owners[k];
+                    assert!(owner >= line.c0 && owner < k);
+                    assert_eq!(para.clusters[owner].start, c.shaper_start);
+                    assert!(c.adv > 0.0, "Latest Word gives each ligature letter a selectable caret share");
+                    if k == owner + 1 {
+                        let last = (k..line.c1).take_while(|&i| para.clusters[i].shaper_start == c.shaper_start)
+                            .last().unwrap();
+                        let head = &para.clusters[owner];
+                        let group = &source[head.start..para.clusters[last].end];
+                        let style = &para.styles[head.style as usize];
+                        // No authored w:kern: Word disables the shaper's default kerning.
+                        let native = wordcraft_fonts::shape_with_direction(&style.face, group, &[wordcraft_fonts::feature_value(b"kern", 0)], |ch| ch, false).expect("the bundled Word fixture must shape successfully");
+                        assert!(!native.is_empty() && native.iter().all(|g| g.gid != 0 && g.cluster == 0),
+                            "Witness must be one native ffi/fi group from the bundled face");
+                        assert!(wordcraft_fonts::bundled().iter().any(|bytes| *bytes == style.face.data()));
+                        assert_eq!(para.glyphs[head.g0 as usize..head.g1 as usize].iter().map(|g|g.gid).collect::<Vec<_>>(),
+                            native.iter().map(|g|g.gid).collect::<Vec<_>>());
+                        let advance: f32 = native.iter().map(|g|g.x_advance as f32 * style.size / style.face.upem as f32).sum();
+                        let share = advance / (last - owner + 1) as f32;
+                        assert!(share > 0.0);
+                        for member in owner..=last {
+                            let cluster = &para.clusters[member];
+                            let left = line.cl_left(member).unwrap();
+                            let right = line.cl_right(member).unwrap();
+                            assert!((cluster.adv - share).abs() < 0.002 && (right - left - share).abs() < 0.002,
+                                "Per-letter advance must equal its independent native-shaper share");
+                            shares.push((cluster.start, cluster.end, *x + left, *x + right,
+                                *y + line.top - first.top, *y + line.top - first.top + line.height));
+                        }
+                        owners.push((head.start,
+                            f64::from(x + line.cl_left(owner).unwrap()),
+                            f64::from(x + line.cl_right(last).unwrap()),
+                            f64::from(y + line.top - first.top),
+                            f64::from(y + line.top - first.top + line.height)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(continuations >= 5 && owners.len() >= 3,
+        "the bundled font must actually shape ffi/fi ligatures; unligated fixture is not evidence");
+    let text = selection::word(&doc, page, &mut || Ok(())).unwrap();
+    assert!(text.complete);
+    assert_eq!(text.text, source);
+    assert_eq!(selected_words(&text), ["😀", "office", "file", "affinity"]);
+    for (word, b) in selected_words(&text).iter().zip(&text.boxes) {
+        let start = source[..source.find(word).unwrap()].encode_utf16().count() as u32;
+        assert_eq!((b.start, b.end), (start, start + word.encode_utf16().count() as u32));
+    }
+    for (start, end, left, right, top, bottom) in shares {
+        let start = source[..start].encode_utf16().count() as u32;
+        let end = source[..end].encode_utf16().count() as u32;
+        let glyph = text.glyphs.iter().find(|g| g.start == start && g.end == end)
+            .expect("Every actual ligature letter must reach the fine selection receipt");
+        for (actual, expected) in glyph.bounds.into_iter().zip([left/page.w, top/page.h, right/page.w, bottom/page.h]) {
+            assert!((actual - expected).abs() < 1e-6, "Fine geometry must preserve the native caret share");
+        }
+    }
+    let rendered = render(&input, 1, 0, 1400, || false).unwrap();
+    let bundled = rendered.page_text.as_ref().unwrap();
+    assert_eq!(bundled.text, source);
+    assert_eq!(bundled.boxes.iter().map(|b| b.bounds).collect::<Vec<_>>(),
+        text.boxes.iter().map(|b| b.bounds).collect::<Vec<_>>());
+    let raster = image::load_from_memory(&rendered.data).unwrap().to_rgba8();
+    for (at, left, right, top, bottom) in owners {
+        let offset = source[..at].encode_utf16().count() as u32;
+        let b = text.boxes.iter().find(|b| b.start <= offset && offset < b.end).unwrap();
+        let bounds = [left / f64::from(page.w), top / f64::from(page.h),
+            right / f64::from(page.w), bottom / f64::from(page.h)];
+        assert!(f64::from(b.bounds[0]) <= bounds[0] + 1e-6
+            && f64::from(b.bounds[1]) <= bounds[1] + 1e-6
+            && f64::from(b.bounds[2]) + 1e-6 >= bounds[2]
+            && f64::from(b.bounds[3]) + 1e-6 >= bounds[3],
+            "word bounds must enclose all measured caret shares of the ligature owner");
+        let x0 = (bounds[0] * f64::from(raster.width())).floor().max(0.0) as u32;
+        let x1 = (bounds[2] * f64::from(raster.width())).ceil().min(f64::from(raster.width())) as u32;
+        let y0 = (bounds[1] * f64::from(raster.height())).floor().max(0.0) as u32;
+        let y1 = (bounds[3] * f64::from(raster.height())).ceil().min(f64::from(raster.height())) as u32;
+        assert!((y0..y1).any(|y| (x0..x1).any(|x| {
+            let pixel = raster.get_pixel(x, y);
+            pixel[0] < 200 && pixel[1] < 200 && pixel[2] < 200
+        })), "measured ligature bounds must contain rendered ink");
+    }
+    assert!(selection::wire(Ok(text), 0, layout.pages.len() as u32).len() <= selection::WIRE_LIMIT);
+}
+
+#[test]
+fn docx_ligature_recovery_preserves_drop_cap_partiality_and_cancellation() {
+    let input = ligature_selection_fixture("Apple office file");
+    let drop_cap = rewrite_parts(&input, |name, data| {
+        if name != "word/document.xml" { return data; }
+        String::from_utf8(data).unwrap().replace("<w:p>",
+            r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3"/></w:pPr>"#).into_bytes()
+    });
+    let (text, _) = page_text(&drop_cap, 1, 0, || false).unwrap();
+    assert!(text.complete, "a measured hanging initial has its own selectable ink");
+    assert_eq!(text.text, "Apple office file");
+    assert_eq!(selected_words(&text), ["Apple", "office", "file"]);
+    assert_eq!((text.boxes[0].start, text.boxes[0].end), (0, 5));
+    assert!(text.boxes[0].bounds[3] > text.boxes[1].bounds[3],
+        "the first word must include the lowered initial rather than borrowing body bounds");
+    let drop_doc = wordcraft_docx::read(&drop_cap).unwrap();
+    let drop_layout = wordcraft_layout::layout(&drop_doc, &mut wordcraft_layout::LayoutCache::new(),
+        &wordcraft_layout::LayoutOptions::default());
+    let drop_page = &drop_layout.pages[0];
+    let (para, x) = drop_page.items.iter().find_map(|item| match item {
+        wordcraft_layout::Placed::Lines { para, x, .. } => Some((para, *x)), _ => None,
+    }).unwrap();
+    let (count, _, _) = para.drop_cap.unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(para.clusters[0].adv, 0.0);
+    assert!(para.clusters[0].g0 < para.clusters[0].g1);
+    let rendered = render(&drop_cap, 1, 0, 1400, || false).unwrap();
+    let bundled = rendered.page_text.as_ref().unwrap();
+    assert_eq!(bundled.text, text.text);
+    assert!(bundled.complete);
+    assert_eq!(bundled.boxes.iter().map(|b| (b.start, b.end, b.bounds)).collect::<Vec<_>>(),
+        text.boxes.iter().map(|b| (b.start, b.end, b.bounds)).collect::<Vec<_>>());
+    let pixels = image::load_from_memory(&rendered.data).unwrap().into_rgba8();
+    let body_left = ((x + para.lines[0].cl_left(count).unwrap()) / drop_page.w * pixels.width() as f32)
+        .floor().max(0.0).min(pixels.width() as f32) as u32;
+    let bounds = text.boxes[0].bounds;
+    let mut initial_ink = 0;
+    for y in 0..pixels.height() {
+        for x in 0..body_left {
+            let pixel = pixels.get_pixel(x, y);
+            if pixel[0] < 200 && pixel[1] < 200 && pixel[2] < 200 {
+                initial_ink += 1;
+                assert!(x as f32 + 1.5 >= bounds[0] * pixels.width() as f32
+                    && x as f32 - 1.5 <= bounds[2] * pixels.width() as f32
+                    && y as f32 + 1.5 >= bounds[1] * pixels.height() as f32
+                    && y as f32 - 1.5 <= bounds[3] * pixels.height() as f32,
+                    "measured first-word bounds must contain the isolated initial's actual ink");
+            }
+        }
+    }
+    assert!(initial_ink > 0, "the real bundled drop-cap outline must paint");
+    // A layout-only no-outline control must remain partial; zero advance alone
+    // is not enough to synthesize a selection box or borrow neighboring glyphs.
+    let mut no_outline = drop_page.clone();
+    let para = no_outline.items.iter_mut().find_map(|item| match item {
+        wordcraft_layout::Placed::Lines { para, .. } => Some(std::sync::Arc::make_mut(para)), _ => None,
+    }).unwrap();
+    let initial = &para.clusters[0];
+    let face = &para.styles[initial.style as usize].face;
+    let blank = face.glyph_for(' ');
+    assert!(wordcraft_fonts::FontDb::global().outline(face, blank).elements().is_empty());
+    for glyph in &mut para.glyphs[initial.g0 as usize..initial.g1 as usize] { glyph.gid = blank; }
+    let partial = selection::word(&drop_doc, &no_outline, &mut || Ok(())).unwrap();
+    assert!(!partial.complete, "an unmeasurable initial must still be reported");
+    assert_eq!(partial.text, "pple office file");
+    assert_eq!(selected_words(&partial), ["pple", "office", "file"]);
+    let input = ligature_selection_fixture(&"office file affinity ".repeat(40));
+    let doc = wordcraft_docx::read(&input).unwrap();
+    let layout = wordcraft_layout::layout(&doc, &mut wordcraft_layout::LayoutCache::new(),
+        &wordcraft_layout::LayoutOptions::default());
+    let mut checks = 0;
+    let error = selection::word(&doc, &layout.pages[0], &mut || {
+        checks += 1;
+        if checks == 3 { Err("CANCELLED".into()) } else { Ok(()) }
+    }).unwrap_err();
+    assert_eq!(error, "CANCELLED");
+    assert_eq!(checks, 3);
+}
+
+
+// Imported authored fixture plus inert in-memory next-slide links; no external I/O.
+fn linked_placement_fixture(paragraphs: usize, shapes: usize) -> deckcraft_model::Presentation {
+    let input = paragraph_selection_fixture(2, &vec!["Linked entry"; paragraphs]);
+    let mut pres = deckcraft_pptx::import(&input).unwrap();
+    let slide = std::sync::Arc::make_mut(&mut pres.slides[0]);
+    let mut shape = slide.shapes.iter().find(|s| s.id == deckcraft_model::ShapeId(70)).unwrap().clone();
+    for para in &mut shape.text.as_mut().unwrap().paragraphs {
+        for run in &mut para.runs {
+            run.props.link = Some(deckcraft_model::text::Hyperlink {
+                action: deckcraft_model::text::Action::NextSlide,
+                tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None,
+            });
+        }
+    }
+    slide.shapes = (0..shapes).map(|i| {
+        let mut next = shape.clone();
+        next.id = deckcraft_model::ShapeId(1000 + i as u32);
+        next
+    }).collect();
+    pres
+}
+
+#[test]
+fn pptx_text_only_placement_preserves_layout_and_skips_link_work() {
+    for paragraphs in [1, 256] {
+        let pres = linked_placement_fixture(paragraphs, 1);
+        let full = deckcraft_render::place_slide(&pres, 0).expect("the Deck fixture must place successfully");
+        assert!(full.links.len() >= paragraphs, "the control must emit real linked glyph runs");
+        let mut checked = 0;
+        let text = deckcraft_render::place_slide_text(&pres, 0, &mut || {
+            checked += 1; Ok::<(), String>(())
+        }).unwrap();
+        // Same paragraphs/runs/layout, with only the inert link metadata removed.
+        // Required field-value traversal must be identical; link lookup must add no visits.
+        let mut unlinked = pres.clone();
+        for shape in &mut std::sync::Arc::make_mut(&mut unlinked.slides[0]).shapes {
+            if let Some(body) = &mut shape.text {
+                for para in &mut body.paragraphs {
+                    for run in &mut para.runs {
+                        run.props.link = None;
+                    }
+                }
+            }
+        }
+        let mut unlinked_checks = 0;
+        let unlinked_text = deckcraft_render::place_slide_text(&unlinked, 0, &mut || {
+            unlinked_checks += 1; Ok::<(), String>(())
+        }).unwrap();
+        assert!(unlinked_text.links.is_empty());
+        assert_eq!(checked, unlinked_checks,
+            "text-only placement must skip link lookup even when identical runs carry links");
+        assert_eq!(checked, 4 + paragraphs,
+            "one traversal check, shape entry, pre/post-layout checks, and one field-value check per paragraph");
+        assert!(text.links.is_empty(), "selection must not construct unused hyperlink hit areas");
+        assert_eq!(text.texts.len(), full.texts.len());
+        for (a, b) in text.texts.iter().zip(&full.texts) {
+            assert_eq!(a.body, b.body);
+            assert_eq!(a.transform, b.transform);
+            assert_eq!(a.layout.lines.len(), b.layout.lines.len());
+            for (x, y) in a.layout.lines.iter().zip(&b.layout.lines) {
+                assert_eq!((x.para, x.start, x.end, x.top, x.bottom),
+                    (y.para, y.start, y.end, y.top, y.bottom));
+                assert_eq!(x.caret_x, y.caret_x);
+            }
+            assert_eq!(a.layout.runs.len(), b.layout.runs.len());
+            for (x, y) in a.layout.runs.iter().zip(&b.layout.runs) {
+                assert_eq!((x.para, x.chars, x.size, x.alpha), (y.para, y.chars, y.size, y.alpha));
+                assert_eq!(x.glyphs, y.glyphs);
+            }
+        }
+    }
+    let one = linked_placement_fixture(1, 1);
+    let many = linked_placement_fixture(1, 64);
+    let count = |pres: &deckcraft_model::Presentation| {
+        let mut calls = 0;
+        let _ = deckcraft_render::place_slide_text(pres, 0, &mut || { calls += 1; Ok::<(), String>(()) }).unwrap();
+        calls
+    };
+    let callbacks = count(&many);
+    assert_eq!(callbacks - count(&one), 4 * 63,
+        "each additional one-paragraph text shape checks entry, pre/post-layout, and paragraph field values");
+    // Every reachable boundary must stop immediately and preserve the exact error.
+    for stop in 1..=callbacks {
+        let mut calls = 0;
+        let result = deckcraft_render::place_slide_text(&many, 0, &mut || {
+            calls += 1;
+            if calls == stop { Err("CANCELLED".into()) } else { Ok(()) }
+        });
+        assert_eq!(result.err().as_deref(), Some("CANCELLED"));
+        assert_eq!(calls, stop);
+    }
+}
+
+#[test]
+fn office_selection_preserves_empty_authored_paragraphs_and_utf16_offsets() {
+    for kind in [1, 2] {
+        for paragraphs in [vec!["A😀", "", "B"], vec!["", "A😀", "", "", "B", ""], vec!["A😀", "B"]] {
+            let input = paragraph_selection_fixture(kind, &paragraphs);
+            let (text, _) = page_text(&input, kind, 0, || false).unwrap();
+            assert_eq!(text.text, paragraphs.join("\n"), "format {kind}");
+            assert!(text.complete, "bounded ordinary paragraphs have exact geometry");
+            let words = selected_words(&text);
+            assert_eq!(words, ["A😀", "B"]);
+            let a = &text.boxes[0]; let b = &text.boxes[1];
+            let units: Vec<u16> = text.text.encode_utf16().collect();
+            assert_eq!(a.start as usize, units.iter().position(|u| *u == u16::from(b'A')).unwrap());
+            assert_eq!(a.end, a.start + 3);
+            assert_eq!(b.start as usize, units.iter().position(|u| *u == u16::from(b'B')).unwrap());
+            assert!(b.bounds[1] > a.bounds[1]);
+        }
+        let input = paragraph_selection_fixture(kind, &["", "A😀", "", "", "B", ""]);
+        let rendered = render(&input, kind, 0, 1400, || false).unwrap();
+        let bundled = rendered.page_text.as_ref().unwrap();
+        let (fallback, _) = page_text(&input, kind, 0, || false).unwrap();
+        assert_eq!(bundled.text, fallback.text);
+        assert_eq!(bundled.boxes.iter().map(|b| (b.start, b.end, b.bounds)).collect::<Vec<_>>(),
+            fallback.boxes.iter().map(|b| (b.start, b.end, b.bounds)).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn office_paragraph_spacing_does_not_turn_soft_wraps_into_newlines() {
+    let wrapped = format!("{}Tail", "wrap  ".repeat(40));
+    for kind in [1, 2] {
+        let input = paragraph_selection_fixture(kind, &[&wrapped, "", "B"]);
+        let (text, _) = page_text(&input, kind, 0, || false).unwrap();
+        assert_eq!(text.text, format!("{wrapped}\n\nB"));
+        let words = selected_words(&text);
+        let first = &text.boxes[0];
+        let tail = &text.boxes[words.iter().position(|word| word == "Tail").unwrap()];
+        assert!(tail.bounds[1] > first.bounds[1], "the control must actually soft wrap");
+    }
+}
+
+#[test]
+fn pptx_shape_separator_keeps_trailing_and_leading_empty_paragraphs() {
+    let input = paragraph_selection_fixture(2, &["A", ""]);
+    let input = rewrite_parts(&input, |name, data| {
+        if name != "ppt/slides/slide1.xml" { return data; }
+        let xml = String::from_utf8(data).unwrap();
+        let from = xml.find("<p:sp>").unwrap();
+        let to = xml.find("</p:sp>").unwrap() + "</p:sp>".len();
+        let second = xml[from..to].replace("id=\"70\"", "id=\"71\"")
+            .replace("y=\"914400\"", "y=\"2540000\"")
+            .replace("preserve\">A", "preserve\">B");
+        xml.replace("</p:spTree>", &format!("{second}</p:spTree>")).into_bytes()
+    });
+    let (text, _) = page_text(&input, 2, 0, || false).unwrap();
+    // One authored empty trailing paragraph and one synthetic shape separator.
+    assert_eq!(text.text, "A\n\nB\n");
+    assert_eq!(selected_words(&text), ["A", "B"]);
+}
+
+#[test]
+fn pptx_empty_paragraph_layout_preserves_index_order_and_selection_cancellation() {
+    let input = rewrite_parts(BASE, |name, data| {
+        if name != "ppt/slides/slide1.xml" { return data; }
+        let paragraphs = format!("<a:p><a:r><a:t>Start</a:t></a:r></a:p>{}<a:p><a:r><a:t>End</a:t></a:r></a:p>", "<a:p/>".repeat(64));
+        let xml = String::from_utf8(data).unwrap();
+        let original = "<a:p><a:r><a:t>AllDoc slides</a:t></a:r></a:p>";
+        assert_eq!(xml.matches(original).count(), 1);
+        xml.replace(original, &paragraphs).into_bytes()
+    });
+    let pres = deckcraft_pptx::import(&input).unwrap();
+    let placed = deckcraft_render::place_slide(&pres, 0).expect("the Deck fixture must place successfully");
+    let body = placed.texts.iter().find(|p| p.body.paragraphs.len() == 66).unwrap();
+    assert_eq!(body.layout.para_lines.len(), 66);
+    let mut end = 0;
+    for (pi, &(start, count)) in body.layout.para_lines.iter().enumerate() {
+        assert_eq!(start, end);
+        assert_eq!(count, 1, "each empty/short paragraph has exactly one line");
+        end = start + count;
+        assert!(body.layout.lines[start..end].iter().all(|line| line.para == pi));
+    }
+    assert_eq!(end, body.layout.lines.len());
+    assert!(body.layout.runs.windows(2).all(|runs| runs[0].para <= runs[1].para),
+        "the allocation-free selection cursor relies on this producer order");
+    let mut checks = 0;
+    let error = selection::slide(&pres, 0, &mut || {
+        checks += 1;
+        if checks == 8 { Err("CANCELLED".into()) } else { Ok(()) }
+    }).unwrap_err();
+    assert_eq!(error, "CANCELLED");
+    assert_eq!(checks, 8);
 }
 
 fn repeated_presentation(count: usize) -> Vec<u8> {
@@ -223,7 +813,7 @@ fn dense_presentation(slides: usize) -> Vec<u8> {
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for i in 0..source.len() {
         let mut part = source.by_index(i).unwrap();
-        let name = part.name().to_owned();
+        let name = part.name().unwrap().into_owned();
         if name.starts_with("ppt/slides/") { continue; }
         let mut data = Vec::new(); part.read_to_end(&mut data).unwrap();
         if name == "ppt/_rels/presentation.xml.rels" {
@@ -437,7 +1027,7 @@ fn opaque_slide_paper_covers_fractional_output_edge_without_flattening_transpare
     let image = image::load_from_memory(&page.data).unwrap().into_rgba8();
     assert!(image.pixels().all(|p| p[3] == 255), "opaque paper must cover the output edge");
     std::sync::Arc::make_mut(&mut pres.slides[0]).background = Some(deckcraft_model::Background::Fill { fill: deckcraft_model::style::Fill::None });
-    let mut opts = deckcraft_render::RenderOpts { scale, size: Some((w, h)), threads: 0, ..Default::default() };
+    let mut opts = deckcraft_render::RenderOpts { scale, size: Some((w, h)), threads: 0, preserve_background_alpha: true, ..Default::default() };
     clear_opaque_slide_paper(&pres, 0, &mut opts);
     assert!(opts.clear.is_none());
     let transparent = deckcraft_render::render_slide(&pres, 0, &opts);
@@ -488,7 +1078,7 @@ fn first_page_extent(input: &[u8], kind: u32) -> (f64, f64) {
             (pres.slide_size.width, pres.slide_size.height)
         }
         3 => {
-            let (wb, _) = gridcraft_xlsx::read_xlsx(input).unwrap();
+            let (wb, _) = gridcraft_xlsx::read_xlsx_for_viewing(input).unwrap();
             let layouts = gridcraft_engine::cmd::print::layouts(&wb,
                 &gridcraft_engine::cmd::print::PrintOptions { all_sheets: true, ..Default::default() });
             let first = layouts.iter().find(|l| !l.pages.is_empty()).unwrap();
@@ -703,4 +1293,93 @@ fn odd_slide_aspect_keeps_both_bottom_corners_at_base_rounded_detail_dimensions(
         assert_eq!(image.get_pixel(x, y).0, color, "Requested corners must not lose source pixels");
     }
     assert_eq!(page.raster_regions, Some(vec![]));
+}
+
+mod pages;
+
+mod bidi;
+
+mod character_selection;
+
+#[test]
+fn docx_ordinary_long_word_keeps_logical_text_through_native_soft_wraps() {
+    // A normal document control: the spreadsheet wrapping correction must not
+    // introduce shared font/layout regressions in Word's independent line breaker.
+    let source = "W".repeat(1024);
+    let input = paragraph_selection_fixture(1, &[&source]);
+    let face = wordcraft_fonts::word::resolve("Arial", false, false).face;
+    let glyphs = wordcraft_fonts::shape(&face, "W", &[], |c| c).expect("the bundled Word fixture must shape successfully");
+    assert!(glyphs.iter().any(|glyph| glyph.gid != 0));
+    let (text, _) = page_text(&input, 1, 0, || false).unwrap();
+    assert!(text.complete);
+    assert_eq!(text.text, source);
+    assert_eq!(selected_words(&text).concat(), source);
+    assert!(text.boxes.len() > 1, "the single authored word must actually soft wrap");
+    assert_eq!(text.boxes.first().unwrap().start, 0);
+    assert_eq!(text.boxes.last().unwrap().end, 1024);
+    assert!(text.boxes.last().unwrap().bounds[1] > text.boxes.first().unwrap().bounds[1]);
+    assert!(text.boxes.iter().all(|b| b.bounds.iter().all(|v| v.is_finite())));
+    // Full-size receipts carry geometry; thumbnail-size renders intentionally omit it.
+    let rendered = render(&input, 1, 0, 1400, || false).unwrap();
+    assert_eq!(rendered.pages, 1);
+    let bundled = rendered.page_text.as_ref().unwrap();
+    assert_eq!(bundled.text, text.text);
+    assert_eq!(bundled.boxes.iter().map(|b| (b.start, b.end, b.bounds)).collect::<Vec<_>>(),
+        text.boxes.iter().map(|b| (b.start, b.end, b.bounds)).collect::<Vec<_>>());
+    let image = image::load_from_memory(&rendered.data).unwrap().to_rgb8();
+    assert!(image.pixels().filter(|p| p.0.iter().all(|c| *c < 100)).count() > 100);
+}
+
+#[test]
+fn pptx_opaque_rgba_photo_regions_include_white_rim_at_base_and_detail() {
+    // Same 64px opaque photo/white rim as the unchanged cross-UID Android witness,
+    // encoded explicitly as RGBA: alpha-capable encoding is not actual transparency.
+    let photo = image::RgbaImage::from_fn(64, 64, |x, y| {
+        if x < 8 || x >= 56 || y < 8 || y >= 56 { image::Rgba([255; 4]) }
+        else { image::Rgba([((x * 37 + y * 17) & 255) as u8,
+            ((x * 11 + y * 53) & 255) as u8, ((x * 71 + y * 7) & 255) as u8, 255]) }
+    });
+    let fixture = |photo: &image::RgbaImage| {
+        let mut encoded = Cursor::new(Vec::new());
+        photo.write_to(&mut encoded, image::ImageFormat::Png).unwrap();
+        let bytes = encoded.into_inner();
+        assert_eq!(bytes[25], 6);
+        let source = presentation(AUDIO, &bytes);
+        rewrite_parts(&source, |name, data| {
+            if name != "ppt/slides/slide1.xml" { return data; }
+            let xml = String::from_utf8(data).unwrap();
+            let begin = xml.find("<p:spTree>").unwrap() + "<p:spTree>".len();
+            let end = xml.find("</p:spTree>").unwrap();
+            let mut xml = xml;
+            // 720x540pt page; the image is [540,288,684,432]pt, which is exactly
+            // [360,192,456,288]px at the Android witness's 480x360 output.
+            xml.replace_range(begin..end, r#"<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:pic><p:nvPicPr><p:cNvPr id="70" name="Opaque RGBA photo"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPoster"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="6858000" y="3657600"/><a:ext cx="1828800" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:ln><a:noFill/></a:ln></p:spPr></p:pic>"#);
+            xml.into_bytes()
+        })
+    };
+    let input = fixture(&photo);
+    let full = render(&input, 2, 0, 480, || false).unwrap();
+    assert_eq!((full.width, full.height), (480, 360));
+    let bounds = full.raster_regions.as_ref().expect("opaque RGBA must supply complete image bounds");
+    assert_eq!(bounds.len(), 1);
+    for (actual, expected) in bounds[0].iter().zip([0.75, 192.0 / 360.0, 0.95, 0.8]) {
+        assert!((actual - expected).abs() < 1e-6);
+    }
+    let full_pixels = image::load_from_memory(&full.data).unwrap().into_rgba8();
+    assert_eq!(full_pixels.get_pixel(362, 194).0, [255; 4], "the reported enclosure includes the authored white rim");
+    assert!(full_pixels.enumerate_pixels().any(|(x, y, p)| x > 372 && x < 444 && y > 204 && y < 276 && p[0] != p[1]),
+        "the witness must contain a rendered colored photograph, not only white paper");
+    let detail = render_region(&input, 2, 0, Region {
+        left: 0.75, top: 192.0 / 360.0, right: 0.95, bottom: 0.8, width: 384, height: 384,
+    }, || false).unwrap();
+    let bounds = detail.raster_regions.as_ref().expect("detail uses the same original-source proof");
+    assert_eq!(bounds.len(), 1);
+    for (actual, expected) in bounds[0].iter().zip([0.0, 0.0, 1.0, 1.0]) {
+        assert!((actual - expected).abs() < 1e-6);
+    }
+    assert_eq!(image::load_from_memory(&detail.data).unwrap().into_rgba8().get_pixel(8, 8).0, [255; 4]);
+    let mut translucent = photo;
+    translucent.get_pixel_mut(63, 63)[3] = 254;
+    let control = render(&fixture(&translucent), 2, 0, 480, || false).unwrap();
+    assert!(control.raster_regions.is_none(), "one genuinely nonopaque original texel keeps conservative adaptation");
 }

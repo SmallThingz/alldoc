@@ -8,7 +8,6 @@ import android.net.Uri
 import android.graphics.Rect
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Paint
 import android.os.Handler
 import android.os.Bundle
 import android.os.Looper
@@ -19,20 +18,16 @@ import android.view.WindowManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FullscreenExit
-import androidx.compose.ui.graphics.asAndroidPath
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.lifecycle.Lifecycle
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.MainActivity
+import app.smallthingz.alldoc.R
 import app.smallthingz.alldoc.pdf.pdfOutlineFixture
 import app.smallthingz.alldoc.state.TextPosition
 import java.io.File
@@ -43,13 +38,21 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
 import org.junit.Assume.assumeTrue
 import org.junit.runner.RunWith
+import smallthingz.ui.components.NativeThemeMode
+import smallthingz.ui.components.NativeThemeSelector
+import smallthingz.ui.components.NativeSegmentedChoice
 
 @RunWith(AndroidJUnit4::class)
 class ReaderNavigationTest {
+    @get:Rule val persistence = ReaderActivityPersistenceRule()
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private var ownedWindows: ReaderActivityWindows? = null
+    private var ownedScenario: ActivityScenario<MainActivity>? = null
+    @SdkSuppress(minSdkVersion = 30)
     @Test fun settingsReturnsToItsOriginAndExplicitHomeSurvivesRecreation() {
         val intent = Intent(instrumentation.targetContext, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
         val version = instrumentation.targetContext.packageManager.getPackageInfo(
@@ -64,7 +67,7 @@ class ReaderNavigationTest {
             }
         }
         var resumedHash: String? = null
-        ActivityScenario.launch<MainActivity>(intent).use { warm ->
+        ReaderActivityDisplayScope.run(intent) { warm ->
             openFixture(warm)
             warm.onActivity { resumedHash = ViewModelProvider(it)[ReaderModel::class.java].documentHash }
         }
@@ -72,7 +75,8 @@ class ReaderNavigationTest {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val field = ReaderModel::class.java.getDeclaredField("StateWorker").apply { isAccessible = true }
-        val blocked = (field.get(null) as ExecutorService).submit {
+        val worker = field.get(null) as ExecutorService
+        val blocked = worker.submit {
             entered.countDown()
             check(release.await(30, TimeUnit.SECONDS)) { "Pending resume was not released" }
         }
@@ -80,65 +84,84 @@ class ReaderNavigationTest {
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             assertEquals("The real warm session must seed a recoverable resume", resumedHash,
                 instrumentation.targetContext.getSharedPreferences("reader", 0).getString("activeDocument", null))
-            ActivityScenario.launch<MainActivity>(intent).use { scenario ->
-                try {
-                    await {
-                        var pending = false
+            ReaderActivityDisplayScope.run(intent) { scenario ->
+                ReaderActivityWindows(scenario).use { windows ->
+                    ownedWindows = windows
+                    ownedScenario = scenario
+                    try {
+                        try {
+                            await {
+                                var pending = false
+                                scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
+                                    pending = model.restoringLastDocument && model.info == null }
+                                pending && visible("Opening document") && visible("Cancel")
+                            }
+                            assertFalse("Pending restoration must hide provisional Home", homeVisible(scenario))
+                            assertFalse("Pending restoration must hide Settings", visible("Settings"))
+                            click("Cancel")
+                            await { homeVisible(scenario) }
+                            scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
+                                assertFalse("Cancel must not await the blocked store", model.restoringLastDocument)
+                                assertFalse(model.readerVisible)
+                                assertNull(model.info) }
+                            click("About AllDoc")
+                            await { visible("Version $version") && !visible("Licenses") && !visible("Settings") }
+                        } finally { release.countDown() }
+                        blocked.get(5, TimeUnit.SECONDS)
+                        // Drain the queued lookup before checking its main-thread continuation cannot reopen the reader.
+                        worker.submit {}.get(5, TimeUnit.SECONDS)
+                        await {
+                            var settled = false
+                            scenario.onActivity { settled = !ViewModelProvider(it)[ReaderModel::class.java].restoringLastDocument }
+                            settled
+                        }
                         scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
-                            pending = model.restoringLastDocument && model.info == null }
-                        pending && homeVisible(scenario)
-                    }
-                    click("About AllDoc")
-                    await { visible("Version $version") && !visible("Licenses") && !visible("Settings") }
-                } finally { release.countDown() }
-                blocked.get(5, TimeUnit.SECONDS)
-                await {
-                    var settled = false
-                    scenario.onActivity { settled = !ViewModelProvider(it)[ReaderModel::class.java].restoringLastDocument }
-                    settled
+                            assertFalse("Cancel must defeat pending automatic resume while About stays foreground", model.readerVisible)
+                            assertNull(model.info); assertNull(model.error) }
+                        assertTrue("About must remain visible after the delayed lookup finishes", visible("Version $version"))
+                        windows.back()
+                        await { homeVisible(scenario) && visible("About AllDoc") && !visible("Version $version") }
+                        openFixture(scenario)
+                        await { visible("Find") }
+                        assertDocumentControls()
+                        click("Home")
+                        await { homeVisible(scenario) }
+                        click("Settings")
+                        await { visible("Theme") && !visible("Home") }
+                        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                        await { homeVisible(scenario) }
+                        scenario.onActivity {
+                            val model = ViewModelProvider(it)[ReaderModel::class.java]
+                            assertFalse(model.readerVisible)
+                            assertNotNull("Home settings must retain the current document", model.info)
+                        }
+                        scenario.onActivity { assertFalse(ViewModelProvider(it)[ReaderModel::class.java].readerVisible) }
+                        scenario.recreate()
+                        await { homeVisible(scenario) }
+                        click("About AllDoc")
+                        await { visible("Version $version") && !visible("Licenses") && !visible("Settings") }
+                        windows.back()
+                        await { homeVisible(scenario) && visible("About AllDoc") && !visible("Version $version") }
+                        assertFalse(visible("Licences"))
+                        click("About AllDoc")
+                        await { visible("Version $version") }
+                        assertFalse("About no longer adds a Licences action", visible("Licences"))
+                        assertFalse("About remains an app information panel", visible("Licenses"))
+                        windows.back()
+                        await { homeVisible(scenario) && visible("About AllDoc") }
+                        click("Settings")
+                        await { visible("Theme") }
+                        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                        await { homeVisible(scenario) }
+                        scenario.onActivity { assertFalse(ViewModelProvider(it)[ReaderModel::class.java].readerVisible) }
+                    } finally { ownedScenario = null; ownedWindows = null }
                 }
-                scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
-                    assertFalse("An explicit About action must defeat pending automatic resume", model.readerVisible)
-                    assertNull(model.info); assertNull(model.error) }
-                assertTrue("About must remain visible after the delayed lookup finishes", visible("Version $version"))
-                assertTrue(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-                await { homeVisible(scenario) }
-                openFixture(scenario)
-                await { visible("Find in document") }
-                assertDocumentControls()
-                click("Home")
-                await { homeVisible(scenario) }
-                click("Settings")
-                await { visible("App theme") && !visible("Home") }
-                scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-                await { homeVisible(scenario) }
-                scenario.onActivity {
-                    val model = ViewModelProvider(it)[ReaderModel::class.java]
-                    assertFalse(model.readerVisible)
-                    assertNotNull("Home settings must retain the current document", model.info)
-                }
-                scenario.onActivity { assertFalse(ViewModelProvider(it)[ReaderModel::class.java].readerVisible) }
-                scenario.recreate()
-                await { homeVisible(scenario) }
-                click("About AllDoc")
-                await { visible("Version $version") && !visible("Licenses") && !visible("Settings") }
-                assertTrue(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-                await { homeVisible(scenario) && !visible("Version $version") }
-                click("Licenses")
-                await { visible("Open-source licenses") && visible("Back") && !visible("Version $version") }
-                assertTrue(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-                await { homeVisible(scenario) }
-                click("Settings")
-                await { visible("App theme") }
-                scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-                await { homeVisible(scenario) }
-                scenario.onActivity { assertFalse(ViewModelProvider(it)[ReaderModel::class.java].readerVisible) }
             }
         } finally { release.countDown(); blocked.get(5, TimeUnit.SECONDS) }
     }
     @Test fun openingInternallyFromSettingsReturnsToSettingsWithoutDuplicatingDestinations() {
         val intent = Intent(instrumentation.targetContext, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
-        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+        runReader(intent) { scenario ->
             fun open(name: String) {
                 scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].open(
                     Uri.parse("content://app.smallthingz.alldoc.test.reader-fixtures/$name")) }
@@ -147,9 +170,9 @@ class ReaderNavigationTest {
                     scenario.onActivity {
                         val model = ViewModelProvider(it)[ReaderModel::class.java]
                         assertNull(model.error)
-                        ready = model.currentTitle == "$name.html" && model.bitmap != null && !model.pageLoading && !model.textMode
+                        ready = model.currentTitle == "$name.fb2" && model.bitmap != null && !model.pageLoading && !model.textMode
                     }
-                    ready && visible("Find in document")
+                    ready && visible("Find")
                 }
             }
             open("one")
@@ -157,41 +180,41 @@ class ReaderNavigationTest {
             click("Home")
             await { homeVisible(scenario) }
             click("Settings")
-            await { visible("App theme") && !visible("Home") }
+            await { visible("Theme") && !visible("Home") }
             open("two")
             var second = 0L
             scenario.onActivity {
                 second = ViewModelProvider(it)[ReaderModel::class.java].documentId
                 it.onBackPressedDispatcher.onBackPressed()
             }
-            await { visible("App theme") && !visible("Find in document") }
+            await { visible("Theme") && !visible("Find") }
             scenario.onActivity {
                 val model = ViewModelProvider(it)[ReaderModel::class.java]
                 assertFalse(model.readerVisible)
                 assertEquals(second, model.documentId)
-                assertEquals("two.html", model.currentTitle)
+                assertEquals("two.fb2", model.currentTitle)
             }
             scenario.recreate()
-            await { visible("App theme") }
+            await { visible("Theme") }
             // An internal open retains its prior Settings destination across recreation.
             open("one")
             assertDocumentControls()
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-            await { visible("App theme") && !visible("Find in document") }
+            await { visible("Theme") && !visible("Find") }
             scenario.onActivity {
                 val model = ViewModelProvider(it)[ReaderModel::class.java]
                 assertFalse(model.readerVisible)
-                assertEquals("one.html", model.currentTitle)
+                assertEquals("one.fb2", model.currentTitle)
                 it.onBackPressedDispatcher.onBackPressed()
             }
             await { homeVisible(scenario) }
-            assertFalse("Back must not return to a duplicate Settings route", visible("App theme"))
+            assertFalse("Back must not return to a duplicate Settings route", visible("Theme"))
         }
     }
     @Test fun failedOpenAfterTextModeReturnsThroughDirectHomeAndSystemBack() {
         val intent = Intent(instrumentation.targetContext, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
         val missing = Uri.fromFile(File(instrumentation.targetContext.cacheDir, "missing-${UUID.randomUUID()}.txt"))
-        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+        runReader(intent) { scenario ->
             scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].open(
                 Uri.parse("content://app.smallthingz.alldoc.test.reader-fixtures/one")) }
             await {
@@ -232,11 +255,114 @@ class ReaderNavigationTest {
             scenario.onActivity { assertFalse(ViewModelProvider(it)[ReaderModel::class.java].readerVisible) }
         }
     }
+    @Test fun namedHomeLeavesHealthyTextWithoutChangingPreferenceAndRejectsUnownedRequests() {
+        val context = instrumentation.targetContext
+        val source = Uri.parse("content://app.smallthingz.alldoc.test.reader-fixtures/large")
+        val replacement = Uri.parse("content://app.smallthingz.alldoc.test.reader-fixtures/one")
+        fun originalBytes() = checkNotNull(context.contentResolver.openInputStream(source)).use { it.readBytes() }
+        val original = originalBytes()
+        val textPreference = ReaderModel::class.java.getDeclaredField("preferredTextMode").apply { isAccessible = true }
+        val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+            .setDataAndType(source, "application/x-fictionbook+xml").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runReader(intent) { scenario ->
+            await {
+                var loaded = false
+                scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
+                    loaded = model.info != null && !model.loading }
+                loaded
+            }
+            scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].chooseTextView() }
+            await {
+                var ready = false
+                scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
+                    assertNull(model.error)
+                    ready = model.readerVisible && model.textMode && model.text != null && !model.textLoading }
+                ready && fullScreen()
+            }
+            await { visit { it.isVisibleToUser && it.isScrollable &&
+                it.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) } }
+            await {
+                var moved = false
+                scenario.onActivity { moved = ViewModelProvider(it)[ReaderModel::class.java].textPosition.offset > 0 }
+                moved
+            }
+            if (!visible("Home") && readingActionAvailable("Show reading controls")) performReadingAction("Show reading controls")
+            awaitUsableControl(scenario, "Home")
+            assertTrue("The fixture must retain a real reading position", settledTextOffset(scenario) > 0)
+            var identity = 0L
+            var hash = ""
+            var position = TextPosition()
+            lateinit var host: NativeReaderHost
+            lateinit var retainedHome: android.view.View
+            lateinit var retainedRequest: () -> Boolean
+            scenario.onActivity { activity ->
+                val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                identity = model.documentId
+                hash = requireNotNull(model.documentHash)
+                position = model.textPosition
+                assertTrue("This is a chosen Text preference, not temporary search text", textPreference.getBoolean(model))
+                host = nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderHost>().single()
+                retainedHome = nativeTestViews(host).single { it.isShown && it.contentDescription?.toString() == "Home" }
+                val capturedIdentity = identity
+                retainedRequest = { host.goHome(capturedIdentity) }
+            }
+            click("Reading appearance")
+            await { visible("Original") && !visible("Home") }
+            scenario.onActivity { activity ->
+                assertFalse("A covered Home request cannot bypass Appearance", retainedRequest())
+                retainedHome.performClick()
+                val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                assertTrue(model.readerVisible)
+                assertTrue(model.textMode)
+                assertTrue(textPreference.getBoolean(model))
+                assertEquals(identity, model.documentId)
+                assertEquals(hash, model.documentHash)
+                assertEquals(position, model.textPosition)
+            }
+            assertTrue("The retained Home control must leave Appearance in charge", visible("Original"))
+            requireNotNull(ownedWindows).back()
+            await { !visible("Original") && visible("Home") }
+            click("Home")
+            await { homeVisible(scenario) }
+            scenario.onActivity { activity ->
+                val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                assertFalse(model.readerVisible)
+                assertNotNull(model.info)
+                assertEquals(identity, model.documentId)
+                assertEquals(hash, model.documentHash)
+                assertEquals("Home preserves the settled reading position", position, model.textPosition)
+                assertTrue("Home must not consume Text as a Back step", model.textMode)
+                assertTrue("Home must not rewrite the preferred reading view", textPreference.getBoolean(model))
+                model.open(replacement)
+            }
+            await {
+                var replaced = false
+                scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
+                    assertNull(model.error)
+                    replaced = model.readerVisible && model.documentId != identity && model.info != null && !model.loading }
+                replaced && visible("Home")
+            }
+            awaitUsableControl(scenario, "Home")
+            scenario.onActivity { activity ->
+                val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                val currentIdentity = model.documentId
+                val currentHash = model.documentHash
+                assertFalse("A retired document's Home request cannot leave its replacement", retainedRequest())
+                assertTrue(model.readerVisible)
+                assertEquals(currentIdentity, model.documentId)
+                assertEquals(currentHash, model.documentHash)
+                assertTrue("The current owner can still navigate Home", host.goHome(currentIdentity))
+            }
+            await { homeVisible(scenario) }
+        }
+        assertArrayEquals("Home navigation must preserve the original bytes", original, originalBytes())
+    }
+
     @Test fun textScrollsVerticallyAndFullscreenSurvivesRecreationBeforeBackReturnsToCaller() {
         val intent = Intent(instrumentation.targetContext, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
-            .setDataAndType(Uri.parse("content://app.smallthingz.alldoc.test.reader-fixtures/large"), "text/html")
+            .setDataAndType(Uri.parse("content://app.smallthingz.alldoc.test.reader-fixtures/large"), "application/x-fictionbook+xml")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+        runReader(intent) { scenario ->
             await {
                 var loaded = false
                 scenario.onActivity { loaded = ViewModelProvider(it)[ReaderModel::class.java].info != null }
@@ -251,7 +377,7 @@ class ReaderNavigationTest {
                     ready = model.text != null && !model.textLoading && model.textMode
                     if (ready) { assertTrue(model.info!!.reflowable); assertNull(model.bitmap) }
                 }
-                ready && visible("Full screen")
+                ready && fullScreen() && visible("Reading appearance")
             }
             assertFalse(visible("Next page"))
             assertFalse(visible("Previous page"))
@@ -262,20 +388,19 @@ class ReaderNavigationTest {
                 scenario.onActivity { moved = ViewModelProvider(it)[ReaderModel::class.java].textPosition.offset > 0 }
                 moved
             }
-            click("Find in document")
+            click("Find")
             await { visible("Close search") && visit { it.isVisibleToUser && it.isEditable && it.isFocused } }
             assertFalse("Empty search must not reserve match controls", visible("Next match") || visible("Previous match"))
-            click("Full screen")
-            await { fullScreen() && visible("Exit full screen") }
-            awaitSeparateActions("Exit full screen", "Close search")
+            assertTrue("Search must preserve immersive reading", fullScreen())
+            assertFalse("Search must not retain the general reader dock", visible("Reading appearance"))
             val closeBounds = tapControl("Close search")
             await(detail = { "Close search tapped at $closeBounds; ${readingControlsState()}" }) {
-                !visible("Close search") && visible("Exit full screen")
+                !visible("Close search") && visible("Reading appearance")
             }
             // The next gesture must not mask a delayed toggle from the search-close tap.
             val tapDelay = android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 120
             SystemClock.sleep(tapDelay)
-            assertTrue("Closing search must keep fullscreen controls visible", fullScreen() && visible("Exit full screen"))
+            assertTrue("Closing search must keep fullscreen controls visible", fullScreen() && visible("Reading appearance"))
             await {
                 var hidden = false
                 scenario.onActivity {
@@ -285,22 +410,22 @@ class ReaderNavigationTest {
                 }
                 hidden
             }
-            assertDocumentControls(fullscreen = true)
+            assertDocumentControls()
             assertFullscreenCoversWindow(scenario)
-            awaitUsableControl(scenario, "Exit full screen")
+            awaitUsableControl(scenario, "Reading appearance")
             readingGesture(drag = false, cancelled = true)
             SystemClock.sleep(tapDelay)
-            assertTrue("Cancelled touch must leave shown controls visible", fullScreen() && visible("Exit full screen"))
+            assertTrue("Cancelled touch must leave shown controls visible", fullScreen() && visible("Reading appearance"))
             readingGesture(drag = false)
-            await { fullScreen() && !visible("Exit full screen") }
+            await { fullScreen() && !visible("Reading appearance") }
             readingGesture(drag = false, cancelled = true)
             SystemClock.sleep(tapDelay)
             assertTrue("Cancelled touch must leave hidden controls hidden", fullScreen() &&
-                !visible("Exit full screen") && readingActionAvailable("Show reading controls"))
+                !visible("Reading appearance") && readingActionAvailable("Show reading controls"))
             readingGesture(drag = false)
-            await { fullScreen() && visible("Exit full screen") }
-            val (beforeBounds, before) = initialBottomControlPixels(scenario, "Exit full screen", Icons.Outlined.FullscreenExit)
-            val ink = glyphAndPadMask(beforeBounds, Icons.Outlined.FullscreenExit)
+            await { fullScreen() && visible("Reading appearance") }
+            val (beforeBounds, before) = initialBottomControlPixels(scenario, "Reading appearance")
+            val ink = glyphAndPadMask(beforeBounds)
             assertLegibleGlyph(before, ink)
             val mask = ink.first
             val baseline = "bounds=$beforeBounds pixels=${before.size} glyph=${ink.first.size} pad=${ink.second.size}"
@@ -311,42 +436,42 @@ class ReaderNavigationTest {
                 scenario.onActivity { moved = ViewModelProvider(it)[ReaderModel::class.java].textPosition.offset > previousOffset }
                 moved
             }
-            await { fullScreen() && !visible("Exit full screen") }
+            await { fullScreen() && !visible("Reading appearance") }
             performReadingAction("Show reading controls")
-            awaitUsableControl(scenario, "Exit full screen")
+            awaitUsableControl(scenario, "Reading appearance")
             // Revealing chrome after downward scrolling must preserve its painted icon and position.
-            val (afterBounds, after) = controlPixels(scenario, "Exit full screen")
-            assertEquals("Scrolling must preserve fullscreen exit placement", beforeBounds, afterBounds)
+            val (afterBounds, after) = controlPixels(scenario, "Reading appearance")
+            assertEquals("Scrolling must preserve appearance action placement", beforeBounds, afterBounds)
             assertEquals("Control bounds changed: $beforeBounds to $afterBounds", before.size, after.size)
             assertLegibleGlyph(after, ink)
             val matched = mask.count { colorDistance(before[it], after[it]) <= 16 }
-            assertTrue("Scrolling must preserve the painted fullscreen exit glyph: $baseline after=$afterBounds matched=$matched/${mask.size}",
+            assertTrue("Scrolling must preserve the painted appearance glyph: $baseline after=$afterBounds matched=$matched/${mask.size}",
                 matched >= mask.size * 9 / 10)
             val beforeGapDrag = settledTextOffset(scenario)
-            val exit = checkNotNull(actionBounds("Exit full screen"))
+            val exit = checkNotNull(actionBounds("Reading appearance"))
             val readingArea = checkNotNull(controlBounds("Reading area"))
             val gapX = (readingArea.left + exit.left) / 2f
             val gapY = readingArea.top + readingArea.height() * .25f
-            assertTrue("The single-action overlay leaves a blank reading region", gapX < exit.left && gapY < exit.top)
+            assertTrue("The overlay leaves a blank reading region", gapX < exit.left && gapY < exit.top)
             touchGesture(gapX, gapY, gapY + readingArea.height() * .35f, drag = true)
             await {
                 var moved = false
                 scenario.onActivity { moved = ViewModelProvider(it)[ReaderModel::class.java].textPosition.offset < beforeGapDrag }
                 moved
             }
-            await { fullScreen() && visible("Exit full screen") }
+            await { fullScreen() && visible("Reading appearance") }
             performReadingAction("Hide reading controls")
-            await { fullScreen() && !visible("Exit full screen") && readingActionAvailable("Show reading controls") }
+            await { fullScreen() && !visible("Reading appearance") && readingActionAvailable("Show reading controls") }
             val hiddenOffset = settledTextOffset(scenario)
             readingGesture(drag = true)
-            assertFalse("A drag must not toggle hidden controls", visible("Exit full screen"))
+            assertFalse("A drag must not toggle hidden controls", visible("Reading appearance"))
             await {
                 var moved = false
                 scenario.onActivity { moved = ViewModelProvider(it)[ReaderModel::class.java].textPosition.offset > hiddenOffset }
                 moved
             }
             val offset = settledTextOffset(scenario)
-            assertFalse("Dragging hidden chrome must not reveal it", visible("Exit full screen"))
+            assertFalse("Dragging hidden chrome must not reveal it", visible("Reading appearance"))
             var hash: String? = null
             var pose = app.smallthingz.alldoc.state.ViewportState()
             var textPosition = TextPosition()
@@ -359,22 +484,22 @@ class ReaderNavigationTest {
                 var current = TextPosition()
                 scenario.onActivity { current = ViewModelProvider(it)[ReaderModel::class.java].textPosition }
                 "Single tap after text settled at $textPosition; current=$current; ${readingControlsState()}"
-            }) { fullScreen() && visible("Exit full screen") }
-            awaitUsableControl(scenario, "Exit full screen")
+            }) { fullScreen() && visible("Reading appearance") }
+            awaitUsableControl(scenario, "Reading appearance")
             scenario.onActivity {
                 val model = ViewModelProvider(it)[ReaderModel::class.java]
                 assertEquals("Reveal must preserve text position", offset, model.textPosition.offset)
                 assertEquals("Reveal must preserve saved zoom and rotation", pose, model.viewport)
             }
             performReadingAction("Hide reading controls")
-            await { fullScreen() && !visible("Exit full screen") }
+            await { fullScreen() && !visible("Reading appearance") }
             performReadingAction("Show reading controls")
-            await { fullScreen() && visible("Exit full screen") }
+            await { fullScreen() && visible("Reading appearance") }
             performReadingAction("Hide reading controls")
-            await { fullScreen() && !visible("Exit full screen") }
+            await { fullScreen() && !visible("Reading appearance") }
             scenario.recreate()
             await { fullScreen() && readingActionAvailable("Show reading controls") }
-            assertFalse("Recreation must preserve hidden chrome", visible("Exit full screen"))
+            assertFalse("Recreation must preserve hidden chrome", visible("Reading appearance"))
             scenario.onActivity {
                 val model = ViewModelProvider(it)[ReaderModel::class.java]
                 assertEquals(hash, model.documentHash)
@@ -389,11 +514,6 @@ class ReaderNavigationTest {
                 pages && fullScreen() && visible("Document pages")
             }
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-            await { visible("Full screen") && !fullScreen() && !visible("Exit full screen") }
-            scenario.onActivity {
-                assertTrue("Fullscreen Back must leave the reader open", ViewModelProvider(it)[ReaderModel::class.java].readerVisible)
-                it.onBackPressedDispatcher.onBackPressed()
-            }
             await { scenario.state == Lifecycle.State.DESTROYED }
         }
     }
@@ -401,9 +521,8 @@ class ReaderNavigationTest {
         val directory = File(instrumentation.targetContext.cacheDir, "scroll-ui-${UUID.randomUUID()}").apply { check(mkdirs()) }
         val first = File(directory, "first.pdf").also { writeReaderPdf(it, pages = 8) }
         val renamed = File(directory, "renamed.pdf").also { first.copyTo(it) }
-        fun launch(file: File) = ActivityScenario.launch<MainActivity>(
-            Intent(instrumentation.targetContext, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
-                .setDataAndType(Uri.fromFile(file), "application/pdf"))
+        fun launch(file: File) = Intent(instrumentation.targetContext, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+                .setDataAndType(Uri.fromFile(file), "application/pdf")
         var hash: String? = null
         var expectedPage = 0
         var expectedFraction = 0f
@@ -423,7 +542,7 @@ class ReaderNavigationTest {
             ready && visible("Document pages") && firstVisiblePage()?.let { it in (expectedPage - 1)..expectedPage } == true
         }
         try {
-            launch(first).use { scenario ->
+            runReader(launch(first)) { scenario ->
                 await {
                     var ready = false
                     scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
@@ -442,7 +561,7 @@ class ReaderNavigationTest {
                 scenario.recreate()
                 assertPosition(scenario)
             }
-            launch(renamed).use { scenario ->
+            runReader(launch(renamed)) { scenario ->
                 assertPosition(scenario)
                 scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
                     assertEquals("renamed.pdf", model.currentTitle)
@@ -524,118 +643,173 @@ class ReaderNavigationTest {
                 scenario.recreate()
                 assertPosition(scenario)
             }
-            launch(first).use { assertPosition(it) }
+            runReader(launch(first)) { assertPosition(it) }
         } finally { directory.deleteRecursively() }
     }
 
     @Test fun normalPagesScrollVerticallyAndPresentationSwipesStayDiscreteAcrossFormatsAndZoom() {
-        val directory = File(instrumentation.targetContext.cacheDir, "discrete-ui-${UUID.randomUUID()}").apply { check(mkdirs()) }
-        val pdf = File(directory, "pages.pdf").also { writeReaderPdf(it, pages = 8) }
-        val text = File(directory, "pages.html").also { file -> file.writeText(buildString {
-            append("<html><body><pre>"); appendLine(UUID.randomUUID())
-            repeat(1_000) { appendLine("Line $it: Continuous reading and discrete presentation pages.") }
-            append("</pre></body></html>")
-        }) }
-        val slides = File(directory, "slides.pptx").also { file ->
-            instrumentation.targetContext.assets.open("examples/office/office-guide.pptx").use { input ->
-                java.util.zip.ZipInputStream(input).use { source -> java.util.zip.ZipOutputStream(file.outputStream()).use { output ->
-                    output.setComment(UUID.randomUUID().toString())
-                    while (true) {
-                        val entry = source.nextEntry ?: break
-                        output.putNextEntry(java.util.zip.ZipEntry(entry.name))
-                        source.copyTo(output); output.closeEntry(); source.closeEntry()
+        runIsolatedReader(Intent(instrumentation.targetContext, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN)) { scenario ->
+            // The persistence rule removes fixtures only after owned reader jobs and workers stop.
+            val directory = File(persistence.context.cacheDir, "discrete-ui-${UUID.randomUUID()}").apply { check(mkdirs()) }
+            val pdf = File(directory, "pages.pdf").also { writeReaderPdf(it, pages = 8) }
+            val text = File(directory, "pages.fb2").also { file -> file.writeText(buildString {
+                append("<FictionBook><body><section><p>"); appendLine(UUID.randomUUID())
+                repeat(1_000) { appendLine("Line $it: Continuous reading and discrete presentation pages.") }
+                append("</p></section></body></FictionBook>")
+            }) }
+            val slides = File(directory, "slides.pptx").also { file ->
+                instrumentation.targetContext.assets.open("examples/office/office-guide.pptx").use { input ->
+                    java.util.zip.ZipInputStream(input).use { source -> java.util.zip.ZipOutputStream(file.outputStream()).use { output ->
+                        output.setComment(UUID.randomUUID().toString())
+                        while (true) {
+                            val entry = source.nextEntry ?: break
+                            output.putNextEntry(java.util.zip.ZipEntry(entry.name))
+                            source.copyTo(output); output.closeEntry(); source.closeEntry()
+                        }
+                    } }
+                }
+            }
+            var format = "Preparing fixtures"
+            var layout = "LTR"
+            var operation = "Opening"
+            fun phase() = "$format, $layout, $operation"
+            fun settled(expected: Int? = null): Pair<Int, Float> {
+                val result = settledPagePosition(scenario, nativePhase = phase())
+                if (expected != null) {
+                    var detail = "${phase()}; ${pageState(scenario)}"
+                    scenario.onActivity { activity ->
+                        val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                        detail += "; ${nativePageSettlement(activity, model).detail}"
+                        assertEquals(detail, expected, model.page)
                     }
+                    assertEquals(detail, expected, result.first)
+                    assertEquals(detail, 0f, result.second, .002f)
+                }
+                return result
+            }
+            fun swipe(forward: Boolean, fast: Boolean = true, distance: Float = .7f) {
+                operation = "Present swipe forward=$forward, fast=$fast, distance=$distance"
+                val area = checkNotNull(controlBounds("Document pages"))
+                val from = if (forward) .85f else .15f
+                val to = from + if (forward) -distance else distance
+                touchGesture(area.left + area.width() * from, area.exactCenterY(), area.exactCenterY(),
+                    drag = true, endX = area.left + area.width() * to, stepMillis = if (fast) 6L else 25L,
+                    beforeRelease = { if (!fast) SystemClock.sleep(150) })
+            }
+            for (file in listOf(pdf, slides, text)) {
+                format = file.name
+                layout = "LTR"
+                operation = "Opening"
+                scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].open(Uri.fromFile(file)) }
+                await(detail = { "${file.name}: ${pageState(scenario)}" }) {
+                    var ready = false
+                    scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
+                        assertNull(model.error)
+                        ready = model.currentTitle == file.name && model.bitmap != null && !model.pageLoading && !model.textMode }
+                    ready && visible("Document pages")
+                }
+                scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
+                    assertFalse("${file.name} must default to Normal", model.horizontalPages)
+                    assertTrue("Fixture must have enough pages to expose skipped slides", model.info!!.pageCount >= 4) }
+                val area = checkNotNull(controlBounds("Document pages"))
+                operation = "Normal vertical drag"
+                touchGesture(area.exactCenterX(), area.top + area.height() * .7f, area.top + area.height() * .55f,
+                    drag = true, beforeRelease = { SystemClock.sleep(150) })
+                val normal = settled()
+                assertTrue("${file.name} must scroll continuously down", normal.first > 0 || normal.second > .01f)
+                for (direction in listOf(android.view.View.LAYOUT_DIRECTION_LTR, android.view.View.LAYOUT_DIRECTION_RTL)) {
+                    layout = if (direction == android.view.View.LAYOUT_DIRECTION_LTR) "LTR" else "RTL"
+                    operation = "Present reset to page 0 at zoom 1"
+                    scenario.onActivity { activity ->
+                        activity.window.decorView.layoutDirection = direction
+                        ViewModelProvider(activity)[ReaderModel::class.java].apply {
+                            choosePageView(true); updateViewport(app.smallthingz.alldoc.state.ViewportState()); goToPage(0)
+                        }
+                    }
+                    settled(0)
+                    swipe(true); settled(1)
+                    swipe(true); settled(2)
+                    swipe(false); settled(1)
+                    swipe(true, fast = false, distance = .2f); settled(1)
+                    swipe(true, fast = false); settled(2)
+                    swipe(false, fast = false, distance = .2f); settled(2)
+                    swipe(false, fast = false); settled(1)
+                    if (file == pdf && direction == android.view.View.LAYOUT_DIRECTION_LTR) {
+                        scenario.onActivity { activity ->
+                            val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                            val pages = nativePageSettlement(activity, model).pages
+                            val decor = activity.window.decorView
+                            val chrome = nativeTestViews(decor).filterIsInstance<NativeDocumentChrome>().single { it.isShown }
+                            val header = requireNotNull(nativeTestBounds(readerChromeBar(chrome, android.view.Gravity.TOP)))
+                            val dock = requireNotNull(nativeTestBounds(readerChromeBar(chrome, android.view.Gravity.BOTTOM)))
+                            val pane = requireNotNull(nativeTestBounds(pages))
+                            val slide = requireNotNull(pages.findViewHolderForAdapterPosition(1)).itemView
+                            val geometry = requireNotNull(pages.pageGeometry(1))
+                            val artCenter = geometry.itemAt(geometry.source.centerX(), geometry.source.centerY())
+                            val slideAt = IntArray(2).also(slide::getLocationInWindow)
+                            val wheelX = slideAt[0] + artCenter.x
+                            val pageY = slideAt[1] + artCenter.y
+                            val stripY = header.bottom + activity.readerDp(4)
+                            assertTrue(pages.canScrollHorizontally(1) && pane.contains(wheelX, stripY))
+                            assertTrue(header.bottom < stripY && stripY < header.bottom + activity.readerDp(8))
+                            assertTrue(pane.contains(wheelX, pageY) && pageY > header.bottom + activity.readerDp(8) && pageY < dock.top)
+
+                            val origin = IntArray(2).also(decor::getLocationInWindow)
+                            fun wheel(windowY: Float) {
+                                val pointer = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE }
+                                val point = MotionEvent.PointerCoords().apply {
+                                    x = wheelX - origin[0]
+                                    y = windowY - origin[1]
+                                    setAxisValue(MotionEvent.AXIS_HSCROLL, 1f)
+                                }
+                                val now = SystemClock.uptimeMillis()
+                                val event = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1, arrayOf(pointer),
+                                    arrayOf(point), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0)
+                                try { decor.dispatchGenericMotionEvent(event) } finally { event.recycle() }
+                            }
+
+                            val left = slide.left
+                            wheel(stripY)
+                            assertEquals("A wheel in the clear strip below the shown header must leave the slide in place", left, slide.left)
+                            wheel(pageY)
+                            assertTrue("The same wheel over the slide must move its mounted left edge", slide.parent === pages && slide.left < left)
+                        }
+                    }
+                }
+                operation = "Present reset to page 1 at zoom 2"
+                scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].apply {
+                    updateViewport(viewport.copy(zoom = 2f)); goToPage(1)
                 } }
+                settled(1)
+                repeat(3) {
+                    operation = "Zoomed Present before edge swipe ${it + 1}"
+                    val before = settled()
+                    swipe(true, fast = false)
+                    val bounds = checkNotNull(controlBounds("Document pages"))
+                    val after = settledPagePosition(scenario, presentationBounds = bounds, nativePhase = phase())
+                    assertTrue("A zoomed edge swipe must not skip a page", after.first in before.first..before.first + 1)
+                    scenario.onActivity { activity -> val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                        assertEquals(2f, model.viewport.zoom, 0f)
+                        val extent = maxOf(bounds.width().toFloat(), nativePageImageExtent(bounds.width().toFloat(), bounds.height().toFloat(),
+                            requireNotNull(model.pageAspects[model.anchorPage]), model.viewport, true,
+                            16f * activity.resources.displayMetrics.density))
+                        val offset = model.pageFraction * (extent + 8 * activity.resources.displayMetrics.density)
+                        assertTrue("A zoomed presentation must rest inside one page: offset=$offset extent=$extent", offset <= extent - bounds.width() + 2f)
+                    }
+                }
+                scenario.onActivity { it.window.decorView.layoutDirection = android.view.View.LAYOUT_DIRECTION_LTR }
             }
         }
-        try {
-            ActivityScenario.launch<MainActivity>(Intent(instrumentation.targetContext, MainActivity::class.java)
-                .setAction(Intent.ACTION_MAIN)).use { scenario ->
-                fun settled(expected: Int? = null): Pair<Int, Float> {
-                    if (expected != null) await(detail = { pageState(scenario) }) {
-                        var atPage = false
-                        scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
-                            assertNull(model.error)
-                            atPage = model.page == expected && model.pageFraction < .002f && !model.pageLoading && model.bitmap != null }
-                        atPage
-                    }
-                    val result = settledPagePosition(scenario)
-                    if (expected != null) { assertEquals(expected, result.first); assertEquals(0f, result.second, .002f) }
-                    return result
-                }
-                fun swipe(forward: Boolean, fast: Boolean = true, distance: Float = .7f) {
-                    val area = checkNotNull(controlBounds("Document pages"))
-                    val from = if (forward) .85f else .15f
-                    val to = from + if (forward) -distance else distance
-                    touchGesture(area.left + area.width() * from, area.exactCenterY(), area.exactCenterY(),
-                        drag = true, endX = area.left + area.width() * to, stepMillis = if (fast) 6L else 25L,
-                        beforeRelease = { if (!fast) SystemClock.sleep(150) })
-                }
-                for (file in listOf(pdf, slides, text)) {
-                    scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].open(Uri.fromFile(file)) }
-                    await(detail = { "${file.name}: ${pageState(scenario)}" }) {
-                        var ready = false
-                        scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
-                            assertNull(model.error)
-                            ready = model.currentTitle == file.name && model.bitmap != null && !model.pageLoading && !model.textMode }
-                        ready && visible("Document pages")
-                    }
-                    scenario.onActivity { val model = ViewModelProvider(it)[ReaderModel::class.java]
-                        assertFalse("${file.name} must default to Normal", model.horizontalPages)
-                        assertTrue("Fixture must have enough pages to expose skipped slides", model.info!!.pageCount >= 4) }
-                    val area = checkNotNull(controlBounds("Document pages"))
-                    touchGesture(area.exactCenterX(), area.top + area.height() * .7f, area.top + area.height() * .55f,
-                        drag = true, beforeRelease = { SystemClock.sleep(150) })
-                    val normal = settledPagePosition(scenario)
-                    assertTrue("${file.name} must scroll continuously down", normal.first > 0 || normal.second > .01f)
-                    for (direction in listOf(android.view.View.LAYOUT_DIRECTION_LTR, android.view.View.LAYOUT_DIRECTION_RTL)) {
-                        scenario.onActivity { activity ->
-                            activity.window.decorView.layoutDirection = direction
-                            ViewModelProvider(activity)[ReaderModel::class.java].apply {
-                                choosePageView(true); updateViewport(app.smallthingz.alldoc.state.ViewportState()); goToPage(0)
-                            }
-                        }
-                        settled(0)
-                        swipe(true); settled(1)
-                        swipe(true); settled(2)
-                        swipe(false); settled(1)
-                        swipe(true, fast = false, distance = .2f); settled(1)
-                        swipe(true, fast = false); settled(2)
-                        swipe(false, fast = false, distance = .2f); settled(2)
-                        swipe(false, fast = false); settled(1)
-                    }
-                    scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].apply {
-                        updateViewport(viewport.copy(zoom = 2f)); goToPage(1)
-                    } }
-                    settled(1)
-                    repeat(3) {
-                        val before = settledPagePosition(scenario)
-                        swipe(true, fast = false)
-                        val bounds = checkNotNull(controlBounds("Document pages"))
-                        val after = settledPagePosition(scenario, presentationBounds = bounds)
-                        assertTrue("A zoomed edge swipe must not skip a page", after.first in before.first..before.first + 1)
-                        scenario.onActivity { activity -> val model = ViewModelProvider(activity)[ReaderModel::class.java]
-                            assertEquals(2f, model.viewport.zoom, 0f)
-                            val fitHeight = bounds.height() - 2f * minOf(16f * activity.resources.displayMetrics.density, bounds.height() / 8f)
-                            val extent = pageRowLength(bounds.width().toFloat(), fitHeight,
-                                requireNotNull(model.pageAspects[model.anchorPage]), model.viewport, true)
-                            val offset = model.pageFraction * (extent + 8 * activity.resources.displayMetrics.density)
-                            assertTrue("A zoomed presentation must rest inside one page: offset=$offset extent=$extent", offset <= extent - bounds.width() + 2f)
-                        }
-                    }
-                    scenario.onActivity { it.window.decorView.layoutDirection = android.view.View.LAYOUT_DIRECTION_LTR }
-                }
-            }
-        } finally { directory.deleteRecursively() }
     }
 
     @Test fun fullscreenKeepsExportCancellationReachable() {
         val fixture = Uri.parse("content://app.smallthingz.alldoc.test.reader-fixtures/large")
         val stalled = Uri.parse("content://app.smallthingz.alldoc.test.reader-fixtures/stalled")
         val intent = Intent(instrumentation.targetContext, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
-            .setDataAndType(fixture, "text/html").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .setDataAndType(fixture, "application/x-fictionbook+xml").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         try {
-            ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+            runReader(intent) { scenario ->
                 await {
                     var ready = false
                     scenario.onActivity {
@@ -643,7 +817,7 @@ class ReaderNavigationTest {
                         assertNull(model.error)
                         ready = model.info != null && model.bitmap != null && !model.pageLoading && !model.textMode
                     }
-                    ready && visible("Full screen")
+                    ready && fullScreen() && visible("Reading appearance")
                 }
                 var hash: String? = null
                 var identity = 0L
@@ -654,12 +828,12 @@ class ReaderNavigationTest {
                     model.export(stalled)
                 }
                 await { visible("Cancel") }
-                click("Full screen")
-                awaitSeparateActions("Exit full screen", "Cancel")
+                assertTrue("Opening a document is immersive without a mode toggle", fullScreen())
+                awaitSeparateActions("Reading appearance", "Cancel")
                 // A pending export must keep cancellation reachable beyond the normal idle timeout.
                 SystemClock.sleep(5_500)
                 assertTrue(fullScreen())
-                awaitSeparateActions("Exit full screen", "Cancel")
+                awaitSeparateActions("Reading appearance", "Cancel")
                 click("Cancel")
                 await {
                     var done = false
@@ -684,7 +858,7 @@ class ReaderNavigationTest {
         // The final page must be taller than the viewport to become its first visible item.
         file.writeBytes(pdfOutlineFixture(pageHeight = 900))
         try {
-            ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).use { scenario ->
+            runReader(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)) { scenario ->
                 scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].open(Uri.fromFile(file)) }
                 await {
                     var ready = false
@@ -693,7 +867,7 @@ class ReaderNavigationTest {
                         assertNull(model.error)
                         ready = model.info != null && !model.loading
                     }
-                    ready && visible("Find in document")
+                    ready && visible("Find")
                 }
                 scenario.onActivity {
                     val model = ViewModelProvider(it)[ReaderModel::class.java]
@@ -706,27 +880,26 @@ class ReaderNavigationTest {
                         ready = model.page == 0 && model.bitmap != null && !model.pageLoading }
                     ready
                 }
-                click("Full screen")
-                await { fullScreen() && visible("Exit full screen") }
-                assertDocumentControls(fullscreen = true)
+                await { fullScreen() && visible("Reading appearance") }
+                assertDocumentControls()
                 assertFullscreenCoversWindow(scenario)
-                awaitUsableControl(scenario, "Exit full screen")
-                val (glyphBounds, glyph) = controlPixels(scenario, "Exit full screen")
-                assertLegibleGlyph(glyph, glyphAndPadMask(glyphBounds, Icons.Outlined.FullscreenExit))
+                awaitUsableControl(scenario, "Reading appearance")
+                val (glyphBounds, glyph) = controlPixels(scenario, "Reading appearance")
+                assertLegibleGlyph(glyph, glyphAndPadMask(glyphBounds))
                 var pose = app.smallthingz.alldoc.state.ViewportState()
                 scenario.onActivity { pose = ViewModelProvider(it)[ReaderModel::class.java].viewport }
                 performReadingAction("Hide reading controls")
-                await { fullScreen() && !visible("Exit full screen") }
+                await { fullScreen() && !visible("Reading appearance") }
                 readingGesture(drag = false)
-                await { fullScreen() && visible("Exit full screen") }
+                await { fullScreen() && visible("Reading appearance") }
                 scenario.onActivity {
                     val model = ViewModelProvider(it)[ReaderModel::class.java]
                     assertEquals("Reveal must not zoom, rotate or pan the PDF", pose, model.viewport)
                     assertEquals(0, model.page)
                 }
                 scrollToPage(scenario, 1)
-                assertDocumentControls(fullscreen = true)
-                if (!visible("Exit full screen")) performReadingAction("Show reading controls")
+                assertDocumentControls()
+                if (!visible("Reading appearance")) performReadingAction("Show reading controls")
                 await { visible("Jump to page") }
                 click("Jump to page")
                 await { visible("Go") && visit { it.isVisibleToUser && it.isEditable && it.isFocused } }
@@ -750,11 +923,10 @@ class ReaderNavigationTest {
                         ready = model.page == 0 && model.bitmap != null && !model.pageLoading }
                     ready && !visible("Go")
                 }
-                click("Exit full screen")
-                await { !fullScreen() && visible("Full screen") }
+                assertTrue("Page jump must preserve immersive reading", fullScreen())
                 // Force the same destination page: goToPage alone is deliberately a no-op.
                 scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].goToPage(0) }
-                click("Find in document")
+                click("Find")
                 await {
                     var ready = false
                     scenario.onActivity {
@@ -784,7 +956,7 @@ class ReaderNavigationTest {
                     pages && visible("Document pages") && !visible("Close search") && !visible("Present view")
                 }
                 // A later search must restore the newly chosen presentation view, not the previous mode.
-                click("Find in document")
+                click("Find")
                 await { visible("Close search") }
                 click("Close search")
                 await {
@@ -795,7 +967,7 @@ class ReaderNavigationTest {
                     }
                     presentation && visible("Document pages") && !visible("Close search")
                 }
-                click("Find in document")
+                click("Find")
                 await { visible("Close search") }
                 assertFalse("Search replaces the general reading tools", visible("Contents"))
                 click("Close search")
@@ -842,12 +1014,28 @@ class ReaderNavigationTest {
                 }
                 await { visible("Recents") && visible("Settings") }
                 listOf("Contents", "Reading appearance", "Reading view", "Normal view", "Present view", "Rotate page",
-                    "Reset zoom and rotation", "Export", "Text", "JSON", "Page image",
+                    "Reset view", "Export", "Text", "JSON", "Page image",
                     "Print to PDF", "File info").forEach { label ->
                     assertFalse("Home must not expose $label for its retained document", visit { matches(it, label) })
                 }
                 click("Settings")
-                await { visible("App theme") && visible("App theme: System") }
+                await {
+                    var appThemeReady = false
+                    scenario.onActivity { activity ->
+                        // Scope the app selector by type: document image choices also offer Auto.
+                        val selector = nativeTestViews(activity.window.decorView)
+                            .filterIsInstance<NativeThemeSelector>()
+                            .filter { it.isShown }
+                            .singleOrNull()
+                        val choices = selector?.let {
+                            nativeTestViews(it).filterIsInstance<NativeSegmentedChoice>().single()
+                        }
+                        val automatic = choices?.choiceView(NativeThemeMode.SYSTEM.name)
+                        appThemeReady = choices?.selectedId == NativeThemeMode.SYSTEM.name &&
+                            automatic?.isShown == true && automatic.isChecked
+                    }
+                    visible("Theme") && appThemeReady
+                }
                 for (label in listOf("Document defaults", "Original")) await {
                     if (visible(label)) true else {
                         visit { it.isVisibleToUser && it.isScrollable &&
@@ -861,11 +1049,11 @@ class ReaderNavigationTest {
                 scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
                 await { homeVisible(scenario) }
                 click(file.name)
-                await { visible("Find in document") }
+                await { visible("Find") }
                 click("Contents")
                 await { visible("Repeated") }
                 assertTrue(instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-                await { !visible("Repeated") && visible("Find in document") }
+                await { !visible("Repeated") && visible("Find") }
             }
         } finally { file.delete() }
     }
@@ -875,7 +1063,7 @@ class ReaderNavigationTest {
         val file = File(context.cacheDir, "print-ui-${UUID.randomUUID()}.pdf")
         writeReaderPdf(file)
         try {
-            ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)).use { scenario ->
+            runReader(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)) { scenario ->
                 scenario.onActivity { ViewModelProvider(it)[ReaderModel::class.java].open(Uri.fromFile(file)) }
                 await {
                     var ready = false
@@ -921,6 +1109,24 @@ class ReaderNavigationTest {
         }
     }
 
+    private fun <T> runReader(intent: Intent, block: (ActivityScenario<MainActivity>) -> T): T =
+        ReaderActivityDisplayScope.run(intent) { scenario ->
+            ReaderActivityWindows(scenario).use { windows ->
+                ownedWindows = windows
+                ownedScenario = scenario
+                try { block(scenario) } finally { ownedScenario = null; ownedWindows = null }
+            }
+        }
+
+    private fun runIsolatedReader(intent: Intent, block: (ActivityScenario<MainActivity>) -> Unit) =
+        persistence.run(intent) { scenario ->
+            ReaderActivityWindows(scenario).use { windows ->
+                ownedWindows = windows
+                ownedScenario = scenario
+                try { block(scenario) } finally { ownedScenario = null; ownedWindows = null }
+            }
+        }
+
     @Suppress("DEPRECATION")
     private fun systemPrintSpoolerVisible(): Boolean {
         val root = instrumentation.uiAutomation.rootInActiveWindow ?: return false
@@ -935,16 +1141,14 @@ class ReaderNavigationTest {
     }
 
     // The 24dp crop lies inside the opaque 36dp pad; test actual glyph and pad contrast.
-    private fun glyphAndPadMask(bounds: Rect, vector: ImageVector): Pair<List<Int>, List<Int>> {
+    private fun glyphAndPadMask(bounds: Rect): Pair<List<Int>, List<Int>> {
         val bitmap = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888)
         try {
-            val canvas = Canvas(bitmap)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
-            val paths = vector.root.map { node ->
-                PathParser().addPathNodes((node as VectorPath).pathData).toPath().asAndroidPath()
-            }
-            canvas.scale(bitmap.width / vector.viewportWidth, bitmap.height / vector.viewportHeight)
-            paths.forEach { canvas.drawPath(it, paint) }
+            val drawable = requireNotNull(androidx.core.content.ContextCompat.getDrawable(
+                instrumentation.targetContext, R.drawable.ic_reader_palette)).mutate()
+            drawable.setTint(android.graphics.Color.WHITE)
+            drawable.setBounds(0, 0, bitmap.width, bitmap.height)
+            drawable.draw(Canvas(bitmap))
             val core = IntArray(bitmap.width * bitmap.height).also {
                 bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             }.map { android.graphics.Color.alpha(it) }
@@ -1045,11 +1249,13 @@ class ReaderNavigationTest {
     @Suppress("DEPRECATION")
     private fun readingControlsState(target: String? = null): String {
         val state = mutableListOf<String>()
-        instrumentation.uiAutomation.rootInActiveWindow?.let { root ->
+        val scoped = ownedWindows
+        if (scoped != null) state += scoped.diagnostic()
+        else instrumentation.uiAutomation.rootInActiveWindow?.let { root ->
             try { root.refresh(); state += "window=${root.windowId} owner=${root.packageName}" }
             finally { root.recycle() }
         }
-        val labels = (listOf("Reading area", "Close search", "Exit full screen", "Previous page", "Next page", "Page") +
+        val labels = (listOf("Reading area", "Close search", "Reading appearance", "Previous page", "Next page", "Page") +
             listOfNotNull(target)).distinct()
         visit { node ->
             labels.firstOrNull { matches(node, it) }?.let { label ->
@@ -1072,14 +1278,55 @@ class ReaderNavigationTest {
     private fun touchGesture(x: Float, from: Float, to: Float, drag: Boolean, cancelled: Boolean = false,
         endX: Float = x, beforeRelease: () -> Unit = {}, stepMillis: Long = 25,
     ) {
+        val scenario = checkNotNull(ownedScenario) { "Touch requires the owned reader Activity scenario" }
+        checkNotNull(ownedWindows) { "Touch requires the owned reader window scope" }
+        val display = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocDisplayId")?.toIntOrNull())
+        require(display > 0) { "Touch requires the explicit owned reader display" }
+        fun onActivity(action: (MainActivity) -> Unit) {
+            var failure: Throwable? = null
+            scenario.onActivity { activity ->
+                try { action(activity) } catch (error: Throwable) { failure = error }
+            }
+            failure?.let { throw it }
+        }
+        lateinit var owner: MainActivity
+        lateinit var window: android.view.Window
+        lateinit var decor: android.view.View
+        lateinit var token: android.os.IBinder
+        onActivity { activity ->
+            ReaderActivityDisplayScope.verify(activity)
+            owner = activity
+            window = activity.window
+            decor = window.decorView
+            token = checkNotNull(decor.windowToken) { "The owned reader window is not attached" }
+        }
+        fun verifyOwner(activity: MainActivity) {
+            ReaderActivityDisplayScope.verify(activity)
+            check(ownedScenario === scenario && ownedWindows != null && activity === owner &&
+                activity.window === window && window.decorView === decor) { "The reader gesture owner changed" }
+            check(!activity.isFinishing && !activity.isDestroyed && decor.isAttachedToWindow && decor.isShown &&
+                decor.windowToken === token && decor.display?.displayId == display) { "The owned reader window left its display" }
+            check(activity.readerTestWindows().singleOrNull { it.hasWindowFocus() } === decor) {
+                "Touch requires the focused owned reader window; no alternate window is a fallback"
+            }
+        }
         val down = SystemClock.uptimeMillis()
         fun event(action: Int, px: Float, y: Float) {
-            val motion = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, px, y, 0)
-            motion.source = InputDevice.SOURCE_TOUCHSCREEN
-            try { assertTrue("Touch event was rejected", instrumentation.uiAutomation.injectInputEvent(motion, true)) }
-            finally { motion.recycle() }
+            onActivity { activity ->
+                verifyOwner(activity)
+                // Accessibility bounds are screen coordinates; Activity input is window-local.
+                // Re-read the pinned window's offset without changing the authored endpoints.
+                val screen = IntArray(2).also(decor::getLocationOnScreen)
+                val local = IntArray(2).also(decor::getLocationInWindow)
+                val motion = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    px - (screen[0] - local[0]), y - (screen[1] - local[1]), 0)
+                motion.source = InputDevice.SOURCE_TOUCHSCREEN
+                try { assertTrue("The owned reader rejected touch action $action", activity.dispatchTouchEvent(motion)) }
+                finally { motion.recycle() }
+            }
         }
         var released = false
+        var primaryFailure: Throwable? = null
         try {
             event(MotionEvent.ACTION_DOWN, x, from)
             if (drag) for (step in 1..12) {
@@ -1089,12 +1336,20 @@ class ReaderNavigationTest {
             beforeRelease()
             event(if (cancelled) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, endX, to)
             released = true
-        } finally { if (!released) event(MotionEvent.ACTION_CANCEL, endX, to) }
+        } catch (failure: Throwable) {
+            primaryFailure = failure
+            throw failure
+        } finally {
+            if (!released) try { event(MotionEvent.ACTION_CANCEL, endX, to) }
+            catch (cleanup: Throwable) {
+                val original = primaryFailure
+                if (original == null) throw cleanup
+                if (original !== cleanup) original.addSuppressed(cleanup)
+            }
+        }
     }
 
-    private fun initialBottomControlPixels(scenario: ActivityScenario<MainActivity>, label: String,
-        vector: ImageVector,
-    ): Pair<Rect, IntArray> {
+    private fun initialBottomControlPixels(scenario: ActivityScenario<MainActivity>, label: String): Pair<Rect, IntArray> {
         var previous: Rect? = null
         var stable = 0
         await {
@@ -1121,7 +1376,7 @@ class ReaderNavigationTest {
         var baseline: Pair<Rect, IntArray>? = null
         await {
             val frame = controlPixels(scenario, label)
-            val mask = glyphAndPadMask(frame.first, vector)
+            val mask = glyphAndPadMask(frame.first)
             if (hasLegibleGlyph(frame.second, mask)) { baseline = frame; true } else false
         }
         return checkNotNull(baseline)
@@ -1159,7 +1414,7 @@ class ReaderNavigationTest {
     private fun firstVisiblePage(): Int? {
         var first: Int? = null
         visit { node ->
-            if (node.isVisibleToUser) node.contentDescription?.toString()?.takeIf { it.startsWith("Page ") }?.removePrefix("Page ")?.toIntOrNull()?.let {
+            if (node.isVisibleToUser) node.contentDescription?.toString()?.readerPageNumber()?.let {
                 first = minOf(first ?: Int.MAX_VALUE, it - 1)
             }
             false
@@ -1169,32 +1424,93 @@ class ReaderNavigationTest {
 
     private fun settledPagePosition(
         scenario: ActivityScenario<MainActivity>, presentationBounds: Rect? = null,
+        nativePhase: String? = null,
     ): Pair<Int, Float> {
         var previous = -1 to -1f
         var stable = 0
         var geometry = ""
-        await(detail = { "${pageState(scenario)} $geometry" }) {
+        var motion = ""
+        var nativeOwner: NativeReaderPages? = null
+        var previousNativeIdle = nativePhase == null
+        await(detail = { "${nativePhase.orEmpty()}; ${pageState(scenario)} $geometry $motion" }) {
             var current = previous
             var legalPosition = presentationBounds == null
+            var idle = nativePhase == null
             scenario.onActivity { activity -> val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                if (nativePhase != null) {
+                    val snapshot = nativePageSettlement(activity, model)
+                    val previousOwner = nativeOwner
+                    check(previousOwner == null || previousOwner === snapshot.pages) { "$nativePhase: page surface owner changed during settlement" }
+                    nativeOwner = snapshot.pages
+                    idle = snapshot.idle && !model.pageLoading && model.bitmap != null
+                    motion = snapshot.detail
+                    assertNull("$nativePhase; $motion", model.error)
+                }
                 current = model.anchorPage to model.pageFraction
                 if (presentationBounds != null) {
                     geometry = "Presentation aspect is not available"
                     val aspect = model.pageAspects[model.anchorPage] ?: return@onActivity
                     val density = activity.resources.displayMetrics.density
-                    val fitHeight = presentationBounds.height() - 2f * minOf(16f * density, presentationBounds.height() / 8f)
-                    val extent = pageRowLength(presentationBounds.width().toFloat(), fitHeight, aspect, model.viewport, true)
+                    val extent = maxOf(presentationBounds.width().toFloat(), nativePageImageExtent(presentationBounds.width().toFloat(),
+                        presentationBounds.height().toFloat(), aspect, model.viewport, true, 16f * density))
                     val offset = model.pageFraction * (extent + 8 * density)
                     geometry = "offset=$offset extent=$extent viewport=${presentationBounds.width()}"
                     legalPosition = offset <= extent - presentationBounds.width() + 2f
                 }
             }
-            // A snap spring can move less than .001 per sample while still crossing a page gap.
-            stable = if (legalPosition && current.first == previous.first && kotlin.math.abs(current.second - previous.second) < .001f) stable + 1 else 0
+            // Current page can advance while the saved anchor remains unchanged during a coast.
+            stable = if (idle && previousNativeIdle && legalPosition && current.first == previous.first && kotlin.math.abs(current.second - previous.second) < .001f) stable + 1 else 0
+            previousNativeIdle = idle
             previous = current
             stable >= 5
         }
         return previous
+    }
+
+    private data class NativePageSettlement(val pages: NativeReaderPages, val idle: Boolean, val detail: String)
+
+    private fun nativePageSettlement(activity: MainActivity, model: ReaderModel): NativePageSettlement {
+        ReaderActivityDisplayScope.verify(activity)
+        checkNotNull(ownedScenario) { "Page settlement requires the owned reader scenario" }
+        checkNotNull(ownedWindows) { "Page settlement requires the owned reader windows" }
+        val display = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocDisplayId")?.toIntOrNull())
+        require(display > 0)
+        val decor = activity.window.decorView
+        check(activity.readerTestWindows().singleOrNull { it.hasWindowFocus() } === decor) {
+            "Page settlement requires the focused owned reader window"
+        }
+        fun descendants(view: android.view.View): Sequence<android.view.View> = sequence {
+            yield(view)
+            if (view is android.view.ViewGroup) for (index in 0 until view.childCount) yieldAll(descendants(view.getChildAt(index)))
+        }
+        val pages = descendants(decor).filterIsInstance<NativeReaderPages>()
+            .filter { it.isAttachedToWindow && it.isShown }.single()
+        check(pages.windowToken === decor.windowToken && pages.display?.displayId == display) {
+            "The page surface left its owned reader window/display"
+        }
+        fun field(name: String): Any? = NativeReaderPages::class.java.getDeclaredField(name).apply { isAccessible = true }.get(pages)
+        val bound = field("state") as? NativeReaderPagesState
+        val flags = linkedMapOf(
+            "gesture" to (field("gesture") as Boolean), "coasting" to (field("coasting") as Boolean),
+            "zoom" to (field("activeZoom") != null), "presentationStep" to (field("presentationStep") != null),
+            "placement" to (field("pendingPlacement") != null), "sourceAnchor" to (field("pendingSourceAnchor") != null),
+            "modeSettlement" to (field("pendingModeSettlement") != null), "disposed" to (field("disposed") as Boolean),
+            "layout" to (pages.isLayoutRequested || pages.isComputingLayout ||
+                (0 until pages.childCount).any { pages.getChildAt(it).isLayoutRequested }),
+            "adapterUpdates" to pages.hasPendingAdapterUpdates(),
+            "smoothScroll" to (pages.layoutManager?.isSmoothScrolling == true),
+        )
+        val ownerReady = bound != null && bound.active && bound.identity == model.documentId &&
+            bound.positionRevision == model.pagePositionRevision && bound.horizontal == model.horizontalPages &&
+            bound.viewport == model.viewport && pages.width > 0 && pages.height > 0
+        val idle = ownerReady && flags.values.none { it } && pages.scrollState == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE
+        val children = (0 until pages.childCount).joinToString { index ->
+            val child = pages.getChildAt(index)
+            "${pages.getChildAdapterPosition(child)}:${child.left},${child.top},${child.right},${child.bottom}"
+        }
+        return NativePageSettlement(pages, idle,
+            "nativeIdle=$idle ownerReady=$ownerReady bound=${bound?.identity}/${bound?.positionRevision} " +
+                "model=${model.documentId}/${model.pagePositionRevision} scroll=${pages.scrollState} flags=$flags children=[$children]")
     }
 
     private fun scrollToPage(scenario: ActivityScenario<MainActivity>, expected: Int, horizontal: Boolean = false) {
@@ -1233,9 +1549,9 @@ class ReaderNavigationTest {
         return state
     }
 
-    private fun assertDocumentControls(fullscreen: Boolean = false) {
-        val hidden = listOf("Settings", "Open", "Open document", "Browse", "Print to PDF", "Next page", "Previous page") +
-            if (fullscreen) listOf("Home") else emptyList()
+    private fun assertDocumentControls() {
+        val hidden = listOf("Settings", "Open", "Open document", "Browse", "Print to PDF", "Next page", "Previous page",
+            "Full screen", "Exit full screen")
         hidden.forEach { assertFalse("Document view must not expose $it", visible(it)) }
     }
 
@@ -1262,7 +1578,7 @@ class ReaderNavigationTest {
     private fun homeVisible(scenario: ActivityScenario<MainActivity>): Boolean {
         var home = false
         scenario.onActivity { home = !ViewModelProvider(it)[ReaderModel::class.java].readerVisible }
-        return home && visible("Open") && visible("About AllDoc")
+        return home && visible("Open") && visible("Settings")
     }
     private fun await(detail: () -> String = { "" }, predicate: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 12000
@@ -1271,6 +1587,16 @@ class ReaderNavigationTest {
             SystemClock.sleep(30)
         }
         fail("Reader navigation did not settle. ${detail()}")
+    }
+    private fun clickSettingsLink(label: String) {
+        await(detail = { "Settings link $label was not reachable" }) {
+            if (visible(label)) true else {
+                visit { it.isVisibleToUser && it.isScrollable &&
+                    it.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }
+                false
+            }
+        }
+        click(label)
     }
     private fun click(label: String) {
         await(detail = { "Could not click $label; ${readingControlsState(label)}" }) {
@@ -1319,9 +1645,12 @@ class ReaderNavigationTest {
 
     private fun visible(label: String) = visit { it.isVisibleToUser && matches(it, label) }
     private fun matches(node: AccessibilityNodeInfo, label: String) =
-        node.text?.toString()?.lineSequence()?.any { it == label } == true || node.contentDescription?.toString() == label
+        node.text?.toString()?.lineSequence()?.any { it == label } == true || node.contentDescription?.toString() == label ||
+            (label == "File info" && node.text != null && node.className == "android.widget.Button" &&
+                node.contentDescription?.toString() == "${node.text}, File info")
     @Suppress("DEPRECATION")
     private fun visit(test: (AccessibilityNodeInfo) -> Boolean): Boolean {
+        ownedWindows?.let { windows -> return windows.visitRoot { visit(it, 0, intArrayOf(0), test) } }
         val root = instrumentation.uiAutomation.rootInActiveWindow ?: return false
         return try { visit(root, 0, intArrayOf(0), test) } finally { root.recycle() }
     }

@@ -1,0 +1,283 @@
+--- a/subsetter/src/lib.rs
++++ b/subsetter/src/lib.rs
+@@ -91,7 +91,7 @@
+ use crate::read::{Readable, Reader};
+ pub use crate::remapper::GlyphRemapper;
+ use crate::write::{Writeable, Writer};
+-use crate::Error::{MalformedFont, Unimplemented, UnknownKind};
++use crate::Error::{MalformedFont, SubsetError, Unimplemented, UnknownKind};
+ use std::array::TryFromSliceError;
+ use std::borrow::Cow;
+ use std::fmt::{self, Debug, Display, Formatter};
+@@ -136,7 +136,7 @@
+     let mapper = mapper.clone();
+     let context =
+         prepare_context(data, index, variation_coordinates, allow_cff2, mapper)?;
+-    _subset(context)
++    _subset(context, false)
+ }
+ 
+ fn prepare_context<'a>(
+@@ -206,7 +206,98 @@
+     })
+ }
+ 
+-fn _subset(mut ctx: Context) -> Result<Vec<u8>> {
++/// Subset a static, standalone TrueType face for document embedding. The caller
++/// separately admits the actual face and positions its CIDs; this mode preserves
++/// all original naming records and the complete OS/2 permissions table.
++pub fn subset_static_document_face(data: &[u8], mapper: &GlyphRemapper, mut cancel: impl FnMut() -> bool) -> Result<(Vec<u8>, GlyphRemapper)> {
++    subset_document_base(data, mapper, false, &mut cancel)
++}
++
++/// The base glyf/hmtx data of a variable font is only a candidate for its
++/// default instance. No candidate escapes without the painter's verification.
++pub fn subset_verified_default_document_face(data: &[u8], mapper: &GlyphRemapper,
++    mut cancel: impl FnMut() -> bool,
++    verify: impl FnOnce(&[u8], &GlyphRemapper, &mut dyn FnMut() -> bool) -> bool,
++) -> Result<(Vec<u8>, GlyphRemapper)> {
++    let (bytes, map) = subset_document_base(data, mapper, true, &mut cancel)?;
++    if !verify(&bytes, &map, &mut cancel) { return Err(SubsetError); }
++    Ok((bytes, map))
++}
++
++fn subset_document_base(data: &[u8], mapper: &GlyphRemapper, variable_default: bool,
++    mut cancel: impl FnMut() -> bool) -> Result<(Vec<u8>, GlyphRemapper)> {
++    if !data.starts_with(&[0, 1, 0, 0]) { return Err(Unimplemented); }
++    let directory_entries = u16::from_be_bytes(data.get(4..6).ok_or(MalformedFont)?.try_into().unwrap());
++    if directory_entries > 256 { return Err(Unimplemented); }
++    let source = parse(data, 0)?;
++    // These tables are copied, rewritten as whole tables, or scanned for post v2
++    // names. glyf/loca and hmtx are indexed only for the requested closure.
++    let mut copied_bytes = 0usize;
++    for tag in [Tag::HEAD, Tag::HHEA, Tag::MAXP, Tag::POST, Tag::CVT, Tag::FPGM,
++                Tag::PREP, Tag::NAME, Tag::OS2] {
++        let len = source.table(tag).map_or(0, |t| t.len());
++        copied_bytes = copied_bytes.checked_add(len).ok_or(Unimplemented)?;
++    }
++    if copied_bytes > 2_097_152 || source.table(Tag::HHEA).is_none_or(|t| t.len() != 36)
++        || source.table(Tag::HEAD).is_none_or(|t| t.len() != 54)
++        || source.table(Tag::MAXP).is_none_or(|t| t.len() != 32) { return Err(Unimplemented); }
++    if let Some(post) = source.table(Tag::POST) {
++        if post.starts_with(&[0, 2, 0, 0]) && post.len() > 262144 { return Err(Unimplemented); }
++    }
++    let rights = source.table(Tag::OS2).ok_or(MalformedFont)?;
++    let names = source.table(Tag::NAME).ok_or(MalformedFont)?;
++    let legal_len = match rights.get(..2) {
++        Some([0, 0]) => 78, Some([0, 1]) => 86, Some([0, 2..=4]) => 96,
++        Some([0, 5]) => 100, _ => return Err(MalformedFont),
++    };
++    if rights.len() != legal_len || rights[8..10] != [0, 0] || names.len() > 65535
++        || !matches!(names.get(..2), Some([0, 0]) | Some([0, 1])) { return Err(Unimplemented); }
++    // Bound the native closure walk before the subsetter allocates its output.
++    let maxp = source.table(Tag::MAXP).ok_or(MalformedFont)?;
++    let count = u16::from_be_bytes(maxp.get(4..6).ok_or(MalformedFont)?.try_into().unwrap());
++    if count == 0 || mapper.num_gids() > 8192 || mapper.remapped_gids().any(|g| g >= count)
++        || source.table(Tag(*b"fvar")).is_some() != variable_default { return Err(Unimplemented); }
++    check_document_names(names)?;
++    let map = glyf::close_document_map(&source, count, mapper, &mut cancel)?;
++    let ctx = prepare_context(data, 0, &[], false, map)?;
++    if ctx.flavor != FontFlavor::TrueType || ctx.mapper.num_gids() > 8192 { return Err(Unimplemented); }
++    let closure = ctx.mapper.clone();
++    let bytes = _subset(ctx, true)?;
++    let dest = parse(&bytes, 0)?;
++    if dest.table(Tag::OS2) != Some(rights) || dest.table(Tag::NAME) != Some(names) { return Err(SubsetError); }
++    glyf::verify_document_subset(&source, &dest, &closure)?;
++    Ok((bytes, closure))
++}
++
++fn check_document_names(data: &[u8]) -> Result<()> {
++    let read = |at: usize| -> Result<usize> {
++        Ok(usize::from(u16::from_be_bytes(data.get(at..at + 2).ok_or(MalformedFont)?.try_into().unwrap())))
++    };
++    let version = read(0)?;
++    let count = read(2)?;
++    let storage = read(4)?;
++    if count == 0 || count > 2048 || storage > data.len() { return Err(MalformedFont); }
++    let records_end = 6 + 12 * count;
++    let lang_count = if version == 1 { read(records_end)? } else { 0 };
++    let dir_end = records_end + if version == 1 { 2 + 4 * lang_count } else { 0 };
++    if dir_end > storage || lang_count > 2048 { return Err(MalformedFont); }
++    let string = |at| -> Result<()> {
++        let len = read(at)?;
++        let start = storage + read(at + 2)?;
++        data.get(start..start + len).ok_or(MalformedFont)?;
++        Ok(())
++    };
++    for i in 0..count {
++        let at = 6 + 12 * i;
++        let lang = read(at + 4)?;
++        if lang >= 0x8000 && (version != 1 || lang - 0x8000 >= lang_count) { return Err(MalformedFont); }
++        string(at + 8)?;
++    }
++    for i in 0..lang_count { string(records_end + 2 + 4 * i)?; }
++    Ok(())
++}
++
++fn _subset(mut ctx: Context, keep_document_metadata: bool) -> Result<Vec<u8>> {
+     // See here for the required tables:
+     // https://learn.microsoft.com/en-us/typography/opentype/spec/otff#required-tables
+     // but some of those are not strictly needed according to the PDF specification.
+@@ -243,9 +334,21 @@
+     // NAME is also not strictly needed, and ghostscript removes it when subsetting.
+     // However, it contains copyright information which probably should not be removed...
+     // Even though it can free up a lot of space for some fonts.
+-    ctx.process(Tag::NAME)?;
++    if keep_document_metadata {
++        ctx.process(Tag::OS2)?;
++        ctx.push(Tag::NAME, ctx.expect_table(Tag::NAME).ok_or(MalformedFont)?);
++    } else {
++        ctx.process(Tag::NAME)?;
++    }
+     ctx.process(Tag::POST)?;
+ 
++    if keep_document_metadata {
++        let mut output_bytes = 12 + ctx.tables.len() * 16;
++        for (_, table) in &ctx.tables {
++            output_bytes = output_bytes.checked_add(table.len().next_multiple_of(4)).ok_or(Unimplemented)?;
++        }
++        if output_bytes > 2_097_152 { return Err(Unimplemented); }
++    }
+     Ok(construct(ctx))
+ }
+ 
+@@ -708,3 +811,56 @@
+         assert_eq!(face.table(Tag::HEAD), None);
+     }
+ }
++
++#[cfg(test)]
++mod document_integrity_tests {
++    use super::*;
++
++    #[test]
++    fn multilingual_format_one_record_offsets_and_language_references_are_checked() {
++        // Macintosh nameID 13 (license) refers to format-1 language tag en.
++        let fields = [1u16, 1, 24, 1, 0, 0x8000, 13, 3, 0, 1, 4, 3];
++        let mut names: Vec<u8> = fields.into_iter().flat_map(u16::to_be_bytes).collect();
++        names.extend_from_slice(b"OFL\0e\0n");
++        assert!(check_document_names(&names).is_ok());
++        for (offset, replacement) in [(4, 23u16),(10,0x8001),(14,8),(16,8),(18,2),(20,6),(22,5)] {
++            let mut bad = names.clone(); bad[offset..offset+2].copy_from_slice(&replacement.to_be_bytes());
++            assert!(check_document_names(&bad).is_err(),"offset {offset}");
++        }
++        assert!(check_document_names(&names[..23]).is_err());
++    }
++
++    #[test]
++    fn serialized_composite_verifier_rejects_every_non_gid_change_and_wrong_child() {
++        // A legal point at the origin gives the component actual contour bytes.
++        let simple = [0,1, 0,0,0,0,0,0,0,0, 0,0, 0,0, 0x31];
++        fn component(child: u16) -> Vec<u8> {
++            let mut bytes = vec![255,255, 0,0,0,0,0,2,0,2, 0,0x0b];
++            bytes.extend(child.to_be_bytes());
++            bytes.extend([0,2,255,253,0x20,0]); // signed XY, 0.5 F2DOT14 scale
++            bytes
++        }
++        fn face_data(first: &[u8],second: &[u8]) -> (Vec<u8>, Vec<TableRecord>) {
++            let mut data = vec![0u8;54]; data[50..52].copy_from_slice(&1u16.to_be_bytes());
++            for offset in [0,0,first.len(),first.len()+second.len()] {data.extend((offset as u32).to_be_bytes());}
++            data.extend(first); data.extend(second);
++            let record = |tag, offset, length| TableRecord {tag,checksum:0,offset,length};
++            let records=vec![record(Tag::GLYF,70,(first.len()+second.len()) as u32),record(Tag::HEAD,0,54),record(Tag::LOCA,54,16)];
++            (data,records)
++        }
++        let (src,src_dir)=face_data(&simple,&component(1));
++        let source=Face{data:&src,records:src_dir};
++        let mut map=GlyphRemapper::new(); assert_eq!(map.remap(2),1); assert_eq!(map.remap(1),2);
++        let check=|composite: &[u8], child: &[u8]| {
++            let (data,records)=face_data(composite,child);
++            glyf::verify_document_subset(&source,&Face{data:&data,records},&map)
++        };
++        let good=component(2); assert!(check(&good,&simple).is_ok());
++        for at in [5,11,13,15,17,18] {
++            let mut bad=good.clone(); bad[at]^=1;
++            assert!(check(&bad,&simple).is_err(),"composite byte {at}");
++        }
++        let mut child=simple; child[14]^=1;
++        assert!(check(&good,&child).is_err());
++    }
++}
+--- a/subsetter/src/glyf.rs
++++ b/subsetter/src/glyf.rs
+@@ -11,6 +11,80 @@
+ //! 5. We need to update the `loca` table itself with the new offsets.
+ use super::*;
+ 
++pub(super) fn close_document_map(source: &Face, count: u16, seed: &GlyphRemapper, cancel: &mut impl FnMut() -> bool) -> Result<GlyphRemapper> {
++    let table = Table::new(source).ok_or(MalformedFont)?;
++    let mut map = seed.clone();
++    let mut pending: Vec<_> = seed.remapped_gids().collect();
++    let mut budget = 2_097_152usize;
++    while let Some(id) = pending.pop() {
++        if cancel() { return Err(SubsetError); }
++        let bytes = table.glyph_data(id).ok_or(MalformedFont)?;
++        if bytes.len() > 65536 { return Err(Unimplemented); }
++        budget = budget.checked_sub(bytes.len()).ok_or(Unimplemented)?;
++        if bytes.first().is_some_and(|&value| value >= 128) {
++            for child in component_glyphs(bytes).ok_or(MalformedFont)? {
++                if child >= count { return Err(MalformedFont); }
++                if map.get(child).is_none() {
++                    if map.num_gids() >= 8192 { return Err(Unimplemented); }
++                    map.remap(child);
++                    pending.push(child);
++                }
++            }
++        }
++    }
++    Ok(map)
++}
++
++/// Verify the serialized outlines including component transforms, point indices,
++/// instructions and dependencies. Only component IDs and terminal alignment may change.
++/// Work visits each closed glyph once, never recursively expands a composite.
++pub(super) fn verify_document_subset(source: &Face, dest: &Face, map: &GlyphRemapper) -> Result<()> {
++    let before = Table::new(source).ok_or(MalformedFont)?;
++    let after = Table::new(dest).ok_or(MalformedFont)?;
++    let mut remaining = 2_097_152usize;
++    for old in map.remapped_gids() {
++        let a = before.glyph_data(old).ok_or(MalformedFont)?;
++        let b = after.glyph_data(map.get(old).ok_or(SubsetError)?).ok_or(SubsetError)?;
++        remaining = remaining.checked_sub(a.len()).ok_or(Unimplemented)?;
++        let n = if a.is_empty() { 0 } else {
++            i16::from_be_bytes(a.get(..2).ok_or(MalformedFont)?.try_into().unwrap())
++        };
++        if n >= 0 {
++            if !b.starts_with(a) || !matches!(&b[a.len()..], [] | [0]) { return Err(SubsetError); }
++            continue;
++        }
++        if n != -1 || a.get(..10).ok_or(MalformedFont)? != b.get(..10).ok_or(SubsetError)? {
++            return Err(SubsetError);
++        }
++        let mut i = 10;
++        loop {
++            let u16_at = |d: &[u8], k| -> Option<u16> {
++                Some(u16::from_be_bytes(d.get(k..k + 2)?.try_into().ok()?))
++            };
++            let flags = u16_at(a, i).ok_or(MalformedFont)?;
++            let gid = u16_at(a, i + 2).ok_or(MalformedFont)?;
++            if u16_at(b, i) != Some(flags) || u16_at(b, i + 2) != Some(map.get(gid).ok_or(SubsetError)?) {
++                return Err(SubsetError);
++            }
++            let args = if flags & 1 == 0 { 2 } else { 4 };
++            let transform = match flags & 0xc8 { 0 => 0, 8 => 2, 0x40 => 4, 0x80 => 8, _ => return Err(MalformedFont) };
++            let next = i + 4 + args + transform;
++            if a.get(i + 4..next).ok_or(MalformedFont)? != b.get(i + 4..next).ok_or(SubsetError)? { return Err(SubsetError); }
++            i = next;
++            if flags & 0x20 == 0 {
++                if flags & 0x100 != 0 {
++                    let end = i + 2 + usize::from(u16_at(a, i).ok_or(MalformedFont)?);
++                    if a.get(i..end).ok_or(MalformedFont)? != b.get(i..end).ok_or(SubsetError)? { return Err(SubsetError); }
++                    i = end;
++                }
++                if ![a,b].iter().all(|d| d[i..].len() <= 3 && d[i..].iter().all(|&v| v == 0)) { return Err(SubsetError); }
++                break;
++            }
++        }
++    }
++    Ok(())
++}
++
+ /// Form the glyph closure of all glyphs in `gid_set`.
+ pub fn closure(face: &Face, glyph_remapper: &mut GlyphRemapper) -> Result<()> {
+     let table = Table::new(face).ok_or(MalformedFont)?;

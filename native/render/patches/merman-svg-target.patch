@@ -1,0 +1,18 @@
+--- a/crates/merman/src/render.rs
++++ b/crates/merman/src/render.rs
+@@ -1320,6 +1320,15 @@
+             }
+         }
+         Ok(target)
++    }
++
++    /// Renders the admitted SVG target with its full measurement and paint evidence.
++    #[cfg(feature = "svg")]
++    pub fn render_svg(self, request: SvgRequest) -> Result<Option<SvgOutput>, RenderError> {
++        let RenderTarget::Svg(request) = self.admit_target(RenderTarget::Svg(request))? else {
++            unreachable!("SVG admission retains its target");
++        };
++        render_svg_target(self, request)
+     }
+ 
+     /// Consumes this operation-owned presentation artifact into one typed output target.

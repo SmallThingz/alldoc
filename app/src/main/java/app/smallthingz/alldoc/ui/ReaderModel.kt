@@ -1,19 +1,20 @@
 package app.smallthingz.alldoc.ui
 
+import app.smallthingz.alldoc.engine.effectivePdfPaperRoughness
+
 import android.app.Application
 import android.graphics.Bitmap
+import java.lang.ref.WeakReference
 import android.graphics.RectF
+import android.content.ComponentCallbacks2
+import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.CancellationSignal
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.smallthingz.alldoc.core.MarkdownDocument
+import app.smallthingz.alldoc.core.renderedFenceEngine
 import app.smallthingz.alldoc.core.DocumentProbe
 import app.smallthingz.alldoc.core.takeScalarSafe
 import app.smallthingz.alldoc.engine.DocumentNotes
@@ -22,23 +23,65 @@ import app.smallthingz.alldoc.engine.themed
 import app.smallthingz.alldoc.engine.DocumentInfo
 import app.smallthingz.alldoc.engine.rasterRegionsFor
 import app.smallthingz.alldoc.engine.SheetFrame
+import app.smallthingz.alldoc.engine.SheetRaster
 import app.smallthingz.alldoc.engine.SheetGeometry
 import app.smallthingz.alldoc.engine.SheetViewport
 import app.smallthingz.alldoc.engine.WorkbookInfo
+import app.smallthingz.alldoc.state.FixedPageFormat
 import app.smallthingz.alldoc.state.SheetPosition
 import kotlinx.coroutines.CompletableDeferred
 import app.smallthingz.alldoc.engine.DocumentSession
+import app.smallthingz.alldoc.engine.WorksheetRequestTiming
+import app.smallthingz.alldoc.engine.WorksheetRequestTiming.Stage as WorksheetStage
+import app.smallthingz.alldoc.engine.WorksheetRequestTiming.Outcome as WorksheetOutcome
+import app.smallthingz.alldoc.engine.ReaderTiming
+import app.smallthingz.alldoc.engine.measureOpenStage
+import app.smallthingz.alldoc.engine.AdaptiveSlideTextRenderer
+import app.smallthingz.alldoc.engine.WordDisplayRenderer
+import app.smallthingz.alldoc.theme.DocumentColors
+import app.smallthingz.alldoc.render.RetainedSlideProcess
+import app.smallthingz.alldoc.render.OfficeReaderFormat
+import app.smallthingz.alldoc.render.WordReaderRetainedBase
+import app.smallthingz.alldoc.engine.DocumentFontRefreshableSession
+import app.smallthingz.alldoc.engine.DocumentFontReportingSession
+import app.smallthingz.alldoc.engine.DocumentFontPageRenderingSession
+import app.smallthingz.alldoc.engine.PreparedFontSession
+import app.smallthingz.alldoc.fonts.DocumentFontSnapshot
+import app.smallthingz.alldoc.fonts.DocumentFontUsage
+import app.smallthingz.alldoc.fonts.DocumentFontStores
+import app.smallthingz.alldoc.fonts.DocumentFontManager
+import app.smallthingz.alldoc.fonts.DocumentFontCatalog
+import app.smallthingz.alldoc.fonts.DocumentFontDocumentState
+import app.smallthingz.alldoc.fonts.DocumentFontReportStatus
+import app.smallthingz.alldoc.fonts.documentFontReport
+import app.smallthingz.alldoc.engine.nativeSheetRaster
+import app.smallthingz.alldoc.engine.nativeDiagramSession
+import app.smallthingz.alldoc.engine.DiagramFontPlan
+import app.smallthingz.alldoc.engine.NativeDiagramRenderSession
+import app.smallthingz.alldoc.engine.SheetRenderAdmission
+import app.smallthingz.alldoc.engine.SheetRenderSuperseded
+import app.smallthingz.alldoc.engine.WorksheetPatchPixels
+import app.smallthingz.alldoc.engine.PageText
+import app.smallthingz.alldoc.engine.PageTextSelection
+import app.smallthingz.alldoc.engine.SheetCellRange
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import app.smallthingz.alldoc.engine.PageRegion
+import app.smallthingz.alldoc.engine.retainRecentPageImages as retainCachedPages
 import app.smallthingz.alldoc.ipc.DescriptorOutput
 import app.smallthingz.alldoc.pdf.PdfPasswordException
 import app.smallthingz.alldoc.pdf.PdfPasswordUnsupportedException
 import app.smallthingz.alldoc.state.AppTheme
+import app.smallthingz.alldoc.state.AppAppearance
 import app.smallthingz.alldoc.state.AppAppearanceStore
 import app.smallthingz.alldoc.state.LibraryCategory
+import app.smallthingz.alldoc.state.LibrarySort
 import app.smallthingz.alldoc.state.LibraryDocument
 import app.smallthingz.alldoc.sources.ExampleDocument
 import app.smallthingz.alldoc.sources.ExampleDocuments
 import app.smallthingz.alldoc.sources.DocumentSources
+import app.smallthingz.alldoc.sources.UnsupportedDocumentNameException
 import app.smallthingz.alldoc.sources.RecentDocuments
 import app.smallthingz.alldoc.sources.PreparedDocument
 import app.smallthingz.alldoc.sources.SavedFormat
@@ -46,12 +89,18 @@ import app.smallthingz.alldoc.state.CopySettings
 import app.smallthingz.alldoc.state.DocumentMetadata
 import app.smallthingz.alldoc.state.DocumentState
 import app.smallthingz.alldoc.state.DocumentStore
+import app.smallthingz.alldoc.state.RecentDismissal
+import app.smallthingz.alldoc.state.RecentUndoRestoration
 import app.smallthingz.alldoc.state.DocumentViewMode
 import app.smallthingz.alldoc.state.StoredDocument
 import app.smallthingz.alldoc.state.TextPosition
 import app.smallthingz.alldoc.state.ViewportState
 import app.smallthingz.alldoc.theme.ImageTreatment
 import app.smallthingz.alldoc.theme.ReadingMode
+import app.smallthingz.alldoc.theme.RasterRegion
+import app.smallthingz.alldoc.engine.PdfMarginProbe
+import app.smallthingz.alldoc.engine.PdfReaderSource
+import app.smallthingz.alldoc.engine.pdfReaderDisplay
 import app.smallthingz.alldoc.theme.RegionThemeContext
 import app.smallthingz.alldoc.theme.ThemeSettings
 import kotlinx.coroutines.CancellationException
@@ -63,15 +112,61 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
 
 /** The owner survives configuration changes; every worker holds a lease until it stops. */
 class ReaderModel internal constructor(application: Application, private val suppliedStore: DocumentStore?,
-    private val suppliedSources: DocumentSources?) : AndroidViewModel(application) {
+    private val suppliedSources: DocumentSources?,
+    private val pdfPaperGrainQualified: Boolean = app.smallthingz.alldoc.BuildConfig.PDF_PAPER_GRAIN_QUALIFIED
+) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, null, null)
+    private val mutableChanges = MutableStateFlow(0L)
+    val changes: StateFlow<Long> = mutableChanges.asStateFlow()
+    private val mutableExternalOpen = MutableStateFlow<Intent?>(null)
+    internal val pendingExternalOpen: StateFlow<Intent?> = mutableExternalOpen.asStateFlow()
+    private var externalOpenRestored = false
+
+    internal fun restoreExternalOpen(saved: Intent?) {
+        if (externalOpenRestored) return
+        externalOpenRestored = true
+        mutableExternalOpen.value = saved?.let(::Intent)
+    }
+
+    internal fun queueExternalOpen(incoming: Intent) {
+        externalOpenRestored = true
+        mutableExternalOpen.value = Intent(incoming)
+    }
+
+    internal fun consumeExternalOpen(expected: Intent): Boolean {
+        if (mutableExternalOpen.value !== expected) return false
+        mutableExternalOpen.value = null
+        return true
+    }
+
+    private fun notifyChange() { mutableChanges.value = mutableChanges.value + 1 }
+
+    private fun <T> mutableStateOf(initial: T, referential: Boolean = false): ReadWriteProperty<Any?, T> =
+        object : ReadWriteProperty<Any?, T> {
+            private var value = initial
+            override fun getValue(thisRef: Any?, property: KProperty<*>): T = value
+            override fun setValue(thisRef: Any?, property: KProperty<*>, newValue: T) {
+                if (if (referential) value === newValue else value == newValue) return
+                value = newValue
+                notifyChange()
+            }
+        }
+
+    private fun mutableLongStateOf(initial: Long) = mutableStateOf(initial)
     var info by mutableStateOf<DocumentInfo?>(null)
         private set
     var source by mutableStateOf<Uri?>(null)
@@ -84,22 +179,59 @@ class ReaderModel internal constructor(application: Application, private val sup
         private set
     var textLoading by mutableStateOf(false)
         private set
+    private var shareCancellation: CancellationSignal? = null
+    var sharing by mutableStateOf(false)
+        private set
     var exporting by mutableStateOf(false)
         private set
-    var error by mutableStateOf<String?>(null)
+    internal open class ErrorPresentation(val message: String, val diagnostic: String? = null,
+        val retryOpening: Boolean = true)
+    private class WorksheetMemoryFailure : ErrorPresentation("Not enough memory.")
+    private var errorRevision = 0L
+    internal var errorPresentation by mutableStateOf<ErrorPresentation?>(null)
         private set
-    var notice by mutableStateOf<String?>(null)
+    var error: String?
+        get() = errorPresentation?.message
+        private set(value) {
+            val previous = errorPresentation
+            if (previous !is WorksheetMemoryFailure && previous?.diagnostic == null &&
+                previous?.message == value && previous?.retryOpening != false) return
+            errorRevision++
+            errorPresentation = value?.let { ErrorPresentation(it) }
+        }
+    internal class ExportResult(val documentId: Long, val destination: Uri, val mime: String)
+    internal var exportResult by mutableStateOf<ExportResult?>(null)
         private set
+    private var noticeValue by mutableStateOf<String?>(null)
+    var notice: String?
+        get() = noticeValue
+        private set(value) {
+            exportResult = null
+            noticeValue = value
+        }
     var bitmap by mutableStateOf<Bitmap?>(null)
         private set
     internal var pageImages by mutableStateOf<Map<Int, ReaderPageImage>>(emptyMap())
         private set
     internal var pageDetails by mutableStateOf<Map<Int, ReaderPageDetail>>(emptyMap())
         private set
+    internal var slideGeometryRevisions by mutableStateOf<Map<Int, Long>>(emptyMap())
+        private set
+    internal fun slideGeometryRevision(index: Int) = slideGeometryRevisions[index] ?: 0L
+
+    internal var pageText by mutableStateOf<Map<Int, PageText>>(emptyMap())
+        private set
     var pageAspects by mutableStateOf<Map<Int, Float>>(emptyMap())
         private set
     var pageFraction = 0f
         private set
+    private var jumpRevision = -1L
+    internal val authoredSlides get() = info?.let {
+        !it.continuous && !it.reflowable && !it.supportsSheets &&
+            (it.format.equals("PPTX", ignoreCase = true) && it.fidelity == "VISUAL_BEST_EFFORT" ||
+                FixedPageFormat.fromLayout(it.format, it.mimeType, it.fidelity)?.isOpenDocumentPresentation == true)
+    } == true
+    internal val isPageJump get() = jumpRevision == pagePositionRevision
     var pagePositionRevision by mutableStateOf(0L)
         private set
     var horizontalPages by mutableStateOf(false)
@@ -112,6 +244,15 @@ class ReaderModel internal constructor(application: Application, private val sup
         private set
     var anchorPage by mutableStateOf(0)
         private set
+    internal var visibleReadingPage: Int? = null
+        private set
+    // Requested jumps can move page before the reading viewport confirms it.
+    internal val continueReadingPage: Int?
+        get() {
+            val document = info ?: return null
+            if (loading || !currentDocumentAvailable || document.continuous || textMode || sheetMode) return null
+            return visibleReadingPage?.takeIf { it in 0 until document.pageCount }
+        }
     var documentHash by mutableStateOf<String?>(null)
         private set
     var currentTitle by mutableStateOf("")
@@ -128,47 +269,130 @@ class ReaderModel internal constructor(application: Application, private val sup
         private set
     var sheetGeometry by mutableStateOf<SheetGeometry?>(null)
         private set
+    // Installed only by the owned timing fixture; never shared between readers.
+    internal var worksheetRequestTiming: WorksheetRequestTiming? = null
     var sheetFrame by mutableStateOf<SheetFrame?>(null)
         private set
-    var sheetPosition by mutableStateOf(SheetPosition())
+    private var liveSheetPosition = SheetPosition()
+    private var publishedSheetPosition = liveSheetPosition
+    private var sheetPoseRevision by mutableLongStateOf(0L)
+    var sheetPosition: SheetPosition
+        get() { sheetPoseRevision; return liveSheetPosition }
+        private set(value) {
+            liveSheetPosition = value
+            publishSheetPosition()
+        }
+    private fun publishSheetPosition() {
+        if (publishedSheetPosition != liveSheetPosition) {
+            publishedSheetPosition = liveSheetPosition
+            sheetPoseRevision++
+        }
+    }
+    internal var sheetSelectionRevision by mutableLongStateOf(0L)
         private set
     var sheetsLoading by mutableStateOf(false)
         private set
     var sheetsError by mutableStateOf<String?>(null)
         private set
     val sheetMode get() = info?.supportsSheets == true && !horizontalPages && !textMode
+    val canPresent get() = info?.let { !it.continuous && (it.pageCount > 0 || it.supportsSheets) } == true
     private var preferredTextMode = false
     var textPosition by mutableStateOf(TextPosition())
         private set
+    var currentRecentVisible by mutableStateOf(true)
+        private set
+    var recentDismissPending by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var recentUndo by mutableStateOf<RecentDismissal?>(null)
+        private set
+    var recentUndoRestoration by mutableStateOf<RecentUndoRestoration?>(null)
+        private set
+    private var recentPublication = 0L
+    private var recentActionRevision = 0L
     var recentDocuments by mutableStateOf<List<StoredDocument>>(emptyList())
         private set
+    var recentLoading by mutableStateOf(true)
+        private set
+    private var recentHistoryReady = false
+    val recentHistoryAvailable get() = recentHistoryReady
+    private var recentHistoryInitializing = true
+    private var copySettingsHydrated = false
     var recentPreviews by mutableStateOf<Map<String, Bitmap>>(emptyMap())
         private set
-    private val library = ReaderLibrary(application, viewModelScope) { notice = it }
+    private val recentPreviewKeys = HashMap<String, String>()
+    private val library = ReaderLibrary(application, viewModelScope, onChange = ::notifyChange,
+        acquireDiagramFonts = ::acquireDiagramFonts,
+        onDiagramEnvironmentNeeded = ::requestDiagramEnvironment) { notice = it }
     internal val libraryPages get() = library.pages
-    val libraryPreviews get() = library.previews
+    internal val folderPages get() = library.folderPages
+    internal val folderChildPages get() = library.folderChildPages
+    internal val folderPagePrefix get() = library.folderPagePrefix
+    internal val folderChildPagePrefix get() = library.folderChildPagePrefix
+    val folderPath get() = library.folderPath
+    val folderNavigationLoading get() = library.folderNavigationLoading
+    val folderNavigationError get() = library.folderNavigationError
+    val folderAnchorKey get() = library.folderAnchorKey
+    internal val libraryPreviews get() = library.previews
+    internal val folderPreviews get() = library.folderPreviews
     val libraryScanning get() = library.scanning
+    val libraryScanError get() = library.scanError
+    internal val libraryScanProgress get() = library.scanProgress
+    val folderRoots get() = library.folderRoots
+    val folderRootsLoading get() = library.folderRootsLoading
+    val folderRootsError get() = library.folderRootsError
+    val selectedFolderRoot get() = library.selectedFolderRoot
+    val folderQuery get() = library.folderQuery
+    val folderSort get() = library.folderSort
     val libraryHiddenTypes get() = library.hiddenTypes
+    val librarySort get() = library.sort
+    internal val libraryRequestedQuery get() = library.requestedQuery
     val librarySettingsLoaded get() = library.settingsReady
     fun setLibraryFilter(query: String, category: LibraryCategory?) = library.setFilter(query, category)
+    internal fun restoreLibraryBrowse(request: LibraryBrowseReturn) = library.setFilter("", null, request)
+    fun setLibrarySort(value: LibrarySort) = library.updateSort(value)
     fun setLibraryHiddenTypes(value: Set<LibraryCategory>) = library.updateHiddenTypes(value)
     fun setLibraryActive(active: Boolean) = library.setActive(active)
     fun setLibraryVisible(documents: List<LibraryDocument>) = library.setVisible(documents)
+    fun setFolderVisible(documents: List<LibraryDocument>) = library.setFolderVisible(documents)
+    fun setLibraryScrolling(scrolling: Boolean) {
+        library.setScrolling(scrolling)
+        previews.setScrolling(scrolling)
+    }
+    fun selectFolderRoot(root: String?) = library.selectFolder(root)
+    fun enterLibraryFolder(path: app.smallthingz.alldoc.state.LibraryFolderPath, key: app.smallthingz.alldoc.state.LibraryFolderKey) = library.enterFolder(path, key)
+    fun navigateLibraryFolder(path: app.smallthingz.alldoc.state.LibraryFolderPath, ancestor: Int, anchor: app.smallthingz.alldoc.state.LibraryFolderKey?) = library.navigateFolder(path, ancestor, anchor)
+    fun rememberLibraryFolderAnchor(path: app.smallthingz.alldoc.state.LibraryFolderPath, anchor: app.smallthingz.alldoc.state.LibraryFolderKey?) = library.rememberFolderAnchor(path, anchor)
+    fun retryFolderNavigation() = library.retryFolderNavigation()
+    fun setFolderFilter(query: String, category: LibraryCategory?) = library.setFolderFilter(query, category)
+    fun setFolderSort(value: LibrarySort) = library.setFolderSort(value)
+    fun refreshLibraryFolders() = library.refreshFolders()
     fun setAppVisible(visible: Boolean) {
         library.setForeground(visible)
         foreground = visible
-        previews.setVisible(if (visible) recentPreviewDocuments else emptyList())
+        if (!visible) {
+            shareCancellation?.cancel()
+        }
+        updateRecentPreviewVisibility(visible)
         if (visible) {
+            recentPreviewHashes.forEach(::requestRecentPreview)
             refreshRecentDocuments()
             startPageRender()
             if (textMode || info?.continuous == true) loadText()
-            if (bitmap != null || text != null) discoverMetadata()
+            if (bitmap != null || text != null || sheetFrame != null) discoverMetadata()
         } else {
             stopRecentCheck()
             rendering.cancel(); pausePageDetails(); attemptedPages.clear(); pageLoading = false
+            retireResidentSlide()
+            pauseSelection()
             stopTextExtraction()
             pauseMetadata()
             pauseSheets()
+            // Keep the exact visible pixels for return; release only speculative page references.
+            // Published images can still belong to Compose, so leave recycling to their owners/GC.
+            replacePageImages(pageImages.filterKeys { it == page || it in visiblePages })
+            pageDetails = pageDetails.filterKeys { it == page || it in visiblePages }
+            recentPreviews = emptyMap()
+            recentPreviewKeys.clear()
         }
     }
     fun refreshLibrary() { library.refresh(); refreshRecentDocuments() }
@@ -178,7 +402,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         val uri = Uri.parse(document.uri)
         openDocument(uri, OpenRequest(uri, mimeHint = document.mimeType)) { options, signal ->
             prepareSource {
-                sources.open(uri, options, signal, mimeHint = document.mimeType).also { prepared ->
+                sources.openWithFonts(uri, options, signal, ::acquireDocumentFonts, mimeHint = document.mimeType, allowFontFallback = true, acquireDiagramFonts = ::acquireDiagramFonts).also { prepared ->
                     if (document.hash != null && prepared.hash != document.hash) {
                         runCatching { library.invalidate(document) }
                     }
@@ -188,18 +412,36 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     private val previews: DocumentPreviews by lazy {
-        DocumentPreviews(getApplication<Application>()) { hash, image, generation ->
+        DocumentPreviews(getApplication<Application>(), acquireDiagramFonts = ::acquireDiagramFonts,
+            onDiagramEnvironmentNeeded = ::requestDiagramEnvironment) { key, image, generation ->
+            val hash = DocumentPreviews.contentHash(key)
             viewModelScope.launch {
-                if (previews.isCurrent(generation) && isHomeDocument(hash)) {
+                if (foreground && hash in recentPreviewHashes && previews.isCurrent(generation) && isHomeDocument(hash) && previewKey(hash) == key) {
                     val next = LinkedHashMap(recentPreviews)
                     next.keys.removeAll { !isHomeDocument(it) }
+                    recentPreviewKeys.keys.retainAll(next.keys)
+                    recentPreviewKeys[hash] = key
                     next[hash] = image
                     recentPreviews = next
                 }
             }
-        }.also { it.setAppearance(effectivePreviewSettings) }
+        }.also {
+            it.setAppearance(effectivePreviewSettings)
+            val plan = retainedDiagramFonts(desiredDocumentFontGeneration)
+            try { it.setFontEnvironment(desiredDocumentFontGeneration, plan) }
+            finally { retireDiagramFonts(plan) }
+        }
     }
-    private fun isHomeDocument(hash: String) = hash == documentHash || recentDocuments.take(6).any { it.hash == hash }
+    private fun previewKey(hash: String): String = DocumentPreviews.key(hash,
+        if (hash == documentHash && info != null) info?.mimeType
+        else recentDocuments.firstOrNull { it.hash == hash }?.metadata?.mimeType
+            ?: recentPreviewDocuments.firstOrNull { it.hash == hash }?.metadata?.mimeType,
+        desiredDocumentFontGeneration)
+    private fun discardChangedPreviewModes() {
+        recentPreviews = recentPreviews.filter { (hash, _) -> recentPreviewKeys[hash] == previewKey(hash) }
+        recentPreviewKeys.keys.retainAll(recentPreviews.keys)
+    }
+    private fun isHomeDocument(hash: String) = hash == documentHash || recentDocuments.any { it.hash == hash }
     private var recentCandidates = emptyList<StoredDocument>()
     private var missingRecentHashes by mutableStateOf<Set<String>>(emptySet())
     val currentDocumentAvailable get() = !stateAvailable || documentHash !in missingRecentHashes
@@ -207,27 +449,159 @@ class ReaderModel internal constructor(application: Application, private val sup
     private var recentSignal: CancellationSignal? = null
     private val recentGate = Mutex()
     private fun updateRecent(value: List<StoredDocument>) {
+        recentPublication++
+        recentHistoryReady = true
         recentCandidates = value.filter { DocumentProbe.supportedHistory(it.title, it.metadata.mimeType) }
         stopRecentCheck()
         refreshRecentDocuments()
     }
+    fun dismissRecent(expected: StoredDocument): Boolean {
+        if (!foreground || readerVisible || loading || expected.hash in recentDismissPending ||
+            recentDocuments.none { it.hash == expected.hash && it.recentRevision == expected.recentRevision }) return false
+        recentDismissPending = recentDismissPending + expected.hash
+        recentUndo = null
+        recentUndoRestoration = null
+        val publication = recentPublication
+        val actionRevision = ++recentActionRevision
+        viewModelScope.launch {
+            try {
+                val (receipt, history) = readState {
+                    store.dismissRecent(expected.hash, expected.recentRevision) to runCatching { store.recentDocuments() }
+                }
+                history.exceptionOrNull()?.let {
+                    android.util.Log.w("AllDoc", "Could not refresh recent history", it)
+                    if (actionRevision == recentActionRevision) notice = "Recents could not be refreshed."
+                }
+                if (receipt == null) {
+                    if (actionRevision == recentActionRevision) notice = "Recent history changed. Try again."
+                    if (publication == recentPublication) history.getOrNull()?.let(::updateRecent)
+                }
+                else {
+                    val newer = recentCandidates.any { it.hash == receipt.hash && it.recentRevision > receipt.revision }
+                    if (!newer) {
+                        if (documentHash == receipt.hash) currentRecentVisible = false
+                        recentDocuments = recentDocuments.filterNot { it.hash == expected.hash && it.recentRevision == expected.recentRevision }
+                        if (actionRevision == recentActionRevision) recentUndo = receipt
+                    }
+                    updateRecent(if (publication == recentPublication && history.isSuccess) history.getOrThrow() else recentCandidates.filterNot {
+                        it.hash == expected.hash && it.recentRevision == expected.recentRevision
+                    })
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                android.util.Log.w("AllDoc", "Could not update recent history", failure)
+                if (actionRevision == recentActionRevision) notice = "Could not update Recents. Try again."
+            }
+            finally { recentDismissPending = recentDismissPending - expected.hash }
+        }
+        return true
+    }
+
+    fun undoRecentDismissal(expected: RecentDismissal) {
+        if (recentUndo != expected || expected.hash in recentDismissPending) return
+        recentDismissPending = recentDismissPending + expected.hash
+        recentUndoRestoration = null
+        val navigation = navigationRevision
+        val publication = recentPublication
+        val actionRevision = ++recentActionRevision
+        viewModelScope.launch {
+            try {
+                val (restored, history) = readState {
+                    val restored = if (store.undoRecentDismissal(expected)) store.get(expected.hash) else null
+                    restored to runCatching { store.recentDocuments() }
+                }
+                history.exceptionOrNull()?.let {
+                    android.util.Log.w("AllDoc", "Could not refresh recent history", it)
+                    if (actionRevision == recentActionRevision) notice = "Recents could not be refreshed."
+                }
+                if (restored != null) {
+                    val newer = recentCandidates.any { it.hash == restored.hash && it.recentRevision > restored.recentRevision }
+                    if (!newer && documentHash == restored.hash) currentRecentVisible = true
+                    updateRecent(if (publication == recentPublication && history.isSuccess) history.getOrThrow() else if (newer) recentCandidates else
+                        (recentCandidates.filterNot { it.hash == restored.hash } + restored)
+                            .sortedWith(compareByDescending<StoredDocument> { it.lastOpenedAt }.thenByDescending { it.hash }).take(50))
+                    if (!newer && actionRevision == recentActionRevision && navigation == navigationRevision && foreground && !readerVisible)
+                        recentUndoRestoration = RecentUndoRestoration(expected, restored.recentRevision)
+                } else {
+                    if (actionRevision == recentActionRevision) notice = "Recent history changed. Undo is no longer available."
+                    if (publication == recentPublication) history.getOrNull()?.let(::updateRecent)
+                }
+                if (recentUndo == expected) recentUndo = null
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                android.util.Log.w("AllDoc", "Could not update recent history", failure)
+                if (actionRevision == recentActionRevision) notice = "Could not update Recents. Try again."
+            }
+            finally { recentDismissPending = recentDismissPending - expected.hash }
+        }
+    }
+
+    fun consumeRecentUndoRestoration(expected: RecentUndoRestoration): Boolean {
+        if (recentUndoRestoration != expected) return false
+        recentUndoRestoration = null
+        return foreground && !readerVisible
+    }
+
+    fun dismissRecentUndo(expected: RecentDismissal) { if (recentUndo == expected) recentUndo = null }
+
     internal fun refreshRecentDocuments() {
         if (!foreground || recentCheck?.isActive == true) return
-        val candidates = recentCandidates
+        // Foreground entry can precede the ordered history read. Do not publish an empty result.
+        recentLoading = true
+        if ((!recentHistoryReady || !copySettingsHydrated) && recentHistoryInitializing) return
         val signal = CancellationSignal().also { recentSignal = it }
         recentCheck = viewModelScope.launch {
-            val timeout = launch(Dispatchers.Default) { delay(2_000); signal.cancel() }
-            val visible = try {
-                withContext(Dispatchers.IO) { recentGate.withLock {
-                    RecentDocuments.visible(getApplication(), candidates, signal, sources::importUri)
-                } }
+            var timeout: Job? = null
+            try {
+                if (!recentHistoryReady || !copySettingsHydrated) {
+                    // Retry only unavailable startup values. Successful empty history is ready
+                    // too, and a later document admission need not reload its recent rows.
+                    val needsHistory = !recentHistoryReady
+                    val needsCopies = !copySettingsHydrated
+                    val revision = copyRevision
+                    val (copies, loaded) = readState {
+                        fun <T> component(read: () -> T): Result<T> = try { Result.success(read()) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (failure: Exception) { Result.failure(failure) }
+                        val settings = if (needsCopies) component { store.copySettings() } else null
+                        // Keep each successful component independently. History failure must
+                        // not discard a readable durable policy or its ordered rollback value.
+                        settings?.onSuccess { committedCopySettings = it }
+                        val history = if (needsHistory) component { store.recentDocuments() } else null
+                        settings to history
+                    }
+                    copies?.onSuccess {
+                        if (copyRevision == revision) copySettings = it
+                        copySettingsHydrated = true
+                    }?.onFailure(::stateFailure)
+                    loaded?.onSuccess { history ->
+                        recentCandidates = history.filter { DocumentProbe.supportedHistory(it.title, it.metadata.mimeType) }
+                        recentHistoryReady = true
+                    }?.onFailure(::stateFailure)
+                    if (copies?.isSuccess == true) refreshStorageUsage()
+                }
+                // An unavailable history stays retryable without clearing already-visible rows.
+                if (!recentHistoryReady) return@launch
+                val candidates = recentCandidates
+                timeout = launch(Dispatchers.Default) { delay(2_000); signal.cancel() }
+                val visible = try {
+                    withContext(Dispatchers.IO) { recentGate.withLock {
+                        RecentDocuments.visible(getApplication(), candidates, signal, sources::importUri)
+                    } }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { candidates }
+                val hashes = visible.mapTo(HashSet()) { it.hash }
+                missingRecentHashes = candidates.mapTo(HashSet()) { it.hash }.apply { removeAll(hashes) }
+                recentDocuments = recentCandidates.filter { it.hash in hashes }
+                recentPreviews = recentPreviews.filterKeys(::isHomeDocument)
+                discardChangedPreviewModes()
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { candidates }
-            finally { timeout.cancel() }
-            val hashes = visible.mapTo(HashSet()) { it.hash }
-            missingRecentHashes = candidates.mapTo(HashSet()) { it.hash }.apply { removeAll(hashes) }
-            recentDocuments = recentCandidates.filter { it.hash in hashes }
-            recentPreviews = recentPreviews.filterKeys(::isHomeDocument)
+            catch (failure: Exception) { stateFailure(failure) }
+            finally {
+                timeout?.cancel()
+                // A superseded check must not clear its successor's pending state.
+                if (recentSignal === signal) recentLoading = false
+            }
         }
     }
     private fun stopRecentCheck() {
@@ -235,23 +609,46 @@ class ReaderModel internal constructor(application: Application, private val sup
         recentCheck?.cancel()
         recentSignal = null
         recentCheck = null
+        recentLoading = false
     }
     private var recentPreviewDocuments = emptyList<StoredDocument>()
-    fun setRecentPreviewsVisible(documents: List<StoredDocument>) {
-        recentPreviewDocuments = documents.take(6)
-        previews.setVisible(if (foreground) recentPreviewDocuments else emptyList())
+    private var recentPreviewHashes = emptyList<String>()
+    fun setRecentPreviewsVisible(documents: List<StoredDocument>, hashes: List<String>) {
+        // Painted hashes include the current card even before it has a stored history row.
+        // Keep this bounded viewport across Activity stops; Home exit supplies an empty one.
+        recentPreviewHashes = hashes.asSequence().filter(DocumentPreviews::validHash).distinct().take(50).toList()
+        recentPreviewDocuments = documents.filter { it.hash in recentPreviewHashes }.take(50)
+        discardChangedPreviewModes()
+        updateRecentPreviewVisibility(foreground)
+    }
+    private fun updateRecentPreviewVisibility(active: Boolean) {
+        if (active) previews.setVisible(recentPreviewDocuments, recentPreviewHashes.toSet())
+        else previews.setVisible(emptyList(), emptySet())
     }
     fun requestRecentPreview(hash: String) {
+        if (!foreground) return
         try {
+            val key = previewKey(hash)
+            if (recentPreviewKeys[hash] != key) {
+                recentPreviews = recentPreviews - hash
+                recentPreviewKeys.remove(hash)
+            }
             if (hash !in recentPreviews && isHomeDocument(hash)) {
-                val warm = previews.cached(hash)
-                if (warm != null) recentPreviews = recentPreviews + (hash to warm) else previews.request(hash)
+                val warm = previews.cached(key)
+                if (warm != null) {
+                    if (hash !in recentPreviewHashes) return
+                    recentPreviewKeys[hash] = key
+                    recentPreviews = recentPreviews + (hash to warm)
+                } else previews.request(key)
             }
         } catch (_: OutOfMemoryError) { /* An optional thumbnail must not interrupt Home. */ }
     }
     var compoundSettingsReady by mutableStateOf(false)
         private set
     var copySettings by mutableStateOf(CopySettings())
+        private set
+    enum class CopyUsageState { UNKNOWN, CURRENT, STALE }
+    var copyUsageState by mutableStateOf(CopyUsageState.UNKNOWN)
         private set
     var copyUsageBytes by mutableStateOf(0L)
         private set
@@ -263,10 +660,11 @@ class ReaderModel internal constructor(application: Application, private val sup
         private set
     var storageBusy by mutableStateOf(false)
         private set
-    var appTheme by mutableStateOf(AppTheme.SYSTEM)
+    var appAppearance by mutableStateOf(AppAppearance())
         private set
-    private val appAppearance = AppAppearanceStore(application)
-    private var appThemeRevision = 0L
+    val appTheme get() = appAppearance.theme
+    private val appAppearanceStore = AppAppearanceStore(application)
+    private var appAppearanceRevision = 0L
     var settings by mutableStateOf(ThemeSettings(mode = ReadingMode.SYSTEM))
         private set
     private var darkSystemTheme by mutableStateOf(application.resources.configuration.uiMode and
@@ -289,12 +687,33 @@ class ReaderModel internal constructor(application: Application, private val sup
         private set
     var notesLoading by mutableStateOf(false)
         private set
+    var notesLoadFailed by mutableStateOf(false)
+        private set
     private var notesLoaded = false
-    private var metadataStarted = false
+    private enum class MetadataDiscovery { IDLE, WAITING_FOR_VISIBLE_BASE, STARTED }
+    private var metadataDiscovery = MetadataDiscovery.IDLE
     var sizeBytes by mutableStateOf(0L)
         private set
     private var defaultSettings by mutableStateOf(ThemeSettings(ReadingMode.SYSTEM))
-    val appearanceForControls get() = if (readerVisible && documentHash != null) settings else defaultSettings
+    val appearanceForControls get() = (if (readerVisible && documentHash != null) settings else defaultSettings).normalized()
+    internal val documentPaperAvailability: DocumentPaperAvailability
+        get() {
+            if (!readerVisible || documentHash == null || !usesFixedPdfPaper(current)) {
+                return DocumentPaperAvailability.TEXTURED
+            }
+            val source = pageImages[page]?.pdfSource
+            if (source?.applied == false) return DocumentPaperAvailability.PDF_AUTHORED
+            if (!pdfPaperGrainQualified) return DocumentPaperAvailability.SOLID
+            return if (source?.roughness == pdfPaperRoughness(effectiveSettings)) DocumentPaperAvailability.TEXTURED
+                else DocumentPaperAvailability.PDF_PENDING
+        }
+
+    private fun pdfPaperRoughness(appearance: ThemeSettings) =
+        if (pdfPaperGrainQualified) appearance.effectivePdfPaperRoughness() else 0
+
+    private fun usesFixedPdfPaper(lease: Lease?) =
+        !textMode && !sheetMode && info?.continuous == false && lease?.session?.pdfReaderDisplay != null
+
     private var appearanceRevision = 0L
     private var defaultRevision = 0L
     private var copyRevision = 0L
@@ -308,10 +727,250 @@ class ReaderModel internal constructor(application: Application, private val sup
     private var defaultAppearance = ThemeSettings(ReadingMode.SYSTEM)
     private var defaultLoaded = false
     private var committedCopySettings = CopySettings()
+    private val documentFontStore = DocumentFontStores.forApplication(application)
+    private val documentFontManager = DocumentFontManager(application, viewModelScope,
+        documentFontStore, DocumentFontCatalog.forApplication(application), onChange = ::notifyChange,
+        onGenerationChanged = { generation -> refreshDocumentFonts(generation, ::acquireDocumentFonts) })
+    internal val documentFontsState get() = documentFontManager.state.let { state ->
+        val update = when {
+            documentFontsRefreshing -> "Applying the font update…"
+            current?.fontsUnavailable == true -> "Document fonts could not be loaded. Using the renderer's default fonts."
+            documentFontsWaitingForInteraction -> "The font update is waiting until selection or editing ends."
+            documentFontsPending -> "The font update has not been applied to this document."
+            else -> null
+        }
+        if (state.documentUpdate == update) state else state.copy(documentUpdate = update)
+    }
+    internal fun refreshDocumentFontSettings() = documentFontManager.refresh()
+    internal fun refreshDocumentFontReport(identity: Long = documentId) {
+        if (identity != documentId || loading || info == null) return
+        resetDocumentFontUsage()
+        requestDocumentFontUsage()
+    }
+    internal fun importDocumentFonts(uri: Uri) = documentFontManager.import(uri)
+    internal fun downloadDocumentFonts(snapshotId: String) = documentFontManager.downloadAvailable(snapshotId)
+    internal fun cancelDocumentFonts(operationId: String) = documentFontManager.cancel(operationId)
+    internal fun retryDocumentFonts(operationId: String) = documentFontManager.retry(operationId)
+    internal fun removeDocumentFont(sha256: String) = documentFontManager.remove(sha256)
+    internal fun fontImportUnavailable() = documentFontManager.importUnavailable()
+    private fun acquireDocumentFonts(signal: CancellationSignal): DocumentFontSnapshot =
+        documentFontStore.acquire { signal.throwIfCanceled() }
+
+    private fun verifiedPdfFontGeneration(signal: CancellationSignal): String =
+        documentFontStore.verifiedGeneration { signal.throwIfCanceled() }
+
+    // The preparation lock is worker-only. The ownership lock never covers I/O, so Main
+    // can retain/publish an already prepared environment without waiting for enumeration.
+    private val diagramFontPreparation = Any()
+    private val diagramFontOwnership = Any()
+    private var cachedDiagramFonts: DiagramFontPlan? = null
+    @Volatile private var diagramFontsClosed = false
+    private var diagramPreparationGeneration: String? = null
+    private var diagramPreparationOwner: Any? = null
+    private val diagramFontPreparing = Task { }
+
+    private fun retainedDiagramFonts(generation: String?): DiagramFontPlan? = synchronized(diagramFontOwnership) {
+        if (diagramFontsClosed) null
+        else cachedDiagramFonts?.takeIf { it.managedGeneration == generation }?.retain()
+    }
+
+    /** Called only by an actually parsed diagram/Markdown source or a dependent cover worker.
+     * The input is borrowed; the returned plan is an independent owned loan. */
+    private fun acquireDiagramFonts(managed: DocumentFontSnapshot, signal: CancellationSignal): DiagramFontPlan =
+        synchronized(diagramFontPreparation) {
+            signal.throwIfCanceled()
+            if (diagramFontsClosed) throw android.os.OperationCanceledException()
+            retainedDiagramFonts(managed.generation)?.let { return@synchronized it }
+            var prepared: DiagramFontPlan? = null
+            var result: DiagramFontPlan? = null
+            try {
+                NativeDiagramRenderSession(getApplication<Application>(), managed).use { helper ->
+                    prepared = helper.preparePlan(signal)
+                }
+                signal.throwIfCanceled()
+                val ready = requireNotNull(prepared)
+                check(ready.managedGeneration == managed.generation)
+                result = ready.retain()
+                var previous: DiagramFontPlan? = null
+                val published = synchronized(diagramFontOwnership) {
+                    if (diagramFontsClosed) throw android.os.OperationCanceledException()
+                    signal.throwIfCanceled()
+                    // An older admitted request still gets its exact environment, but may not
+                    // replace the latest inventory's cache or relabel its preview results.
+                    if (desiredDocumentFontGeneration == null || desiredDocumentFontGeneration == managed.generation) {
+                        previous = cachedDiagramFonts
+                        cachedDiagramFonts = ready
+                        prepared = null
+                        true
+                    } else false
+                }
+                closeDiagramFonts(previous)
+                prepared?.close()
+                prepared = null
+                if (published) {
+                    val generation = ready.managedGeneration
+                    val fingerprint = ready.fingerprint
+                    viewModelScope.launch { publishDiagramEnvironment(generation, fingerprint) }
+                }
+                val owned = requireNotNull(result)
+                result = null
+                owned
+            } catch (failure: Throwable) {
+                try { result?.close() }
+                catch (cleanup: Throwable) { if (cleanup !== failure) failure.addSuppressed(cleanup) }
+                try { prepared?.close() }
+                catch (cleanup: Throwable) { if (cleanup !== failure) failure.addSuppressed(cleanup) }
+                throw failure
+            }
+        }
+
+    /** A recorded dependent cover can request preparation without first opening the reader. */
+    private fun requestDiagramEnvironment() {
+        viewModelScope.launch {
+            if (diagramFontsClosed) return@launch
+            val generation = desiredDocumentFontGeneration ?: return@launch
+            if (diagramFontPreparing.running && diagramPreparationGeneration == generation) return@launch
+            diagramFontPreparing.cancel()
+            val requestOwner = Any()
+            diagramPreparationGeneration = generation
+            diagramPreparationOwner = requestOwner
+            diagramFontPreparing.start { signal ->
+                var managed: DocumentFontSnapshot? = null
+                var plan: DiagramFontPlan? = null
+                var environmentAccepted = false
+                try {
+                    withContext(Dispatchers.IO) {
+                        managed = acquireDocumentFonts(signal)
+                        if (managed?.generation != generation) throw DocumentFontGenerationChanged()
+                        plan = acquireDiagramFonts(requireNotNull(managed), signal)
+                    }
+                    signal.throwIfCanceled()
+                    environmentAccepted = publishDiagramEnvironment(generation, requireNotNull(plan).fingerprint)
+                } catch (failure: Exception) {
+                    if (!cancelled(failure, signal))
+                        android.util.Log.w("AllDoc", "Could not prepare diagram cover fonts", failure)
+                } finally {
+                    try {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            try { closeDiagramFonts(plan) }
+                            finally {
+                                runCatching { managed?.close() }.onFailure {
+                                    android.util.Log.w("AllDoc", "Could not close diagram font input", it)
+                                }
+                            }
+                        }
+                    } finally {
+                        if (diagramPreparationOwner === requestOwner) {
+                            diagramPreparationOwner = null
+                            diagramPreparationGeneration = null
+                            if (!environmentAccepted && !diagramFontsClosed && desiredDocumentFontGeneration == generation) {
+                                // End the dependent-cover wait without retrying from this terminal
+                                // callback. A later actual viewport/idle demand may try again.
+                                library.fontEnvironmentPreparationFailed(generation)
+                                previews.fontEnvironmentPreparationFailed(generation)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun publishDiagramEnvironment(generation: String, fingerprint: String): Boolean {
+        if (diagramFontsClosed || desiredDocumentFontGeneration != generation) return false
+        val plan = retainedDiagramFonts(generation) ?: return false
+        try {
+            if (plan.fingerprint != fingerprint) return false
+            updatePreviewFontEnvironment(generation, plan)
+            return true
+        } finally { retireDiagramFonts(plan) }
+    }
+
+    private fun updatePreviewFontEnvironment(generation: String?, plan: DiagramFontPlan?) {
+        library.setFontEnvironment(generation, plan)
+        if (previews.setFontEnvironment(generation, plan)) {
+            recentPreviews = emptyMap()
+            recentPreviewKeys.clear()
+            if (foreground) recentPreviewHashes.forEach(::requestRecentPreview)
+        }
+    }
+
+    private fun retireDiagramFonts(plan: DiagramFontPlan?) {
+        if (plan != null) CloseWorker.execute { closeDiagramFonts(plan) }
+    }
+
+    /** Invoked only by workers; retirement must not replace a primary source/render failure. */
+    private fun closeDiagramFonts(plan: DiagramFontPlan?) {
+        runCatching { plan?.close() }.onFailure {
+            android.util.Log.w("AllDoc", "Could not close a retired diagram font environment", it)
+        }
+    }
+
     private var current: Lease? = null
-    private data class OpenRequest(val uri: Uri?, val hash: String? = null, val persistPermission: Boolean = false, val mimeHint: String? = null)
+    /** Borrowed by the bound text surface; the accepted document session owns its lifetime. */
+    internal val nativeDiagramSession get() = current?.session?.nativeDiagramSession
+    internal var documentFontGeneration by mutableStateOf<String?>(null)
+        private set
+    internal var documentFontsRefreshing by mutableStateOf(false)
+        private set
+    private var fontRefreshRevision = 0L
+    @Volatile private var desiredDocumentFontGeneration: String? = null
+    private var desiredDocumentFontAcquire: ((CancellationSignal) -> DocumentFontSnapshot)? = null
+    private val documentFontInteractions = java.util.IdentityHashMap<Any, Long>()
+    private data class FontFallbackNotice(val published: String, val remainder: String?)
+    private var documentFontFallbackNotice: FontFallbackNotice? = null
+    private var fontRefreshDeferredForInteraction by mutableStateOf(false)
+    internal val documentFontsPending: Boolean get() = current?.let { owner ->
+        owner.session is DocumentFontRefreshableSession && desiredDocumentFontGeneration?.let {
+            it != owner.fontGeneration
+        } == true
+    } == true
+    internal val documentFontsWaitingForInteraction: Boolean get() =
+        fontRefreshDeferredForInteraction && documentFontsPending && hasDocumentFontInteraction()
+
+    /** Each retained selection/editor owner releases only its original document's interaction.
+     * A completed held selection is still active; focus loss and pointer-up are not an end. */
+    internal fun setDocumentFontInteraction(owner: Any, active: Boolean, identity: Long) {
+        if (active) {
+            if (identity != documentId || documentFontInteractions[owner] == identity) return
+            documentFontInteractions[owner] = identity
+        } else {
+            if (documentFontInteractions[owner] != identity) return
+            documentFontInteractions.remove(owner)
+        }
+        notifyChange()
+        if (!active && identity == documentId && !hasDocumentFontInteraction())
+            reconcileDeferredDocumentFonts()
+    }
+
+    private fun hasDocumentFontInteraction(): Boolean = documentFontInteractions.values.any { it == documentId }
+
+    private fun reconcileDeferredDocumentFonts() {
+        if (fontRefreshDeferredForInteraction) reconcileDocumentFontGeneration()
+    }
+
+    private fun reconcileDocumentFontGeneration() {
+        if (loading || hasDocumentFontInteraction() || !documentFontsPending) return
+        val generation = desiredDocumentFontGeneration ?: return
+        val acquire = desiredDocumentFontAcquire ?: return
+        refreshDocumentFonts(generation, acquire)
+    }
+    private val fontRefreshing = Task { documentFontsRefreshing = false }
+    private val fontUsageReading = Task { }
+    private var fontUsageRevision = 0L
+    private class DocumentFontGenerationChanged : java.io.IOException("Installed document fonts changed during refresh")
+    private data class OpenRequest(val uri: Uri?, val hash: String? = null, val persistPermission: Boolean = false,
+        val mimeHint: String? = null, val addToRecents: Boolean = true)
     private var passwordRetry: OpenRequest? = null
+    private data class PasswordChallenge(val identity: Long, val message: String)
+    private var passwordChallenge by mutableStateOf<PasswordChallenge?>(null)
+    val passwordRequired get() = canRetryOpening && passwordChallenge?.let {
+        it.identity == documentId && it.message == error
+    } == true
+    val sourceHashHint get() = documentHash ?: passwordRetry?.hash
     val sourceMimeHint get() = info?.mimeType ?: passwordRetry?.mimeHint
+    val canRetryOpening get() = readerVisible && !loading && info == null && errorPresentation?.retryOpening == true &&
+        (passwordRetry != null || source != null)
     var documentId by mutableStateOf(0L)
         private set
     private var renderWidth = 0
@@ -324,44 +983,273 @@ class ReaderModel internal constructor(application: Application, private val sup
     private data class RenderWork(val page: Int, val signal: CancellationSignal, val preview: Boolean = false)
     private var renderWork by mutableStateOf<RenderWork?>(null)
     private val attemptedPages = HashSet<Int>()
-    var failedPages by mutableStateOf<Set<Int>>(emptySet())
-        private set
+    private var pageImageRecency = emptyList<Int>()
+    // Weak ownership: a completed decision must not keep a displaced bitmap cache alive.
+    private class PageRetentionDecision(val images: WeakReference<Map<Int, ReaderPageImage>>,
+        val recency: List<Int>, val document: Long, val page: Int, val visible: IntRange,
+        val order: List<Int>, val details: Map<Int, PageRegion>)
+    private var pageRetentionDecision: PageRetentionDecision? = null
+    private var failedBasePages by mutableStateOf<Set<Int>>(emptySet())
+    private var failedDetails by mutableStateOf<Map<Int, PageRegion>>(emptyMap())
+    val failedPages get() = if (failedDetails.isEmpty()) failedBasePages else failedBasePages + failedDetails.keys
     private var previewSaved = false
     private val opening = Task { loading = false }
     private val rendering = Task { pageLoading = false }
     private val detailing = Task { }
+    // A recovered full may itself expire before its first detail. Bound automatic
+    // recovery to one full per outstanding viewport demand, across base identities.
+    private val slideRecovery = HashMap<Int, PageRegion>()
     private var detailRequests = emptyMap<Int, PageRegion>()
     private val attemptedDetails = HashMap<Int, PageRegion>()
     private var detailGeneration = 0L
     private val extracting = Task { textLoading = false }
-    private val saving = Task { exporting = false }
-    private val sheetRendering = Task { sheetsLoading = false; sheetsError = "Not enough memory." }
+    private val selecting = Task { }
+    private val selectionRequests = LinkedHashSet<Int>()
+    private val selectionRequestFailures = HashMap<Int, () -> Unit>()
+    private val explicitSelections = HashSet<Int>()
+    private val selectionSignals = HashSet<CancellationSignal>()
+    private val textSearchSignals = HashSet<CancellationSignal>()
+    private var selectionResume: Job? = null
+    private var selectionPage: Int? = null
+    private val selectionFailures = HashSet<Int>()
+    private val saving = Task { }
+    private val sheetRendering = Task(reportMemoryFailure = { showError(WorksheetMemoryFailure()) }) {
+        trimSheetRegions()
+        sheetsLoading = false
+        sheetsError = "Not enough memory."
+    }
     private val printLayout = Task { sheetsLoading = false }
-    private data class SheetWork(val viewport: SheetViewport, val appearance: ThemeSettings)
+    private data class SheetWork(val viewport: SheetViewport, val appearance: ThemeSettings,
+        val tiles: List<WorksheetTile> = emptyList(), val optional: Boolean = false,
+        val requested: SheetViewport = viewport)
+    /** Borrowed by one synchronous viewport request and its undispatched startup pass. */
+    private data class SheetDemandPlan(val request: SheetViewport, val geometry: SheetGeometry,
+        val document: Long, val selection: Long, val generation: Long,
+        val appearance: ThemeSettings, val frozenPanes: Boolean, val safePaneHeight: Double?,
+        val visible: List<WorksheetTile>)
     private var sheetRequest: SheetViewport? = null
-    private var sheetVisibleSize = IntSize.Zero
+    // Native required replies read this immutable demand on the raster thread.
+    @Volatile private var sheetVisibleRequest: SheetViewport? = null
+    private var sheetSafePaneHeight: Double? = null
+    var showFrozenPanes by mutableStateOf(true)
+        private set
+    private var sheetMotionX = 0.0
+    private var sheetMotionY = 0.0
+    private var sheetPrefetchBlocked = false
+    private var sheetZooming = false
+    private var optionalSheetAdmission: SheetRenderAdmission<WorksheetTileKey>? = null
+    private var sheetTiles = java.util.LinkedHashMap<WorksheetTileKey, SheetRaster>(16, .75f, true)
+    private var sheetVisibleSize = WorksheetSize.Zero
     private var sheetDensity = 0f
     private var pendingSheet: SheetWork? = null
     private var renderedSheet: SheetWork? = null
+    // Immutable published pixels remain GC-owned: a View/render thread may still borrow them.
+    private var sheetRegions = emptyList<SheetRaster>()
+    private var sheetRegionAppearance: ThemeSettings? = null
+    private var sheetFrameAppearance: ThemeSettings? = null
+    private var sheetRegionDocument = -1L
+    private var sheetRegionSelection = -1L
+    private val sheetRegionBudget: Long by lazy {
+        val lowRam = getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
+        minOf(Runtime.getRuntime().maxMemory() / if (lowRam) 6 else 3,
+            (if (lowRam) 24L else 96L) * 1024 * 1024)
+    }
     private var sheetGeneration = 0L
     private var sheetResident = false
     private var sheetCovering = false
     private var sheetCoverDelay = 250L
+    private var sheetCoverWake: CompletableDeferred<Unit>? = null
     private var sheetPause: CompletableDeferred<Unit>? = null
     private var preparingPrint = false
     private val outlining = Task { contentsLoading = false }
-    private val annotating = Task { notesLoading = false; notes = DocumentNotes(warnings = listOf("Notes could not be loaded.")) }
+    private val annotating = Task {
+        notesLoading = false
+        notesLoaded = false
+        notesLoadFailed = true
+        notes = DocumentNotes(warnings = listOf("Notes could not be loaded."))
+    }
     private var pendingExport by mutableStateOf<Export?>(null)
-    val canExport get() = !exporting && pendingExport == null
+    private var activeExport by mutableStateOf<Export?>(null, referential = true)
+    // Only immutable complete-text writers have independent readers; native/image export stays exclusive.
+    private val exportBlocksReading get() = activeExport?.let { !it.independentText } == true
+    internal class ExportFailure(val sourceName: String, val message: String)
+    internal var exportFailure by mutableStateOf<ExportFailure?>(null, referential = true)
+        private set
+    val canShare get() = !sharing && !exporting && pendingExport == null && !loading && readerVisible && current?.original != null
+    val canExport get() = !sharing && !exporting && pendingExport == null && exportFailure == null
+    internal val canEditMarkdown get() = !loading && !sharing && !exporting && readerVisible &&
+        info?.format == "md" && current?.original != null
+
+    /** The editor receives independently owned complete bytes, never a borrowed snapshot path. */
+    internal suspend fun readMarkdownEditSource(identity: Long): app.smallthingz.alldoc.editing.MarkdownEditSource? {
+        if (identity != documentId || !canEditMarkdown) return null
+        val owner = current?.borrow() ?: return null
+        val original = owner.original ?: run { owner.release(); return null }
+        val admission = owner.editSource
+        try {
+            val ownedImport = admission?.ownedImportSourceUri?.let { admittedUri ->
+                if (admittedUri != admission.verifiedImportUri) throw java.io.IOException(
+                    "Couldn’t reconnect this saved copy. Open the intended saved draft from Resume drafts.")
+                app.smallthingz.alldoc.editing.MarkdownOwnedImportAdmission(admittedUri)
+            }
+            val sourceUri = if (ownedImport != null) admission?.restoredOriginUri ?: ownedImport.uri
+                else admission?.sourceUri
+            val importUri = if (ownedImport != null) ownedImport.uri.takeIf { it != sourceUri }
+                else admission?.importUri
+            val copied = withContext(Dispatchers.IO) {
+                val limit = app.smallthingz.alldoc.core.DocumentParser.TEXT_LIMIT
+                if (original.bytes !in 0L..limit.toLong()) throw java.io.IOException(
+                    "This Markdown file is larger than the editor's 512 KiB limit. It remains available in the reader.")
+                val output = java.io.ByteArrayOutputStream(original.bytes.toInt())
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                original.file.inputStream().use { input ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (output.size().toLong() + read > limit) throw java.io.IOException(
+                            "This Markdown file is larger than the editor's 512 KiB limit. No source was truncated.")
+                        output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
+                    }
+                }
+                val hash = digest.digest().joinToString("") { "%02x".format(it) }
+                if (output.size().toLong() != original.bytes || hash != original.hash)
+                    throw java.io.IOException("The admitted Markdown source could not be verified. Reopen the document before editing.")
+                app.smallthingz.alldoc.editing.MarkdownEditSource(output.toByteArray(), original.name,
+                    original.hash, sourceUri, importUri, original.mime, ownedImport)
+            }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            return copied.takeIf { identity == documentId && current === owner && !loading }
+        } finally {
+            owner.release()
+        }
+    }
+
+    internal fun dismissExportFailure(expected: ExportFailure) {
+        if (exportFailure === expected) exportFailure = null
+    }
+
+    private val slideMemory = object : ComponentCallbacks2 {
+        override fun onConfigurationChanged(configuration: Configuration) = Unit
+
+        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+        override fun onTrimMemory(level: Int) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+                trimVisibleSlide(resumeVisible = level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        }
+
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun onLowMemory() = trimVisibleSlide(resumeVisible = true)
+    }
+
+    private fun trimVisibleSlide(resumeVisible: Boolean) {
+        val currentDisplay = (current?.session as? DocumentFontPageRenderingSession)?.officeDisplayRenderer
+        if (currentDisplay == null || currentDisplay !== slideDemandOwner ||
+            !OfficeReaderFormat.PPTX.admits(effectiveSettings) || textMode || sheetMode || exportBlocksReading) {
+            retireResidentSlide()
+            return
+        }
+        val resume = resumeVisible && foreground && readerVisible && zoomAnimationStart == null
+        val owner = current
+        val generation = renderGeneration
+        // Snapshot published demand on main, including detail queued behind a full or another tile.
+        val replacements = if (!resume) emptyList() else detailRequests.mapNotNull { (index, wanted) ->
+            val base = pageImages[index]
+            if (base?.wordBase?.retained != null && (index == page || index in visiblePages) &&
+                index !in failedBasePages && slideRecovery[index] == wanted && needsDetail(index, wanted))
+                Triple(index, wanted, base) else null
+        }
+        val interrupted = renderWork?.takeUnless { it.preview }?.page
+        rendering.cancel()
+        pausePageDetails()
+        interrupted?.let { attemptedPages.remove(it) }
+        val detachedWrapper = retireResidentSlide()
+        if (detachedWrapper && current === owner && renderGeneration == generation && foreground && readerVisible &&
+            !textMode && !sheetMode && !exportBlocksReading && zoomAnimationStart == null) {
+            // One reset per matching foreground trim, even if the detached wrapper's child already expired.
+            val expired = replacements.mapNotNull { (index, wanted, base) ->
+                if (pageImages[index] !== base || detailRequests[index] != wanted || slideRecovery[index] != wanted ||
+                    index != page && index !in visiblePages || index in failedBasePages || !needsDetail(index, wanted))
+                    return@mapNotNull null
+                slideRecovery.remove(index)
+                attemptedPages.remove(index)
+                attemptedDetails.remove(index)
+                index to base.copy(slideBaseExpired = true)
+            }
+            if (expired.isNotEmpty()) replacePageImages(pageImages + expired)
+        }
+        if (resume) {
+            val pending = nextPage(pageOrder(), pageBudget())
+            if (pending != null && (pending == page || pending in visiblePages) || pendingVisibleDetail())
+                startPageRender()
+            else if (pageImages[page] != null && !previewSaved) scheduleSlideCover()
+        }
+    }
+
+    private var slideDemandOwner: WordDisplayRenderer? = null
+    private var slideDemandColors: Pair<Int, Int>? = null
+
+    private var slideCoverTimer: Job? = null
+    private var slideCoverIdle = false
+
+    private fun resetSlideCover() {
+        slideCoverTimer?.cancel()
+        slideCoverTimer = null
+        slideCoverIdle = false
+    }
+
+    private fun scheduleSlideCover() {
+        if (slideCoverTimer != null || slideCoverIdle || previewSaved || documentHash == null) return
+        val session = current ?: return
+        val identity = documentId
+        slideCoverTimer = viewModelScope.launch {
+            delay(30_000)
+            slideCoverTimer = null
+            if (current !== session || documentId != identity || !foreground || !readerVisible ||
+                textMode || sheetMode || exportBlocksReading || previewSaved) return@launch
+            slideCoverIdle = true
+            startPageRender()
+        }
+    }
+
+    private fun recordSlideDemand(display: WordDisplayRenderer, appearance: ThemeSettings) {
+        resetSlideCover()
+        slideDemandOwner = display
+        val colors = DocumentColors.palette(appearance)
+        slideDemandColors = colors.background to colors.foreground
+    }
+
+    private fun retireResidentSlide(): Boolean {
+        resetSlideCover()
+        val owner = slideDemandOwner ?: return false
+        slideDemandOwner = null
+        slideDemandColors = null
+        val retire = owner.captureSlideRetirement() ?: return false
+        // The worker is already detached. A new demand enters the transport directly
+        // and waits for the visual slot under its own absolute deadline.
+        CloseWorker.execute { runCatching { retire() } }
+        return true
+    }
 
     init {
+        application.registerComponentCallbacks(slideMemory)
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { app.smallthingz.alldoc.sources.OriginalShares.prune(getApplication()) } }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                android.util.Log.w("AllDoc", "Shared original cleanup failed", failure)
+                if (notice == null) notice = "Couldn’t clean up shared originals."
+            }
+        }
         library.setAppearance(effectivePreviewSettings)
         StateWorker.execute {
             drainStateWrites()
-            val app = runCatching { appAppearance.read() }.getOrElse { stateFailure(it); AppTheme.SYSTEM }
+            val app = runCatching { appAppearanceStore.readAppearance() }.getOrElse { stateFailure(it); AppAppearance() }
             val saved = loadDefaultAppearance()
             viewModelScope.launch {
-                if (appThemeRevision == 0L) appTheme = app
+                if (appAppearanceRevision == 0L) appAppearance = app
                 if (defaultRevision == 0L) { defaultSettings = saved; updateHomeAppearance() }
                 if (appearanceRevision == 0L && documentHash == null) applyAppearance(saved)
             }
@@ -369,25 +1257,41 @@ class ReaderModel internal constructor(application: Application, private val sup
                 committedCopySettings = copies
                 viewModelScope.launch {
                     if (copyRevision == 0L) copySettings = copies
+                    copySettingsHydrated = true
+                    recentHistoryInitializing = false
                     updateRecent(recent)
                     viewModelScope.launch(Dispatchers.IO) { runCatching { library.seed(recent) } }
                     refreshStorageUsage()
                 }
-            }.onFailure { failure -> stateFailure(failure) }
+            }.onFailure { failure ->
+                stateFailure(failure)
+                viewModelScope.launch {
+                    recentHistoryInitializing = false
+                    recentLoading = false
+                }
+            }
             // Main receives this after the hydrated values above, including valid fallbacks on failure.
-            viewModelScope.launch { compoundSettingsReady = true }
+            viewModelScope.launch { compoundSettingsReady = true; documentFontManager.refresh() }
         }
     }
 
     fun open(uri: Uri, password: String? = null, persistPermission: Boolean = false, mimeHint: String? = null) {
+        open(uri, password, persistPermission, mimeHint, observation = null)
+    }
+
+    internal fun open(uri: Uri, password: String? = null, persistPermission: Boolean = false, mimeHint: String? = null,
+        observation: ReaderTiming.Open?,
+    ) {
         val request = OpenRequest(uri, persistPermission = persistPermission, mimeHint = mimeHint?.takeIf { it.length <= 128 })
-        openDocument(uri, request) { options, signal ->
+        openObservedDocument(uri, request, observation) { options, signal, timing ->
             prepareSource {
                 val context = getApplication<Application>()
                 if (persistPermission) runCatching {
                     context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                sources.open(uri, options, signal, password, mimeHint = request.mimeHint)
+                sources.openWithFonts(uri, options, signal, ::acquireDocumentFonts, password, mimeHint = request.mimeHint,
+                    allowFontFallback = true, acquireDiagramFonts = ::acquireDiagramFonts, openObservation = timing,
+                    acquirePdfFontGeneration = ::verifiedPdfFontGeneration)
             }
         }
     }
@@ -396,7 +1300,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         openDocument(null) { options, signal ->
             prepareSource {
                 val uri = ExampleDocuments.materialize(getApplication(), example, signal)
-                sources.open(uri, options, signal, mimeHint = example.mime)
+                sources.openWithFonts(uri, options, signal, ::acquireDocumentFonts, mimeHint = example.mime, allowFontFallback = true, acquireDiagramFonts = ::acquireDiagramFonts)
             }
         }
     }
@@ -404,12 +1308,21 @@ class ReaderModel internal constructor(application: Application, private val sup
     /** A rejected incoming request still owns navigation and cancels the previous open. */
     fun rejectOpen(message: String) = openDocument(null) { _, _ -> throw java.io.IOException(message) }
 
-    fun reopenDocument(hash: String, fallback: Uri? = null, password: String? = null, mimeHint: String? = null) {
-        val request = OpenRequest(fallback, hash, mimeHint = mimeHint?.takeIf { it.length <= 128 })
+    fun reopenDocument(hash: String, fallback: Uri? = null, password: String? = null, mimeHint: String? = null,
+        addToRecents: Boolean = true) {
+        val request = OpenRequest(fallback, hash, mimeHint = mimeHint?.takeIf { it.length <= 128 },
+            addToRecents = addToRecents)
         openDocument(fallback, request) { options, signal ->
             val saved = readState { runCatching { store.get(hash) }.getOrElse {
                 if (fallback == null) throw it else null
             } }
+            // This is a layout-only hint. The actual reader palette still comes from restored state.
+            val wordLayoutOnlyForHash = saved?.takeIf {
+                val state = it.state
+                state.mode == DocumentViewMode.PAGES && state.appearance.mode != ReadingMode.ORIGINAL &&
+                    state.page == 0 && (state.visiblePage == null || state.visiblePage == 0) &&
+                    state.viewport.zoom == 1f && !state.hideMargins
+            }?.hash
             prepareSource {
                 val retained = try { sources.importUri(hash, options, signal) }
                 catch (failure: Exception) {
@@ -429,7 +1342,16 @@ class ReaderModel internal constructor(application: Application, private val sup
                     try {
                         val format = savedFormat.takeIf { location in retainedLocations || location == saved?.metadata?.sourceUri }
                             ?: fallbackFormat.takeIf { location == fallback?.toString() }
-                        prepared = sources.open(Uri.parse(location), options, signal, password, format)
+                        val opened = sources.openWithFonts(Uri.parse(location), options, signal, ::acquireDocumentFonts, password, format,
+                            allowFontFallback = true, acquireDiagramFonts = ::acquireDiagramFonts,
+                            wordLayoutOnlyForHash = wordLayoutOnlyForHash,
+                            acquirePdfFontGeneration = ::verifiedPdfFontGeneration)
+                        val editOrigin = saved?.metadata?.sourceUri?.takeIf {
+                            opened.hash == saved?.hash && opened.hash == hash &&
+                                opened.ownedImportSourceUri != null && location in retainedLocations &&
+                                it != location && it != opened.importUri?.toString()
+                        }
+                        prepared = if (editOrigin != null) opened.copy(restoredEditOriginUri = Uri.parse(editOrigin)) else opened
                         break
                     }
                     catch (failure: Exception) {
@@ -438,9 +1360,9 @@ class ReaderModel internal constructor(application: Application, private val sup
                     }
                 }
                 if (prepared == null) {
-                    sources.reusableLocal(hash, saved?.metadata?.sizeBytes, null, signal)?.let {
-                        prepared = sources.openIndexed(it, signal, password)
-                    }
+                    prepared = sources.openRecoveredIndexedWithFonts(hash, saved?.metadata?.sizeBytes,
+                        signal, ::acquireDocumentFonts, password, allowFontFallback = true,
+                        acquireDiagramFonts = ::acquireDiagramFonts, wordLayoutOnlyForHash = wordLayoutOnlyForHash)
                 }
                 prepared ?: throw (lastFailure ?: java.io.IOException("File unavailable."))
             }
@@ -459,7 +1381,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                     catch (failure: Exception) { stateFailure(failure); null }
                 }
                 if (hash != null && version == documentId && navigation == navigationRevision && info == null && !loading) {
-                    reopenDocument(hash)
+                    reopenDocument(hash, addToRecents = false)
                 }
             } finally {
                 if (version == documentId && navigation == navigationRevision) restoringLastDocument = false
@@ -473,42 +1395,62 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     fun retryWithPassword(password: String, identity: Long = documentId, expectedMessage: String? = error) {
-        if (identity != documentId || loading || info != null || expectedMessage == null || error != expectedMessage) return
+        if (identity != documentId || !passwordRequired || expectedMessage == null || error != expectedMessage) return
         val request = passwordRetry ?: return
         retry(request, password)
     }
 
     private fun retry(request: OpenRequest, password: String? = null) {
-        if (request.hash != null) reopenDocument(request.hash, request.uri, password, request.mimeHint)
+        if (request.hash != null) reopenDocument(request.hash, request.uri, password, request.mimeHint, request.addToRecents)
         else request.uri?.let { open(it, password, request.persistPermission, request.mimeHint) }
     }
 
     private suspend fun prepareSource(block: () -> PreparedDocument): PreparedDocument {
         var prepared: PreparedDocument? = null
         try {
-            try { withContext(Dispatchers.IO) { prepared = block() } }
-            finally { withContext(NonCancellable + StateDispatcher) { reconcileImports() } }
+            try { withContext(Dispatchers.IO) { prepared = traceReaderStage("AllDoc.source.prepare", block) } }
+            finally { withContext(NonCancellable + StateDispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } } }
             return requireNotNull(prepared).also { prepared = null }
         } finally {
             prepared?.let { orphan -> withContext(NonCancellable + Dispatchers.IO) { orphan.close() } }
         }
     }
 
+    /** Module-local prepared-source admission follows the same navigation, state and lease path. */
+    internal fun openPreparedDocument(uri: Uri?,
+        opener: suspend (CopySettings?, CancellationSignal) -> PreparedDocument) = openDocument(uri, opener = opener)
+
+    // Existing instrumentation resolves this exact method name and three-argument signature.
     private fun openDocument(uri: Uri?, retry: OpenRequest? = null,
         opener: suspend (CopySettings?, CancellationSignal) -> PreparedDocument) {
+        openObservedDocument(uri, retry, observation = null) { options, signal, _ -> opener(options, signal) }
+    }
+
+    private fun openObservedDocument(uri: Uri?, retry: OpenRequest?, observation: ReaderTiming.Open?,
+        opener: suspend (CopySettings?, CancellationSignal, ReaderTiming.Open?) -> PreparedDocument) {
+        recentUndoRestoration = null
         library.setActive(false)
+        // Navigation already left Home. Cancel its optional recovery before the
+        // next posted Home binding can compete with visible document rendering.
+        setRecentPreviewsVisible(emptyList(), emptyList())
         flushDocumentState()
         openingCancelled = false
         documentId++
+        documentFontInteractions.clear()
+        documentFontFallbackNotice = null
+        fontRefreshDeferredForInteraction = false
         zoomAnimationStart = null
         val version = documentId
+        library.beginObservation(version)
         passwordRetry = retry
+        passwordChallenge = null
         cancelAutomaticResume()
         readerVisible = true
         saveResume(null)
         cancelWork()
         current?.retire()
         current = null
+        documentFontGeneration = null
         source = uri
         documentHash = null
         currentTitle = ""
@@ -518,10 +1460,11 @@ class ReaderModel internal constructor(application: Application, private val sup
         workbook = null
         sheetGeometry = null
         sheetFrame = null
+        clearSheetRegions()
         sheetPosition = SheetPosition()
-        sheetVisibleSize = IntSize.Zero
+        sheetVisibleSize = WorksheetSize.Zero
         sheetDensity = 0f
-        sheetRequest = null
+        sheetRequest = null; sheetVisibleRequest = null; sheetSafePaneHeight = null
         pendingSheet = null
         renderedSheet = null
         sheetsError = null
@@ -530,11 +1473,13 @@ class ReaderModel internal constructor(application: Application, private val sup
         contentsLoaded = false
         notes = DocumentNotes()
         notesLoaded = false
-        metadataStarted = false
+        notesLoadFailed = false
+        metadataDiscovery = MetadataDiscovery.IDLE
         notesVisible = false
         sizeBytes = 0
         bitmap = null
-        pageImages = emptyMap()
+        replacePageImages(emptyMap())
+        pageImageRecency = emptyList()
         pageAspects = emptyMap()
         pageFraction = 0f
         horizontalPages = false
@@ -545,76 +1490,414 @@ class ReaderModel internal constructor(application: Application, private val sup
         markdown = null
         page = 0
         anchorPage = 0
+        visibleReadingPage = null
         preferredTextMode = false
         textMode = false
         loading = true
         error = null
         notice = null
         opening.start { signal ->
+            val timing = if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+                observation?.takeIf { it.acceptEpoch(version) } else null
             var opened: PreparedDocument? = null
+            var outcome: ReaderTiming.Open.Outcome? = null
             try {
                 val (options, optionsWarning) = readState {
                     try { store.copySettings() to null }
                     catch (_: Exception) { null to "Saved settings are unavailable." }
                 }
-                opened = opener(options, signal)
-                signal.throwIfCanceled()
-                val prepared = requireNotNull(opened)
-                val documentInfo = withContext(Dispatchers.IO) {
-                    prepared.session.info.let { if (it.supportsSheets) it else it.copy(pageCount = prepared.session.pageCount(signal)) }
+                opened = traceReaderOperation("AllDoc.open.prepare") {
+                    timing.measureOpenStage(ReaderTiming.Open.Phase.PREPARE, signal) { opener(options, signal, timing) }
                 }
                 signal.throwIfCanceled()
-                withContext(Dispatchers.IO) { runCatching { library.record(prepared) } }
-                val restored = readState { restoreState(prepared) }
+                val prepared = requireNotNull(opened)
+                timing?.admitSource(prepared.hash)
+                val documentInfo = withContext(Dispatchers.IO) {
+                    val paginated = traceReaderStage("AllDoc.open.paginate") {
+                        timing.measureOpenStage(ReaderTiming.Open.Phase.PAGINATE, signal) {
+                            val session = prepared.session
+                            val initial = session.info
+                            if (initial.supportsSheets) initial else {
+                                val count = session.pageCount(signal)
+                                session.info.copy(pageCount = count)
+                            }
+                        }
+                    }
+                    // Both admission steps are worker-only. Keep their order without a
+                    // Main round trip; retain the Job gate from the former dispatch boundary.
+                    ensureActive()
+                    signal.throwIfCanceled()
+                    if (app.smallthingz.alldoc.BuildConfig.LIBRARY_OBSERVATION) {
+                        runCatching { library.record(prepared, version, signal::throwIfCanceled) }.onFailure {
+                            // Only the opt-in probe adds cancellation checks; preserve ordinary admission.
+                            if (it is CancellationException || it is android.os.OperationCanceledException) throw it
+                        }
+                    } else runCatching { library.record(prepared) }
+                    paginated
+                }
+                val restored = traceReaderOperation("AllDoc.open.restore.wait") {
+                    timing.measureOpenStage(ReaderTiming.Open.Phase.RESTORE_WAIT, signal) {
+                        readState {
+                            traceReaderStage("AllDoc.open.restore") {
+                                timing.measureOpenStage(ReaderTiming.Open.Phase.RESTORE, signal) {
+                                    restoreState(prepared, documentInfo, retry?.addToRecents != false)
+                                }
+                            }
+                        }
+                    }
+                }
+                timing?.recordRestoredState(restored.available)
                 signal.throwIfCanceled()
                 if (version == documentId) {
-                    current = Lease(prepared.session)
+                    val editSourceUri = (uri ?: prepared.sourceUri ?: prepared.importUri)?.toString()
+                    val editMetadata = restored.recent.firstOrNull { it.hash == prepared.hash }?.metadata
+                    val editImportUri = prepared.importUri?.toString()?.takeIf { it != editSourceUri }
+                        ?: editMetadata?.importUri?.takeIf { it != editSourceUri }
+                        ?: editMetadata?.sourceUri?.takeIf { it != editSourceUri }
+                    current = Lease(prepared.session, prepared.snapshotFile?.let {
+                        app.smallthingz.alldoc.sources.OriginalSnapshot(it, prepared.hash, prepared.sizeBytes, prepared.displayName,
+                            prepared.originalMimeType ?: "application/octet-stream")
+                    }, EditSourceAdmission(editSourceUri, editImportUri, prepared.ownedImportSourceUri?.toString(),
+                        prepared.importUri?.toString()?.takeIf { prepared.importVerified }, prepared.restoredEditOriginUri?.toString()),
+                        if (prepared.fontsUnavailable) null else prepared.fontGeneration
+                            ?: (prepared.session as? DocumentFontRefreshableSession)?.documentFontGeneration,
+                        fontsUnavailable = prepared.fontsUnavailable)
                     opened = null // The model now owns the session, including publication failures.
                     passwordRetry = null
+                    passwordChallenge = null
                     info = documentInfo
+                    documentFontGeneration = current?.fontGeneration
                     sheetResident = documentInfo.supportsSheets // The lazy Office constructor already imported its workbook.
                     source = uri ?: prepared.sourceUri ?: prepared.importUri
                     documentHash = prepared.hash
-                    currentTitle = restored.title
-                    sizeBytes = prepared.sizeBytes
-                    if (restored.available) updateRecent(restored.recent)
-                    missingRecentHashes = missingRecentHashes - prepared.hash
-                    val saved = restored.state
-                    page = if (documentInfo.supportsSheets && documentInfo.pageCount == 0) saved.page else saved.page.coerceIn(0, (documentInfo.pageCount - 1).coerceAtLeast(0))
-                    anchorPage = page
-                    viewport = saved.viewport
-                    sheetPosition = saved.sheetPosition
-                    pageFraction = saved.pageFraction
-                    horizontalPages = saved.horizontalPages && !documentInfo.continuous && documentInfo.pageCount > 0
-                    pagePositionRevision++
-                    visiblePages = page..page
-                    textPosition = saved.textPosition
-                    preferredTextMode = saved.mode == DocumentViewMode.TEXT && (documentInfo.textAvailable || documentInfo.reflowable)
-                    textMode = preferredTextMode
-                    notesVisible = saved.notesVisible && documentInfo.supportsNotes
-                    hideMargins = saved.hideMargins && canHideMargins
-                    settings = saved.appearance
-                    appearanceRevision++
-                    stateAvailable = restored.available
-                    lastQueuedState = if (restored.available) prepared.hash to saved else null
-                    loading = false
-                    notice = listOfNotNull(optionsWarning, prepared.retentionWarning, restored.warning)
-                        .distinct().takeIf { it.isNotEmpty() }?.joinToString(" ")
-                    if (readerVisible) saveResume(prepared.hash.takeIf { restored.available })
-                    if (!foreground || !readerVisible || textMode) pauseSheets()
-                    if (saved.horizontalPages && documentInfo.supportsSheets && documentInfo.pageCount == 0 && !textMode)
-                        choosePageView(true) // Resolve genuine print pages only when restoring Present.
-                    else if (textMode || info?.continuous == true) loadText() else render()
-                    refreshStorageUsage()
-                }
+                    timing?.publishMetadata()
+                    traceFirstOpenStage("AllDoc.open.publish.and.request") {
+                        discardChangedPreviewModes()
+                        currentTitle = restored.title
+                        currentRecentVisible = restored.recentVisible
+                        if (recentUndo?.hash == prepared.hash && restored.recentVisible) recentUndo = null
+                        sizeBytes = prepared.sizeBytes
+                        if (restored.available) updateRecent(restored.recent)
+                        missingRecentHashes = missingRecentHashes - prepared.hash
+                        val saved = restored.state
+                        page = if (documentInfo.supportsSheets && documentInfo.pageCount == 0) saved.page else saved.page.coerceIn(0, (documentInfo.pageCount - 1).coerceAtLeast(0))
+                        anchorPage = page
+                        visibleReadingPage = saved.visiblePage?.takeIf { it in 0 until documentInfo.pageCount }
+                        viewport = saved.viewport
+                        sheetPosition = saved.sheetPosition
+                        pageFraction = saved.pageFraction
+                        horizontalPages = saved.horizontalPages && canPresent
+                        pagePositionRevision++
+                        visiblePages = page..page
+                        textPosition = saved.textPosition
+                        preferredTextMode = saved.mode == DocumentViewMode.TEXT && !documentInfo.windowedText && (documentInfo.textAvailable || documentInfo.reflowable)
+                        textMode = preferredTextMode
+                        notesVisible = saved.notesVisible && documentInfo.supportsNotes
+                        hideMargins = saved.hideMargins && canHideMargins
+                        settings = saved.appearance.normalized()
+                        appearanceRevision++
+                        stateAvailable = restored.available
+                        lastQueuedState = if (restored.available) prepared.hash to saved else null
+                        loading = false
+                        resetDocumentFontUsage()
+                        val openingWarnings = listOfNotNull(optionsWarning, prepared.retentionWarning, restored.warning).distinct()
+                        val withoutFontWarning = openingWarnings.takeIf { it.isNotEmpty() }?.joinToString(" ")
+                        val openingNotice = if (prepared.fontsUnavailable)
+                            (openingWarnings + "Installed fonts are unavailable. Using the renderer's default fonts.").joinToString(" ")
+                        else withoutFontWarning
+                        notice = openingNotice
+                        documentFontFallbackNotice = if (prepared.fontsUnavailable && openingNotice != null)
+                            FontFallbackNotice(openingNotice, withoutFontWarning) else null
+                        if (readerVisible) saveResume(prepared.hash.takeIf { restored.available })
+                        if (!foreground || !readerVisible || textMode) pauseSheets()
+                        if (saved.horizontalPages && documentInfo.supportsSheets && documentInfo.pageCount == 0 && !textMode)
+                            choosePageView(true) // Resolve genuine print pages only when restoring Present.
+                        else if (textMode || info?.continuous == true) loadText()
+                        else traceFirstOpenStage("AllDoc.open.render.request") { render() }
+                        traceFirstOpenStage("AllDoc.open.storage.dispatch") { refreshStorageUsage() }
+                        // Inventory may have changed while this open had no current session.
+                        // Reconcile against this admitted owner and its latest restored pose now.
+                        // A failed registry acquisition is not retried by this same open. A later
+                        // successful inventory publication or explicit Fonts retry can reconcile it.
+                        if (!prepared.fontsUnavailable)
+                            traceFirstOpenStage("AllDoc.open.font.reconcile") { reconcileDocumentFontGeneration() }
+                    }
+                    if (timing != null) outcome = ReaderTiming.Open.Outcome.COMPLETE
+                } else if (timing != null) outcome = ReaderTiming.Open.Outcome.STALE
             } catch (failure: Exception) {
-                if (!cancelled(failure, signal) && version == documentId) {
-                    error = message(failure)
+                val wasCancelled = cancelled(failure, signal)
+                if (timing != null && wasCancelled) outcome = ReaderTiming.Open.Outcome.CANCELLED
+                if (!wasCancelled && version == documentId) {
+                    val displayed = message(failure)
+                    passwordChallenge = if (failure is PdfPasswordException) PasswordChallenge(version, displayed) else null
+                    if (failure is UnsupportedDocumentNameException && retry?.hash == null) {
+                        showError(ErrorPresentation(displayed, retryOpening = false))
+                    } else error = displayed
                     loading = false
                 }
             } finally {
-                opened?.let { orphan -> withContext(NonCancellable + Dispatchers.IO) { orphan.close() } }
+                // This terminal ends the open attempt. Orphan disposal is outside the observed stages.
+                timing?.finish(if (signal.isCanceled && outcome != ReaderTiming.Open.Outcome.COMPLETE)
+                    ReaderTiming.Open.Outcome.CANCELLED else outcome ?: ReaderTiming.Open.Outcome.FAILED)
+                opened?.let { orphan ->
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        try { orphan.close() }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (failure: Exception) { android.util.Log.w("AllDoc", "Could not close an abandoned document", failure) }
+                    }
+                }
             }
+        }
+    }
+
+    /** Called on Main after an installed-font generation is committed. Preparation uses the
+     * document that is current now, not whichever document was open when a download began. */
+    internal fun refreshDocumentFonts(generation: String, acquire: (CancellationSignal) -> DocumentFontSnapshot) {
+        desiredDocumentFontAcquire = acquire
+        if (desiredDocumentFontGeneration == generation && documentFontsRefreshing) return
+        val previewChanged = desiredDocumentFontGeneration != generation
+        desiredDocumentFontGeneration = generation
+        if (previewChanged) {
+            diagramFontPreparing.cancel()
+            diagramPreparationGeneration = null
+            diagramPreparationOwner = null
+        }
+        val diagramFonts = retainedDiagramFonts(generation)
+        try { updatePreviewFontEnvironment(generation, diagramFonts) }
+        finally { retireDiagramFonts(diagramFonts) }
+        val revision = ++fontRefreshRevision
+        fontRefreshing.cancel()
+        documentFontsRefreshing = false
+        fontRefreshDeferredForInteraction = false
+        val owner = current?.borrow() ?: return
+        val capable = owner.session as? DocumentFontRefreshableSession
+        if (capable == null || loading || owner.fontGeneration == generation) {
+            owner.release()
+            return
+        }
+        if (hasDocumentFontInteraction()) {
+            fontRefreshDeferredForInteraction = true
+            owner.release()
+            return
+        }
+        val identity = documentId
+        documentFontsRefreshing = true
+        fontRefreshing.start { signal ->
+            // Assign on the worker before returning: cancelled Main delivery must not leak a
+            // successfully prepared replacement or its immutable font/source leases.
+            var prepared: PreparedFontSession? = null
+            var replacementSession: DocumentSession? = null
+            var primaryFailure: Throwable? = null
+            var refreshInventoryAfter = false
+            var reconcileAfterInteraction = false
+            try {
+                withContext(Dispatchers.IO) {
+                    var fonts: DocumentFontSnapshot? = acquire(signal)
+                    try {
+                        signal.throwIfCanceled()
+                        if (fonts?.generation != generation) throw DocumentFontGenerationChanged()
+                        val transferred = requireNotNull(fonts)
+                        fonts = null // The capability consumes this snapshot even if preparation fails.
+                        prepared = capable.prepareFontRefresh(transferred, signal)
+                    } catch (failure: Throwable) {
+                        try { fonts?.close() } catch (closing: Throwable) { failure.addSuppressed(closing) }
+                        throw failure
+                    }
+                }
+                signal.throwIfCanceled()
+                val candidate = requireNotNull(prepared)
+                if (identity != documentId || current !== owner || revision != fontRefreshRevision ||
+                    desiredDocumentFontGeneration != generation || candidate.fontGeneration != generation) return@start
+                if (hasDocumentFontInteraction()) {
+                    // A selection/edit may have started while the worker prepared this layout.
+                    // Retain the readable owner and close this unaccepted candidate in finally.
+                    fontRefreshDeferredForInteraction = true
+                    reconcileAfterInteraction = true
+                    return@start
+                }
+                replacementSession = candidate.session
+                adoptDocumentFonts(owner, candidate)
+            } catch (failure: Exception) {
+                primaryFailure = failure
+                if (failure is DocumentFontGenerationChanged) {
+                    // This inventory snapshot became stale before acquisition, not a renderer
+                    // failure. A fresh ordered inventory publication selects the actual target.
+                    if (identity == documentId && current === owner && revision == fontRefreshRevision)
+                        refreshInventoryAfter = true
+                } else if (!cancelled(failure, signal)) {
+                    android.util.Log.w("AllDoc", "Document font refresh failed", failure)
+                    if (identity == documentId && revision == fontRefreshRevision) {
+                        if (current === owner) notice = "Could not apply document fonts. The current document is unchanged."
+                        else if (replacementSession != null && current?.session === replacementSession)
+                            notice = "Document fonts were applied, but the view could not refresh. Reopen the document to retry."
+                    }
+                }
+            } catch (failure: OutOfMemoryError) {
+                primaryFailure = failure
+                if (!signal.isCanceled) {
+                    android.util.Log.w("AllDoc", "Not enough memory for document font refresh", failure)
+                    if (identity == documentId && revision == fontRefreshRevision) {
+                        if (current === owner) notice = "Not enough memory to apply document fonts. The current document is unchanged."
+                        else if (replacementSession != null && current?.session === replacementSession)
+                            notice = "Document fonts were applied, but there was not enough memory to refresh the view. Reopen the document to retry."
+                    }
+                }
+            } finally {
+                try {
+                    try { withContext(NonCancellable + Dispatchers.IO) { prepared?.close() } }
+                    catch (closing: Throwable) {
+                        val original = primaryFailure
+                        if (original != null) original.addSuppressed(closing)
+                        android.util.Log.w("AllDoc", "Could not close an unused document font session", original ?: closing)
+                    }
+                } finally {
+                    try { owner.release() }
+                    finally {
+                        if (revision == fontRefreshRevision) {
+                            documentFontsRefreshing = false
+                            // The unchanged-generation reconciliation callback must see a settled
+                            // operation, rather than being mistaken for duplicate in-flight work.
+                            if (refreshInventoryAfter) documentFontManager.refresh()
+                            else if (reconcileAfterInteraction) reconcileDeferredDocumentFonts()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Retire layout-dependent work without a new navigation/document identity. Existing
+     * export/print leases keep the previous backend, source and font snapshot until done. */
+    private fun adoptDocumentFonts(previous: Lease, candidate: PreparedFontSession) {
+        check(current === previous && !hasDocumentFontInteraction())
+        // Allocate while the candidate still owns the backend, including allocation failure.
+        val replacement = Lease(candidate.session, previous.original, previous.editSource, candidate.fontGeneration)
+        // Retire old geometry/metadata work while pauseSheets still borrows the old backend.
+        pauseMetadata()
+        pauseSelection(clear = true)
+        pauseSheets()
+        stopTextExtraction()
+        rendering.cancel()
+        pausePageDetails(clear = true)
+        retireResidentSlide()
+        candidate.takeSession() // Non-allocating ownership commit; current is updated immediately.
+        current = replacement
+        previous.retire()
+        info = candidate.info
+        documentFontGeneration = candidate.fontGeneration
+        if (previous.fontsUnavailable) {
+            val ownedNotice = documentFontFallbackNotice
+            documentFontFallbackNotice = null
+            if (ownedNotice != null && notice == ownedNotice.published) notice = ownedNotice.remainder
+        }
+        resetDocumentFontUsage()
+        contentsLoaded = false
+        contentsError = null
+        outline = emptyList()
+        notesLoaded = false
+        notesLoadFailed = false
+        notes = DocumentNotes()
+        bitmap = null
+        pageAspects = emptyMap()
+        workbook = null
+        sheetGeometry = null
+        sheetFrame = null
+        renderedSheet = null
+        pendingSheet = null
+        sheetsError = null
+        if (errorPresentation is WorksheetMemoryFailure) error = null
+        clearSheetRegions()
+        sheetResident = candidate.info.supportsSheets
+        sheetSelectionRevision++
+        previewSaved = false
+        // Original-layout readers currently persist a page/fraction, not a paragraph ID.
+        // Preserve the latest pose, clamping only an index removed by repagination.
+        visibleReadingPage = visibleReadingPage?.takeIf { it in 0 until candidate.info.pageCount }
+        if (!candidate.info.supportsSheets || candidate.info.pageCount > 0) {
+            val last = (candidate.info.pageCount - 1).coerceAtLeast(0)
+            page = page.coerceIn(0, last)
+            anchorPage = anchorPage.coerceIn(0, last)
+            val first = visiblePages.first.coerceIn(0, last)
+            visiblePages = first..visiblePages.last.coerceIn(first, last)
+        }
+        pagePositionRevision++
+        // Source/hash, drafts, text/Markdown, query, TextPosition and current viewport stay.
+        render()
+        if (textMode || candidate.info.continuous) loadText()
+        if (!foreground || !readerVisible || textMode) pauseSheets()
+        if (text != null || bitmap != null) discoverMetadata()
+    }
+
+    private fun resetDocumentFontUsage() {
+        fontUsageRevision++
+        fontUsageReading.cancel()
+        val owner = current
+        if (owner == null || info == null) { documentFontManager.bindDocument(null); return }
+        val supported = owner.session is DocumentFontReportingSession
+        documentFontManager.bindDocument(DocumentFontDocumentState(
+            "$documentId:${owner.fontGeneration ?: "builtin"}:$fontUsageRevision", currentTitle,
+            if (owner.fontsUnavailable) DocumentFontReportStatus.UNAVAILABLE
+                else if (supported) DocumentFontReportStatus.PENDING else DocumentFontReportStatus.UNSUPPORTED,
+            detail = if (owner.fontsUnavailable) "Installed fonts could not be loaded. This document uses the renderer's default fonts; retry in Fonts."
+                else if (supported) "Read a page to inspect its observed primary font choices."
+                else "This renderer does not report document font usage."))
+    }
+
+    private fun preferredFontReportPage(): Int = visibleReadingPage ?: page
+
+    /** Read only the renderer's already-produced observation; this never starts another layout.
+     * The report carries its actual requested page and explicitly limited primary-face scope. */
+    private fun requestDocumentFontUsage() {
+        val owner = current?.borrow() ?: return
+        val reporter = owner.session as? DocumentFontReportingSession
+        val generation = owner.fontGeneration
+        if (reporter == null || generation == null) { owner.release(); return }
+        val identity = documentId
+        val revision = ++fontUsageRevision
+        val preferredPage = preferredFontReportPage()
+        val rendering = renderGeneration
+        val preferredImage = pageImages[preferredPage]
+        val retainedUsage = preferredImage?.fontUsage?.takeIf { it.page == preferredPage && it.generation == generation }
+        val title = currentTitle
+        val slides = authoredSlides
+        val reportId = "$identity:$generation:$revision"
+        fun currentReport() = identity == documentId && current === owner &&
+            revision == fontUsageRevision && owner.fontGeneration == generation &&
+            preferredPage == preferredFontReportPage() && rendering == renderGeneration
+        fun currentImageEvidence(): Boolean {
+            val image = pageImages[preferredPage]
+            return image?.bitmap === preferredImage?.bitmap && image?.fontUsage === preferredImage?.fontUsage
+        }
+        fontUsageReading.start { signal ->
+            try {
+                val usage = retainedUsage ?: withContext(Dispatchers.IO) { reporter.documentFontUsage(preferredPage, signal) }
+                signal.throwIfCanceled()
+                val mapped = if (usage == null || usage.generation != generation) null else withContext(Dispatchers.Default) {
+                    documentFontReport(usage, reportId, title, authoredSlides = slides, preferredPage = preferredPage)
+                }
+                signal.throwIfCanceled()
+                if (currentReport()) {
+                    if (mapped == null || !currentImageEvidence()) {
+                        documentFontManager.bindDocument(DocumentFontDocumentState(reportId, currentTitle,
+                            DocumentFontReportStatus.UNAVAILABLE,
+                            detail = if (mapped == null) "This layout has not reported font usage for its current font generation."
+                                else "Font usage could not be read for this layout."))
+                    } else {
+                        val (report, requests) = mapped
+                        documentFontManager.bindDocument(report, requests)
+                    }
+                }
+            } catch (failure: Exception) {
+                if (!cancelled(failure, signal) && currentReport()) {
+                    android.util.Log.w("AllDoc", "Could not read document font usage", failure)
+                    documentFontManager.bindDocument(DocumentFontDocumentState(reportId, currentTitle,
+                        DocumentFontReportStatus.UNAVAILABLE, detail = "Font usage could not be read for this layout."))
+                }
+            } catch (_: OutOfMemoryError) {
+                if (!signal.isCanceled && currentReport()) documentFontManager.bindDocument(
+                    DocumentFontDocumentState(reportId, currentTitle, DocumentFontReportStatus.UNAVAILABLE,
+                        detail = "Not enough memory to read font usage for this layout."))
+            } finally { owner.release() }
         }
     }
 
@@ -623,6 +1906,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         source = uri
         openingCancelled = true
         passwordRetry = null
+        passwordChallenge = null
         readerVisible = false
     }
 
@@ -630,7 +1914,12 @@ class ReaderModel internal constructor(application: Application, private val sup
         if (identity != documentId || !loading) return
         openingCancelled = true
         passwordRetry = null
+        passwordChallenge = null
         documentId++
+        documentFontInteractions.clear()
+        documentFontFallbackNotice = null
+        fontRefreshDeferredForInteraction = false
+        library.beginObservation(documentId)
         opening.cancel()
         loading = false
         readerVisible = false
@@ -640,8 +1929,15 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     fun showReader(visible: Boolean, identity: Long = documentId): Boolean {
         if (identity != documentId || visible && info == null && !loading) return false
-        if (!visible) { passwordRetry = null; refreshRecentDocuments() }
+        if (!visible) {
+            shareCancellation?.cancel(); passwordRetry = null; passwordChallenge = null; refreshRecentDocuments()
+        }
         navigationRevision++
+        recentUndoRestoration = null
+        if (!visible && loading) {
+            cancelLoading(identity)
+            return true
+        }
         if (readerVisible == visible) {
             if (!visible) saveResume(null)
             return true
@@ -651,9 +1947,11 @@ class ReaderModel internal constructor(application: Application, private val sup
             library.setActive(false)
             startPageRender()
             if (textMode || info?.continuous == true) loadText()
-            if (bitmap != null || text != null) discoverMetadata()
+            if (bitmap != null || text != null || sheetFrame != null) discoverMetadata()
         } else {
             rendering.cancel(); pausePageDetails(); attemptedPages.clear(); pageLoading = false
+            retireResidentSlide()
+            pauseSelection()
             stopTextExtraction()
             pauseMetadata()
             pauseSheets()
@@ -665,10 +1963,9 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     fun updateViewport(value: ViewportState, identity: Long = documentId) {
         if (identity != documentId || info == null) return
-        val previousScale = renderScale(viewport)
-        val previousRotation = viewport.rotation % 2
+        val previous = viewport
         viewport = value.normalized()
-        if ((renderScale(viewport) != previousScale || viewport.rotation % 2 != previousRotation) &&
+        if (rasterTargetChanged(previous, viewport) &&
             !textMode && info?.continuous != true && zoomAnimationStart == null) refinePages()
     }
     fun setZoomAnimation(active: Boolean, identity: Long = documentId) {
@@ -678,7 +1975,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         } else {
             val start = zoomAnimationStart ?: return
             zoomAnimationStart = null
-            if (renderScale(start) != renderScale(viewport) || start.rotation % 2 != viewport.rotation % 2)
+            if (rasterTargetChanged(start, viewport))
                 refinePages()
             else startPageRender()
         }
@@ -686,26 +1983,42 @@ class ReaderModel internal constructor(application: Application, private val sup
     fun updateTextPosition(value: TextPosition, identity: Long = documentId) {
         if (identity == documentId && info != null) textPosition = value.normalized()
     }
-    fun setTextMode(value: Boolean, identity: Long = documentId) {
+    fun setTextMode(value: Boolean, identity: Long = documentId, retainRaster: Boolean = false) {
         if (identity != documentId) return
-        val next = value && info?.let { it.textAvailable || it.reflowable } == true
+        val next = value && info?.let { !it.windowedText && (it.textAvailable || it.reflowable) } == true
         if (textMode == next) return
         if (preparingPrint) pauseSheets()
         printLayout.cancel()
         preparingPrint = false
         textMode = next
-        render()
+        if (next) pauseSelection()
+        if (retainRaster && info?.let { !it.continuous && !it.supportsSheets && it.pageCount > 0 } == true) {
+            // Temporary Search keeps only the current page. Real appearance/document changes
+            // still clear these caches through render(); canceled work cannot publish across generations.
+            pausePageDetails()
+            replacePageImages(pageImages.filterKeys { it == page })
+            pageDetails = pageDetails.filterKeys { it in pageImages }
+            detailRequests = detailRequests.filterKeys { it == page }
+            attemptedDetails.clear()
+            failedDetails = emptyMap()
+            refinePages()
+        } else render()
+        if (next) retireResidentSlide()
         if (next || info?.continuous == true) { bitmap = null; loadText() } else stopTextExtraction()
         flushDocumentState()
     }
 
     /** Capture the hash and values together; later document changes cannot redirect this write. */
     fun flushDocumentState() {
+        // Native motion publishes its live pose without rebuilding the reader each frame.
+        // Settlement/background flush makes non-viewport consumers observe the final position.
+        publishSheetPosition()
         val hash = documentHash ?: return
         if (!stateAvailable) return
         val snapshot = DocumentState(anchorPage, viewport, textPosition,
             if (preferredTextMode) DocumentViewMode.TEXT else DocumentViewMode.PAGES,
-            settings, hideMargins, pageFraction, horizontalPages, notesVisible, sheetPosition).normalized()
+            settings, hideMargins, pageFraction, horizontalPages, notesVisible, sheetPosition,
+            visiblePage = visibleReadingPage?.takeIf { it in 0 until (info?.pageCount ?: 0) }).normalized()
         val queued = hash to snapshot
         if (lastQueuedState == queued) return
         lastQueuedState = queued
@@ -722,6 +2035,7 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     fun updateCopySettings(value: CopySettings) {
+        if (copySettings != value) invalidateCopyUsage()
         if (copySettings.treeUri != value.treeUri) ++locationRevision
         val revision = ++copyRevision
         copySettings = value
@@ -733,7 +2047,12 @@ class ReaderModel internal constructor(application: Application, private val sup
             } catch (failure: Exception) {
                 val restored = runCatching { store.copySettings() }.getOrDefault(committedCopySettings)
                 committedCopySettings = restored
-                viewModelScope.launch { if (copyRevision == revision) copySettings = restored }
+                viewModelScope.launch {
+                    if (copyRevision == revision) {
+                        invalidateCopyUsage()
+                        copySettings = restored
+                    }
+                }
                 stateFailure(failure)
             }
         }
@@ -748,7 +2067,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                         android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 }
                 // A restored picker result can precede startup preference hydration.
-                snapshotFlow { compoundSettingsReady }.first { it }
+                changes.map { compoundSettingsReady }.first { it }
                 if (locationRevision == revision) updateCopySettings(copySettings.copy(treeUri = uri.toString()))
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
@@ -757,15 +2076,20 @@ class ReaderModel internal constructor(application: Application, private val sup
         }
     }
 
+    private fun invalidateCopyUsage() {
+        if (copyUsageState == CopyUsageState.CURRENT) copyUsageState = CopyUsageState.STALE
+    }
+
     private var refreshStorageAgain = false
     fun refreshStorageUsage() {
+        invalidateCopyUsage()
         if (storageBusy) { refreshStorageAgain = true; return }
         storageBusy = true
         viewModelScope.launch {
             val warnings = linkedSetOf<String>()
             try {
                 val options = readState { store.copySettings() }
-                val existing = withContext(NonCancellable + StateDispatcher) { reconcileImports() }
+                val existing = withContext(NonCancellable + StateDispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
                 if (existing != null) {
                     warnings += existing
                     // A failed reference write forbids more deletion, not truthful usage observation.
@@ -774,6 +2098,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                         copyUsageBytes = observed.bytes
                         copyUsageCount = observed.count
                         storageLabel = observed.location
+                        copyUsageState = CopyUsageState.CURRENT
                     } else refreshStorageAgain = true
                     storageWarning = existing
                     return@launch
@@ -785,7 +2110,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                     try { withContext(Dispatchers.IO) { status = sources.status(options) } }
                     finally {
                         // Receipt acknowledgement is a durability boundary, including on cancellation.
-                        references = withContext(NonCancellable + StateDispatcher) { reconcileImports() }
+                        references = withContext(NonCancellable + StateDispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
                         references?.let(warnings::add)
                     }
                     val completed = requireNotNull(status)
@@ -794,16 +2119,19 @@ class ReaderModel internal constructor(application: Application, private val sup
                     copyUsageBytes = completed.bytes
                     copyUsageCount = completed.count
                     storageLabel = completed.location
+                    copyUsageState = CopyUsageState.CURRENT
                     storageWarning = warnings.takeIf { it.isNotEmpty() }?.joinToString(" ")
                     if (references != null) break
                     if (!isActive) throw CancellationException("Storage trimming cancelled")
                 } while (completed.trimPending)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
+                invalidateCopyUsage()
                 warnings += message(failure)
                 storageWarning = warnings.joinToString(" ")
             }
             finally {
+                if (!isActive) invalidateCopyUsage()
                 storageBusy = false
                 if (refreshStorageAgain) { refreshStorageAgain = false; refreshStorageUsage() }
             }
@@ -812,11 +2140,12 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     fun clearRetainedCopies() {
         if (storageBusy) return
+        invalidateCopyUsage()
         storageBusy = true
         viewModelScope.launch {
             try {
                 val warnings = linkedSetOf<String>()
-                val existing = withContext(NonCancellable + StateDispatcher) { reconcileImports() }
+                val existing = withContext(NonCancellable + StateDispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
                 existing?.let(warnings::add)
                 if (existing == null) {
                     var after: String? = null
@@ -826,7 +2155,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                         try { withContext(Dispatchers.IO) { change = sources.clear(after) } }
                         finally {
                             // A cancelled caller still commits reference invalidations for its durable batch.
-                            references = withContext(NonCancellable + StateDispatcher) { reconcileImports() }
+                            references = withContext(NonCancellable + StateDispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
                             references?.let(warnings::add)
                         }
                         val completed = requireNotNull(change)
@@ -843,6 +2172,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                     }
                 }
                 recentPreviews = emptyMap()
+                recentPreviewKeys.clear()
                 updateRecent(readState { store.recentDocuments() })
                 notice = warnings.takeIf { it.isNotEmpty() }?.joinToString(" ")
                     ?: "Retained copies cleared. Reading positions were kept."
@@ -862,13 +2192,19 @@ class ReaderModel internal constructor(application: Application, private val sup
         if (!defaultLoaded) {
             defaultAppearance = runCatching {
                 val saved = preferences()
-                ThemeSettings(ReadingMode.valueOf(saved.getString("mode", "SYSTEM")!!),
+                val mode = ReadingMode.valueOf(saved.getString("mode", "SYSTEM")!!)
+                val hasSavedAppearance = saved.contains("mode") || saved.contains("imageTreatment") ||
+                    saved.contains("paperRoughness") || saved.contains("paper") || saved.contains("tint")
+                // Older preferences without a roughness key mean zero, not the new-value default.
+                val roughness = saved.getInt("paperRoughness", if (hasSavedAppearance) 0 else 20)
+                ThemeSettings(mode,
                     when {
                         saved.contains("imageTreatment") -> ImageTreatment.valueOf(saved.getString("imageTreatment", "AUTO")!!)
-                        saved.contains("preserveImages") -> ImageTreatment.fromLegacy(saved.getBoolean("preserveImages", true))
                         else -> ImageTreatment.AUTO
-                    }, saved.getInt("paperRoughness", 0)).normalized()
-            }.getOrDefault(ThemeSettings(ReadingMode.SYSTEM))
+                    }, roughness,
+                    saved.getBoolean("paper", mode == ReadingMode.SEPIA),
+                    saved.getBoolean("tint", mode == ReadingMode.SEPIA)).normalized()
+            }.getOrDefault(ThemeSettings(ReadingMode.SYSTEM, paperRoughness = 0))
             defaultLoaded = true
         }
         return defaultAppearance
@@ -892,21 +2228,37 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     private data class RestoredState(val title: String, val state: DocumentState,
-        val recent: List<StoredDocument>, val available: Boolean, val warning: String?)
+        val recent: List<StoredDocument>, val available: Boolean, val warning: String?, val recentVisible: Boolean = true)
 
-    private fun restoreState(prepared: PreparedDocument): RestoredState {
-        val initial = DocumentState(appearance = defaultAppearance)
+    private fun restoreState(prepared: PreparedDocument, documentInfo: DocumentInfo, addToRecents: Boolean): RestoredState {
+        val initial = DocumentState(appearance = defaultAppearance,
+            horizontalPages = prepared.session.info.fidelity == "DIAGRAM")
         var warning: String? = null
         val imported = try { sources.importUri(prepared.hash)?.toString() }
         catch (_: Exception) { warning = "Saved copies are unavailable."; null }
         return try {
             val metadata = DocumentMetadata(prepared.displayName, prepared.session.info.mimeType, prepared.sizeBytes,
                 prepared.sourceUri?.toString(), imported)
-            val saved = store.open(prepared.hash, metadata, initial)
-            RestoredState(saved.title, saved.state, store.recentDocuments(), true, warning)
+            val saved = store.open(prepared.hash, metadata, initial, addToRecents)
+            // Reuse the count already obtained by this successful natural open. Text fallbacks,
+            // reflowable documents and worksheets have no stable authored-page progress denominator.
+            val fixedCount = if (documentInfo.reflowable || documentInfo.continuous || documentInfo.supportsSheets) 0
+                else documentInfo.pageCount
+            val observed = try {
+                store.recordFixedPageTotal(prepared.hash, saved.lastOpenedAt, documentInfo.format,
+                    documentInfo.mimeType, documentInfo.fidelity, fixedCount)
+            } catch (_: Exception) { false }
+            if (!observed) {
+                // Keep the accepted reading pose, but do not write this session's positions after
+                // a failed/stale qualification: an older fixed total could otherwise label text pages.
+                return RestoredState(saved.title, saved.state, emptyList(), false,
+                    listOfNotNull(warning, "Reading position and progress could not be saved.").joinToString(" "),
+                    saved.recentVisible)
+            }
+            RestoredState(saved.title, saved.state, store.recentDocuments(), true, warning, saved.recentVisible)
         } catch (_: Exception) {
             RestoredState(prepared.displayName, initial, emptyList(), false,
-                "Reading position could not be saved.")
+                "Reading position could not be saved.", recentVisible = addToRecents)
         }
     }
     // StateWorker owns validation and publication together, preserving switch/Home ordering.
@@ -943,12 +2295,14 @@ class ReaderModel internal constructor(application: Application, private val sup
         viewModelScope.launch { notice = "Reading settings could not be saved." }
     }
 
-    fun goToPage(index: Int, identity: Long = documentId) {
+    fun goToPage(index: Int, identity: Long = documentId, fromPageControl: Boolean = false) {
         if (identity != documentId || index !in 0 until (info?.pageCount ?: 0)) return
         page = index
+        if (missingVisiblePage(index)) attemptedPages.remove(index)
         anchorPage = index
         pageFraction = 0f
         pagePositionRevision++
+        if (fromPageControl && authoredSlides) jumpRevision = pagePositionRevision
         viewport = viewport.copy(centerX = .5f, centerY = .5f)
         requestVisiblePages(index..index)
         syncPage()
@@ -961,8 +2315,13 @@ class ReaderModel internal constructor(application: Application, private val sup
         pageFraction = fraction.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
     }
 
-    fun updateCurrentPage(index: Int, identity: Long = documentId) {
-        if (identity != documentId || index !in 0 until (info?.pageCount ?: 0) || page == index) return
+    fun updateCurrentPage(index: Int, identity: Long = documentId, displayed: Boolean = true) {
+        if (identity != documentId || index !in 0 until (info?.pageCount ?: 0)) return
+        if (displayed && !textMode && visibleReadingPage != index) {
+            visibleReadingPage = index
+            requestDocumentFontUsage()
+        }
+        if (page == index) return
         page = index
         attemptedPages.clear()
         syncPage()
@@ -975,7 +2334,7 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     fun chooseTextView(identity: Long = documentId) {
-        if (identity != documentId || loading || info?.let { it.textAvailable || it.reflowable } != true) return
+        if (identity != documentId || loading || info?.let { !it.windowedText && (it.textAvailable || it.reflowable) } != true) return
         preferredTextMode = true
         setTextMode(true, identity)
         flushDocumentState()
@@ -983,6 +2342,7 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     fun choosePageView(horizontal: Boolean, identity: Long = documentId) {
         if (identity != documentId || info == null || loading) return
+        if (horizontal && !canPresent) return
         if (horizontal && info?.supportsSheets == true && info?.pageCount == 0) {
             if (!foreground || !readerVisible) { horizontalPages = true; return }
             if (preparingPrint) return
@@ -1046,7 +2406,8 @@ class ReaderModel internal constructor(application: Application, private val sup
         library.setAppearance(appearance)
         if (previews.setAppearance(appearance)) {
             recentPreviews = emptyMap()
-            recentDocuments.take(6).forEach { requestRecentPreview(it.hash) }
+            recentPreviewKeys.clear()
+            if (foreground) recentPreviewHashes.forEach(::requestRecentPreview)
         }
     }
 
@@ -1068,22 +2429,41 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     private fun pauseMetadata() {
+        pauseSelection()
         outlining.cancel()
         annotating.cancel()
         contentsLoading = false
         notesLoading = false
-        metadataStarted = false
+        metadataDiscovery = MetadataDiscovery.IDLE
     }
 
-    private fun discoverMetadata() {
-        if (metadataStarted || !foreground || !readerVisible || info == null || textLoading || exporting) return
-        metadataStarted = true
+    private fun discoverMetadata(waitForBases: Boolean = true) {
+        if (metadataDiscovery == MetadataDiscovery.STARTED || !foreground || !readerVisible ||
+            info == null || textLoading || exportBlocksReading) return
+        // A restored open Notes pane already represents user intent. Otherwise let missing
+        // visible PDF bases use the same worker slot before automatic outline/notes scans.
+        if (waitForBases && !textMode && !notesVisible && info?.mimeType == "application/pdf" &&
+            effectiveSettings.mode != ReadingMode.ORIGINAL && current?.session?.pdfReaderDisplay != null) {
+            val active = renderWork?.takeUnless { it.preview || it.signal.isCanceled }?.page
+            if (pageOrder().any { index ->
+                    (index == page || index in visiblePages) && missingVisiblePage(index) &&
+                        (index == active || index !in attemptedPages)
+                }) {
+                metadataDiscovery = MetadataDiscovery.WAITING_FOR_VISIBLE_BASE
+                return
+            }
+        }
+        metadataDiscovery = MetadataDiscovery.STARTED
         if (info?.supportsOutline == true && contentsError == null) loadContents()
         loadNotes()
     }
 
+    private fun recheckDeferredMetadata(waitForBases: Boolean = true) {
+        if (metadataDiscovery == MetadataDiscovery.WAITING_FOR_VISIBLE_BASE) discoverMetadata(waitForBases)
+    }
+
     fun loadContents(identity: Long = documentId) {
-        if (identity != documentId || contentsLoaded || contentsLoading) return
+        if (identity != documentId || !foreground || !readerVisible || contentsLoaded || contentsLoading) return
         val owner = current?.borrow() ?: return
         contentsError = null
         contentsLoading = true
@@ -1104,19 +2484,24 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     fun loadNotes(identity: Long = documentId) {
-        if (identity != documentId || notesLoaded || notesLoading || info?.supportsNotes != true) return
+        if (identity != documentId || !foreground || !readerVisible || notesLoaded || notesLoading || info?.supportsNotes != true) return
         val owner = current?.borrow() ?: return
         notesLoading = true
         annotating.start { signal ->
             try {
                 val result = withContext(Dispatchers.IO) { owner.session.notes(signal) }
                 signal.throwIfCanceled()
-                if (identity == documentId) { notes = result; notesLoaded = true }
+                if (identity == documentId) { notes = result; notesLoaded = true; notesLoadFailed = false }
             } catch (_: OutOfMemoryError) {
-                if (!signal.isCanceled && identity == documentId)
+                if (!signal.isCanceled && identity == documentId) {
+                    notesLoaded = false
+                    notesLoadFailed = true
                     notes = DocumentNotes(warnings = listOf("Not enough memory to load notes."))
+                }
             } catch (failure: Exception) {
                 if (!cancelled(failure, signal) && identity == documentId) {
+                    notesLoaded = false
+                    notesLoadFailed = true
                     notes = DocumentNotes(warnings = listOf("Notes could not be loaded: ${message(failure)}"))
                 }
             } finally {
@@ -1149,20 +2534,42 @@ class ReaderModel internal constructor(application: Application, private val sup
         renderGeneration++
         rendering.cancel()
         attemptedPages.clear()
-        failedPages = emptySet()
+        failedBasePages = emptySet()
         syncPage()
         startPageRender()
     }
 
-    fun updateAppTheme(value: AppTheme) {
-        val revision = ++appThemeRevision
-        appTheme = value
-        enqueueStateWrite("app-appearance") {
-            val restored = runCatching { appAppearance.read() }.getOrDefault(AppTheme.SYSTEM)
-            try { appAppearance.write(value) }
-            catch (failure: Exception) {
-                runCatching { appAppearance.write(restored) }
-                viewModelScope.launch { if (appThemeRevision == revision) appTheme = restored }
+    fun updateAppTheme(value: AppTheme) = updateAppAppearance(
+        appAppearance.copy(theme = value), changeTheme = true, changePaper = false, changeTint = false)
+
+    fun updateAppAppearance(value: AppAppearance) {
+        val previous = appAppearance
+        // A same-value whole snapshot is still an explicit choice during startup hydration.
+        val all = value == previous
+        updateAppAppearance(value, all || value.theme != previous.theme,
+            all || value.paper != previous.paper, all || value.tint != previous.tint)
+    }
+
+    private fun updateAppAppearance(value: AppAppearance, changeTheme: Boolean, changePaper: Boolean, changeTint: Boolean) {
+        val previous = appAppearance
+        val revision = ++appAppearanceRevision
+        appAppearance = value
+        // Independent field intents must not replace one another before the read barrier drains them.
+        enqueueStateWrite("app-appearance-${AppAppearanceWriteSequence.incrementAndGet()}") {
+            var restored = previous
+            try {
+                val committed = appAppearanceStore.updateAppearance { current ->
+                    restored = current
+                    current.copy(theme = if (changeTheme) value.theme else current.theme,
+                        paper = if (changePaper) value.paper else current.paper,
+                        tint = if (changeTint) value.tint else current.tint)
+                }
+                viewModelScope.launch { if (appAppearanceRevision == revision) appAppearance = committed }
+            } catch (failure: Exception) {
+                // Conditional rollback may preserve newer external fields; reconcile without another write.
+                val current = try { appAppearanceStore.currentAppearance() }
+                catch (readFailure: Exception) { failure.addSuppressed(readFailure); restored }
+                viewModelScope.launch { if (appAppearanceRevision == revision) appAppearance = current }
                 stateFailure(failure)
             }
         }
@@ -1186,7 +2593,8 @@ class ReaderModel internal constructor(application: Application, private val sup
             val saved = runCatching {
                 getApplication<Application>().getSharedPreferences("reader", 0).edit()
                     .putString("mode", value.mode.name).putString("imageTreatment", value.imageTreatment.name)
-                    .putInt("paperRoughness", value.paperRoughness).commit()
+                    .putInt("paperRoughness", value.paperRoughness)
+                    .putBoolean("paper", value.paper).putBoolean("tint", value.tint).commit()
             }.getOrDefault(false)
             if (saved) defaultAppearance = value
             else {
@@ -1194,7 +2602,8 @@ class ReaderModel internal constructor(application: Application, private val sup
                 // must not reload a value whose disk write failed; newer writes run after this.
                 runCatching { preferences().edit().putString("mode", restored.mode.name)
                     .putString("imageTreatment", restored.imageTreatment.name)
-                    .putInt("paperRoughness", restored.paperRoughness).commit() }
+                    .putInt("paperRoughness", restored.paperRoughness)
+                    .putBoolean("paper", restored.paper).putBoolean("tint", restored.tint).commit() }
                 viewModelScope.launch {
                     if (defaultRevision == globalRevision) {
                         defaultSettings = restored
@@ -1207,59 +2616,439 @@ class ReaderModel internal constructor(application: Application, private val sup
         }
     }
 
-    private fun applyAppearance(value: ThemeSettings) {
-        if (settings == value) return
-        settings = value
-        bitmap = null
-        render()
+    private data class AppearanceDiagramFrame(val lease: WeakReference<Lease>, val bitmap: WeakReference<Bitmap>,
+        val identity: Long, val generation: Long, val positionRevision: Long, val viewport: ViewportState,
+        val anchor: Int, val fraction: Float)
+
+    private var appearanceDiagramOwner: Any? = null
+    private var appearanceDiagramFrame: AppearanceDiagramFrame? = null
+
+    internal fun bindAppearanceDiagramOwner(owner: Any, enabled: Boolean) {
+        if (enabled && appearanceDiagramOwner !== owner) {
+            appearanceDiagramOwner = owner
+            appearanceDiagramFrame = null
+        } else if (!enabled && appearanceDiagramOwner === owner) {
+            appearanceDiagramOwner = null
+            appearanceDiagramFrame = null
+        }
     }
 
-    private fun render() {
+    internal val isStandaloneDiagramPresentation: Boolean
+        get() = info?.let { it.fidelity == "DIAGRAM" && it.pageCount == 1 } == true &&
+            horizontalPages && !textMode && !hideMargins && page == 0
+
+    private fun canKeepAppearanceDiagram() = appearanceDiagramOwner != null && isStandaloneDiagramPresentation &&
+        foreground && readerVisible && documentHash != null && !loading && error == null &&
+        exportFailure == null && zoomAnimationStart == null && page !in failedPages
+
+    private fun currentAppearanceDiagram(): AppearanceDiagramFrame? = appearanceDiagramFrame?.takeIf {
+        canKeepAppearanceDiagram() && current != null && it.lease.get() === current &&
+            it.identity == documentId && it.generation == renderGeneration && it.positionRevision == pagePositionRevision &&
+            it.viewport == viewport && it.anchor == anchorPage && it.fraction == pageFraction &&
+            it.bitmap.get()?.isRecycled == false && page !in pageImages
+    }.also { appearanceDiagramFrame = it }
+
+    internal fun appearanceDiagramBitmap(owner: Any): WeakReference<Bitmap>? =
+        if (appearanceDiagramOwner === owner) currentAppearanceDiagram()?.bitmap else null
+
+    private fun applyAppearance(requested: ThemeSettings) {
+        val value = requested.normalized()
+        if (settings == value) return
+        val lease = current
+        if (usesFixedPdfPaper(lease) &&
+            pdfPaperRoughness(settings) == pdfPaperRoughness(value) &&
+            settings.copy(paperRoughness = value.paperRoughness) == value) {
+            settings = value
+            return
+        }
+        val previous = if (canKeepAppearanceDiagram() && lease != null) {
+            val base = pageImages[page]
+            if (base != null && base.bitmap === bitmap && !base.bitmap.isRecycled && base.crop == null &&
+                base.renderedLabels == null && page !in pageDetails) {
+                AppearanceDiagramFrame(WeakReference(lease), WeakReference(base.bitmap), documentId,
+                    renderGeneration + 1, pagePositionRevision, viewport, anchorPage, pageFraction)
+            } else currentAppearanceDiagram()?.copy(generation = renderGeneration + 1)
+        } else null
+        settings = value
+        bitmap = null
+        render(previous)
+    }
+
+    private fun render(appearanceFrame: AppearanceDiagramFrame? = null) {
         pausePageDetails()
+        slideRecovery.clear()
         attemptedDetails.clear()
+        failedDetails = emptyMap()
         pageDetails = emptyMap()
         renderGeneration++
+        appearanceDiagramFrame = appearanceFrame
         rendering.cancel()
-        pageImages = emptyMap()
+        if (slideDemandOwner != null) {
+            val colors = DocumentColors.palette(effectiveSettings)
+            if (!OfficeReaderFormat.PPTX.admits(effectiveSettings) ||
+                slideDemandColors != (colors.background to colors.foreground)) retireResidentSlide()
+        }
+        replacePageImages(emptyMap())
+        pageImageRecency = emptyList()
         attemptedPages.clear()
-        failedPages = emptySet()
+        failedBasePages = emptySet()
         syncPage()
         startPageRender()
     }
 
-    fun requestVisiblePages(range: IntRange, identity: Long = documentId) {
+    fun requestVisiblePages(range: IntRange = visiblePages, identity: Long = documentId) {
         if (identity != documentId) return
         val count = info?.pageCount ?: return
         if (range.isEmpty() || count == 0) return
         val first = range.first.coerceIn(0, count - 1)
         val next = first..range.last.coerceIn(first, minOf(count - 1, first + 253))
         if (visiblePages != next) {
-            pausePageDetails()
+            // Losing a neighbor can leave the same PDF refinement and fully sized visible bases.
+            val keepPdfDetail = detailing.running && next.first in visiblePages && next.last in visiblePages &&
+                detailRequests.isNotEmpty() && detailRequests.keys.all { it in next && pageImages[it]?.pdfSource != null } &&
+                pageBudget(next).let { budget -> !needsPage(page, budget) && next.none { needsPage(it, budget) } }
+            if (!keepPdfDetail) pausePageDetails()
             visiblePages = next
+            slideRecovery.keys.removeAll { it !in next }
             detailRequests = detailRequests.filterKeys { it in next }
-            attemptedDetails.clear()
+            failedDetails = failedDetails.filterKeys { it in next }
+            if (!keepPdfDetail) attemptedDetails.clear()
             pageDetails = pageDetails.filterKeys { it in next }
             attemptedPages.clear()
-            failedPages = failedPages.intersect(pageOrder().toSet())
+            failedBasePages = failedBasePages.intersect(pageOrder().toSet())
         }
         startPageRender()
+        pageOrder().take(2).filter { it in pageImages }.forEach { requestPageText(it, identity, explicit = false) }
+    }
+
+    private fun pendingVisiblePixels(): Boolean {
+        val order = pageOrder()
+        val budget = pageBudget()
+        val active = renderWork?.takeUnless { it.preview || it.signal.isCanceled }?.page
+        return order.any {
+            (it == page || it in visiblePages) && (it == active || it !in attemptedPages && needsPage(it, budget))
+        } || pendingVisibleDetail()
+    }
+
+    /** Visible pixels retire only optional metadata; an explicit selection keeps its place. */
+    private fun prioritizeVisiblePixels() {
+        selectionRequests.retainAll(explicitSelections)
+        val active = selectionPage
+        explicitSelections.retainAll(selectionRequests + listOfNotNull(active))
+        if (active != null && active !in explicitSelections) {
+            selecting.cancel()
+            selectionPage = null
+        }
+        if (!selecting.running && selectionRequests.isNotEmpty()) startPageTextRequests()
+    }
+
+    internal fun requestRenderedLabels(index: Int, identity: Long, request: RenderedLabelRequest) {
+        if (identity != documentId || index != 0 || !request.current() || info?.supportsRenderedLabels != true ||
+            !readerVisible || !foreground || exportBlocksReading || textMode) {
+            request.unavailable()
+            return
+        }
+        val base = pageImages[index]
+        val owner = if (base == null) null else current?.borrow()
+        if (base == null || owner == null) { request.unavailable(); return }
+        val appearance = effectiveSettings
+        val generation = renderGeneration
+        val width = base.bitmap.width
+        val height = base.bitmap.height
+        selecting.start { signal ->
+            var selected: Bitmap? = null
+            var published = false
+            try {
+                val job = requireNotNull(kotlinx.coroutines.currentCoroutineContext()[Job])
+                request.attachCancellation { signal.cancel(); job.cancel() }
+                signal.throwIfCanceled()
+                // Capture on the worker before its dispatcher can reject a cancelled delivery.
+                val labels = withContext(Dispatchers.IO) {
+                    renderLock.withLock {
+                        owner.session.renderPageWithLabels(index, width, appearance, signal)?.let { page ->
+                            selected = page.bitmap
+                            page.bitmap.prepareToDraw()
+                            page.labels
+                        }
+                    }
+                }
+                signal.throwIfCanceled()
+                val image = selected
+                if (image == null || labels == null || image.width != width || image.height != height ||
+                    image.allocationByteCount > base.bitmap.allocationByteCount || identity != documentId ||
+                    owner !== current || generation != renderGeneration || pageImages[index] !== base || !request.current()) return@start
+                val labeled = base.copy(bitmap = image, themeContext = null,
+                    themeContextRequired = false, renderedLabels = labels, fontUsage = null, wordBase = null, pdfSource = null,
+                    pdfSourceRequired = false, unscaledAuthoredPdf = false)
+                val retained = retainPageImages(pageImages + (index to labeled))
+                if (retained[index] !== labeled) return@start
+                pausePageDetails()
+                detailRequests = detailRequests - index
+                pageDetails = pageDetails - index
+                attemptedDetails.remove(index)
+                published = true
+                publishPageImages(retained)
+                syncPage()
+            } catch (failure: Exception) {
+                if (cancelled(failure, signal)) throw failure
+            } catch (_: OutOfMemoryError) {
+                // The ordinary image already on screen still belongs to the original request.
+            } finally {
+                try {
+                    request.detachCancellation()
+                    if (!published) { selected?.recycle(); request.unavailable() }
+                } finally { owner.release() }
+            }
+        }
+    }
+
+    /** Keep only a few page layouts; dragging a selection never reparses a document. */
+    internal fun requestPageText(index: Int, identity: Long = documentId, explicit: Boolean = true,
+        onFailure: (() -> Unit)? = null) {
+        if (identity != documentId || !readerVisible || !foreground || exportBlocksReading || textMode ||
+            info?.let { !it.supportsPageText || explicit && it.supportsPointSelection } == true ||
+            index !in 0 until (info?.pageCount ?: 0)) { onFailure?.invoke(); return }
+        if (index in pageText) return
+        if (!explicit && pendingVisiblePixels()) return
+        if (onFailure != null) selectionRequestFailures[index] = onFailure
+        if (explicit) { explicitSelections.add(index); prioritizeSelection() }
+        if (index in selectionFailures && !explicit || selectionPage == index) return
+        if (explicit) selectionFailures.remove(index)
+        selectionRequests.add(index)
+        selectionRequests.retainAll((pageOrder().take(3) + index).toSet())
+        while (selectionRequests.size > 3) selectionRequests.remove(selectionRequests.first())
+        // Bounded metadata eviction must not leave a gesture waiting for work no longer queued.
+        val discarded = selectionRequestFailures.keys.filter { it !in selectionRequests && it != selectionPage }
+            .mapNotNull { selectionRequestFailures.remove(it) }
+        explicitSelections.retainAll(selectionRequests + listOfNotNull(selectionPage))
+        // Detach the entire retired batch before callbacks can reconcile fonts or enqueue work.
+        discarded.forEach { it() }
+        if (identity == documentId && readerVisible && foreground && !exportBlocksReading && !textMode)
+            startPageTextRequests()
+    }
+
+    private fun startPageTextRequests() {
+        if (selecting.running || selectionRequests.isEmpty()) return
+        val owner = current?.borrow() ?: return
+        val version = documentId
+        selecting.start { signal ->
+            try {
+                while (selectionRequests.isNotEmpty()) {
+                    signal.throwIfCanceled()
+                    val requested = selectionRequests.first().also { selectionRequests.remove(it) }
+                    selectionPage = requested
+                    val geometry = slideGeometryRevision(requested)
+                    val base = publishedSlideBase(requested)
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            renderLock.withLock { readBoundPageText(owner.session, requested, base, signal) }
+                        } ?: PageText("", emptyList(), complete = false)
+                        signal.throwIfCanceled()
+                        if (version == documentId && current === owner && slideGeometryRevision(requested) == geometry) {
+                            val retained = LinkedHashMap<Int, PageText>()
+                            retained[requested] = result
+                            pageText.entries.forEach { if (retained.size < 3 && it.key != requested) retained[it.key] = it.value }
+                            pageText = retained
+                            finishPageTextRequest(requested, failed = false)
+                            finishExplicitSelection(requested, version)
+                        }
+                    } catch (failure: Exception) {
+                        if (cancelled(failure, signal)) throw failure
+                        if (version == documentId && current === owner && slideGeometryRevision(requested) == geometry) {
+                            selectionFailures.add(requested)
+                            selectionFailures.retainAll(pageOrder().toSet())
+                            if (finishExplicitSelection(requested, version)) notice = "Could not load text selection. Try again."
+                            finishPageTextRequest(requested, failed = true)
+                        }
+                    } catch (_: OutOfMemoryError) {
+                        if (!signal.isCanceled && version == documentId && current === owner && slideGeometryRevision(requested) == geometry) {
+                            selectionFailures.add(requested)
+                            selectionFailures.retainAll(pageOrder().toSet())
+                            val explicit = explicitSelections.isNotEmpty()
+                            if (explicitSelections.remove(requested)) notice = "Not enough memory for text selection."
+                            selectionRequests.clear()
+                            explicitSelections.clear()
+                            val failedRequests = selectionRequestFailures.values.toList()
+                            selectionRequestFailures.clear()
+                            failedRequests.forEach { it() }
+                            if (explicit) resumeAfterSelection(version)
+                        }
+                        break
+                    }
+                }
+            } finally {
+                if (!signal.isCanceled && version == documentId && current === owner) selectionPage = null
+                owner.release()
+            }
+        }
+    }
+
+    private fun finishPageTextRequest(index: Int, failed: Boolean) {
+        val notify = selectionRequestFailures.remove(index)
+        if (failed) notify?.invoke()
+    }
+
+    /** Interactive selection yields only optional pixels; visible work keeps its session ownership. */
+    private fun prioritizeSelection() {
+        selectionResume?.cancel(); selectionResume = null
+        if (sheetCovering) pauseSheets()
+        renderWork?.takeIf { it.preview || it.page != page && it.page !in visiblePages }?.let {
+            rendering.cancel()
+            attemptedPages.remove(it.page)
+        }
+    }
+
+    private fun selectionPreemptsPrefetch() = explicitSelections.isNotEmpty() ||
+        selectionSignals.isNotEmpty() || selectionResume?.isActive == true
+
+    private fun resumeAfterSelection(identity: Long) {
+        if (identity != documentId || !foreground || !readerVisible || exportBlocksReading ||
+            explicitSelections.isNotEmpty() || selectionSignals.isNotEmpty()) return
+        selectionResume?.cancel()
+        selectionResume = viewModelScope.launch {
+            delay(100) // Coalesce handle samples before restarting optional work.
+            selectionResume = null
+            if (identity == documentId && foreground && readerVisible && !exportBlocksReading) startPageRender()
+        }
+    }
+
+    private fun finishExplicitSelection(index: Int, identity: Long) =
+        explicitSelections.remove(index).also { if (it) resumeAfterSelection(identity) }
+
+    private fun pauseSelection(clear: Boolean = false) {
+        selectionResume?.cancel(); selectionResume = null
+        selectionSignals.forEach { it.cancel() }
+        textSearchSignals.forEach { it.cancel() }
+        selecting.cancel()
+        selectionPage = null
+        selectionRequests.clear()
+        selectionRequestFailures.clear()
+        explicitSelections.clear()
+        if (clear) { pageText = emptyMap(); selectionFailures.clear() }
+    }
+
+    internal suspend fun readNativePageSearch(index: Int, query: String, remaining: Int,
+        selected: app.smallthingz.alldoc.engine.NativePageMatchId?, identity: Long = documentId):
+        app.smallthingz.alldoc.engine.NativePageSearchResult? {
+        if (identity != documentId || info?.nativePageSearch != true || index !in 0 until (info?.pageCount ?: 0)) return null
+        return readSelection(identity, selectionPriority = false) { session, signal ->
+            session.searchPage(index, query, remaining, selected, signal)
+        }
+    }
+
+    internal suspend fun readPageSearchText(index: Int, identity: Long = documentId): PageText? {
+        if (identity != documentId || info?.supportsPageSearch != true || index !in 0 until (info?.pageCount ?: 0)) return null
+        val geometry = slideGeometryRevision(index)
+        val base = publishedSlideBase(index)
+        return readSelection(identity) { session, signal -> readBoundPageText(session, index, base, signal) }
+            .takeIf { slideGeometryRevision(index) == geometry }
+    }
+
+    /** Whole-file search owns immutable text I/O, not the visible page renderer's lock. */
+    internal suspend fun findWholeText(query: String, ordinal: Long, identity: Long = documentId): app.smallthingz.alldoc.engine.DocumentTextSearchResult? {
+        if (identity != documentId || info?.windowedText != true) return null
+        return readSelection(identity, serializeRender = false, selectionPriority = false) { session, signal ->
+            session.findText(query, ordinal, signal)
+        }
+    }
+
+    internal suspend fun selectPageText(index: Int, startX: Float, startY: Float, endX: Float, endY: Float,
+        identity: Long = documentId): PageTextSelection? {
+        val geometry = slideGeometryRevision(index)
+        val base = publishedSlideBase(index)
+        return readSelection(identity) { session, signal ->
+            if (base == null) session.selectPageText(index, startX, startY, endX, endY, signal)
+            else slideTextRenderer(session).selectPageText(base, startX, startY, endX, endY, signal)
+        }.takeIf { slideGeometryRevision(index) == geometry }
+    }
+
+    private fun publishedSlideBase(index: Int) = pageImages[index]?.wordBase?.takeIf {
+        it.full.stamp.format == OfficeReaderFormat.PPTX
+    }
+
+    private fun slideTextRenderer(session: DocumentSession): AdaptiveSlideTextRenderer =
+        (session as? DocumentFontPageRenderingSession)?.officeDisplayRenderer as? AdaptiveSlideTextRenderer
+            ?: throw java.io.IOException("Published Adaptive slide has no bound text renderer")
+
+    private fun readBoundPageText(session: DocumentSession, index: Int, base: WordReaderRetainedBase?,
+        signal: CancellationSignal): PageText? =
+        if (base == null) session.pageText(index, signal) else slideTextRenderer(session).pageText(base, signal)
+
+    internal suspend fun sheetSelectionText(range: SheetCellRange, identity: Long = documentId,
+        revision: Long = sheetSelectionRevision): String? {
+        if (revision != sheetSelectionRevision || range.sheet != sheetPosition.sheet) return null
+        return readSelection(identity, sheet = true) { session, signal -> session.sheetText(range, signal) }
+            .takeIf { revision == sheetSelectionRevision && range.sheet == sheetPosition.sheet }
+    }
+
+    /** Pure results only: the live UI decides whether its selection still owns the clipboard. */
+    private suspend fun <T> readSelection(identity: Long, sheet: Boolean = false, serializeRender: Boolean = true,
+        selectionPriority: Boolean = true, operation: (DocumentSession, CancellationSignal) -> T): T? {
+        if (identity != documentId || !readerVisible || !foreground || exportBlocksReading) return null
+        return suspendCancellableCoroutine { continuation ->
+            val owner = current?.borrow()
+            if (owner == null) { continuation.resume(null); return@suspendCancellableCoroutine }
+            val signal = CancellationSignal()
+            val signals = if (selectionPriority) selectionSignals else textSearchSignals
+            signals.add(signal)
+            if (selectionPriority) prioritizeSelection()
+            val pausedSheet = sheetPause
+            val job = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    pausedSheet?.await() // The old optional worker must retire before text can restart it.
+                    val result = withContext(Dispatchers.IO) {
+                        if (serializeRender) renderLock.withLock { operation(owner.session, signal) }
+                        else operation(owner.session, signal)
+                    }
+                    signal.throwIfCanceled()
+                    continuation.resume(result.takeIf { identity == documentId && current === owner && readerVisible && foreground && !exportBlocksReading })
+                } catch (failure: Exception) {
+                    continuation.resumeWithException(failure)
+                } catch (_: OutOfMemoryError) {
+                    continuation.resumeWithException(java.io.IOException("Not enough memory for text selection."))
+                } finally {
+                    signals.remove(signal)
+                    if (sheet && owner === current) {
+                        sheetResident = true
+                        if (!foreground || !readerVisible || !sheetMode) pauseSheets()
+                    }
+                    owner.release()
+                    if (selectionPriority) resumeAfterSelection(identity)
+                }
+            }
+            continuation.invokeOnCancellation { signal.cancel(); job.cancel() }
+        }
     }
 
     /** At most two viewport-sized patches; never a zoom-sized full-page allocation. */
     internal fun requestVisibleRegions(regions: Map<Int, PageRegion>, identity: Long = documentId) {
         if (identity != documentId) return
         val count = info?.pageCount ?: return
-        val next = regions.entries.asSequence().filter { it.key in 0 until count }
-            .take(2).associateTo(LinkedHashMap()) { it.key to it.value }
+        // Equal demand still wakes rendering. Reuse the owned map only while its pages remain valid.
+        val next = if (detailRequests == regions && detailRequests.keys.all { it in 0 until count }) {
+            detailRequests
+        } else {
+            regions.entries.asSequence().filter { it.key in 0 until count }
+                .take(2).associateTo(LinkedHashMap()) { it.key to it.value }
+        }
         if (next == detailRequests) { startPageRender(); return }
-        pausePageDetails()
+        val reusable = next.size == detailRequests.size && next.all { (index, region) ->
+            pageDetails[index]?.let { pageDetailCovers(it.region, region, next.size) } == true ||
+                detailRequests[index]?.let { pageDetailCovers(pageDetailHalo(it, next.size), region, next.size) } == true
+        }
+        if (!reusable) pausePageDetails()
         if (next.size != detailRequests.size) attemptedDetails.clear()
+        val contextRetryPages = if (detailRequests.keys.any { it !in next }) next.keys
+            else next.keys - detailRequests.keys
+        slideRecovery.entries.removeAll { next[it.key] != it.value }
         detailRequests = next
         attemptedDetails.entries.removeAll { next[it.key] != it.value }
+        failedDetails = failedDetails.filter { (index, region) -> next[index] == region }
         pageDetails = pageDetails.filter { (index, detail) ->
             index in next && detail.bitmap.allocationByteCount <= pageDetailBudget(next.size)
         }
-        next.keys.filter { pageImages[it]?.missingThemeContext == true }.forEach { attemptedPages.remove(it) }
+        // Panning over the same page does not retry a context that could not be admitted.
+        contextRetryPages.filter { pageImages[it]?.missingThemeContext == true }.forEach { attemptedPages.remove(it) }
         startPageRender()
     }
 
@@ -1267,44 +3056,63 @@ class ReaderModel internal constructor(application: Application, private val sup
         detailGeneration++
         detailing.cancel()
         if (clear) {
+            slideRecovery.clear()
             detailRequests = emptyMap()
             attemptedDetails.clear()
+            failedDetails = emptyMap()
             pageDetails = emptyMap()
         }
     }
 
     private fun startPageDetails() {
-        if (detailing.running || detailRequests.isEmpty() || zoomAnimationStart != null || exporting ||
+        if (detailing.running || detailRequests.isEmpty() || zoomAnimationStart != null || exportBlocksReading ||
             !foreground || !readerVisible || textMode || sheetMode || info?.continuous == true) return
-        if (visiblePages.any { it !in pageImages && it !in failedPages }) return
-        if (detailRequests.none { (index, region) -> pageImages[index]?.let { !it.missingThemeContext } == true && attemptedDetails[index] != region }) return
+        if (missingVisiblePage(page) || visiblePages.any(::missingVisiblePage)) return
+        if (!pendingVisibleDetail()) return
         val owner = current?.borrow() ?: return
         val identity = documentId
         val generation = detailGeneration
         val appearance = effectiveSettings
         detailing.start { signal ->
             try {
-                // Coalesce the layout callback and final gesture frame before entering a native engine.
-                delay(100)
+                // ReaderPages already coalesces gesture/layout changes before requesting regions.
                 while (identity == documentId && generation == detailGeneration) {
                     val request = detailRequests.entries.firstOrNull { (index, region) ->
-                        pageImages[index]?.let { !it.missingThemeContext } == true && attemptedDetails[index] != region
+                        needsDetail(index, region)
                     } ?: break
                     val index = request.key
                     val wanted = request.value
                     val upgrading = renderWork?.takeIf { it.page == index && !it.preview }
                     if (upgrading != null) {
                         // Await only this page's publication, not adjacent prefetch or the native lock.
-                        snapshotFlow { renderWork }.first { it !== upgrading }
+                        changes.map { renderWork }.first { it !== upgrading }
                         continue
                     }
                     val base = pageImages.getValue(index)
+                    val baseGeneration = renderGeneration
                     val context = base.themeContext
                     val budget = pageDetailBudget(detailRequests.size)
-                    val region = pageDetailRegion(wanted, detailRequests.size)
+                    val region = pageDetailHalo(wanted, detailRequests.size)
                     var result: Bitmap? = null
+                    var renderWarnings: List<String> = emptyList()
                     var superseded = false
+                    fun failed() {
+                        if (!signal.isCanceled && identity == documentId && generation == detailGeneration &&
+                            pageImages[index] === base && detailRequests[index] == wanted) {
+                            attemptedDetails[index] = wanted
+                            failedDetails = failedDetails + (index to wanted)
+                        }
+                    }
                     try {
+                        if (base.wordBase?.retained != null) {
+                            val display = (owner.session as? DocumentFontPageRenderingSession)?.officeDisplayRenderer
+                                ?: throw IllegalStateException("Retained slide owner unavailable")
+                            recordSlideDemand(display, appearance)
+                            signal.throwIfCanceled()
+                            if (!foreground || !readerVisible || textMode || exportBlocksReading ||
+                                generation != detailGeneration || current !== owner ||
+                                detailRequests[index] != wanted || index != page && index !in visiblePages) continue
+                        }
                         withContext(Dispatchers.IO) {
                             renderLock.withLock {
                                 signal.throwIfCanceled()
@@ -1312,12 +3120,18 @@ class ReaderModel internal constructor(application: Application, private val sup
                                     superseded = true
                                     return@withLock
                                 }
-                                result = owner.session.renderRegionWithContext(index, region, appearance, signal, context)
+                                result = if (base.pdfSource != null) {
+                                    checkNotNull(owner.session.pdfReaderDisplay).readerDetail(base.pdfSource, region, signal)
+                                } else if (base.wordBase != null) {
+                                    val display = checkNotNull((owner.session as DocumentFontPageRenderingSession).officeDisplayRenderer)
+                                    display.readerDetail(base.wordBase, region, signal)
+                                } else owner.session.renderRegionWithContext(index, region, appearance, signal, context)
                                 result?.let { image ->
                                     check(image.width == region.width && image.height == region.height)
                                     check(image.allocationByteCount.toLong() <= budget)
                                     signal.throwIfCanceled()
                                     image.prepareToDraw()
+                                    renderWarnings = owner.session.info.warnings
                                 }
                             }
                         }
@@ -1325,66 +3139,231 @@ class ReaderModel internal constructor(application: Application, private val sup
                         if (superseded) continue
                         // An upgrade begun after native work starts still cannot publish an old-policy patch.
                         if (identity == documentId && generation == detailGeneration &&
-                            detailRequests[index] == wanted && pageImages[index] === base) {
-                            attemptedDetails[index] = wanted
+                            detailRequests[index]?.let { pageDetailCovers(region, it, detailRequests.size) } == true && pageImages[index] === base) {
+                            if (base.pdfSource != null && result == null) {
+                                // The bounded PDF cache released this source. Keep the visible bitmap
+                                // while the normal base pass reacquires it for the requested detail.
+                                pageImages = pageImages + (index to base.copy(pdfSource = null))
+                                pageDetails = pageDetails - index
+                                attemptedPages.remove(index)
+                                attemptedDetails.remove(index)
+                                continue
+                            }
+                            slideRecovery.remove(index)
+                            attemptedDetails[index] = detailRequests.getValue(index)
+                            failedDetails = failedDetails - index
                             result?.let { image ->
-                                pageDetails = pageDetails.filterKeys { it in detailRequests } + (index to ReaderPageDetail(image, region))
-                                result = null // Compose may retain the preceding image through a frame.
+                                val nextInfo = info?.let { it.copy(warnings = (it.warnings + renderWarnings).distinct()) }
+                                val nextDetails = pageDetails.filterKeys { it in detailRequests } + (index to ReaderPageDetail(image, region))
+                                // Publication stores pixels before notifying observers; never recycle after it begins.
+                                result = null
+                                pageDetails = nextDetails
+                                info = nextInfo
                             }
                         }
+                    } catch (failure: RetainedSlideProcess.BaseUnavailable) {
+                        signal.throwIfCanceled()
+                        if (identity != documentId || generation != detailGeneration || current !== owner ||
+                            !foreground || !readerVisible || textMode || exportBlocksReading ||
+                            renderGeneration != baseGeneration || index != page && index !in visiblePages ||
+                            pageImages[index] !== base || detailRequests[index] != wanted) continue
+                        if (base.wordBase?.retained == null || slideRecovery[index] == wanted) {
+                            failed()
+                            continue
+                        }
+                        slideRecovery[index] = wanted
+                        pageDetails = pageDetails - index
+                        attemptedDetails.remove(index)
+                        attemptedPages.remove(index)
+                        // Keep the visible bitmap and its matching selection geometry until
+                        // normal full publication replaces both. No detail can use this base.
+                        replacePageImages(pageImages + (index to base.copy(slideBaseExpired = true)))
+                        break
                     } catch (failure: Exception) {
                         if (cancelled(failure, signal)) throw failure
-                        if (identity == documentId && generation == detailGeneration && pageImages[index] === base)
-                            attemptedDetails[index] = wanted
+                        failed()
                     } catch (_: OutOfMemoryError) {
-                        if (identity == documentId && generation == detailGeneration && pageImages[index] === base)
-                            attemptedDetails[index] = wanted
+                        failed()
                         break // The base page remains usable; do not retry this patch every frame.
                     } finally { result?.recycle() }
                 }
-            } finally { owner.release() }
+            } finally {
+                owner.release()
+                if (!signal.isCanceled && identity == documentId && generation == detailGeneration) {
+                    startPageRender()
+                    pageOrder().filter { it in pageImages }.take(2).forEach { requestPageText(it, identity, explicit = false) }
+                }
+            }
         }
     }
 
+    private fun needsDetail(index: Int, region: PageRegion) =
+        pageImages[index]?.let { !it.missingThemeContext &&
+            (it.wordBase?.retained == null || index == page || index in visiblePages) } == true && attemptedDetails[index] != region && failedDetails[index] != region &&
+            pageDetails[index]?.let { pageDetailCovers(it.region, region, detailRequests.size) } != true
+
+    private fun pendingVisibleDetail() = detailRequests.any { (index, region) -> needsDetail(index, region) }
+
     fun retryPage(index: Int, identity: Long = documentId) {
         if (identity != documentId || index !in failedPages) return
-        failedPages = failedPages - index
+        slideRecovery.remove(index)
+        failedBasePages = failedBasePages - index
+        failedDetails = failedDetails - index
         attemptedPages.remove(index)
+        attemptedDetails.remove(index)
         syncPage()
         startPageRender()
     }
 
     private fun pageOrder(): List<Int> {
         val count = info?.pageCount ?: return emptyList()
-        val adjacent = if (viewport.zoom <= 1f) listOf(visiblePages.last + 1, visiblePages.first - 1) else emptyList()
+        val slideDisplay = (current?.session as? DocumentFontPageRenderingSession)?.officeDisplayRenderer
+        val visibleSlideOnly = slideDisplay?.readerFormat == OfficeReaderFormat.PPTX &&
+            OfficeReaderFormat.PPTX.admits(effectiveSettings) &&
+            app.smallthingz.alldoc.render.DocRenderCore.packagedOfficeReaderAvailable
+        val adjacent = if (viewport.zoom <= 1f && !visibleSlideOnly) listOf(visiblePages.last + 1, visiblePages.first - 1) else emptyList()
         return (listOf(page) + visiblePages + adjacent)
             .asSequence().filter { it in 0 until count }.distinct().take(256).toList()
     }
 
-    private fun pageBudget(count: Int) = 48L * 1024 * 1024 / count.coerceAtLeast(1)
-    // Half-step tiers avoid restarting native work for every pinch delta. Zooming out reuses detail.
+    private val pageCacheBudget = 48L * 1024 * 1024
+
+    private fun pageBudget(range: IntRange = visiblePages): Long {
+        // Reserve the same adjacent capacity at both ends of a document.
+        val visibleCount = range.count() + if (page in range) 0 else 1
+        val slots = visibleCount + if (viewport.zoom <= 1f) 2 else 0
+        return pageCacheBudget / slots.coerceAtMost(info?.pageCount ?: slots).coerceAtLeast(1)
+    }
+
+    private fun retainPageImages(
+        candidates: Map<Int, ReaderPageImage>,
+        order: List<Int> = pageOrder(),
+    ): Map<Int, ReaderPageImage> {
+        val visible = order.filter { it == page || it in visiblePages }
+        val detailPages = visible.filter { it in detailRequests }
+        val contextPages = (detailPages + order).distinct().take(2)
+        val visibleBases = visible.mapNotNull { candidates[it] }
+        val prefetchBytes = order.sumOf { if (it in visible) 0L else candidates[it]?.retainedBytes ?: 0L }
+        var contextBudget = pageCacheBudget - visibleBases.sumOf { it.retainedBytes }
+        val retainedContexts = HashSet<Int>()
+        for (index in contextPages) {
+            val context = candidates[index]?.themeContext ?: continue
+            val required = index in detailPages
+            val available = if (required) contextBudget else contextBudget - prefetchBytes
+            // The helper can retain the first image over budget. Keep its requested context
+            // with it when this would only displace speculative pages.
+            if (context.byteCount <= available || required && index == page && visibleBases.size == 1) {
+                retainedContexts.add(index)
+                contextBudget -= context.byteCount
+            }
+        }
+        return retainCachedPages(order, visible, candidates, pageImageRecency, pageCacheBudget,
+            retainedBytes = { it.retainedBytes + (it.themeContext?.byteCount ?: 0L) },
+            prepare = { index, candidate ->
+                if (candidate.themeContext == null || index in retainedContexts) candidate
+                else candidate.copy(themeContext = null)
+            })
+    }
+
+    private fun retainCurrentPageImages(order: List<Int>) {
+        val images = pageImages
+        val recency = pageImageRecency
+        val previous = pageRetentionDecision
+        if (previous != null && previous.images.get() === images && previous.recency === recency &&
+            previous.document == documentId && previous.page == page && previous.visible == visiblePages &&
+            previous.order == order && previous.details === detailRequests) return
+        pageRetentionDecision = null
+        val retained = retainPageImages(images, order)
+        // Memoize only a fixed point, before any notifying publication. A changed result
+        // follows the original path and is evaluated again on the next wake. Map equality
+        // alone is insufficient: viewing recency has its own ordered representation.
+        if (retained == images && retained.keys.toList() == recency) {
+            pageRetentionDecision = PageRetentionDecision(WeakReference(images), recency,
+                documentId, page, visiblePages, order, detailRequests)
+        } else {
+            publishPageImages(retained)
+        }
+    }
+
+    private fun publishPageImages(retained: Map<Int, ReaderPageImage>) {
+        pageImageRecency = retained.keys.toList()
+        replacePageImages(retained)
+    }
+
+    private fun replacePageImages(retained: Map<Int, ReaderPageImage>) {
+        val changed = (pageImages.keys + retained.keys).filter { index ->
+            val old = publishedSlideBase(index)
+            val next = retained[index]?.wordBase?.takeIf { it.full.stamp.format == OfficeReaderFormat.PPTX }
+            old !== next
+        }
+        pageImages = retained
+        if (changed.isNotEmpty()) {
+            slideGeometryRevisions = slideGeometryRevisions + changed.associateWith { slideGeometryRevision(it) + 1 }
+            pageText = pageText - changed
+            selectionFailures.removeAll(changed.toSet())
+            // An in-flight request for this page can only publish against its captured base.
+            selectionPage?.takeIf { it in changed }?.let { selectionRequests.add(it) }
+        }
+    }
+
+    private fun missingVisiblePage(index: Int) = index !in pageImages && index !in failedBasePages
+
+    private fun nextPage(order: List<Int>, budget: Long): Int? =
+        order.firstOrNull { (it == page || it in visiblePages) && missingVisiblePage(it) && it !in attemptedPages }
+            ?: order.firstOrNull { it !in attemptedPages && needsPage(it, budget) }
+
+    // Half-step tiers avoid restarting native work for every pinch delta.
     private fun renderScale(pose: ViewportState) = kotlin.math.ceil(pose.zoom.coerceAtLeast(1f) * 2f) / 2f
+    private fun rasterTargetChanged(before: ViewportState, after: ViewportState) =
+        renderScale(before) != renderScale(after) || before.rotation % 2 != after.rotation % 2 ||
+            (before.zoom == 1f) != (after.zoom == 1f) &&
+                ((current?.session as? DocumentFontPageRenderingSession)?.wordFitRenderer != null ||
+                    current?.session?.fittedPageRasterWidthLimit != null)
     private fun renderWidth(aspect: Float, budget: Long, baseWidth: Int = renderWidth,
         pose: ViewportState = viewport, crop: RectF? = null) =
         pageRenderWidth(baseWidth, renderScale(pose), aspect, pose.rotation % 2 != 0, budget,
             crop?.width() ?: 1f, crop?.height() ?: 1f)
 
     private fun needsPage(index: Int, budget: Long): Boolean {
-        if (index in failedPages) return false
+        if (index in failedBasePages) return false
         val image = pageImages[index] ?: return true
         if (image.missingThemeContext && index in detailRequests) return true
+        val fitMatches = if (viewport.zoom == 1f && (current?.session as? DocumentFontPageRenderingSession)?.wordFitRenderer != null)
+            image.wordFit?.matches(renderWidth, viewport.rotation % 2 != 0, budget) == true
+        else cappedPageFitMatches(current?.session?.fittedPageRasterWidthLimit, viewport.zoom,
+            image.renderedLabels != null, image.bitmap.width) {
+            pageAspects[index]?.let { renderWidth(it, budget) }
+        }
         val bytes = image.bitmap.allocationByteCount
-        return bytes > budget || bytes < budget * .7 &&
-            image.renderWidth < renderWidth(image.bitmap.height.toFloat() / image.bitmap.width, budget, crop = image.crop) * .8
+        val needsRaster = needsPageRaster(bytes, budget, image.renderWidth, fitMatches) {
+            renderWidth(image.bitmap.height.toFloat() / image.bitmap.width, budget, crop = image.crop)
+        }
+        if (!needsRaster || bytes > budget || fitMatches != null || !image.unscaledAuthoredPdf ||
+            hideMargins || effectiveSettings.mode != ReadingMode.ORIGINAL)
+            return needsRaster
+        // Larger nominal widths can resolve to the same PDF allocation and transform.
+        return current?.session?.pdfReaderDisplay?.matchesCachedAuthoredRaster(index, image.bitmap) { aspect ->
+            renderWidth(aspect, budget)
+        } != true
     }
 
     private fun syncPage() {
         bitmap = pageImages[page]?.bitmap
-        pageLoading = foreground && readerVisible && !sheetMode && !textMode && info?.continuous != true && renderWidth > 0 && info != null && bitmap == null && page !in failedPages
+        pageLoading = foreground && readerVisible && !sheetMode && !textMode && info?.continuous != true && renderWidth > 0 && info != null && bitmap == null && page !in failedBasePages
+    }
+
+    // The view also holds the motion flag during ordinary drags and flings. An
+    // uncached visible page must not wait for stable pan/coast to end. A changing
+    // zoom or rotation must still wait. Keep upgrades,
+    // neighbours, covers and detail deferred, and never admit an intermediate zoom tier.
+    private fun missingPageDuringStableMotion(index: Int?): Boolean {
+        val start = zoomAnimationStart ?: return false
+        return start.zoom == viewport.zoom && start.rotation == viewport.rotation &&
+            index != null && (index == page || index in visiblePages) && missingVisiblePage(index)
     }
 
     private fun startPageRender() {
-        startPageDetails()
+        if (pendingVisiblePixels()) prioritizeVisiblePixels()
         if (info?.supportsSheets == true && info?.pageCount == 0 && horizontalPages && !textMode) {
             if (foreground && readerVisible) choosePageView(true)
             return
@@ -1392,20 +3371,46 @@ class ReaderModel internal constructor(application: Application, private val sup
         if (sheetMode) { pageLoading = false; startSheetRender(); return }
         if (sheetResident || sheetRendering.running) pauseSheets()
         val order = pageOrder()
-        if (pageImages.keys.any { it !in order }) pageImages = pageImages.filterKeys { it in order }
-        syncPage()
-        val budget = pageBudget(order.size)
-        val pendingPage = order.firstOrNull { needsPage(it, budget) && it !in attemptedPages }
-        renderWork?.let { work ->
-            if (work.page !in order || pendingPage != null &&
-                (pendingPage == page || pendingPage in visiblePages) &&
-                (work.preview || work.page != page && work.page !in visiblePages)) {
-                rendering.cancel()
-                attemptedPages.remove(work.page)
+        if (foreground && readerVisible) {
+            if (pageImages.isEmpty()) {
+                pageRetentionDecision = null
+                pageImageRecency = emptyList()
+            } else {
+                retainCurrentPageImages(order)
             }
         }
-        if (rendering.running || zoomAnimationStart != null || exporting || !foreground || !readerVisible || textMode || info?.continuous == true || renderWidth == 0) return
-        if (pendingPage == null && (previewSaved || documentHash == null || pageImages[page] == null)) return
+        syncPage()
+        // A viewport change can leave only adjacent prefetch running.
+        recheckDeferredMetadata()
+        val pendingPage = nextPage(order, pageBudget())
+        val missingCurrent = pendingPage == page && missingVisiblePage(page)
+        val visibleWork = pendingPage != null && (pendingPage == page || pendingPage in visiblePages)
+        val missingVisible = visibleWork && pendingPage?.let(::missingVisiblePage) == true
+        val visibleDetail = pendingVisibleDetail()
+        renderWork?.let { work ->
+            val optional = work.preview || work.page != page && work.page !in visiblePages
+            // A retained base is already drawable. Yield its upgrade to any blank visible
+            // page, while preserving first-raster work for the existing visible window.
+            val upgradeDelaysVisible = missingVisible && work.page != pendingPage && work.page in pageImages
+            if (work.page !in order || optional && (visibleWork || visibleDetail) ||
+                missingCurrent && work.page != page || upgradeDelaysVisible) {
+                rendering.cancel()
+                if (!work.preview) attemptedPages.remove(work.page)
+            }
+        }
+        if (missingCurrent && detailing.running) pausePageDetails()
+        startPageDetails()
+        if (rendering.running || zoomAnimationStart != null && !missingPageDuringStableMotion(pendingPage) ||
+            exportBlocksReading || !foreground || !readerVisible || textMode || info?.continuous == true || renderWidth == 0) return
+        if ((pendingPage == null || pendingPage !in visiblePages && pendingPage != page) &&
+            (visibleDetail || selectionPreemptsPrefetch())) return
+        fun coverDue(): Boolean {
+            if (previewSaved || documentHash == null || pageImages[page] == null) return false
+            if (pageImages.values.none { it.wordBase?.retained != null } || slideCoverIdle) return true
+            scheduleSlideCover()
+            return false
+        }
+        if (pendingPage == null && !coverDue()) return
         val owner = current?.borrow() ?: return
         val version = documentId
         val generation = renderGeneration
@@ -1413,26 +3418,60 @@ class ReaderModel internal constructor(application: Application, private val sup
         val cropMargins = hideMargins
         val baseWidth = renderWidth
         val pose = viewport
+        val renderer = owner.session as? DocumentFontPageRenderingSession
+        val drawSemanticPage = !cropMargins && renderer == null &&
+            owner.session.rendersPageAppearanceDirectly
+        val officeDisplay = renderer?.officeDisplayRenderer
+        val pdf = owner.session.pdfReaderDisplay
+        val pdfDisplay = pdf?.takeIf { appearance.mode != ReadingMode.ORIGINAL }
+        val authoredPdf = pdf?.takeIf { appearance.mode == ReadingMode.ORIGINAL && !cropMargins &&
+            renderer == null && !drawSemanticPage }
+        val pdfPalette = pdfDisplay?.let { app.smallthingz.alldoc.theme.DocumentColors.palette(appearance) }
+        val pdfRoughness = pdfPaperRoughness(appearance)
+        val themedOffice = officeDisplay?.readerFormat?.admits(appearance) == true &&
+            app.smallthingz.alldoc.render.DocRenderCore.packagedOfficeReaderAvailable
+        val fitRenderer = if (pose.zoom == 1f) renderer?.wordFitRenderer else null
         syncPage()
         rendering.start { signal ->
             try {
-                while (version == documentId && generation == renderGeneration && foreground && readerVisible && !textMode && !exporting && zoomAnimationStart == null) {
+                // A synchronous cancellation callback can supersede this startup.
+                signal.throwIfCanceled()
+                var prefetchExhausted = false
+                while (version == documentId && generation == renderGeneration && foreground && readerVisible && !textMode && !exportBlocksReading) {
                     val wanted = pageOrder()
-                    val budget = pageBudget(wanted.size)
-                    val next = wanted.firstOrNull { needsPage(it, budget) && it !in attemptedPages }
-                    // Finish visible pages first; save their cover before adjacent prefetch can evict them.
-                    val previewHash = documentHash.takeIf { !previewSaved && pageImages[page] != null &&
-                        (next == null || next != page && next !in visiblePages) }
+                    val budget = pageBudget()
+                    val next = nextPage(wanted, budget)
+                    if (zoomAnimationStart != null && !missingPageDuringStableMotion(next)) break
+                    // After adjacent OOM, stop allocating bases. A newly missing visible
+                    // page must not be bypassed by the optional cover fallback either.
+                    if (prefetchExhausted && (pageImages[page] == null || visiblePages.any { it !in pageImages } ||
+                            next != null && (next == page || next in visiblePages))) break
+                    if ((next == null || next !in visiblePages && next != page) &&
+                        (pendingVisibleDetail() || selectionPreemptsPrefetch())) break
+                    // Ready the visible pages and their bounded neighbors before optional cover work.
+                    // The cover renders from the session; it does not borrow an evictable base bitmap.
+                    val previewHash = documentHash.takeIf { (next == null || prefetchExhausted) && coverDue() }
                     if (previewHash != null) {
                         val index = page
                         renderWork = RenderWork(index, signal, preview = true)
                         try {
                             withContext(Dispatchers.IO) {
-                                renderLock.withLock {
-                                    val preview = DocumentPreviews.nativePage(owner.session, index, signal)
-                                    try { previews.savePage(previewHash, preview, android.graphics.Color.TRANSPARENT, owner.session.rasterRegions(index, signal)) }
-                                    finally { preview.recycle() }
+                                val (preview, key, dependency) = renderLock.withLock {
+                                    signal.throwIfCanceled()
+                                    val cover = DocumentPreviews.nativePageCover(owner.session, index, signal)
+                                    try {
+                                        val key = DocumentPreviews.key(previewHash, owner.session.info.mimeType, owner.fontGeneration)
+                                        Triple(cover, key, PreviewFontDependency.from(owner.session))
+                                    } catch (failure: Throwable) {
+                                        cover.recycle()
+                                        throw failure
+                                    }
                                 }
+                                try {
+                                    signal.throwIfCanceled()
+                                    previews.savePage(key, preview.image, android.graphics.Color.TRANSPARENT,
+                                        preview.regions, preview.shadow, fontDependency = dependency)
+                                } finally { preview.recycle() }
                             }
                         } catch (_: OutOfMemoryError) { /* Thumbnail is optional. */ }
                         catch (failure: Exception) { if (cancelled(failure, signal)) throw failure }
@@ -1441,126 +3480,292 @@ class ReaderModel internal constructor(application: Application, private val sup
                         if (renderWork?.signal === signal) renderWork = null
                         continue
                     }
-                    val index = next ?: break
+                    val index = next?.takeUnless { prefetchExhausted } ?: break
+                    val motionBase = zoomAnimationStart != null
                     attemptedPages.add(index)
                     renderWork = RenderWork(index, signal)
                     var result: Bitmap? = null
                     var themeContext: RegionThemeContext? = null
+                    var renderWarnings: List<String> = emptyList()
+                    var renderedFontUsage: DocumentFontUsage? = null
+                    var wordBase: app.smallthingz.alldoc.render.WordReaderRetainedBase? = null
+                    var pdfSource: PdfReaderSource? = null
                     val previousImage = pageImages[index]
                     var crop = if (cropMargins) previousImage?.crop else null
                     val discoverCrop = cropMargins && previousImage == null
                     var requestedWidth = 1
+                    var rasterResampled = false
+                    var authoredBase: Bitmap? = null
+                    val singleLeasePdf = authoredPdf?.takeIf {
+                        index !in pageAspects && (index == page && pageImages.isEmpty() ||
+                            pose.zoom == 1f && previousImage == null && index != page && index !in visiblePages)
+                    }
                     try {
-                        val aspect = withContext(Dispatchers.IO) {
-                            renderLock.withLock { owner.session.pageAspect(index, signal) }
+                        if (themedOffice && officeDisplay?.readerFormat == OfficeReaderFormat.PPTX) {
+                            if (index != page && index !in visiblePages) continue
+                            recordSlideDemand(officeDisplay, appearance)
+                            signal.throwIfCanceled()
+                            if (!foreground || !readerVisible || textMode || exportBlocksReading ||
+                                generation != renderGeneration || current !== owner ||
+                                index != page && index !in visiblePages) continue
+                        }
+                        // PDF layout geometry survives raster eviction and width/appearance upgrades.
+                        // Cropped layout aspects are not source geometry; keep their normal query path.
+                        val retainedPdfAspect = if (pdf != null && !cropMargins) pageAspects[index] else null
+                        val aspect = retainedPdfAspect ?: traceFirstOpenOperation("AllDoc.page.aspect.dispatch.wall") {
+                            withContext(Dispatchers.IO) {
+                                traceFirstOpenOperation("AllDoc.page.aspect.worker.wall") {
+                                    renderLock.withLock {
+                                        traceFirstOpenStage("AllDoc.page.aspect.locked") {
+                                            signal.throwIfCanceled()
+                                            if (singleLeasePdf != null) {
+                                                var measured: Float? = null
+                                                authoredBase = traceReaderStage("AllDoc.page.raster") {
+                                                    singleLeasePdf.renderAuthoredPage(index, signal) { pageAspect ->
+                                                        measured = pageAspect
+                                                        renderWidth(pageAspect, budget, baseWidth, pose).also { requestedWidth = it }
+                                                    }
+                                                }
+                                                if (authoredBase != null) return@withLock checkNotNull(measured)
+                                            }
+                                            fitRenderer?.fitPageAspect(index, signal) ?: owner.session.pageAspect(index, signal)
+                                        }
+                                    }
+                                }
+                            }
                         }
                         signal.throwIfCanceled()
                         if (generation != renderGeneration || version != documentId) break
                         if (!cropMargins || index !in pageAspects) rememberAspect(index, aspect)
-                        withContext(Dispatchers.IO) {
-                            renderLock.withLock {
-                                fun original(width: Int): Bitmap {
-                                    signal.throwIfCanceled()
-                                    requestedWidth = width
-                                    val image = owner.session.renderPage(index, width, ThemeSettings(ReadingMode.ORIGINAL), signal)
-                                    try {
-                                        if (image.allocationByteCount <= budget) return image
-                                        val scale = kotlin.math.sqrt(budget.toDouble() / image.allocationByteCount) * .99
-                                        val reduced = Bitmap.createScaledBitmap(image,
-                                            (image.width * scale).toInt().coerceAtLeast(1),
-                                            (image.height * scale).toInt().coerceAtLeast(1), true)
-                                        if (reduced !== image) image.recycle()
-                                        requestedWidth = (requestedWidth * scale).toInt().coerceAtLeast(1)
-                                        return reduced
-                                    } catch (failure: Throwable) { image.recycle(); throw failure }
-                                }
-                                val target = renderWidth(aspect, budget, baseWidth, pose, crop)
-                                var image = original(if (discoverCrop) pageMarginProbeWidth(target, aspect) else target)
-                                try {
-                                    if (discoverCrop) {
-                                        crop = detectPageMargins(image, signal)
-                                        val detail = renderWidth(aspect, budget, baseWidth, pose, crop)
-                                        if (requestedWidth < detail * .8) {
-                                            // One upgrade, before theming; keep the normalized probe crop at every detail tier.
-                                            image.recycle()
-                                            image = original(detail)
+                        traceFirstOpenOperation("AllDoc.page.base.dispatch.wall") {
+                            withContext(Dispatchers.IO) {
+                                traceFirstOpenOperation("AllDoc.page.base.worker.wall") {
+                                    renderLock.withLock {
+                                        traceFirstOpenStage("AllDoc.page.base.locked") {
+                                            var pdfMarginProbe: PdfMarginProbe? = null
+                                            fun raster(width: Int, authoredProbe: Boolean = false,
+                                                reuseProbe: PdfMarginProbe? = null): Bitmap {
+                                                signal.throwIfCanceled()
+                                                requestedWidth = width
+                                                val image = authoredBase?.also { authoredBase = null } ?: traceReaderStage("AllDoc.page.raster") {
+                                                    if (authoredProbe && renderer == null && pdfPalette != null) {
+                                                        val probe = pdfDisplay?.renderAuthoredMarginProbe(index, width, signal)
+                                                        pdfMarginProbe = probe
+                                                        if (probe != null) return@traceReaderStage probe.bitmap
+                                                    }
+                                                    if (pdfDisplay != null && pdfPalette != null && !authoredProbe) {
+                                                        val rendered = if (reuseProbe == null) {
+                                                            pdfDisplay.readerBase(index, width, pdfPalette.background, pdfPalette.foreground,
+                                                                signal, pdfRoughness)
+                                                        } else pdfDisplay.readerBaseFromMarginProbe(index, width, pdfPalette.background,
+                                                            pdfPalette.foreground, reuseProbe, signal, pdfRoughness)
+                                                        pdfSource = rendered.source
+                                                        rendered.bitmap
+                                                    } else if (drawSemanticPage) owner.session.renderPage(index, width, appearance, signal)
+                                                    else if (renderer == null) owner.session.renderDiagramSourceBeforeTheme(index, width, appearance, signal)
+                                                        ?: owner.session.renderPage(index, width, ThemeSettings(ReadingMode.ORIGINAL), signal)
+                                                    else {
+                                                        val settings = ThemeSettings(ReadingMode.ORIGINAL)
+                                                        val rendered = if (themedOffice && !authoredProbe)
+                                                            requireNotNull(officeDisplay).readerBase(index, width, appearance, generation,
+                                                                fitRenderer != null, signal)
+                                                        else fitRenderer?.renderFitPage(index, width, settings, signal)
+                                                            ?: renderer.renderPageWithFontUsage(index, width, settings, signal)
+                                                        wordBase = rendered.wordBase
+                                                        renderedFontUsage = rendered.fontUsage?.takeIf {
+                                                            it.page == index && it.generation == owner.fontGeneration
+                                                        }
+                                                        rendered.bitmap
+                                                    }
+                                                }
+                                                try {
+                                                    if (image.allocationByteCount <= budget) return image
+                                                    val scale = kotlin.math.sqrt(budget.toDouble() / image.allocationByteCount) * .99
+                                                    val reduced = Bitmap.createScaledBitmap(image,
+                                                        (image.width * scale).toInt().coerceAtLeast(1),
+                                                        (image.height * scale).toInt().coerceAtLeast(1), true)
+                                                    if (reduced !== image) {
+                                                        image.recycle()
+                                                        rasterResampled = true
+                                                    }
+                                                    requestedWidth = (requestedWidth * scale).toInt().coerceAtLeast(1)
+                                                    return reduced
+                                                } catch (failure: Throwable) { image.recycle(); throw failure }
+                                            }
+                                            val target = if (authoredBase != null) requestedWidth
+                                                else renderWidth(aspect, budget, baseWidth, pose, crop)
+                                            val firstWidth = if (discoverCrop) pageMarginProbeWidth(target, aspect) else target
+                                            var image = raster(firstWidth, authoredProbe = discoverCrop)
+                                            try {
+                                                if (discoverCrop) {
+                                                    crop = detectPageMargins(image, signal)
+                                                    val detail = renderWidth(aspect, budget, baseWidth, pose, crop)
+                                                    // A fitted Word page uses its final crop width even when the probe is close.
+                                                    val replaceProbe = if (fitRenderer != null) firstWidth != detail else requestedWidth < detail * .8
+                                                    if (replaceProbe || themedOffice || pdfDisplay != null) {
+                                                        val reuseProbe = pdfMarginProbe?.takeIf {
+                                                            !rasterResampled && firstWidth == detail && it.bitmap === image
+                                                        }
+                                                        if (reuseProbe == null) image.recycle()
+                                                        image = raster(detail, reuseProbe = reuseProbe)
+                                                    }
+                                                }
+                                            } catch (failure: Throwable) { if (!image.isRecycled) image.recycle(); throw failure }
+                                            result = if (pdfSource != null || drawSemanticPage && !rasterResampled) image else {
+                                                try { owner.session.themePage(index, image, appearance, signal) }
+                                                catch (failure: Throwable) { if (!image.isRecycled) image.recycle(); throw failure }
+                                            }
+                                            signal.throwIfCanceled()
+                                            themeContext = owner.session.pageThemeContext(index, appearance, signal)
+                                            renderWarnings = owner.session.info.warnings
                                         }
                                     }
-                                } catch (failure: Throwable) { image.recycle(); throw failure }
-                                result = try { owner.session.themePage(index, image, appearance, signal) }
-                                catch (failure: Throwable) { if (!image.isRecycled) image.recycle(); throw failure }
-                                themeContext = owner.session.pageThemeContext(index, appearance, signal)
+                                    signal.throwIfCanceled()
+                                    requireNotNull(result).prepareToDraw()
+                                }
                             }
-                            signal.throwIfCanceled()
-                            requireNotNull(result).prepareToDraw()
                         }
                         signal.throwIfCanceled()
-                        if (version == documentId && generation == renderGeneration && index in pageOrder()) {
+                        // A label request can publish its matching bitmap while an ordinary fit is rendering.
+                        if (pose.zoom == 1f && owner.session.fittedPageRasterWidthLimit != null &&
+                            previousImage?.renderedLabels == null && pageImages[index]?.renderedLabels != null) continue
+                        if (version != documentId || current !== owner || generation != renderGeneration) continue
+                        if (motionBase && rasterTargetChanged(pose, viewport)) {
+                            // A subsequent pinch owns a different target. Recycle this unpublished
+                            // fit raster and let settlement render the final tier.
+                            attemptedPages.remove(index)
+                            continue
+                        }
+                        val publicationOrder = pageOrder()
+                        if (index in publicationOrder) {
                             val image = requireNotNull(result)
                             val bounds = crop
-                            rememberAspect(index, image.height.toFloat() / image.width * (bounds?.height() ?: 1f) / (bounds?.width() ?: 1f))
-                            val candidates = pageImages + (index to ReaderPageImage(image, crop, requestedWidth, themeContext))
-                            val contextPages = (detailRequests.keys + pageOrder()).distinct().take(2)
-                            if (previousImage?.themeContext !== themeContext) {
+                            // Bitmap dimensions are rounded at each raster resolution. Using them
+                            // for layout moves the page whenever an asynchronous upgrade arrives.
+                            rememberAspect(index, pageDisplayAspect(aspect, bounds?.width() ?: 1f, bounds?.height() ?: 1f))
+                            val candidates = pageImages + (index to ReaderPageImage(image, crop, requestedWidth, themeContext,
+                                fontUsage = renderedFontUsage, wordBase = wordBase, pdfSource = pdfSource,
+                                wordFit = if (fitRenderer != null) WordPageFit(baseWidth, pose.rotation % 2 != 0, budget) else null,
+                                unscaledAuthoredPdf = authoredPdf != null && !rasterResampled))
+                            val retained = retainPageImages(candidates, publicationOrder)
+                            // A fit PDF neighbour is optional. Keep one recent drawable page
+                            // outside the current window and its lookahead for a reverse visit.
+                            val recentOutsideOrder = if (pdf != null && viewport.zoom == 1f &&
+                                index != page && index !in visiblePages) {
+                                pageImageRecency.firstOrNull { it !in publicationOrder && it in pageImages }
+                            } else null
+                            if (index !in retained || recentOutsideOrder != null && recentOutsideOrder !in retained ||
+                                previousImage != null && pageImages.keys.any {
+                                    (it == page || it in visiblePages) && it !in retained
+                                }) {
+                                // Admission backoff must not leave a blank visible page looking busy.
+                                // Keep the attempt guard; the existing per-page Retry owns another try.
+                                if (index !in pageImages && (index == page || index in visiblePages)) {
+                                    failedBasePages = failedBasePages + index
+                                    syncPage()
+                                }
+                                continue
+                            }
+                            if (index in failedDetails) {
+                                failedDetails = failedDetails - index
+                                attemptedDetails.remove(index)
+                            }
+                            if (previousImage?.themeContext !== retained[index]?.themeContext ||
+                                previousImage?.wordBase !== retained[index]?.wordBase ||
+                                previousImage?.pdfSource !== retained[index]?.pdfSource) {
                                 pageDetails = pageDetails - index
                                 attemptedDetails.remove(index)
                             }
-                            var bytes = 0L
-                            val retained = LinkedHashMap<Int, ReaderPageImage>()
-                            for (key in pageOrder()) candidates[key]?.let { candidate ->
-                                val size = candidate.bitmap.allocationByteCount.toLong()
-                                if (retained.isEmpty() || bytes + size <= 48L * 1024 * 1024) {
-                                    retained[key] = if (key in contextPages) candidate else candidate.copy(themeContext = null)
-                                    bytes += size
-                                }
-                            }
-                            if (index in retained) result = null // Published images are released by GC after Compose drops them.
-                            pageImages = retained
+                            info = info?.let { it.copy(warnings = (it.warnings + renderWarnings).distinct()) }
+                            result = null // Published pixels may still be borrowed by the native view.
+                            publishPageImages(retained)
+                            requestPageText(index, version, explicit = false)
                             startPageDetails()
                             syncPage()
                             discoverMetadata()
+                            if (current === owner) requestDocumentFontUsage()
                         }
                     } catch (_: OutOfMemoryError) {
-                        if (!signal.isCanceled && version == documentId && generation == renderGeneration) {
-                            failedPages = failedPages + index
-                            if (index == page) error = "Not enough memory."
+                        if (!signal.isCanceled && version == documentId && generation == renderGeneration &&
+                            current === owner && index in pageOrder()) {
+                            failedBasePages = failedBasePages + index
+                            if (index == page && index !in pageImages) error = "Not enough memory."
                             syncPage()
+                            if (index != page && index !in visiblePages) {
+                                // The small cover used to precede prefetch. Still allow its one
+                                // optional attempt after adjacent OOM, without another base allocation.
+                                prefetchExhausted = true
+                                continue
+                            }
                         }
                         break
                     } catch (failure: Exception) {
                         if (cancelled(failure, signal)) throw failure
-                        failedPages = failedPages + index
-                        if (index == page) error = message(failure)
+                        val previousErrorRevision = errorRevision
+                        val presentation = if (index == page && index !in pageImages && owner.session.info.fidelity == "DIAGRAM") {
+                            withContext(Dispatchers.Default) {
+                                ErrorPresentation("Could not render this diagram.", failure.stackTraceToString())
+                            }
+                        } else null
+                        if (signal.isCanceled || version != documentId || generation != renderGeneration ||
+                            current !== owner || !foreground || !readerVisible || textMode ||
+                            exportBlocksReading) break
+                        if (zoomAnimationStart != null && !missingPageDuringStableMotion(index)) {
+                            // Reconsider this suppressed failure once the zoom settles. A fit-motion
+                            // first raster uses ordinary failure/Retry ownership instead of retry churn.
+                            attemptedPages.remove(index)
+                            break
+                        }
+                        if (index !in pageOrder()) continue
+                        failedBasePages = failedBasePages + index
+                        if (index == page && index !in pageImages && errorRevision == previousErrorRevision) {
+                            if (presentation == null) error = message(failure) else showError(presentation)
+                        }
                         syncPage()
                     } finally {
+                        authoredBase?.recycle()
                         result?.recycle()
                         if (renderWork?.signal === signal) renderWork = null
+                        // Reconsider a failed or backed-off visible base before optional work.
+                        if (!signal.isCanceled && version == documentId && generation == renderGeneration && current === owner)
+                            recheckDeferredMetadata()
                     }
                 }
             } finally {
                 if (renderWork?.signal === signal) renderWork = null
                 owner.release()
-                startPageDetails()
+                if (!signal.isCanceled || officeDisplay?.readerFormat != OfficeReaderFormat.PPTX) startPageDetails()
+                if (!signal.isCanceled && version == documentId && generation == renderGeneration && current === owner) {
+                    // An exhausted pass (including OOM) cannot service any more bases.
+                    recheckDeferredMetadata(waitForBases = false)
+                    pageOrder().filter { it in pageImages }.take(2)
+                        .forEach { requestPageText(it, version, explicit = false) }
+                }
             }
         }
     }
 
-    fun updateSheetPosition(value: SheetPosition, identity: Long = documentId) {
-        if (identity != documentId || info?.supportsSheets != true) return
+    fun updateSheetPosition(value: SheetPosition, identity: Long = documentId,
+        revision: Long = sheetSelectionRevision) {
+        if (identity != documentId || info?.supportsSheets != true || revision != sheetSelectionRevision ||
+            value.sheet != sheetPosition.sheet) return
         if (workbook?.sheets?.none { it.index == value.sheet } == true) return
         val next = value.normalized()
         val geometry = sheetGeometry?.takeIf { it.sheet.index == next.sheet }
-        sheetPosition = if (geometry == null) next else next.copy(
+        liveSheetPosition = if (geometry == null) next else next.copy(
             x = next.x.coerceAtMost(geometry.sheet.width), y = next.y.coerceAtMost(geometry.sheet.height))
     }
 
     fun selectSheet(index: Int, identity: Long = documentId) {
         if (identity != documentId || workbook?.sheets?.none { it.index == index } != false || sheetPosition.sheet == index) return
+        pauseSelection()
+        sheetSelectionRevision++
         if (sheetCovering) pauseSheets()
         sheetPosition = SheetPosition(index)
         sheetGeometry = null
         sheetFrame = null
-        sheetRequest = null
+        clearSheetRegions()
+        sheetRequest = null; sheetVisibleRequest = null; sheetSafePaneHeight = null
         pendingSheet = null
         renderedSheet = null
         sheetsError = null
@@ -1568,45 +3773,436 @@ class ReaderModel internal constructor(application: Application, private val sup
         flushDocumentState()
     }
 
-    fun updateSheetViewport(size: IntSize, density: Float, identity: Long = documentId) {
+    internal fun updateSheetViewport(size: WorksheetSize, density: Float, identity: Long = documentId) {
         if (identity != documentId || info?.supportsSheets != true) return
         sheetVisibleSize = size
         sheetDensity = density
     }
 
-    fun requestSheetViewport(value: SheetViewport, identity: Long = documentId) {
-        if (identity != documentId || !sheetMode || value.sheet != sheetPosition.sheet) return
-        sheetRequest = value.checked()
-        if (sheetCovering) pauseSheets() // Optional thumbnail work never delays a new visible viewport.
-        startSheetRender()
+    internal fun setSheetZooming(value: Boolean, identity: Long = documentId,
+        revision: Long = sheetSelectionRevision, resume: Boolean = true) {
+        if (identity != documentId || revision != sheetSelectionRevision || sheetZooming == value ||
+            value && (!sheetMode || !foreground || !readerVisible)) return
+        sheetZooming = value
+        // Final demand is already stored even when the View deduplicates its last pose.
+        // An inactive host still retires its flag, but does not schedule work.
+        if (!value && resume) {
+            val generation = sheetGeneration
+            // Dispatch (not Main.immediate): an end may reenter from the finishing
+            // worker's state publication while Task.running is still true.
+            viewModelScope.launch(Dispatchers.Main) {
+                if (identity == documentId && revision == sheetSelectionRevision &&
+                    generation == sheetGeneration && !sheetZooming) startSheetRender()
+            }
+        }
+    }
+
+    fun requestSheetViewport(value: SheetViewport, identity: Long = documentId,
+        revision: Long = sheetSelectionRevision, visible: SheetViewport = value,
+        motionX: Double = 0.0, motionY: Double = 0.0, safePaneHeight: Double? = null): SheetFrame? {
+        traceReaderStage("AllDoc.sheet.panDemand") {
+            if (identity != documentId || !sheetMode || revision != sheetSelectionRevision ||
+                value.sheet != sheetPosition.sheet) return null
+            val request = value.checked()
+            val checkedVisible = visible.checked().also { require(it.sheet == request.sheet && it.scale == request.scale) }
+            require(safePaneHeight == null || safePaneHeight.isFinite() && safePaneHeight > 0.0)
+            val seamChanged = safePaneHeight != sheetSafePaneHeight
+            val nextMotionX = motionX.takeIf { it.isFinite() } ?: 0.0
+            val nextMotionY = motionY.takeIf { it.isFinite() } ?: 0.0
+            val coverDemandChanged = request != sheetRequest || checkedVisible != sheetVisibleRequest || seamChanged ||
+                nextMotionX != sheetMotionX || nextMotionY != sheetMotionY
+            // Visible demand can fit a previously exceeded budget within the same padded request.
+            // Identical failing demand must not retry, and geometry failures still need Retry.
+            if ((request != sheetRequest || checkedVisible != sheetVisibleRequest || seamChanged) &&
+                sheetGeometry?.sheet?.index == request.sheet) sheetsError = null
+            if (request != sheetRequest || seamChanged) sheetPrefetchBlocked = false
+            if (seamChanged) renderedSheet = null
+            sheetRequest = request
+            sheetVisibleRequest = checkedVisible
+            sheetSafePaneHeight = safePaneHeight
+            sheetMotionX = nextMotionX
+            sheetMotionY = nextMotionY
+            // Covered motion can make a missing directional fringe eligible without pendingSheet.
+            if (coverDemandChanged) sheetCoverWake?.complete(Unit)
+            if (sheetCovering) pauseSheets() // Optional thumbnail work never delays a new visible viewport.
+            val demand = timeWorksheetStage("AllDoc.sheet.snapshotDemand") { snapshotSheetDemand() }
+            val admission = optionalSheetAdmission
+            if (demand != null && admission != null) {
+                val compatible = currentSheetRegions(demand.appearance)
+                val missing = HashSet<WorksheetTileKey>()
+                for (tile in demand.visible) {
+                    if (!compatible || cachedSheetTile(tile) == null) missing.add(tile.key)
+                }
+                admission.updateMissingVisible(missing)
+            }
+            val reusedFrame = timeWorksheetStage("AllDoc.sheet.refreshFrame") { refreshSheetFrame(demand) }
+            timeWorksheetStage("AllDoc.sheet.startRender") { startSheetRender(demand, reusedFrame) }
+            return sheetFrame
+        }
     }
 
     fun retrySheet(identity: Long = documentId) {
         if (identity != documentId || !sheetMode) return
         pauseSheets()
+        clearSheetRegions()
         sheetsError = null
         renderedSheet = null
         startSheetRender()
     }
 
-    /** One active render and the newest pending viewport; panning never restarts a busy worker. */
-    private fun startSheetRender() {
-        if (!sheetMode || !foreground || !readerVisible || exporting || preparingPrint || sheetsError != null) return
-        sheetRequest?.let { request ->
-            val work = SheetWork(request, effectiveSettings)
-            pendingSheet = work.takeIf { it != renderedSheet }
+    private fun clearSheetRegions() {
+        sheetZooming = false
+        sheetTiles.clear()
+        sheetMotionX = 0.0; sheetMotionY = 0.0
+        sheetPrefetchBlocked = false
+        sheetRegions = emptyList()
+        sheetRegionAppearance = null
+        if (sheetFrame == null) sheetFrameAppearance = null
+        sheetRegionDocument = -1L
+        sheetRegionSelection = -1L
+    }
+
+    private fun currentSheetRegions(appearance: ThemeSettings): Boolean =
+        sheetRegionDocument == documentId && sheetRegionSelection == sheetSelectionRevision &&
+            sheetRegionAppearance == appearance
+
+    private fun cachedSheetTile(tile: WorksheetTile): SheetRaster? = sheetTiles[tile.key]?.takeIf {
+        it.viewport == tile.viewport && !it.bitmap.isRecycled
+    }
+
+    private fun usesFrozenTilePlan(geometry: SheetGeometry, request: SheetViewport) =
+        showFrozenPanes && (geometry.sheet.freezeRows != 0 || geometry.sheet.freezeColumns != 0) &&
+            request == (sheetVisibleRequest ?: sheetRequest)
+
+    private fun sheetPlan(request: SheetViewport): WorksheetTilePlan? {
+        val geometry = sheetGeometry?.takeIf { it.sheet.index == request.sheet } ?: return null
+        return if (usesFrozenTilePlan(geometry, request))
+            planFrozenWorksheetTiles(geometry, request, sheetSafePaneHeight, sheetMotionX, sheetMotionY)
+        else planWorksheetTiles(request, geometry.sheet.width, geometry.sheet.height, sheetMotionX, sheetMotionY)
+    }
+
+    private fun sheetFringe(request: SheetViewport, spare: Long, demand: SheetDemandPlan?): List<WorksheetTile> {
+        val geometry = sheetGeometry?.takeIf { it.sheet.index == request.sheet } ?: return emptyList()
+        val cached = sheetTiles.entries.filter { (key, raster) ->
+            val right = kotlin.math.ceil(geometry.sheet.width * key.scale).toLong()
+            val bottom = kotlin.math.ceil(geometry.sheet.height * key.scale).toLong()
+            key.sheet == request.sheet && key.scale == request.scale &&
+                raster.viewport.width.toLong() == minOf(WORKSHEET_TILE_EDGE.toLong(), right - key.gridX * WORKSHEET_TILE_EDGE) &&
+                raster.viewport.height.toLong() == minOf(WORKSHEET_TILE_EDGE.toLong(), bottom - key.gridY * WORKSHEET_TILE_EDGE)
+        }.mapTo(HashSet()) { it.key }
+        return planWorksheetFringe(geometry, request, usesFrozenTilePlan(geometry, request),
+            sheetSafePaneHeight, sheetMotionX, sheetMotionY, spare, cached,
+            demand?.visibleFor(request, effectiveSettings))
+    }
+
+    fun toggleFrozenPanes(identity: Long = documentId) {
+        if (identity != documentId || !sheetMode) return
+        showFrozenPanes = !showFrozenPanes
+        renderedSheet = null
+        val request = sheetRequest
+        if (request != null) {
+            // Pane changes can reduce required tiles without changing either viewport.
+            // Geometry failures still require Retry.
+            if (sheetGeometry?.sheet?.index == sheetPosition.sheet) sheetsError = null
+            requestSheetViewport(request, identity, sheetSelectionRevision, sheetVisibleRequest ?: request,
+                safePaneHeight = sheetSafePaneHeight)
         }
-        if (sheetRendering.running || workbook != null && sheetGeometry?.sheet?.index == sheetPosition.sheet && pendingSheet == null) return
+    }
+
+    private fun snapshotSheetDemand(): SheetDemandPlan? {
+        val request = sheetVisibleRequest ?: sheetRequest ?: return null
+        val geometry = sheetGeometry?.takeIf { it.sheet.index == request.sheet } ?: return null
+        val appearance = effectiveSettings
+        return SheetDemandPlan(request, geometry, documentId, sheetSelectionRevision,
+            sheetGeneration, appearance, showFrozenPanes, sheetSafePaneHeight, sheetPlan(request)?.visible ?: return null)
+    }
+
+    private fun SheetDemandPlan.visibleFor(request: SheetViewport, appearance: ThemeSettings): List<WorksheetTile>? =
+        visible.takeIf { this.request == request && geometry === sheetGeometry &&
+            document == documentId && selection == sheetSelectionRevision && generation == sheetGeneration &&
+            this.appearance == appearance && frozenPanes == showFrozenPanes && safePaneHeight == sheetSafePaneHeight &&
+            request == (sheetVisibleRequest ?: sheetRequest) && sheetMode }
+
+    private fun sheetRegionsCover(work: SheetWork, demand: SheetDemandPlan? = null): Boolean =
+        currentSheetRegions(work.appearance) &&
+            (demand?.visibleFor(work.viewport, work.appearance) ?: sheetPlan(work.viewport)?.visible)
+                ?.all { cachedSheetTile(it) != null } == true
+
+    /** True only after the complete published frame passed the ordered tile identity check. */
+    private fun refreshSheetFrame(demand: SheetDemandPlan? = null): Boolean {
+        val request = sheetVisibleRequest ?: sheetRequest ?: return false
+        val appearance = effectiveSettings
+        val visible = demand?.visibleFor(request, appearance) ?: sheetPlan(request)?.visible ?: return false
+        val old = sheetFrame
+        // Repeated covered demand must keep the published borrow, not rebuild an equal
+        // region list/frame. Visit cache entries in the same order to preserve LRU touches;
+        // a changed owner, appearance, tile, viewport or recycled bitmap takes the full path.
+        if (old != null && old.viewport.sheet == request.sheet && old.viewport.scale == request.scale &&
+            sheetFrameAppearance == appearance && currentSheetRegions(appearance) &&
+            visible.isNotEmpty() && old.regions.size == visible.size &&
+            visible.indices.all { cachedSheetTile(visible[it]) === old.regions[it] }) {
+            sheetRegions = old.regions
+            return true
+        }
+        val sources = visible.mapNotNull(::cachedSheetTile)
+        if (sources.isEmpty() || !currentSheetRegions(appearance)) return false
+        val covered = sources.size == visible.size
+        if (!covered && old != null &&
+            (old.viewport.scale != request.scale || sheetFrameAppearance != appearance)) return false
+        val primary = sources.firstOrNull { it.bitmap === old?.bitmap } ?: sources.first()
+        val frame = SheetFrame(primary.bitmap, primary.viewport, sources)
+        sheetRegions = sources
+        // Publish frame metadata before the notifying setter can resume a collector.
+        sheetFrameAppearance = appearance
+        if (frame != old) sheetFrame = frame
+        return false
+    }
+
+    private fun satisfyCachedSheet(work: SheetWork, demand: SheetDemandPlan? = null) {
+        refreshSheetFrame(demand)
+        markSheetSatisfied(work)
+    }
+
+    private fun markSheetSatisfied(work: SheetWork) {
+        renderedSheet = work
+        pendingSheet = null
+        sheetsLoading = false
+    }
+
+    private fun sheetRasterBytes(viewport: SheetViewport): Long = viewport.width.toLong() * viewport.height * 4L
+    // A partial sheet-edge cell still consumes one grid slot. Charging its full slot keeps
+    // a one-pixel-wide sheet from accumulating tens of thousands of per-frame draw entries.
+    private fun sheetTileCharge(raster: SheetRaster): Long =
+        maxOf(WORKSHEET_TILE_BYTES, raster.bitmap.allocationByteCount.toLong())
+
+    private fun sheetRegionAllowance(viewport: SheetViewport, demand: SheetDemandPlan? = null): Long {
+        val tiles = demand?.visibleFor(viewport, effectiveSettings) ?: sheetPlan(viewport)?.visible
+        return sheetRegionAllowanceForVisibleTiles(viewport, tiles)
+    }
+
+    /** Reserve the unchanged original/themed/output envelope, including the temporary split
+     * copies. Required visible pixels win; optional history/fringe uses only spare bytes. */
+    private fun sheetRegionAllowanceForVisibleTiles(viewport: SheetViewport, tiles: List<WorksheetTile>?): Long {
+        val visible = (tiles ?: return 0L).size * WORKSHEET_TILE_BYTES
+        val ordinary = sheetRequest?.takeIf { it.sheet == viewport.sheet && it.scale == viewport.scale } ?: viewport
+        val largestPatch = maxOf(512, ordinary.width).toLong() * maxOf(512, ordinary.height) * 4L
+        return maxOf(visible, sheetRegionBudget - 3L * largestPatch)
+    }
+
+    private fun trimSheetRegions() {
+        val request = sheetVisibleRequest ?: sheetRequest
+        val keep = request?.let { sheetPlan(it)?.visible?.mapTo(HashSet()) { tile -> tile.key } }.orEmpty()
+        // Keep lookup entries for pixels the published frame already owns. Dropping only
+        // their keys cannot release those bitmaps, but forces a rerender on zoom reversal.
+        // Retain existing entries only: never import a fallback from a different cache owner/theme.
+        val held = sheetFrame?.regions?.toHashSet().orEmpty()
+        sheetTiles.entries.removeAll { (key, raster) -> key !in keep && raster !in held }
+        // A fallback absent from this cache remains separately charged during a transition.
+        if (request != null && sheetRegionsCover(SheetWork(request, effectiveSettings))) refreshSheetFrame()
+        sheetRegions = sheetFrame?.regions.orEmpty()
+        renderedSheet = request?.let { SheetWork(it, effectiveSettings) }?.takeIf { sheetRegionsCover(it) }
+    }
+
+    private fun fallbackCharge(cache: Map<WorksheetTileKey, SheetRaster>, request: SheetViewport,
+        appearance: ThemeSettings): Long {
+        val ready = sheetFrame ?: return 0L
+        if (ready.viewport.scale == request.scale && sheetFrameAppearance == appearance) return 0L
+        val identities = java.util.IdentityHashMap<Bitmap, Boolean>()
+        cache.values.forEach { identities[it.bitmap] = true }
+        var bytes = 0L
+        for (raster in ready.regions) if (identities.put(raster.bitmap, true) == null) bytes += sheetTileCharge(raster)
+        return bytes
+    }
+
+    private fun patchWork(tiles: List<WorksheetTile>, request: SheetViewport,
+        appearance: ThemeSettings, optional: Boolean,
+        preparedRequired: WorksheetPreparedRequiredPatch? = null): SheetWork {
+        val geometry = requireNotNull(sheetGeometry).sheet
+        val ordinary = sheetRequest ?: request
+        if (!optional) {
+            // Visible demand uses its enclosing grid patch rather than a context centered on
+            // the first tile. Keep every native allocation within the existing ordinary-patch
+            // envelope; only missing tiles are split/published, and each completion replans.
+            val required = worksheetFirstRequiredTilePatch(tiles, ordinary, preparedRequired)
+            return SheetWork(required.viewport, appearance, required.tiles, false, request)
+        }
+        val patch = worksheetFringePatch(tiles.first(), ordinary, geometry.width, geometry.height)
+        val left = kotlin.math.round(patch.x * patch.scale).toLong()
+        val top = kotlin.math.round(patch.y * patch.scale).toLong()
+        val admitted = tiles.filter { it.pixelLeft >= left && it.pixelTop >= top &&
+            it.pixelLeft + it.viewport.width <= left + patch.width &&
+            it.pixelTop + it.viewport.height <= top + patch.height }
+        return SheetWork(patch, appearance, admitted, optional, request)
+    }
+
+    /** Retained pixels may defer refinement during pinch, never uncovered visible demand.
+     * Keep the exact-scale cache/finish oracle separate from this conservative draw proof. */
+    private fun deferSheetZoomRefinement(appearance: ThemeSettings): Boolean {
+        if (!sheetZooming || selectionPreemptsPrefetch() || !currentSheetRegions(appearance) ||
+            sheetFrameAppearance != appearance) return false
+        val request = sheetVisibleRequest ?: return false
+        val geometry = sheetGeometry?.takeIf { it.sheet.index == request.sheet } ?: return false
+        val frame = sheetFrame ?: return false
+        if (frame.viewport.sheet != request.sheet || frame.viewport.scale == request.scale || frame.regions.isEmpty()) return false
+        if (frame.regions.any { it.bitmap.isRecycled || it.bitmap.width != it.viewport.width ||
+                it.bitmap.height != it.viewport.height }) return false
+        return worksheetPaneRequests(geometry, request, showFrozenPanes, sheetSafePaneHeight).all { pane ->
+            worksheetRetainedRegionsCover(pane, frame.regions.size) { frame.regions[it].viewport }
+        }
+    }
+
+    /** Replan after every completion. A finite one-ring frontier can never stay ahead of
+     * newer visible demand, and it never restarts a healthy native workbook for a pan. */
+    private fun nextSheetWork(appearance: ThemeSettings, demand: SheetDemandPlan? = null,
+        preparedRequired: WorksheetPreparedRequiredPatch? = null, checkZoomDeferral: Boolean = true): SheetWork? {
+        val request = sheetVisibleRequest ?: sheetRequest ?: return null
+        val visible = demand?.visibleFor(request, appearance) ?: sheetPlan(request)?.visible ?: return null
+        val compatible = currentSheetRegions(appearance)
+        val missing = if (!compatible) visible else {
+            var required: ArrayList<WorksheetTile>? = null
+            for (tile in visible) {
+                if (cachedSheetTile(tile) != null) continue
+                val batch = required ?: ArrayList<WorksheetTile>().also { required = it }
+                batch.add(tile)
+            }
+            required.orEmpty()
+        }
+        if (missing.isNotEmpty()) {
+            if (checkZoomDeferral && deferSheetZoomRefinement(appearance)) return null
+            val old = sheetFrame
+            if (old != null && (old.viewport.scale != request.scale || sheetFrameAppearance != appearance)) {
+                val seen = java.util.IdentityHashMap<Bitmap, Boolean>()
+                val readyBytes = old.regions.sumOf { if (seen.put(it.bitmap, true) == null) sheetTileCharge(it) else 0L }
+                require(visible.size * WORKSHEET_TILE_BYTES + readyBytes <= sheetRegionAllowanceForVisibleTiles(request, visible)) {
+                    "Worksheet transition exceeds the pixel memory budget"
+                }
+            }
+            return patchWork(missing, request, appearance, optional = false, preparedRequired = preparedRequired)
+        }
+        satisfyCachedSheet(SheetWork(request, appearance), demand)
+        if (sheetPrefetchBlocked || selectionPreemptsPrefetch() || sheetMotionX == 0.0 && sheetMotionY == 0.0) return null
+        val resident = sheetTiles.values.sumOf(::sheetTileCharge)
+        // Optional preparation spends genuinely free slots; it never evicts already rendered
+        // history just to populate the next fringe. Visible demand alone may replace history.
+        val spare = (sheetRegionAllowance(request, demand) - resident).coerceAtLeast(0L)
+        if (spare < WORKSHEET_TILE_BYTES) return null
+        val fringe = sheetFringe(request, spare, demand)
+        if (fringe.isEmpty()) return null
+        return patchWork(fringe, request, appearance, optional = true)
+    }
+
+    /** Every tile is an integer crop of the unchanged native whole-patch theme result.
+     * No tile-local classifier, sampling tier, or paper-grain reset is introduced here. */
+    private fun publishSheetTiles(pixels: List<Pair<WorksheetTile, Bitmap>>, work: SheetWork) {
+        traceReaderStage("AllDoc.sheet.publishTiles") {
+            var transferred = false
+            try {
+                // Build the replacement before touching a published cache. Allocation failure may
+                // release only these newly rendered pixels, never a View's existing borrows.
+                val next = java.util.LinkedHashMap<WorksheetTileKey, SheetRaster>(16, .75f, true)
+                if (currentSheetRegions(work.appearance)) next.putAll(sheetTiles)
+                for ((tile, bitmap) in pixels) if (next[tile.key]?.viewport != tile.viewport)
+                    next[tile.key] = SheetRaster(bitmap, tile.viewport)
+                val request = sheetVisibleRequest ?: sheetRequest ?: work.requested
+                val plannedVisible = sheetPlan(request)?.visible
+                val visible = plannedVisible.orEmpty()
+                val protected = visible.mapTo(HashSet()) { it.key }
+                val allowance = sheetRegionAllowanceForVisibleTiles(request, plannedVisible)
+                val fallback = fallbackCharge(next, request, work.appearance)
+                var bytes = next.values.sumOf(::sheetTileCharge) + fallback
+                val old = sheetFrame
+                val holding = old != null && (old.viewport.scale != request.scale || sheetFrameAppearance != work.appearance)
+                val held = if (holding) java.util.IdentityHashMap<Bitmap, Boolean>().also { identities ->
+                    old!!.regions.forEach { identities[it.bitmap] = true }
+                } else null
+                val oldest = next.entries.iterator()
+                while (bytes > allowance && oldest.hasNext()) {
+                    val entry = oldest.next()
+                    if (entry.key in protected || held?.containsKey(entry.value.bitmap) == true) continue
+                    bytes -= sheetTileCharge(entry.value)
+                    oldest.remove() // Published images remain borrowed and GC-owned.
+                }
+                require(next.entries.filter { it.key in protected || held?.containsKey(it.value.bitmap) == true }
+                    .sumOf { sheetTileCharge(it.value) } + fallback <= allowance) {
+                    "Worksheet zoom exceeds the pixel memory budget"
+                }
+                val regions = visible.mapNotNull { tile -> next[tile.key]?.takeIf { it.viewport == tile.viewport } }
+                val primary = regions.firstOrNull { it.bitmap === sheetFrame?.bitmap } ?: regions.firstOrNull()
+                // A complete collection already touched every required key in order.
+                // On partial coverage, keep the original prefix touches before the first miss.
+                val covered = regions.size == visible.size || visible.all { next[it.key]?.viewport == it.viewport }
+                val ready = primary?.let { SheetFrame(it.bitmap, it.viewport, regions) }
+                // A zoom must not replace its ready frame with a partially supplied new scale.
+                // First-open/same-scale progress may publish without discarding accepted pixels.
+                val frame = if (covered || !holding) ready ?: sheetFrame else sheetFrame
+                val rendered = if (covered) SheetWork(request, work.appearance) else null
+                transferred = true
+                sheetTiles = next
+                sheetRegions = frame?.regions.orEmpty()
+                sheetRegionAppearance = work.appearance
+                sheetRegionDocument = documentId
+                sheetRegionSelection = sheetSelectionRevision
+                // Retained old pixels keep their old appearance; new pixels publish both
+                // identities coherently before sheetFrame notifies immediate observers.
+                if (frame === ready) sheetFrameAppearance = work.appearance
+                sheetFrame = frame
+                renderedSheet = rendered
+                if (covered) { pendingSheet = null; sheetsLoading = false }
+            } finally {
+                if (!transferred) pixels.forEach { (_, bitmap) -> bitmap.recycle() }
+            }
+        }
+    }
+
+    /** One active render and the newest pending viewport; panning never restarts a busy worker. */
+    private fun startSheetRender(demand: SheetDemandPlan? = null, reusedFrame: Boolean = false) {
+        if (!sheetMode || !foreground || !readerVisible || exportBlocksReading || preparingPrint || sheetsError != null) return
+        // Reuse one visible plan for covered wakes that did not arrive through viewport admission.
+        // Keep the incompatible-cache short circuit and all demand identity checks unchanged.
+        val visibleDemand = demand ?: if (currentSheetRegions(effectiveSettings)) snapshotSheetDemand() else null
+        (sheetVisibleRequest ?: sheetRequest)?.let { request ->
+            val work = SheetWork(request, effectiveSettings)
+            if (reusedFrame && demand?.visibleFor(request, work.appearance) != null) {
+                markSheetSatisfied(work)
+            } else if (sheetRegionsCover(work, visibleDemand)) {
+                satisfyCachedSheet(work, visibleDemand)
+            } else pendingSheet = work.takeIf { it != renderedSheet }
+        }
+        if (pendingSheet != null || sheetGeometry?.sheet?.index != sheetPosition.sheet) sheetCoverWake?.complete(Unit)
+        if (sheetRendering.running || deferSheetZoomRefinement(effectiveSettings)) return
+        val tileWork = try {
+            // The synchronous guard above already ruled out zoom deferral for this demand.
+            nextSheetWork(effectiveSettings, visibleDemand, checkZoomDeferral = false)
+        } catch (failure: IllegalArgumentException) {
+            sheetsError = message(failure)
+            sheetsLoading = false
+            return
+        }
+        if (workbook != null && sheetGeometry?.sheet?.index == sheetPosition.sheet && tileWork == null &&
+            pendingSheet == null && (previewSaved || documentHash == null || sheetFrame == null || selectionPreemptsPrefetch())) return
+        var preparedRequired = tileWork?.takeUnless { it.optional }?.let {
+            WorksheetPreparedRequiredPatch(sheetRequest ?: it.requested, WorksheetTilePatch(it.viewport, it.tiles))
+        }
+        var preparedDemand = visibleDemand
         val owner = current?.borrow() ?: return
         val version = documentId
         val generation = sheetGeneration
         sheetResident = true
-        sheetsLoading = true
+        sheetsLoading = pendingSheet != null || workbook == null || sheetGeometry?.sheet?.index != sheetPosition.sheet
         sheetRendering.start { signal ->
             try {
-                sheetPause?.await()
-                while (version == documentId && generation == sheetGeneration && sheetMode && foreground && readerVisible && !exporting && !preparingPrint) {
+                val pause = sheetPause
+                // Only the undispatched first pass can reuse geometry from synchronous admission.
+                if (pause?.isCompleted == false) {
+                    preparedRequired = null
+                    preparedDemand = null
+                }
+                pause?.await()
+                val native = owner.session.nativeSheetRaster
+                while (version == documentId && generation == sheetGeneration && sheetMode && foreground && readerVisible && !exportBlocksReading && !preparingPrint) {
                     if (workbook == null) {
+                        preparedRequired = null
+                        preparedDemand = null
                         val value = withContext(Dispatchers.IO) { owner.session.workbook(signal) }
                             ?: throw java.io.IOException("Worksheet view unavailable")
                         signal.throwIfCanceled()
@@ -1617,34 +4213,67 @@ class ReaderModel internal constructor(application: Application, private val sup
                     }
                     val selected = sheetPosition.sheet
                     if (sheetGeometry?.sheet?.index != selected) {
+                        preparedRequired = null
+                        preparedDemand = null
+                        val geometryRevision = sheetSelectionRevision
                         val geometry = try {
                             withContext(Dispatchers.IO) { owner.session.sheetGeometry(selected, signal) }
                                 ?: throw java.io.IOException("Worksheet geometry unavailable")
+                        } catch (failure: OutOfMemoryError) {
+                            // Obsolete geometry must not install a terminal error on the newest sheet.
+                            // Current geometry and cancelled/replaced workers keep their existing handling.
+                            if (!signal.isCanceled && kotlinx.coroutines.currentCoroutineContext().isActive &&
+                                version == documentId && generation == sheetGeneration &&
+                                geometryRevision != sheetSelectionRevision) continue
+                            throw failure
                         } catch (failure: Exception) {
-                            if (!cancelled(failure, signal) && selected != sheetPosition.sheet) continue
+                            if (!cancelled(failure, signal) && geometryRevision != sheetSelectionRevision) continue
                             throw failure
                         }
                         signal.throwIfCanceled()
                         if (version != documentId || generation != sheetGeneration) break
-                        if (selected != sheetPosition.sheet) continue
+                        if (geometryRevision != sheetSelectionRevision) continue
                         check(geometry.sheet.index == selected) { "Worksheet changed" }
                         sheetGeometry = geometry
                         updateSheetPosition(sheetPosition, version)
                     }
-                    if (pendingSheet == null) {
+                    val prepared = preparedRequired
+                    val firstDemand = preparedDemand
+                    preparedRequired = null
+                    preparedDemand = null
+                    val work = nextSheetWork(effectiveSettings, demand = firstDemand, preparedRequired = prepared)
+                    if (work == null) {
+                        if (deferSheetZoomRefinement(effectiveSettings)) break
+                        // Native original passes already supply a cover. Semantic reader passes
+                        // defer a genuine ORIGINAL cover until visible and adjacent work is ready.
+                        if (native?.supportsOriginalSheetCapture(effectiveSettings) == true) break
+                        if (selectionPreemptsPrefetch()) break // Visible grid work may finish; covers wait for input.
                         val hash = documentHash
-                        val coverViewport = sheetFrame?.viewport
+                        val coverViewport = sheetRequest ?: sheetFrame?.viewport
                         if (!previewSaved && hash != null && coverViewport != null) {
                             sheetsLoading = false
-                            delay(sheetCoverDelay) // Defer optional covers until visible pan/zoom work settles.
+                            val wake = CompletableDeferred<Unit>()
+                            sheetCoverWake = wake
+                            try {
+                                // A visible request wakes the idle worker immediately; only the
+                                // optional cover waits for the quiet interval.
+                                kotlinx.coroutines.withTimeoutOrNull(sheetCoverDelay) { wake.await() }
+                            } finally {
+                                if (sheetCoverWake === wake) sheetCoverWake = null
+                            }
                             if (pendingSheet != null || selected != sheetPosition.sheet) continue
+                            if (selectionPreemptsPrefetch() || deferSheetZoomRefinement(effectiveSettings)) break
+                            // Suspension may admit covered motion without missing visible pixels.
+                            // Reuse the real bounded planner before admitting optional ORIGINAL work.
+                            if (nextSheetWork(effectiveSettings) != null) continue
                             previewSaved = true
                             sheetCovering = true
                             try {
                                 withContext(Dispatchers.IO) {
                                     val cover = DocumentPreviews.nativeSheet(owner.session, signal, viewport = coverViewport)
-                                    try { previews.savePage(hash, cover.image, android.graphics.Color.TRANSPARENT, cover.regions) }
-                                    finally { cover.image.recycle() }
+                                    try { previews.savePage(DocumentPreviews.key(hash, owner.session.info.mimeType, owner.fontGeneration), cover.image, android.graphics.Color.TRANSPARENT, cover.regions, cover.shadow,
+                                        fontDependency = PreviewFontDependency.from(owner.session)) }
+                                    finally { cover.recycle() }
                                 }
                             } catch (_: OutOfMemoryError) { /* The visible grid remains usable without a cover. */ }
                             catch (failure: Exception) { if (cancelled(failure, signal)) throw failure }
@@ -1653,31 +4282,143 @@ class ReaderModel internal constructor(application: Application, private val sup
                         }
                         break
                     }
-                    val work = requireNotNull(pendingSheet)
+                    val workRevision = sheetSelectionRevision
                     pendingSheet = null
-                    sheetsLoading = true
-                    if (work == renderedSheet || work.viewport.sheet != selected) continue
+                    sheetsLoading = !work.optional
+                    if (sheetRegionsCover(work) || work.viewport.sheet != selected) continue
                     var image: Bitmap? = null
+                    var rawTiles: WorksheetPatchPixels.RawTiles? = null
+                    var tilePixels: List<Pair<WorksheetTile, Bitmap>>? = null
+                    var cover: DocumentPreviews.Companion.Cached? = null
+                    val coverHash = documentHash.takeIf { !previewSaved && native?.supportsOriginalSheetCapture(work.appearance) == true }
+                    val admission = when {
+                        native == null -> null
+                        work.optional -> SheetRenderAdmission(work.tiles.mapTo(HashSet()) { it.key })
+                        else -> SheetRenderAdmission(emptySet<WorksheetTileKey>()) {
+                            val latest = sheetVisibleRequest
+                            latest != null && latest.sheet == work.viewport.sheet && latest.scale != work.viewport.scale
+                        }
+                    }
+                    optionalSheetAdmission = admission?.takeUnless { it.isRequired }
+                    val timing = if (app.smallthingz.alldoc.BuildConfig.DEBUG &&
+                        app.smallthingz.alldoc.BuildConfig.READER_TIMING && native != null)
+                        worksheetRequestTiming?.reserve(work.optional) else null
                     try {
-                        withContext(Dispatchers.IO) { image = owner.session.renderSheet(work.viewport, work.appearance, signal) }
+                        withContext(Dispatchers.IO) {
+                            timing?.mark(WorksheetStage.IO_ENTER)
+                            try {
+                                if (native != null) {
+                                    val admitted = worksheetTileCrops(work.viewport, work.tiles, signal)
+                                    val onOriginal: ((Bitmap, List<RasterRegion>?) -> Unit)? = if (coverHash == null) null
+                                        else { original, regions ->
+                                            try { cover = DocumentPreviews.sheetRasterCover(original, regions, signal) }
+                                            catch (_: OutOfMemoryError) { /* Visible pixels do not depend on an optional thumbnail. */ }
+                                            catch (failure: Exception) { if (cancelled(failure, signal)) throw failure }
+                                        }
+                                    fun renderPatch() {
+                                        val tile = admitted.singleOrNull()
+                                        val whole = tile != null && tile.left == 0 && tile.top == 0 &&
+                                            tile.right == work.viewport.width && tile.bottom == work.viewport.height
+                                        val result = if (onOriginal == null && !whole)
+                                            native.renderSheetPatch(work.viewport, work.appearance, signal, admitted, admission)
+                                            else null
+                                        when (result) {
+                                            is WorksheetPatchPixels.Full -> image = result.bitmap
+                                            is WorksheetPatchPixels.RawTiles -> rawTiles = result
+                                            null -> image = native.renderSheetWithOriginal(work.viewport, work.appearance, signal,
+                                                admitted, onOriginal, admission)
+                                        }
+                                    }
+                                    if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING) {
+                                        WorksheetRequestTiming.capture(timing) { renderPatch() }
+                                    } else renderPatch()
+                                } else image = owner.session.renderSheet(work.viewport, work.appearance, signal)
+                                signal.throwIfCanceled()
+                            } finally { timing?.mark(WorksheetStage.IO_EXIT) }
+                        }
+                        timing?.mark(WorksheetStage.MAIN_RESUME)
+                        signal.throwIfCanceled()
+                        // Recheck on Main before allocating tile copies. An obsolete zoom/owner
+                        // cannot publish this patch; release it and replan the newest demand.
+                        if (version != documentId || generation != sheetGeneration || !sheetMode || !foreground || !readerVisible ||
+                            selected != sheetPosition.sheet || workRevision != sheetSelectionRevision || work.appearance != effectiveSettings ||
+                            work.viewport.scale != (sheetVisibleRequest ?: sheetRequest)?.scale) continue
+                        timing?.mark(WorksheetStage.SPLIT_QUEUED)
+                        withContext(Dispatchers.IO) {
+                            timing?.mark(WorksheetStage.SPLIT_ENTER)
+                            try {
+                                val packet = rawTiles
+                                tilePixels = if (packet == null) splitWorksheetPatch(requireNotNull(image), work.viewport, work.tiles, signal)
+                                    else packet.copyTiles { work.tiles.zip(it) }
+                            } finally { timing?.mark(WorksheetStage.SPLIT_END) }
+                        }
+                        timing?.mark(WorksheetStage.SPLIT_RESUME)
                         signal.throwIfCanceled()
                         if (version == documentId && generation == sheetGeneration && sheetMode && foreground && readerVisible &&
-                            selected == sheetPosition.sheet && work.appearance == effectiveSettings &&
-                            (renderedSheet?.viewport != sheetRequest || renderedSheet?.appearance != work.appearance)) {
-                            sheetFrame = SheetFrame(requireNotNull(image), work.viewport)
-                            image = null // Compose may still draw an older published frame; GC owns those images.
-                            renderedSheet = work
+                            selected == sheetPosition.sheet && workRevision == sheetSelectionRevision && work.appearance == effectiveSettings &&
+                            work.viewport.scale == (sheetVisibleRequest ?: sheetRequest)?.scale) {
+                            val completed = requireNotNull(tilePixels)
+                            // Publication accepts ownership even if building its replacement fails.
+                            if (completed.any { it.second === image }) image = null
+                            tilePixels = null
+                            timing?.mark(WorksheetStage.PUBLISH_START)
+                            publishSheetTiles(completed, work)
+                            timing?.mark(WorksheetStage.PUBLISH_END)
+                            timing?.publish(completed) { it.second }
+                            timing?.finish(WorksheetOutcome.COMPLETE)
                             discoverMetadata()
+                            if (coverHash != null && documentHash == coverHash) {
+                                previewSaved = true
+                                val captured = cover
+                                if (captured != null) {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            signal.throwIfCanceled()
+                                            previews.savePage(DocumentPreviews.key(coverHash, owner.session.info.mimeType, owner.fontGeneration),
+                                                captured.image, android.graphics.Color.TRANSPARENT, captured.regions,
+                                                fontDependency = PreviewFontDependency.from(owner.session))
+                                        }
+                                    } catch (_: OutOfMemoryError) { /* The published worksheet remains usable. */ }
+                                    catch (failure: Exception) { if (cancelled(failure, signal)) throw failure }
+                                }
+                            }
                         }
-                    } catch (failure: Exception) {
-                        if (!cancelled(failure, signal) && (selected != sheetPosition.sheet ||
-                            work.viewport != sheetRequest || work.appearance != effectiveSettings)) continue
+                    } catch (_: SheetRenderSuperseded) {
+                        timing?.finishSuperseded()
+                        // The decoded optional original was released; replan on the same worker.
+                        continue
+                    } catch (failure: OutOfMemoryError) {
+                        timing?.finish(WorksheetOutcome.FAILED)
+                        if (version == documentId && generation == sheetGeneration && workRevision == sheetSelectionRevision)
+                            trimSheetRegions()
+                        // Like ordinary render failures, an obsolete request's OOM must not
+                        // install a terminal error on the newer viewport or sheet selection.
+                        if (!signal.isCanceled && version == documentId && generation == sheetGeneration &&
+                            (selected != sheetPosition.sheet || workRevision != sheetSelectionRevision ||
+                                work.requested != (sheetVisibleRequest ?: sheetRequest) || work.appearance != effectiveSettings)) continue
+                        if (work.optional) { sheetPrefetchBlocked = true; continue }
                         throw failure
-                    } finally { image?.recycle() }
+                    } catch (failure: Exception) {
+                        timing?.finish(if (cancelled(failure, signal)) WorksheetOutcome.CANCELLED else WorksheetOutcome.FAILED)
+                        if (!cancelled(failure, signal)) {
+                            if (work.optional) { sheetPrefetchBlocked = true; continue }
+                            if (selected != sheetPosition.sheet || workRevision != sheetSelectionRevision ||
+                                work.requested != (sheetVisibleRequest ?: sheetRequest) || work.appearance != effectiveSettings) continue
+                        }
+                        throw failure
+                    } finally {
+                        timing?.finish(WorksheetOutcome.STALE)
+                        if (optionalSheetAdmission === admission) optionalSheetAdmission = null
+                        tilePixels?.forEach { (_, bitmap) -> if (bitmap !== image) bitmap.recycle() }
+                        rawTiles?.close()
+                        image?.recycle(); cover?.recycle()
+                    }
                 }
             } catch (failure: Exception) {
-                if (!cancelled(failure, signal) && version == documentId && generation == sheetGeneration)
+                if (!cancelled(failure, signal) && version == documentId && generation == sheetGeneration) {
+                    trimSheetRegions()
                     sheetsError = message(failure)
+                }
             } finally {
                 if (version == documentId && generation == sheetGeneration) sheetsLoading = false
                 owner.release()
@@ -1687,7 +4428,9 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     /** Cancellation is immediate; child shutdown and session monitors are worker-only. */
     private fun pauseSheets() {
+        sheetZooming = false
         sheetGeneration++
+        trimSheetRegions()
         sheetRendering.cancel()
         printLayout.cancel()
         preparingPrint = false
@@ -1725,8 +4468,8 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     fun loadText(identity: Long = documentId) {
-        if (identity != documentId || !foreground || !readerVisible || text != null || textLoading ||
-            info?.let { it.textAvailable || it.reflowable } != true) return
+        if (identity != documentId || !foreground || !readerVisible || error != null || text != null || textLoading ||
+            info?.let { !it.windowedText && (it.textAvailable || it.reflowable) } != true) return
         val owner = current?.borrow() ?: return
         val version = documentId
         val generation = ++textGeneration
@@ -1734,9 +4477,13 @@ class ReaderModel internal constructor(application: Application, private val sup
         textLoading = true
         extracting.start { signal ->
             try {
-                val (result, rich) = withContext(Dispatchers.IO) {
+                val (result, rich, eagerCover) = withContext(Dispatchers.IO) {
                     val rich = owner.session.markdown(signal)
-                    (rich?.plainText ?: owner.session.bodyText(signal)) to rich
+                    val hasDiagrams = rich?.blocks?.any { block ->
+                        signal.throwIfCanceled()
+                        block.renderedFenceEngine() != null
+                    } == true
+                    Triple(rich?.plainText ?: owner.session.bodyText(signal), rich, !hasDiagrams)
                 }
                 signal.throwIfCanceled()
                 if (version == documentId && generation == textGeneration && foreground && readerVisible) {
@@ -1744,19 +4491,27 @@ class ReaderModel internal constructor(application: Application, private val sup
                     text = result
                     textLoading = false // Optional cover work must not hold the readable flow behind a loader.
                     val previewHash = documentHash
-                    if (rich != null && previewHash != null) {
+                    // Diagram covers share the offline engine with the visible reader.
+                    // Keep existing covers; missing ones recover through Home's visible-only
+                    // preview queue instead of rendering every diagram ahead of the reader.
+                    if (rich != null && previewHash != null && eagerCover) {
                         try {
                             withContext(Dispatchers.IO) {
-                                renderLock.withLock {
-                                    val preview = DocumentPreviews.nativePage(owner.session, 0, signal)
-                                    try { previews.savePage(previewHash, preview, android.graphics.Color.TRANSPARENT, owner.session.rasterRegions(0, signal)) }
-                                    finally { preview.recycle() }
+                                val previewKey = DocumentPreviews.key(previewHash, owner.session.info.mimeType, owner.fontGeneration)
+                                val fontDependency = PreviewFontDependency.from(owner.session)
+                                if (previewKey.isNotEmpty() && !previews.hasPageCover(previewKey, DocumentPreviews.WIDTH, signal, fontDependency)) {
+                                    renderLock.withLock {
+                                        val preview = DocumentPreviews.nativePageCover(owner.session, 0, signal)
+                                        try { previews.savePage(previewKey, preview.image, android.graphics.Color.TRANSPARENT, preview.regions, preview.shadow, fontDependency) }
+                                        finally { preview.recycle() }
+                                    }
                                 }
                             }
                         } catch (_: OutOfMemoryError) { /* Long documents can keep the format-icon fallback. */ }
                         catch (failure: Exception) { if (cancelled(failure, signal)) throw failure }
-                    } else {
-                        try { previewHash?.let { previews.saveText(it, result) } }
+                    } else if (rich == null) {
+                        try { previewHash?.let { previews.saveText(DocumentPreviews.key(it, owner.session.info.mimeType, owner.fontGeneration), result,
+                            fontDependency = PreviewFontDependency.from(owner.session)) } }
                         catch (_: OutOfMemoryError) { /* The readable text is already available. */ }
                     }
                 }
@@ -1773,6 +4528,73 @@ class ReaderModel internal constructor(application: Application, private val sup
         }
     }
 
+    fun cancelShareAction(): () -> Unit {
+        val request = shareCancellation
+        return { request?.cancel() }
+    }
+
+    /** Activity lifecycle owns this request; rotation/cancellation cannot deliver a stale chooser. */
+    suspend fun shareOriginal(identity: Long = documentId, launch: (android.content.Intent) -> Unit) {
+        if (identity != documentId || !canShare) return
+        val owner = current?.borrow() ?: return
+        val original = owner.original ?: run { owner.release(); return }
+        sharing = true
+        var ticket: app.smallthingz.alldoc.sources.OriginalShares.Ticket? = null
+        var handedOff = false
+        val signal = CancellationSignal()
+        shareCancellation = signal
+        fun currentRequest() = identity == documentId && current === owner && readerVisible && !loading
+        try {
+            // Assign ownership inside IO: cancellation can discard withContext's return value.
+            withContext(Dispatchers.IO) {
+                val copying = kotlinx.coroutines.currentCoroutineContext()
+                ticket = app.smallthingz.alldoc.sources.OriginalShares.prepare(getApplication(), original, signal) { copying.ensureActive() }
+            }
+            if (!currentRequest()) return
+            signal.throwIfCanceled()
+            withContext(Dispatchers.IO) {
+                signal.throwIfCanceled()
+                app.smallthingz.alldoc.sources.OriginalShares.claim(requireNotNull(ticket))
+            }
+            if (!currentRequest()) return
+            signal.throwIfCanceled()
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            // Unknown dispatch failure may already have granted the URI. Preserve that outcome.
+            handedOff = true
+            try { launch(requireNotNull(ticket).intent()) }
+            catch (failure: android.content.ActivityNotFoundException) { handedOff = false; throw failure }
+            catch (failure: SecurityException) { handedOff = false; throw failure }
+            catch (failure: CancellationException) { handedOff = false; throw failure }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            if (!signal.isCanceled) {
+                if (currentRequest()) error = "Couldn’t share the original file."
+                android.util.Log.w("AllDoc", "Original share failed", failure)
+            }
+        } finally {
+            signal.cancel()
+            var cleanupFailure: Exception? = null
+            try {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    try { ticket?.let { app.smallthingz.alldoc.sources.OriginalShares.finish(it, handedOff) } }
+                    catch (cleanup: Exception) {
+                        cleanupFailure = cleanup
+                        android.util.Log.w("AllDoc", "Original share cleanup failed", cleanup)
+                    }
+                }
+                // Returning to a canceled Main caller may throw even after successful cleanup.
+                // Let that cancellation propagate; only a failure inside finish is a cleanup error.
+            } finally {
+                try {
+                    if (cleanupFailure != null && currentRequest()) error = "Couldn’t clean up the unused share."
+                } finally {
+                    owner.release()
+                    if (shareCancellation === signal) { shareCancellation = null; sharing = false }
+                }
+            }
+        }
+    }
+
     enum class ExportKind(val mime: String, val extension: String) {
         TEXT("text/plain", "txt"), JSON("application/json", "json"), IMAGE("image/png", "png")
     }
@@ -1780,14 +4602,17 @@ class ReaderModel internal constructor(application: Application, private val sup
     fun prepareExport(kind: ExportKind, identity: Long = documentId): String? {
         if (identity != documentId || !canExport) return null
         val sheet = if (kind == ExportKind.IMAGE && sheetMode) {
-            val visible = if (sheetGeometry?.sheet?.index == sheetPosition.sheet)
-                worksheetVisibleViewport(sheetPosition, sheetVisibleSize, sheetDensity.toDouble()) else null
+            val geometry = sheetGeometry?.takeIf { it.sheet.index == sheetPosition.sheet }
+            val visible = geometry?.let {
+                worksheetImageExport(it, sheetPosition, sheetVisibleSize, sheetDensity.toDouble(),
+                    showFrozenPanes, sheetSafePaneHeight)
+            }
             visible ?: run { notice = "Worksheet is loading."; return null }
         } else null
         val owner = current?.borrow() ?: return null
-        pendingExport = Export(owner, kind, page, effectiveSettings, currentTitle.ifBlank { "document" }.substringBeforeLast('.'), sheet)
+        pendingExport = Export(owner, identity, kind, page, effectiveSettings, currentTitle.ifBlank { "document" }.substringBeforeLast('.'), sheet)
         return pendingExport!!.name + when {
-            sheet != null -> "-sheet-${sheet.sheet + 1}.png"
+            sheet != null -> "-sheet-${sheet.viewport.sheet + 1}.png"
             kind == ExportKind.IMAGE -> "-page-${page + 1}.png"
             else -> ".${kind.extension}"
         }
@@ -1806,30 +4631,38 @@ class ReaderModel internal constructor(application: Application, private val sup
         pendingExport = null
         if (destination == null) { request.owner.release(); return }
         notice = null
+        activeExport = request
         exporting = true
-        pausePageDetails()
-        pauseSheets()
-        // Explicit export owns the session before optional covers or adjacent-page work.
-        renderWork?.let { attemptedPages.remove(it.page) }
-        rendering.cancel()
-        // Once the rich flow is published, its extraction task only owns an optional cover.
-        if (markdown != null && text != null) stopTextExtraction()
-        pauseMetadata()
+        if (!request.independentText) {
+            selectionResume?.cancel(); selectionResume = null
+            pausePageDetails()
+            pauseSheets()
+            // Native/image export retains its existing exclusive session work policy.
+            renderWork?.let { attemptedPages.remove(it.page) }
+            rendering.cancel()
+            retireResidentSlide()
+            if (markdown != null && text != null) stopTextExtraction()
+            pauseMetadata()
+        }
+        val pausedSheet = if (request.independentText) null else sheetPause
+        fun ownsReaderResult() = activeExport === request && request.owner === current && request.identity == documentId
         saving.start { signal ->
             try {
-                sheetPause?.await()
+                pausedSheet?.await()
                 withContext(Dispatchers.IO) {
                     val resolver = getApplication<Application>().contentResolver
                     resolver.openFileDescriptor(destination, "wt", signal)?.use { descriptor ->
-                        val output = DescriptorOutput(descriptor, signal)
+                        val output = if (request.independentText) DescriptorOutput(descriptor, signal, limit = Long.MAX_VALUE, idleTimeout = true)
+                            else DescriptorOutput(descriptor, signal)
                         when (request.kind) {
                             ExportKind.TEXT, ExportKind.JSON -> {
-                                val text = if (request.kind == ExportKind.TEXT) request.owner.session.text(signal)
-                                    else request.owner.session.json(signal)
-                                output.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
+                                output.bufferedWriter(Charsets.UTF_8).use { writer ->
+                                    if (request.kind == ExportKind.TEXT) request.owner.session.writeText(writer, signal)
+                                    else request.owner.session.writeJson(writer, signal)
+                                }
                             }
                             ExportKind.IMAGE -> {
-                                val image = request.sheet?.let { request.owner.session.renderSheet(it, request.settings, signal) }
+                                val image = request.sheet?.let { it.render(request.owner.session, request.settings, signal) }
                                     ?: request.owner.session.renderPage(request.page, 1600, request.settings, signal)
                                 try {
                                     signal.throwIfCanceled()
@@ -1842,39 +4675,99 @@ class ReaderModel internal constructor(application: Application, private val sup
                         descriptor.checkError()
                     } ?: error("Could not open the selected destination.")
                 }
-                notice = "Export saved."
+                if (ownsReaderResult()) {
+                    notice = "Export saved."
+                    exportResult = ExportResult(request.identity, destination, request.kind.mime)
+                }
             } catch (failure: Exception) {
-                if (!cancelled(failure, signal)) error = message(failure)
-                else notice = "Export cancelled; the destination may be incomplete."
+                if (!cancelled(failure, signal)) {
+                    // Accepted output keeps its terminal owner when the reader opens another file.
+                    if (activeExport === request) exportFailure = ExportFailure(request.name, message(failure))
+                } else if (ownsReaderResult()) notice = "Export cancelled; the destination may be incomplete."
+            } catch (_: OutOfMemoryError) {
+                if (!signal.isCanceled) {
+                    if (activeExport === request) exportFailure = ExportFailure(request.name, "Not enough memory.")
+                } else if (ownsReaderResult()) notice = "Export cancelled; the destination may be incomplete."
             } finally {
-                exporting = false
+                val ownsExport = activeExport === request
+                if (ownsExport) {
+                    activeExport = null
+                    exporting = false
+                }
                 if (request.sheet != null && request.owner === current) {
                     sheetResident = true
                     if (!foreground || !readerVisible || !sheetMode) pauseSheets()
                 }
                 request.owner.release()
-                if (text != null || bitmap != null) discoverMetadata()
-                startPageRender()
+                if (ownsExport) {
+                    if (text != null || bitmap != null) discoverMetadata()
+                    startPageRender()
+                }
             }
         }
     }
 
-    fun cancelExport() { saving.cancel() }
+    /** A retained Cancel control may only affect the export which rendered it. */
+    internal fun cancelExportAction(): () -> Unit {
+        val request = activeExport
+        return { if (request != null) cancelExport(request) }
+    }
+
+    private fun cancelExport(request: Export) {
+        if (activeExport !== request) return
+        if (request.independentText) {
+            // Local file readers are independent. Retire only UI ownership now; the worker keeps
+            // its lease until its provider/descriptor cleanup actually finishes.
+            activeExport = null
+            exporting = false
+            if (request.owner === current && request.identity == documentId)
+                notice = "Export cancelled; the destination may be incomplete."
+        }
+        saving.cancel()
+    }
     fun retryOpening(identity: Long = documentId, expectedMessage: String? = error) {
-        if (identity != documentId || expectedMessage == null || error != expectedMessage) return
+        if (identity != documentId || !canRetryOpening || expectedMessage == null || error != expectedMessage) return
         passwordRetry?.let { retry(it) } ?: source?.let { open(it, mimeHint = sourceMimeHint) }
     }
     fun showError(message: String) { error = message }
-    fun dismissError(identity: Long = documentId, expectedMessage: String? = error) {
-        if (identity == documentId && error == expectedMessage) error = null
+    internal fun showError(presentation: ErrorPresentation) {
+        if (errorPresentation === presentation) return
+        errorRevision++
+        errorPresentation = presentation
     }
+    fun dismissError(identity: Long = documentId, expectedMessage: String? = error) {
+        if (identity == documentId && error == expectedMessage) { error = null; passwordChallenge = null }
+    }
+    internal fun openExportResult(expected: ExportResult, open: (Uri, String) -> Unit): Boolean {
+        if (exportResult !== expected || expected.documentId != documentId || !foreground) return false
+        // Consume this completion before launching another Activity; retained actions cannot launch twice.
+        notice = null
+        try { open(expected.destination, expected.mime) }
+        catch (_: android.content.ActivityNotFoundException) { notice = "Export saved. No app can open this file." }
+        catch (_: SecurityException) { notice = "Export saved, but access to the saved file is unavailable." }
+        return true
+    }
+
+    internal fun dismissExportResult(expected: ExportResult) {
+        if (exportResult === expected) notice = null
+    }
+
     fun dismissNotice(expectedMessage: String? = notice) { if (notice == expectedMessage) notice = null }
 
     private fun cancelWork() {
+        fontUsageRevision++
+        fontUsageReading.cancel()
+        documentFontManager.bindDocument(null)
+        fontRefreshRevision++
+        fontRefreshing.cancel()
+        documentFontsRefreshing = false
+        shareCancellation?.cancel()
+        pauseSelection(clear = true)
         pauseSheets()
         opening.cancel()
         rendering.cancel()
         pausePageDetails(clear = true)
+        retireResidentSlide()
         stopTextExtraction()
         outlining.cancel()
         annotating.cancel()
@@ -1886,20 +4779,45 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     override fun onCleared() {
+        getApplication<Application>().unregisterComponentCallbacks(slideMemory)
+        val retiredDiagramFonts = synchronized(diagramFontOwnership) {
+            diagramFontsClosed = true
+            cachedDiagramFonts.also { cachedDiagramFonts = null }
+        }
+        diagramFontPreparing.cancel()
+        diagramPreparationOwner = null
+        diagramPreparationGeneration = null
+        retireDiagramFonts(retiredDiagramFonts)
+        documentFontInteractions.clear()
+        documentFontFallbackNotice = null
+        fontRefreshDeferredForInteraction = false
+        desiredDocumentFontAcquire = null
+        documentFontManager.close()
         stopRecentCheck()
         library.close()
         previews.close()
         recentPreviews = emptyMap()
+        recentPreviewKeys.clear()
         passwordRetry = null
+        passwordChallenge = null
         flushDocumentState()
         cancelWork()
+        activeExport = null
+        exporting = false
         saving.cancel()
         discardPendingExport()
         current?.retire()
         current = null
+        documentFontGeneration = null
     }
 
-    private class Lease(val session: DocumentSession) {
+    private data class EditSourceAdmission(val sourceUri: String?, val importUri: String?,
+        val ownedImportSourceUri: String?, val verifiedImportUri: String?, val restoredOriginUri: String?)
+
+    private class Lease(val session: DocumentSession, val original: app.smallthingz.alldoc.sources.OriginalSnapshot? = null,
+        val editSource: EditSourceAdmission? = null,
+        val fontGeneration: String? = (session as? DocumentFontRefreshableSession)?.documentFontGeneration,
+        val fontsUnavailable: Boolean = false) {
         private var references = 1
         @Synchronized fun borrow(): Lease? {
             if (references == 0) return null
@@ -1910,24 +4828,40 @@ class ReaderModel internal constructor(application: Application, private val sup
             val close = synchronized(this) { --references == 0 }
             if (close) {
                 // Engines can own native renderers; closing must not block the UI thread.
-                CloseWorker.execute { runCatching { session.close() } }
+                CloseWorker.execute {
+                    runCatching { session.close() }.onFailure {
+                        android.util.Log.w("AllDoc", "Could not close a retired document session", it)
+                    }
+                }
             }
         }
         fun retire() = release()
     }
-    private class Export(val owner: Lease, val kind: ExportKind, val page: Int,
-        val settings: ThemeSettings, val name: String, val sheet: SheetViewport?)
-    private inner class Task(private val settleFailure: () -> Unit) {
+    private class Export(val owner: Lease, val identity: Long, val kind: ExportKind, val page: Int,
+        val settings: ThemeSettings, val name: String, val sheet: WorksheetImageExport?) {
+        val independentText = owner.session.info.windowedText && kind != ExportKind.IMAGE
+    }
+    private inner class Task(
+        private val reportMemoryFailure: () -> Unit = { error = "Not enough memory." },
+        private val settleFailure: () -> Unit,
+    ) {
         private var job: Job? = null
         private var signal: CancellationSignal? = null
         val running get() = job?.isActive == true
         fun start(block: suspend (CancellationSignal) -> Unit) {
-            cancel()
+            val previousSignal = signal
+            val previousJob = job
             val next = CancellationSignal()
-            signal = next
             val identity = documentId
-            job = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                try { block(next) }
+            viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                // Publish the actual Job before state notifications or cancellation callbacks.
+                // UND still enters the caller's finally when the scope is already cancelled.
+                signal = next
+                job = coroutineContext[Job]
+                try {
+                    try { previousSignal?.cancel() } finally { previousJob?.cancel() }
+                    block(next)
+                }
                 catch (failure: Exception) {
                     if (failure !is CancellationException && (next.isCanceled || !isActive))
                         throw CancellationException("Document work cancelled").apply { initCause(failure) }
@@ -1936,16 +4870,18 @@ class ReaderModel internal constructor(application: Application, private val sup
                 catch (_: OutOfMemoryError) {
                     if (isActive && signal === next && !next.isCanceled && identity == documentId) {
                         settleFailure()
-                        error = "Not enough memory."
+                        reportMemoryFailure()
                     }
                 }
             }
         }
         fun cancel() {
-            signal?.cancel()
-            job?.cancel()
+            val previousSignal = signal
+            val previousJob = job
+            // Retiring work can synchronously install a successor; do not clear/cancel it.
             signal = null
             job = null
+            try { previousSignal?.cancel() } finally { previousJob?.cancel() }
         }
     }
     companion object {
@@ -1955,6 +4891,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         }
         private val StateDispatcher = StateWorker.asCoroutineDispatcher()
         private val PendingWrites = LinkedHashMap<String, () -> Unit>()
+        private val AppAppearanceWriteSequence = java.util.concurrent.atomic.AtomicLong()
         private var writeScheduled = false
         internal suspend fun <T> orderedStateRead(block: () -> T): T = withContext(StateDispatcher) {
             drainStateWrites()
@@ -1992,4 +4929,37 @@ class ReaderModel internal constructor(application: Application, private val sup
         private fun message(failure: Exception) = failure.message?.takeIf { it.isNotBlank() }?.takeScalarSafe(500)
             ?: "Could not read this document."
     }
+}
+
+/** Optional system-trace slices only; no document content or persistent logging. */
+internal inline fun <T> traceReaderStage(name: String, block: () -> T): T {
+    return traceReaderUi(name, block)
+}
+
+private val readerTraceCookie = java.util.concurrent.atomic.AtomicInteger()
+
+/** Async slices survive dispatcher switches; begin/end always pair, including cancellation. */
+private suspend fun <T> traceReaderOperation(name: String, block: suspend () -> T): T {
+    if (android.os.Build.VERSION.SDK_INT < 29 || !android.os.Trace.isEnabled()) return block()
+    val cookie = readerTraceCookie.incrementAndGet()
+    android.os.Trace.beginAsyncSection(name, cookie)
+    try { return block() }
+    finally { android.os.Trace.endAsyncSection(name, cookie) }
+}
+
+/** Compile-time opt-in before any new tracing lookup; the ordinary body remains inline. */
+internal inline fun <T> traceFirstOpenStage(name: String, block: () -> T): T {
+    if (!app.smallthingz.alldoc.BuildConfig.READER_TIMING) return block()
+    return traceReaderStage(name, block)
+}
+
+/** Inline so the disabled path constructs no diagnostic suspend body. The caller may suspend;
+ * only async sections span that suspension, paired in finally with one cookie. */
+private inline fun <T> traceFirstOpenOperation(name: String, block: () -> T): T {
+    if (!app.smallthingz.alldoc.BuildConfig.READER_TIMING) return block()
+    if (android.os.Build.VERSION.SDK_INT < 29 || !android.os.Trace.isEnabled()) return block()
+    val cookie = readerTraceCookie.incrementAndGet()
+    android.os.Trace.beginAsyncSection(name, cookie)
+    try { return block() }
+    finally { android.os.Trace.endAsyncSection(name, cookie) }
 }

@@ -7,83 +7,89 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.PixelCopy
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.unit.dp
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.ReaderTestActivity
 import app.smallthingz.alldoc.state.AppTheme
+import app.smallthingz.alldoc.state.AppAppearance
+import smallthingz.ui.alldoc.AllDocAppearance
+import smallthingz.ui.components.NativeSurface
+import smallthingz.ui.components.NativeSurfaceStyle
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ReaderBackgroundTest {
-    @Test fun grainIsStationaryAndConfinedToNonAmoledBackgrounds() {
-        val theme = mutableStateOf(AppTheme.DARK)
+    private data class Expected(val appearance: AppAppearance, val surface: Int, val raised: Int)
+
+    @Test fun foregroundGrainIsStationaryAndIndependentOfAppPaper() {
         val bounds = ConcurrentHashMap<String, Rect>()
-        fun Modifier.region(name: String) = onGloballyPositioned {
-            val r = it.boundsInWindow()
-            bounds[name] = Rect(r.left.roundToInt(), r.top.roundToInt(), r.right.roundToInt(), r.bottom.roundToInt())
-        }
-        // An empty icon isolates the real control surface from its foreground glyph.
-        val icon = ImageVector.Builder("Empty", 24.dp, 24.dp, 24f, 24f).build()
+        val palette = AtomicReference<Expected>()
         launchReaderTestActivity().use { scenario ->
-            scenario.onActivity { activity ->
-                activity.setContent {
-                    ReaderTheme(theme.value) {
-                        Column(Modifier.fillMaxSize()) {
-                            Box(Modifier.fillMaxWidth().height(128.dp).region("background").readerBackground())
-                            Box(Modifier.fillMaxWidth().height(48.dp).region("raised").readerBackground(raised = true))
-                            ReaderOverlayAction(icon, "Test control", Modifier.region("control"), onClick = {})
-                            Box(Modifier.fillMaxWidth().region("header")) { ReaderHeader("") }
+            for (mode in listOf(AppTheme.DARK, AppTheme.LIGHT)) for (paper in listOf(false, true)) {
+                val appearance = AppAppearance(mode, paper = paper)
+                scenario.onActivity { activity ->
+                    activity.verifyTestDisplay()
+                    palette.set(null)
+                    bounds.clear()
+                    activity.lifecycleScope.launch {
+                        val colors = NativeReaderTheme.palette(activity, appearance)
+                        val background = NativeReaderTheme.background(activity, colors)
+                        val raised = NativeReaderTheme.background(activity, colors, raised = true)
+                        val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                        fun add(name: String, view: View, height: Int, width: Int = -1) {
+                            column.addView(view, LinearLayout.LayoutParams(width, activity.readerDp(height)))
+                            view.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                                val position = IntArray(2)
+                                v.getLocationInWindow(position)
+                                bounds[name] = Rect(position[0], position[1], position[0] + v.width, position[1] + v.height)
+                            }
                         }
+                        add("background", FrameLayout(activity).apply { this.background = background }, 128)
+                        add("raised", FrameLayout(activity).apply { this.background = raised }, 48)
+                        add("control", NativeSurface(activity, NativeSurfaceStyle(colors.raised, cornerRadiusDp = 20f)).apply {
+                            AllDocAppearance.bindSurface(this, NativeControlStyle(colors).palette,
+                                NativeSurfaceStyle(colors.raised, cornerRadiusDp = 20f))
+                        }, 48, activity.readerDp(48))
+                        add("header", nativeReaderHeader(activity, "", colors), 56)
+                        activity.setContentView(column)
+                        palette.set(Expected(appearance, colors.surface, colors.raised))
                     }
-                }
-            }
-            for (mode in listOf(AppTheme.DARK, AppTheme.LIGHT, AppTheme.AMOLED)) {
-                scenario.onActivity { it.verifyTestDisplay(); theme.value = mode }
-                val surface = when (mode) {
-                    AppTheme.DARK -> 0xff101418.toInt()
-                    AppTheme.LIGHT -> 0xfff5f6f7.toInt()
-                    else -> Color.BLACK
-                }
-                val raised = when (mode) {
-                    AppTheme.DARK -> 0xff262e35.toInt()
-                    AppTheme.LIGHT -> 0xffe2e9ed.toInt()
-                    else -> 0xff202020.toInt()
                 }
                 val deadline = SystemClock.uptimeMillis() + 5_000
                 var settled: Bitmap? = null
                 while (SystemClock.uptimeMillis() < deadline && settled == null) {
                     InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                    val expected = palette.get()?.takeIf { it.appearance == appearance }
+                    if (expected == null) { SystemClock.sleep(30); continue }
+                    val surface = expected.surface
+                    val raised = expected.raised
                     val frame = capture(scenario)
                     if (frame == null) { SystemClock.sleep(30); continue }
                     val bg = bounds["background"]?.let { sample(frame, it) }
-                    val ready = bg != null && bg.all { closeTo(it, surface) } &&
-                        (if (mode == AppTheme.AMOLED) bg.all { it == Color.BLACK } else bg.toSet().size > 3) &&
+                    val ready = bg != null && (if (paper) texturedNear(bg, surface) else bg.all { it == surface }) &&
                         listOf("raised", "control").all { name ->
-                            bounds[name]?.let { sample(frame, it).all { pixel -> pixel == raised } } == true
-                        } && bounds["header"]?.let { sample(frame, it).all { pixel -> pixel == surface } } == true
+                            bounds[name]?.let { texturedNear(sample(frame, it), raised) } == true
+                        } && bounds["header"]?.let { texturedNear(sample(frame, it), surface) } == true
                     if (ready) settled = frame else { frame.recycle(); SystemClock.sleep(30) }
                 }
-                val first = checkNotNull(settled) { "Background/control rendering did not settle for $mode" }
+                val first = checkNotNull(settled) { "Background/control rendering did not settle for $appearance" }
                 try {
-                    val rect = checkNotNull(bounds["background"])
-                    if (mode != AppTheme.AMOLED && rect.width() > 224) {
+                    val rect = checkNotNull(bounds["header"])
+                    if (rect.width() > 224) {
                         // The old 96px tile repeated exactly at this displacement.
                         val y = rect.centerY()
                         assertTrue("Visible 96px tile repetition", (0 until 64).count { x ->
@@ -92,12 +98,20 @@ class ReaderBackgroundTest {
                     }
                     SystemClock.sleep(100)
                     val second = checkNotNull(capture(scenario)) { "Settled background lost its surface" }
-                    try { assertArrayEquals("Idle grain moved", sample(first, rect), sample(second, rect)) }
+                    try {
+                        for (name in listOf("background", "raised", "control", "header")) {
+                            val region = checkNotNull(bounds[name])
+                            assertArrayEquals("Idle $name grain moved", sample(first, region), sample(second, region))
+                        }
+                    }
                     finally { second.recycle() }
                 } finally { first.recycle() }
             }
         }
     }
+
+    private fun texturedNear(pixels: IntArray, base: Int): Boolean =
+        pixels.all { closeTo(it, base) } && pixels.toSet().size > 3
 
     private fun sample(bitmap: Bitmap, rect: Rect): IntArray {
         val side = 16

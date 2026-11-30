@@ -1,0 +1,218 @@
+--- a/crates/merman-render/src/swimlane/routing/tracks.rs
++++ b/crates/merman-render/src/swimlane/routing/tracks.rs
+@@ -4,6 +4,7 @@
+ use crate::Result;
+ use crate::model::LayoutPoint;
+ use indexmap::{IndexMap, IndexSet};
++use std::cmp::Ordering;
+ use std::collections::{HashMap, HashSet};
+ 
+ const TRACK_SPACING: f64 = 10.0;
+@@ -720,34 +721,24 @@
+                     .filter(|track| scores.get(track).copied().unwrap_or(0.0).abs() <= 1.0)
+                     .collect();
+                 work_budget.charge(sorting_work_units(left.len()))?;
+-                left.sort_by(|a, b| {
+-                    scores
+-                        .get(b)
+-                        .copied()
+-                        .unwrap_or(0.0)
+-                        .total_cmp(&scores.get(a).copied().unwrap_or(0.0))
+-                });
++                sort_tracks_by_score_magnitude(&mut left, &scores);
+                 work_budget.charge(sorting_work_units(right.len()))?;
+-                right.sort_by(|a, b| {
+-                    scores
+-                        .get(a)
+-                        .copied()
+-                        .unwrap_or(0.0)
+-                        .total_cmp(&scores.get(b).copied().unwrap_or(0.0))
+-                });
++                sort_tracks_by_score_magnitude(&mut right, &scores);
+                 if neutral.is_empty() && !used.is_empty() {
+                     work_budget.charge(used.len().saturating_mul(2))?;
+-                    let mut closest: Vec<usize> = used.iter().copied().collect();
+-                    work_budget.charge(sorting_work_units(closest.len()))?;
+-                    closest.sort_by(|a, b| {
+-                        scores
+-                            .get(a)
+-                            .copied()
+-                            .unwrap_or(0.0)
+-                            .abs()
+-                            .total_cmp(&scores.get(b).copied().unwrap_or(0.0).abs())
+-                    });
+-                    let best = closest[0];
++                    work_budget.charge(sorting_work_units(used.len()))?;
++                    // Keep the first track on ties, as the stable sort did.
++                    let best = used
++                        .iter()
++                        .copied()
++                        .reduce(|best, track| {
++                            if compare_score_magnitude(&scores, &track, &best).is_lt() {
++                                track
++                            } else {
++                                best
++                            }
++                        })
++                        .expect("used tracks are nonempty");
+                     work_budget.charge(left.len().saturating_add(right.len()))?;
+                     left.retain(|track| *track != best);
+                     right.retain(|track| *track != best);
+@@ -875,6 +866,25 @@
+     }
+ }
+ 
++fn compare_score_magnitude(
++    scores: &HashMap<usize, f64>,
++    left: &usize,
++    right: &usize,
++) -> Ordering {
++    scores
++        .get(left)
++        .copied()
++        .unwrap_or(0.0)
++        .abs()
++        .total_cmp(&scores.get(right).copied().unwrap_or(0.0).abs())
++}
++
++// Both sides use stable, nearest-first order. Keep one sort specialization.
++#[inline(never)]
++fn sort_tracks_by_score_magnitude(tracks: &mut [usize], scores: &HashMap<usize, f64>) {
++    tracks.sort_by(|left, right| compare_score_magnitude(scores, left, right));
++}
++
+ pub(super) fn assign_tracks(
+     edges: &mut [WorkingEdge],
+     routing_order: &[usize],
+@@ -960,6 +970,131 @@
+         budget.used()
+     }
+ 
++    fn assert_scored_track_coordinates(
++        scored_starts: &[(f64, f64)],
++        expected: &[(usize, f64)],
++        work_units: usize,
++    ) {
++        let edges: Vec<_> = scored_starts
++            .iter()
++            .map(|&(start, _)| {
++                let mut edge = straight_edge("scored track", 100.0);
++                edge.points[0].x = start;
++                edge.points[1].x = start + 100.0;
++                edge
++            })
++            .collect();
++        let mut setup_budget = LayoutWorkBudget::unbounded_for_tests();
++        let mut assignment = TrackAssignment::new(&edges, &mut setup_budget).unwrap();
++        for (edge, &(_, delta)) in scored_starts.iter().enumerate() {
++            assignment.add_edge(edge, &mut setup_budget).unwrap();
++            let segment = assignment.by_edge[edge][0];
++            if edge != 0 {
++                let pipe = assignment.segments[segment].pipe_index;
++                let track = assignment.create_track(pipe, &mut setup_budget).unwrap();
++                assignment.move_segment(segment, track, &mut setup_budget).unwrap();
++            }
++            // Supply destination deltas at the existing cache boundary so even NaN
++            // scores can exercise ordering without feeding nonfinite geometry.
++            assignment.destination_cache.insert(
++                edge,
++                DestinationInfo {
++                    destination: 100.0 + delta,
++                    deviation: delta.abs(),
++                    delta,
++                },
++            );
++        }
++        let mut budget = LayoutWorkBudget::new(policy(work_units), 0).unwrap();
++        let coordinates = assignment.segment_coordinates(&mut budget).unwrap();
++        let expected: HashMap<_, _> = expected
++            .iter()
++            .map(|&(edge, coordinate)| ((edge, 0), coordinate))
++            .collect();
++        assert_eq!(coordinates, expected);
++        assert_eq!(budget.used(), work_units);
++    }
++
++    #[test]
++    fn scored_tracks_keep_stable_side_ties_and_thresholds() {
++        let above_one = 1.0_f64.next_up();
++        let below_one = 1.0_f64.next_down();
++        assert_scored_track_coordinates(
++            &[
++                (5.0, -2.0),
++                (3.0, -2.0),
++                (1.0, -above_one),
++                (6.0, 2.0),
++                (4.0, 2.0),
++                (2.0, above_one),
++                (0.0, -1.0),
++                (7.0, 1.0),
++                (8.0, below_one),
++                (9.0, -below_one),
++            ],
++            &[
++                (0, 70.0), (1, 80.0), (2, 90.0), (3, 130.0), (4, 120.0),
++                (5, 110.0), (6, 100.0), (7, 105.0), (8, 95.0), (9, 110.0),
++            ],
++            348,
++        );
++    }
++
++    #[test]
++    fn scored_tracks_keep_first_closest_on_finite_and_infinite_ties() {
++        assert_scored_track_coordinates(
++            &[
++                (0.0, f64::NAN),
++                (3.0, -2.0),
++                (2.0, 2.0),
++                (4.0, f64::INFINITY),
++                (1.0, f64::NEG_INFINITY),
++            ],
++            &[(1, 90.0), (2, 100.0), (3, 110.0), (4, 80.0)],
++            159,
++        );
++        assert_scored_track_coordinates(
++            &[
++                (0.0, f64::NAN),
++                (3.0, f64::INFINITY),
++                (1.0, f64::NEG_INFINITY),
++                (2.0, f64::INFINITY),
++            ],
++            &[(1, 120.0), (2, 100.0), (3, 110.0)],
++            112,
++        );
++    }
++
++    #[test]
++    fn opposite_bends_keep_route_geometry_and_fixed_work_limit() {
++        const BASELINE_WORK_UNITS: usize = 289;
++        let mut input = vec![edge("right", 0.0), edge("left", 5.0)];
++        for (edge, (end_x, end_y)) in input.iter_mut().zip([(120.0, 30.0), (80.0, 40.0)]) {
++            edge.from = format!("{}-source", edge.id);
++            edge.to = format!("{}-target", edge.id);
++            edge.points[0].x = 100.0;
++            edge.points[1] = LayoutPoint { x: 100.0, y: end_y };
++            edge.points[2] = LayoutPoint { x: end_x, y: end_y };
++        }
++        let mut edges = input.clone();
++        let mut budget = LayoutWorkBudget::new(policy(BASELINE_WORK_UNITS), 0).unwrap();
++        assign_tracks(&mut edges, &[0, 1], &HashSet::new(), &mut budget).unwrap();
++        assert_eq!(budget.used(), BASELINE_WORK_UNITS);
++        assert_eq!(
++            point_snapshot(&edges),
++            [
++                vec![(100.0, 0.0), (100.0, 30.0), (120.0, 30.0)],
++                vec![(100.0, 5.0), (90.0, 5.0), (90.0, 40.0), (80.0, 40.0)],
++            ],
++        );
++
++        let before = point_snapshot(&input);
++        let mut budget = LayoutWorkBudget::new(policy(BASELINE_WORK_UNITS - 1), 0).unwrap();
++        let error = assign_tracks(&mut input, &[0, 1], &HashSet::new(), &mut budget).unwrap_err();
++        assert!(error.to_string().contains("max_layout_work_units"), "{error}");
++        assert_eq!(point_snapshot(&input), before);
++    }
++
+     #[test]
+     fn exact_track_assignment_budget_reaches_the_boundary() {
+         let mut edges = vec![edge("first", 0.0), edge("second", 10.0)];

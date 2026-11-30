@@ -28,6 +28,11 @@ local adaptations are retained in:
   native/render/core/
   native/render/patches/
 
+Historical contact/calendar adapter provenance remains recorded in
+third_party/contact-calendar.json. That adapter and its Java readers are no
+longer part of the application. The retained original reference material is
+outside AllDoc's original-work Apache grant.
+
 AllDoc's root Apache grant excludes these ZFM-derived contributions. Publishing
 this source tree does not resolve the upstream scope question. Distributors must
 retain the applicable notices and provide corresponding source as required by the
@@ -88,3 +93,35 @@ See docs/UI_REFERENCE.md for the asset's history and rendering scope.
 MJ PDF and Dark Reader were inspected as behavioral/design references; their code
 and assets were not copied for that purpose. See docs/INTERFACE.md and
 docs/DARK_MODE.md for those references.
+
+Offline diagrams and Material icons
+-----------------------------------
+Offline diagrams use pinned native Merman and Graphviz 16.1.0 implementations.
+Their native dependency inventory and original license/notice texts are retained
+in native/render/dependencies-upstream.json, native/render/merman-notice-sources.json,
+native/render/static-native-notice-sources.json and native/render/notices/.
+The packaged native notices are included in app/src/main/assets/render-notices.txt.
+
+The retained browser implementation used Mermaid 12.3.0 with the maintained
+flowchart semantics patch, Viz.js 3.31.0 / Graphviz 16.1.0 and DOMPurify 3.4.18.
+Its JavaScript and HTML runtime assets are excluded from current app packaging.
+Its sources, hashes, dependency closure and notices remain recorded in
+third_party/diagram-sources.json, third_party/diagram-source-closure.json and
+app/src/main/assets/diagrams/licenses/. These records preserve historical browser
+provenance; they do not describe the current diagram runtime. The host scripts
+were adapted from ZFM for AllDoc's bounded SVG page pipeline; that derived adapter
+remains outside AllDoc's original-work Apache grant and retains the ZFM provenance
+scope above. Diagram license texts, including retained attribution for ported and
+derived code, are available in the app's offline Licenses screen.
+
+AndroidSVG 1.4 is Apache-2.0. Exact artifact/source digests are retained in
+third_party/androidsvg.json; the full license and original copyright headers
+are bundled in app/src/main/assets/androidsvg-notices.txt.
+
+Google Material icon vectors retain their Apache-2.0 license. The restored
+outlined vectors are mechanically translated from AndroidX Material icons 1.7.8
+(Copyright 2025 The Android Open Source Project), preserving path commands and
+the original auto-mirroring variants. Exact source archives, binary artifacts,
+individual hashes and retained baseline provenance are recorded in
+third_party/material-icons.json. The full license remains bundled in
+app/src/main/assets/material-icons-license.txt.

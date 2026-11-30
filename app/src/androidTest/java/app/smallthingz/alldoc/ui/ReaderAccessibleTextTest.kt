@@ -22,9 +22,9 @@ class ReaderAccessibleTextTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
     @Test fun normalTextPagesExposeAuthoredContentThroughTheAccessibleReadAction() {
-        val file = File(instrumentation.targetContext.cacheDir, "accessible-${UUID.randomUUID()}.html")
+        val file = File(instrumentation.targetContext.cacheDir, "accessible-${UUID.randomUUID()}.fb2")
         val marker = "Authored accessible text हिन्दी 日本語"
-        file.writeText("<html><body><pre>" + marker + "\n" + (0 until 100).joinToString("\n") { "Document line $it" } + "</pre></body></html>")
+        file.writeText("<FictionBook><body><section><p>" + marker + "\n" + (0 until 100).joinToString("\n") { "Document line $it" } + "</p></section></body></FictionBook>")
         try { verifyReadAndReturn(file, marker, horizontal = false, notes = false) }
         finally { file.delete() }
     }

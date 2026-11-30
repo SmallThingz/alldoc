@@ -20,7 +20,7 @@ class TextSessionRegionTest {
         val signal = CancellationSignal()
         val document = Document("txt", sections = listOf(Section("", blocks = listOf(Block("p", "Semantic theme continuity")))))
         TextSession("theme.txt", "text/plain", document, signal).use { session ->
-            for (width in listOf(319, 640)) for (mode in listOf(ReadingMode.ADAPTIVE, ReadingMode.SEPIA)) {
+            for (width in listOf(319, 640)) for (mode in listOf(ReadingMode.ADAPTIVE, ReadingMode.SEPIA, ReadingMode.INVERT)) {
                 val settings = ThemeSettings(mode, paperRoughness = 100)
                 val source = session.renderPage(0, width, ThemeSettings(ReadingMode.ORIGINAL), signal)
                 val original = IntArray(source.width * source.height)
@@ -95,9 +95,9 @@ class TextSessionRegionTest {
 
     @Test fun deepZoomRasterizesNativeInkWithinTheRequestedViewport() {
         val signal = CancellationSignal()
-        val document = Document("html", sections = listOf(Section("", blocks = listOf(Block("p", "Zoom detail")))))
+        val document = Document("EPUB", sections = listOf(Section("", blocks = listOf(Block("p", "Zoom detail")))))
         val region = PageRegion(32f / 640, 32f / 900, 112f / 640, 64f / 900, 640, 256)
-        TextSession("detail.html", "text/html", document, signal).use { session ->
+        TextSession("detail.epub", "application/epub+zip", document, signal).use { session ->
             val original = ThemeSettings(ReadingMode.ORIGINAL)
             val preview = session.renderPage(0, 640, original, signal)
             val crop = Bitmap.createBitmap(preview, 32, 32, 80, 32)
@@ -111,7 +111,10 @@ class TextSessionRegionTest {
                         assertEquals(640 * 256 * 4, detail.allocationByteCount)
                         val pixels = IntArray(640 * 256)
                         detail.getPixels(pixels, 0, 640, 0, 0, 640, 256)
-                        val paper = if (mode == ReadingMode.INVERT) 0xff000000.toInt() else DocumentColors.palette(settings).background
+                        val colors = DocumentColors.palette(settings)
+                        val paper = colors.background
+                        assertTrue("Detail must contain semantic paper in $mode", pixels.any { it == paper })
+                        assertTrue("Detail must contain semantic ink in $mode", pixels.any { it == colors.foreground })
                         assertTrue("The requested source region contains native text in $mode", pixels.count { it != paper } > 1000)
                         if (mode == ReadingMode.ORIGINAL) {
                             val coarse = IntArray(pixels.size)

@@ -1,0 +1,353 @@
+--- a/crates/merman-render/src/elk_adapter.rs
++++ b/crates/merman-render/src/elk_adapter.rs
+@@ -257,6 +257,16 @@
+     graph: &'a elk::Graph,
+     provider: &elk::LayoutResult,
+     title_width: impl Fn(&elk::Node) -> f64,
++    work: &mut Option<&mut OperationLayoutWorkControl>,
++) -> Result<HashMap<&'a str, GroupFrame>> {
++    drawing_group_frames_shared(graph, provider, &title_width, work)
++}
++
++// Keep hierarchy and frame projection independent of the caller's title-width closure type.
++fn drawing_group_frames_shared<'a>(
++    graph: &'a elk::Graph,
++    provider: &elk::LayoutResult,
++    title_width: &dyn Fn(&elk::Node) -> f64,
+     work: &mut Option<&mut OperationLayoutWorkControl>,
+ ) -> Result<HashMap<&'a str, GroupFrame>> {
+     if !graph
+@@ -1008,4 +1018,333 @@
+             Err(crate::Error::InvalidModel { .. })
+         ));
+     }
++
++    // Captured pre-factoring algorithm, kept independent of the shared implementation.
++    fn legacy_drawing_group_frames<'a>(
++        graph: &'a elk::Graph,
++        provider: &elk::LayoutResult,
++        title_width: impl Fn(&elk::Node) -> f64,
++        work: &mut Option<&mut OperationLayoutWorkControl>,
++    ) -> Result<HashMap<&'a str, GroupFrame>> {
++        if !graph
++            .nodes
++            .iter()
++            .any(|node| node.kind == elk::NodeKind::Group)
++        {
++            return Ok(HashMap::new());
++        }
++        let hierarchy = HierarchyIndex::build(
++            graph
++                .nodes
++                .iter()
++                .map(|node| (node.id.as_str(), node.parent.as_deref())),
++            graph.nodes.len(),
++            work,
++        )?;
++        if hierarchy.len() != graph.nodes.len() {
++            return Err(crate::Error::InvalidModel {
++                message: "ELK frame projection requires unique node IDs".to_owned(),
++            });
++        }
++        charge_adapter_work(work, checked_adapter_mul(work, graph.nodes.len(), 5)?)?;
++        charge_adapter_work(
++            work,
++            checked_adapter_add(work, provider.nodes.len(), provider.edges.len())?,
++        )?;
++        let provider_nodes: HashMap<_, _> = provider
++            .nodes
++            .iter()
++            .map(|node| (node.id.as_str(), GroupFrame::from(node)))
++            .collect();
++        let provider_edges: HashMap<_, _> = provider
++            .edges
++            .iter()
++            .map(|edge| (edge.id.as_str(), edge))
++            .collect();
++        let mut children = vec![Vec::new(); graph.nodes.len()];
++        for node in 0..graph.nodes.len() {
++            if let Some(parent) = hierarchy.parent_index(node) {
++                children[parent].push(node);
++            }
++        }
++        let mut internal_lanes = vec![None; graph.nodes.len()];
++        let mut terminals = vec![None; graph.nodes.len()];
++        for edge in &graph.edges {
++            charge_adapter_work(work, 1)?;
++            let Some(route) = provider_edges.get(edge.id.as_str()) else {
++                continue;
++            };
++            let (Some(source), Some(target)) = (
++                hierarchy.index_of(&edge.source),
++                hierarchy.index_of(&edge.target),
++            ) else {
++                continue;
++            };
++            if let Some(point) = route.points.first() {
++                include_bounds(&mut terminals[source], Bounds::point(point));
++            }
++            if let Some(point) = route.points.last() {
++                include_bounds(&mut terminals[target], Bounds::point(point));
++            }
++            let mut owner = hierarchy.common_ancestor_index(&edge.source, &edge.target, work)?;
++            // A group is not its own descendant. Full lanes enter its frame only when both
++            // endpoints are strictly inside; a group endpoint contributes only its terminal above.
++            if owner == Some(source) || owner == Some(target) {
++                owner = owner.and_then(|owner| hierarchy.parent_index(owner));
++            }
++            if let Some(owner) = owner {
++                charge_adapter_work(work, route.points.len())?;
++                for point in &route.points {
++                    include_bounds(&mut internal_lanes[owner], Bounds::point(point));
++                }
++            }
++        }
++
++        const SUBGRAPH_PADDING: f64 = 24.0;
++        let mut frames: HashMap<&str, GroupFrame> = HashMap::new();
++        for &node in hierarchy.parent_first_indices().iter().rev() {
++            charge_adapter_work(work, checked_adapter_add(work, children[node].len(), 1)?)?;
++            // Propagate provider lane extents, never a drawing frame's shifted origin.
++            if let Some(parent) = hierarchy.parent_index(node)
++                && let Some(lane) = internal_lanes[node]
++            {
++                include_bounds(&mut internal_lanes[parent], lane);
++            }
++            let source = &graph.nodes[node];
++            if source.kind != elk::NodeKind::Group {
++                continue;
++            }
++            let Some(&original) = provider_nodes.get(source.id.as_str()) else {
++                continue;
++            };
++            let mut bounds = None;
++            for &child in &children[node] {
++                let id = hierarchy.id(child);
++                if let Some(&frame) = frames.get(id).or_else(|| provider_nodes.get(id))
++                    && frame.width > 0.0
++                    && frame.height > 0.0
++                {
++                    include_bounds(&mut bounds, Bounds::frame(frame));
++                }
++            }
++            // Empty groups retain the exact provider rectangle, including their label geometry.
++            let Some(mut bounds) = bounds else {
++                continue;
++            };
++            if let Some(lane) = internal_lanes[node] {
++                bounds.include(lane);
++            }
++            if let Some(terminal) = terminals[node] {
++                bounds.include(terminal);
++            }
++            let original_left = original.x - original.width / 2.0;
++            let original_right = original.x + original.width / 2.0;
++            let top = original.y - original.height / 2.0;
++            let left = original_left.max(bounds.left - SUBGRAPH_PADDING);
++            let right = original_right.min(bounds.right + SUBGRAPH_PADDING);
++            let bottom = (original.y + original.height / 2.0).min(bounds.bottom + SUBGRAPH_PADDING);
++            let mut x = left;
++            let mut width = right - left;
++            let label_floor = title_width(source);
++            if width < label_floor {
++                x -= (label_floor - width) / 2.0;
++                width = label_floor;
++                x = original_left.max(x.min(original_right - width));
++                width = width.min(original.width);
++            }
++            let height = bottom - top;
++            if height > 0.0 && width > 0.0 {
++                frames.insert(
++                    source.id.as_str(),
++                    GroupFrame {
++                        x: x + width / 2.0,
++                        y: top + height / 2.0,
++                        width,
++                        height,
++                    },
++                );
++            }
++        }
++        Ok(frames)
++    }
++
++    fn frame_equivalence_scene() -> (elk::Graph, elk::LayoutResult) {
++        let mut graph = elk::Graph {
++            nodes: vec![
++                group("inner", Some("outer")),
++                group("outer", None),
++                leaf("a", Some("inner")),
++                leaf("b", Some("outer")),
++            ],
++            ..Default::default()
++        };
++        graph.nodes[0].label = Some(elk::Label { width: 190.0, height: 20.0 });
++        graph.nodes[0].container.padding = 12.0;
++        let mut provider = elk::LayoutResult {
++            nodes: vec![
++                box_at("outer", 0.0, 0.0, 400.0, 240.0),
++                box_at("inner", 24.0, 48.0, 220.0, 160.0),
++                box_at("a", 48.0, 96.0, 80.0, 60.0),
++                box_at("b", 280.0, 96.0, 60.0, 60.0),
++            ],
++            edges: Vec::new(),
++        };
++        edge(&mut graph, &mut provider, "a", "b",
++            &[(128.0, 126.0), (350.0, 126.0), (350.0, 70.0), (280.0, 126.0)]);
++        edge(&mut graph, &mut provider, "inner", "a",
++            &[(32.0, 48.0), (500.0, 70.0), (48.0, 126.0)]);
++        (graph, provider)
++    }
++
++    fn observe_frame_projection<'a>(
++        legacy: bool,
++        graph: &'a elk::Graph,
++        provider: &elk::LayoutResult,
++        suppress_inner_title: bool,
++        limit: Option<usize>,
++        cancel_before: bool,
++        cancel_in_title: bool,
++    ) -> (
++        std::result::Result<HashMap<&'a str, GroupFrame>, String>,
++        Vec<String>,
++        usize,
++    ) {
++        let control = merman_model::OperationControl::new();
++        if cancel_before {
++            control.cancel();
++        }
++        let mut policy = RenderResourcePolicy::unbounded_for_trusted_input();
++        if let Some(limit) = limit {
++            policy = policy.with_limit(crate::ResourceLimitId::MaxLayoutWorkUnits, limit).unwrap();
++        }
++        let mut measured = OperationLayoutWorkControl::new(Arc::new(
++            OperationWorkMeter::new_with_control(policy, control.clone()),
++        ));
++        let calls = std::cell::RefCell::new(Vec::new());
++        let title_width = |node: &elk::Node| {
++            calls.borrow_mut().push(node.id.clone());
++            if cancel_in_title {
++                control.cancel();
++            }
++            if suppress_inner_title && node.id == "inner" {
++                0.0
++            } else {
++                node.label.map_or(0.0, |label| label.width) + node.container.padding
++            }
++        };
++        let result = if legacy {
++            legacy_drawing_group_frames(graph, provider, title_width, &mut Some(&mut measured))
++        } else {
++            drawing_group_frames(graph, provider, title_width, &mut Some(&mut measured))
++        };
++        (
++            result.map_err(|error| format!("{error:?}")),
++            calls.into_inner(),
++            measured.adapter_work(),
++        )
++    }
++
++    #[test]
++    fn shared_frame_projection_matches_legacy_geometry_and_every_work_budget() {
++        let (graph, provider) = frame_equivalence_scene();
++        let mut cases = vec![("nested", graph.clone(), provider.clone())];
++        let mut reversed = graph.clone();
++        reversed.nodes.reverse();
++        reversed.edges.reverse();
++        cases.push(("reversed", reversed, provider.clone()));
++        let mut missing = provider.clone();
++        missing.nodes.retain(|node| node.id != "inner");
++        missing.edges.clear();
++        cases.push(("missing-provider", graph.clone(), missing));
++        let mut zero = provider.clone();
++        zero.nodes.iter_mut().find(|node| node.id == "a").unwrap().width = 0.0;
++        cases.push(("zero-child", graph.clone(), zero));
++        let mut empty = graph.clone();
++        empty.nodes.retain(|node| node.kind == elk::NodeKind::Group);
++        empty.edges.clear();
++        cases.push(("empty-groups", empty, provider.clone()));
++        let mut duplicate = graph.clone();
++        duplicate.nodes.push(duplicate.nodes[0].clone());
++        cases.push(("duplicate-id", duplicate, provider.clone()));
++        let mut cycle = graph.clone();
++        cycle.nodes.iter_mut().find(|node| node.id == "outer").unwrap().parent =
++            Some("inner".to_owned());
++        cases.push(("cycle", cycle, provider.clone()));
++        cases.push(("no-groups", elk::Graph::default(), elk::LayoutResult::default()));
++
++        for (name, graph, provider) in cases {
++            let original_graph = graph.clone();
++            let original_provider = provider.clone();
++            for suppress_title in [false, true] {
++                let baseline = observe_frame_projection(
++                    true, &graph, &provider, suppress_title, None, false, false,
++                );
++                if name == "nested" {
++                    assert!(baseline.0.is_ok());
++                    assert_eq!(baseline.1, ["inner", "outer"]);
++                    let frames = baseline.0.as_ref().unwrap();
++                    assert_eq!(frames.len(), 2);
++                    // Fixed geometry expectations independent of the legacy oracle.
++                    assert_eq!(frames["inner"], GroupFrame {
++                        x: if suppress_title { 88.0 } else { 125.0 },
++                        y: 114.0,
++                        width: if suppress_title { 128.0 } else { 202.0 },
++                        height: 132.0,
++                    });
++                    assert_eq!(frames["outer"], GroupFrame {
++                        x: 200.0, y: 102.0, width: 400.0, height: 204.0,
++                    });
++                }
++                assert_eq!(
++                    observe_frame_projection(
++                        false, &graph, &provider, suppress_title, None, false, false,
++                    ),
++                    baseline,
++                    "{name}, suppress_title={suppress_title}",
++                );
++                // Exercise each positive work limit through the successful total and its next unit.
++                for limit in 1..=baseline.2 + 1 {
++                    assert_eq!(
++                        observe_frame_projection(
++                            false, &graph, &provider, suppress_title, Some(limit), false, false,
++                        ),
++                        observe_frame_projection(
++                            true, &graph, &provider, suppress_title, Some(limit), false, false,
++                        ),
++                        "{name}, suppress_title={suppress_title}, limit={limit}",
++                    );
++                }
++            }
++            assert_eq!(graph, original_graph, "{name}");
++            assert_eq!(provider, original_provider, "{name}");
++        }
++    }
++
++    #[test]
++    fn shared_frame_projection_preserves_cancellation_and_lazy_title_sampling() {
++        let (graph, provider) = frame_equivalence_scene();
++        for (cancel_before, cancel_in_title) in [(true, false), (false, true)] {
++            let expected = observe_frame_projection(
++                true, &graph, &provider, false, None, cancel_before, cancel_in_title,
++            );
++            assert!(expected.0.as_ref().unwrap_err().contains("Cancelled"));
++            assert_eq!(
++                expected.1,
++                if cancel_before { Vec::<String>::new() } else { vec!["inner".to_owned()] },
++            );
++            assert_eq!(
++                observe_frame_projection(
++                    false, &graph, &provider, false, None, cancel_before, cancel_in_title,
++                ),
++                expected,
++            );
++        }
++        let (mut graph, provider) = scene(200.0, 24.0, 100.0);
++        graph.nodes.truncate(1);
++        let must_not_sample = |_: &elk::Node| panic!("empty group sampled title width");
++        assert!(drawing_group_frames(&graph, &provider, must_not_sample, &mut None)
++            .unwrap().is_empty());
++        assert!(legacy_drawing_group_frames(&graph, &provider, must_not_sample, &mut None)
++            .unwrap().is_empty());
++    }
+ }

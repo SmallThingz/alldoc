@@ -5,11 +5,14 @@ android {
   applicationId 'app.smallthingz.alldoc.clienttest'; minSdk 28; targetSdk 37
   testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
  }
+ sourceSets { androidTest.kotlin.directories.add(rootProject.file('test-support/headless').absolutePath) }
  buildFeatures { aidl true }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies {
  implementation project(':api')
+ // Keep instrumentation's coroutine runtime aligned with the application under test.
+ androidTestImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0'
  androidTestImplementation 'androidx.test:core:1.7.0'
  androidTestImplementation 'androidx.test:runner:1.7.0'
  androidTestImplementation 'androidx.test.ext:junit:1.3.0'

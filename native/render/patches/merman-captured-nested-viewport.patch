@@ -1,0 +1,156 @@
+--- a/crates/merman-render/src/svg/fallback/cascade.rs
++++ b/crates/merman-render/src/svg/fallback/cascade.rs
+@@ -1156,6 +1156,10 @@
+         let mut specified: HashMap<String, Specified> = HashMap::new();
+         let mut unresolved_svg_text=parent.unresolved_svg_text;
+         let captured_metrics = font_x_height.is_some();
++        // Only captured text lowering uses the nested SVG's authored viewport for its
++        // finite-coordinate check. Its CSS geometry cannot be inferred from attributes.
++        let captured_viewport = captured_metrics && path.len() > 1
++            && element.namespace == Namespace::Svg && element.local_name == "svg";
+         let matching_siblings = match selection.as_ref().and_then(|(_, _, parent)| *parent) {
+             Some(parent) => self.matching_sibling_glyph_rules(path, parent, checkpoint, selector_limit)?,
+             None => None,
+@@ -1169,7 +1173,9 @@
+         if let Some((safe, _, _)) = selection.as_mut() {
+             **safe = !self.budget.matching_exhausted && self.permits_android_selection_locally(element);
+         }
+-        if let Some(reject) = unresolved_projection && self.budget.matching_exhausted {
++        if let Some(reject) = unresolved_projection && (self.budget.matching_exhausted
++            || (captured_viewport && (self.budget.projection_unbounded || self.budget.admission_exhausted
++                || self.budget.postings_exhausted))) {
+             return Err(reject());
+         }
+         for (candidate_index, &rule_index) in candidates.iter().enumerate() {
+@@ -1187,6 +1193,12 @@
+                 return Err(reject());
+             }
+             for declaration in rule.declarations.iter() {
++                if captured_viewport && let Some(reject) = unresolved_projection
++                    && (!is_supported_property(&declaration.property)
++                        || matches!(declaration.property.as_str(), "transform" | "transform-origin"))
++                {
++                    return Err(reject());
++                }
+                 unresolved_svg_text|=unsupported_svg_text_declaration(declaration,false,captured_metrics);
+                 select_specified(
+                     &mut specified,
+--- a/crates/merman-render/src/svg/fallback/direct_text.rs
++++ b/crates/merman-render/src/svg/fallback/direct_text.rs
+@@ -67,7 +67,6 @@
+         let mut matrix=Affine::default();
+         let ancestors:Vec<_>=node.ancestors().filter(Node::is_element).collect();
+         for ancestor in ancestors.into_iter().rev(){
+-            if ancestor.has_tag_name("svg")&&ancestor!=node.document().root_element(){return Err(failure("Captured nested SVG text viewport is not implemented"));}
+             if let Some(style)=self.styles.get(&ancestor.range().start){
+                 for (name,value) in style.paint.iter(){
+                     if (name=="transform"&&value.as_ref()!=ancestor.attribute("transform").unwrap_or("none"))
+@@ -76,13 +75,44 @@
+                     }
+                 }
+             }
+-            let local=Affine::from_tag(self.opening(ancestor,execution)?,&mut||execution.checkpoint())?
+-                .ok_or_else(||failure("SVG text transform overflow"))?;
++            let opening = self.opening(ancestor, execution)?;
++            let local = if ancestor.has_tag_name("svg") && ancestor != node.document().root_element() {
++                captured_text_viewport(ancestor, opening, execution)?
++            } else {
++                Affine::from_tag(opening, &mut || execution.checkpoint())?
++                    .ok_or_else(|| failure("SVG text transform overflow"))?
++            };
+             matrix=matrix.then_local(local).ok_or_else(||failure("SVG text ancestor transform overflow"))?;
+         }
+         Ok(matrix)
+     }
+ }
++// Keep the viewport and its native clip in the SVG. This mapping only bounds the
++// positioned outline points; the emitted glyphs and their receipts stay local.
++fn captured_text_viewport(node: Node<'_, '_>, opening: &str, execution: SvgPostprocessExecution<'_>) -> Result<Affine> {
++    let unsupported = || failure("Unsupported captured nested SVG text viewport");
++    for attr in node.attributes() {
++        execution.checkpoint()?;
++        if attr.namespace().is_some() || !matches!(attr.name(), "id" | "class" | "x" | "y" | "width" | "height"
++            | "viewBox" | "preserveAspectRatio" | "overflow") {
++            return Err(unsupported());
++        }
++    }
++    let number = |name| node.attribute(name).and_then(|v| v.parse::<f64>().ok()).filter(|n| n.is_finite());
++    if !["width", "height"].into_iter().all(|name| number(name).is_some_and(|n| n > 0.0))
++        || !["x", "y"].into_iter().all(|name| !node.has_attribute(name) || number(name).is_some())
++        || !node.has_attribute("viewBox")
++        || !matches!(node.attribute("preserveAspectRatio"), None | Some("xMidYMid" | "xMidYMid meet"))
++        || !matches!(node.attribute("overflow"), None | Some("visible" | "hidden")) {
++        return Err(unsupported());
++    }
++    let Some((mapping, Some((w, h)))) = super::transform::nested_viewport(opening, None, &mut || execution.checkpoint())? else {
++        return Err(unsupported());
++    };
++    if w <= 0.0 || h <= 0.0 || mapping.a <= 0.0 || mapping.d <= 0.0 { return Err(unsupported()); }
++    Ok(mapping)
++}
++
+ fn value<'a>(style:&'a ResolvedStyle,name:&str)->&'a str{style.svg_text.get(name).map(|v|v.as_ref()).unwrap_or("")}
+ fn admitted(style:&ResolvedStyle,row_container:bool)->Result<TextStyle>{
+     if style.unresolved_svg_text{return Err(failure("Captured SVG text has an unresolved font or text declaration"));}
+@@ -707,6 +737,61 @@
+     }
+ 
+     #[test]
++    fn unknown_icon_preserves_local_paint_under_its_native_viewport() {
++        let icon = crate::svg::icon_registry::mermaid_unknown_icon_svg(48, 48);
++        let paint = Paint::default();
++        let output = run(&format!(r#"<g transform="translate(5 8)">{icon}</g><text x="2" y="10">AB</text>"#), &paint).unwrap();
++        assert_eq!(paint.placements.lock().unwrap().as_slice(), &[("?".into(), 0.0, 0.0), ("AB".into(), 2.0, 10.0)]);
++        let doc = Document::parse(&output).unwrap();
++        let nested = doc.descendants().find(|n| n.has_tag_name("svg") && *n != doc.root_element()).unwrap();
++        assert_eq!(nested.attribute("viewBox"), Some("0 0 80 80"));
++        let mark = nested.descendants().find(|n| n.has_attribute("data-merman-prepared-paint")).unwrap();
++        assert!(mark.ancestors().any(|n| n.attribute("transform") == Some("translate(21.16 64.67)")));
++        assert_eq!(mark.first_element_child().unwrap().attribute("transform"), Some("translate(0 0) scale(1)"));
++        let session = RenderEnvironment::deterministic().begin_session().unwrap();
++        let frames = crate::svg::captured_paint_frames(&output, &session).unwrap();
++        assert_eq!(frames.len(), 1);
++        assert_ne!(frames[0].group_offset, mark.range().start);
++
++        // The default meet mapping letterboxes 80x80 in a 96x48 viewport.
++        // Inspect the same composition used to admit each transformed outline.
++        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><g transform="translate(5 8)">{}</g></svg>"#,
++            icon.replacen("width=\"48\"", "width=\"96\"", 1));
++        let doc = Document::parse(&svg).unwrap();
++        let row = doc.descendants().find(|n| n.has_tag_name("tspan")).unwrap();
++        let execution = SvgPostprocessExecution::new(&session);
++        let cascade = CascadeIndex::new(&svg, &mut || execution.checkpoint(),
++            &mut |actual, maximum| Err(execution.selector_index_limit(actual, maximum))).unwrap();
++        let mut state = State { svg: &svg, cascade, styles: HashMap::new(), selection: None, measurer: Some(&paint) };
++        state.style(row, execution).unwrap();
++        let m = state.matrix(row, execution).unwrap();
++        assert_eq!([m.a, m.b, m.c, m.d], [0.6, 0.0, 0.0, 0.6]);
++        assert!((m.e - (5.0 + 24.0 + 0.6 * 21.16)).abs() < 1e-9);
++        assert!((m.f - (8.0 + 0.6 * 64.67)).abs() < 1e-9);
++    }
++
++    #[test]
++    fn nested_text_requires_an_unambiguous_absolute_viewport() {
++        let body = r#"<svg class="nested" width="48" height="48" viewBox="0 0 80 80"><text>?</text></svg>"#;
++        for changed in [
++            body.replace("width=\"48\"", "width=\"50%\""),
++            body.replace("height=\"48\"", "height=\"0\""),
++            body.replace("height=\"48\"", "height=\"1e999\""),
++            body.replace("width=\"48\"", "x=\"1em\" width=\"48\""),
++            body.replace("0 0 80 80", "0 0 x 80"),
++            body.replace("0 0 80 80", "0 0 0 80"),
++            body.replace("class=", "style=\"width: 50%\" class="),
++            format!("<style>svg.nested {{width:50%}}</style>{body}"),
++        ] {
++            let paint = Paint::default();
++            assert!(run(&changed, &paint).is_err(), "{changed}");
++            assert!(paint.placements.lock().unwrap().is_empty());
++        }
++        let unrelated = format!("<style>.other {{width:50%}} svg.nested {{fill:blue}}</style>{body}");
++        assert!(run(&unrelated, &Paint::default()).is_ok());
++    }
++
++    #[test]
+     fn selection_uses_visible_shadow_occurrence_and_actual_nested_viewport() {
+         let paint=Paint::default();
+         let output=run(r#"<text x="2" y="10">AB</text>"#,&paint).unwrap();

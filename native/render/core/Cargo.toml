@@ -6,16 +6,35 @@ license = "MIT"
 publish = false
 [lib]
 crate-type = ["rlib"]
+[features]
+default = []
+raster-diagnostics = ["gridcraft-engine/raster-diagnostics"]
 [dependencies]
+gridcraft-math = { path = "../vendor/gridcraft/crates/math", version = "=0.19.1" }
+kurbo = "=0.13.1"
+ratex-font = "=0.1.16"
+ratex-layout = "=0.1.16"
+ratex-parser = "=0.1.16"
+ratex-svg = { version = "=0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = "=0.1.16"
+roxmltree = "=0.21.2"
+merman-render = { path = "../vendor/merman/crates/merman-render", default-features = false }
+alldoc-merman-consumer = { path = "../merman-consumer" }
+merman = { path = "../vendor/merman/crates/merman", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-elk", "math"] }
+zfm-office-fonts = { path = "../vendor/office-fonts" }
 gridcraft-core = { path = "../vendor/gridcraft/crates/core" }
 serde_json = "1"
+subsetter = { version = "=0.2.6", default-features = false }
+ttf-parser = "=0.25.1"
+sha2 = { version = "=0.11.1" }
+wordcraft-geom = { path = "../vendor/wordcraft/crates/geom" }
 wordcraft-doc = { path = "../vendor/wordcraft/crates/doc" }
 deckcraft-model = { path = "../vendor/deckcraft/crates/model" }
 deckcraft-geom = { path = "../vendor/deckcraft/crates/geom" }
 gridcraft-model = { path = "../vendor/gridcraft/crates/model" }
 wordcraft-docx = { path = "../vendor/wordcraft/crates/docx" }
-wordcraft-render = { path = "../vendor/wordcraft/crates/render" }
-wordcraft-layout = { path = "../vendor/wordcraft/crates/layout" }
+wordcraft-render = { path = "../vendor/wordcraft/crates/render", default-features = false }
+wordcraft-layout = { path = "../vendor/wordcraft/crates/layout", default-features = false }
 wordcraft-fonts = { path = "../vendor/wordcraft/crates/fonts" }
 deckcraft-pptx = { path = "../vendor/deckcraft/crates/pptx" }
 deckcraft-render = { path = "../vendor/deckcraft/crates/render" }
@@ -23,11 +42,34 @@ deckcraft-fonts = { path = "../vendor/deckcraft/crates/fonts" }
 gridcraft-xlsx = { path = "../vendor/gridcraft/crates/xlsx" }
 gridcraft-engine = { path = "../vendor/gridcraft/crates/engine", features = ["raster"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-quick-xml = "0.38"
-zip = { version = "3", default-features = false, features = ["deflate"] }
+quick-xml = "0.42.0"
+unicode-segmentation = "=1.13.3"
+zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
+[dev-dependencies]
+gridcraft-pdf = { path = "../vendor/gridcraft/crates/pdf", version = "=0.19.1" }
+gridcraft-chart = { path = "../vendor/gridcraft/crates/chart", version = "=0.19.1" }
+# Dependency workspace profiles do not apply here. Keep bounded raster tests optimized.
+[profile.test]
+opt-level = 1
+debug = "line-tables-only"
+# Recompile changed test crates to avoid retaining a second set of compiler work files.
+incremental = false
+[profile.test.package."*"]
+opt-level = 2
+debug = false
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
 panic = "unwind"
 strip = "symbols"
+
+[profile.release.package.merman-render]
+opt-level = 2
+codegen-units = 8
+
+[patch.crates-io]
+html5ever = { path = "../vendor/html5ever", version = "=0.40.1" }
+subsetter = { path = "../vendor/subsetter", version = "=0.2.6" }
+image = { path = "../vendor/image", version = "=0.25.10" }
+vello_common = { path = "../vendor/vello-common", version = "=0.4.0" }

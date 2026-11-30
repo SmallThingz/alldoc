@@ -1,0 +1,139 @@
+--- a/crates/merman-render/src/gantt.rs
++++ b/crates/merman-render/src/gantt.rs
+@@ -335,7 +335,6 @@
+     // - choosing from the same "nice" interval set (e.g. 1h/3h/6h/12h, not 2h)
+     // - aligning ticks to interval boundaries (handled in build_ticks)
+     const TARGET_TICKS: f64 = 10.0;
+-    const MS: f64 = 1.0;
+     const SEC: f64 = 1_000.0;
+     const MIN: f64 = 60_000.0;
+     const HOUR: f64 = 3_600_000.0;
+@@ -344,64 +343,57 @@
+     const MONTH: f64 = (MS_PER_DAY * 30) as f64;
+     const YEAR: f64 = (MS_PER_DAY * 365) as f64;
+ 
++    // Ordered by nominal duration for the neighboring-interval search below.
++    const INTERVALS: &[(f64, i64, &str)] = &[
++        (1.0, 1, "millisecond"),
++        (2.0, 2, "millisecond"),
++        (5.0, 5, "millisecond"),
++        (10.0, 10, "millisecond"),
++        (20.0, 20, "millisecond"),
++        (50.0, 50, "millisecond"),
++        (100.0, 100, "millisecond"),
++        (200.0, 200, "millisecond"),
++        (500.0, 500, "millisecond"),
++        (SEC, 1, "second"),
++        (5.0 * SEC, 5, "second"),
++        (15.0 * SEC, 15, "second"),
++        (30.0 * SEC, 30, "second"),
++        (MIN, 1, "minute"),
++        (5.0 * MIN, 5, "minute"),
++        (15.0 * MIN, 15, "minute"),
++        (30.0 * MIN, 30, "minute"),
++        (HOUR, 1, "hour"),
++        (3.0 * HOUR, 3, "hour"),
++        (6.0 * HOUR, 6, "hour"),
++        (12.0 * HOUR, 12, "hour"),
++        (DAY, 1, "day"),
++        (2.0 * DAY, 2, "day"),
++        (WEEK, 1, "week"),
++        (MONTH, 1, "month"),
++        (3.0 * MONTH, 3, "month"),
++        (YEAR, 1, "year"),
++    ];
++
+     let span_ms = absolute_millis_between(max_ms, min_ms).max(1) as f64;
+     let target = span_ms / TARGET_TICKS;
+ 
+-    let mut intervals: Vec<(f64, i64, &'static str)> = Vec::new();
+-    for (every, unit_ms) in [
+-        (1, MS),
+-        (2, MS),
+-        (5, MS),
+-        (10, MS),
+-        (20, MS),
+-        (50, MS),
+-        (100, MS),
+-        (200, MS),
+-        (500, MS),
+-    ] {
+-        intervals.push((unit_ms * every as f64, every, "millisecond"));
+-    }
+-    for (every, unit_ms, unit) in [
+-        (1, SEC, "second"),
+-        (5, SEC, "second"),
+-        (15, SEC, "second"),
+-        (30, SEC, "second"),
+-        (1, MIN, "minute"),
+-        (5, MIN, "minute"),
+-        (15, MIN, "minute"),
+-        (30, MIN, "minute"),
+-        (1, HOUR, "hour"),
+-        (3, HOUR, "hour"),
+-        (6, HOUR, "hour"),
+-        (12, HOUR, "hour"),
+-        (1, DAY, "day"),
+-        (2, DAY, "day"),
+-        (1, WEEK, "week"),
+-        (1, MONTH, "month"),
+-        (3, MONTH, "month"),
+-        (1, YEAR, "year"),
+-    ] {
+-        intervals.push((unit_ms * (every as f64), every, unit));
+-    }
+-    intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+-
+     let mut i = 0usize;
+-    while i < intervals.len() && intervals[i].0 < target {
++    while i < INTERVALS.len() && INTERVALS[i].0 < target {
+         i += 1;
+     }
+ 
+     if i == 0 {
+-        let (_dur, every, unit) = intervals[0];
++        let (_dur, every, unit) = INTERVALS[0];
+         return (every, unit);
+     }
+ 
+-    if i >= intervals.len() {
++    if i >= INTERVALS.len() {
+         let years = tick_step(min_ms as f64 / YEAR, max_ms as f64 / YEAR, TARGET_TICKS);
+         return (years, "year");
+     }
+ 
+-    let (d0, e0, u0) = intervals[i - 1];
+-    let (d1, e1, u1) = intervals[i];
++    let (d0, e0, u0) = INTERVALS[i - 1];
++    let (d1, e1, u1) = INTERVALS[i];
+     if target / d0 < d1 / target {
+         (e0, u0)
+     } else {
+@@ -1699,6 +1691,27 @@
+     use crate::text::DeterministicTextMeasurer;
+     use merman_model::families::gantt::{GanttDiagramRenderModel, GanttRenderTask};
+     use merman_model::time::{CivilDate, OffsetDateTime, UtcOffset};
++
++    #[test]
++    fn automatic_ticks_keep_duration_boundaries_and_multi_year_steps() {
++        let day = super::MS_PER_DAY;
++        let year = day * 365;
++        for (span, expected) in [
++            (0, (1, "millisecond")),
++            // Either side of ten times the geometric midpoint of 500 ms and 1 s.
++            (7_071, (500, "millisecond")),
++            (7_072, (1, "second")),
++            (10 * 3_600_000, (1, "hour")),
++            (10 * 7 * day, (1, "week")),
++            (10 * 30 * day, (1, "month")),
++            (10 * 90 * day, (3, "month")),
++            (10 * year, (1, "year")),
++            (50 * year, (5, "year")),
++        ] {
++            assert_eq!(super::auto_tick_interval(0, span), expected);
++            assert_eq!(super::auto_tick_interval(span, 0), expected);
++        }
++    }
+ 
+     #[test]
+     fn zero_section_styles_preserves_javascript_nan_class_suffix() {

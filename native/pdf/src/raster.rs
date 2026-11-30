@@ -284,6 +284,94 @@ mod tests {
         masked.get_object_mut((5,0)).unwrap().as_stream_mut().unwrap().dict.set("Mask", vec![Object::Integer(0); 6]);
         assert!(pages(&masked).is_empty());
     }
+    #[test]
+    fn single_nonrestricting_rectangle_clips_keep_complete_image_placements() {
+        for clip in ["W", "W*"] {
+            for rectangle in ["0 0 300 400 re", "-10 -20 320 440 re", "300 400 -300 -400 re"] {
+                let content = format!("{rectangle} {clip} n q 300 0 0 400 0 0 cm /Photo Do Q");
+                assert_eq!(pages(&jpeg_fixture(content.as_bytes())), vec![(0, vec![[0.0, 0.0, 1.0, 1.0]])]);
+            }
+        }
+        // The rectangle is transformed at construction; Q restores the CTM, not the path.
+        for prefix in [
+            "q 2 0 0 2 0 0 cm 0 0 150 200 re W n Q",
+            "q 0 1 -1 0 300 0 cm 0 0 400 300 re W* n Q",
+        ] {
+            let content = format!("{prefix} q 300 0 0 400 0 0 cm /Photo Do Q");
+            assert_eq!(pages(&jpeg_fixture(content.as_bytes())), vec![(0, vec![[0.0, 0.0, 1.0, 1.0]])]);
+        }
+        let mut translated = jpeg_fixture(b"-30 -40 300 400 re W n q 300 0 0 400 -30 -40 cm /Photo Do Q");
+        translated.get_object_mut((3,0)).unwrap().as_dict_mut().unwrap()
+            .set("MediaBox", vec![Object::Integer(-30), (-40).into(), 270.into(), 360.into()]);
+        assert_eq!(pages(&translated), vec![(0, vec![[0.0, 0.0, 1.0, 1.0]])]);
+    }
+    #[test]
+    fn clipping_requires_one_complete_uninterrupted_rectangle_path() {
+        for prefix in [
+            "0 0 299.999 400 re W n", // No tolerance may admit a smaller clip.
+            "0 0 300 399.999 re W* n",
+            "0 0 300 400 re 10 10 20 20 re W* n", // Even-odd hole.
+            "0 0 300 400 re 0 0 300 400 re W n", // Multiple subpaths, even if harmless here.
+            "0 0 m 300 0 l 300 400 l 0 400 l h W n", // General path is not a re proof.
+            "q 10 10 20 20 re Q 0 0 300 400 re W n", // Q cannot restore an empty path.
+            "0 0 300 400 re q Q W n", // Interposed graphics state is outside the narrow sequence.
+            "q 0.5 0 0 0.5 0 0 cm 0 0 300 400 re 2 0 0 2 0 0 cm W n Q",
+            "q 1 1 0 1 0 0 cm 0 0 300 400 re W n Q", // Bounding box contains MediaBox; polygon does not.
+            "0 0 300 0 re W n", "0 0 300 re W n", "0 0 (300) 400 re W n",
+            "W n", "0 0 300 400 re 1 W n", "0 0 300 400 re W 1 n",
+            "0 0 300 400 re W W* n", "0 0 300 400 re W f",
+            "0 0 300 400 re W q n Q", "0 0 300 400 re W",
+            "BT /F 9 Tf 7 Tr (clipping text) Tj ET",
+        ] {
+            let content = format!("{prefix} q 300 0 0 400 0 0 cm /Photo Do Q");
+            assert!(pages(&jpeg_fixture(content.as_bytes())).is_empty(), "{prefix}");
+        }
+        assert!(pages(&jpeg_fixture(b"q 300 0 0 400 0 0 cm /Photo Do Q 0 0 300 400 re W")).is_empty());
+        // Every path-ending operator consumes the old path; q/Q alone does not.
+        for end in ["S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "n"] {
+            let content = format!("10 10 20 20 re {end} 0 0 300 400 re W n q 300 0 0 400 0 0 cm /Photo Do Q");
+            assert_eq!(pages(&jpeg_fixture(content.as_bytes())), vec![(0, vec![[0.0, 0.0, 1.0, 1.0]])]);
+        }
+    }
+    #[test]
+    fn clipping_path_state_spans_content_streams_and_android_print_wrapper() {
+        fn split(doc: &mut Document, parts: &[&[u8]]) {
+            let references: Vec<Object> = parts.iter().enumerate().map(|(index, bytes)| {
+                let id = (20 + index as u32, 0);
+                let mut stream = Stream::new(Dictionary::new(), bytes.to_vec());
+                stream.compress().unwrap();
+                doc.objects.insert(id, Object::Stream(stream));
+                Object::Reference(id)
+            }).collect();
+            doc.objects.insert((4,0), Object::Array(references));
+        }
+        let mut doc = jpeg_fixture(b"");
+        split(&mut doc, &[b"0 0 300 400 re", b"W*", b"n q 300 0 0 400 0 0 cm /Photo Do Q"]);
+        assert_eq!(pages(&doc), vec![(0, vec![[0.0, 0.0, 1.0, 1.0]])]);
+        split(&mut doc, &[b"0 0 300 400 re", b"10 10 20 20 re W* n", b"q 300 0 0 400 0 0 cm /Photo Do Q"]);
+        assert!(pages(&doc).is_empty());
+        split(&mut doc, &[b"q 10 10 20 20 re", b"Q 0 0 300 400 re W n", b"q 300 0 0 400 0 0 cm /Photo Do Q"]);
+        assert!(pages(&doc).is_empty());
+        split(&mut doc, &[b"q 300 0 0 400 0 0 cm /Photo Do Q", b"0 0 300 400 re W*"]);
+        assert!(pages(&doc).is_empty());
+
+        // Exact operation structure of actual Android export e320d0aa…: outer page clip,
+        // inset Flate image, outer Q, each in its own stream. Image bytes are never decoded.
+        doc.get_object_mut((3,0)).unwrap().as_dict_mut().unwrap()
+            .set("MediaBox", vec![Object::Integer(0), 0.into(), 612.into(), 792.into()]);
+        let image = &mut doc.get_object_mut((5,0)).unwrap().as_stream_mut().unwrap().dict;
+        image.set("Filter", "FlateDecode"); image.set("Width", 1600); image.set("Height", 2262);
+        split(&mut doc, &[b"q 0 0 612 792 re W* n 1 0 0 1 0 0 cm",
+            b"q 560.212 0 0 792.000 25.894 0.000 cm /Photo Do Q", b"Q"]);
+        let result = pages(&doc);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].1.len(), 1);
+        for (actual, expected) in result[0].1[0].iter().zip([25.894 / 612.0, 0.0, 586.106 / 612.0, 1.0]) {
+            // PDF real operands use lopdf's f32 representation; this compares the returned
+            // coordinates only. Clip admission itself has no epsilon.
+            assert!((actual - expected).abs() < 1e-7);
+        }
+    }
     fn ascii85_content(doc: &mut Document, encoded: &[u8]) {
         doc.objects.insert((4,0), Stream::new(dictionary!{
             "Filter"=>vec![Object::Name(b"ASCII85Decode".to_vec()), Object::Name(b"FlateDecode".to_vec())]

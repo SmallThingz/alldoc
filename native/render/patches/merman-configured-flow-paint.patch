@@ -1,0 +1,1012 @@
+--- a/crates/merman-render/src/svg/fallback/cascade.rs
++++ b/crates/merman-render/src/svg/fallback/cascade.rs
+@@ -203,6 +203,7 @@
+     postings_exhausted: bool,
+     matching_exhausted: bool,
+     projection_unbounded: bool,
++    flow: Option<Box<FlowCssCompatibility>>,
+ }
+ 
+ fn checked_charge<E>(
+@@ -411,7 +412,98 @@
+     budget: SelectorBudget,
+ }
+ 
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(super) enum FlowOrigin { Sheet, Inline, Presentation }
++
++#[derive(Debug,Default)]
++struct FlowCssCompatibility {
++    ambiguous: bool,
++    // These selectors never match in AndroidSVG. They agree with native matching when the
++    // attribute is absent throughout the immutable scene, including the definition and instance.
++    must_be_absent: HashSet<String>,
++}
++
++fn flow_name(s: &str) -> bool {
++    let mut bytes = s.bytes();
++    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_') &&
++        bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_'))
++}
++
++// Android's CSS scanner recognizes exactly these four whitespace characters. The
++// native declaration parser uses str::trim, including when reading presentation values.
++pub(super) fn flow_ambiguous_whitespace(c: char) -> bool {
++    c.is_whitespace() && !matches!(c, ' '|'\t'|'\r'|'\n')
++}
++
++fn flow_literal_spelling<E>(source:&str, checkpoint:&mut impl FnMut()->Result<(),E>) -> Result<bool,E> {
++    let mut previous=' ';
++    for (i,c) in source.chars().enumerate() {
++        checkpoint_loop(i,checkpoint)?;
++        if flow_ambiguous_whitespace(c) || c=='\\' || matches!((previous,c),('/','*')|('*','/')) {return Ok(false);}
++        previous=c;
++    }
++    Ok(true)
++}
++
++impl FlowCssCompatibility {
++    fn attribute(&mut self, raw: &str, attr: &AttributeSelector) {
++        let name = attr.name.as_str();
++        let Some(tail) = raw.trim().strip_prefix(name) else {self.ambiguous=true;return};
++        let spelling = match &attr.matcher {
++            AttributeMatcher::Exists => tail.trim().is_empty() && !matches!(name,"id"|"class"|"data-look"),
++            AttributeMatcher::Exact(value) => tail.trim().strip_prefix('=').is_some_and(|t| {
++                let t=t.trim(); let unquoted=t.strip_prefix('"').and_then(|t|t.strip_suffix('"'))
++                    .or_else(||t.strip_prefix('\'').and_then(|t|t.strip_suffix('\''))).unwrap_or(t);
++                unquoted==value && !value.is_empty() && value.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-'))
++            }),
++            _ => false,
++        };
++        // Android uses token containment for bracket class tests irrespective of the chosen
++        // operator. Ordinary .class is represented separately by the common selector parser.
++        self.ambiguous |= !flow_name(name) || !spelling || name == "class";
++        if !matches!(name,"id"|"class"|"data-look") {self.must_be_absent.insert(name.into());}
++    }
++}
++
+ impl CascadeIndex {
++    /// Check the original inline declaration stream, including at a captured glyph. The
++    /// ordinary text fallback deliberately tolerates unparsed declarations in source_element.
++    pub(super) fn configured_flow_element<E>(&mut self, opening: &str, inline: Option<&str>,
++        checkpoint: &mut impl FnMut() -> Result<(), E>) -> Result<Option<SourceElement>, E> {
++        if self.budget.flow.as_deref().is_none_or(|f|f.ambiguous) || !self.budget.charge_match_work(opening.len(),&mut |_,_|Ok(()))? {
++            return Ok(None);
++        }
++        if let Some(inline) = inline {
++            let local = parse_paint_declarations(inline, MAX_SELECTOR_DECLARATIONS_PER_RULE, checkpoint, self.budget.flow.as_deref_mut())?;
++            if local.unparsed || local.limit_exceeded.is_some() {return Ok(None);}
++        }
++        let source = Self::source_element(opening, Namespace::Svg, checkpoint)?;
++        let flags = self.budget.flow.as_deref().expect("configured Flow index");
++        if flags.ambiguous || source.attributes.keys().any(|name|flags.must_be_absent.contains(name)) {return Ok(None);}
++        Ok(Some(source))
++    }
++    /// Visit declarations applicable to this one actual selector chain. The caller checks
++    /// their values for its paint role. A projected skeleton can disprove a match only.
++    pub(super) fn configured_flow_declarations<E>(
++        &mut self, path: &[SourceElement], mut accept: impl FnMut(&Declaration, FlowOrigin) -> bool,
++        checkpoint: &mut impl FnMut() -> Result<(), E>,
++    ) -> Result<bool, E> {
++        if path.is_empty() || self.budget.projection_unbounded || self.budget.admission_exhausted
++            || self.budget.postings_exhausted || self.budget.matching_exhausted { return Ok(false); }
++        let element = path.last().unwrap();
++        for d in &element.presentation { if !accept(d, FlowOrigin::Presentation) { return Ok(false); } }
++        for idx in self.candidate_rules_for_path(path, &mut |_, _| Ok(()))? {
++            checkpoint()?;
++            let rule = &self.rules[idx];
++            if !matches_branch(&rule.branch, path, checkpoint)? { continue; }
++            if rule.projection_only || rule.projection_uncertain { return Ok(false); }
++            for d in &*rule.declarations { if !accept(d, FlowOrigin::Sheet) { return Ok(false); } }
++        }
++        for d in &element.inline { if !accept(d, FlowOrigin::Inline) { return Ok(false); } }
++        Ok(!self.budget.matching_exhausted)
++    }
++
++
+     fn with_postings<E>(
+         rules: Vec<Rule>,
+         budget: SelectorBudget,
+@@ -564,9 +656,18 @@
+         checkpoint: &mut impl FnMut() -> Result<(), E>,
+         selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
+     ) -> Result<Self, E> {
++        Self::from_svg(svg, false, checkpoint, selector_limit)
++    }
++
++    pub(super) fn configured_flow<E>(svg: &str, checkpoint: &mut impl FnMut() -> Result<(),E>) -> Result<Self,E> {
++        Self::from_svg(svg, true, checkpoint, &mut |_,_|Ok(()))
++    }
++
++    fn from_svg<E>(svg: &str, flow: bool, checkpoint: &mut impl FnMut() -> Result<(),E>,
++        selector_limit: &mut impl FnMut(usize,usize) -> Result<(),E>) -> Result<Self,E> {
+         let mut rules = Vec::new();
+         let mut source_order = 0usize;
+-        let mut budget = SelectorBudget::default();
++        let mut budget = SelectorBudget {flow: flow.then(Box::<FlowCssCompatibility>::default), ..Default::default()};
+         let mut scanner = SvgTagScanner::new(svg);
+         let mut style_index = 0usize;
+         while let Some(tag) = scanner.next_with_checkpoints(checkpoint)? {
+@@ -589,6 +690,7 @@
+                 break;
+             }
+             let Some(logical_css) = decode_xml_style_text_with_checkpoints(css, checkpoint)? else {
++                if let Some(f)=&mut budget.flow {f.ambiguous=true;}
+                 continue;
+             };
+             if !parse_stylesheet(
+@@ -1028,6 +1130,66 @@
+         Ok(!self.budget.matching_exhausted)
+     }
+ 
++    /// CSS prerequisite for the absolute outlines of one verified captured group.
++    /// The caller provides both complete parent chains from the immutable DOM, and the
++    /// same children for both. A successful result does not establish paint visibility.
++    pub(super) fn permits_instanced_glyph_css<E>(
++        &mut self,
++        definition_parent: &[SourceElement],
++        instance_parent: &[SourceElement],
++        group_offset: usize,
++        glyphs: &[SourceElement],
++        checkpoint: &mut impl FnMut() -> Result<(), E>,
++        limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
++    ) -> Result<bool, E> {
++        checkpoint()?;
++        if glyphs.is_empty() || definition_parent.is_empty() || instance_parent.is_empty()
++            || self.budget.projection_unbounded || self.budget.admission_exhausted
++            || self.budget.postings_exhausted || self.budget.matching_exhausted
++        {
++            return Ok(false);
++        }
++        let saved_matches = self.sibling_glyph_rules.take();
++        let result = (|| {
++            for parent in [definition_parent, instance_parent] {
++                // A composed path and a definition path can end at the exact same source
++                // offset and match different rules. Scope sibling reuse to this one chain.
++                self.sibling_glyph_rules = None;
++                if !self.budget.check_ancestry_depth(parent.len().saturating_add(1), limit)? { return Ok(false); }
++                let mut path = parent.to_vec();
++                for glyph in glyphs {
++                    checkpoint()?;
++                    path.push(glyph.clone());
++                    let matches = self.matching_sibling_glyph_rules(&path, group_offset, checkpoint, limit)?;
++                    path.pop();
++                    // A selector testing per-glyph path/style/transform values disables reuse.
++                    let Some(matches) = matches else { return Ok(false) };
++                    if self.budget.matching_exhausted { return Ok(false); }
++                    for &idx in matches.iter() {
++                        checkpoint()?;
++                        let rule = &self.rules[idx];
++                        if rule.projection_only || rule.projection_uncertain { return Ok(false); }
++                        for d in &*rule.declarations {
++                            let property = d.property.as_str();
++                            let immaterial = match property {
++                                "font-family" | "font-size" | "font-weight" | "font-style" => true,
++                                "fill" | "stroke" => !d.important && glyph.inline.iter().any(|i| i.property == property && i.important),
++                                "stroke-width" => !d.important && glyph.inline.iter().any(|i| i.property == "stroke" && i.important && i.value.as_ref() == "none"),
++                                _ => false,
++                            };
++                            if !immaterial { return Ok(false); }
++                        }
++                    }
++                }
++            }
++            Ok(true)
++        })();
++        // Restore the ordinary cache on rejection, cancellation and limits too. All
++        // work consumed by this optional proof remains charged to its inspection.
++        self.sibling_glyph_rules = saved_matches;
++        result
++    }
++
+     pub(super) fn permits_in_place_fallback<E>(
+         &mut self,
+         ancestors: &[SourceElement],
+@@ -2363,6 +2525,11 @@
+     let css = css.trim();
+     let css = css.strip_prefix("<![CDATA[").unwrap_or(css);
+     let css = css.strip_suffix("]]>").unwrap_or(css);
++    if let Some(f)=&mut budget.flow {
++        // CSSTextScanner removes block comments even within quoted values. The selection
++        // proof also needs literal selector/property spelling, before CSS escapes are decoded.
++        f.ambiguous |= !flow_literal_spelling(css,checkpoint)?;
++    }
+     let css = strip_css_comments(css, checkpoint)?;
+     let mut parser = Parser::new(&css);
+     let mut rule_parser = FallbackStylesheetParser::default();
+@@ -2370,8 +2537,10 @@
+     for parsed in StyleSheetParser::new(&mut parser, &mut rule_parser) {
+         checkpoint_loop(rule_index, checkpoint)?;
+         rule_index = rule_index.saturating_add(1);
+-        let Ok(Some(parsed)) = parsed else {
+-            continue;
++        let parsed = match parsed {
++            Ok(Some(parsed)) => parsed,
++            Ok(None) => continue,
++            Err(_) => { if let Some(f)=&mut budget.flow {f.ambiguous=true;} continue; }
+         };
+         if !budget.charge_qualified_rule(selector_limit)? {
+             return Ok(false);
+@@ -2380,10 +2549,10 @@
+         if !budget.charge_selector_bytes(selector.len(), selector_limit)? {
+             return Ok(false);
+         }
+-        let parsed_declarations = parse_declarations_with_limit(
++        let parsed_declarations = parse_paint_declarations(
+             &parsed.body,
+             MAX_SELECTOR_DECLARATIONS_PER_RULE,
+-            checkpoint,
++            checkpoint, budget.flow.as_deref_mut(),
+         )?;
+         if let Some((actual, maximum)) = parsed_declarations.limit_exceeded {
+             return budget.reject_admission(actual, maximum, selector_limit);
+@@ -2406,7 +2575,7 @@
+         let mut parsed_branches = Vec::new();
+         let mut invalid = false;
+         for branch in branches {
+-            match parse_branch(branch, checkpoint)? {
++            match parse_branch(branch, checkpoint, budget.flow.as_deref_mut())? {
+                 BranchParse::Admitted(branch) => {
+                     if branch.component_count > MAX_SELECTOR_COMPONENTS_PER_BRANCH {
+                         return budget.reject_admission(
+@@ -2430,7 +2599,7 @@
+                             .iter()
+                             .any(|declaration| !declaration.property.starts_with("--"))
+                     {
+-                        if let Some(guard) = projection_guard(branch, checkpoint)? {
++                        if let Some(guard) = projection_guard(branch, checkpoint, budget.flow.as_deref_mut())? {
+                             if !budget.charge_components(guard.component_count, selector_limit)? {
+                                 return Ok(false);
+                             }
+@@ -2848,6 +3017,7 @@
+ fn parse_branch<E>(
+     selector: &str,
+     checkpoint: &mut impl FnMut() -> Result<(), E>,
++    mut flow: Option<&mut FlowCssCompatibility>,
+ ) -> Result<BranchParse, E> {
+     if selector.is_empty() {
+         return Ok(BranchParse::Invalid);
+@@ -2983,7 +3153,7 @@
+     let mut specificity = Specificity::default();
+     let mut parsed = Vec::new();
+     for compound in compounds {
+-        match parse_compound(&compound, &mut component_count, checkpoint)? {
++        match parse_compound(&compound, &mut component_count, checkpoint, flow.as_deref_mut())? {
+             CompoundParse::Admitted(compound) => {
+                 specificity.0 = specificity
+                     .0
+@@ -3026,6 +3196,7 @@
+ fn projection_guard<E>(
+     selector: &str,
+     checkpoint: &mut impl FnMut() -> Result<(), E>,
++    mut flow: Option<&mut FlowCssCompatibility>,
+ ) -> Result<Option<Branch>, E> {
+     if selector.contains('\\') {
+         return Ok(None);
+@@ -3083,7 +3254,7 @@
+                     return Ok(None);
+                 };
+                 if name == "not" {
+-                    let BranchParse::Admitted(argument) = parse_branch(&argument, checkpoint)?
++                    let BranchParse::Admitted(argument) = parse_branch(&argument, checkpoint, flow.as_deref_mut())?
+                     else {
+                         return Ok(None);
+                     };
+@@ -3101,7 +3272,7 @@
+         retained = parser.position();
+     }
+     necessary.push_str(parser.slice_from(retained));
+-    let BranchParse::Admitted(mut guard) = parse_branch(&necessary, checkpoint)? else {
++    let BranchParse::Admitted(mut guard) = parse_branch(&necessary, checkpoint, flow)? else {
+         return Ok(None);
+     };
+     guard.selector_weight = selector.len().max(1);
+@@ -3146,6 +3317,7 @@
+     token: &str,
+     component_count: &mut usize,
+     checkpoint: &mut impl FnMut() -> Result<(), E>,
++    mut flow: Option<&mut FlowCssCompatibility>,
+ ) -> Result<CompoundParse, E> {
+     let mut rest = token.trim();
+     let mut local_name = None;
+@@ -3165,6 +3337,12 @@
+         if let Err(actual) = charge_branch_component(component_count) {
+             return Ok(CompoundParse::LimitExceeded(actual));
+         }
++        if let Some(f)=flow.as_deref_mut() {
++            let name=&rest[..end];
++            // Android compares the original type spelling to its lowercase object name.
++            // Its group object is named "group" even though the SVG tag is "g".
++            f.ambiguous |= !flow_name(name) || name.bytes().any(|b|b.is_ascii_uppercase()) || matches!(name,"g"|"group");
++        }
+         local_name = Some(rest[..end].to_ascii_lowercase());
+         rest = &rest[end..];
+     }
+@@ -3178,6 +3356,7 @@
+                     return Ok(CompoundParse::Invalid);
+                 }
+                 let value = &value[..end];
++                if let Some(f)=flow.as_deref_mut() {f.ambiguous |= !flow_name(value);}
+                 if marker == '#' {
+                     if id.is_some() {
+                         return Ok(CompoundParse::Invalid);
+@@ -3203,6 +3382,7 @@
+                         if let Err(actual) = charge_branch_component(component_count) {
+                             return Ok(CompoundParse::LimitExceeded(actual));
+                         }
++                        if let Some(f)=flow.as_deref_mut() {f.attribute(&rest[1..end], &attribute);}
+                         attributes.push(attribute);
+                     }
+                     AttributeParse::ValidButUnadmitted => {
+@@ -3485,6 +3665,12 @@
+     maximum: usize,
+     checkpoint: &mut impl FnMut() -> Result<(), E>,
+ ) -> Result<ParsedDeclarations, E> {
++    parse_paint_declarations(style, maximum, checkpoint, None)
++}
++
++fn parse_paint_declarations<E>(style: &str, maximum: usize, checkpoint: &mut impl FnMut() -> Result<(),E>,
++    mut flow: Option<&mut FlowCssCompatibility>) -> Result<ParsedDeclarations,E> {
++    if let Some(f)=flow.as_deref_mut() {f.ambiguous |= !flow_literal_spelling(style,checkpoint)?;}
+     let mut declarations = Vec::new();
+     let mut unparsed = false;
+     let mut order = 0usize;
+@@ -3512,9 +3698,19 @@
+         {
+             parsed
+         } else {
+-            unparsed |= !boundary.raw().trim().is_empty();
++            let nonempty = !boundary.raw().trim().is_empty();
++            unparsed |= nonempty;
++            if let Some(f)=flow.as_deref_mut() {f.ambiguous |= nonempty;}
+             return Ok(true);
+         };
++        if let Some(f)=flow.as_deref_mut() {
++            // Android property lookup is case-sensitive; do not treat e.g. FILL as
++            // an affirmative backing declaration. Android terminates CSS values at
++            // these delimiters even inside strings; preserve the shared token boundaries.
++            f.ambiguous |= !boundary.raw().trim_start().strip_prefix(declaration.property.as_str())
++                .is_some_and(|rest|rest.trim_start().starts_with(':'))
++                || declaration.value.bytes().any(|b|matches!(b,b'!'|b';'|b'{'|b'}'|b'\n'|b'\r'));
++        }
+         if declarations.len() >= maximum {
+             limit_exceeded = Some((maximum.saturating_add(1), maximum));
+             return Ok(false);
+@@ -3682,6 +3878,45 @@
+ mod tests {
+     use super::*;
+     use std::convert::Infallible;
++
++    #[test]
++    fn instanced_glyph_checks_both_full_selector_paths_and_each_siblings_local_paint() {
++        let mut ok = || Ok::<(), &'static str>(());
++        let mut limit = |_, _| Err("limit");
++        let mut element = |tag| CascadeIndex::source_element(tag, Namespace::Svg, &mut ok).unwrap();
++        let root = element("<svg id='diagram'>");
++        let owner = element("<g id='glyphs'>");
++        let definition = [root.clone(), element("<defs>"), owner.clone()];
++        let instance = [root, element("<g class='node'>"), element("<use href='#glyphs'>"), owner];
++        let glyph = element("<path d='M1 2' transform='translate(1 2)' fill='#eee' stroke='none' style='fill:#eee!important;stroke:none!important'>");
++        let second = element("<path d='M3 4' transform='translate(3 4)' fill='#eee' stroke='none' style='stroke:none!important'>");
++        let glyphs = [glyph.clone(), glyph.clone()];
++        let guard = "#diagram [data-color-id].cluster:not(.swimlane) path";
++        let sheet = |css: &str| format!("<svg><style>{css}</style></svg>");
++        for (css, expected) in [
++            (format!("{guard}{{display:none}} .node path{{fill:#fff;stroke:#222;stroke-width:2px}}"), true),
++            ("defs path:nth-of-type(2){display:none}".into(), false),
++            (".node:not(.swimlane) path{visibility:hidden}".into(), false),
++            (".node > path:nth-child(2){display:none}".into(), true),
++            (".node:hover path{fill:#fff}".into(), false),
++            ("defs path{transform:scale(0)}".into(), false),
++            (".node path{opacity:0}".into(), false),
++            (".node path{fill:#fff!important}".into(), false),
++            ("path[d='M3 4']{stroke:red}".into(), false),
++        ] {
++            let mut index = CascadeIndex::new(&sheet(&css), &mut ok, &mut limit).unwrap();
++            assert_eq!(index.permits_instanced_glyph_css(&definition, &instance, 42, &glyphs, &mut ok, &mut limit).unwrap(), expected, "{css}");
++        }
++        let mut index = CascadeIndex::new(&sheet(&format!(".node path{{fill:red}} {guard}{{fill:#ccc}}")), &mut ok, &mut limit).unwrap();
++        assert!(!index.isolated_paint_style(&glyph, &mut ok, &mut limit).unwrap());
++        assert!(!index.permits_instanced_glyph_css(&definition, &instance, 42, &[glyph.clone(),second], &mut ok, &mut limit).unwrap());
++        assert_eq!(index.permits_instanced_glyph_css(&definition, &instance, 42, &glyphs, &mut || Err("cancelled"), &mut limit), Err("cancelled"));
++        let mut budget = CascadeIndex::new("<svg/>", &mut ok, &mut limit).unwrap();
++        budget.budget.match_work = MAX_SELECTOR_MATCH_WORK - 2 * glyph.selector_weight;
++        assert_eq!(budget.permits_instanced_glyph_css(&definition, &instance, 42, &glyphs, &mut ok, &mut limit), Err("limit"));
++        assert_eq!(budget.budget.match_work, MAX_SELECTOR_MATCH_WORK);
++        assert!(budget.sibling_glyph_rules.is_none());
++    }
+ 
+     #[test]
+     fn fallback_viewport_resets_only_its_emitted_typography() {
+@@ -4408,7 +4643,7 @@
+     fn selector_component_floor_also_bounds_unadmitted_branches() {
+         let selector = std::iter::repeat_n("a:", 33).collect::<Vec<_>>().join(" ");
+         let mut checkpoint = || Ok::<(), Infallible>(());
+-        let parsed = parse_branch(&selector, &mut checkpoint).unwrap();
++        let parsed = parse_branch(&selector, &mut checkpoint, None).unwrap();
+         assert!(matches!(parsed, BranchParse::LimitExceeded(65)));
+     }
+ 
+--- a/crates/merman-render/src/svg/fallback.rs
++++ b/crates/merman-render/src/svg/fallback.rs
+@@ -6,6 +6,7 @@
+ 
+ mod attr;
+ mod cascade;
++pub(super) mod configured_flow;
+ mod direct_text;
+ mod context;
+ mod css;
+--- a/crates/merman-render/src/svg.rs
++++ b/crates/merman-render/src/svg.rs
+@@ -105,6 +105,17 @@
+         PaintInput::Parsed(self).frames(session, false, None)
+     }
+ 
++    /// Optional evidence for a complete, separately validated flow chain. An independent
++    /// consumer binds these offsets to actual receipts, proves full backing/filter/clip containment,
++    /// and excludes all later paint (including shifted shadows). Publication also requires the
++    /// fitted renderer to report that it consumed the stylesheets on this very SVG.
++    pub fn configured_flow_paint(&self, session: &crate::environment::RenderSession)
++        -> crate::Result<Option<Vec<ConfiguredFlowPaint>>> {
++        let execution = SvgPostprocessExecution::new(session);
++        pipeline::final_validation::validate_well_formed_svg_with_execution(self.input_text(), execution)?;
++        fallback::configured_flow::inspect(self, execution)
++    }
++
+     pub fn clipped_frames(&self, session: &crate::environment::RenderSession) -> crate::Result<Vec<CapturedPaintFrame>> {
+         PaintInput::Parsed(self).frames(session, true, None)
+     }
+@@ -166,6 +177,15 @@
+     pub matrix: [f64; 6],
+ }
+ 
++/// Paint evidence for a single verified use and its own rectangular backing.
++#[derive(Clone, Debug)]
++pub struct ConfiguredFlowPaint {
++    pub frame: CapturedPaintFrame,
++    pub shell_offset: usize,
++    pub stroke_width: f64,
++    pub filter_id: Option<String>,
++}
++
+ pub fn captured_paint_frames(svg: &str, session: &crate::environment::RenderSession)
+     -> crate::Result<Vec<CapturedPaintFrame>> {
+     PaintInput::Text(svg).frames(session, false, None)
+--- /dev/null
++++ b/crates/merman-render/src/svg/fallback/configured_flow.rs
+@@ -0,0 +1,534 @@
++//! Optional paint evidence for captured labels in an ordinary rectangular flow chain.
++//! The consumer independently binds every occurrence, outline receipt, layer and clip.
++use super::cascade::{
++    CascadeIndex, Declaration, FlowOrigin, MAX_SELECTOR_ANCESTRY_DEPTH, SourceElement, flow_ambiguous_whitespace,
++};
++use super::transform::{Affine, nested_viewport};
++use crate::svg::pipeline::{SvgPostprocessExecution, find_tag_end_with_checkpoints};
++use crate::svg::{CapturedPaintDocument, CapturedPaintFrame, ConfiguredFlowPaint};
++use roxmltree::Node;
++use std::collections::{HashMap, HashSet};
++use svgtypes::Color;
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Role {
++    Container,
++    EdgeOrMarker,
++    Shell,
++    TransparentRect,
++    Filter,
++}
++
++#[derive(Default)]
++struct Shell {
++    fill: Option<Color>,
++    width: f64,
++    filter: Option<String>,
++}
++
++fn solid(value: &str) -> Option<Color> {
++    let hex = value.strip_prefix('#')?;
++    if !matches!(hex.len(), 3 | 6) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
++        return None;
++    }
++    value.parse::<Color>().ok().filter(|c| c.alpha == 255)
++}
++fn length(value: &str) -> Option<f64> {
++    value.strip_suffix("px").unwrap_or(value).parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.)
++}
++fn fragment(value: &str) -> Option<&str> {
++    let id = value.strip_prefix("url(#")?.strip_suffix(')')?;
++    (!id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))).then_some(id)
++}
++fn role(node: Node<'_, '_>) -> Role {
++    let tag = node.tag_name().name();
++    if tag == "filter" || tag == "feDropShadow" {
++        return Role::Filter;
++    }
++    if tag == "rect" && node.parent_element().is_some_and(|p| p.attribute("data-et") == Some("node")) {
++        return Role::Shell;
++    }
++    if tag == "rect" && node.parent_element().is_some_and(|p| p.has_tag_name("svg") && p != node.document().root_element())
++    {
++        return Role::TransparentRect;
++    }
++    if node.attribute("data-et") == Some("edge") || node.ancestors().any(|p| p.has_tag_name("marker")) {
++        return Role::EdgeOrMarker;
++    }
++    Role::Container
++}
++
++// Structural attributes are verified by the consumer. Explicitly reject unknown presentation
++// attributes: SourceElement.presentation deliberately includes only the upstream text subset.
++fn admitted_tag(node: Node<'_, '_>) -> bool {
++    let allowed: &[&str] = match node.tag_name().name() {
++        "svg" => &["viewBox", "width", "height", "role", "aria-roledescription", "preserveAspectRatio", "x", "y"],
++        "g" => &[
++            "transform",
++            "data-et",
++            "data-id",
++            "data-look",
++            "data-merman-foreignobject",
++            "data-merman-source-classes",
++            "data-merman-prepared-paint",
++        ],
++        "rect" => &["x", "y", "width", "height", "fill"],
++        "path" => &[
++            "d",
++            "transform",
++            "fill",
++            "stroke",
++            "marker-end",
++            "data-edge",
++            "data-et",
++            "data-id",
++            "data-look",
++            "data-points",
++        ],
++        "circle" => &["cx", "cy", "r"],
++        "polygon" => &["points"],
++        "marker" => &["viewBox", "refX", "refY", "markerUnits", "markerWidth", "markerHeight", "orient"],
++        "use" => &["href", "x", "y"],
++        "filter" => &["filterUnits", "primitiveUnits", "x", "y", "height", "width"],
++        "feDropShadow" => &["dx", "dy", "stdDeviation", "flood-color", "flood-opacity"],
++        "defs" | "style" => &[],
++        _ => return false,
++    };
++    node.tag_name().namespace() == Some("http://www.w3.org/2000/svg")
++        && node.attributes().all(|a| {
++            a.namespace().is_none() && (matches!(a.name(), "class" | "id" | "style") || allowed.contains(&a.name()))
++        })
++}
++
++fn local_paint(node: Node<'_, '_>, role: Role, d: &Declaration, origin: FlowOrigin, shell: &mut Shell) -> bool {
++    let p = d.property.as_str();
++    let v = d.value.trim();
++    let earlier = role == Role::EdgeOrMarker;
++    match p {
++        "font-family" | "font-size" | "font-weight" | "font-style" | "text-align" | "color" => true,
++        "fill" if role == Role::Shell => {
++            let Some(color) = solid(v) else { return false };
++            if shell.fill.is_some_and(|old| old != color) {
++                return false;
++            }
++            shell.fill = Some(color);
++            true
++        }
++        "fill" => solid(v).is_some() || (earlier || role == Role::TransparentRect) && v == "none",
++        "stroke" if earlier || matches!(role, Role::Shell | Role::TransparentRect) => v == "none" || solid(v).is_some(),
++        "stroke-width" if earlier || matches!(role, Role::Shell | Role::TransparentRect) => {
++            let Some(width) = length(v) else { return false };
++            shell.width = shell.width.max(width);
++            true
++        }
++        "stroke-dasharray" | "stroke-dashoffset" if earlier => {
++            v.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b',' | b' ' | b'-'))
++        }
++        "display" => v == "inline",
++        "visibility" => matches!(v, "inherit" | "visible"),
++        "opacity" if role == Role::TransparentRect => origin == FlowOrigin::Inline && v == "0",
++        "opacity" | "fill-opacity" | "stroke-opacity" => v == "1",
++        "filter" if v != "none" && matches!(role, Role::Shell | Role::TransparentRect) => {
++            let Some(id) = fragment(v) else { return false };
++            if shell.filter.as_deref().is_some_and(|old| old != id) {
++                return false;
++            }
++            shell.filter = Some(id.to_owned());
++            true
++        }
++        "filter" if role == Role::Shell => false, // conflicting 'none' cannot certify the applied shadow
++        "filter" | "mask" | "clip-path" => v == "none",
++        "overflow" => v == "visible",
++        "transform" if origin == FlowOrigin::Presentation => {
++            node.has_tag_name("g") && node.attribute("transform") == Some(v)
++        }
++        "transform" => {
++            origin == FlowOrigin::Inline
++                && node.attribute("transform").is_none()
++                && matches!(v, "none" | "matrix(1 0 0 1 0 0)")
++        }
++        "max-width" => {
++            node == node.document().root_element()
++                && v.strip_suffix("px") == node.attribute("width")
++                && v.strip_suffix("px").and_then(length).is_some()
++        }
++        _ => false,
++    }
++}
++
++fn sharp(filter: Node<'_, '_>) -> bool {
++    let mut children = filter.children().filter(Node::is_element);
++    let Some(drop) = children.next() else { return false };
++    filter.has_tag_name("filter")
++        && filter.parent_element().is_some_and(|p| p.has_tag_name("defs"))
++        && children.next().is_none()
++        && drop.has_tag_name("feDropShadow")
++        && !drop.children().any(|n| n.is_element())
++        && drop.attribute("stdDeviation").is_some_and(|s| s.parse::<f64>() == Ok(0.))
++        && ["dx", "dy"].iter().all(|a| drop.attribute(*a).is_some_and(|v| v.parse::<f64>().is_ok_and(f64::is_finite)))
++}
++
++fn glyph_color(node: Node<'_, '_>, src: &SourceElement) -> Option<Color> {
++    let fill = node.attribute("fill")?;
++    let color = solid(fill)?;
++    if !node.has_tag_name("path") || node.attribute("d")?.trim().is_empty() || node.attribute("stroke") != Some("none") {
++        return None;
++    }
++    let expected = [
++        ("fill", fill),
++        ("fill-opacity", "1"),
++        ("stroke", "none"),
++        ("opacity", "1"),
++        ("display", "inline"),
++        ("visibility", "inherit"),
++        ("clip-path", "none"),
++        ("mask", "none"),
++        ("filter", "none"),
++        ("fill-rule", "nonzero"),
++        ("transform-origin", "0 0"),
++    ];
++    if src.inline.len() != expected.len() + 1
++        || !expected
++            .iter()
++            .all(|&(p, v)| src.inline.iter().any(|d| d.important && d.property == p && d.value.as_ref() == v))
++    {
++        return None;
++    }
++    let svg = node.attribute("transform")?.parse::<svgtypes::Transform>().ok()?;
++    let css =
++        src.inline.iter().find(|d| d.important && d.property == "transform")?.value.parse::<svgtypes::Transform>().ok()?;
++    if svg != css
++        || css.a <= 0.
++        || css.a != css.d
++        || css.b != 0.
++        || css.c != 0.
++        || ![css.a, css.e, css.f].iter().all(|v| v.is_finite())
++    {
++        return None;
++    }
++    // The consumer matches the complete source d/transform/inline paint with the real bound glyph receipt.
++    Some(color)
++}
++
++struct Entry<'a> {
++    source: SourceElement,
++    opening: &'a str,
++}
++fn path_to(node: Node<'_, '_>, entries: &HashMap<usize, Entry<'_>>) -> Option<Vec<SourceElement>> {
++    let mut path = Vec::new();
++    for n in node.ancestors().filter(Node::is_element) {
++        if path.len() >= MAX_SELECTOR_ANCESTRY_DEPTH {
++            return None;
++        }
++        path.push(entries.get(&n.range().start)?.source.clone());
++    }
++    path.reverse();
++    Some(path)
++}
++macro_rules! needed {
++    ($e:expr) => {
++        match $e {
++            Some(v) => v,
++            None => return Ok(None),
++        }
++    };
++}
++
++pub(in crate::svg) fn inspect(
++    doc: &CapturedPaintDocument<'_>,
++    exec: SvgPostprocessExecution<'_>,
++) -> crate::Result<Option<Vec<ConfiguredFlowPaint>>> {
++    let root = doc.root_element();
++    if root.attribute("aria-roledescription") != Some("flowchart-v2") {
++        return Ok(None);
++    }
++    let mut check = || exec.checkpoint();
++    let mut entries = HashMap::new();
++    let mut ids = HashMap::new();
++    let mut usages = Vec::new();
++    let mut definitions = HashSet::new();
++    let mut cascade = CascadeIndex::configured_flow(doc.input_text(), &mut check)?;
++    let mut shells = HashMap::new();
++    let mut referenced_filters = HashSet::new();
++    for n in doc.descendants().filter(Node::is_element) {
++        check()?;
++        if !admitted_tag(n) {
++            return Ok(None);
++        }
++        // Android trims id before selector matching; its class scanner uses ASCII whitespace.
++        if n.attribute("id").is_some_and(|id| id.trim() != id || !id.is_ascii())
++            || n.attribute("class").is_some_and(|classes| {
++                !classes.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-'))
++            })
++        {
++            return Ok(None);
++        }
++        let at = n.range().start;
++        let end = needed!(find_tag_end_with_checkpoints(doc.input_text(), at, &mut check)?);
++        let opening = &doc.input_text()[at..=end];
++        // The source matcher uses raw attribute values. Decline entity-escaped or normalized
++        // XML whitespace in attributes when it could disagree with the renderer's DOM values.
++        if opening.chars().any(|c| matches!(c, '&' | '\r' | '\n' | '\t') || flow_ambiguous_whitespace(c)) {
++            return Ok(None);
++        }
++        let source = needed!(cascade.configured_flow_element(opening, n.attribute("style"), &mut check)?);
++        // roxmltree has already expanded namespace prefixes, whereas selector postings use
++        // raw source tag names. Never claim completeness for different tag identities.
++        if source.local_name != n.tag_name().name() {
++            return Ok(None);
++        }
++        if let Some(id) = n.attribute("id")
++            && ids.insert(id, n).is_some()
++        {
++            return Ok(None);
++        }
++        if n.has_tag_name("use") {
++            if usages.len() == 8 {
++                return Ok(None);
++            }
++            usages.push(n);
++        }
++        if n.attribute("data-merman-prepared-paint").is_some() {
++            if definitions.len() == 8 {
++                return Ok(None);
++            }
++            definitions.insert(at);
++        }
++        entries.insert(at, Entry { source, opening });
++        if n.parent_element().is_some_and(|p| p.has_attribute("data-merman-prepared-paint")) {
++            continue;
++        }
++        let path = needed!(path_to(n, &entries));
++        let kind = role(n);
++        let mut paint = Shell { width: 1., ..Default::default() };
++        if !cascade.configured_flow_declarations(&path, |d, o| local_paint(n, kind, d, o, &mut paint), &mut check)? {
++            return Ok(None);
++        }
++        if let Some(id) = &paint.filter {
++            referenced_filters.insert(id.clone());
++        }
++        if kind == Role::Shell {
++            if paint.fill.is_none() {
++                return Ok(None);
++            }
++            shells.insert(at, paint);
++        }
++    }
++    if !(2..=8).contains(&usages.len()) || shells.len() != usages.len() || definitions.len() != usages.len() {
++        return Ok(None);
++    }
++    let mut rows = Vec::with_capacity(usages.len());
++    for usage in usages {
++        check()?;
++        if !["x", "y"].iter().all(|key| usage.attribute(*key).unwrap_or("0").parse::<f64>() == Ok(0.)) {
++            return Ok(None);
++        }
++        let target = *needed!(usage.attribute("href").and_then(|v| v.strip_prefix('#')).and_then(|id| ids.get(id)));
++        if !target.has_tag_name("g")
++            || !target.parent_element().is_some_and(|p| p.has_tag_name("defs") && p.parent_element() == Some(root))
++        {
++            return Ok(None);
++        }
++        let mut target_children = target.children().filter(Node::is_element);
++        let viewport = needed!(target_children.next());
++        if target_children.next().is_some() || !viewport.has_tag_name("svg") {
++            return Ok(None);
++        }
++        let mut contents = viewport.children().filter(Node::is_element);
++        let blank = needed!(contents.next());
++        let group = needed!(contents.next());
++        if contents.next().is_some()
++            || !blank.has_tag_name("rect")
++            || !group.has_tag_name("g")
++            || !definitions.remove(&group.range().start)
++        {
++            return Ok(None);
++        }
++        let owner = needed!(usage.ancestors().find(|p| p.attribute("data-et") == Some("node")));
++        let rect = needed!(owner.children().find(Node::is_element));
++        let shell = needed!(shells.remove(&rect.range().start));
++        let background = needed!(shell.fill);
++        let mut instance = needed!(path_to(usage, &entries));
++        let mut matrix = Affine::default();
++        let mut ancestors: Vec<_> = usage.ancestors().filter(Node::is_element).collect();
++        ancestors.reverse();
++        for n in ancestors.into_iter().chain([target, viewport, group]) {
++            check()?;
++            let entry = &entries[&n.range().start];
++            if !matches!(n.tag_name().name(), "svg" | "use" | "g") {
++                return Ok(None);
++            }
++            let local = needed!(Affine::from_tag(entry.opening, &mut check)?);
++            if local.a != 1. || local.d != 1. || local.b != 0. || local.c != 0. || n == root && local != Affine::default()
++            {
++                return Ok(None);
++            }
++            matrix = needed!(matrix.then_local(local));
++            if n == viewport {
++                let (view, _) = needed!(nested_viewport(entry.opening, None, &mut check)?);
++                if view != Affine::default()
++                    || !entry.source.inline.iter().any(|d| d.property == "overflow" && d.value.as_ref() == "visible")
++                {
++                    return Ok(None);
++                }
++            }
++        }
++        for n in [target, viewport, blank, group] {
++            let entry = &entries[&n.range().start];
++            instance.push(entry.source.clone());
++            let mut paint = Shell::default();
++            if !cascade.configured_flow_declarations(
++                &instance,
++                |d, o| local_paint(n, role(n), d, o, &mut paint),
++                &mut check,
++            )? {
++                return Ok(None);
++            }
++            if let Some(id) = paint.filter {
++                referenced_filters.insert(id);
++            }
++            if n == blank {
++                if !entry.source.inline.iter().any(|d| d.property == "opacity" && d.value.as_ref() == "0") {
++                    return Ok(None);
++                }
++                instance.pop();
++            }
++        }
++        let def = needed!(path_to(group, &entries));
++        let mut glyphs = Vec::new();
++        for glyph in group.children().filter(Node::is_element) {
++            check()?;
++            let source = &entries[&glyph.range().start].source;
++            if needed!(glyph_color(glyph, source)) == background {
++                return Ok(None);
++            }
++            glyphs.push(source.clone());
++        }
++        if !cascade.permits_instanced_glyph_css(
++            &def,
++            &instance,
++            group.range().start,
++            &glyphs,
++            &mut check,
++            &mut |_, _| Ok(()),
++        )? {
++            return Ok(None);
++        }
++        rows.push(ConfiguredFlowPaint {
++            frame: CapturedPaintFrame {
++                group_offset: group.range().start,
++                occurrence_offset: usage.range().start,
++                matrix: [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f],
++            },
++            shell_offset: rect.range().start,
++            stroke_width: shell.width,
++            filter_id: shell.filter,
++        });
++    }
++    if referenced_filters.iter().any(|id| !ids.get(id.as_str()).is_some_and(|n| sharp(*n))) {
++        return Ok(None);
++    }
++    check()?;
++    Ok(Some(rows))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::environment::RenderEnvironment;
++    use std::fmt::Write;
++
++    fn scene(extra: &str) -> String {
++        let mut s = format!(
++            "<svg xmlns='http://www.w3.org/2000/svg' id='diagram' width='200' height='100' viewBox='0 0 200 100' aria-roledescription='flowchart-v2'><style>#diagram{{fill:#eee}} #diagram .node rect{{fill:#fff;stroke:#222;stroke-width:2px}} #diagram [data-look=neo].node rect{{filter:url(#sharp)}} #diagram .node path{{fill:#fff;stroke:#222;stroke-width:2px}} #diagram [data-color-id].cluster:not(.swimlane) path{{visibility:hidden}} {extra}</style><g class='nodes'>"
++        );
++        for (i, x) in [(0, 10), (1, 90)] {
++            write!(s,"<g class='node' data-id='n{i}' data-et='node' data-look='neo' transform='translate({x},10)'><rect width='30' height='20'/><g class='label'><use href='#label{i}' x='0' y='0'/></g></g>").unwrap();
++        }
++        s.push_str("</g><defs><filter id='sharp' width='130%' height='130%'><feDropShadow dx='4' dy='4' stdDeviation='0' flood-color='#000' flood-opacity='0.06'/></filter></defs>");
++        for i in 0..2 {
++            write!(s,"<defs><g id='label{i}'><svg width='20' height='14' viewBox='0 0 20 14' style='overflow:visible;font-family:sans-serif;font-size:14px'><rect width='20' height='14' fill='none' style='opacity:0;stroke:none;fill:none'/><g data-merman-prepared-paint='same'><path d='M0 0L3 0L0 3Z' fill='#eee' stroke='none' transform='translate(1 2) scale(1)' style='fill:#eee!important;fill-opacity:1!important;stroke:none!important;opacity:1!important;display:inline!important;visibility:inherit!important;clip-path:none!important;mask:none!important;filter:none!important;fill-rule:nonzero!important;transform:matrix(1,0,0,1,1,2)!important;transform-origin:0 0!important'/></g></svg></g></defs>").unwrap();
++        }
++        s.push_str("</svg>");
++        s
++    }
++
++    #[test]
++    fn configured_scene_joins_unique_instances_and_certifies_actual_opaque_shells() {
++        let svg = scene("");
++        let doc = CapturedPaintDocument::parse(&svg).unwrap();
++        let session = RenderEnvironment::deterministic().begin_session().unwrap();
++        let rows = doc.configured_flow_paint(&session).unwrap().unwrap();
++        let offsets: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("use")).map(|n| n.range().start).collect();
++        assert_eq!(rows.len(), 2);
++        for (i, row) in rows.iter().enumerate() {
++            assert_eq!(row.frame.occurrence_offset, offsets[i]);
++            assert_eq!(row.frame.matrix, [1., 0., 0., 1., [10., 90.][i], 10.]);
++            assert!(svg[row.shell_offset..].starts_with("<rect width='30'"));
++            assert_eq!((row.stroke_width, row.filter_id.as_deref()), (2., Some("sharp")));
++        }
++        assert_ne!(rows[0].frame.group_offset, rows[1].frame.group_offset);
++        // A class-only rule supplies backing in either spelling. The renderer sees a
++        // rectangle for both QNames; the raw selector matcher only indexes raw "rect".
++        let namespaced = scene(".backing{fill:#fff}")
++            .replace("xmlns=", "xmlns:s='http://www.w3.org/2000/svg' xmlns=")
++            .replace("<rect width='30'", "<rect class='backing' width='30'");
++        assert!(CapturedPaintDocument::parse(&namespaced).unwrap().configured_flow_paint(&session).unwrap().is_some());
++        let concealed = namespaced.replace("<style>", "<style>rect.backing{opacity:0}");
++        // The generic native matcher can see a matching [width], an upper-case SVG
++        // type/property, or bracket class equality that AndroidSVG does not share.
++        let width_only = svg.replace(
++            "#diagram .node rect{fill:#fff;stroke:#222;stroke-width:2px}",
++            "[width='30']{fill:#fff;stroke:#222;stroke-width:2px}",
++        );
++        let upper_type = svg.replace(".node rect{fill:#fff", ".node RECT{fill:#fff");
++        let upper_property = svg.replace(".node rect{fill:#fff", ".node rect{FILL:#fff");
++        // A fitted CSS parser can finish a valid declaration while its color parser
++        // rejects the leading NBSP before the hex literal. The native declaration parser otherwise trims it.
++        let non_ascii_space = svg.replace(".node rect{fill:#fff;", ".node rect{fill:\u{a0}#fff;");
++        let attr_fill = svg
++            .replace(".node rect{fill:#fff;", ".node rect{")
++            .replace("<rect width='30'", "<rect fill='#fff' width='30'");
++        assert!(CapturedPaintDocument::parse(&attr_fill).unwrap().configured_flow_paint(&session).unwrap().is_some());
++        let non_ascii_presentation = attr_fill.replace("<rect fill='#fff'", "<rect fill='\u{a0}#fff'");
++        let multi_class = scene("[class='node']{opacity:0}").replace("<g class='node'", "<g class='node default'");
++        for rejected in [
++            non_ascii_space,
++            non_ascii_presentation,
++            width_only,
++            upper_type,
++            upper_property,
++            multi_class,
++            scene("group{opacity:0}"),
++            scene(".node rect{font-family:'a/*red*/b'}"),
++            scene("[DATA-LOOK='neo']{opacity:0}"),
++            scene("[class$='e']{opacity:0}"),
++            concealed.clone(),
++            concealed.replace("<rect class='backing'", "<s:rect class='backing'"),
++            scene("defs path:nth-of-type(2){display:none}"),
++            scene(".node path{opacity:0}"),
++            scene(".node rect{rx:15px}"),
++            scene(".node > .label{clip-path:url(#sharp)}"),
++            scene(".node rect{stroke-linejoin:miter-clip}"),
++            scene(".node rect{opacity:0.5}"),
++            scene("feDropShadow{flood-opacity:0}"),
++            scene(".node .label rect{opacity:1!important}"),
++            svg.replace("fill:#fff;stroke:#222;stroke-width:2px}", "fill:#eee;stroke:#222;stroke-width:2px}"),
++            svg.replace("stdDeviation='0'", "stdDeviation='2'"),
++            svg.replace("href='#label1'", "href='#label0'"),
++            svg.replace(
++                "transform-origin:0 0!important'",
++                "transform-origin:0 0!important;fill:url(#paintServer)!important'",
++            ),
++            svg.replace("id='sharp'", "id='other'"),
++            svg.replace("stroke:none!important;opacity:1!important", "stroke:#fff!important;opacity:1!important"),
++        ] {
++            let doc = CapturedPaintDocument::parse(&rejected).unwrap();
++            assert!(doc.configured_flow_paint(&session).unwrap().is_none(), "{rejected}");
++        }
++        let control = merman_model::OperationControl::new();
++        let stopped = RenderEnvironment::deterministic().begin_session_with_control(control.clone()).unwrap();
++        control.cancel();
++        assert!(matches!(doc.configured_flow_paint(&stopped), Err(crate::Error::Cancelled(_))));
++    }
++}

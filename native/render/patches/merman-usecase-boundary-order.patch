@@ -1,0 +1,29 @@
+--- a/crates/merman-core/src/diagrams/usecase/resolve.rs
++++ b/crates/merman-core/src/diagrams/usecase/resolve.rs
+@@ -626,7 +626,6 @@
+             );
+         }
+     }
+-    boundaries.sort_by_key(|boundary| first.get(&boundary.id).copied().unwrap_or(0));
+     let mut json_nodes: Vec<_> = draft.json.iter().map(|json| json.node.clone()).collect();
+     json_nodes.sort_by_key(|json| first.get(&json.id).copied().unwrap_or(0));
+     let mut notes = Vec::with_capacity(draft.notes.len());
+--- a/crates/merman-core/src/diagrams/usecase/tests.rs
++++ b/crates/merman-core/src/diagrams/usecase/tests.rs
+@@ -36,8 +36,14 @@
+ #[test]
+ fn boundaries_merge_equivalent_declarations_in_source_order() {
+     let parsed = model(
+-        "usecase-beta\nsystemBoundary Auth(Authentication)@{type: package}:::external\nactor User(Person)@{type:hollow} <<Human>>\nactor User(Person)@{type:hollow} <<Human>>\nLogin[Sign in]\nend\nsystemBoundary Auth(Authentication)\nLogout\nend",
+-    );
++        "usecase-beta\nsystemBoundary Auth(Authentication)@{type: package}:::external\nactor User(Person)@{type:hollow} <<Human>>\nactor User(Person)@{type:hollow} <<Human>>\nLogin[Sign in]\nend\nsystemBoundary Archive\nend\nsystemBoundary Auth(Authentication)\nLogout\nend",
++    );
++    let ids: Vec<_> = parsed
++        .boundaries
++        .iter()
++        .map(|boundary| boundary.id.as_str())
++        .collect();
++    assert_eq!(ids, ["Auth", "Archive"]);
+     assert_eq!(parsed.boundaries[0].members, ["User", "Login", "Logout"]);
+     assert!(parsed.boundaries[0].package);
+     assert_eq!(parsed.nodes[0].actor_type, UsecaseActorType::Hollow);

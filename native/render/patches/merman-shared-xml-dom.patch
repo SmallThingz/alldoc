@@ -1,0 +1,22 @@
+--- a/crates/merman-render/src/lib.rs
++++ b/crates/merman-render/src/lib.rs
+@@ -275,6 +275,9 @@
+     )
+ )]
+ mod xml;
++use roxmltree as xml_dom;
++
++#[cfg(test)]
+ #[rustfmt::skip]
+ #[allow(
+     clippy::collapsible_if,
+@@ -285,7 +288,8 @@
+     dead_code,
+     reason = "The private XML owner retains the upstream API for source review and retirement."
+ )]
+-mod xml_dom;
++#[path = "xml_dom/mod.rs"]
++mod xml_dom_oracle;
+ #[cfg(feature = "diagram-xychart")]
+ pub mod xychart;
+ #[cfg(feature = "diagram-zenuml")]

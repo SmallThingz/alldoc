@@ -1,0 +1,194 @@
+--- a/crates/merman-render/src/svg.rs
++++ b/crates/merman-render/src/svg.rs
+@@ -115,9 +115,14 @@
+ /// The consumer certifies actual semantic owners and clips each accepted occurrence.
+ pub fn usecase_paint_candidates(svg: &str, session: &crate::environment::RenderSession,
+     shells: &mut Vec<(usize, f64)>) -> crate::Result<Vec<CapturedPaintFrame>> {
++    usecase_paint_candidates_for_viewport(svg,session,shells,false)
++}
++
++pub fn usecase_paint_candidates_for_viewport(svg:&str,session:&crate::environment::RenderSession,
++    shells:&mut Vec<(usize,f64)>, note_shadows:bool) -> crate::Result<Vec<CapturedPaintFrame>> {
+     let execution = SvgPostprocessExecution::new(session);
+     pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
+-    fallback::captured_paint_frames(svg, execution, true, Some(shells))
++    fallback::captured_paint_frames(svg, execution, true, Some((shells,note_shadows)))
+ }
+ 
+ /// A projected label can live inside a clipped foreign-object viewport. The
+--- a/crates/merman-render/src/svg/fallback.rs
++++ b/crates/merman-render/src/svg/fallback.rs
+@@ -3517,7 +3517,7 @@
+ }
+ 
+ pub(crate) fn captured_paint_frames(svg: &str, execution: SvgPostprocessExecution<'_>, clipped_class_candidate: bool,
+-    shells: Option<&mut Vec<(usize, f64)>>)
++    shells: Option<(&mut Vec<(usize, f64)>,bool)>)
+     -> crate::Result<Vec<super::CapturedPaintFrame>> {
+     let mut frames = Vec::new();
+     direct_text::inspect_visible_paint(svg, execution, Some(&mut frames), None, clipped_class_candidate, shells)?;
+--- a/crates/merman-render/src/svg/fallback/direct_text.rs
++++ b/crates/merman-render/src/svg/fallback/direct_text.rs
+@@ -404,13 +404,14 @@
+ fn usecase_shell_stroke(
+     state: &mut State<'_>,
+     node: Node<'_, '_>,
++    note_path: bool,
+     execution: SvgPostprocessExecution<'_>,
+ ) -> Result<Option<f64>> {
+     let mut path = Vec::new();
+     for ancestor in node.ancestors().filter(Node::is_element) {
+         execution.checkpoint()?;
+         // The emitted root/container/root-layer/nodes/owner/shape chain has six elements.
+-        if path.len() == 6 {
++        if path.len() == if note_path { 7 } else { 6 } {
+             return Ok(None);
+         }
+         let tag = state.opening(ancestor, execution)?;
+@@ -426,14 +427,14 @@
+     path.reverse();
+     state
+         .cascade
+-        .simple_shape_stroke(&path, &mut || execution.checkpoint(), &mut |a, m| {
+-            Err(execution.selector_index_limit(a, m))
++        .simple_shape_stroke(&path, note_path.then(|| path.len()-2), &mut || execution.checkpoint(), &mut |a, m| {
++            if note_path { Ok(()) } else { Err(execution.selector_index_limit(a, m)) }
+         })
+ }
+ 
+ pub(super) fn inspect_visible_paint(svg:&str,execution:SvgPostprocessExecution<'_>,
+     mut frames: Option<&mut Vec<crate::svg::CapturedPaintFrame>>, validation_only_depth:Option<usize>, clipped_class_candidate:bool,
+-    shells:Option<&mut Vec<(usize,f64)>>) -> Result<Vec<usize>> {
++    shells:Option<(&mut Vec<(usize,f64)>,bool)>) -> Result<Vec<usize>> {
+     let doc=Document::parse(svg).map_err(|_|failure("Invalid captured SVG visibility input"))?;
+     let cascade=CascadeIndex::new(svg,&mut||execution.checkpoint(),&mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum)))?;
+     if let Some(depth) = validation_only_depth
+@@ -523,7 +524,7 @@
+         }
+         visible.push(group.range().start);
+     }
+-    if let Some(shells) = shells {
++    if let Some((shells, note_shadows)) = shells {
+         let mut inspected = 0;
+         for node in doc.descendants().filter(Node::is_element) {
+             execution.checkpoint()?;
+@@ -532,8 +533,20 @@
+             if node.parent_element().and_then(|p| p.parent_element()).and_then(|p| p.attribute("class")) != Some("nodes") { continue; }
+             inspected += 1;
+             if inspected > 512 { break; } // The remaining shells are unknown to the consumer.
+-            if let Some(stroke) = usecase_shell_stroke(&mut state, node, execution)? {
++            if let Some(stroke) = usecase_shell_stroke(&mut state, node, false, execution)? {
+                 shells.push((node.range().start, stroke));
++            }
++        }
++        if note_shadows && inspected<512 {
++            for node in doc.descendants().filter(|n|n.has_tag_name("path")) {
++                execution.checkpoint()?;
++                let Some(group)=node.parent_element() else {continue};
++                if !group.has_tag_name("g") || group.attribute("class")!=Some("basic label-container outer-path") {continue;}
++                let Some(note)=group.parent_element() else {continue};
++                if note.attribute("data-usecase-kind")!=Some("note") || note.parent_element().and_then(|p|p.attribute("class"))!=Some("nodes") {continue;}
++                inspected+=1;
++                if inspected>512 {break;}
++                if let Some(stroke)=usecase_shell_stroke(&mut state,node,true,execution)? {shells.push((node.range().start,stroke));}
+             }
+         }
+     }
+--- a/crates/merman-render/src/svg/fallback/cascade.rs
++++ b/crates/merman-render/src/svg/fallback/cascade.rs
+@@ -918,6 +918,7 @@
+     pub(super) fn simple_shape_stroke<E>(
+         &mut self,
+         path: &[SourceElement],
++        optional_shadow: Option<usize>,
+         checkpoint: &mut impl FnMut() -> Result<(), E>,
+         limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
+     ) -> Result<Option<f64>, E> {
+@@ -928,7 +929,8 @@
+             return Ok(None);
+         }
+         let mut maximum: f64 = 1.;
+-        let mut admit = |declaration: &Declaration| {
++        let mut saw_shadow = false;
++        let mut admit = |declaration: &Declaration, is_shadow: bool| {
+             let property = declaration.property.as_str();
+             let value = declaration.value.trim();
+             match property {
+@@ -942,6 +944,12 @@
+                     maximum = maximum.max(width);
+                     true
+                 }
++                "filter" if is_shadow && value != "none" => {
++                    let mut parsed=Parser::new(value);
++                    let one = value.len()<=128 && value.starts_with("drop-shadow(") && parsed.expect_function_matching("drop-shadow").is_ok() && parsed.is_exhausted();
++                    saw_shadow |= one;
++                    one
++                }
+                 "filter" | "mask" | "clip-path" | "marker" | "marker-start" | "marker-mid"
+                 | "marker-end" | "vector-effect" => value == "none",
+                 // Paint color and typography cannot enlarge the supporting rectangle.
+@@ -956,6 +964,7 @@
+             checkpoint()?;
+             let prefix = &path[..end];
+             let element = &prefix[end - 1];
++            let is_shadow = optional_shadow == Some(end - 1);
+             let raw = element
+                 .attributes
+                 .get("style")
+@@ -966,13 +975,13 @@
+                 return Ok(None);
+             }
+             for d in &parsed.declarations {
+-                if !admit(d) {
++                if !admit(d,is_shadow) {
+                     return Ok(None);
+                 }
+             }
+             for d in &element.presentation {
+                 // The caller reads these SVG presentation transforms from the actual tags.
+-                if d.property != "transform" && !admit(d) {
++                if d.property != "transform" && !admit(d,is_shadow) {
+                     return Ok(None);
+                 }
+             }
+@@ -984,13 +993,13 @@
+                 }
+                 if rule.projection_only
+                     || rule.projection_uncertain
+-                    || rule.declarations.iter().any(|d| !admit(d))
++                    || rule.declarations.iter().any(|d| !admit(d,is_shadow))
+                 {
+                     return Ok(None);
+                 }
+             }
+         }
+-        Ok((!self.budget.matching_exhausted).then_some(maximum))
++        Ok((!self.budget.matching_exhausted && (optional_shadow.is_none() || saw_shadow)).then_some(maximum))
+     }
+ 
+     /// A use shadow may match selectors differently. Only accept a referenced
+@@ -4240,6 +4249,24 @@
+     }
+ 
+     #[test]
++    fn optional_shadow_selector_exhaustion_keeps_the_already_certified_direct_stroke() {
++        let mut checkpoint = || Ok::<(), &'static str>(());
++        let mut hard = |_,_| Err("unexpected hard selector limit");
++        let mut index = CascadeIndex::new("<svg><style>.outer-path{filter:drop-shadow(1px 2px 2px rgba(185,185,185,1))}</style></svg>",&mut checkpoint,&mut hard).unwrap();
++        let direct = [CascadeIndex::source_element("<rect/>",Namespace::Svg,&mut checkpoint).unwrap()];
++        let saved = index.simple_shape_stroke(&direct,None,&mut checkpoint,&mut hard).unwrap();
++        let note = [CascadeIndex::source_element("<g class='outer-path'>",Namespace::Svg,&mut checkpoint).unwrap(),
++            CascadeIndex::source_element("<path stroke-width='1.3'/>",Namespace::Svg,&mut checkpoint).unwrap()];
++        assert_eq!(index.simple_shape_stroke(&note,Some(0),&mut checkpoint,&mut hard).unwrap(),Some(1.3));
++        index.budget.match_work=MAX_SELECTOR_MATCH_WORK;
++        let mut limited=false;
++        let declined=index.simple_shape_stroke(&note,Some(0),&mut checkpoint,&mut |_,_| {limited=true; Ok(())}).unwrap();
++        assert!(limited && index.budget.matching_exhausted);
++        assert_eq!(declined,None);
++        assert_eq!(saved,Some(1.));
++    }
++
++    #[test]
+     fn repeated_text_leaves_do_not_recharge_their_computed_ancestry() {
+         let mut checkpoint = || Ok::<(), &'static str>(());
+         let mut selector_limit = |_, _| Err("selector budget exceeded");

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
 import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -13,6 +14,8 @@ import app.smallthingz.alldoc.engine.DocumentSession
 import app.smallthingz.alldoc.engine.PreviewSession
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.RandomAccessFile
 import java.util.UUID
 import java.util.concurrent.ThreadPoolExecutor
 import org.json.JSONObject
@@ -22,6 +25,74 @@ import org.junit.Test
 class CapabilityExportMetadataTest {
     @Test fun nativeOfficeStructureMetadataMatchesSemanticJson() = office("json")
     @Test fun nativeOfficeTextMetadataIncludesSemanticOmissions() = office("text")
+
+    @Test fun resultOpenChecksItsOwnExpiryAndLeavesCachePruningToExportWork() {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val sandbox = File(application.cacheDir, "oacp-results/open-" + UUID.randomUUID())
+        val fixtureApplication = object : Application() {
+            init { attachBaseContext(application) }
+            override fun getCacheDir() = sandbox
+        }
+        val folder = File(sandbox, "oacp-results").apply { check(mkdirs()) }
+        val now = System.currentTimeMillis()
+        fun result(name: String, modified: Long) = File(folder, name).apply {
+            writeText("Result bytes: $name")
+            check(setLastModified(modified))
+        }
+        fun refused(file: File) {
+            var opened: ParcelFileDescriptor? = null
+            try {
+                assertThrows(FileNotFoundException::class.java) {
+                    CapabilityFiles.openResult("r") {
+                        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).also { opened = it }
+                    }.use { }
+                }
+                assertFalse("Refused result must release its descriptor", checkNotNull(opened).fileDescriptor.valid())
+            } finally { opened?.close() }
+        }
+        try {
+            val fresh = result("fresh.txt", now - 1_000)
+            val expired = result("expired.txt", now - 2 * 60 * 60 * 1_000L)
+            val future = result("future.txt", now + 2 * 60 * 60 * 1_000L)
+            // Initialize the normal FileProvider root; all later pruning stays in this nested sandbox.
+            CapabilityFiles.uri(application, fresh)
+            val descriptor = CapabilityFiles.openResult("r") {
+                ParcelFileDescriptor.open(fresh, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+            val bytes = ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
+            assertArrayEquals("Result bytes: fresh.txt".toByteArray(Charsets.UTF_8), bytes)
+            assertTrue("Opening one result must not prune its stale sibling", expired.exists())
+            assertTrue(future.exists())
+            refused(expired)
+            refused(future)
+            assertTrue(expired.exists())
+            assertTrue(future.exists())
+
+            repeat(9) { index ->
+                result("retained-$index.txt", now - 60_000 - index * 1_000L)
+            }
+            assertTrue(checkNotNull(folder.listFiles()).size > 8)
+            assertTrue(checkNotNull(folder.listFiles()).sumOf { it.length() } < 64L * 1024 * 1024)
+            // Instrumentation runs on a worker; use the same pruning call made by export publication.
+            CapabilityFiles.prune(fixtureApplication, fresh)
+            assertFalse(expired.exists())
+            assertFalse(future.exists())
+            val retained = checkNotNull(folder.listFiles())
+            assertTrue(fresh in retained)
+            assertEquals(8, retained.size)
+
+            retained.filter { it != fresh }.take(3).forEach { file ->
+                RandomAccessFile(file, "rw").use { it.setLength(24L * 1024 * 1024) }
+            }
+            assertTrue(checkNotNull(folder.listFiles()).size <= 8)
+            assertTrue(checkNotNull(folder.listFiles()).sumOf { it.length() } > 64L * 1024 * 1024)
+            CapabilityFiles.prune(fixtureApplication, fresh)
+            val bounded = checkNotNull(folder.listFiles())
+            assertTrue(fresh in bounded)
+            assertTrue(bounded.size <= 8)
+            assertTrue(bounded.sumOf { it.length() } <= 64L * 1024 * 1024)
+        } finally { sandbox.deleteRecursively() }
+    }
 
     private fun office(format: String) = exported("fixture.pptx", format, { file ->
         InstrumentationRegistry.getInstrumentation().context.assets.open("office/sample.pptx").use { input ->

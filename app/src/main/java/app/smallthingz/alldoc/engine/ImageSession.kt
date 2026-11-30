@@ -14,8 +14,6 @@ import android.os.CancellationSignal
 import app.smallthingz.alldoc.core.Document
 import app.smallthingz.alldoc.pdf.PageSize
 import app.smallthingz.alldoc.theme.RasterRegion
-import app.smallthingz.alldoc.theme.BitmapTheme
-import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.RegionThemeContext
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.File
@@ -29,13 +27,12 @@ internal class ImageSession(private val file: File, name: String, mime: String, 
     private var aspect: Float? = null
     private var regions: List<RasterRegion>? = null
     private var regionDecoder: BitmapRegionDecoder? = null
-    private var themeContext: RegionThemeContext? = null
     private val orientation by lazy {
         try { ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
             .takeIf { it in 1..8 } ?: ExifInterface.ORIENTATION_NORMAL }
         catch (_: IOException) { ExifInterface.ORIENTATION_NORMAL }
     }
-    private val source = Document("image", "METADATA_ONLY", warnings = warnings + "Saved image preview; OCR is not included.")
+    private val source = Document("image", "METADATA_ONLY", warnings = warnings + "Saved image preview has no extracted text.")
     override val info = DocumentInfo(name, mime, "image", 1, false, "IMAGE", source.warnings)
     override val textInfo get() = info.copy(fidelity = source.fidelity)
     init { signal.throwIfCanceled() }
@@ -45,7 +42,7 @@ internal class ImageSession(private val file: File, name: String, mime: String, 
     }
     @Synchronized override fun text(signal: CancellationSignal): String {
         ready(signal)
-        throw java.io.IOException("Saved image preview has no extracted text; OCR is not included.")
+        throw java.io.IOException("Saved image preview has no extracted text.")
     }
     @Synchronized override fun json(signal: CancellationSignal): String { ready(signal); return source.toJson() }
     @Synchronized override fun pageAspect(index: Int, signal: CancellationSignal): Float {
@@ -79,36 +76,19 @@ internal class ImageSession(private val file: File, name: String, mime: String, 
     @Synchronized override fun themePage(index: Int, bitmap: Bitmap, settings: ThemeSettings, signal: CancellationSignal): Bitmap {
         try {
             ready(signal); require(index == 0) { "Invalid page" }
-            return themed(bitmap, settings, signal, regions, contextFor(settings, signal, bitmap))
+            return bitmap
         } catch (failure: Throwable) { if (!bitmap.isRecycled) bitmap.recycle(); throw failure }
     }
-    private fun contextFor(settings: ThemeSettings, signal: CancellationSignal, source: Bitmap? = null): RegionThemeContext? {
-        if (settings.mode == ReadingMode.ORIGINAL || settings.mode == ReadingMode.INVERT) return null
-        themeContext?.takeIf { it.settings == settings }?.let { return it }
-        val prepared = if (source != null) BitmapTheme.prepareContext(source, settings, signal, regions) else {
-            val probe = decodePage(RegionThemeContext.probeWidth(pageAspect(0, signal)), signal)
-            try { BitmapTheme.prepareContext(probe, settings, signal, regions) }
-            finally { probe.recycle() }
-        }
-        ready(signal)
-        themeContext = prepared
-        return prepared
+    @Synchronized override fun pageThemeContext(index: Int, settings: ThemeSettings, signal: CancellationSignal): RegionThemeContext? {
+        ready(signal); require(index == 0) { "Invalid page" }
+        return null
     }
 
     @Suppress("DEPRECATION")
-    @Synchronized override fun renderRegion(index: Int, region: PageRegion, settings: ThemeSettings, signal: CancellationSignal): Bitmap? =
-        renderRegionWithContext(index, region, settings, signal, null)
-    @Synchronized override fun pageThemeContext(index: Int, settings: ThemeSettings, signal: CancellationSignal): RegionThemeContext? {
+    @Synchronized override fun renderRegion(index: Int, region: PageRegion, settings: ThemeSettings, signal: CancellationSignal): Bitmap? {
         ready(signal); require(index == 0) { "Invalid page" }
-        return themeContext?.takeIf { it.settings == settings }
-    }
-    @Suppress("DEPRECATION")
-    @Synchronized override fun renderRegionWithContext(index: Int, region: PageRegion, settings: ThemeSettings, signal: CancellationSignal,
-        context: RegionThemeContext?): Bitmap? {
-        ready(signal); require(index == 0) { "Invalid page" }
-        val applied = context ?: contextFor(settings, signal)
         val decoder = regionDecoder ?: try {
-            BitmapRegionDecoder.newInstance(file.path, false)?.also { regionDecoder = it }
+            BitmapRegionDecoder.newInstance(file.path, false).also { regionDecoder = it }
         } catch (_: IOException) { null } ?: return null
         val width = decoder.width; val height = decoder.height
         require(width > 0 && height > 0 && width.toLong() * height <= 100_000_000) { "Image dimensions exceed preview limits" }
@@ -154,11 +134,11 @@ internal class ImageSession(private val file: File, name: String, mime: String, 
             decoded.recycle()
             ready(signal)
             output = null
-            return themed(bitmap, settings, signal, context = applied, region = region)
+            return bitmap
         } finally { output?.recycle(); if (!decoded.isRecycled) decoded.recycle() }
     }
     private fun ready(signal: CancellationSignal) { signal.throwIfCanceled(); check(!closed) { "Document is closed" } }
-    @Synchronized override fun close() { closed = true; regions = null; themeContext = null; regionDecoder?.recycle(); regionDecoder = null }
+    @Synchronized override fun close() { closed = true; regions = null; regionDecoder?.recycle(); regionDecoder = null }
 }
 
 private fun imageOrientation(width: Int, height: Int, orientation: Int) = Matrix().apply {

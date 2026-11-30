@@ -1,0 +1,153 @@
+--- a/crates/merman-render/src/environment.rs
++++ b/crates/merman-render/src/environment.rs
+@@ -2268,7 +2268,7 @@
+         self.white_raster_background.then_some(self.pie_selection.as_deref()).flatten()
+     }
+ 
+-    #[cfg(any(feature = "diagram-treemap", feature = "diagram-pie"))]
++    #[cfg(any(feature = "diagram-gantt", feature = "diagram-treemap", feature = "diagram-pie"))]
+     pub(crate) const fn white_raster_background(&self) -> bool {
+         self.white_raster_background
+     }
+--- a/crates/merman-render/src/gantt/theme.rs
++++ b/crates/merman-render/src/gantt/theme.rs
+@@ -2,7 +2,7 @@
+ use std::sync::OnceLock;
+ 
+ use merman_model::families::gantt::{GanttDiagramRenderModel, GanttRenderTask};
+-use merman_model::presentation::PresentationConfig;
++use merman_model::presentation::{PalettePaintAuthority, PresentationConfig};
+ use merman_model::{OperationControl, OperationControlResult};
+ 
+ use crate::diagram_theme::{
+@@ -250,6 +250,7 @@
+     warning_stroke: Option<GanttWarningStrokeExpectation>,
+     typed_font_stack_requested: bool,
+     typed_font_stack_active: bool,
++    stock_reader_task_ink: bool,
+     unsupported_typography_properties: BTreeSet<ThemeTypographyProperty>,
+     evidence: FamilyThemeOutcomes,
+     pending: BTreeMap<FamilyThemeMechanismKey, GanttTaskPendingEvidence>,
+@@ -270,6 +271,19 @@
+                 tasks,
+                 GanttCssBinding::new(effective_config.as_value(), &typography.font_family_css),
+             );
++            // Equal authored colors still own the role. Retain the reader site's
++            // unrelated stock sans-serif binding without treating it as a palette.
++            baseline.stock_reader_task_ink = effective_config.palette_paint_authority() == PalettePaintAuthority::PropertyInputs
++                && effective_config.get_str("theme").is_none_or(|theme| theme == "default")
++                && effective_config.get_str("gantt.theme").is_none_or(|theme| theme == "default")
++                && !effective_config.has_theme_variable_overrides_except_site_font()
++                && ["themeCSS", "look", "gantt.themeCSS", "gantt.look", "gantt.themeVariables"]
++                    .into_iter().all(|path| !effective_config.config_path_overrides_typed_default(path))
++                && ["themeCSS", "gantt.themeCSS"].into_iter()
++                    .all(|path| effective_config.get_str(path).is_none_or(str::is_empty))
++                && baseline.css.task_text_color == "white"
++                && baseline.css.task_bkg_color == "#8a90dd"
++                && baseline.css.task_border_color == "#534fbc";
+             baseline.typed_font_stack_requested = typography.typed_font_stack_requested;
+             baseline.typed_font_stack_active = typography.typed_font_stack_active;
+             baseline.unsupported_typography_properties =
+@@ -775,6 +789,7 @@
+             warning_stroke,
+             typed_font_stack_requested: typography.typed_font_stack_requested,
+             typed_font_stack_active: typography.typed_font_stack_active,
++            stock_reader_task_ink: false,
+             unsupported_typography_properties: typography.unsupported_typography_properties,
+             evidence,
+             pending,
+@@ -806,6 +821,7 @@
+             warning_stroke: None,
+             typed_font_stack_requested: false,
+             typed_font_stack_active: false,
++            stock_reader_task_ink: false,
+             unsupported_typography_properties: BTreeSet::new(),
+             evidence: FamilyThemeOutcomes::default(),
+             pending: BTreeMap::new(),
+@@ -816,6 +832,10 @@
+ 
+     pub(crate) fn task_count(&self) -> usize {
+         self.task_count
++    }
++
++    pub(crate) fn has_stock_reader_task_ink(&self) -> bool {
++        self.stock_reader_task_ink
+     }
+ 
+     pub(crate) fn font_family_css(&self) -> &str {
+--- a/crates/merman-render/src/svg/parity/gantt/render.rs
++++ b/crates/merman-render/src/svg/parity/gantt/render.rs
+@@ -40,6 +40,13 @@
+         None => parts.extend(insert_parts),
+     }
+     parts.join(" ")
++}
++
++fn stock_inside_caption(bar_class: &str, label_class: &str) -> bool {
++    let Some(slot) = bar_class.strip_prefix("task task") else { return false };
++    matches!(slot, "0" | "1" | "2" | "3")
++        && label_class.strip_prefix("taskText taskText").and_then(|label| label.strip_prefix(slot))
++            .is_some_and(|rest| rest.starts_with(" width-"))
+ }
+ 
+ fn render_gantt_axis_ticks(
+@@ -189,6 +196,9 @@
+ 
+     let mut task_theme_receipt = task_theme
+         .begin_terminal_receipt_with_excluded_periods(&layout.excludes, options.work_meter())?;
++    let stock_reader_ink = options.family.session().white_raster_background()
++        && task_theme.has_stock_reader_task_ink() && task_theme_receipt.is_none()
++        && model.display_mode != "compact";
+     out.push_str("<style>");
+     out.checkpoint()?;
+     let css = gantt_css(diagram_id, task_theme);
+@@ -406,10 +416,9 @@
+         for (task_index, t) in &tasks_in_draw_order {
+             let base_class = &t.label.class;
+             let mut task_type_class = String::new();
+-            if let Some(task) = task_theme
+-                .semantic_index_for_layout_task(*task_index)
+-                .and_then(|index| model.tasks.get(index))
+-            {
++            let source_task = task_theme.semantic_index_for_layout_task(*task_index)
++                .and_then(|index| model.tasks.get(index));
++            if let Some(task) = source_task {
+                 let section_suffix = crate::gantt::gantt_section_class_suffix(
+                     &task.task_type,
+                     &layout.categories,
+@@ -442,7 +451,17 @@
+             );
+             let terminal_label_fill =
+                 task_theme.terminal_label_fill_for_layout_task(*task_index, &class);
+-            if let Some(fill) = terminal_label_fill {
++            // Select the regular in-bar role before the existing capture lowers text.
++            // Typed paint receipts still see only the original typed declaration.
++            let label_fill = terminal_label_fill.or_else(|| {
++                (stock_reader_ink && task_type_class.is_empty()
++                    && stock_inside_caption(&t.bar.class, base_class)
++                    && t.label.width > 0.0 && t.label.width <= t.bar.width
++                    && source_task.is_some_and(|task| task.classes.is_empty()
++                        && !model.links.contains_key(&task.id) && !model.click_events.contains_key(&task.id)))
++                    .then_some("#202020")
++            });
++            if let Some(fill) = label_fill {
+                 let _ = write!(
+                     &mut out,
+                     r#" style="fill:{}!important;""#,
+@@ -654,6 +673,16 @@
+     }
+ 
+     #[test]
++    fn stock_inside_caption_uses_the_regular_bar_and_same_inside_role() {
++        assert!(super::stock_inside_caption("task task0", "taskText taskText0 width-33"));
++        assert!(super::stock_inside_caption("task task3", "taskText taskText3 width-42"));
++        assert!(!super::stock_inside_caption("task task0", "taskText taskText1 width-33"));
++        assert!(!super::stock_inside_caption("task task0", "taskTextOutsideRight taskTextOutside0 width-33"));
++        assert!(!super::stock_inside_caption("task task0 custom", "taskText taskText0 width-33"));
++        assert!(!super::stock_inside_caption("task active0", "taskText taskText0 width-33"));
++    }
++
++    #[test]
+     fn gantt_axis_stops_after_the_first_svg_sink_failure() {
+         let ticks = (0..4)
+             .map(|index| crate::model::GanttAxisTickLayout {

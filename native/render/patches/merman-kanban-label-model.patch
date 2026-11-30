@@ -1,0 +1,19 @@
+--- a/crates/merman/src/render/prepared.rs
++++ b/crates/merman/src/render/prepared.rs
+@@ -72,6 +72,16 @@
+         }
+     }
+ 
++    /// Borrows the authored section/card owners used by the Kanban emitter.
++    #[cfg(feature = "diagram-kanban")]
++    pub fn kanban_model(&self) -> Option<&merman_model::families::kanban::KanbanDiagramRenderModel> {
++        use merman_model::presentation::RenderSemanticModel;
++        match self.state.parsed.model() {
++            RenderSemanticModel::Kanban(model) => Some(model),
++            _ => None,
++        }
++    }
++
+     /// Borrows the node and transition owners of the frozen State render model.
+     #[cfg(feature = "diagram-state")]
+     pub fn state_model(&self) -> Option<&merman_model::families::state::StateDiagramRenderModel> {

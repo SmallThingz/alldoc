@@ -38,21 +38,51 @@
   },
   {
     "name": "aes",
-    "version": "0.8.4",
+    "version": "0.9.3",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/block-ciphers",
-    "revision": "f2dbee516b4d0cf4cb4f3045d09e35b5fd80087b",
-    "manifestSha256": "2ef9247afd1c06e7832dc432bdf02a9467260716310cf8cb248f42b51014c005",
+    "revision": "c1534361e7549e29a16c3505f45a04c92d26b62a",
+    "manifestSha256": "98358875663ea9d941196a72db79272d6976ffab6023026e6dfd1e0675d87827",
     "notices": [
       {
-        "file": "aes-0.8.4-LICENSE-APACHE",
+        "file": "aes-0.9.3-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "aes-0.8.4-LICENSE-MIT",
-        "sha256": "f7e8ab639afef15573680c97f796166835cbeb3865175882fea41c60d106b733"
+        "file": "aes-0.9.3-LICENSE-MIT",
+        "sha256": "25f77efa393854f7c15eaf6a2589a2071db2d7337642742763adb12bdecf0445"
       }
     ]
+  },
+  {
+    "name": "alloc-no-stdlib",
+    "version": "2.0.4",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/dropbox/rust-alloc-no-stdlib",
+    "revision": "6032b6a9b20e03737135c55a0270ccffcc1438ef",
+    "manifestSha256": "9511df598d42f033a698145ad921aa0f18b5fd9b4d805c7cb0189f895ae321e5",
+    "notices": [
+      {
+        "file": "alloc-no-stdlib-2.0.4-LICENSE",
+        "sha256": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
+      }
+    ]
+  },
+  {
+    "name": "alloc-stdlib",
+    "version": "0.2.4",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/dropbox/rust-alloc-no-stdlib",
+    "revision": "ae42d22078b98549e987d2f03d12df7b984fde47",
+    "manifestSha256": "77cff698112ee833c7c2e2b42c2b51677502ee04ca4a0c213155e3494a80fec3",
+    "notices": [
+      {
+        "file": "alloc-stdlib-0.2.4-LICENSE",
+        "sha256": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
+      }
+    ],
+    "noticeBasis": "The published subcrate omits the repository-root license; copied from its exact VCS revision.",
+    "noticeSource": "https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/ae42d22078b98549e987d2f03d12df7b984fde47/LICENSE"
   },
   {
     "name": "autocfg",
@@ -92,54 +122,68 @@
   },
   {
     "name": "block-buffer",
-    "version": "0.10.4",
+    "version": "0.12.1",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/utils",
-    "revision": "6d35952d3d3b124bc1049ad6fb406b42b1ce4bfe",
-    "manifestSha256": "fa80221c48c162058fb829ff845746f7db0ffbc274067b5850bc3d50a437495f",
+    "revision": "cbd0963c685df025c42bed31f78c50d1bada3805",
+    "manifestSha256": "6ccb29916ec67b7d6e3a86203a8296795e8f3e25ae94a307ede8fdc79f07aee1",
     "notices": [
       {
-        "file": "block-buffer-0.10.4-LICENSE-APACHE",
+        "file": "block-buffer-0.12.1-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "block-buffer-0.10.4-LICENSE-MIT",
-        "sha256": "d5c22aa3118d240e877ad41c5d9fa232f9c77d757d4aac0c2f943afc0a95e0ef"
+        "file": "block-buffer-0.12.1-LICENSE-MIT",
+        "sha256": "98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01"
       }
     ]
   },
   {
     "name": "block-padding",
-    "version": "0.3.3",
+    "version": "0.4.2",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/utils",
-    "revision": "c1e32c58ca814c0b6265725002f4d853c3272bef",
-    "manifestSha256": "1561e39c72030b9bfe9095c3e3cfb3076cbf2b11325484234be99158d78b325e",
+    "revision": "6c8370f218505d3a767ace760ddef2c9b9466214",
+    "manifestSha256": "6c1d984a895af7b5a4fbe58574e93cc5047c9ad595bf3bca9df2daefcd28c381",
     "notices": [
       {
-        "file": "block-padding-0.3.3-LICENSE-APACHE",
+        "file": "block-padding-0.4.2-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "block-padding-0.3.3-LICENSE-MIT",
-        "sha256": "d5c22aa3118d240e877ad41c5d9fa232f9c77d757d4aac0c2f943afc0a95e0ef"
+        "file": "block-padding-0.4.2-LICENSE-MIT",
+        "sha256": "98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01"
+      }
+    ]
+  },
+  {
+    "name": "brotli-decompressor",
+    "version": "5.0.3",
+    "license": "BSD-3-Clause/MIT",
+    "source": "https://github.com/dropbox/rust-brotli-decompressor",
+    "revision": "b56177b8eb3d2440536281397e5ffe06eedf1a5c",
+    "manifestSha256": "25f3390e668cba95aec17c9791e79759db96be8d5f003ff17a5a4c906dd823e7",
+    "notices": [
+      {
+        "file": "brotli-decompressor-5.0.3-LICENSE",
+        "sha256": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
       }
     ]
   },
   {
     "name": "cbc",
-    "version": "0.1.2",
+    "version": "0.2.1",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/block-modes",
-    "revision": "5781d3f8d8667426fedc21d74f45f92b371bce2c",
-    "manifestSha256": "82af379e9b8735739cd0918ea5d60b9ca41d16f7b1f5eb71865719f60398699d",
+    "revision": "2fce5053a789840aa401148b76e01f39fe37de6a",
+    "manifestSha256": "037eef17796d6eb11e44184c54c090851b6f306dad98f30683a9400b56492301",
     "notices": [
       {
-        "file": "cbc-0.1.2-LICENSE-APACHE",
+        "file": "cbc-0.2.1-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "cbc-0.1.2-LICENSE-MIT",
+        "file": "cbc-0.2.1-LICENSE-MIT",
         "sha256": "63af4bea227c94d021e99427f6ca3a4b8efddadcca93ab6130f708cf6138cf68"
       }
     ]
@@ -200,19 +244,37 @@
   },
   {
     "name": "cipher",
-    "version": "0.4.4",
+    "version": "0.5.2",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/traits",
-    "revision": "0af93f6076a76757c65cb2ef6f6abd9756440478",
-    "manifestSha256": "b319f1dd839f54a1761578fff6de9a58d0a71fb3cb31881b62ccd1571ff0c761",
+    "revision": "f836f71fadb3b975b577a293d57851d044f0a44b",
+    "manifestSha256": "75e90eee7bb7c8693451b1ce893104bcf616ed5cf8150e4574d39937768d3f79",
     "notices": [
       {
-        "file": "cipher-0.4.4-LICENSE-APACHE",
+        "file": "cipher-0.5.2-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "cipher-0.4.4-LICENSE-MIT",
-        "sha256": "5c7bd92d1f096f12203dc1b601e3cb17484fa1b023e30b6b8edcc80e416237ec"
+        "file": "cipher-0.5.2-LICENSE-MIT",
+        "sha256": "950d712c518a02fcb7cff96950aee304a1cc5283361712c980ea21e8d6d669a5"
+      }
+    ]
+  },
+  {
+    "name": "const-oid",
+    "version": "0.10.2",
+    "license": "Apache-2.0 OR MIT",
+    "source": "https://github.com/RustCrypto/formats",
+    "revision": "385ef739bcec785472c7c971c57f26f87caca3b8",
+    "manifestSha256": "5b1f18ecd9c18d9e4b68c01b6a3ec445e74bb17a3105c765a52bf81f3b627024",
+    "notices": [
+      {
+        "file": "const-oid-0.10.2-LICENSE-APACHE",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "file": "const-oid-0.10.2-LICENSE-MIT",
+        "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
       }
     ]
   },
@@ -235,20 +297,20 @@
     ]
   },
   {
-    "name": "cpufeatures",
-    "version": "0.2.17",
+    "name": "cpubits",
+    "version": "0.1.1",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/utils",
-    "revision": "9d92d5e95ab4c07c5d8bfd024bf2a17e96d20feb",
-    "manifestSha256": "5aee1d3bb7edabc7c62ef0b6f1c9a96fd5cf67eaab8224a5e2079735b7ff2c8f",
+    "revision": "bff92a8c33629ae8e9d1407f3b7fea604992dd0f",
+    "manifestSha256": "1aecc7a0d9bdc4d7318b0d4c01a8844b658d3f2e63bac4adc30cc99c1ff7c5b0",
     "notices": [
       {
-        "file": "cpufeatures-0.2.17-LICENSE-APACHE",
+        "file": "cpubits-0.1.1-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "cpufeatures-0.2.17-LICENSE-MIT",
-        "sha256": "ae9baa7beea910273c2f384c2a6b721fb7bd02bda3436074a1072e4ee689f985"
+        "file": "cpubits-0.1.1-LICENSE-MIT",
+        "sha256": "003736bc98408b53511b9cc8ff5d1af3bf0a8f17d53841cc39d8ab1b96a195b0"
       }
     ]
   },
@@ -272,108 +334,112 @@
   },
   {
     "name": "crc32fast",
-    "version": "1.5.2",
+    "version": "1.5.4",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/srijs/rust-crc32fast",
-    "revision": "7eb0b8a2c9b246d27dc4cb5a53d3fc3b43a4bb83",
-    "manifestSha256": "2e49422d6ff1e57f3020c5fd5e9de22a78f4568d78bb9f906333e2f5c4120248",
+    "revision": "118796a864d40beed113e887522531d5474b8abc",
+    "manifestSha256": "e538a1adfb72710a04589b145c896f1fb7dd2d116bbe0da8c3e6e4d9c21c59a1",
     "notices": [
       {
-        "file": "crc32fast-1.5.2-LICENSE-APACHE",
+        "file": "crc32fast-1.5.4-LICENSE-APACHE",
         "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
       },
       {
-        "file": "crc32fast-1.5.2-LICENSE-MIT",
+        "file": "crc32fast-1.5.4-LICENSE-MIT",
         "sha256": "61d383b05b87d78f94d2937e2580cce47226d17823c0430fbcad09596537efcf"
       }
     ]
   },
   {
     "name": "crypto-common",
-    "version": "0.1.7",
+    "version": "0.2.2",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/traits",
-    "revision": "66a997ccf5776ce873da5a48e2885a9908e940f6",
-    "manifestSha256": "50ba74f640a7452553988619a4ecec442ab60a1047731304b8493193a0e202b2",
+    "revision": "93dee26c6bde3741a197f1c5f6b7baac277705f3",
+    "manifestSha256": "641496dad5ec97068ad03afbd52510f1c3eefda372774a093f829d6dbb8bc768",
     "notices": [
       {
-        "file": "crypto-common-0.1.7-LICENSE-APACHE",
+        "file": "crypto-common-0.2.2-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "crypto-common-0.1.7-LICENSE-MIT",
-        "sha256": "3521672491a3479422d5fe1aca6645dd2984090f85da6e5205abfb18fb7a6897"
+        "file": "crypto-common-0.2.2-LICENSE-MIT",
+        "sha256": "d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963"
       }
     ]
   },
   {
     "name": "digest",
-    "version": "0.10.7",
+    "version": "0.11.3",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/traits",
-    "revision": "344389411fd9718a0742435152e933a9e71461ee",
-    "manifestSha256": "392589a36b44e59e13c815d47584682c5b0b26864bab89992c1e42bb73aa6b93",
+    "revision": "2fb9ed8922e244117040bb037a7d141a6a2b8228",
+    "manifestSha256": "2ed5b0bcc71fea312bab365473c67af110be4d18a8dca67bfdf8e9d46556d830",
     "notices": [
       {
-        "file": "digest-0.10.7-LICENSE-APACHE",
+        "file": "digest-0.11.3-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "digest-0.10.7-LICENSE-MIT",
-        "sha256": "9e0dfd2dd4173a530e238cb6adb37aa78c34c6bc7444e0e10c1ab5d8881f63ba"
+        "file": "digest-0.11.3-LICENSE-MIT",
+        "sha256": "af59cea35d7f5e2777a713b8d155d65efa2c339eb43f3c14e868c6ac8506edad"
       }
     ]
   },
   {
     "name": "ecb",
-    "version": "0.1.2",
-    "license": "MIT",
-    "source": "https://github.com/magic-akari/ecb",
-    "revision": "125140e51dc007d4f6cf048166f1bc25ad537f00",
-    "manifestSha256": "8da589d2eed224258926ec2517067464551911aab990146f3bf2610d1f77768e",
+    "version": "0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "source": "https://github.com/RustCrypto/block-modes",
+    "revision": "f485107e05d75e2a3f329388b5c01a7996254c94",
+    "manifestSha256": "b6a16ef26dad9bae255ed4443a2c7c7b0f925bc8dfbebdb305948a51e4e8bcf4",
     "notices": [
       {
-        "file": "ecb-0.1.2-LICENSE",
-        "sha256": "305f0f8f4db8470887a8819b2dd0779371b960de48067f4a4ace0bb311ba71da"
+        "file": "ecb-0.2.1-LICENSE-APACHE",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "file": "ecb-0.2.1-LICENSE-MIT",
+        "sha256": "f2e4fad8a368f5bb6610e9843f142a0098c80c3718d1ce75c7133ee0acddd786"
       }
     ]
   },
   {
     "name": "encoding_rs",
-    "version": "0.8.42",
+    "version": "0.8.44",
     "license": "(Apache-2.0 OR MIT) AND BSD-3-Clause",
     "source": "https://github.com/hsivonen/encoding_rs",
-    "revision": "a155adc7271c9e507556d053c95b459186671d2a",
-    "manifestSha256": "3340b4ab300c01b2561d7ec938d9279fb9a4d960f5c6d45a5caee2517a80d983",
+    "revision": "8e8556af3cf976392b993a9dbe07456a5ef58469",
+    "manifestSha256": "c7a23250028300b55fcd858a49b2ae5dcd1ea255b63b2d7c7b239a20d54d0f70",
     "notices": [
       {
-        "file": "encoding_rs-0.8.42-LICENSE-APACHE",
+        "file": "encoding_rs-0.8.44-LICENSE-APACHE",
         "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
       },
       {
-        "file": "encoding_rs-0.8.42-LICENSE-MIT",
+        "file": "encoding_rs-0.8.44-LICENSE-MIT",
         "sha256": "3fa4ca83dcc9237839b1bdeb2e6d16bdfb5ec0c5ce42b24694d8bbf0dcbef72c"
       },
       {
-        "file": "encoding_rs-0.8.42-LICENSE-WHATWG",
+        "file": "encoding_rs-0.8.44-LICENSE-WHATWG",
         "sha256": "838118388fe5c2e7f1dbbaeed13e1c7f3ebf88be91319c7c1d77c18e987d1a50"
       }
     ]
   },
   {
     "name": "equivalent",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "license": "Apache-2.0 OR MIT",
     "source": "https://github.com/indexmap-rs/equivalent",
-    "revision": "44cdd44f8b8ebb5f9ae096c7550a5e74ffb7d6ae",
-    "manifestSha256": "763d2c9054b7e6d3a908639cb6ec7487006b699f90f40f0d368d313548cc93b0",
+    "revision": "4ee88130bd4ab3229e785533da2af641be22deac",
+    "manifestSha256": "6cf511be72cfd73e6e9bc442ba12c8877f19fc21ed19c2a63841814a91013470",
     "notices": [
       {
-        "file": "equivalent-1.0.2-LICENSE-APACHE",
+        "file": "equivalent-1.0.3-LICENSE-APACHE",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
       },
       {
-        "file": "equivalent-1.0.2-LICENSE-MIT",
+        "file": "equivalent-1.0.3-LICENSE-MIT",
         "sha256": "7365cc8878a1d7ce155a58c4ca09c3d7a6be413efa5334a80ea842912b669349"
       }
     ]
@@ -398,33 +464,19 @@
   },
   {
     "name": "flate2",
-    "version": "1.1.10",
+    "version": "1.1.11",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/rust-lang/flate2-rs",
-    "revision": "ed93d4fc60eaf876c6aded741bf992d524551930",
-    "manifestSha256": "28e76c5ea3605745d9256c6eb8ff987fe61e4dd52892f3c2b7d7a7e6b33609a8",
+    "revision": "cd06529164c5447958f309e649ffe6c9d6329865",
+    "manifestSha256": "ff53fbd99d5c5d7db3ecdbdbb5c958b2f6ec2c42224455044fb9e3d8af6c76b6",
     "notices": [
       {
-        "file": "flate2-1.1.10-LICENSE-APACHE",
+        "file": "flate2-1.1.11-LICENSE-APACHE",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
       },
       {
-        "file": "flate2-1.1.10-LICENSE-MIT",
+        "file": "flate2-1.1.11-LICENSE-MIT",
         "sha256": "025436edff4cfcdde17a5811fdea78892d8482efd1abdec5a17872d07a4f2112"
-      }
-    ]
-  },
-  {
-    "name": "generic-array",
-    "version": "0.14.7",
-    "license": "MIT",
-    "source": "https://github.com/fizyk20/generic-array.git",
-    "revision": "1397d2bb40c406901b7827161b73b34b056cbe3a",
-    "manifestSha256": "12c6e718e7f54564e81ca6e5f5e3d0fef220a86e8dab77215e6ff38b6f6c2081",
-    "notices": [
-      {
-        "file": "generic-array-0.14.7-LICENSE",
-        "sha256": "c09aae9d3c77b531f56351a9947bc7446511d6b025b3255312d3e3442a9a7583"
       }
     ]
   },
@@ -465,6 +517,24 @@
     ]
   },
   {
+    "name": "hybrid-array",
+    "version": "0.4.15",
+    "license": "MIT OR Apache-2.0",
+    "source": "https://github.com/RustCrypto/hybrid-array",
+    "revision": "09310c55b75e2cd408951c7e2e86dba16c63fc68",
+    "manifestSha256": "5f49cd2617f1eb493920a63216c9ba9919f9aff99b2d309460629d7b7e632ab9",
+    "notices": [
+      {
+        "file": "hybrid-array-0.4.15-LICENSE-APACHE",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "file": "hybrid-array-0.4.15-LICENSE-MIT",
+        "sha256": "70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9"
+      }
+    ]
+  },
+  {
     "name": "indexmap",
     "version": "2.14.2",
     "license": "Apache-2.0 OR MIT",
@@ -484,19 +554,19 @@
   },
   {
     "name": "inout",
-    "version": "0.1.4",
+    "version": "0.2.5",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/utils",
-    "revision": "784ff3c76c907f80363ada7dc69c1d5831d4789f",
-    "manifestSha256": "0f36c9338a7ea81669a98f34ca5bb66399b16089e0b9f7cc6f00b29f160242f5",
+    "revision": "67250bd9a056443c54a34b602c08c8fb80da5375",
+    "manifestSha256": "26c513d429320bf6f1593689f3f0a93842086e55fe6e72c6bff8890658981b4e",
     "notices": [
       {
-        "file": "inout-0.1.4-LICENSE-APACHE",
+        "file": "inout-0.2.5-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "inout-0.1.4-LICENSE-MIT",
-        "sha256": "304b898acad7f02e03d6d8832d682a3b43ee729ab5d3a069af5a36979083b6b4"
+        "file": "inout-0.2.5-LICENSE-MIT",
+        "sha256": "a07fcacc3c60de4dc0fab10ac9d6aaba7379974e28451c99da7f7df09c25b28c"
       }
     ]
   },
@@ -520,18 +590,18 @@
   },
   {
     "name": "libc",
-    "version": "0.2.190",
+    "version": "0.2.191",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/rust-lang/libc",
-    "revision": "7b0ab5528dc7f361f3a0b4c06c2cad9971617f75",
-    "manifestSha256": "ab34aba558d89fa12007d30943c1762c44950b19882d94a4451df42a84e79bf2",
+    "revision": "ccc2ff4aaab962f7fde7b8edda7379c045b1ca12",
+    "manifestSha256": "971dcbe7d36f70dcc1aa26a6645d81f39f6fd0f1ad632d134f828b91b70e4658",
     "notices": [
       {
-        "file": "libc-0.2.190-LICENSE-APACHE",
+        "file": "libc-0.2.191-LICENSE-APACHE",
         "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
       },
       {
-        "file": "libc-0.2.190-LICENSE-MIT",
+        "file": "libc-0.2.191-LICENSE-MIT",
         "sha256": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e"
       }
     ]
@@ -556,33 +626,33 @@
   },
   {
     "name": "lopdf",
-    "version": "0.42.0",
+    "version": "0.47.0",
     "license": "MIT",
     "source": "https://github.com/J-F-Liu/lopdf.git",
-    "revision": "b68476c2a067f3b5158de60cd8ebce69f72068c8",
-    "manifestSha256": "54126d2f5c5db5dd6fe843a72234fc036419db97ce75c0fcc3da786bc518bf8b",
+    "revision": "e9a0380b26d678b307e37d529ed8b8b04339727b",
+    "manifestSha256": "41c2d69357c5a5efe25c1fcaad6f9a86098c61fdf030407dea604fbf7ca4c255",
     "notices": [
       {
-        "file": "lopdf-0.42.0-LICENSE",
+        "file": "lopdf-0.47.0-LICENSE",
         "sha256": "2fb01e6708ea9d53e8b7e74bd82af23bce5256f19f4de93915027a53173c50d8"
       }
     ]
   },
   {
     "name": "md-5",
-    "version": "0.10.6",
+    "version": "0.11.0",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/hashes",
-    "revision": "026b0e81e90ba476a5d343a8e4efbc63b814737b",
-    "manifestSha256": "0c94cf99dace40989dc13c5f478e2ecfac46d64ce4c5c37c14b078d520c0df21",
+    "revision": "b5051e5a5e7dc86a6c27c1ec7a390744ebcfb97a",
+    "manifestSha256": "56e87a91d1b4de0c5e986ea3aaf9d585d7589615f2f032b940306bcb4fec30b0",
     "notices": [
       {
-        "file": "md-5-0.10.6-LICENSE-APACHE",
+        "file": "md-5-0.11.0-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "md-5-0.10.6-LICENSE-MIT",
-        "sha256": "b4eb00df6e2a4d22518fcaa6a2b4646f249b3a3c9814509b22bd2091f1392ff1"
+        "file": "md-5-0.11.0-LICENSE-MIT",
+        "sha256": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25"
       }
     ]
   },
@@ -693,6 +763,12 @@
         "sha256": "63ede2f4dfd67e8ef1730a4b1668357f43b53337f5a9d9936d596465048a6c38"
       }
     ],
+    "projection": {
+      "file": "native/pdf/vendor/pdf-extract/UPSTREAM.json",
+      "sha256": "72f0ef3e8753d84675bc08d4ca48273fc850aef2fc15fb3e9b37cb9c8e0b4a85",
+      "manifestSha256": "d92e38dc8dfbaaefc241f6b4d55f955c1cf873b09096c3b47723ea3262c9c917",
+      "sourceSha256": "f91829310217196190be7a8b9b62de5182cff0657a63be92cd1356a2314a969a"
+    },
     "noticeBasis": "Exact-version upstream Cargo SPDX declaration; standard MIT terms and declared author attribution."
   },
   {
@@ -887,19 +963,19 @@
   },
   {
     "name": "sha2",
-    "version": "0.10.9",
+    "version": "0.11.1",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/RustCrypto/hashes",
-    "revision": "82c36a428f8d6f05f3bfccdedb243e9d1f85359d",
-    "manifestSha256": "5a6b707de6f6e175812f244c272d269add2ea5f45537fe031cc5d613d841beeb",
+    "revision": "138dc5a05b93f8e49cda177fc6cfd7cc43673e5d",
+    "manifestSha256": "299b7d67eab3668223eb4f3f295a2120d1aeeddf5aa7ae19295ae1959600a8f0",
     "notices": [
       {
-        "file": "sha2-0.10.9-LICENSE-APACHE",
+        "file": "sha2-0.11.1-LICENSE-APACHE",
         "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
       },
       {
-        "file": "sha2-0.10.9-LICENSE-MIT",
-        "sha256": "b4eb00df6e2a4d22518fcaa6a2b4646f249b3a3c9814509b22bd2091f1392ff1"
+        "file": "sha2-0.11.1-LICENSE-MIT",
+        "sha256": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25"
       }
     ]
   },
@@ -955,18 +1031,18 @@
   },
   {
     "name": "syn",
-    "version": "3.0.8",
+    "version": "3.0.9",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/dtolnay/syn",
-    "revision": "f18a0838eef5317b88609d1d1a9814f924bc883a",
-    "manifestSha256": "9e4607e2ba50a52aee3cfdefce571b077fc4ebf9ce4df96c0fd3d0a5d2957e73",
+    "revision": "7c44a5565b4421035101cc16184e9af08ab5fc77",
+    "manifestSha256": "d80272529ba81ff84369a6dd390a1eb3de56e01cdc7633e81a7cd7f9512d41cc",
     "notices": [
       {
-        "file": "syn-3.0.8-LICENSE-APACHE",
+        "file": "syn-3.0.9-LICENSE-APACHE",
         "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
       },
       {
-        "file": "syn-3.0.8-LICENSE-MIT",
+        "file": "syn-3.0.9-LICENSE-MIT",
         "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
       }
     ]
@@ -1026,24 +1102,6 @@
       {
         "file": "tinyvec-1.13.3-LICENSE-ZLIB.md",
         "sha256": "84b34dd7608f7fb9b17bd588a6bf392bf7de504e2716f024a77d89f1b145a151"
-      }
-    ]
-  },
-  {
-    "name": "ttf-parser",
-    "version": "0.25.1",
-    "license": "MIT OR Apache-2.0",
-    "source": "https://github.com/harfbuzz/ttf-parser",
-    "revision": "56c33b910b03ca152f78363ec471c5dfd97c3069",
-    "manifestSha256": "48eba729d2e471d8f366b32032609ca7190b5e3bc0dd268e3f53e616d63d1d04",
-    "notices": [
-      {
-        "file": "ttf-parser-0.25.1-LICENSE-APACHE",
-        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-      },
-      {
-        "file": "ttf-parser-0.25.1-LICENSE-MIT",
-        "sha256": "f3c9fe731c701ed77fd5fbaac573872af04dc5869385eb9bd5e3c73c42713814"
       }
     ]
   },
@@ -1130,19 +1188,23 @@
   },
   {
     "name": "unicode-normalization",
-    "version": "0.1.25",
-    "license": "MIT OR Apache-2.0",
+    "version": "0.1.26",
+    "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
     "source": "https://github.com/unicode-rs/unicode-normalization",
-    "revision": "5a69b3bafb625caccdec7871a42bed0d9a6604d1",
-    "manifestSha256": "39d19d80979b3c71708c1ee1191860aa77c52f3159629346bee75177ff74d838",
+    "revision": "16c9597b73ec5b6b8ed55f4249a5ac854892544c",
+    "manifestSha256": "db4831dba74635321bc28af4b0ea191e703552316f234c4badf40d1db24d92e2",
     "notices": [
       {
-        "file": "unicode-normalization-0.1.25-LICENSE-APACHE",
+        "file": "unicode-normalization-0.1.26-LICENSE-APACHE",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
       },
       {
-        "file": "unicode-normalization-0.1.25-LICENSE-MIT",
+        "file": "unicode-normalization-0.1.26-LICENSE-MIT",
         "sha256": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0"
+      },
+      {
+        "file": "unicode-normalization-0.1.26-LICENSE-UNICODE",
+        "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
       }
     ]
   },
@@ -1165,37 +1227,19 @@
     ]
   },
   {
-    "name": "version_check",
-    "version": "0.9.5",
-    "license": "MIT/Apache-2.0",
-    "source": "https://github.com/SergioBenitez/version_check",
-    "revision": "d77ef9f27cc336719b2d839d09ee6635dd22f758",
-    "manifestSha256": "be3876ab29038ad4ef2ec2d5c625e3b499a9a7bc7b6485fbc57f64e213331ea2",
-    "notices": [
-      {
-        "file": "version_check-0.9.5-LICENSE-APACHE",
-        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-      },
-      {
-        "file": "version_check-0.9.5-LICENSE-MIT",
-        "sha256": "b7e650f3fce5c53249d1cdc608b54df156a97edd636cf9d23498d0cfe7aec63e"
-      }
-    ]
-  },
-  {
     "name": "weezl",
-    "version": "0.1.12",
+    "version": "0.2.1",
     "license": "MIT OR Apache-2.0",
     "source": "https://github.com/image-rs/weezl",
-    "revision": "c75ea1f6d935cc56bad8674396b7cb0dd7275f99",
-    "manifestSha256": "cf90bb0c46d5c905181e4e8a55519df1587c2b0db64fe24a9005907f8efe6355",
+    "revision": "dd369670cdaefaa3f04f55cac547ca7c4c44ff6f",
+    "manifestSha256": "1912da602d11f9a429b193a94f059be6c7c7aefb991a05a6553a72a59a759d6d",
     "notices": [
       {
-        "file": "weezl-0.1.12-LICENSE-APACHE",
+        "file": "weezl-0.2.1-LICENSE-APACHE",
         "sha256": "769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb"
       },
       {
-        "file": "weezl-0.1.12-LICENSE-MIT",
+        "file": "weezl-0.2.1-LICENSE-MIT",
         "sha256": "573f5227db835cd30bbdd3aed3f82615f80119a4d5c82b4daf642dbfe2b6afde"
       }
     ]

@@ -1,24 +1,107 @@
 package app.smallthingz.alldoc.ui
 
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.smallthingz.alldoc.core.Document
 import app.smallthingz.alldoc.engine.DocumentInfo
 import app.smallthingz.alldoc.engine.DocumentSession
+import app.smallthingz.alldoc.engine.OfficeSession
 import app.smallthingz.alldoc.engine.SheetGeometry
 import app.smallthingz.alldoc.engine.SheetInfo
 import app.smallthingz.alldoc.engine.SheetViewport
 import app.smallthingz.alldoc.engine.WorkbookInfo
+import app.smallthingz.alldoc.render.DocRenderCore
 import app.smallthingz.alldoc.theme.RasterRegion
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
+import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class SheetPreviewTest {
+    @Test fun originalViewportCoverIsBoundedIndependentAndKeepsNormalizedRegions() {
+        val original = Bitmap.createBitmap(900, 1200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+        val regions = mutableListOf(RasterRegion(.1f, .2f, .3f, .4f))
+        val cover = DocumentPreviews.sheetRasterCover(original, regions, CancellationSignal())
+        try {
+            assertEquals(144, cover.image.width); assertEquals(192, cover.image.height)
+            assertNotSame(original, cover.image)
+            assertEquals(regions, cover.regions)
+            regions.clear()
+            assertEquals(listOf(RasterRegion(.1f, .2f, .3f, .4f)), cover.regions)
+            original.eraseColor(Color.MAGENTA)
+            assertEquals("The later theme cannot change the captured original", Color.CYAN, cover.image.getPixel(70, 90))
+            assertFalse(original.isRecycled)
+            assertThrows(OperationCanceledException::class.java) {
+                DocumentPreviews.sheetRasterCover(original, emptyList(), CancellationSignal().apply { cancel() })
+            }
+            assertFalse("Cancellation never owns the borrowed source", original.isRecycled)
+            for (receipt in listOf(null, emptyList<RasterRegion>())) {
+                val alternate = DocumentPreviews.sheetRasterCover(original, receipt, CancellationSignal())
+                try { assertEquals("Unknown and proven empty retain different meanings", receipt, alternate.regions) }
+                finally { alternate.recycle() }
+            }
+        } finally { cover.recycle(); original.recycle() }
+    }
+
+    @Test fun nativeWorksheetCapturesBeforeThemeAndRecyclesBorrowOnCallbackFailure() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        DocRenderCore.configure(context)
+        val file = File.createTempFile("sheet-original-cover-", ".xlsx", context.cacheDir)
+        try {
+            instrumentation.context.assets.open("office/sample.xlsx").use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            OfficeSession(file, "sample.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                Document("XLSX"), CancellationSignal()).use { session ->
+                val book = requireNotNull(session.workbook(CancellationSignal()))
+                val viewport = SheetViewport(book.activeSheet, 0.0, 0.0, 1.0, 480, 640)
+                val geometry = requireNotNull(session.sheetGeometry(book.activeSheet, CancellationSignal()))
+                val column = geometry.sheet.usedColumns + 1
+                val row = geometry.sheet.usedRows + 1
+                val sampleX = ((geometry.columnEdge(column) + geometry.columnEdge(column + 1)) / 2.0).toInt()
+                val sampleY = ((geometry.rowEdge(row) + geometry.rowEdge(row + 1)) / 2.0).toInt()
+                assertTrue(sampleX in 1 until viewport.width - 1 && sampleY in 1 until viewport.height - 1)
+                var calls = 0
+                var captured: DocumentPreviews.Companion.Cached? = null
+                val signal = CancellationSignal()
+                var visible: Bitmap? = null
+                try {
+                    visible = session.renderSheetWithOriginal(viewport, ThemeSettings(ReadingMode.ADAPTIVE), signal) { raw, regions ->
+                        calls++
+                        assertEquals(Color.WHITE, raw.getPixel(sampleX, sampleY))
+                        captured = DocumentPreviews.sheetRasterCover(raw, regions, signal)
+                    }
+                    assertEquals(1, calls)
+                    assertEquals(0, session.info.pageCount)
+                    val cover = requireNotNull(captured)
+                    assertEquals(Color.WHITE, cover.image.getPixel(sampleX * cover.image.width / viewport.width,
+                        sampleY * cover.image.height / viewport.height))
+                    assertNotEquals("The displayed worksheet uses its selected theme", Color.WHITE,
+                        requireNotNull(visible).getPixel(sampleX, sampleY))
+                } finally { visible?.recycle(); captured?.recycle() }
+                var borrowed: Bitmap? = null
+                val failure = IllegalStateException("Owned capture failure")
+                val thrown = assertThrows(IllegalStateException::class.java) {
+                    session.renderSheetWithOriginal(viewport, ThemeSettings(ReadingMode.ORIGINAL), CancellationSignal()) { raw, _ ->
+                        borrowed = raw
+                        throw failure
+                    }
+                }
+                assertSame(failure, thrown)
+                assertTrue(requireNotNull(borrowed).isRecycled)
+                session.renderSheet(viewport, ThemeSettings(ReadingMode.ORIGINAL), CancellationSignal()).recycle()
+            }
+        } finally { file.delete() }
+    }
+
     private class Workbook : DocumentSession {
         override val info = DocumentInfo("Sparse.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "XLSX", 0, true, "LAYOUT", supportsSheets = true)

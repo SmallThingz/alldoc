@@ -1,0 +1,30 @@
+<!--
+Copyright 2025 The Android Open Source Project
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+AllDoc modification: mechanically translated the Material icons 1.7.8 Icons.Outlined.BrightnessLow
+path commands to an Android VectorDrawable; native controls supply palette tint.
+Exact source and binary hashes: third_party/material-icons.json.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:autoMirrored="false">
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="nonZero"
+        android:pathData="M20.0,8.69 L20.0,4.0 h-4.69 L12.0,0.69 L8.69,4.0 L4.0,4.0 v4.69 L0.69,12.0 L4.0,15.31 L4.0,20.0 h4.69 L12.0,23.31 L15.31,20.0 L20.0,20.0 v-4.69 L23.31,12.0 L20.0,8.69 z M18.0,14.48 L18.0,18.0 h-3.52 L12.0,20.48 L9.52,18.0 L6.0,18.0 v-3.52 L3.52,12.0 L6.0,9.52 L6.0,6.0 h3.52 L12.0,3.52 L14.48,6.0 L18.0,6.0 v3.52 L20.48,12.0 L18.0,14.48 z M12.0,6.0 c-3.31,0.0,-6.0,2.69,-6.0,6.0 s2.69,6.0,6.0,6.0 s6.0,-2.69,6.0,-6.0 s-2.69,-6.0,-6.0,-6.0 z M12.0,16.0 c-2.21,0.0,-4.0,-1.79,-4.0,-4.0 s1.79,-4.0,4.0,-4.0 s4.0,1.79,4.0,4.0 s-1.79,4.0,-4.0,4.0 z" />
+</vector>

@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/primer/octicons",
+  "commit": "68ec2de8d0ddfcbb7497da01d0b7d98eb5593020",
+  "license": "MIT",
+  "licenseFile": "app/src/main/assets/octicons-license.txt",
+  "licenseSha256": "da259c8bd0de62713ccdcf88910aebca810644f98c2c912bad814fc79ea778df",
+  "asset": {
+    "file": "app/src/main/res/drawable/ic_reader_github.xml",
+    "source": "https://raw.githubusercontent.com/primer/octicons/68ec2de8d0ddfcbb7497da01d0b7d98eb5593020/icons/mark-github-24.svg",
+    "sourceSha256": "bce494189797623c34e39a41c2c38a132bdca23ce4e6ac06b70116ed7e91ce26",
+    "sha256": "83cef07bf489e2ccce88048318f7ae4c70e93df8e3d9515f19b103475eba1d3e",
+    "localModification": "Exact SVG path copied unchanged into a 24dp/24-unit Android VectorDrawable with black fill. Native controls supply palette tint."
+  }
+}

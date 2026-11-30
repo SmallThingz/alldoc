@@ -1,0 +1,15 @@
+--- a/crates/merman-render/src/svg/parity/info/render.rs
++++ b/crates/merman-render/src/svg/parity/info/render.rs
+@@ -14,8 +14,10 @@
+         .ok_or_else(|| crate::Error::InvalidModel {
+             message: "Info layout is missing its prepared viewport bounds".to_string(),
+         })?;
+-    let mut root_spec = root_svg::RootViewportSpec::responsive_without_view_box(
+-        (bounds.max_x - bounds.min_x).max(0.0),
++    let mut root_spec = root_svg::RootViewportSpec::responsive(
++        root_svg::DiagramBounds::from_extents(
++            bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y, 0.0,
++        ),
+     );
+     if typography_theme.requires_explicit_viewport_height() {
+         root_spec =

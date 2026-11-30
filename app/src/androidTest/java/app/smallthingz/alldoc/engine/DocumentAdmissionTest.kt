@@ -19,6 +19,50 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DocumentAdmissionTest {
+    @Test fun standaloneDiagramsAreAdmittedAndCloseTheirDescriptors() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixtures = listOf(
+            "graph.dot" to Triple("text/vnd.graphviz", "graphviz", "digraph G { a -> b }".toByteArray()),
+            "graph.mmd" to Triple("text/vnd.mermaid", "mermaid", "flowchart LR\nA --> B".toByteArray()))
+        for ((name, fixture) in fixtures) {
+            val (mime, format, bytes) = fixture
+            val file = File.createTempFile("supported-", ".fixture", context.cacheDir).apply { writeBytes(bytes) }
+            try {
+                val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                val handle = descriptor.fileDescriptor
+                DocumentEngine.open(context, descriptor, name, mime, CancellationSignal()).use { session ->
+                    assertEquals("$name must retain its document MIME", mime, session.info.mimeType)
+                    assertEquals("$name must select the expected reader", format, session.info.format)
+                    val signal = CancellationSignal()
+                    val text = session.text(signal)
+                    assertEquals("$name must retain its complete source text", bytes.toString(Charsets.UTF_8), text)
+                    if (format == "graphviz" || format == "mermaid") {
+                        assertEquals("Diagram admission must select its page reader", "DIAGRAM", session.info.fidelity)
+                        assertEquals(1, session.pageCount(CancellationSignal()))
+                    }
+                }
+                assertFalse("Successful admission consumes its descriptor", handle.valid())
+                assertArrayEquals("Admission must preserve source bytes", bytes, file.readBytes())
+            } finally { file.delete() }
+        }
+    }
+
+    @Test fun emptyCalendarIsRejectedAndClosesItsDescriptor() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val bytes = "BEGIN:VCALENDAR\nEND:VCALENDAR".toByteArray()
+        val file = File.createTempFile("empty-calendar-", ".fixture", context.cacheDir).apply { writeBytes(bytes) }
+        try {
+            val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            val handle = descriptor.fileDescriptor
+            val failure = assertThrows(IOException::class.java) {
+                DocumentEngine.open(context, descriptor, "event.ics", "text/calendar", CancellationSignal()).use { }
+            }
+            assertEquals("This file type is not supported.", failure.message)
+            assertFalse("Empty-content rejection consumes its descriptor", handle.valid())
+            assertArrayEquals("Empty-content rejection must preserve source bytes", bytes, file.readBytes())
+        } finally { file.delete() }
+    }
+
     @Test fun standaloneNonDocumentsAreRejectedAndCloseTheirDescriptors() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -36,23 +80,42 @@ class DocumentAdmissionTest {
                 val handle = descriptor.fileDescriptor
                 DocumentEngine.open(context, descriptor, asset.substringAfterLast('/'), "text/xml", CancellationSignal()).use { session ->
                     assertEquals("Carrier MIME must resolve to the document type", mime, session.info.mimeType)
-                    assertTrue("The supported document must retain extractable content", session.text(CancellationSignal()).isNotBlank())
+                    val signal = CancellationSignal()
+                    val text = session.text(signal)
+                    assertTrue("The supported document must retain extractable content", text.isNotBlank())
+                    val page = requireNotNull(session.pageText(0, signal))
+                    fun wordHeight(word: String): Float = page.boxes.first {
+                        page.text.substring(it.start, it.end) == word
+                    }.let { it.bottom - it.top }
+                    if (mime == "application/x-fictionbook+xml") {
+                        assertEquals(text, session.bodyText(signal))
+                        assertEquals(text, page.text)
+                        assertTrue("The authored book title is larger than the chapter title", wordHeight("AllDoc") > wordHeight("North"))
+                        assertTrue("The chapter title is larger than the prose", wordHeight("North") > wordHeight("The"))
+                    } else {
+                        assertEquals("ODT", session.info.format)
+                        assertEquals(2, session.pageCount(signal))
+                        val second = requireNotNull(session.pageText(1, signal))
+                        assertTrue(second.text.startsWith("Second page\n"))
+                        val body = session.bodyText(signal)
+                        assertEquals(body, page.text + second.text)
+                        assertTrue(text.startsWith(body + "\n\nNotes\n"))
+                        assertTrue(text.endsWith("Example review comment."))
+                        assertTrue("The OpenDocument heading is larger than the prose", wordHeight("AllDoc") > wordHeight("Five"))
+                    }
                 }
                 assertFalse("Successful admission also consumes its descriptor", handle.valid())
                 assertArrayEquals("Reading through a carrier must preserve source bytes", bytes, file.readBytes())
             } finally { file.delete() }
         }
         val fixtures = linkedMapOf(
-            "notes.txt" to ("text/plain" to "Ordinary text".toByteArray()),
             "fake.doc" to ("application/msword" to "Not a Word document".toByteArray()),
-            "graph.dot" to ("text/vnd.graphviz" to "digraph G { a -> b }".toByteArray()),
             "main.kt" to ("text/x-kotlin" to "fun main() = Unit".toByteArray()),
             "data.json" to ("application/json" to "{\"value\":1}".toByteArray()),
             "table.csv" to ("text/csv" to "name,value\nitem,1".toByteArray()),
             "data.xml" to ("application/xml" to "<objects><item/></objects>".toByteArray()),
             "data-text.xml" to ("text/xml" to "<?xml version=\"1.0\"?><objects><item/></objects>".toByteArray()),
             "mail.eml" to ("message/rfc822" to "Subject: Note\nContent-Type: text/plain\n\nMessage".toByteArray()),
-            "event.ics" to ("text/calendar" to "BEGIN:VCALENDAR\nEND:VCALENDAR".toByteArray()),
             "certificate.pem" to ("application/x-pem-file" to "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----".toByteArray()),
             "scene.obj" to ("model/obj" to "v 0 0 0".toByteArray()),
             "picture.svg" to ("image/svg+xml" to "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"4\"/>".toByteArray()))
@@ -65,7 +128,7 @@ class DocumentAdmissionTest {
         for ((name, mime) in listOf("sample.psd" to "image/vnd.adobe.photoshop", "sample.tiff" to "image/tiff"))
             fixtures[name] = mime to instrumentation.context.assets.open("office/$name").use { it.readBytes() }
         for (name in listOf("notes.txt", "mail.eml", "picture.png")) {
-            val payload = fixtures.getValue(name).second
+            val payload = if (name == "notes.txt") "Ordinary text".toByteArray() else fixtures.getValue(name).second
             val archive = ByteArrayOutputStream().also { output ->
                 ZipOutputStream(output).use { zip ->
                     for ((entry, bytes) in listOf("padding" to ByteArray(512 * 1024), name to payload)) {

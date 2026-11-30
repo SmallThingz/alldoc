@@ -8,7 +8,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ScanInkThemeTest {
-    @Test fun scannedBlueRetainsPerceptualContrastAndActualPhotoPixels() {
+    @Test fun flattenedBlueInkAndPhotoKeepEveryStoredPixel() {
         val source = Bitmap.createBitmap(512, 256, Bitmap.Config.ARGB_8888)
         source.eraseColor(Color.WHITE)
         val blue = 0xff235d75.toInt()
@@ -22,22 +22,17 @@ class ScanInkThemeTest {
         source.setPixels(photo, 0, 64, 320, 96, 64, 64)
         val original = requireNotNull(source.copy(Bitmap.Config.ARGB_8888, false))
         try {
-            for (mode in listOf(ReadingMode.ADAPTIVE, ReadingMode.ADAPTIVE_LIGHT,
-                ReadingMode.SEPIA, ReadingMode.HIGH_CONTRAST)) {
-                val settings = ThemeSettings(mode)
-                val result = BitmapTheme.apply(source, settings, CancellationSignal(), listOf(RasterRegion(0f, 0f, 1f, 1f)))
-                try {
-                    val paper = result.getPixel(16, 16)
-                    assertEquals(DocumentColors.palette(settings).background, paper)
-                    assertTrue("$mode blue source contrast", DocumentColors.contrast(result.getPixel(30, 64), paper) >=
-                        DocumentColors.contrast(blue, Color.WHITE))
-                    for (y in 61 until 77) for (x in 27 until 41)
-                        assertTrue("$mode AA at $x,$y", DocumentColors.contrast(result.getPixel(x, y), paper) >=
-                            DocumentColors.contrast(source.getPixel(x, y), Color.WHITE))
-                    for (y in 96 until 160) for (x in 320 until 384)
-                        assertEquals("$mode photo at $x,$y", source.getPixel(x, y), result.getPixel(x, y))
-                } finally { result.recycle() }
+            val storage = bitmapStorage(source)
+            val generation = source.generationId
+            val coverage = listOf(RasterRegion(0f, 0f, 1f, 1f))
+            for (settings in bitmapThemeSettings()) {
+                val signal = CancellationSignal()
+                val context = BitmapTheme.prepareContext(source, settings, signal, coverage)
+                assertSame(source, BitmapTheme.apply(source, settings, signal, coverage))
+                assertSame(source, BitmapTheme.applySerial(source, settings, signal, context = context))
             }
+            assertEquals(generation, source.generationId)
+            assertArrayEquals(storage, bitmapStorage(source))
             assertTrue(source.sameAs(original)); assertFalse(source.isRecycled)
         } finally { original.recycle(); source.recycle() }
     }

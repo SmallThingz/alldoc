@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "examples": [
+    {
+      "id": "diagrams-mmd",
+      "title": "Example flow",
+      "asset": "examples/diagrams/example-flow.mmd",
+      "mime": "text/vnd.mermaid",
+      "extension": "mmd",
+      "description": "A small synthetic offline flow diagram",
+      "category": "Documents"
+    },
+    {
+      "id": "diagrams-mermaid",
+      "title": "Example flow",
+      "asset": "examples/diagrams/example-flow.mermaid",
+      "mime": "text/vnd.mermaid",
+      "extension": "mermaid",
+      "description": "A small synthetic offline flow diagram",
+      "category": "Documents"
+    },
+    {
+      "id": "diagrams-gv",
+      "title": "Example flow",
+      "asset": "examples/diagrams/example-flow.gv",
+      "mime": "text/vnd.graphviz",
+      "extension": "gv",
+      "description": "A small synthetic offline flow diagram",
+      "category": "Documents"
+    },
+    {
+      "id": "diagrams-dot",
+      "title": "Reading flow",
+      "asset": "examples/diagrams/reading-flow.dot",
+      "mime": "text/vnd.graphviz",
+      "extension": "dot",
+      "description": "A small authored Graphviz flow from document to reader",
+      "category": "Documents"
+    }
+  ]
+}

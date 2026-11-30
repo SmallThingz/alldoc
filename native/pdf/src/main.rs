@@ -5,6 +5,8 @@ use std::{cell::RefCell, env, fmt, fs, io::Read, path::Path, rc::Rc};
 mod notes;
 mod outline;
 mod raster;
+mod reader_paint;
+mod reader_command;
 
 const MAX_INPUT: u64 = 128 * 1024 * 1024;
 const MAX_TEXT: usize = 2_000_000;
@@ -116,7 +118,7 @@ fn extract(input: &Path) -> Result<Value, Box<dyn std::error::Error>> {
         })
         .collect::<Vec<_>>();
     let mut warnings =
-        vec!["Text reading order is approximate. Scanned pages need OCR, which is not included."];
+        vec!["Text reading order is approximate. Image-only pages have no text to extract."];
     if data.truncated {
         warnings.push("Text export limit reached; remaining content is omitted.");
     }
@@ -149,6 +151,9 @@ fn metadata(input: &Path, password: &str, mode: &str) -> Result<Value, Box<dyn s
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = env::args_os().collect::<Vec<_>>();
+    if args.get(3).is_some_and(|mode| mode == "reader-page-v1" || mode == "reader-page-v2" || mode == "reader-page-v3") {
+        return reader_command::run(&args);
+    }
     if !(3..=4).contains(&args.len()) {
         return Err("Expected input/output paths and optional metadata mode".into());
     }
@@ -192,6 +197,71 @@ fn main() {
 mod tests {
     use super::*;
     use std::fmt::Write;
+
+    #[test]
+    fn extracts_compressed_pages_with_inherited_resources_and_unicode() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use lopdf::{dictionary, Document, Object, Stream};
+        use std::io::Write as IoWrite;
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1",
+            "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding",
+        });
+        let mut kids = Vec::new();
+        for content in [
+            b"BT /F1 12 Tf 36 700 Td (AllDoc caf\\351 \\200) Tj ET".as_slice(),
+            b"BT /F1 12 Tf 36 700 Td (Second page) Tj ET".as_slice(),
+        ] {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(content).unwrap();
+            let content_id = doc.add_object(Stream::new(
+                dictionary! { "Filter" => "FlateDecode" },
+                encoder.finish().unwrap(),
+            ));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages_id, "Contents" => content_id,
+            });
+            kids.push(Object::Reference(page_id));
+        }
+        doc.objects.insert(pages_id, dictionary! {
+            "Type" => "Pages", "Kids" => kids, "Count" => 2,
+            "MediaBox" => vec![Object::from(0), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+        }.into());
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tmp/pdf-worker-tests");
+        fs::create_dir_all(&directory).unwrap();
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = directory.join(format!("text-{}-{nonce}.pdf", std::process::id()));
+        let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&path).unwrap();
+        let extraction = (|| -> Result<Value, Box<dyn std::error::Error>> {
+            doc.save_to(&mut file)?;
+            drop(file);
+            extract(&path)
+        })();
+        let result = match (extraction, fs::remove_file(&path)) {
+            (Ok(value), Ok(())) => value,
+            (Err(error), Ok(())) => panic!("PDF extraction failed: {error}"),
+            (Ok(_), Err(cleanup)) => panic!("PDF fixture cleanup failed: {cleanup}"),
+            (Err(error), Err(cleanup)) => panic!("PDF extraction failed: {error}; fixture cleanup failed: {cleanup}"),
+        };
+        assert_eq!(result["fidelity"], "extracted-text");
+        assert_eq!(result["pageCount"], 2);
+        assert_eq!(result["truncated"], false);
+        let sections = result["sections"].as_array().unwrap();
+        assert_eq!(sections.len(), 2);
+        for (index, expected) in ["AllDoc café €", "Second page"].into_iter().enumerate() {
+            assert_eq!(sections[index]["index"], index);
+            assert_eq!(sections[index]["blocks"][0]["text"].as_str().unwrap().trim(), expected);
+        }
+    }
+
     #[test]
     fn encrypted_contents_load_objects_before_reading_the_catalog() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

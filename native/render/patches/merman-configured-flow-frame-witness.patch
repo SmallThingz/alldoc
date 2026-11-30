@@ -1,0 +1,270 @@
+--- a/crates/merman-render/src/svg/fallback/cascade.rs
++++ b/crates/merman-render/src/svg/fallback/cascade.rs
+@@ -524,6 +524,8 @@
+         // Rules produced by one selector list share a source-order value. Admit each such
+         // group atomically so a posting cap cannot retain only part of a CSS selector list.
+         let mut retained_rules = 0usize;
++        // Count the entire admitted group even when an impossible configured posting is omitted.
++        let mut admitted_universal = 0usize;
+         let mut group_start = 0usize;
+         while group_start < index.rules.len() {
+             let source_order = index.rules[group_start].source_order;
+@@ -551,14 +553,30 @@
+             if !index.budget.charge_posting_group(
+                 group_end - group_start,
+                 universal_additional,
+-                index.universal_postings.len(),
++                admitted_universal,
+                 selector_limit,
+             )? {
+                 break;
+             }
+ 
++            admitted_universal += universal_additional;
+             for rule_index in group_start..group_end {
+                 checkpoint_loop(rule_index, checkpoint)?;
++                if index.budget.flow.as_ref().is_some_and(|flow| !flow.must_be_absent.is_empty()) {
++                    let branch = &index.rules[rule_index].branch;
++                    let work = branch.selector_weight.saturating_add(branch.component_count).saturating_add(1);
++                    if !index.budget.charge_match_work(work, selector_limit)? {
++                        return Ok(index);
++                    }
++                    // Every actual opening is checked in configured_flow_element before a
++                    // result can leave the complete scene inspection. A projection guard
++                    // retains only positive requirements, never a removed :not() argument.
++                    let absent = &index.budget.flow.as_ref().unwrap().must_be_absent;
++                    if branch.compounds.iter().flat_map(|compound| &compound.attributes)
++                        .any(|attr| absent.contains(&attr.name)) {
++                        continue;
++                    }
++                }
+                 let target = index.rules[rule_index]
+                     .branch
+                     .compounds
+@@ -616,6 +634,29 @@
+             if rule.projection_only || rule.projection_uncertain { return Ok(false); }
+         }
+         Ok(true)
++    }
++
++    /// A bare SVG path with this retained posting cannot pass isolated_paint_style.
++    /// That checker examines the rightmost compound independently of any ancestor match.
++    pub(super) fn isolated_svg_path_refused_by_projection<E>(
++        &self, checkpoint: &mut impl FnMut() -> Result<(), E>,
++    ) -> Result<bool, E> {
++        if self.budget.flow.is_some() || self.budget.projection_unbounded || self.budget.admission_exhausted
++            || self.budget.postings_exhausted || self.budget.matching_exhausted {
++            return Ok(false);
++        }
++        if let Some(postings) = self.type_postings.get("path") {
++            for &index in postings {
++                checkpoint()?;
++                let rule = &self.rules[index];
++                // Only a type without a rightmost id/class/attribute is indexed here.
++                if (rule.projection_only || rule.projection_uncertain)
++                    && rule.branch.compounds.last().is_some_and(|c| c.namespace.is_none_or(|n| n == Namespace::Svg)) {
++                    return Ok(true);
++                }
++            }
++        }
++        Ok(false)
+     }
+ 
+     fn candidate_rule_indices(&self, element: &SourceElement) -> Vec<usize> {
+@@ -3878,6 +3919,24 @@
+ mod tests {
+     use super::*;
+     use std::convert::Infallible;
++
++    #[test]
++    fn configured_postings_skip_only_mandatory_refused_attributes() {
++        let svg = "<svg><style>[data-foreign='x'] rect{opacity:0} \
++            [data-look='neo'] rect{fill:#fff} .node:not([data-foreign='x']) rect{opacity:0} \
++            rect{stroke:#222} [data-foreign='x'] *{opacity:0}</style></svg>";
++        let mut check = || Ok::<(), Infallible>(());
++        let rect = CascadeIndex::source_element("<rect width='30'>", Namespace::Svg, &mut check).unwrap();
++        let ordinary = CascadeIndex::new(svg, &mut check, &mut |_, _| Ok(())).unwrap();
++        let mut configured = CascadeIndex::configured_flow(svg, &mut check).unwrap();
++        assert_eq!(ordinary.candidate_rule_indices(&rect).len(), 5);
++        let retained = configured.candidate_rule_indices(&rect);
++        assert_eq!(retained.len(), 3);
++        assert!(retained.iter().any(|&i| configured.rules[i].projection_only));
++        assert_eq!(configured.budget.postings, ordinary.budget.postings);
++        assert!(configured.selector_match_work() > ordinary.selector_match_work());
++        assert!(configured.configured_flow_element("<g data-foreign='x'>", None, &mut check).unwrap().is_none());
++    }
+ 
+     #[test]
+     fn instanced_glyph_checks_both_full_selector_paths_and_each_siblings_local_paint() {
+--- a/crates/merman-render/src/svg.rs
++++ b/crates/merman-render/src/svg.rs
+@@ -94,11 +94,20 @@
+     }
+ 
+     pub fn visible_ranges(&self, session: &crate::environment::RenderSession) -> crate::Result<Vec<usize>> {
+-        PaintInput::Parsed(self).ranges(session, true)
++        PaintInput::Parsed(self).ranges(session, true, None)
++    }
++
++    /// Performs the ordinary range inspection. The bool identifies a referenced instance
++    /// layout where the existing isolated paint contract can yield no direct frame.
++    pub fn visible_ranges_for_configured_flow(&self, session: &crate::environment::RenderSession)
++        -> crate::Result<(Vec<usize>, bool)> {
++        let mut no_direct = false;
++        let ranges = PaintInput::Parsed(self).ranges(session, true, Some(&mut no_direct))?;
++        Ok((ranges, no_direct))
+     }
+ 
+     pub fn validate_without_labels(&self, session: &crate::environment::RenderSession) -> crate::Result<()> {
+-        PaintInput::Parsed(self).ranges(session, false).map(|_| ())
++        PaintInput::Parsed(self).ranges(session, false, None).map(|_| ())
+     }
+ 
+     pub fn frames(&self, session: &crate::environment::RenderSession) -> crate::Result<Vec<CapturedPaintFrame>> {
+@@ -142,10 +151,10 @@
+         match self { Self::Text(svg) => svg, Self::Parsed(doc) => doc.input_text() }
+     }
+ 
+-    fn ranges(self, session: &crate::environment::RenderSession, publish: bool) -> crate::Result<Vec<usize>> {
++    fn ranges(self, session: &crate::environment::RenderSession, publish: bool, no_direct: Option<&mut bool>) -> crate::Result<Vec<usize>> {
+         let execution = SvgPostprocessExecution::new(session);
+         let structure = pipeline::final_validation::validate_well_formed_svg_with_execution(self.text(), execution)?;
+-        fallback::captured_visible_paint_ranges(self, execution, (!publish).then_some(structure.max_tree_depth))
++        fallback::captured_visible_paint_ranges(self, execution, (!publish).then_some(structure.max_tree_depth), no_direct)
+     }
+ 
+     fn frames(self, session: &crate::environment::RenderSession, clipped: bool,
+@@ -159,13 +168,13 @@
+ /// Resolves supported final-SVG paint contexts for owned captured-font groups.
+ /// Unknown clipping, masking, filters or reference contexts receive no semantic credit.
+ pub fn captured_visible_paint_ranges(svg:&str,session:&crate::environment::RenderSession)->crate::Result<Vec<usize>>{
+-    PaintInput::Text(svg).ranges(session, true)
++    PaintInput::Text(svg).ranges(session, true, None)
+ }
+ 
+ /// Validate final captured paint input when the caller does not publish logical label credit.
+ /// Uncertain projections retain the same full cascade checks as a label-producing request.
+ pub fn validate_captured_paint_without_labels(svg: &str, session: &crate::environment::RenderSession) -> crate::Result<()> {
+-    PaintInput::Text(svg).ranges(session, false).map(|_| ())
++    PaintInput::Text(svg).ranges(session, false, None).map(|_| ())
+ }
+ 
+ /// Identifies a visible prepared group at its final paint occurrence. The pair
+--- a/crates/merman-render/src/svg/fallback.rs
++++ b/crates/merman-render/src/svg/fallback.rs
+@@ -3517,15 +3517,15 @@
+     direct_text::lower(svg,text_measurer,execution,structure)
+ }
+ pub(super) fn captured_visible_paint_ranges(svg:super::PaintInput<'_, '_>,execution:SvgPostprocessExecution<'_>,
+-    validation_only_depth:Option<usize>)->crate::Result<Vec<usize>>{
+-    direct_text::inspect_visible_paint(svg,execution,None,validation_only_depth,false,None)
++    validation_only_depth:Option<usize>, no_direct:Option<&mut bool>)->crate::Result<Vec<usize>>{
++    direct_text::inspect_visible_paint(svg,execution,None,validation_only_depth,false,None,no_direct)
+ }
+ 
+ pub(super) fn captured_paint_frames(svg: super::PaintInput<'_, '_>, execution: SvgPostprocessExecution<'_>, clipped_class_candidate: bool,
+     shells: Option<(&mut Vec<(usize, f64)>,bool)>)
+     -> crate::Result<Vec<super::CapturedPaintFrame>> {
+     let mut frames = Vec::new();
+-    direct_text::inspect_visible_paint(svg, execution, Some(&mut frames), None, clipped_class_candidate, shells)?;
++    direct_text::inspect_visible_paint(svg, execution, Some(&mut frames), None, clipped_class_candidate, shells, None)?;
+     frames.sort_by_key(|frame| (frame.occurrence_offset, frame.group_offset));
+     Ok(frames)
+ }
+--- a/crates/merman-render/src/svg/fallback/direct_text.rs
++++ b/crates/merman-render/src/svg/fallback/direct_text.rs
+@@ -434,7 +434,7 @@
+ 
+ pub(super) fn inspect_visible_paint(input:crate::svg::PaintInput<'_, '_>,execution:SvgPostprocessExecution<'_>,
+     mut frames: Option<&mut Vec<crate::svg::CapturedPaintFrame>>, validation_only_depth:Option<usize>, clipped_class_candidate:bool,
+-    shells:Option<(&mut Vec<(usize,f64)>,bool)>) -> Result<Vec<usize>> {
++    shells:Option<(&mut Vec<(usize,f64)>,bool)>, no_direct:Option<&mut bool>) -> Result<Vec<usize>> {
+     let parsed;
+     let doc = match input {
+         crate::svg::PaintInput::Parsed(doc) => doc,
+@@ -462,9 +462,15 @@
+         }
+         if all_svg { return Ok(Vec::new()); }
+     }
++    let svg_ns = "http://www.w3.org/2000/svg";
++    let check_direct = no_direct.is_some() && doc.root_element().has_tag_name((svg_ns, "svg"))
++        && cascade.isolated_svg_path_refused_by_projection(&mut || execution.checkpoint())?;
++    let mut counted = 0usize;
++    let mut refused = 0usize;
+     let mut state=State{svg,cascade,styles:HashMap::new(),selection:frames.is_some().then(HashMap::new),measurer:None};let mut visible=Vec::new();
+     for group in doc.descendants().filter(|n|n.attribute("data-merman-prepared-paint").is_some()){
+         execution.checkpoint()?;
++        if check_direct { counted += 1; }
+         let mut chain:Vec<_>=group.ancestors().filter(Node::is_element).collect();chain.reverse();
+         if chain.iter().any(|n|matches!(n.tag_name().name(),"symbol"|"marker"|"clipPath"|"mask"|"pattern")){continue;}
+         let mut occurrence_offset=group.range().start;
+@@ -472,7 +478,18 @@
+         if let Some(defs_index)=chain.iter().position(|n|n.has_tag_name("defs")){
+             // CSS selector matching in an SVG use shadow tree is not the original
+             // definition ancestry. Do not infer equivalence from a moved chain.
+-            if frames.is_none() && doc.descendants().any(|n|n.has_tag_name("style")&&n.descendants().filter(Node::is_text).any(|n|n.text().is_some_and(|v|!v.trim().is_empty()))){continue;}
++            if frames.is_none() && doc.descendants().any(|n|n.has_tag_name("style")&&n.descendants().filter(Node::is_text).any(|n|n.text().is_some_and(|v|!v.trim().is_empty()))){
++                // A missing/ambiguous reference already prevents a direct frame. A valid
++                // reference must pass isolated_paint_style for every direct glyph child.
++                // Use the same raw tag spelling as the legacy source matcher.
++                if check_direct && counted <= 8 && defs_index == 1 && chain.len() > 2
++                    && chain[1].has_tag_name((svg_ns, "defs")) && group.has_tag_name((svg_ns, "g"))
++                    && group.first_element_child().is_some_and(|path| path.has_tag_name((svg_ns, "path"))
++                        && crate::svg::pipeline::start_tag_name(&svg[path.range().start..]) == Some("path")) {
++                    refused += 1;
++                }
++                continue;
++            }
+             if defs_index!=1||chain.len()<=defs_index+1{continue;}
+             let owner=chain[defs_index+1];let Some(id)=owner.attribute("id")else{continue};
+             if doc.descendants().filter(|n|n.attribute("id")==Some(id)).count()!=1{continue;}
+@@ -559,7 +576,9 @@
+             }
+         }
+     }
+-    execution.checkpoint()?;Ok(visible)
++    execution.checkpoint()?;
++    if let Some(result) = no_direct { *result = (2..=8).contains(&counted) && counted == refused; }
++    Ok(visible)
+ }
+ 
+ #[cfg(test)]
+--- a/crates/merman-render/src/svg/fallback/configured_flow.rs
++++ b/crates/merman-render/src/svg/fallback/configured_flow.rs
+@@ -454,6 +454,27 @@
+     }
+ 
+     #[test]
++    fn direct_frame_refusal_requires_every_real_path_instance() {
++        let svg = scene("");
++        let session = RenderEnvironment::deterministic().begin_session().unwrap();
++        let check = |source: &str, expected| {
++            let doc = CapturedPaintDocument::parse(source).unwrap();
++            let (ranges, refusal) = doc.visible_ranges_for_configured_flow(&session).unwrap();
++            assert_eq!(ranges, doc.visible_ranges(&session).unwrap());
++            assert_eq!(refusal, expected);
++            if expected { assert!(doc.frames(&session).unwrap().is_empty()); }
++        };
++        check(&svg, true);
++        check(&svg.replace(":not(.swimlane) path{visibility", ":not(.swimlane) path.extra{visibility"), false);
++        let outside = format!("{}<g data-merman-prepared-paint='other'><path d='M1 1L3 3'/></g></svg>",
++            svg.strip_suffix("</svg>").unwrap());
++        check(&outside, false);
++        let prefixed = svg.replace("xmlns=", "xmlns:q='http://www.w3.org/2000/svg' xmlns=")
++            .replacen("<path d=", "<q:path d=", 1);
++        check(&prefixed, false);
++    }
++
++    #[test]
+     fn configured_scene_joins_unique_instances_and_certifies_actual_opaque_shells() {
+         let svg = scene("");
+         let doc = CapturedPaintDocument::parse(&svg).unwrap();
+@@ -499,6 +520,8 @@
+             upper_type,
+             upper_property,
+             multi_class,
++            // A present attribute precludes the scene proof even with an independent white backing.
++            scene("[width='30']{opacity:0}"),
+             scene("group{opacity:0}"),
+             scene(".node rect{font-family:'a/*red*/b'}"),
+             scene("[DATA-LOOK='neo']{opacity:0}"),

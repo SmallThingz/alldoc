@@ -11,6 +11,11 @@ import app.smallthingz.alldoc.render.DocRenderCore
 import app.smallthingz.alldoc.pdf.PdfDocument
 import app.smallthingz.alldoc.render.RenderProcess
 import app.smallthingz.alldoc.render.WorkbookProcess
+import app.smallthingz.alldoc.fonts.DocumentFontInspector
+import app.smallthingz.alldoc.fonts.DocumentFontSnapshot
+import app.smallthingz.alldoc.fonts.DocumentFontStore
+import app.smallthingz.alldoc.theme.ReadingMode
+import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
@@ -58,6 +63,51 @@ class WorkbookFailureTest {
                     "sample.xlsx", null, CancellationSignal().apply { cancel() })
             }
         } finally { DocRenderCore.configure(context); directory.deleteRecursively() }
+    }
+
+    @Test fun ownedWorkbookKeepsItsFontSnapshotAfterRejectedReplacement() {
+        val directory = File.createTempFile("workbook-fonts-", "", context.cacheDir).apply {
+            check(delete()); check(mkdir())
+        }
+        val file = File(directory, "sample.xlsx")
+        val store = DocumentFontStore(File(directory, "fonts"), DocumentFontInspector { _, _ ->
+            error("The empty font inventory must not inspect a body")
+        }, java.util.concurrent.Executor { it.run() })
+        try {
+            instrumentation.context.assets.open("office/sample.xlsx").use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            val signal = CancellationSignal()
+            val current = store.acquire {}
+            DocumentEngine.openSnapshot(context, file, "sample.xlsx", null, signal, fonts = current).use { session ->
+                assertEquals("VISUAL_BEST_EFFORT", session.info.fidelity)
+                val refreshable = session as DocumentFontRefreshableSession
+                assertEquals(current.generation, refreshable.documentFontGeneration)
+                assertTrue(current.manifest.isFile)
+                assertFalse(session is DocumentFontReportingSession)
+                val workbook = requireNotNull(session.workbook(signal))
+                val viewport = SheetViewport(workbook.activeSheet, 0.0, 0.0, 1.0, 256, 192)
+                val settings = ThemeSettings(ReadingMode.ORIGINAL)
+                session.renderSheet(viewport, settings, signal).recycle()
+                assertTrue(session.printInfo(signal).pageCount > 0)
+
+                // Native startup must reject the mismatched generation against this real manifest.
+                val unused = store.acquire {}
+                val invalid = DocumentFontSnapshot("0".repeat(64), unused.directory, unused.manifest,
+                    unused.faces, unused::close)
+                assertThrows(IOException::class.java) {
+                    refreshable.prepareFontRefresh(invalid, signal).close()
+                }
+                assertFalse(unused.directory.exists())
+                assertTrue(current.manifest.isFile)
+                assertTrue(file.isFile)
+                assertEquals(current.generation, refreshable.documentFontGeneration)
+                assertEquals(workbook, session.workbook(signal))
+                session.renderSheet(viewport, settings, signal).recycle()
+            }
+            assertFalse(current.directory.exists())
+            assertFalse(file.exists())
+        } finally { directory.deleteRecursively() }
     }
 
     @Test fun interruptedVisualStartupDoesNotBecomeSemanticFallback() {

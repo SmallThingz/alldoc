@@ -46,6 +46,69 @@ class PdfOutlineTest {
         } finally { file.delete() }
     }
 
+    @Test fun annotationsPreserveAuthoredEdgesAcrossNativeAndAndroidAdmission() {
+        val indented = "    if flag:\n        execute()\n"
+        val whitespace = "\t \r\n"
+        val authoredMarker = "\uFEFF\uFEFFहिन्दी 😀\uFEFF\n"
+        fun hex(bytes: ByteArray) = "<" + bytes.joinToString("") { "%02x".format(it.toInt() and 255) } + ">"
+        fun utf16(value: String) = hex(byteArrayOf(0xfe.toByte(), 0xff.toByte()) + value.toByteArray(Charsets.UTF_16BE))
+        fun utf8(value: String) = hex(byteArrayOf(0xef.toByte(), 0xbb.toByte(), 0xbf.toByte()) + value.toByteArray(Charsets.UTF_8))
+        val cases = listOf(
+            "(    if flag:\\n        execute\\(\\)\\n)" to indented,
+            "(\\t \\r\\n)" to whitespace,
+            "()" to "",
+        ) + listOf(indented, whitespace, authoredMarker, "").flatMap { value ->
+            listOf(utf16(value) to value, utf8(value) to value)
+        }
+        val expected = cases.map { it.second }.filter { it.isNotEmpty() }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("notes-edges-", ".pdf", context.cacheDir)
+        try {
+            file.writeBytes(pdfOutlineFixture(noteContents = cases.map { it.first }, pdfVersion = "2.0"))
+            val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            DocumentEngine.open(context, descriptor, "authored-notes.pdf", "application/pdf", CancellationSignal()).use { session ->
+                val notes = session.notes(CancellationSignal())
+                assertEquals(expected.map { DocumentNote(it, "comment", "", "Page 1", 0) }, notes.entries)
+                assertFalse(notes.truncated)
+                assertTrue(notes.warnings.isEmpty())
+                assertSame(notes, session.notes(CancellationSignal()))
+                val json = org.json.JSONObject(session.json(CancellationSignal()))
+                assertFalse(json.getBoolean("notesTruncated"))
+                assertEquals(expected.size, json.getJSONArray("notes").length())
+                expected.forEachIndexed { index, value ->
+                    assertEquals(value, json.getJSONArray("notes").getJSONObject(index).getString("text"))
+                    assertEquals(0, json.getJSONArray("notes").getJSONObject(index).getInt("page"))
+                }
+                val body = session.bodyText(CancellationSignal())
+                assertFalse(body.contains("if flag:"))
+                assertEquals(body + "\n\nNotes\n" + expected.joinToString("\n\n") { "Page 1\n$it" },
+                    session.text(CancellationSignal()))
+            }
+            assertFalse(descriptor.fileDescriptor.valid())
+        } finally { file.delete() }
+    }
+
+    @Test fun annotationWhitespaceOmissionAtByteLimitIsDisclosed() {
+        val retained = "x".repeat(16 * 1024)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("notes-limit-", ".pdf", context.cacheDir)
+        try {
+            file.writeBytes(pdfOutlineFixture(noteContents = listOf("($retained\\n)")))
+            val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            DocumentEngine.open(context, descriptor, "limited-note.pdf", "application/pdf", CancellationSignal()).use { session ->
+                val notes = session.notes(CancellationSignal())
+                assertEquals(listOf(DocumentNote(retained, "comment", "", "Page 1", 0)), notes.entries)
+                assertTrue(notes.truncated)
+                assertTrue(notes.warnings.isEmpty())
+                val json = org.json.JSONObject(session.json(CancellationSignal()))
+                assertTrue(json.getBoolean("notesTruncated"))
+                assertEquals(retained, json.getJSONArray("notes").getJSONObject(0).getString("text"))
+                assertTrue(session.text(CancellationSignal()).endsWith(retained + "\n\n[Some note content was omitted.]"))
+            }
+            assertFalse(descriptor.fileDescriptor.valid())
+        } finally { file.delete() }
+    }
+
     @Test fun realBookmarksPreserveDuplicatesAndHierarchyAndPrintUsesPlatformPages() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         PdfDocument.configure(context)
@@ -72,12 +135,16 @@ class PdfOutlineTest {
 }
 
 // Self-contained ordinary PDF objects, no downloaded or copyrighted content.
-internal fun pdfOutlineFixture(notes: Boolean = false, pageHeight: Int = 400): ByteArray {
+internal fun pdfOutlineFixture(notes: Boolean = false, pageHeight: Int = 400,
+    noteContents: List<String> = emptyList(), pdfVersion: String = "1.7"): ByteArray {
+    val firstExtra = if (notes) 15 else 10
+    val pageOneNotes = (if (notes) listOf(10, 12, 13, 14) else emptyList()) + noteContents.indices.map { firstExtra + it }
+    val pageOneAnnotations = if (pageOneNotes.isEmpty()) "" else "/Annots [${pageOneNotes.joinToString(" ") { "$it 0 R" }}]"
     val content = "BT /F1 18 Tf 30 350 Td (Outline fixture) Tj ET\n"
     val objects = mutableListOf(
         "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 $pageHeight] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> ${if (notes) "/Annots [10 0 R 12 0 R 13 0 R 14 0 R]" else ""} /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 $pageHeight] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> $pageOneAnnotations /Contents 5 0 R >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 $pageHeight] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> ${if (notes) "/Annots [11 0 R]" else ""} /Contents 5 0 R >>",
         "<< /Length ${content.length} >>\nstream\n${content}endstream",
         "<< /Type /Outlines /First 7 0 R /Last 8 0 R /Count 3 >>",
@@ -95,9 +162,10 @@ internal fun pdfOutlineFixture(notes: Boolean = false, pageHeight: Int = 400): B
             "<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /Contents << /Invalid true >> >>",
         )
     }
+    objects += noteContents.map { "<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /Contents $it >>" }
     val output = ByteArrayOutputStream()
     fun write(text: String) { output.write(text.toByteArray(Charsets.US_ASCII)) }
-    write("%PDF-1.7\n")
+    write("%PDF-$pdfVersion\n")
     val offsets = objects.mapIndexed { index, content -> output.size().also { write("${index + 1} 0 obj\n$content\nendobj\n") } }
     val xref = output.size()
     write("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n")

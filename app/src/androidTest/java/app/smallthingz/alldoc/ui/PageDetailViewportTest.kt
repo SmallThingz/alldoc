@@ -10,18 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.PixelCopy
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
+import android.widget.FrameLayout
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.smallthingz.alldoc.ReaderTestActivity
@@ -31,7 +20,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.roundToInt
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,29 +29,37 @@ class PageDetailViewportTest {
     @Test fun delayedDetailReplacesVisiblePixelsThroughTheSameCropAndRotationWithoutMovingThePage() {
         val base = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888).apply { eraseColor(AndroidColor.GRAY) }
         val initialPose = ViewportState(zoom = 16f, centerX = .5f, centerY = .5f, rotation = 1)
-        val pose = mutableStateOf(initialPose)
-        val details = mutableStateOf<Map<Int, ReaderPageDetail>>(emptyMap())
+        val pose = AtomicReference(initialPose)
+        var details = emptyMap<Int, ReaderPageDetail>()
         val requested = AtomicReference<PageRegion>()
         val bounds = AtomicReference<Rect>()
         val positions = AtomicInteger()
         var patch: Bitmap? = null
         try {
-            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
-                scenario.onActivity { activity -> activity.setContent {
-                    CompositionLocalProvider(LocalDensity provides Density(1f)) {
-                        MaterialTheme {
-                            ReaderPages(830L, 1, 0, .5f, pose.value, 0L,
-                                mapOf(0 to ReaderPageImage(base, RectF(.1f, .1f, .9f, .9f))), mapOf(0 to .5f), {},
-                                { _, _ -> positions.incrementAndGet() }, { pose.value = it }, {},
-                                Modifier.width(240.dp).height(240.dp).onGloballyPositioned { layout ->
-                                    val origin = layout.localToWindow(Offset.Zero)
-                                    val left = origin.x.roundToInt(); val top = origin.y.roundToInt()
-                                    bounds.set(Rect(left, top, left + layout.size.width, top + layout.size.height))
-                                }, normalEdgePadding = 0.dp, details = details.value,
-                                onVisibleRegions = { it[0]?.let(requested::set) })
-                        }
+            launchReaderTestActivity().use { scenario ->
+                lateinit var pages: NativeReaderPages
+                fun state() = NativeReaderPagesState(830L, 1, 0, .5f, pose.get(), 0L,
+                    mapOf(0 to ReaderPageImage(base, RectF(.1f, .1f, .9f, .9f))), mapOf(0 to .5f), details,
+                    emptyMap(), emptySet(), null, false, true, false, false, AndroidColor.WHITE, 0, 0,
+                    ReaderSelectionToolbarInsets())
+                scenario.onActivity { activity ->
+                    pages = NativeReaderPages(activity, NativeReaderPagesCallbacks(
+                        allowed = { it == 830L }, visiblePages = { _, _ -> },
+                        position = { _, _, _ -> positions.incrementAndGet() }, viewport = { _, value -> pose.set(value) },
+                        gestureEnd = {}, zoomAnimation = { _, _ -> }, currentPage = { _, _ -> },
+                        navigationSettled = {}, scrollDirection = { _, _ -> }, tap = {}, revealControls = { false },
+                        retryPage = { _, _ -> }, readText = null, requestPageText = { _, _ -> },
+                        selectPageText = null, visibleRegions = { _, regions -> regions[0]?.let(requested::set) }))
+                    val root = FrameLayout(activity)
+                    root.addView(pages, FrameLayout.LayoutParams(240, 240))
+                    activity.setContentView(root)
+                    pages.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                        val location = IntArray(2)
+                        view.getLocationInWindow(location)
+                        bounds.set(Rect(location[0], location[1], location[0] + view.width, location[1] + view.height))
                     }
-                } }
+                    pages.bind(state())
+                }
                 await { requested.get() != null && bounds.get() != null }
                 val region = requested.get()
                 assertEquals(240, region.width)
@@ -81,11 +77,12 @@ class PageDetailViewportTest {
                         canvas.drawRect(left, top, left + halfWidth, top + halfHeight, paint)
                     }
                 }
-                scenario.onActivity { details.value = mapOf(0 to ReaderPageDetail(requireNotNull(patch), region)) }
+                scenario.onActivity { details = mapOf(0 to ReaderPageDetail(requireNotNull(patch), region)); pages.bind(state()) }
                 // A clockwise quarter-turn maps source BL/TL/BR/TR into screen TL/TR/BL/BR.
                 awaitPixels(scenario, bounds.get(), intArrayOf(AndroidColor.BLUE, AndroidColor.RED, AndroidColor.YELLOW, AndroidColor.GREEN))
-                assertEquals(initialPose, pose.value)
+                assertEquals(initialPose, pose.get())
                 assertEquals("Detail replacement must not rewrite the reading anchor", beforePositions, positions.get())
+                scenario.onActivity { pages.dispose() }
             }
         } finally { patch?.recycle(); base.recycle() }
     }

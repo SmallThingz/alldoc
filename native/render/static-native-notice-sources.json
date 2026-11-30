@@ -1,0 +1,221 @@
+{
+  "schema": 1,
+  "scope": "Original notices for explicitly selected Android static archive inputs in a pinned final-link recipe. Separate from Cargo normal/build package selection; not current linked-byte, whole C dependency closure or runtime qualification.",
+  "ndkRoot": "/home/a/.android/sdk/ndk/30.0.16248370",
+  "ndkRevision": "30.0.16248370",
+  "llvmVersion": "21.0.0",
+  "recipe": {
+    "root": "project",
+    "path": ".tmp/native-substitution-20261117/font-shim/managed-fonts-link-recipe-host-expat-corrected-20261117.json",
+    "sha256": "053108140376ce70f83b1bf0e38714434f8cc923e9301d1d57ca10d888cc43d7",
+    "bytes": 21359
+  },
+  "recipeArchitecture": "arm64-v8a",
+  "target": "aarch64-linux-android",
+  "sourceMetadata": [
+    {
+      "root": "project",
+      "path": ".tmp/native-substitution-20261117/graphviz-source/acquisition.json",
+      "sha256": "80c2e93e803cc76e600515698814413a9826d83ffae2cea8b0ba55508447f4e4",
+      "bytes": 2025
+    },
+    {
+      "root": "ndk",
+      "path": "source.properties",
+      "sha256": "e73b7dc557cea2da9212c09ee1795434957d62e63b7550eef69fd1887a355d94",
+      "bytes": 107
+    },
+    {
+      "root": "ndk",
+      "path": "toolchains/llvm/prebuilt/linux-x86_64/AndroidVersion.txt",
+      "sha256": "50f8283fa70fe63736cf031db7ebba878de94c8c43f02a40fea0d87ba1f6c4f5",
+      "bytes": 112
+    },
+    {
+      "root": "ndk",
+      "path": "toolchains/llvm/prebuilt/linux-x86_64/clang_source_info.md",
+      "sha256": "22a60039318372c44c09b6bbb5aa5acb770a006ed3a2efaa372434e5ba4be0b2",
+      "bytes": 13235
+    },
+    {
+      "root": "project",
+      "path": ".tmp/native-substitution-20261117/libunwind-license-source.json",
+      "sha256": "dfc52bdb3cf64ca844524d57208dafda331eaf553973c0ff0ef2a54934b90fde",
+      "bytes": 2727
+    }
+  ],
+  "components": [
+    {
+      "name": "graphviz",
+      "version": "16.1.0",
+      "license": "EPL-2.0",
+      "versionBasis": "Pinned acquired upstream source archive",
+      "linkInputs": [
+        "/mnt/downloads/dev/ai/alldoc/build/native/dot-candidate/arm64-v8a/graphviz/plugin/dot_layout/.libs/libgvplugin_dot_layout.a",
+        "/mnt/downloads/dev/ai/alldoc/build/native/dot-candidate/arm64-v8a/graphviz/plugin/core/.libs/libgvplugin_core.a",
+        "/mnt/downloads/dev/ai/alldoc/build/native/dot-candidate/arm64-v8a/graphviz/lib/gvc/.libs/libgvc.a",
+        "/mnt/downloads/dev/ai/alldoc/build/native/dot-candidate/arm64-v8a/graphviz/lib/pathplan/.libs/libpathplan.a",
+        "/mnt/downloads/dev/ai/alldoc/build/native/dot-candidate/arm64-v8a/graphviz/lib/cgraph/.libs/libcgraph.a",
+        "/mnt/downloads/dev/ai/alldoc/build/native/dot-candidate/arm64-v8a/graphviz/lib/cdt/.libs/libcdt.a",
+        "/mnt/downloads/dev/ai/alldoc/build/native/dot-candidate/arm64-v8a/graphviz/lib/xdot/.libs/libxdot.a",
+        "/mnt/downloads/dev/ai/alldoc/build/native/dot-candidate/arm64-v8a/graphviz/lib/util/.libs/libutil_C.a"
+      ],
+      "sourceArchive": {
+        "source": "https://gitlab.com/api/v4/projects/4207231/packages/generic/graphviz-releases/16.1.0/graphviz-16.1.0.tar.gz",
+        "sha256": "beea483ab130f456c1c3905f4f2e40778a9c493c3d73ae8012367d552d71ca84",
+        "bytes": 26846071
+      },
+      "sourceVerification": "Root COPYING and AUTHORS were compared byte-for-byte with the checksum-verified acquired archive members at261241; current collection rechecks these pinned originals.",
+      "notices": [
+        {
+          "suffix": "COPYING",
+          "source": {
+            "root": "project",
+            "path": ".tmp/native-substitution-20261117/graphviz-source/graphviz-16.1.0/COPYING",
+            "sha256": "0becf16567beb77fa252b7664631dd177c8f9a1889e48995b45379c7130e5303",
+            "bytes": 14198
+          },
+          "archiveMember": "graphviz-16.1.0/COPYING"
+        },
+        {
+          "suffix": "AUTHORS",
+          "source": {
+            "root": "project",
+            "path": ".tmp/native-substitution-20261117/graphviz-source/graphviz-16.1.0/AUTHORS",
+            "sha256": "182eaf397edc803d0e44a25708ba70ecafc143c0f610ea7048c6b9687a939ff0",
+            "bytes": 694
+          },
+          "archiveMember": "graphviz-16.1.0/AUTHORS"
+        }
+      ]
+    },
+    {
+      "name": "expat",
+      "version": "2.8.5",
+      "license": "MIT",
+      "versionBasis": "Pinned acquired upstream source archive",
+      "linkInputs": [
+        "/mnt/downloads/dev/ai/alldoc/build/native/dot-candidate/arm64-v8a/expat/libexpat.a"
+      ],
+      "sourceArchive": {
+        "source": "https://github.com/libexpat/libexpat/releases/download/R_2_8_5/expat-2.8.5.tar.gz",
+        "sha256": "920dde485e15eda0cce8d2310b41d492c534e5e3d89ad407a0b4176dd2ff88fe",
+        "bytes": 838183
+      },
+      "sourceVerification": "Root COPYING and AUTHORS were compared byte-for-byte with the checksum-verified acquired archive members at261241; current collection rechecks these pinned originals.",
+      "notices": [
+        {
+          "suffix": "COPYING",
+          "source": {
+            "root": "project",
+            "path": ".tmp/native-substitution-20261117/graphviz-source/expat-2.8.5/COPYING",
+            "sha256": "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87",
+            "bytes": 1144
+          },
+          "archiveMember": "expat-2.8.5/COPYING"
+        },
+        {
+          "suffix": "AUTHORS",
+          "source": {
+            "root": "project",
+            "path": ".tmp/native-substitution-20261117/graphviz-source/expat-2.8.5/AUTHORS",
+            "sha256": "59f14371c6b75912cfebb46e6247ee5146766e803a0365b124e5d3011e7d0877",
+            "bytes": 142
+          },
+          "archiveMember": "expat-2.8.5/AUTHORS"
+        }
+      ]
+    },
+    {
+      "name": "android-ndk-libc++",
+      "version": "30.0.16248370",
+      "license": "Apache-2.0 WITH LLVM-exception; original legacy and third-party terms retained",
+      "versionBasis": "Installed Android NDK distribution revision, not a separately inferred runtime ABI version",
+      "linkInputs": [
+        "/home/a/.android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_static.a"
+      ],
+      "sourceVerification": "Exact contiguous original installed toolchain NOTICE section, including its explicitly named runtime legacy section.",
+      "notices": [
+        {
+          "suffix": "NOTICE",
+          "source": {
+            "root": "ndk",
+            "path": "toolchains/llvm/prebuilt/linux-x86_64/NOTICE",
+            "sha256": "f96f763beb66a7ba7a667647fc64c0226ace875e590c831fdd9579ec1c1d91e1",
+            "bytes": 130424
+          },
+          "byteRange": {
+            "start": 31851,
+            "end": 48555,
+            "sha256": "3f3d1da78246d5c2ffc879f8239d6e856b19ba813b8349cbe48f85bd018ee3af",
+            "bytes": 16704
+          }
+        }
+      ]
+    },
+    {
+      "name": "android-ndk-libc++abi",
+      "version": "30.0.16248370",
+      "license": "Apache-2.0 WITH LLVM-exception; original legacy and third-party terms retained",
+      "versionBasis": "Installed Android NDK distribution revision, not a separately inferred runtime ABI version",
+      "linkInputs": [
+        "/home/a/.android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++abi.a"
+      ],
+      "sourceVerification": "Exact contiguous original installed toolchain NOTICE section, including its explicitly named runtime legacy section.",
+      "notices": [
+        {
+          "suffix": "NOTICE",
+          "source": {
+            "root": "ndk",
+            "path": "toolchains/llvm/prebuilt/linux-x86_64/NOTICE",
+            "sha256": "f96f763beb66a7ba7a667647fc64c0226ace875e590c831fdd9579ec1c1d91e1",
+            "bytes": 130424
+          },
+          "byteRange": {
+            "start": 48555,
+            "end": 65262,
+            "sha256": "b043b7c5fdaf8df24b2c3b50f7651e6acfc8bdd73cc152ec5d090b8a7e0ede33",
+            "bytes": 16707
+          }
+        }
+      ]
+    },
+    {
+      "name": "android-ndk-libunwind",
+      "version": "30.0.16248370",
+      "license": "Apache-2.0 WITH LLVM-exception; original legacy and third-party terms retained",
+      "versionBasis": "Installed Android NDK distribution revision; source metadata separately records LLVM21.0.0/r574158c",
+      "linkInputs": [
+        "/home/a/.android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/21/lib/linux/aarch64/libunwind.a"
+      ],
+      "sourceVerification": "Original libunwind/LICENSE.TXT at the installed toolchain declared LLVM base; none of the59 declared Android patch file-header sets changes libunwind or license paths. This body is absent from the installed NOTICE and is retained separately.",
+      "notices": [
+        {
+          "suffix": "LICENSE.TXT",
+          "source": {
+            "root": "project",
+            "path": ".tmp/native-substitution-20261117/upstream-notices/llvm-21.0.0-libunwind-LICENSE.TXT",
+            "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+            "bytes": 16706
+          },
+          "upstreamSource": "https://raw.githubusercontent.com/llvm/llvm-project/2d287f51eff2a5fbf84458a33f7fb2493cf67965/libunwind/LICENSE.TXT"
+        }
+      ]
+    }
+  ],
+  "unresolvedLibrarySearchArguments": [
+    "-lm",
+    "-ldl",
+    "-latomic"
+  ],
+  "dynamicLibraryArguments": [
+    "/home/a/.android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/28/libz.so"
+  ],
+  "excludedFirstPartyArchive": "/mnt/downloads/dev/ai/alldoc/build/native/dot-candidate/arm64-v8a/worker/liballdoc_dot_backend.a",
+  "limits": [
+    "Host-only -lstdc++ is not selected by this Android attribution map.",
+    "Library-search flags and dynamic paths are preserved as unresolved/other inputs; no additional library notice coverage is inferred.",
+    "A successful current final link/map must establish actual linkage separately; a selected recipe and legal source pins do not prove embedding.",
+    "Installed NOTICE is preserved unchanged. Full original runtime sections retain Apache, LLVM exceptions, legacy and third-party terms without reducing them to one label."
+  ]
+}

@@ -115,22 +115,67 @@ pub fn word(package: &mut Package, cx: &mut Context) -> Result<Document> {
 }
 fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
     let text = xml::source(bytes)?;
-    let mut xml = Xml::new(&text);
+    let mut xml = Xml::namespaced(&text);
     let mut doc = Document::new("DOCX");
     let section = doc.section("Document", "document");
     let mut p = TextBuffer::default();
-    let mut cell = TextBuffer::default();
-    let (mut capture, mut in_p, mut in_cell, mut root) = (false, false, false, false);
-    let (mut row, mut column, mut level) = (-1, -1, 0);
+    #[derive(Default)]
+    struct Cell {
+        text: TextBuffer,
+        blocks: bool,
+    }
+    impl Cell {
+        fn append(&mut self, text: &TextBuffer, truncated: &mut bool) {
+            if self.blocks { append(&mut self.text, "\n", truncated); }
+            self.text.append_buffer(text, truncated);
+            self.blocks = true;
+        }
+    }
+    struct Table {
+        row: i32,
+        column: i32,
+        cell: Option<Cell>,
+        text: TextBuffer,
+        paragraph: Option<(TextBuffer, i32, usize)>,
+    }
+    // XML depth bounds this stack. Nested structure is flattened only in the
+    // text export; the original package still reaches WordCraft unchanged.
+    let mut tables: Vec<Table> = Vec::new();
+    let (mut capture, mut in_p, mut root) = (false, false, false);
+    let mut level = 0;
     let (mut paragraph_depth, mut textbox_depth) = (0, 0);
     let mut alternatives = Vec::new();
     let mut skipped = 0;
+    // Only direct run formatting is handled here; inherited styles remain outside this extractor.
+    let mut runs: Vec<(usize, bool)> = Vec::new();
+    let mut run_properties = None;
     loop {
         match xml.next(cx)? {
             Token::Start(n, a) => {
                 if skipped > 0 {
                     skipped += 1;
                     continue;
+                }
+                let word_ns = if matches!(n.as_str(), "r" | "rPr" | "vanish" | "del" | "moveFrom") {
+                    ["http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                        "http://purl.oclc.org/ooxml/wordprocessingml/main"].into_iter().find(|ns| xml.element_in(ns))
+                } else { None };
+                if let Some(namespace) = word_ns {
+                    // Current semantic text excludes whole deleted and moved-from subtrees.
+                    if root && matches!(n.as_str(), "del" | "moveFrom") {
+                        skipped = 1;
+                        continue;
+                    }
+                    if n == "r" { runs.push((xml.depth(), false)); }
+                    if n == "rPr" && runs.last().is_some_and(|(depth, _)| *depth + 1 == xml.depth()) {
+                        run_properties = Some(xml.depth());
+                    }
+                    if n == "vanish" && run_properties == Some(xml.depth() - 1) {
+                        if let Some((_, hidden)) = runs.last_mut() {
+                            *hidden = matches!(xml.attr_in(&a, namespace, "val").unwrap_or("true"),
+                                "true" | "1" | "on");
+                        }
+                    }
                 }
                 if n == "AlternateContent" {
                     alternatives.push(false);
@@ -152,19 +197,32 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                 }
                 match n.as_str() {
                     "tbl" => {
-                        row = -1;
+                        if let Some(parent) = tables.last() {
+                            if parent.cell.is_none() { return Err(bad("Word table has no containing cell")); }
+                            doc.warn("Text and JSON flatten nested Word tables within their containing cells.");
+                        }
+                        let paragraph = if in_p {
+                            if textbox_depth == 0 { return Err(bad("Word table inside a paragraph")); }
+                            doc.warn("Text and JSON flatten Word text-box tables within their containing paragraph.");
+                            in_p = false;
+                            Some((std::mem::take(&mut p), level, std::mem::take(&mut paragraph_depth)))
+                        } else { None };
+                        tables.push(Table { row: -1, column: -1, cell: None, text: TextBuffer::default(), paragraph });
                     }
                     "tr" => {
-                        row += 1;
-                        column = -1;
+                        let nested = tables.len() > 1;
+                        let table = tables.last_mut().ok_or_else(|| bad("Word row has no table"))?;
+                        table.row += 1;
+                        table.column = -1;
+                        if (nested || table.paragraph.is_some()) && table.row > 0 {
+                            append(&mut table.text, "\n", &mut doc.truncated);
+                        }
                     }
                     "tc" => {
-                        if in_cell {
-                            return Err(unsupported("Nested Word tables are unsupported"));
-                        }
-                        in_cell = true;
-                        column += 1;
-                        cell.clear();
+                        let table = tables.last_mut().ok_or_else(|| bad("Word cell has no table"))?;
+                        if table.cell.is_some() { return Err(bad("Unclosed Word cell")); }
+                        table.column += 1;
+                        table.cell = Some(Cell::default());
                     }
                     "txbxContent" => textbox_depth += 1,
                     "p" => {
@@ -190,16 +248,21 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                             }
                         }
                     }
-                    "t" if in_p => capture = true,
-                    "tab" if in_p => append(&mut p, "\t", &mut doc.truncated),
-                    "br" | "cr" if in_p => append(&mut p, "\n", &mut doc.truncated),
+                    "t" if in_p => capture = !runs.iter().any(|(_, hidden)| *hidden),
+                    "tab" if in_p && !runs.iter().any(|(_, hidden)| *hidden) => append(&mut p, "\t", &mut doc.truncated),
+                    "br" | "cr" if in_p && !runs.iter().any(|(_, hidden)| *hidden) => append(&mut p, "\n", &mut doc.truncated),
                     _ => {}
                 }
             }
             Token::Text(_) if skipped > 0 => {}
             Token::End(_) if skipped > 0 => skipped -= 1,
             Token::Text(t) if capture => append(&mut p, &t, &mut doc.truncated),
-            Token::End(n) => match n.as_str() {
+            Token::End(n) => {
+                if run_properties == Some(xml.depth() + 1) { run_properties = None; }
+                if runs.last().is_some_and(|(depth, _)| *depth == xml.depth() + 1) {
+                    runs.pop();
+                }
+                match n.as_str() {
                 "AlternateContent" => {
                     alternatives.pop();
                 }
@@ -214,11 +277,8 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                 "p" => {
                     paragraph_depth = 0;
                     in_p = false;
-                    if in_cell {
-                        if !cell.is_empty() {
-                            append(&mut cell, "\n", &mut doc.truncated);
-                        }
-                        cell.append_buffer(&p, &mut doc.truncated);
+                    if let Some(cell) = tables.last_mut().and_then(|table| table.cell.as_mut()) {
+                        cell.append(&p, &mut doc.truncated);
                     } else {
                         doc.push(
                             section,
@@ -231,10 +291,30 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                     }
                 }
                 "tc" => {
-                    in_cell = false;
-                    doc.push(section, "cell", &cell, row.max(0), column.max(0), 0);
+                    let nested = tables.len() > 1;
+                    let table = tables.last_mut().ok_or_else(|| bad("Word cell has no table"))?;
+                    let cell = table.cell.take().ok_or_else(|| bad("Unopened Word cell"))?;
+                    if nested || table.paragraph.is_some() {
+                        if table.column > 0 { append(&mut table.text, "\t", &mut doc.truncated); }
+                        table.text.append_buffer(&cell.text, &mut doc.truncated);
+                    } else {
+                        doc.push(section, "cell", &cell.text, table.row.max(0), table.column.max(0), 0);
+                    }
+                }
+                "tbl" => {
+                    let table = tables.pop().ok_or_else(|| bad("Unopened Word table"))?;
+                    if let Some((saved, saved_level, saved_depth)) = table.paragraph {
+                        p = saved; level = saved_level; paragraph_depth = saved_depth; in_p = true;
+                        if !p.is_empty() && !p.ends_with('\n') { append(&mut p, "\n", &mut doc.truncated); }
+                        p.append_buffer(&table.text, &mut doc.truncated);
+                        if !p.ends_with('\n') { append(&mut p, "\n", &mut doc.truncated); }
+                    } else if let Some(parent) = tables.last_mut() {
+                        parent.cell.as_mut().ok_or_else(|| bad("Word table has no containing cell"))?
+                            .append(&table.text, &mut doc.truncated);
+                    }
                 }
                 _ => {}
+                }
             },
             Token::Done => break,
             _ => {}
@@ -564,6 +644,102 @@ mod tests {
     use std::fmt::Write;
 
     #[test]
+    fn word_cells_preserve_empty_paragraph_boundaries() {
+        let xml = br#"<document><body><tbl><tr><tc><p/><p><r><t>value</t></r></p><p/><p/></tc><tc><p/><p/></tc><tc><p><r><t>next</t></r></p></tc></tr></tbl></body></document>"#;
+        let doc = word_xml(xml, &mut Context::new(&mut || false)).unwrap();
+        assert_eq!(
+            doc.sections[0].blocks.iter()
+                .map(|b| (b.row, b.column, b.text.as_str())).collect::<Vec<_>>(),
+            vec![(0, 0, "\nvalue\n\n"), (0, 1, "\n"), (0, 2, "next")]
+        );
+        assert!(!doc.truncated);
+    }
+
+    #[test]
+    fn word_nested_tables_keep_parent_cells_and_reading_order() {
+        let xml = br#"<document><body><p><r><t>Intro</t></r></p><tbl><tr><tc>
+            <p><r><t>Before</t></r></p><tbl>
+                <tr><tc><p><r><t>A</t></r></p></tc><tc><p/></tc></tr>
+                <tr><tc><p><r><t>B</t></r></p></tc><tc><p><r><t>C</t></r></p></tc></tr>
+            </tbl><p><r><t>After</t></r></p></tc>
+            <tc><p><r><t>Sibling</t></r></p></tc></tr>
+            <tr><tc><p><r><t>Next row</t></r></p></tc></tr>
+            </tbl><p><r><t>End</t></r></p></body></document>"#;
+        let doc = word_xml(xml, &mut Context::new(&mut || false)).unwrap();
+        assert_eq!(doc.format, "DOCX");
+        assert_eq!(doc.sections[0].blocks.iter().map(|b|
+            (b.kind, b.row, b.column, b.text.as_str())).collect::<Vec<_>>(), [
+            ("paragraph", -1, -1, "Intro"),
+            ("cell", 0, 0, "Before\nA\t\nB\tC\nAfter"),
+            ("cell", 0, 1, "Sibling"),
+            ("cell", 1, 0, "Next row"),
+            ("paragraph", -1, -1, "End"),
+        ]);
+        assert!(!doc.truncated);
+        assert_eq!(doc.warnings.iter().filter(|w| w.contains("flatten nested Word tables")).count(), 1);
+    }
+
+    #[test]
+    fn word_recursive_nested_tables_keep_empty_blocks_and_restore_outer_coordinates() {
+        let xml = br#"<document><body><tbl><tr><tc><p/>
+            <tbl><tr><tc><p/><tbl><tr><tc><p><r><t>Deep</t></r></p></tc>
+            <tc><p/></tc></tr></tbl><p/></tc><tc><p><r><t>Inner sibling</t></r></p></tc></tr></tbl>
+            <p/></tc><tc><p><r><t>Outer sibling</t></r></p></tc></tr>
+            <tr><tc><p><r><t>Outer next</t></r></p></tc></tr></tbl></body></document>"#;
+        let doc = word_xml(xml, &mut Context::new(&mut || false)).unwrap();
+        assert_eq!(doc.sections[0].blocks.iter().map(|b|
+            (b.row, b.column, b.text.as_str())).collect::<Vec<_>>(), [
+            (0, 0, "\n\nDeep\t\n\tInner sibling\n"), (0, 1, "Outer sibling"), (1, 0, "Outer next"),
+        ]);
+        assert!(!doc.truncated);
+        assert_eq!(doc.warnings.iter().filter(|w| w.contains("flatten nested Word tables")).count(), 1);
+    }
+
+    #[test]
+    fn word_text_box_tables_keep_their_position_inside_the_enclosing_paragraph() {
+        let paragraph = r#"<p><r><t>Before</t></r><r><pict><shape><textbox><txbxContent>
+            <tbl><tr><tc><p><r><t>A</t></r></p></tc><tc><p><r><t>B</t></r></p></tc></tr></tbl>
+            </txbxContent></textbox></shape></pict></r><r><t>After</t></r></p>"#;
+        for in_cell in [false, true] {
+            let body = if in_cell { format!("<tbl><tr><tc>{paragraph}</tc></tr></tbl>") }
+                else { paragraph.to_owned() };
+            let xml = format!("<document><body>{body}<p><r><t>End</t></r></p></body></document>");
+            let doc = word_xml(xml.as_bytes(), &mut Context::new(&mut || false)).unwrap();
+            let blocks = &doc.sections[0].blocks;
+            assert_eq!(blocks.len(), 2);
+            assert_eq!(blocks[0].kind, if in_cell { "cell" } else { "paragraph" });
+            assert_eq!((blocks[0].row, blocks[0].column), if in_cell { (0, 0) } else { (-1, -1) });
+            assert_eq!(blocks[0].text, "Before\nA\tB\nAfter");
+            assert_eq!(blocks[1].text, "End");
+            assert_eq!((blocks[1].kind, blocks[1].row, blocks[1].column), ("paragraph", -1, -1));
+            assert!(!doc.truncated);
+            assert!(doc.warnings.iter().any(|w| w.contains("flatten Word text-box tables")));
+        }
+    }
+
+    #[test]
+    fn word_nested_tables_keep_scalar_prefix_limits_and_cancellation() {
+        let prefix = "x".repeat(crate::TEXT - 2);
+        let xml = format!("<document><body><tbl><tr><tc><p><r><t>{prefix}</t></r></p>
+            <tbl><tr><tc><p><r><t>😀Z</t></r></p></tc></tr></tbl>
+            <p><r><t>After</t></r></p></tc></tr></tbl></body></document>");
+        let doc = word_xml(xml.as_bytes(), &mut Context::new(&mut || false)).unwrap();
+        assert!(doc.truncated);
+        assert_eq!(doc.sections[0].blocks.len(), 1);
+        assert_eq!(doc.sections[0].blocks[0].text, format!("{prefix}\n"));
+        assert!(doc.bytes <= crate::TEXT);
+        let rows = "<tr><tc><p/><tbl><tr><tc><p><r><t>Nested</t></r></p></tc></tr></tbl><p/></tc></tr>".repeat(128);
+        let xml = format!("<document><body><tbl>{rows}</tbl></body></document>");
+        let mut checks = 0;
+        let error = word_xml(xml.as_bytes(), &mut Context::new(&mut || {
+            checks += 1;
+            true
+        })).unwrap_err();
+        assert_eq!(error.code, "CANCELLED");
+        assert_eq!(checks, 1);
+    }
+
+    #[test]
     fn word_text_boxes_preserve_outer_and_inner_text() {
         let xml = br#"<document><body><p><r><t>Before</t></r><r><pict><shape><textbox><txbxContent><p><r><t>Box first</t></r></p><p><r><t>Box second</t></r></p></txbxContent></textbox></shape></pict></r><r><t>After</t></r></p><p><r><t>Last</t></r></p></body></document>"#;
         let doc = word_xml(xml, &mut Context::new(&mut || false)).unwrap();
@@ -683,4 +859,95 @@ mod tests {
             "CANCELLED"
         );
     }
+    fn direct_visibility_word(body: &str) -> Document {
+        let source = format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:other="urn:other">
+            <w:body>{body}</w:body></w:document>"#);
+        word_xml(source.as_bytes(), &mut Context::new(&mut || false)).unwrap()
+    }
+
+    #[test]
+    fn direct_hidden_word_runs_preserve_boolean_values_and_visible_spacing() {
+        for value in ["", r#"w:val="true""#, r#"w:val="1""#, r#"w:val="on""#] {
+            let doc = direct_visibility_word(&format!(r#"<w:p><w:r><w:t>Before </w:t></w:r>
+                <w:r><w:rPr><w:vanish {value}/></w:rPr><w:t>hidden</w:t><w:tab/><w:br/></w:r>
+                <w:r><w:t> after</w:t></w:r></w:p>"#));
+            assert_eq!(doc.sections[0].blocks[0].text, "Before  after");
+            assert!(!doc.truncated);
+        }
+        for value in ["false", "0", "off"] {
+            let doc = direct_visibility_word(&format!(r#"<w:p><w:r><w:rPr><w:vanish w:val="{value}"/></w:rPr>
+                <w:t>A</w:t><w:tab/><w:t>B</w:t><w:br/><w:t>C</w:t></w:r></w:p>"#));
+            assert_eq!(doc.sections[0].blocks[0].text, "A\tB\nC");
+        }
+    }
+
+    #[test]
+    fn direct_word_visibility_resolves_namespaces_and_does_not_hide_neighbors() {
+        let doc = direct_visibility_word(r#"<w:p>
+            <w:r><w:rPr><other:vanish/></w:rPr><w:t>A</w:t></w:r>
+            <w:r><w:rPr><x:vanish x:val="false"/></w:rPr><w:t>B</w:t></w:r>
+            <w:r><w:rPr><w:vanish xmlns:w="urn:other"/></w:rPr><w:t>C</w:t></w:r>
+            <w:r><w:rPr><x:vanish/></w:rPr><w:t>hidden</w:t></w:r>
+            <w:r><w:t>D</w:t></w:r><w:r><w:rPr><w:rStyle w:val="UnresolvedStyle"/></w:rPr><w:t>E</w:t></w:r>
+            </w:p><w:p><w:r><w:t>Next paragraph</w:t></w:r></w:p>"#);
+        assert_eq!(doc.sections[0].blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+            ["ABCDE", "Next paragraph"]);
+        assert!(!doc.truncated);
+
+        let revisions = direct_visibility_word(r#"<w:p><w:r><w:t>A</w:t></w:r>
+            <w:del><w:r><w:delText>old</w:delText><w:tab/><w:br/><w:cr/></w:r></w:del>
+            <w:moveFrom><w:r><w:t>Moved</w:t><w:tab/><w:br/></w:r></w:moveFrom>
+            <w:moveTo><w:r><w:t>Moved</w:t></w:r></w:moveTo>
+            <w:ins><w:r><w:t>Inserted</w:t></w:r></w:ins>
+            <x:del><w:r><w:t>alias deletion</w:t></w:r></x:del>
+            <x:moveFrom><w:r><w:t>alias move</w:t></w:r></x:moveFrom>
+            <other:del><w:r><w:t>Foreign</w:t></w:r></other:del>
+            <other:moveFrom><w:r><w:t>Move</w:t></w:r></other:moveFrom>
+            <w:del xmlns:w="urn:other"><x:r><x:t>Rebound</x:t></x:r></w:del>
+            <w:r><w:t>Z</w:t></w:r></w:p>
+            <w:del><w:p><w:r><w:t>deleted paragraph</w:t></w:r></w:p>
+                <w:tbl><w:tr><w:tc><w:p><w:r><w:t>deleted cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:del>
+            <w:moveFrom><w:p><w:r><w:t>moved paragraph</w:t></w:r></w:p></w:moveFrom>
+            <w:p><w:r><w:t>Next paragraph</w:t></w:r></w:p>"#);
+        assert_eq!(revisions.sections[0].blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+            ["AMovedInsertedForeignMoveReboundZ", "Next paragraph"]);
+        assert!(!revisions.truncated);
+
+        let strict = br#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main">
+            <w:body><w:p><w:del><w:r><w:t>old</w:t><w:br/></w:r></w:del>
+            <w:moveFrom><w:r><w:t>moved</w:t></w:r></w:moveFrom>
+            <w:moveTo><w:r><w:t>current</w:t></w:r></w:moveTo></w:p></w:body></w:document>"#;
+        let doc = word_xml(strict, &mut Context::new(&mut || false)).unwrap();
+        assert_eq!(doc.sections[0].blocks[0].text, "current");
+        assert!(!doc.truncated);
+        for revision in ["del", "moveFrom"] {
+            let source = format!(r#"<w:{revision} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:p><w:r><w:t>Invalid root</w:t></w:r></w:p></w:{revision}>"#);
+            let error = word_xml(source.as_bytes(), &mut Context::new(&mut || false)).unwrap_err();
+            assert_eq!(error.code, "MALFORMED");
+            assert_eq!(error.message, "Invalid Word document root");
+        }
+    }
+
+    #[test]
+    fn direct_hidden_word_runs_keep_cell_coordinates_and_text_limits() {
+        let body = format!(r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>{}</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>Visible</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#, "x".repeat(TEXT + 16));
+        let doc = direct_visibility_word(&body);
+        assert_eq!(doc.sections[0].blocks.iter().map(|b| (b.row, b.column, b.text.as_str())).collect::<Vec<_>>(),
+            [(0, 0, ""), (0, 1, "Visible")]);
+        assert!(!doc.truncated);
+
+        for revision in ["del", "moveFrom"] {
+            let body = format!(r#"<w:tbl><w:tr><w:tc><w:p><w:{revision}><w:r><w:t>{}</w:t>
+                <w:tab/><w:br/></w:r></w:{revision}></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>Visible</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#, "x".repeat(TEXT + 16));
+            let doc = direct_visibility_word(&body);
+            assert_eq!(doc.sections[0].blocks.iter().map(|b| (b.row, b.column, b.text.as_str())).collect::<Vec<_>>(),
+                [(0, 0, ""), (0, 1, "Visible")]);
+            assert!(!doc.truncated);
+        }
+    }
+
 }

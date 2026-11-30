@@ -1,10 +1,13 @@
 package app.smallthingz.alldoc.pdf
 
+import app.smallthingz.alldoc.engine.validPdfPaperRoughness
+
 import android.content.Context
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.ErrnoException
+import app.smallthingz.alldoc.BuildConfig
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -13,6 +16,27 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+
+// The debug QA projection carries the matching diagnostic PDF worker.
+internal val PDF_COLD_PHASE_TRACE = BuildConfig.DEBUG
+
+internal inline fun <T> tracePdfColdPhase(stage: PdfColdStage, enabled: Boolean = PDF_COLD_PHASE_TRACE, block: () -> T): T {
+    if (!enabled) return block()
+    val probe = PdfColdPhaseProbe.active()
+    val tracing = android.os.Build.VERSION.SDK_INT >= 29 && android.os.Trace.isEnabled()
+    if (probe == null && !tracing) return block()
+    if (tracing) android.os.Trace.beginSection(stage.traceName)
+    val start = if (probe != null) System.nanoTime() else 0L
+    var returned = false
+    try {
+        val result = block()
+        returned = true
+        return result
+    } finally {
+        if (probe != null) probe.record(stage, System.nanoTime() - start, returned)
+        if (tracing) android.os.Trace.endSection()
+    }
+}
 
 /** Read PDF contents and notes, or text on older Android, in a disposable, memory-limited native child. */
 internal object NativePdfExports {
@@ -43,6 +67,89 @@ internal object NativePdfExports {
     fun notes(fd: ParcelFileDescriptor, password: String?, signal: CancellationSignal, snapshot: File? = null): String = run(fd, signal, password, "notes", snapshot)
 
     private fun run(fd: ParcelFileDescriptor, signal: CancellationSignal, password: String? = null, mode: String? = null, snapshot: File? = null): String {
+        return run(fd, signal, password, mode, snapshot, emptyList()) { receipt, _ -> receipt }
+    }
+
+    internal enum class ReaderStatus { APPLIED, PROVEN_SOURCE_COLOR, UNCLASSIFIED }
+    internal sealed class ReaderPageResult {
+        class Applied(val descriptor: ParcelFileDescriptor) : ReaderPageResult()
+        object ProvenImmutableSourceReject : ReaderPageResult()
+        object UnclassifiedFallback : ReaderPageResult()
+    }
+
+    internal fun parseReaderStatus(receipt: String, index: Int, paper: String, ink: String, roughness: Int = 0): ReaderStatus {
+        require(validPdfPaperRoughness(roughness))
+        val textured = roughness != 0
+        val version = if (textured) "3" else "2"
+        val seen = mutableSetOf<String>()
+        var applied = false
+        var sourceColor = false
+        android.util.JsonReader(receipt.reader()).use { json ->
+            json.beginObject()
+            while (json.hasNext()) {
+                val key = json.nextName()
+                require(seen.add(key))
+                when (key) {
+                    "version" -> require(json.peek() == android.util.JsonToken.NUMBER && json.nextString() == version)
+                    "roughness" -> require(textured && json.peek() == android.util.JsonToken.NUMBER &&
+                        json.nextString() == roughness.toString())
+                    "page" -> require(json.peek() == android.util.JsonToken.NUMBER && json.nextString() == index.toString())
+                    "format", "paper", "ink" -> {
+                        require(json.peek() == android.util.JsonToken.STRING)
+                        val expected = when (key) { "format" -> "pdf-reader-page"; "paper" -> paper; else -> ink }
+                        require(json.nextString() == expected)
+                    }
+                    "applied" -> {
+                        require(json.peek() == android.util.JsonToken.BOOLEAN)
+                        applied = json.nextBoolean()
+                    }
+                    "immutableSourceReason" -> {
+                        if (json.peek() == android.util.JsonToken.NULL) json.nextNull()
+                        else {
+                            require(json.peek() == android.util.JsonToken.STRING && json.nextString() == "source-color")
+                            sourceColor = true
+                        }
+                    }
+                    else -> throw IOException("Unknown reader page receipt field")
+                }
+            }
+            json.endObject()
+            require(seen.size == (if (textured) 8 else 7) && json.peek() == android.util.JsonToken.END_DOCUMENT)
+        }
+        require(!applied || !sourceColor)
+        return when { applied -> ReaderStatus.APPLIED; sourceColor -> ReaderStatus.PROVEN_SOURCE_COLOR; else -> ReaderStatus.UNCLASSIFIED }
+    }
+
+    fun readerPage(fd: ParcelFileDescriptor, snapshot: File?, index: Int, paper: String, ink: String,
+        signal: CancellationSignal, roughness: Int = 0): ReaderPageResult {
+        require(validPdfPaperRoughness(roughness))
+        val mode = if (roughness == 0) "reader-page-v2" else "reader-page-v3"
+        val arguments = listOf(index.toString(), paper, ink).let {
+            if (roughness == 0) it else it + roughness.toString()
+        }
+        return run(fd, signal, null, mode, snapshot, arguments, index) { receipt, directory ->
+            val status = parseReaderStatus(receipt, index, paper, ink, roughness)
+            val sibling = File(directory, "reader-page.pdf")
+            if (status == ReaderStatus.APPLIED) {
+                require(Files.isRegularFile(sibling.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                require(sibling.length() in 1..MAX_OUTPUT)
+                val descriptor = ParcelFileDescriptor.open(sibling, ParcelFileDescriptor.MODE_READ_ONLY)
+                try { ReaderPageResult.Applied(descriptor) }
+                catch (failure: Throwable) {
+                    try { descriptor.close() }
+                    catch (cleanup: Throwable) { if (cleanup !== failure) failure.addSuppressed(cleanup) }
+                    throw failure
+                }
+            } else {
+                require(!Files.exists(sibling.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                if (status == ReaderStatus.PROVEN_SOURCE_COLOR) ReaderPageResult.ProvenImmutableSourceReject
+                else ReaderPageResult.UnclassifiedFallback
+            }
+        }
+    }
+
+    private fun <T> run(fd: ParcelFileDescriptor, signal: CancellationSignal, password: String?, mode: String?,
+        snapshot: File?, arguments: List<String>, readerPage: Int? = null, consume: (String, File) -> T): T {
         val config = module?.takeIf { available() } ?: throw PdfTextUnavailableException()
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
         fun check() {
@@ -50,44 +157,69 @@ internal object NativePdfExports {
             if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("PDF text export cancelled")
             if (System.nanoTime() >= deadline) throw IOException("PDF text export exceeded its time limit")
         }
+        val traceCold = PDF_COLD_PHASE_TRACE && readerPage != null
+        val probe = if (traceCold) PdfColdPhaseProbe.active() else null
+        val readPhases = probe != null
         var acquired = false
         var directory: File? = null
         var child: Process? = null
-        val readers = Executors.newFixedThreadPool(2) { task -> Thread(task, "alldoc-pdf-pipe").apply { isDaemon = true } }
+        val workers = Executors.newFixedThreadPool(3) { task -> Thread(task, "alldoc-pdf-worker").apply { isDaemon = true } }
         try {
-            while (!slot.tryAcquire().also { acquired = it }) { check(); Thread.sleep(10) }
+            tracePdfColdPhase(PdfColdStage.SLOT, traceCold) {
+                while (!slot.tryAcquire().also { acquired = it }) { check(); Thread.sleep(10) }
+            }
             check()
             if (!config.cache.isDirectory && !config.cache.mkdirs()) throw IOException("Cannot prepare private PDF storage")
             directory = Files.createTempDirectory(config.cache.toPath(), "pdf-export-").toFile()
             val input = File(directory, "input.pdf")
             val output = File(directory, "result.json")
-            prepareInput(fd, input, snapshot, ::check)
+            val readerOutput = if (readerPage != null) File(directory, "reader-page.pdf") else null
+            val limit = if (readerOutput != null) 1024L else MAX_OUTPUT
+            tracePdfColdPhase(PdfColdStage.PREPARE_INPUT, traceCold) { prepareInput(fd, input, snapshot, ::check) }
             check()
             val command = mutableListOf(config.launcher.absolutePath, android.os.Process.myPid().toString(), config.executable.absolutePath,
                 input.absolutePath, output.absolutePath)
             if (mode != null) command += mode
+            command.addAll(arguments)
             val secret = if (mode != null) password.orEmpty().toByteArray(Charsets.UTF_8) else ByteArray(0)
             try {
                 if (secret.size > 4096) throw IOException("PDF password exceeds the contents limit")
-                child = ProcessBuilder(command).directory(directory).start()
+                child = tracePdfColdPhase(PdfColdStage.START_PROCESS, traceCold) {
+                    ProcessBuilder(command).directory(directory).start()
+                }
                 child.outputStream.use { it.write(secret) }
             } finally { secret.fill(0) }
             val process = checkNotNull(child)
-            val stdout = readers.submit(Callable { drain(process.inputStream) })
-            val stderr = readers.submit(Callable { drain(process.errorStream) })
-            while (!process.waitFor(20, TimeUnit.MILLISECONDS)) {
-                check()
-                if (stdout.isDone) stdout.get()
-                if (stderr.isDone) stderr.get()
-                if (output.length() > MAX_OUTPUT) throw IOException("PDF text export exceeds its output limit")
+            val stdout = workers.submit(Callable {
+                if (readPhases) readPhaseLine(process.inputStream)
+                else { drain(process.inputStream); null }
+            })
+            val stderr = workers.submit(Callable { drain(process.errorStream) })
+            val exitCode = tracePdfColdPhase(PdfColdStage.WAIT_FOR_CHILD, traceCold) {
+                // Pipe EOF can precede process exit. A separate waiter leaves both drains runnable.
+                // Only an explicit caller probe instruments the waiter. Successful Future.get
+                // publishes both task timestamps before the caller reads them.
+                val ticks = if (probe != null) LongArray(2) else null
+                val submit = if (ticks != null) System.nanoTime() else 0L
+                val exit = if (ticks == null) workers.submit(Callable { process.waitFor() })
+                else workers.submit(Callable {
+                    ticks[0] = System.nanoTime()
+                    val status = process.waitFor()
+                    ticks[1] = System.nanoTime()
+                    status
+                })
+                val acceptedStatus = awaitPdfChildExit(exit, stdout, stderr, ::check) {
+                    if (output.length() > limit || (readerOutput?.length() ?: 0L) > MAX_OUTPUT) throw IOException("PDF text export exceeds its output limit")
+                }
+                if (ticks != null) probe?.recordWait(submit, ticks[0], ticks[1], System.nanoTime())
+                acceptedStatus
             }
-            check()
-            stdout.get(1, TimeUnit.SECONDS)
+            val phases = stdout.get(1, TimeUnit.SECONDS)
             stderr.get(1, TimeUnit.SECONDS)
-            if (process.exitValue() == 125) throw IOException("PDF native memory limit unavailable")
-            if (process.exitValue() != 0) throw IOException(when (mode) { "outline" -> "PDF contents could not be read."; "notes" -> "PDF notes could not be read."; else -> "PDF text extraction failed safely" })
+            if (exitCode == 125) throw IOException("PDF native memory limit unavailable")
+            if (exitCode != 0) throw IOException(when (mode) { "outline" -> "PDF contents could not be read."; "notes" -> "PDF notes could not be read."; else -> "PDF text extraction failed safely" })
             val length = output.length()
-            if (length !in 2..MAX_OUTPUT) throw IOException("PDF text export is empty or exceeds its output limit")
+            if (length !in 2..limit) throw IOException("PDF text export is empty or exceeds its output limit")
             val bytes = output.inputStream().use { stream ->
                 val result = ByteArray(length.toInt())
                 var at = 0
@@ -100,7 +232,11 @@ internal object NativePdfExports {
                 result
             }
             check()
-            return bytes.toString(Charsets.UTF_8)
+            val result = tracePdfColdPhase(PdfColdStage.ADMIT_RECEIPT, traceCold) {
+                consume(bytes.toString(Charsets.UTF_8), directory)
+            }
+            if (readerPage != null) probe?.recordNative(readerPage, phases)
+            return result
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             throw java.io.InterruptedIOException("PDF text export cancelled")
@@ -114,7 +250,7 @@ internal object NativePdfExports {
                 try { process.waitFor(1, TimeUnit.SECONDS) }
                 catch (_: InterruptedException) { Thread.currentThread().interrupt() }
             }
-            readers.shutdownNow()
+            workers.shutdownNow()
             directory?.listFiles()?.forEach { it.delete() }
             directory?.delete()
             if (acquired) slot.release()
@@ -156,6 +292,22 @@ internal object NativePdfExports {
             input.delete()
             throw failure
         }
+    }
+
+    private fun readPhaseLine(input: InputStream): String? {
+        val captured = ByteArray(PdfColdPhaseProbe.MAX_RECORD_CHARS)
+        val buffer = ByteArray(4096)
+        var total = 0
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            val next = total + count
+            if (next > 16384) throw IOException("PDF diagnostics exceed limit")
+            if (next <= captured.size) buffer.copyInto(captured, total, 0, count)
+            total = next
+        }
+        if (total !in 1..captured.size) return null
+        return String(captured, 0, total, Charsets.US_ASCII).removeSuffix("\n")
     }
 
     private fun drain(input: InputStream) {

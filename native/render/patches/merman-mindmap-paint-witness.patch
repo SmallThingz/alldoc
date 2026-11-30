@@ -1,0 +1,326 @@
+--- /dev/null
++++ b/crates/merman-render/src/model/mindmap_witness.rs
+@@ -0,0 +1,66 @@
++//! Candidate selection-only receipt owned by one render operation. The trusted classic writer
++//! creates this after checking authored-property provenance and terminal palette bindings.
++use sha2::{Digest, Sha256};
++use std::sync::{OnceLock, atomic::{AtomicBool, Ordering}};
++
++#[derive(Debug)]
++pub struct NodePaint {
++    pub ordinal: usize,
++    pub section: i32,
++    pub glyph: String,
++}
++
++#[derive(Debug)]
++pub(crate) struct WriterPaint {
++    raw_css: [u8; 32],
++    gradient: Option<[u8; 32]>,
++    nodes: Vec<NodePaint>,
++}
++
++#[derive(Default,Debug)]
++pub struct MindmapSelectionWitness {
++    writer: OnceLock<WriterPaint>,
++    sanitized: OnceLock<[u8; 32]>,
++    invalid: AtomicBool,
++}
++
++// The witness can decline large style projections independently of render admission.
++fn fingerprint(bytes: &str) -> Option<[u8; 32]> {
++    (bytes.len() <= 32 * 1024).then(|| Sha256::digest(bytes.as_bytes()).into())
++}
++
++impl MindmapSelectionWitness {
++    pub(crate) fn prepare_writer(raw_css: &str, gradient: Option<&str>, nodes: Vec<NodePaint>) -> Option<WriterPaint> {
++        if nodes.is_empty() || nodes.len() > 16 || nodes.iter().enumerate().any(|(i,n)| n.ordinal != i) { return None; }
++        Some(WriterPaint {
++            raw_css: fingerprint(raw_css)?,
++            gradient: match gradient { Some(g) => Some(fingerprint(g)?), None => None },
++            nodes,
++        })
++    }
++
++    pub(crate) fn terminal_completed(&self, paint: Option<WriterPaint>) {
++        if paint.is_none_or(|paint| self.writer.set(paint).is_err()) {
++            self.invalid.store(true, Ordering::Release);
++        }
++    }
++
++    // Called on the existing sanitizer's successfully admitted inner XML byte ranges. Both
++    // comparisons use raw XML bytes, so escaped CSS does not introduce a second representation.
++    pub(crate) fn style_completed(&self, raw: &str, encoded: &str) {
++        let matched = self.writer.get().is_some_and(|w| fingerprint(raw) == Some(w.raw_css));
++        if !matched || !fingerprint(encoded).is_some_and(|h| self.sanitized.set(h).is_ok()) {
++            self.invalid.store(true, Ordering::Release);
++        }
++    }
++
++    // Read only after the owned render and all postprocessors have returned successfully.
++    pub fn verified_rows(&self, final_inner_xml: &str, final_gradient_xml: Option<&str>) -> Option<&[NodePaint]> {
++        let writer = self.writer.get()?;
++        let gradient = match final_gradient_xml { Some(g) => Some(fingerprint(g)?), None => None };
++        if self.invalid.load(Ordering::Acquire) || gradient != writer.gradient || fingerprint(final_inner_xml)? != *self.sanitized.get()? {
++            return None;
++        }
++        Some(&writer.nodes)
++    }
++}
+--- a/crates/merman-render/src/model.rs
++++ b/crates/merman-render/src/model.rs
+@@ -2093,3 +2093,6 @@
+         assert_eq!(original_positions, stable_order);
+     }
+ }
++
++#[cfg(feature="diagram-mindmap")]
++pub mod mindmap_witness;
+--- a/crates/merman-render/src/environment.rs
++++ b/crates/merman-render/src/environment.rs
+@@ -1752,6 +1752,8 @@
+     white_raster_background: bool,
+     #[cfg(feature = "diagram-pie")]
+     pie_selection: Option<Arc<OnceLock<crate::model::PieSelectionPaint>>>,
++    #[cfg(feature = "diagram-mindmap")]
++    mindmap_selection: Option<Arc<crate::model::mindmap_witness::MindmapSelectionWitness>>,
+     capability_policy: RenderCapabilityPolicy,
+     math_backend: Option<ConfiguredMathBackend>,
+     icon_registry: Option<IconRegistry>,
+@@ -1799,6 +1801,8 @@
+             white_raster_background: false,
+             #[cfg(feature = "diagram-pie")]
+             pie_selection: None,
++            #[cfg(feature = "diagram-mindmap")]
++            mindmap_selection: None,
+             capability_policy: RenderCapabilityPolicy::unrestricted(),
+             math_backend: default_math_backend(),
+             icon_registry: None,
+@@ -1829,6 +1833,11 @@
+     pub fn with_pie_selection(mut self, target: Arc<OnceLock<crate::model::PieSelectionPaint>>) -> Self {
+         self.pie_selection = Some(target);
+         self
++    }
++
++    #[cfg(feature="diagram-mindmap")]
++    pub fn with_mindmap_selection(mut self, target: Arc<crate::model::mindmap_witness::MindmapSelectionWitness>) -> Self {
++        self.mindmap_selection = Some(target); self
+     }
+ 
+     /// Records the caller's opaque white raster backdrop for generated paint decisions.
+@@ -2083,6 +2092,8 @@
+             white_raster_background: self.white_raster_background,
+             #[cfg(feature = "diagram-pie")]
+             pie_selection: self.pie_selection.clone(),
++            #[cfg(feature = "diagram-mindmap")]
++            mindmap_selection: self.mindmap_selection.clone(),
+             // Embedded catalogs are rejected before session construction. System fonts
+             // retain the ordinary measurement lane without a catalog preparation result.
+             measurement_recorder: Box::default(),
+@@ -2223,6 +2234,8 @@
+     white_raster_background: bool,
+     #[cfg(feature = "diagram-pie")]
+     pie_selection: Option<Arc<OnceLock<crate::model::PieSelectionPaint>>>,
++    #[cfg(feature = "diagram-mindmap")]
++    mindmap_selection: Option<Arc<crate::model::mindmap_witness::MindmapSelectionWitness>>,
+     // Keep movable family artifacts compact for bounded worker stacks.
+     measurement_recorder: Box<TextMeasurementRecorder>,
+     capability_policy: RenderCapabilityPolicy,
+@@ -2239,6 +2252,8 @@
+ }
+ 
+ impl RenderSession {
++    #[cfg(feature="diagram-mindmap")]
++    pub(crate) fn mindmap_selection(&self) -> Option<&crate::model::mindmap_witness::MindmapSelectionWitness> { self.mindmap_selection.as_deref() }
+     #[cfg(feature = "diagram-pie")]
+     pub(crate) fn pie_selection(&self) -> Option<&OnceLock<crate::model::PieSelectionPaint>> {
+         self.white_raster_background.then_some(self.pie_selection.as_deref()).flatten()
+--- a/crates/merman/src/render/environment.rs
++++ b/crates/merman/src/render/environment.rs
+@@ -182,6 +182,11 @@
+         self
+     }
+ 
++    #[cfg(feature="diagram-mindmap")]
++    pub fn with_mindmap_selection(mut self, target: std::sync::Arc<merman_render::model::mindmap_witness::MindmapSelectionWitness>) -> Self {
++        self.backend = self.backend.with_mindmap_selection(target); self
++    }
++
+     /// Declares that this SVG will be rasterized over opaque white by the caller.
+     /// The SVG itself stays transparent.
+     pub fn with_white_raster_background(mut self) -> Self {
+--- a/crates/merman-render/src/svg/pipeline/context.rs
++++ b/crates/merman-render/src/svg/pipeline/context.rs
+@@ -180,6 +180,9 @@
+ }
+ 
+ impl<'a> SvgPostprocessExecution<'a> {
++    #[cfg(feature="diagram-mindmap")]
++    pub(crate) fn mindmap_selection(self) -> Option<&'a crate::model::mindmap_witness::MindmapSelectionWitness> { self.session.mindmap_selection() }
++
+     pub(crate) const fn new(session: &'a RenderSession) -> Self {
+         Self { session }
+     }
+--- a/crates/merman-render/src/svg/pipeline/builtin/css_sanitize.rs
++++ b/crates/merman-render/src/svg/pipeline/builtin/css_sanitize.rs
+@@ -153,7 +153,14 @@
+     if find_with_checkpoints(&svg, "<style", &mut checkpoint)?.is_none() {
+         return Ok(svg);
+     }
+-    sanitize_style_elements_with_admission(&svg, &mut checkpoint, &mut |projected| {
++    #[cfg(feature="diagram-mindmap")]
++    let witness = execution.mindmap_selection();
++    let observe = |raw: &str, encoded: &str| {
++        #[cfg(feature="diagram-mindmap")]
++        if let Some(witness) = witness { witness.style_completed(raw, encoded); }
++        let _ = (raw, encoded);
++    };
++    sanitize_style_elements_observed(&svg, Some(&observe), &mut checkpoint, &mut |projected| {
+         execution.preflight_svg_byte_count(projected)
+     })
+     .map(Cow::Owned)
+@@ -167,8 +174,18 @@
+     sanitize_style_elements_with_admission(svg, checkpoint, &mut |_| Ok(()))
+ }
+ 
++#[cfg(test)]
+ fn sanitize_style_elements_with_admission<E>(
+     svg: &str,
++    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
++    admit: &mut impl FnMut(usize) -> std::result::Result<(), E>,
++) -> std::result::Result<String, E> {
++    sanitize_style_elements_observed(svg, None, checkpoint, admit)
++}
++
++fn sanitize_style_elements_observed<E>(
++    svg: &str,
++    observe: Option<&dyn Fn(&str, &str)>,
+     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+     admit: &mut impl FnMut(usize) -> std::result::Result<(), E>,
+ ) -> std::result::Result<String, E> {
+@@ -214,6 +231,7 @@
+                     .saturating_add(encoded_len)
+                     .saturating_add(close_end - close.start()),
+             )?;
++            let encoded_start = out.len();
+             for (index, character) in sanitized.chars().enumerate() {
+                 checkpoint_loop(index, checkpoint)?;
+                 if !crate::xml::is_xml_1_0_char(character) {
+@@ -226,6 +244,7 @@
+                     _ => out.push(character),
+                 }
+             }
++            if let Some(observe) = observe { observe(&svg[content_start..close.start()], &out[encoded_start..]); }
+         }
+         admit(out.len().saturating_add(close_end - close.start()))?;
+         out.push_str(&svg[close.start()..close_end]);
+--- a/crates/merman-render/src/svg/parity/mindmap/render.rs
++++ b/crates/merman-render/src/svg/parity/mindmap/render.rs
+@@ -328,6 +328,68 @@
+         }
+     }
+     Ok(present)
++}
++
++// Receipts cover the supported classic subset. The semantic renderer and typed terminal
++// palette have already been prepared; raw Mermaid directives are never interpreted here.
++fn selected_classic_rows(
++    model: &merman_model::families::mindmap::MindmapDiagramRenderModel,
++    config: &merman_model::presentation::PresentationConfig,
++    palette: &crate::mindmap::MindmapNodePalettePlan,
++    options: &SvgExecution<'_>,
++) -> Result<Option<Vec<crate::model::mindmap_witness::NodePaint>>> {
++    use merman_markup::theme_color::ThemeColor;
++    let binding = palette.css_binding();
++    let allowed = |p: &str| match p {
++        "theme" => true,
++        "fontFamily" | "themeVariables.fontFamily" => config.get_str(p) == Some("sans-serif"),
++        "themeVariables.cScaleLabel3" => config.get_str(p).is_some_and(|v| v.len()==7 && v.starts_with('#') && v[1..].bytes().all(|b| b.is_ascii_hexdigit())),
++        // The AllDoc site explicitly installs these policy and HTML layout properties.
++        "startOnLoad" => config.as_value()[p] == false,
++        "securityLevel" => config.get_str(p) == Some("strict"),
++        "maxTextSize" => config.as_value()[p].as_u64() == Some(65536),
++        "maxEdges" => config.as_value()[p].as_u64() == Some(500),
++        "htmlLabels" | "suppressErrorRendering" => config.as_value()[p] == true,
++        "flowchart.htmlLabels" => config.as_value().pointer("/flowchart/htmlLabels").and_then(|v| v.as_bool()) == Some(true),
++        // Source overrides lose `secure` before freeze. The site/preset arrays are union-merged;
++        // their order and duplicate elimination do not affect any emitted CSS property.
++        "secure" => config.as_value()[p].as_array().is_some_and(|fields| fields.iter().all(|v|
++            matches!(v.as_str(), Some("secure" | "securityLevel" | "startOnLoad" | "maxTextSize" | "maxEdges" | "htmlLabels" | "suppressErrorRendering" | "themeCSS")))),
++        _ => false,
++    };
++    if !(1..=16).contains(&model.nodes.len()) || options.resolved_theme().is_some()
++        || !matches!(binding.theme.as_ref(), "default" | "dark") || binding.look.as_ref() != "classic"
++        || config.explicit_config_paths().any(|p| !allowed(p))
++        || config.theme_compatibility().mermaid_fields().flat_map(|f| f.surviving_assignment_paths()).any(|p| !allowed(p))
++        || !matches!(config.as_value().get("themeCSS"), None | Some(serde_json::Value::Null)) && !config.get_str("themeCSS").is_some_and(str::is_empty)
++        || (0..crate::mindmap::MINDMAP_SECTION_COUNT).any(|s| palette.css_fill_for_section(s, binding.sections.len()).is_some())
++    { return Ok(None); }
++    let opaque = |s: &str| {
++        let c = ThemeColor::parse(s).ok()?.rgba_channels();
++        (c.alpha == 1.0 && [c.red,c.green,c.blue].iter().all(|x| (0.0..=255.0).contains(x)))
++            .then(|| [c.red.round() as u8,c.green.round() as u8,c.blue.round() as u8])
++    };
++    let mut rows = Vec::with_capacity(model.nodes.len());
++    for (i,n) in model.nodes.iter().enumerate() {
++        options.checkpoint_emit()?;
++        if binding.model_look(&n.look) != "classic" || n.icon.is_some() || !n.css_styles.is_empty()
++            || palette.root_fill_for_node(i).is_some() || palette.label_fill_for_node(i).is_some()
++        { return Ok(None); }
++        let (section, glyph, shell) = match (i,n.section,n.css_classes.as_str()) {
++            (0, None | Some(-1), "mindmap-node section-root section--1") if n.shape == "mindmapCircle" || n.shape == "defaultMindmapNode" => (-1,&binding.root_label,&binding.root_fill),
++            (1..,Some(s @ 0..=2),class) if class == format!("mindmap-node section-{s}") && n.shape == "defaultMindmapNode" => {
++                let Some(slot) = binding.sections.get(s as usize + 1) else { return Ok(None); };
++                (s, &slot.label, &slot.fill)
++            }
++            _ => return Ok(None),
++        };
++        let (Some(a),Some(b)) = (opaque(glyph),opaque(shell)) else { return Ok(None); };
++        // AndroidSVG scales HSL components by 256, and native conversion uses 255.
++        // Keep a two-code margin around channel rounding before recognizing distinct paints.
++        if !a.into_iter().zip(b).any(|(glyph,shell)| glyph.abs_diff(shell) > 2) { return Ok(None); }
++        rows.push(crate::model::mindmap_witness::NodePaint { ordinal:i, section, glyph:glyph.clone() });
++    }
++    Ok(Some(rows))
+ }
+ 
+ fn mindmap_css(
+@@ -889,6 +951,7 @@
+     let mut node_palette_receipt = node_palette.begin_terminal_receipt();
+     out.push_str("<style>");
+     out.checkpoint()?;
++    let style_start = out.len();
+     let typography_css_emitted = mindmap_css(
+         &mut super::super::output::XmlTextOutput::new(&mut out),
+         diagram_id,
+@@ -921,6 +984,7 @@
+         out.checkpoint()?;
+         node_palette.record_label_css(&mut node_palette_receipt, index, fill);
+     }
++    let style_end = out.len();
+     out.push_str("</style>");
+     out.checkpoint()?;
+     let mindmap_theme = binding.theme.as_ref();
+@@ -928,7 +992,13 @@
+         use_gradient || matches!(mindmap_theme, "redux" | "redux-dark" | "neutral");
+     let neo_branch_uses_node_border =
+         !use_gradient && matches!(mindmap_theme, "redux" | "redux-dark");
+-    out.push_str(&mindmap_gradient_defs(diagram_id.semantic_str(), binding));
++    let gradient = mindmap_gradient_defs(diagram_id.semantic_str(), binding);
++    let witness = options.family.session().mindmap_selection();
++    let pending = if witness.is_some() {
++        selected_classic_rows(model, config, node_palette, options)?.and_then(|rows|
++            crate::model::mindmap_witness::MindmapSelectionWitness::prepare_writer(&out.as_str()[style_start..style_end], (!gradient.is_empty()).then_some(gradient.as_str()), rows))
++    } else { None };
++    out.push_str(&gradient);
+     out.push_str("<g>");
+     out.checkpoint()?;
+ 
+@@ -1566,6 +1636,7 @@
+             message: "Mindmap Node palette terminal receipt could not be sealed".to_string(),
+         });
+     }
++    if let Some(witness) = witness { witness.terminal_completed(pending); }
+     Ok(rooted_svg)
+ }
+ 

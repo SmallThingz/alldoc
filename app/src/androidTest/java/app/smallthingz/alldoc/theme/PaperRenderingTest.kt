@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PaperRenderingTest {
-    @Test fun rasterGrainPreservesPhotosSourceAndDeterministicRendering() {
+    @Test fun unknownRasterKeepsAuthoredPaperAndPhotoEvenWithGrainEnabled() {
         val pixels = IntArray(128 * 69) { index ->
             val x = index % 128
             if (x < 64) -1 else {
@@ -22,20 +22,20 @@ class PaperRenderingTest {
             }
         }
         val source = Bitmap.createBitmap(pixels, 128, 69, Bitmap.Config.ARGB_8888)
-        val settings = ThemeSettings(ReadingMode.SEPIA, paperRoughness = 100)
-        val first = BitmapTheme.apply(source, settings, CancellationSignal())
-        val second = BitmapTheme.apply(source, settings, CancellationSignal())
+        val generation = source.generationId
         try {
-            val varied = HashSet<Int>()
-            for (y in 0 until 69) for (x in 0 until 128) {
-                val index = y * 128 + x
-                assertEquals(pixels[index], source.getPixel(x, y))
-                assertEquals(first.getPixel(x, y), second.getPixel(x, y))
-                if (x >= 64) assertEquals("Photographs stay unchanged", pixels[index], first.getPixel(x, y))
-                else varied += first.getPixel(x, y)
+            for (mode in ReadingMode.entries) for (policy in ImageTreatment.entries) {
+                val settings = ThemeSettings(mode, policy, paperRoughness = 100, paper = true, tint = true)
+                val output = BitmapTheme.apply(source, settings, CancellationSignal())
+                try {
+                    assertSame("$mode $policy", source, output)
+                    assertEquals(generation, source.generationId)
+                    val actual = IntArray(pixels.size)
+                    output.getPixels(actual, 0, 128, 0, 0, 128, 69)
+                    assertArrayEquals(pixels, actual)
+                } finally { if (output !== source) output.recycle() }
             }
-            assertTrue(varied.size >= 16)
-        } finally { first.recycle(); second.recycle(); source.recycle() }
+        } finally { source.recycle() }
     }
 
     @Test fun semanticPaperUsesSameGrainWithoutChangingTextOrPagination() {

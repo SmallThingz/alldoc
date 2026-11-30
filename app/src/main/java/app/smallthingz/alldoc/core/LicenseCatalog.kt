@@ -4,7 +4,22 @@ internal data class LicenseNotice(val title: String, val text: String)
 internal data class LicenseEntry(val id: String, val name: String, val version: String, val notices: List<LicenseNotice>) {
     val summary: String get() = (listOf(version) + notices.map { it.title }.distinct())
         .filter { it.isNotBlank() }.joinToString(" · ")
+
+    // Only shorten this bundled declaration for rows; retain the original title for search and details.
+    val displaySummary: String get() = (listOf(version) + notices.map { notice ->
+        when (notice.title) {
+            "The Apache Software License, Version 2.0 - http://www.apache.org/licenses/LICENSE-2.0.txt" -> "Apache License 2.0"
+            else -> notice.title
+        }
+    }.distinct()).filter { it.isNotBlank() }.joinToString(" · ")
 }
+
+// Collector boundaries keep prerelease hyphens out of the license filename.
+private val nativeLicenseFile = Regex(
+    "^(.+?)-(\\d+\\.\\d+\\.\\d+[0-9A-Za-z.+-]*?)-" +
+        "((?:LICENSES?|THIRD_PARTY_(?:LICENSES|NOTICES)|src_xml_dom_LICENSE|mhchem-LICENSE|KaTeX-LICENSE)(?:[-_.].*)?)$"
+)
+private val fallbackNativeFile = Regex("^(.+?)-(\\d+\\.\\d+[^-]*)-(.+)$")
 
 /** Index the bundled notices; their complete license and attribution text stays available offline. */
 internal fun licenseCatalog(assets: Map<String, String>): List<LicenseEntry> {
@@ -18,7 +33,7 @@ internal fun licenseCatalog(assets: Map<String, String>): List<LicenseEntry> {
     }
     fun native(source: String, text: String) {
         val file = source.substringAfterLast('/').removePrefix("doc-")
-        val crate = Regex("^(.+?)-(\\d+\\.\\d+[^-]*)-(.+)$").matchEntire(file)
+        val crate = nativeLicenseFile.matchEntire(file) ?: fallbackNativeFile.matchEntire(file)
         val name = crate?.groupValues?.get(1) ?: when {
             file.startsWith("storytold-deckcraft-") -> "DeckCraft"
             file.startsWith("storytold-gridcraft-") -> "GridCraft"
@@ -60,28 +75,43 @@ internal fun licenseCatalog(assets: Map<String, String>): List<LicenseEntry> {
         }
         "application-notices.txt" -> {
             val blocks = text.split(Regex("(?m)^={72}\\r?$"))
-            val inventory = Regex("(?m)^([^\\s:]+:[^\\s:]+:[^\\s]+) — ([^\\r\\n]+)$")
-                .findAll(blocks.first()).associate { it.groupValues[1] to it.groupValues[2] }
-            add("application", "Application dependencies", "", "Inventory", blocks.first())
-            for (block in blocks.drop(1)) {
-                val source = block.lineSequence().firstOrNull { it.startsWith("Sources: ") }?.removePrefix("Sources: ").orEmpty()
-                val body = block.lineSequence().dropWhile { it.isBlank() || it.startsWith("Notice SHA-256:") || it.startsWith("Sources:") }.joinToString("\n")
-                val coordinates = source.split(", ").map { it.substringBefore('!') }.filter { it in inventory }.distinct()
-                if (coordinates.isEmpty()) add("application", "Application dependencies", "", "Notices", block)
-                for (coordinate in coordinates) {
-                    val parts = coordinate.split(':')
-                    add(coordinate, parts[1], parts[2], inventory.getValue(coordinate), body)
-                }
-            }
-            // Some declared dependencies share a generic upstream notice rather than an archive-local one.
-            for ((coordinate, license) in inventory) if (coordinate !in entries) {
+            // Current resolved inventories bind each artifact's notice hashes to embedded text.
+            val embeddedHeading = Regex("^Embedded license/notice SHA-256 ([a-f0-9]{64})$")
+            val embedded = blocks.zipWithNext().mapNotNull { (heading, body) ->
+                embeddedHeading.matchEntire(heading.trim())?.groupValues?.get(1)?.let { it to body }
+            }.toMap()
+            val resolved = Regex("(?m)^([^\\s:]+:[^\\s:]+:[^\\s]+)\\r?\\n((?:  [^\\r\\n]*\\r?\\n?)+)")
+            val noticeHash = Regex("(?m)^  Notice: .* \\[([a-f0-9]{64})\\]$")
+            for (dependency in resolved.findAll(blocks.first())) {
+                val coordinate = dependency.groupValues[1]
+                val details = dependency.groupValues[2]
+                // Constraints and metadata aliases remain attributable in the complete inventory.
+                if (details.lineSequence().none { it.startsWith("  Artifact: ") || it.startsWith("  Notice: ") }) continue
                 val parts = coordinate.split(':')
-                add(coordinate, parts[1], parts[2], license, "$coordinate — $license\n\nSee Application dependencies for the bundled upstream notices.")
+                val license = details.lineSequence().firstOrNull { it.startsWith("  Declared license: ") }
+                    ?.removePrefix("  Declared license: ") ?: "Notices"
+                val notices = noticeHash.findAll(details).mapNotNull { embedded[it.groupValues[1]] }.toList()
+                if (notices.isEmpty()) add(coordinate, parts[1], parts[2], license, "$coordinate\n$details")
+                else notices.forEach { add(coordinate, parts[1], parts[2], license, it) }
             }
+            add("application", "Application dependencies", "", "Inventory", blocks.first())
+            // Keep every legal/provenance body, including unreferenced or unresolved notices.
+            // Embedded hash delimiters index those bodies; they are not separate legal notices.
+            blocks.drop(1).filterNot { embeddedHeading.matches(it.trim()) }
+                .forEach { add("application", "Application dependencies", "", "Notices", it) }
+
         }
+        "fonts/catalog/carlito-OFL.txt" -> add("font-catalog:carlito", "Carlito downloadable font catalog",
+            "1.104", "SIL Open Font License 1.1", text)
+        "fonts/catalog/liberation-sans-OFL.txt" -> add("font-catalog:liberation-sans", "Liberation Sans, Serif and Mono downloadable font catalog",
+            "2.1.5", "SIL Open Font License 1.1", text)
+        "octicons-license.txt" -> add("octicons", "GitHub Octicons", "", "MIT", text)
         "reverb-noise-license.txt" -> add("reverb-noise", "Reverb noise texture", "", "GPL-3.0", text)
         "alldoc-notices.txt" -> add("alldoc", "AllDoc", "", "License and notices", text)
-        else -> add(asset, asset.removeSuffix(".txt").replace('-', ' '), "", "Notices", text)
+        "native-ui-notices.txt" -> add("native-ui", "Native UI",
+            Regex("^smallthingz\\.ui ([^\\r\\n]+)").find(text)?.groupValues?.get(1).orEmpty(),
+            "Apache-2.0", text)
+        else -> add(asset, asset.substringAfterLast('/').removePrefix("closure-").removeSuffix(".txt").replace('-', ' '), "", "Notices", text)
     }
     return entries.values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 }

@@ -17,7 +17,7 @@ def assemble():
     source = (ROOT / "app/src/main/java/app/smallthingz/alldoc/core/DocumentFormats.kt").read_text()
     expected = Counter(ext for group in re.findall(r'format\("[^"\n]+", "([^"\n]+)"', source) for ext in group.split())
     entries = []
-    for group in ("office", "text"):
+    for group in ("office", "text", "diagrams"):
         manifest = json.loads((ROOT / f"scripts/fixtures/examples-{group}.json").read_text())
         if manifest.get("version") != 1:
             raise ValueError(f"Invalid {group} manifest version")

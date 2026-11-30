@@ -28,7 +28,12 @@ class CapabilityOwnershipTest {
 
     @Test fun cancelAfterPublicationBeforeDeliveryDeletesOutput() {
         withSource { model, request, directory, source ->
-            instrumentation.runOnMainSync { model.start(request) }
+            instrumentation.runOnMainSync {
+                assertTrue(model.start(request))
+                assertTrue(model.uiState.value.running)
+                assertNull(model.uiState.value.result)
+                assertFalse(model.start(request))
+            }
             await {
                 var ready = false
                 instrumentation.runOnMainSync { ready = model.result is CapabilityOutcome.Success }
@@ -47,7 +52,13 @@ class CapabilityOwnershipTest {
                 instrumentation.runOnMainSync { ready = model.result is CapabilityOutcome.Success }
                 ready
             }
-            instrumentation.runOnMainSync { assertTrue(model.takeResult()); model.rejectResult() }
+            instrumentation.runOnMainSync {
+                assertFalse(model.uiState.value.running)
+                assertTrue(model.uiState.value.result is CapabilityOutcome.Success)
+                assertTrue(model.takeResult())
+                assertFalse("A retained result can only be delivered once", model.takeResult())
+                model.rejectResult()
+            }
             await { outputs(directory, source).isEmpty() }
         }
     }

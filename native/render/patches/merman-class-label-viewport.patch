@@ -1,0 +1,129 @@
+--- a/crates/merman/src/render/prepared.rs
++++ b/crates/merman/src/render/prepared.rs
+@@ -72,6 +72,16 @@
+         }
+     }
+ 
++    /// Borrows the class-node owners and the renderer’s visible member strings.
++    #[cfg(feature = "diagram-class")]
++    pub fn class_model(&self) -> Option<&merman_model::families::class::ClassDiagram> {
++        use merman_model::presentation::RenderSemanticModel;
++        match self.state.parsed.model() {
++            RenderSemanticModel::Class(model) => Some(model),
++            _ => None,
++        }
++    }
++
+     /// Borrows the original participant order and indexed signals of a built-in Sequence diagram.
+     #[cfg(feature = "diagram-sequence")]
+     pub fn sequence_model(&self) -> Option<&merman_model::families::sequence::SequenceDiagramModel> {
+--- a/crates/merman-render/src/svg/parity.rs
++++ b/crates/merman-render/src/svg/parity.rs
+@@ -306,6 +306,32 @@
+ };
+ use output::{BoundedSvgOutput, SvgOutput};
+ use path_bounds::{svg_path_bounds_from_d, svg_path_length_from_d};
++
++/// Hull of the absolute line and cubic controls emitted by ordinary class shells.
++/// Bounds both visible geometry and the raw coordinates read by the rasterizer.
++pub fn emitted_class_path_control_bounds(path: &str) -> Option<[f64; 4]> {
++    use svgtypes::PathSegment;
++    let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
++    let mut include = |x: f64, y: f64| {
++        if !x.is_finite() || !y.is_finite() { return None; }
++        bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
++        Some(())
++    };
++    for segment in svgtypes::PathParser::from(path) {
++        match segment.ok()? {
++            PathSegment::MoveTo { abs: true, x, y } | PathSegment::LineTo { abs: true, x, y } => include(x, y)?,
++            PathSegment::CurveTo { abs: true, x1, y1, x2, y2, x, y } => {
++                include(x1, y1)?;
++                include(x2, y2)?;
++                include(x, y)?;
++            }
++            PathSegment::ClosePath { abs: true } => {}
++            _ => return None,
++        }
++    }
++    bounds[0].is_finite().then_some(bounds)
++}
++
+ #[cfg(feature = "diagram-mindmap")]
+ pub(crate) fn mindmap_cloud_rendered_bbox_size_px(w: f64, h: f64) -> Option<(f64, f64)> {
+     mindmap::mindmap_cloud_rendered_bbox_size_px(w, h)
+--- a/crates/merman-render/src/svg.rs
++++ b/crates/merman-render/src/svg.rs
+@@ -108,5 +108,14 @@
+     -> crate::Result<Vec<CapturedPaintFrame>> {
+     let execution = SvgPostprocessExecution::new(session);
+     pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
+-    fallback::captured_paint_frames(svg, execution)
++    fallback::captured_paint_frames(svg, execution, false)
+ }
++
++/// Class-node candidates can live inside a clipped foreign-object viewport. The
++/// consumer checks the exact local clipping bounds before exposing any candidate.
++pub fn class_paint_frame_candidates(svg: &str, session: &crate::environment::RenderSession)
++    -> crate::Result<Vec<CapturedPaintFrame>> {
++    let execution = SvgPostprocessExecution::new(session);
++    pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
++    fallback::captured_paint_frames(svg, execution, true)
++}
+--- a/crates/merman-render/src/svg/fallback.rs
++++ b/crates/merman-render/src/svg/fallback.rs
+@@ -3513,13 +3513,13 @@
+ }
+ pub(crate) fn captured_visible_paint_ranges(svg:&str,execution:SvgPostprocessExecution<'_>,
+     validation_only_depth:Option<usize>)->crate::Result<Vec<usize>>{
+-    direct_text::inspect_visible_paint(svg,execution,None,validation_only_depth)
++    direct_text::inspect_visible_paint(svg,execution,None,validation_only_depth,false)
+ }
+ 
+-pub(crate) fn captured_paint_frames(svg: &str, execution: SvgPostprocessExecution<'_>)
++pub(crate) fn captured_paint_frames(svg: &str, execution: SvgPostprocessExecution<'_>, clipped_class_candidate: bool)
+     -> crate::Result<Vec<super::CapturedPaintFrame>> {
+     let mut frames = Vec::new();
+-    direct_text::inspect_visible_paint(svg, execution, Some(&mut frames), None)?;
++    direct_text::inspect_visible_paint(svg, execution, Some(&mut frames), None, clipped_class_candidate)?;
+     frames.sort_by_key(|frame| (frame.occurrence_offset, frame.group_offset));
+     Ok(frames)
+ }
+--- a/crates/merman-render/src/svg/fallback/direct_text.rs
++++ b/crates/merman-render/src/svg/fallback/direct_text.rs
+@@ -370,7 +370,7 @@
+ // Use the same visible occurrence and final cascade as the path verifier. Only
+ // admitted group, viewport and use transforms enter the root coordinate system.
+ fn local_selection_matrix(state: &State<'_>, node: Node<'_, '_>, style: &ResolvedStyle,
+-    execution: SvgPostprocessExecution<'_>) -> Result<Option<Affine>> {
++    clipped_class_candidate: bool, execution: SvgPostprocessExecution<'_>) -> Result<Option<Affine>> {
+     if !matches!(node.tag_name().name(), "svg" | "g" | "use") { return Ok(None); }
+     let opening=state.opening(node,execution)?;
+     let Some(mut matrix)=Affine::from_tag(opening,&mut ||execution.checkpoint())? else{return Ok(None)};
+@@ -389,7 +389,7 @@
+     if node.has_tag_name("svg") && node!=node.document().root_element() {
+         if !["width","height"].iter().all(|key|node.attribute(*key).and_then(|v|v.parse::<f64>().ok())
+             .is_some_and(|v|v.is_finite() && v>0.0)) {return Ok(None);}
+-        if matrix!=Affine::default() || !style.paint.iter().any(|(p,v)|p=="overflow" && v.as_ref()=="visible") {
++        if matrix!=Affine::default() || !style.paint.iter().any(|(p,v)|p=="overflow" && (v.as_ref()=="visible" || clipped_class_candidate && v.as_ref()=="hidden")) {
+             return Ok(None);
+         }
+         // Generated nested viewports have absolute dimensions. An unresolved
+@@ -401,7 +401,7 @@
+ }
+ 
+ pub(super) fn inspect_visible_paint(svg:&str,execution:SvgPostprocessExecution<'_>,
+-    mut frames: Option<&mut Vec<crate::svg::CapturedPaintFrame>>, validation_only_depth:Option<usize>) -> Result<Vec<usize>> {
++    mut frames: Option<&mut Vec<crate::svg::CapturedPaintFrame>>, validation_only_depth:Option<usize>, clipped_class_candidate:bool) -> Result<Vec<usize>> {
+     let doc=Document::parse(svg).map_err(|_|failure("Invalid captured SVG visibility input"))?;
+     let cascade=CascadeIndex::new(svg,&mut||execution.checkpoint(),&mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum)))?;
+     if let Some(depth) = validation_only_depth
+@@ -463,7 +463,7 @@
+                 && doc.root_element().attribute("aria-roledescription") == Some("timeline");
+             context.descend(&style, timeline_brightness);
+             if frames.is_some() && let Some(parent)=matrix {
+-                matrix=local_selection_matrix(&state,ancestor,&style,execution)?.and_then(|local|parent.then_local(local));
++                matrix=local_selection_matrix(&state,ancestor,&style,clipped_class_candidate,execution)?.and_then(|local|parent.then_local(local));
+             }
+         }
+         if !context.visible(){continue;}

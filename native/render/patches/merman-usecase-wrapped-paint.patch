@@ -1,0 +1,79 @@
+--- a/crates/merman-render/src/text/html_wrap.rs
++++ b/crates/merman-render/src/text/html_wrap.rs
+@@ -76,6 +76,8 @@
+             ..Self::default()
+         }
+     }
++
++    pub(crate) fn as_str(&self) -> &str { &self.text }
+ 
+     pub(crate) fn is_empty(&self) -> bool {
+         self.text.is_empty()
+--- a/crates/merman-render/src/svg/fallback/html.rs
++++ b/crates/merman-render/src/svg/fallback/html.rs
+@@ -43,6 +43,8 @@
+ }
+ 
+ impl NormalizedFallbackText {
++    pub(super) fn source_text(&self) -> &str { self.source.as_str() }
++
+     pub(super) fn is_empty(&self) -> bool {
+         self.source.is_empty()
+     }
+--- a/crates/merman-render/src/text/measure.rs
++++ b/crates/merman-render/src/text/measure.rs
+@@ -43,6 +43,10 @@
+     /// Record placements for one emitted label atomically. An error retains none of its rows.
+     fn record_prepared_svg_text(&self, _placements: &[(&std::sync::Arc<super::PreparedSvgText>, f64, f64)])
+         -> Result<(),crate::environment::HostTextMeasurementError> { Ok(()) }
++    /// Optional source spans for one atomic, already-emitted wrapped placement group.
++    fn record_wrapped_svg_text(&self, placements: &[(&std::sync::Arc<super::PreparedSvgText>, f64, f64)],
++        _source: &str, _span_at: &dyn Fn(usize) -> (std::ops::Range<usize>, bool))
++        -> Result<(), crate::environment::HostTextMeasurementError> { self.record_prepared_svg_text(placements) }
+     /// Optional operation-owned final-line paint. A returned object supplies both
+     /// final bounds and paths; errors are terminal at the consuming SVG boundary.
+     fn prepare_svg_text(&self, _text: &str, _style: &TextStyle)
+--- a/crates/merman-render/src/environment.rs
++++ b/crates/merman-render/src/environment.rs
+@@ -815,6 +815,10 @@
+     /// Record placements for one emitted label atomically. An error retains none of its rows.
+     fn record_prepared_svg_text(&self, _placements: &[(&Arc<crate::text::PreparedSvgText>, f64, f64)])
+         -> Result<(),HostTextMeasurementError> { Ok(()) }
++    /// Optional source spans for one atomic, already-emitted wrapped placement group.
++    fn record_wrapped_svg_text(&self, placements: &[(&Arc<crate::text::PreparedSvgText>, f64, f64)],
++        _source: &str, _span_at: &dyn Fn(usize) -> (std::ops::Range<usize>, bool))
++        -> Result<(), HostTextMeasurementError> { self.record_prepared_svg_text(placements) }
+     /// Prepare exact final-line geometry and paint from this operation's immutable
+     /// font selection. This hook has no heuristic fallback.
+     fn prepare_svg_text_with_control(&self, _text: &str, _style: &TextStyle,
+@@ -1170,6 +1174,15 @@
+         Ok(height)
+     }
+ 
++    fn record_wrapped_svg_text(&self, placements: &[(&Arc<crate::text::PreparedSvgText>, f64, f64)],
++        source: &str, span_at: &dyn Fn(usize) -> (std::ops::Range<usize>, bool))
++        -> Result<(), HostTextMeasurementError> {
++        self.work_meter.control().checkpoint().map_err(|error|HostTextMeasurementError::new(error.to_string()))?;
++        match &self.policy.routes[TextMeasurementPhase::SvgBBox.index()] {
++            TextMeasurementRouteConfig::Profile(_) => Ok(()),
++            TextMeasurementRouteConfig::Host { backend, .. } => backend.record_wrapped_svg_text(placements,source,span_at),
++        }
++    }
+     fn record_prepared_svg_text(&self, placements: &[(&Arc<crate::text::PreparedSvgText>, f64, f64)])
+         -> Result<(),HostTextMeasurementError> {
+         self.work_meter.control().checkpoint().map_err(|error|HostTextMeasurementError::new(error.to_string()))?;
+--- a/crates/merman-render/src/svg/fallback.rs
++++ b/crates/merman-render/src/svg/fallback.rs
+@@ -690,7 +690,11 @@
+                     }
+                     // Commit the placements together only after every row has valid paths.
+                     if valid && !placements.is_empty()
+-                        && let Err(error) = text_measurer.record_prepared_svg_text(&placements)
++                        && let Err(error) = if placements.len() > 1 && placements.len() == lines.len() {
++                            text_measurer.record_wrapped_svg_text(&placements, normalized.source_text(), &|i| {
++                                (lines[i].source_range.clone(), lines[i].selected_hyphen)
++                            })
++                        } else { text_measurer.record_prepared_svg_text(&placements) }
+                     {
+                         invalid_geometry(error.message())?;
+                         valid = false;

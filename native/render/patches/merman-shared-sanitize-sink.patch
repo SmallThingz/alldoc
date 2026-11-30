@@ -1,0 +1,460 @@
+diff --git a/crates/merman-render/src/html.rs b/crates/merman-render/src/html.rs
+--- a/crates/merman-render/src/html.rs
++++ b/crates/merman-render/src/html.rs
+@@ -7,9 +7,10 @@
+ 
+ use crate::resources::{OperationWorkError, OperationWorkMeter, ResourceLimitPhase};
+ 
+-#[derive(Debug, Clone)]
++#[derive(Debug, Clone, PartialEq, Eq)]
+ pub(crate) enum HtmlOutputError {
+     Limit { attempted: usize },
++    IconParseInputLimit { max_bytes: usize },
+     Allocation,
+     Operation(OperationWorkError),
+ }
+@@ -20,6 +21,7 @@
+     work_meter: &'a OperationWorkMeter,
+     parse_work: &'a Cell<usize>,
+     phase: OperationPhase,
++    icon_input_ceiling: Option<usize>,
+ }
+ 
+ impl<'a> HtmlSanitizeSink<'a> {
+@@ -34,6 +36,22 @@
+             work_meter,
+             parse_work,
+             phase,
++            icon_input_ceiling: None,
++        }
++    }
++
++    pub(crate) const fn for_icon(
++        max_output_bytes: usize,
++        max_parse_input_bytes: usize,
++        work_meter: &'a OperationWorkMeter,
++        parse_work: &'a Cell<usize>,
++    ) -> Self {
++        Self {
++            max: max_output_bytes,
++            work_meter,
++            parse_work,
++            phase: OperationPhase::Emit,
++            icon_input_ceiling: Some(max_parse_input_bytes),
+         }
+     }
+ 
+@@ -76,14 +94,26 @@
+         retained_bytes: usize,
+     ) -> Result<(), Self::Error> {
+         const BYTES_PER_WORK_UNIT: usize = 256;
+-        if nodes == 0 {
+-            self.parse_work.set(0);
+-        }
+-        // Charge the parser's input, nodes, and transient storage before tree growth. Temporary
++        let node_work = if let Some(max_bytes) = self.icon_input_ceiling {
++            self.checkpoint()?;
++            if input_bytes > max_bytes {
++                return Err(HtmlOutputError::IconParseInputLimit { max_bytes });
++            }
++            if nodes == 0 && retained_bytes == 0 {
++                self.parse_work.set(0);
++            }
++            // The icon ledger charges tree construction and policy visits separately.
++            nodes.checked_mul(2)
++        } else {
++            if nodes == 0 {
++                self.parse_work.set(0);
++            }
++            Some(nodes)
++        };
++        // Charge parser input, nodes, and transient storage before tree growth. Temporary
+         // tree storage does not belong to the final prepared-artifact retained-byte ledger.
+-        let work = input_bytes
+-            .div_ceil(BYTES_PER_WORK_UNIT)
+-            .checked_add(nodes)
++        let work = node_work
++            .and_then(|work| work.checked_add(input_bytes.div_ceil(BYTES_PER_WORK_UNIT)))
+             .and_then(|work| work.checked_add(retained_bytes.div_ceil(BYTES_PER_WORK_UNIT)))
+             .ok_or_else(|| HtmlOutputError::Operation(self.work_meter.arithmetic_overflow()))?;
+         let additional = work.saturating_sub(self.parse_work.get());
+@@ -106,10 +136,14 @@
+     }
+ 
+     fn output_buffer(&self, input_len: usize) -> Result<Vec<u8>, Self::Error> {
+-        self.checked_len(0, input_len)?;
++        let capacity = if self.icon_input_ceiling.is_some() {
++            input_len.min(self.max)
++        } else {
++            self.checked_len(0, input_len)?
++        };
+         let mut output = Vec::new();
+         output
+-            .try_reserve_exact(input_len)
++            .try_reserve_exact(capacity)
+             .map_err(|_| HtmlOutputError::Allocation)?;
+         Ok(output)
+     }
+@@ -437,6 +471,39 @@
+     }
+ 
+     #[test]
++    fn renderer_sink_preserves_distinct_icon_and_label_limits() {
++        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
++        let icon_meter = OperationWorkMeter::new(policy);
++        let label_meter = OperationWorkMeter::new(policy);
++        let icon_work = Cell::new(0);
++        let label_work = Cell::new(0);
++        let icon = HtmlSanitizeSink::for_icon(4, 256, &icon_meter, &icon_work);
++        let label = HtmlSanitizeSink::new(4, &label_meter, &label_work, OperationPhase::Emit);
++        icon.check_parse_storage(256, 3, 256).unwrap();
++        label.check_parse_storage(256, 3, 256).unwrap();
++        assert_eq!(icon_meter.used(), 8);
++        assert_eq!(label_meter.used(), 5);
++        assert_eq!(
++            icon.check_parse_storage(257, 0, 0),
++            Err(HtmlOutputError::IconParseInputLimit { max_bytes: 256 }),
++        );
++        assert_eq!(icon_meter.used(), 8);
++        label.check_parse_storage(257, 0, 0).unwrap();
++        assert_eq!(label_meter.used(), 7);
++        assert_eq!(
++            label.output_buffer(5),
++            Err(HtmlOutputError::Limit { attempted: 5 }),
++        );
++        let mut buffer = icon.output_buffer(5).unwrap();
++        icon.push_output_chunk(&mut buffer, b"abcd").unwrap();
++        assert_eq!(
++            icon.push_output_chunk(&mut buffer, b"e"),
++            Err(HtmlOutputError::Limit { attempted: 5 }),
++        );
++        assert_eq!(buffer, b"abcd");
++    }
++
++    #[test]
+     fn local_output_limit_maps_to_existing_svg_terminal() {
+         let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+             .with_limit(ResourceLimitId::MaxSvgBytes, 1)
+diff --git a/crates/merman-render/src/svg/icon_registry/render.rs b/crates/merman-render/src/svg/icon_registry/render.rs
+--- a/crates/merman-render/src/svg/icon_registry/render.rs
++++ b/crates/merman-render/src/svg/icon_registry/render.rs
+@@ -1,8 +1,9 @@
+ use super::ingest::ResolvedIcon;
+ use super::xml::ValidatedIconBody;
+ use super::{IconCurrentColorUse, IconRenderRequest, RenderedIcon};
++use crate::html::{HtmlOutputError, HtmlSanitizeSink};
+ use crate::svg::pipeline::validate_well_formed_svg_with_controls;
+-use merman_markup::sanitize::{SanitizeFailure, SanitizeOutputSink};
++use merman_markup::sanitize::SanitizeFailure;
+ use merman_model::OperationPhase;
+ use quick_xml::XmlVersion;
+ use quick_xml::events::{BytesStart, Event};
+@@ -18,126 +19,6 @@
+     r#" xmlns="http://www.w3.org/1998/Math/MathML""#.len()
+         + r#" xmlns:xlink="http://www.w3.org/1999/xlink""#.len()
+         + r#" rel="noopener""#.len();
+-
+-#[derive(Debug, Clone, PartialEq, Eq)]
+-enum BoundedSanitizeError {
+-    OutputLimitExceeded { max_bytes: usize },
+-    ParseInputLimitExceeded { max_bytes: usize },
+-    AllocationFailed,
+-    Control(crate::resources::OperationWorkError),
+-}
+-
+-#[derive(Debug)]
+-struct BoundedSanitizeSink<'a> {
+-    max_output_bytes: usize,
+-    max_parse_input_bytes: usize,
+-    parse_work: Cell<usize>,
+-    work_meter: &'a crate::resources::OperationWorkMeter,
+-}
+-
+-impl<'a> BoundedSanitizeSink<'a> {
+-    const fn new(
+-        max_output_bytes: usize,
+-        max_parse_input_bytes: usize,
+-        work_meter: &'a crate::resources::OperationWorkMeter,
+-    ) -> Self {
+-        Self {
+-            max_output_bytes,
+-            max_parse_input_bytes,
+-            parse_work: Cell::new(0),
+-            work_meter,
+-        }
+-    }
+-
+-    const fn output_limit_error(&self) -> BoundedSanitizeError {
+-        BoundedSanitizeError::OutputLimitExceeded {
+-            max_bytes: self.max_output_bytes,
+-        }
+-    }
+-}
+-
+-impl SanitizeOutputSink for BoundedSanitizeSink<'_> {
+-    type Error = BoundedSanitizeError;
+-
+-    fn checkpoint(&self) -> Result<(), Self::Error> {
+-        self.work_meter
+-            .checkpoint(OperationPhase::Emit)
+-            .map_err(BoundedSanitizeError::Control)
+-    }
+-
+-    fn charge_parse_work(&self, additional: usize) -> Result<(), Self::Error> {
+-        self.work_meter
+-            .charge_emit_work(additional)
+-            .map_err(BoundedSanitizeError::Control)
+-    }
+-
+-    fn check_parse_storage(
+-        &self,
+-        input_bytes: usize,
+-        nodes: usize,
+-        retained_bytes: usize,
+-    ) -> Result<(), Self::Error> {
+-        self.checkpoint()?;
+-        if input_bytes > self.max_parse_input_bytes {
+-            return Err(BoundedSanitizeError::ParseInputLimitExceeded {
+-                max_bytes: self.max_parse_input_bytes,
+-            });
+-        }
+-        if nodes == 0 && retained_bytes == 0 {
+-            self.parse_work.set(0);
+-        }
+-        // Charge tokenizer input, tree construction/policy visits, and retained markup before
+-        // each parser allocation. A second Mermaid sanitization stage starts a new accounting
+-        // epoch; it still contributes to the same operation ledger.
+-        let work = nodes
+-            .checked_mul(2)
+-            .and_then(|work| work.checked_add(ceil_div(input_bytes, WORK_BYTES_PER_UNIT)))
+-            .and_then(|work| work.checked_add(ceil_div(retained_bytes, WORK_BYTES_PER_UNIT)))
+-            .ok_or_else(|| BoundedSanitizeError::Control(self.work_meter.arithmetic_overflow()))?;
+-        let additional = work.saturating_sub(self.parse_work.get());
+-        self.work_meter
+-            .charge_emit_work(additional)
+-            .map_err(BoundedSanitizeError::Control)?;
+-        self.parse_work.set(work);
+-        Ok(())
+-    }
+-
+-    fn checked_output_len(&self, current: usize, additional: usize) -> Result<usize, Self::Error> {
+-        let next = current
+-            .checked_add(additional)
+-            .ok_or_else(|| self.output_limit_error())?;
+-        if next > self.max_output_bytes {
+-            return Err(self.output_limit_error());
+-        }
+-        Ok(next)
+-    }
+-
+-    fn string_with_capacity(&self, capacity: usize) -> Result<String, Self::Error> {
+-        self.checked_output_len(0, capacity)?;
+-        let mut output = String::new();
+-        output
+-            .try_reserve_exact(capacity)
+-            .map_err(|_| BoundedSanitizeError::AllocationFailed)?;
+-        Ok(output)
+-    }
+-
+-    fn output_buffer(&self, input_len: usize) -> Result<Vec<u8>, Self::Error> {
+-        let mut output = Vec::new();
+-        output
+-            .try_reserve_exact(input_len.min(self.max_output_bytes))
+-            .map_err(|_| BoundedSanitizeError::AllocationFailed)?;
+-        Ok(output)
+-    }
+-
+-    fn push_output_chunk(&self, output: &mut Vec<u8>, chunk: &[u8]) -> Result<(), Self::Error> {
+-        self.checked_output_len(output.len(), chunk.len())?;
+-        output
+-            .try_reserve(chunk.len())
+-            .map_err(|_| BoundedSanitizeError::AllocationFailed)?;
+-        output.extend_from_slice(chunk);
+-        Ok(())
+-    }
+-}
+ 
+ pub(super) fn render_resolved_icon(
+     icon: &ResolvedIcon,
+@@ -216,18 +97,23 @@
+     let reserved_svg_bytes = projected_svg_bytes
+         .checked_add(growth_reservation.additional_bytes)
+         .ok_or_else(|| crate::Error::icon_processing("sanitizer reservation overflowed"))?;
+-    let sanitize_sink =
+-        BoundedSanitizeSink::new(reserved_svg_bytes, sanitizer_ceiling, request.work_meter);
++    let parse_work = Cell::new(0);
++    let sanitize_sink = HtmlSanitizeSink::for_icon(
++        reserved_svg_bytes,
++        sanitizer_ceiling,
++        request.work_meter,
++        &parse_work,
++    );
+     let sanitized = match merman_markup::sanitize::sanitize_xhtml_with_sink(
+         &raw_svg,
+         request.effective_config.as_config(),
+         &sanitize_sink,
+     ) {
+         Ok(sanitized) => sanitized,
+-        Err(SanitizeFailure::Output(BoundedSanitizeError::Control(error))) => {
++        Err(SanitizeFailure::Output(HtmlOutputError::Operation(error))) => {
+             return Err(error.into());
+         }
+-        Err(SanitizeFailure::Output(BoundedSanitizeError::OutputLimitExceeded { .. })) => {
++        Err(SanitizeFailure::Output(HtmlOutputError::Limit { .. })) => {
+             request
+                 .work_meter
+                 .reconcile_svg_bytes(reserved_svg_bytes, 0)?;
+@@ -249,7 +135,7 @@
+                 "icon SVG sanitizer rejected the output",
+             ));
+         }
+-        Err(SanitizeFailure::Output(BoundedSanitizeError::ParseInputLimitExceeded { .. })) => {
++        Err(SanitizeFailure::Output(HtmlOutputError::IconParseInputLimit { .. })) => {
+             request
+                 .work_meter
+                 .reconcile_svg_bytes(reserved_svg_bytes, 0)?;
+@@ -258,7 +144,7 @@
+             ));
+         }
+         Err(
+-            SanitizeFailure::Output(BoundedSanitizeError::AllocationFailed)
++            SanitizeFailure::Output(HtmlOutputError::Allocation)
+             | SanitizeFailure::InvalidUtf8Output,
+         ) => {
+             request
+@@ -790,14 +676,15 @@
+     use super::*;
+     use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
+     use crate::svg::icon_registry::{icon_id_scope_for_test, limits::IconRegistryBuildLimits};
++    use merman_markup::sanitize::SanitizeOutputSink;
+     use serde_json::json;
+     use std::sync::Arc;
+ 
+     #[derive(Debug)]
+-    struct InvalidUtf8Sink<'a>(BoundedSanitizeSink<'a>);
++    struct InvalidUtf8Sink<'a>(HtmlSanitizeSink<'a>);
+ 
+     impl SanitizeOutputSink for InvalidUtf8Sink<'_> {
+-        type Error = BoundedSanitizeError;
++        type Error = HtmlOutputError;
+ 
+         fn checked_output_len(
+             &self,
+@@ -943,42 +830,42 @@
+             merman_markup::sanitize::sanitize_xhtml_with_sink(
+                 input,
+                 config.as_config(),
+-                &BoundedSanitizeSink::new(expected.len(), 4096, &meter),
++                &HtmlSanitizeSink::for_icon(expected.len(), 4096, &meter, &Cell::new(0)),
+             )
+             .unwrap(),
+             expected
+         );
+-        assert_eq!(
++        assert!(matches!(
+             merman_markup::sanitize::sanitize_xhtml_with_sink(
+                 input,
+                 config.as_config(),
+-                &BoundedSanitizeSink::new(expected.len() - 1, 4096, &meter),
++                &HtmlSanitizeSink::for_icon(expected.len() - 1, 4096, &meter, &Cell::new(0)),
+             ),
+-            Err(SanitizeFailure::Output(
+-                BoundedSanitizeError::OutputLimitExceeded {
+-                    max_bytes: expected.len() - 1,
+-                },
+-            ))
+-        );
++            Err(SanitizeFailure::Output(HtmlOutputError::Limit { attempted }))
++                if attempted >= expected.len()
++        ));
+     }
+ 
+     #[test]
+     fn bounded_sanitizer_classifies_allocation_and_invalid_utf8_failures() {
+         let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+         assert_eq!(
+-            BoundedSanitizeSink::new(usize::MAX, 4096, &meter).string_with_capacity(usize::MAX),
+-            Err(BoundedSanitizeError::AllocationFailed)
++            HtmlSanitizeSink::for_icon(usize::MAX, 4096, &meter, &Cell::new(0))
++                .string_with_capacity(usize::MAX),
++            Err(HtmlOutputError::Allocation)
+         );
+ 
+         let config = crate::test_support::presentation_config(json!({
+             "securityLevel": "strict",
+             "htmlLabels": true
+         }));
++        let parse_work = Cell::new(0);
++        let sink = HtmlSanitizeSink::for_icon(4096, 4096, &meter, &parse_work);
+         assert_eq!(
+             merman_markup::sanitize::sanitize_xhtml_with_sink(
+                 "<b>ok</b>",
+                 config.as_config(),
+-                &InvalidUtf8Sink(BoundedSanitizeSink::new(4096, 4096, &meter)),
++                &InvalidUtf8Sink(sink),
+             ),
+             Err(SanitizeFailure::InvalidUtf8Output)
+         );
+@@ -996,10 +883,10 @@
+             merman_markup::sanitize::sanitize_xhtml_with_sink(
+                 input,
+                 config.as_config(),
+-                &BoundedSanitizeSink::new(4096, input.len() - 1, &meter),
++                &HtmlSanitizeSink::for_icon(4096, input.len() - 1, &meter, &Cell::new(0)),
+             ),
+             Err(SanitizeFailure::Output(
+-                BoundedSanitizeError::ParseInputLimitExceeded {
++                HtmlOutputError::IconParseInputLimit {
+                     max_bytes: input.len() - 1,
+                 },
+             )),
+@@ -1020,12 +907,12 @@
+         let error = merman_markup::sanitize::sanitize_xhtml_with_sink(
+             input,
+             config.as_config(),
+-            &BoundedSanitizeSink::new(4096, 4096, &meter),
++            &HtmlSanitizeSink::for_icon(4096, 4096, &meter, &Cell::new(0)),
+         )
+         .expect_err("tree growth must be charged before it is retained");
+         assert!(matches!(
+             error,
+-            SanitizeFailure::Output(BoundedSanitizeError::Control(
++            SanitizeFailure::Output(HtmlOutputError::Operation(
+                 crate::resources::OperationWorkError::ResourceLimitExceeded(_),
+             )),
+         ));
+@@ -1039,10 +926,10 @@
+         let error = merman_markup::sanitize::sanitize_xhtml_with_sink(
+             input,
+             config.as_config(),
+-            &BoundedSanitizeSink::new(4096, 4096, &meter),
++            &HtmlSanitizeSink::for_icon(4096, 4096, &meter, &Cell::new(0)),
+         )
+         .expect_err("cancellation is observed inside HTML5 parsing");
+-        let SanitizeFailure::Output(BoundedSanitizeError::Control(error)) = error else {
++        let SanitizeFailure::Output(HtmlOutputError::Operation(error)) = error else {
+             panic!("sanitizer must retain its caller-owned terminal error");
+         };
+         assert!(matches!(
+diff --git a/crates/merman-render/src/math/prepared.rs b/crates/merman-render/src/math/prepared.rs
+--- a/crates/merman-render/src/math/prepared.rs
++++ b/crates/merman-render/src/math/prepared.rs
+@@ -705,7 +705,7 @@
+                 Ok(()) => Ok(None),
+             }
+         }
+-        HtmlOutputError::Allocation => Ok(None),
++        HtmlOutputError::Allocation | HtmlOutputError::IconParseInputLimit { .. } => Ok(None),
+         HtmlOutputError::Operation(error) => Err(error),
+     }
+ }
+@@ -794,8 +794,7 @@
+                 HtmlOutputError::Limit { attempted } => HtmlOutputError::Limit {
+                     attempted: fixed_bytes.saturating_add(attempted),
+                 },
+-                HtmlOutputError::Allocation => HtmlOutputError::Allocation,
+-                HtmlOutputError::Operation(error) => HtmlOutputError::Operation(error),
++                other => other,
+             };
+             return resolve_output_error(error, retained_prefix, work_meter);
+         }

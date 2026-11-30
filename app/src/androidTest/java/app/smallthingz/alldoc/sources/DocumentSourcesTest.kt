@@ -15,9 +15,23 @@ import android.os.Process
 import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.filters.SdkSuppress
+import app.smallthingz.alldoc.engine.DiagramFontOrigin
+import app.smallthingz.alldoc.engine.DiagramFontPlan
+import app.smallthingz.alldoc.engine.DiagramFontPolicy
+import app.smallthingz.alldoc.engine.nativeDiagramSession
+import app.smallthingz.alldoc.fonts.DocumentFontFormat
+import app.smallthingz.alldoc.fonts.DocumentFontInspector
+import app.smallthingz.alldoc.fonts.DocumentFontOrigin
+import app.smallthingz.alldoc.fonts.DocumentFontSnapshot
+import app.smallthingz.alldoc.fonts.DocumentFontStore
+import app.smallthingz.alldoc.fonts.FontFaceMetadata
+import app.smallthingz.alldoc.fonts.InspectedDocumentFont
 import app.smallthingz.alldoc.engine.DocumentEngine
 import app.smallthingz.alldoc.engine.StreamingInputFixture
 import app.smallthingz.alldoc.state.CopySettings
+import app.smallthingz.alldoc.state.LibraryCatalog
+import app.smallthingz.alldoc.state.LibraryFile
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.File
@@ -62,6 +76,295 @@ class DocumentSourcesTest {
             document.finishPage(page)
             file.outputStream().use(document::writeTo)
         } finally { document.close() }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    fun indexedRecoveryChecksEachCandidateOnceAndDecodesTheVerifiedSnapshot() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = File(base.cacheDir, "indexed-recovery-${UUID.randomUUID()}").apply { check(mkdirs()) }
+        try {
+            val pdfFile = File(folder, "input.pdf").also(::writeBluePdf)
+            val pdfBytes = pdfFile.readBytes()
+            val pdfHash = MessageDigest.getInstance("SHA-256").digest(pdfBytes).hex()
+            val changed = File(folder, "changed.pdf").apply {
+                writeBytes(pdfBytes.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() })
+            }
+            val body = "# Source recovery\n\nKeep this indexed text.\n"
+            val markdown = File(folder, "readable.md").apply { writeText(body) }
+            val staleUri = Uri.parse("content://indexed-recovery/a-stale")
+            val goodUri = Uri.parse("content://indexed-recovery/b-good")
+            val textUri = Uri.parse("content://indexed-recovery/c-text")
+            val files = mapOf(staleUri to changed, goodUri to pdfFile, textUri to markdown)
+            val reads = mutableListOf<Uri>()
+            val provider = object : ContentProvider() {
+                override fun onCreate() = true
+                override fun insert(uri: Uri, values: ContentValues?): Uri? = error("Read-only fixture")
+                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
+                    error("Read-only fixture")
+                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int =
+                    error("Read-only fixture")
+                override fun getType(uri: Uri): String? = null
+                override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                    selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor? = null
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                    assertEquals("r", mode)
+                    reads.add(uri)
+                    return ParcelFileDescriptor.open(files.getValue(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+            }
+            val context = TestContext(base, folder, ContentResolver.wrap(provider))
+            LibraryCatalog(context).use { catalog ->
+                for (uri in listOf(staleUri, goodUri)) {
+                    val entry = requireNotNull(catalog.discover(LibraryFile(uri.toString(), "Recovered.pdf",
+                        "application/pdf", pdfBytes.size.toLong(), 0)))
+                    catalog.resolve(entry, pdfHash)
+                }
+                val entry = requireNotNull(catalog.discover(LibraryFile(textUri.toString(), "Readable.md",
+                    "text/markdown", markdown.length(), 0)))
+                catalog.resolve(entry, hash(body))
+                assertEquals(listOf(staleUri.toString(), goodUri.toString()), catalog.locationsForHash(pdfHash))
+            }
+            val fonts = sourceDiagramStore(context)
+            DocumentSources(context, persistedRead = { it in files }, findMediaUri = { _, _ -> null }).use { sources ->
+                val signal = CancellationSignal()
+                val snapshot = requireNotNull(sources.openRecoveredIndexedWithFonts(pdfHash, pdfBytes.size.toLong(), signal,
+                    acquireFonts = { request -> fonts.acquire { request.throwIfCanceled() } })).use { prepared ->
+                    assertEquals(listOf(staleUri, goodUri), reads)
+                    assertEquals(goodUri, prepared.sourceUri)
+                    assertEquals(pdfHash, prepared.hash)
+                    assertEquals(1, prepared.session.info.pageCount)
+                    val bitmap = prepared.session.renderPage(0, 64, ThemeSettings(ReadingMode.ORIGINAL), signal)
+                    try { assertEquals(android.graphics.Color.BLUE, bitmap.getPixel(10, 10)) }
+                    finally { bitmap.recycle() }
+                    requireNotNull(prepared.snapshotFile).also { assertArrayEquals(pdfBytes, it.readBytes()) }
+                }
+                assertFalse(snapshot.exists())
+
+                reads.clear()
+                requireNotNull(sources.openRecoveredIndexedWithFonts(hash(body), markdown.length(), signal,
+                    acquireFonts = { request -> fonts.acquire { request.throwIfCanceled() } })).use { prepared ->
+                    assertEquals(listOf(textUri), reads)
+                    assertEquals(textUri, prepared.sourceUri)
+                    assertEquals("text/markdown", prepared.session.info.mimeType)
+                    assertTrue(prepared.session.text(signal).contains("Keep this indexed text."))
+                }
+
+                reads.clear()
+                val cancelled = CancellationSignal()
+                val snapshotFolder = requireNotNull(snapshot.parentFile)
+                val beforeCancel = snapshotFolder.list().orEmpty().toSet()
+                assertThrows(OperationCanceledException::class.java) {
+                    sources.openRecoveredIndexedWithFonts(pdfHash, pdfBytes.size.toLong(), cancelled,
+                        acquireFonts = { request -> request.cancel(); request.throwIfCanceled(); error("Cancellation was lost") })
+                        ?.close()
+                }
+                assertEquals(listOf(staleUri, goodUri), reads)
+                assertEquals(beforeCancel, snapshotFolder.list().orEmpty().toSet())
+                assertArrayEquals(pdfBytes, pdfFile.readBytes())
+                assertEquals(body, markdown.readText())
+            }
+        } finally { folder.deleteRecursively() }
+    }
+
+    @Test fun rawOverrideCannotOpenAnOrdinaryFileOrChangeMarkdownInterpretation() = fixture { context, sources ->
+        val body = "# Whole source\n\n**Keep these literal markers**\n"
+        for (name in listOf("same.md", "notes.txt", "source.kt")) {
+            val file = File(context.root, name).apply { writeText(body) }
+            val uri = Uri.fromFile(file)
+            assertThrows(IOException::class.java) { sources.open(uri, null, CancellationSignal(), rawText = true).close() }
+            if (name.endsWith(".md")) {
+                sources.open(uri, null, CancellationSignal(), mimeHint = "text/plain").use {
+                    assertEquals("text/markdown", it.session.info.mimeType)
+                    assertEquals(hash(body), it.hash)
+                }
+            } else assertThrows(IOException::class.java) { sources.open(uri, null, CancellationSignal()).close() }
+            assertEquals(body, file.readText())
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    fun genericPlainProviderRetainsActualRichInterpretation() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = File(base.cacheDir, "retained-mode-${UUID.randomUUID()}").apply { check(mkdirs()) }
+        val input = File(folder, "incoming")
+        val source = Uri.parse("content://retained-mode-fixture/incoming")
+        var name = "document.md"
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri) = "text/plain"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor? =
+                when (uri) {
+                    source -> MatrixCursor(arrayOf(android.provider.OpenableColumns.DISPLAY_NAME)).apply { addRow(arrayOf(name)) }
+                    android.provider.MediaStore.Files.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY) ->
+                        MatrixCursor(requireNotNull(projection))
+                    else -> null
+                }
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                check(uri == source && mode == "r")
+                return ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+        }
+        val context = TestContext(base, folder, ContentResolver.wrap(provider))
+        val sources = DocumentSources(context)
+        try {
+            for ((title, mime, body) in listOf(
+                Triple("document.md", "text/markdown", "# Real heading\n\n**Preserve rich interpretation**\n"),
+                Triple("document.fb2", "application/x-fictionbook+xml", "<FictionBook><body><title><p>Real heading</p></title><section><p>Preserve rich interpretation</p></section></body></FictionBook>"),
+            )) {
+                name = title
+                input.writeText(body)
+                val identity = hash(body)
+                val (retained, saved) = sources.open(source, CopySettings(), CancellationSignal()).use {
+                    assertFalse(it.session.info.windowedText)
+                    assertEquals(mime, it.session.info.mimeType)
+                    assertEquals("History must persist verified interpretation instead of generic provider MIME", mime, it.mimeType)
+                    requireNotNull(it.importUri) to SavedFormat(it.hash, it.displayName, it.mimeType)
+                }
+                // Both source/history and retained-copy routes use the exact metadata a model saves.
+                for (uri in listOf(source, retained)) {
+                    sources.open(uri, null, CancellationSignal(), savedFormat = saved).use {
+                        assertEquals(identity, it.hash)
+                        assertFalse("History incorrectly switched rich bytes to raw mode", it.session.info.windowedText)
+                        assertEquals(mime, it.mimeType)
+                    }
+                }
+                assertThrows(IOException::class.java) {
+                    sources.open(source, CopySettings(), CancellationSignal(), rawText = true).close()
+                }
+                sources.open(source, null, CancellationSignal()).use {
+                    assertFalse("Fresh ordinary open must not inherit retained raw interpretation", it.session.info.windowedText)
+                    assertEquals(mime, it.mimeType)
+                }
+                assertEquals(body, input.readText())
+            }
+        } finally {
+            runCatching { sources.clear() }
+            sources.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test fun senderTitleCannotEnableRawInput() = fixture { _, sources ->
+        TransientDocument("literal # text", "Provider.kt").use { document ->
+            assertThrows(IOException::class.java) {
+                sources.open(document.uri, null, CancellationSignal(), rawText = true, displayNameHint = "Sender.md").close()
+            }
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    fun verifiedOwnedCopyPublishesLogicalNameOnlyForMatchingBytes() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = File(base.cacheDir, "raw-owned-name-${UUID.randomUUID()}").apply { check(mkdirs()) }
+        val input = File(folder, "payload").apply { writeText("literal # text") }
+        val token = UUID.randomUUID().toString()
+        val physicalName = "Original-$token.md"
+        val uri = Uri.parse("content://raw-owned-name-fixture/document/$token")
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri): String? = null
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor? =
+                MatrixCursor(arrayOf(android.provider.OpenableColumns.DISPLAY_NAME)).apply { addRow(arrayOf(physicalName)) }
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                check(mode == "r")
+                return ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+        }
+        val context = TestContext(base, folder, ContentResolver.wrap(provider))
+        val sources = DocumentSources(context)
+        try {
+            sources.status(CopySettings()) // Create the owned-copy index before adding the verified row.
+            SQLiteDatabase.openDatabase(context.getDatabasePath("imports.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                db.execSQL("INSERT INTO copies(hash,name,mime,bytes,uri,target,token,pending,owner,touched) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(hash("literal # text"), "Original.md", "text/markdown", input.length(), uri.toString(),
+                        "content://raw-owned-name-fixture/tree", token, 0, Process.myPid(), 1L))
+            }
+            sources.open(uri, null, CancellationSignal()).use {
+                assertFalse(it.session.info.windowedText)
+                assertEquals("Original.md", it.displayName)
+                assertEquals("Original.md", it.session.info.title)
+                assertEquals("Physical provider extension still identifies the original share", "text/markdown", it.originalMimeType)
+                assertEquals(hash("literal # text"), it.hash)
+            }
+            input.writeText("changed literal # text")
+            sources.open(uri, null, CancellationSignal()).use {
+                assertFalse(it.session.info.windowedText)
+                assertEquals("A stale owned-copy hash cannot replace the provider name", physicalName, it.displayName)
+                assertEquals(physicalName, it.session.info.title)
+            }
+            assertEquals("changed literal # text", input.readText())
+        } finally {
+            sources.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    fun unnamedProviderRetainsVerifiedSavedFormatNameForOriginalShare() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = File(base.cacheDir, "raw-unnamed-${UUID.randomUUID()}").apply { check(mkdirs()) }
+        val body = "literal raw text"
+        val input = File(folder, "payload").apply { writeText(body) }
+        val uri = Uri.parse("content://raw-unnamed-fixture/opaque")
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri): String? = null
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor? =
+                MatrixCursor(arrayOf(android.provider.OpenableColumns.DISPLAY_NAME))
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                check(mode == "r")
+                return ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+        }
+        val sources = DocumentSources(TestContext(base, folder, ContentResolver.wrap(provider)))
+        try {
+            sources.open(uri, null, CancellationSignal(), savedFormat = SavedFormat(hash(body), "Saved.md", "text/markdown")).use {
+                assertFalse(it.session.info.windowedText)
+                assertEquals("Saved.md", it.displayName)
+                assertEquals("Saved.md", it.session.info.title)
+                assertEquals("text/markdown", it.originalMimeType)
+            }
+            assertThrows(IOException::class.java) {
+                sources.open(uri, null, CancellationSignal(), savedFormat = SavedFormat("0".repeat(64), "Saved.md", "text/markdown")).close()
+            }
+            assertEquals(body, input.readText())
+        } finally {
+            sources.close(); folder.deleteRecursively()
+        }
+    }
+
+    @Test fun rawBinaryAndCancelledAdmissionPreserveOriginal() = fixture { context, sources ->
+        val bytes = byteArrayOf(0, 1, 2, 3, 0, -1)
+        val file = File(context.root, "binary.kt").apply { writeBytes(bytes) }
+        try {
+            sources.open(Uri.fromFile(file), null, CancellationSignal(), rawText = true).close()
+            fail("Binary data must not be replaced by a lossy text view")
+        } catch (_: IOException) { }
+        val cancelled = CancellationSignal().apply { cancel() }
+        try {
+            sources.open(Uri.fromFile(file), null, cancelled, rawText = true).close()
+            fail("Cancelled raw admission continued")
+        } catch (_: OperationCanceledException) { }
+        assertArrayEquals(bytes, file.readBytes())
+    }
+
+    @Test fun largePlainSourcesAreExcludedWithoutChangingTheirBytes() = fixture { context, sources ->
+        for (name in listOf("complete.txt", "large.log")) {
+            val file = File(context.root, name)
+            val length = 130L * 1024 * 1024
+            java.io.RandomAccessFile(file, "rw").use { it.setLength(length); it.seek(length - 1); it.write(73) }
+            for (raw in listOf(false, true)) assertThrows(IOException::class.java) {
+                sources.open(Uri.fromFile(file), null, CancellationSignal(), rawText = raw).close()
+            }
+            java.io.RandomAccessFile(file, "r").use { assertEquals(length, it.length()); it.seek(length - 1); assertEquals(73, it.read()) }
+        }
     }
 
     @Test fun fullIdentityDeduplicatesAndRenamesEvenFromRecoverableFile() = fixture { context, sources ->
@@ -995,6 +1298,177 @@ class DocumentSourcesTest {
         } finally { file.delete() }
     }
 
+    @Test fun byteIdentifiedPdfUsesVerifiedGenerationWithoutTakingAFontLease() = fixture { context, sources ->
+        var leaseRetirements = 0
+        val store = sourceDiagramStore(context) { leaseRetirements++ }
+        val leases = File(context.root.listFiles().orEmpty().single { it.name.startsWith("source-fonts-") }, "leases")
+        val expected = store.acquire {}.use { fullLease ->
+            assertEquals(listOf(fullLease.directory.name), leases.list().orEmpty().toList())
+            fullLease.generation
+        }
+        assertTrue(leases.list().orEmpty().isEmpty())
+        assertEquals(1, leaseRetirements)
+        val pdf = File(context.root, "misnamed.md").also(::writeBluePdf)
+        val original = pdf.readBytes()
+        var generations = 0
+        var snapshots = 0
+        val signal = CancellationSignal()
+        fun open(file: File) = sources.openWithFonts(Uri.fromFile(file), null, signal,
+            acquireFonts = { request ->
+                snapshots++
+                store.acquire { request.throwIfCanceled() }
+            }, mimeHint = "text/markdown", acquirePdfFontGeneration = { request ->
+                generations++
+                store.verifiedGeneration { request.throwIfCanceled() }
+            })
+        val snapshot = open(pdf).use { prepared ->
+            assertEquals("application/pdf", prepared.session.info.mimeType)
+            assertEquals(expected, prepared.fontGeneration)
+            assertFalse(prepared.fontsUnavailable)
+            assertEquals(0, snapshots)
+            assertEquals(1, generations)
+            assertTrue(leases.list().orEmpty().isEmpty())
+            val page = prepared.session.renderPage(0, 64, ThemeSettings(ReadingMode.ORIGINAL), signal)
+            try {
+                assertEquals(64, page.width)
+                assertEquals(32, page.height)
+                assertEquals(android.graphics.Color.BLUE, page.getPixel(10, 10))
+            } finally { page.recycle() }
+            requireNotNull(prepared.snapshotFile).also { assertTrue(it.isFile) }
+        }
+        assertFalse(snapshot.exists())
+        assertArrayEquals(original, pdf.readBytes())
+        assertEquals("PDF admission must create no lease to retire", 1, leaseRetirements)
+
+        val markdown = File(context.root, "source.md").apply { writeText("# Font lease control\n\nAuthored mark.") }
+        open(markdown).use { prepared ->
+            assertEquals("text/markdown", prepared.session.info.mimeType)
+            assertEquals(expected, prepared.fontGeneration)
+            assertEquals(1, snapshots)
+            assertEquals(1, generations)
+            assertTrue(prepared.session.text(signal).contains("Authored mark."))
+        }
+        assertTrue(leases.list().orEmpty().isEmpty())
+        assertEquals("The Markdown owner must retire its full font lease", 2, leaseRetirements)
+    }
+
+    @Test fun pdfGenerationVerificationKeepsFontFallbackAndCancellation() = fixture { context, sources ->
+        val store = sourceDiagramStore(context)
+        val fontRoot = context.root.listFiles().orEmpty().single { it.name.startsWith("source-fonts-") }
+        val pdf = File(context.root, "original.pdf").also(::writeBluePdf)
+        val original = pdf.readBytes()
+        fun open(signal: CancellationSignal, fallback: Boolean = false,
+            generation: (CancellationSignal) -> String = { request -> store.verifiedGeneration { request.throwIfCanceled() } }) =
+            sources.openWithFonts(Uri.fromFile(pdf), null, signal,
+                acquireFonts = { error("PDF must not take a full font lease") },
+                allowFontFallback = fallback, acquirePdfFontGeneration = generation)
+        val snapshot = open(CancellationSignal()).use { requireNotNull(it.snapshotFile) }
+        val root = requireNotNull(snapshot.parentFile)
+        assertFalse(snapshot.exists())
+        val before = root.list().orEmpty().toSet()
+        val stopped = CancellationSignal()
+        assertThrows(OperationCanceledException::class.java) {
+            open(stopped, fallback = true) { request ->
+                store.verifiedGeneration { request.throwIfCanceled() }.also { request.cancel() }
+            }.close()
+        }
+        assertEquals(before, root.list().orEmpty().toSet())
+
+        val body = File(fontRoot, "bodies").listFiles().orEmpty().single()
+        assertTrue(body.setWritable(true))
+        val damaged = body.readBytes().apply { this[0] = (this[0].toInt() xor 1).toByte() }
+        body.writeBytes(damaged)
+        val rejected = assertThrows(IOException::class.java) { open(CancellationSignal()).close() }
+        assertEquals("Installed font file has changed", rejected.message)
+        open(CancellationSignal(), fallback = true).use { prepared ->
+            assertEquals("pdf", prepared.session.info.format)
+            assertTrue(prepared.fontsUnavailable)
+            assertNull(prepared.fontGeneration)
+        }
+        assertEquals(before, root.list().orEmpty().toSet())
+        assertTrue(File(fontRoot, "leases").list().orEmpty().isEmpty())
+        assertArrayEquals(original, pdf.readBytes())
+    }
+
+    @Test fun unavailableOptionalFontsStillOpenTheOriginalDocument() = fixture { context, sources ->
+        val body = "# Original title\n\nReadable fallback body.\n"
+        val original = File(context.root, "font-fallback.md").apply { writeText(body) }
+        val bytes = original.readBytes()
+        for (failure in listOf<Exception>(IOException("Font registry unavailable"), SecurityException("Font access denied"))) {
+            var acquisitions = 0
+            sources.openWithFonts(Uri.fromFile(original), null, CancellationSignal(), {
+                acquisitions++
+                throw failure
+            }, allowFontFallback = true).use { prepared ->
+                assertTrue(prepared.fontsUnavailable)
+                assertNull(prepared.fontGeneration)
+                assertEquals(hash(body), prepared.hash)
+                assertEquals("text/markdown", prepared.session.info.mimeType)
+                assertFalse(prepared.session.info.windowedText)
+                val text = prepared.session.text(CancellationSignal())
+                assertTrue(text.contains("Original title"))
+                assertTrue(text.contains("Readable fallback body."))
+                assertNull(prepared.importUri)
+            }
+            assertEquals("Only the admitted font acquisition is attempted", 1, acquisitions)
+            assertArrayEquals(bytes, original.readBytes())
+        }
+        assertEquals(0, sources.status(CopySettings()).count)
+    }
+
+    @Test fun strictFontAcquisitionPreservesTheOriginalFailure() = fixture { context, sources ->
+        val body = "# Strict source\n\nThe original remains readable.\n"
+        val original = File(context.root, "strict-fonts.md").apply { writeText(body) }
+        val bytes = original.readBytes()
+        for (failure in listOf<Exception>(IOException("Font registry unavailable"), SecurityException("Font access denied"))) {
+            var acquisitions = 0
+            try {
+                // Omitting the opt-in flag exercises the strict default used by cover recovery.
+                sources.openWithFonts(Uri.fromFile(original), null, CancellationSignal(), {
+                    acquisitions++
+                    throw failure
+                }).close()
+                fail("Strict font acquisition silently fell back")
+            } catch (caught: Exception) {
+                assertSame(failure, caught)
+            }
+            assertEquals(1, acquisitions)
+            assertArrayEquals(bytes, original.readBytes())
+        }
+        sources.open(Uri.fromFile(original), null, CancellationSignal()).use { prepared ->
+            assertEquals(hash(body), prepared.hash)
+            assertTrue(prepared.session.text(CancellationSignal()).contains("The original remains readable."))
+        }
+        assertArrayEquals(bytes, original.readBytes())
+    }
+
+    @Test fun fontFallbackDoesNotSwallowCancellationOrUnexpectedFailure() = fixture { context, sources ->
+        val body = "# Cancellation source\n\nKeep the source unchanged.\n"
+        val original = File(context.root, "cancel-fonts.md").apply { writeText(body) }
+        val bytes = original.readBytes()
+        val failures = listOf<Exception>(IOException("Canceled acquisition"),
+            OperationCanceledException("Font acquisition canceled"), java.io.InterruptedIOException("Font acquisition interrupted"),
+            IllegalStateException("Unexpected acquisition failure"))
+        for ((index, failure) in failures.withIndex()) {
+            val signal = CancellationSignal()
+            var acquisitions = 0
+            try {
+                sources.openWithFonts(Uri.fromFile(original), null, signal, {
+                    acquisitions++
+                    if (index == 0) signal.cancel()
+                    throw failure
+                }, allowFontFallback = true).close()
+                fail("Cancellation or an unexpected acquisition failure was swallowed")
+            } catch (caught: Exception) {
+                if (index == 0) assertTrue("Cancellation takes precedence over recoverable I/O", caught is OperationCanceledException)
+                else assertSame(failure, caught)
+            }
+            assertEquals(1, acquisitions)
+            assertArrayEquals(bytes, original.readBytes())
+        }
+        assertEquals(0, sources.status(CopySettings()).count)
+    }
+
     @Test fun optionalProviderMetadataFailureFallsBackWithoutSwallowingCancellation() = fixture { context, sources ->
         val uri = Uri.parse("content://app.smallthingz.alldoc.test.reader-fixtures/metadata.md")
         sources.open(uri, null, CancellationSignal()).use {
@@ -1135,7 +1609,7 @@ class DocumentSourcesTest {
             }
             // Oversized hints are ignored; a valid PDF remains readable by its signature.
             sources.open(source, null, CancellationSignal(), mimeHint = "application/pdf;" + "x".repeat(128)).use {
-                assertEquals("application/octet-stream", it.mimeType)
+                assertEquals("The verified PDF interpretation replaces an unusable hint", "application/pdf", it.mimeType)
                 assertEquals("application/pdf", it.session.info.mimeType)
                 assertEquals("pdf", it.session.info.format)
             }
@@ -1180,12 +1654,12 @@ class DocumentSourcesTest {
                 reopened.open(source, null, CancellationSignal(), savedFormat = SavedFormat(identity, "Report", "application/pdf")).use {
                     assertEquals("pdf", it.session.info.format)
                 }
-                input.writeText("<!doctype html><html><body>Changed document</body></html>")
+                input.writeText("<FictionBook><body><section><p>Changed document</p></section></body></FictionBook>")
                 reopened.open(source, null, CancellationSignal(), savedFormat = SavedFormat(identity, "Report", "application/pdf")).use {
                     assertNotEquals(identity, it.hash)
-                    assertNull("Saved MIME belongs to the previous hash", it.mimeType)
-                    assertEquals("html", it.session.info.format)
-                    assertEquals("text/html", it.session.info.mimeType)
+                    assertEquals("Changed bytes retain their new verified interpretation, not the previous hash hint", "application/x-fictionbook+xml", it.mimeType)
+                    assertEquals("fb2", it.session.info.format)
+                    assertEquals("application/x-fictionbook+xml", it.session.info.mimeType)
                     assertEquals("Changed document", it.session.bodyText(CancellationSignal()))
                 }
                 assertEquals(1, reopened.status(CopySettings()).count)
@@ -1195,4 +1669,160 @@ class DocumentSourcesTest {
     }
 
 
+
+    /** Real store generations and immutable leases; the injected inspector avoids native font execution. */
+    private fun sourceDiagramStore(context: TestContext, marker: String = "primary",
+        onSnapshotCleanup: () -> Unit = {}): DocumentFontStore {
+        val bytes = "owned source font fixture $marker".toByteArray(Charsets.UTF_8)
+        val metadata = FontFaceMetadata("Owned Source Sans", "Regular", 400, false, 0)
+        val store = DocumentFontStore(File(context.root, "source-fonts-${UUID.randomUUID()}"),
+            DocumentFontInspector { file, check ->
+                check()
+                if (!file.readBytes().contentEquals(bytes)) throw IOException("Unexpected owned font body")
+                InspectedDocumentFont(DocumentFontFormat.TTF, listOf(metadata))
+            }, java.util.concurrent.Executor { task -> onSnapshotCleanup(); task.run() })
+        store.install(bytes.inputStream(), DocumentFontOrigin("import:source-$marker", "Owned source font", "", "", true),
+            1024, check = {})
+        return store
+    }
+
+    private fun sourceDiagramPlan(snapshot: DocumentFontSnapshot): DiagramFontPlan = DiagramFontPlan.capture(
+        snapshot, DiagramFontPolicy(listOf(snapshot.faces.single().metadata.family)),
+        snapshot.faces.associate { it.sha256 to setOf(DiagramFontOrigin.MANAGED) })
+
+    @Test fun preparedDiagramPlanIdentitySurvivesItsCallerUntilTheParsedSessionCloses() = fixture { context, sources ->
+        val store = sourceDiagramStore(context)
+        for ((name, body) in listOf("identity.md" to "# Source\n\n```mermaid\nflowchart LR\nA-->B\n```\n",
+            "identity.data" to "digraph { source -> target }")) {
+            val original = File(context.root, name).apply { writeText(body) }
+            val plan = store.acquire {}.use(::sourceDiagramPlan)
+            val fingerprint = plan.fingerprint
+            val generation = plan.managedGeneration
+            val bodyFile = plan.faces.single().file
+            var prepared: PreparedDocument? = null
+            try {
+                prepared = sources.openWithFonts(Uri.fromFile(original), null, CancellationSignal(),
+                    acquireFonts = { signal -> store.acquire { signal.throwIfCanceled() } },
+                    preparedDiagramFonts = plan,
+                    acquireDiagramFonts = { _, _ -> error("An explicit prepared plan must bypass acquisition") })
+                val owner = requireNotNull(prepared.session.nativeDiagramSession)
+                assertEquals(generation, prepared.fontGeneration)
+                assertEquals(fingerprint, owner.preparedPlanFingerprint)
+                assertEquals(hash(body), prepared.hash)
+                plan.close()
+                assertTrue("The parsed session retains the caller's exact captured body", bodyFile.isFile)
+                owner.preparePlan(CancellationSignal()).use { loan ->
+                    assertEquals(fingerprint, loan.fingerprint)
+                    assertEquals(generation, loan.managedGeneration)
+                    assertEquals(bodyFile, loan.faces.single().file)
+                }
+                assertTrue("Closing the temporary query loan leaves session ownership intact", bodyFile.isFile)
+                prepared.close()
+                assertFalse("Closing the parsed session retires the last prepared-plan owner", bodyFile.exists())
+                assertThrows(OperationCanceledException::class.java) { owner.preparePlan(CancellationSignal()).close() }
+                assertEquals(body, original.readText())
+            } finally {
+                try { prepared?.close() } finally { plan.close() }
+            }
+        }
+    }
+
+    @Test fun diagramPlanProviderRunsOnlyForTheAdmittedParsedRoute() = fixture { context, sources ->
+        val store = sourceDiagramStore(context)
+        val cases = listOf(
+            Triple("sniffed.data", "digraph { first -> second }", false),
+            Triple("rendered.md", "# Markdown\n\n```mermaid\nflowchart LR\nA-->B\n```\n", false),
+            Triple("ordinary.tex", "Ordinary source text only.\n", false),
+        )
+        for ((name, body, raw) in cases) {
+            val original = File(context.root, name).apply { writeText(body) }
+            var calls = 0
+            var returned: DiagramFontPlan? = null
+            var capturedFingerprint: String? = null
+            var capturedBody: File? = null
+            try {
+                sources.openWithFonts(Uri.fromFile(original), null, CancellationSignal(),
+                    acquireFonts = { signal -> store.acquire { signal.throwIfCanceled() } }, rawText = raw,
+                    acquireDiagramFonts = { admitted, signal ->
+                        signal.throwIfCanceled()
+                        calls++
+                        sourceDiagramPlan(admitted).also {
+                            returned = it; capturedFingerprint = it.fingerprint; capturedBody = it.faces.single().file
+                            assertEquals(admitted.generation, it.managedGeneration)
+                        }
+                    }).use { prepared ->
+                    val expected = if (name == "sniffed.data" || name == "rendered.md") 1 else 0
+                    assertEquals("Only the actual parsed diagram/Markdown route acquires a plan", expected, calls)
+                    assertEquals(hash(body), prepared.hash)
+                    if (expected == 1) {
+                        val owner = requireNotNull(prepared.session.nativeDiagramSession)
+                        assertEquals(capturedFingerprint, owner.preparedPlanFingerprint)
+                        assertTrue(requireNotNull(capturedBody).isFile)
+                        assertThrows("The acquisition return is an owned loan, not a leaked caller handle",
+                            IllegalStateException::class.java) { requireNotNull(returned).retain().close() }
+                        owner.preparePlan(CancellationSignal()).use { loan ->
+                            assertEquals(capturedFingerprint, loan.fingerprint)
+                            assertEquals(prepared.fontGeneration, loan.managedGeneration)
+                        }
+                        assertEquals(if (name == "sniffed.data") "text/vnd.graphviz" else "text/markdown",
+                            prepared.session.info.mimeType)
+                    } else {
+                        assertNull(prepared.session.nativeDiagramSession)
+                        assertEquals("application/x-tex", prepared.session.info.mimeType)
+                    }
+                }
+                capturedBody?.let { assertFalse("Session closure retires its provider plan", it.exists()) }
+                assertEquals(body, original.readText())
+            } finally { returned?.close() }
+        }
+        val original = File(context.root, "fallback.md").apply { writeText("# Readable without managed fonts\n") }
+        var fallbackCalls = 0
+        sources.openWithFonts(Uri.fromFile(original), null, CancellationSignal(),
+            acquireFonts = { throw IOException("Owned optional font admission failure") }, allowFontFallback = true,
+            acquireDiagramFonts = { _, _ -> fallbackCalls++; error("No managed generation was admitted") }).use { prepared ->
+            assertEquals(0, fallbackCalls)
+            assertNull(prepared.fontGeneration)
+            assertTrue(prepared.fontsUnavailable)
+            assertNull(requireNotNull(prepared.session.nativeDiagramSession).preparedPlanFingerprint)
+            assertEquals("text/markdown", prepared.session.info.mimeType)
+        }
+    }
+
+    @Test fun rejectedDiagramPlanProviderLoansRetireAfterMismatchOrCancellation() = fixture { context, sources ->
+        val admittedStore = sourceDiagramStore(context)
+        val otherStore = sourceDiagramStore(context, "different-body")
+        assertNotEquals(admittedStore.inventory().generation, otherStore.inventory().generation)
+        val body = "digraph { admitted -> rejected }"
+        val original = File(context.root, "rejected.data").apply { writeText(body) }
+        for (cancel in listOf(false, true)) {
+            val signal = CancellationSignal()
+            var calls = 0
+            var returned: DiagramFontPlan? = null
+            var admittedBody: File? = null
+            var capturedBody: File? = null
+            try {
+                val expected = if (cancel) OperationCanceledException::class.java else IllegalArgumentException::class.java
+                assertThrows(expected) {
+                    sources.openWithFonts(Uri.fromFile(original), null, signal,
+                        acquireFonts = { storeSignal -> admittedStore.acquire { storeSignal.throwIfCanceled() } },
+                        acquireDiagramFonts = { admitted, actualSignal ->
+                            calls++
+                            assertSame(signal, actualSignal)
+                            admittedBody = admitted.faces.single().file
+                            val plan = if (cancel) sourceDiagramPlan(admitted)
+                                else otherStore.acquire {}.use(::sourceDiagramPlan)
+                            returned = plan
+                            capturedBody = plan.faces.single().file
+                            if (cancel) actualSignal.cancel()
+                            plan
+                        }).close()
+                }
+                assertEquals(1, calls)
+                assertThrows(IllegalStateException::class.java) { requireNotNull(returned).retain().close() }
+                assertFalse("The rejected provider lease is retired", requireNotNull(capturedBody).exists())
+                assertFalse("The source's admitted managed lease is also retired", requireNotNull(admittedBody).exists())
+                assertEquals(body, original.readText())
+            } finally { returned?.close() }
+        }
+    }
 }

@@ -6,6 +6,46 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownDocumentTest {
+    @Test fun mathRequiresAnExplicitFenceAndKeepsExpressionAndTextOffsets() {
+        val document = MarkdownDocument.parse("""
+            Before the expression.
+
+            ```math
+            \frac{1}{2}
+            ```
+
+            ```math
+            \frac{1}
+            ```
+
+            ```kotlin
+            val result = 2
+            ```
+
+            <pre><code class="language-math">plain code</code></pre>
+
+            After the expression.
+        """.trimIndent())
+        val math = document.diagrams()
+        assertEquals(listOf("math", "math"), math.map { it.engine })
+        assertEquals(listOf("\\frac{1}{2}", "\\frac{1}"), math.map { it.source })
+        assertTrue(math.all { it.complete && document.plainText.substring(it.start, it.end) == it.source })
+        assertTrue(document.exportText().contains("val result = 2"))
+        assertTrue(document.exportText().contains("plain code"))
+        assertTrue(document.plainText.startsWith("Before the expression."))
+        assertTrue(document.plainText.endsWith("After the expression."))
+        assertOffsets(document)
+    }
+
+    @Test fun unclosedAndExcerptMathFencesStaySourceOnly() {
+        val unclosed = MarkdownDocument.parse("```math\n\\frac{1}{2}")
+        assertFalse(unclosed.diagrams().single().complete)
+        assertEquals("\\frac{1}{2}", unclosed.plainText)
+        val empty = MarkdownDocument.parse("```math\n```\n")
+        assertEquals("", empty.diagrams().single().source)
+        assertFalse(MarkdownDocument.parse("```math\nx\n```", truncated = true).diagrams().single().complete)
+    }
+
     @Test fun richSyntaxProducesSemanticBlocksAndSafeStyledLinks() {
         val source = """
             # AllDoc **reader**
@@ -63,6 +103,23 @@ class MarkdownDocumentTest {
         assertTrue(result.warnings.any { it.contains("alternative text") })
         assertTrue(result.warnings.any { it.contains("HTML") })
         assertOffsets(result)
+    }
+
+    @Test fun rawHtmlHiddenSubtreesStayOutOfSemanticTextAndExports() {
+        val result = MarkdownDocument.parse("# Guide\n\n" +
+            "A<span hidden>draft <b>nested</b></span><input hidden type='checkbox' checked>B\n\n" +
+            "<div hidden><p>Discarded block</p></div>\n\nTail")
+        assertEquals("Guide\n\nAB\n\nTail", result.plainText)
+        assertEquals(result.plainText, result.exportText())
+        assertEquals(result.plainText, result.toDocument().toPlainText())
+        assertFalse(result.toJson().contains("draft"))
+        assertFalse(result.toJson().contains("Discarded"))
+        assertFalse(result.truncated)
+        assertOffsets(result)
+        val searchable = MarkdownDocument.parse("A<span hidden='UnTiL-FoUnD'>kept</span>" +
+            "<span hidden='unt\u0131l-found'>discarded</span>B")
+        assertEquals("AkeptB", searchable.plainText)
+        assertOffsets(searchable)
     }
 
     @Test fun longStyledParagraphsAndTablesStayBoundedAndKeepTheirContent() {
@@ -144,6 +201,156 @@ class MarkdownDocumentTest {
         catch (_: CancellationException) { assertTrue(checks > 10) }
         try { MarkdownDocument.parse("<div>".repeat(80) + "deep" + "</div>".repeat(80)); fail("Expected depth limit") }
         catch (_: IOException) { }
+    }
+
+
+    @Test fun oneTableKeepsColumnAlignmentAcrossRowAndTextBatchLimits() {
+        for (valueSize in listOf(4, 205)) {
+            val sourceRows = (1..65).map { listOf(it.toString(), "value_" + it + "x".repeat(valueSize)) }
+            val result = MarkdownDocument.parse("| Identifier | Amount |\n|---|---|\n" +
+                sourceRows.joinToString("\n") { "| " + it[0] + " | **" + it[1] + "** |" })
+            val tables = result.blocks.filter { it.kind == MarkdownKind.TABLE }
+            assertFalse(result.truncated)
+            assertTrue(tables.size > 1)
+            if (valueSize == 4) assertEquals(64, tables.first().rows.size)
+            else assertTrue("text limit flushes before 64 rows", tables.first().rows.size < 64)
+            assertTrue(tables.all { it.content.text.length <= MarkdownDocument.MAX_BLOCK_TEXT && it.rows.size <= 64 })
+            assertEquals(listOf(listOf("Identifier", "Amount")) + sourceRows,
+                tables.flatMap { block -> block.rows.map { row -> row.map { it.text } } })
+            assertEquals(setOf(tables.first().start), tables.map { it.horizontalGroupStart }.toSet())
+            assertEquals(1, tables.first().level)
+            assertTrue(tables.drop(1).all { it.level == 0 })
+            for (block in tables) {
+                assertEquals(block.rows.size, block.content.text.lines().size)
+                block.content.text.lines().zip(block.rows).forEach { (line, row) ->
+                    assertEquals("second column stays aligned across chunks", 12, line.indexOf(row[1].text))
+                }
+                block.rows.filter { it[0].text != "Identifier" }.forEach { assertTrue(it[1].spans.single().bold) }
+            }
+            assertOffsets(result)
+        }
+    }
+
+    @Test fun aLaterWideCellSetsEarlierColumnWidthsAndExceptionalTablesUseOneFallback() {
+        val rows = (1..65).map { listOf(if (it == 65) "Late_identifier" else it.toString(), "value_" + it) }
+        val result = MarkdownDocument.parse("| ID | Value |\n|---|---|\n" +
+            rows.joinToString("\n") { "| " + it[0] + " | " + it[1] + " |" })
+        val tables = result.blocks.filter { it.kind == MarkdownKind.TABLE }
+        assertFalse(result.truncated)
+        assertEquals(66, tables.sumOf { it.rows.size })
+        tables.forEach { block ->
+            block.content.text.lines().zip(block.rows).forEach { (line, row) ->
+                assertEquals("Late_identifier".length + 2, line.indexOf(row[1].text))
+            }
+        }
+        assertOffsets(result)
+
+        val wide = "x".repeat(4200)
+        val fallback = MarkdownDocument.parse("| A | B | C |\n|---|---|---|\n| " + wide + " | b | c |\n| a | " + wide + " | c |")
+        val fallbackTables = fallback.blocks.filter { it.kind == MarkdownKind.TABLE }
+        assertFalse(fallback.truncated)
+        assertEquals(3, fallbackTables.sumOf { it.rows.size })
+        assertTrue(fallbackTables.all { it.content.text.length <= MarkdownDocument.MAX_BLOCK_TEXT })
+        assertTrue(fallbackTables.flatMap { it.content.text.lines() }.all { it.count { char -> char == '\t' } == 2 })
+        assertOffsets(fallback)
+    }
+
+    @Test fun inlineCodeRetainsAuthoredEdgeSpacesWhileProseStillTrims() {
+        for ((source, expected) in listOf(
+            "`  keep  `" to " keep ",
+            "`   `" to "   ",
+            "<p>  <code>  keep  </code>  </p>" to "  keep  ",
+            "<p>  before <code>  keep  </code> after  </p>" to "before   keep  after",
+            "<p><code>  lead</code> after</p>" to "  lead after",
+            "<p>before <code>tail  </code></p>" to "before tail  ",
+            "<p>  ordinary   prose  </p>" to "ordinary prose",
+        )) {
+            val result = MarkdownDocument.parse(source)
+            assertFalse(result.truncated)
+            assertEquals(expected, result.plainText)
+            assertEquals(expected, result.exportText())
+            if (source.contains('`') || source.contains("<code>"))
+                assertTrue(result.blocks.single().content.spans.any { it.code })
+            assertOffsets(result)
+        }
+    }
+
+    @Test fun nestedHtmlTablesKeepOwnedRowsCellBoundariesAndSourceOffsets() {
+        val table = "<table><tr><td><p>Before</p><table>" +
+            "<tr><td>Inner A</td><td><strong>Inner B</strong></td><td></td></tr>" +
+            "<tr><td></td><td>Inner C</td><td><code> Inner D </code></td></tr>" +
+            "</table><p>After</p></td><td>Tail</td></tr></table>"
+        val cell = "Before\nInner A\tInner B\t\n\tInner C\t Inner D \nAfter"
+        for (html in listOf(table, table.replace("><", ">\n  <"))) {
+            val result = MarkdownDocument.parse("# Header\n\n$html\n\nEnding")
+            assertFalse(result.truncated)
+            val block = result.blocks.single { it.kind == MarkdownKind.TABLE }
+            assertEquals(listOf(listOf(cell, "Tail")), block.rows.map { row -> row.map { it.text } })
+            assertEquals(listOf(0 to 0, 0 to 1), block.tableCells.map { it.row to it.column })
+            assertEquals("$cell  Tail", block.content.text)
+            assertEquals("Header\n\n$cell  Tail\n\nEnding", result.plainText)
+            assertEquals(result.plainText, result.exportText())
+            assertEquals(result.plainText, result.toDocument().toPlainText())
+            assertEquals(1, Regex("Inner A").findAll(result.plainText).count())
+            val first = block.rows.single().first()
+            assertEquals("Inner B", first.spans.single { it.bold }.let { first.text.substring(it.start, it.end) })
+            assertEquals(" Inner D ", first.spans.single { it.code }.let { first.text.substring(it.start, it.end) })
+            for (entry in block.tableCells) assertEquals(block.rows[entry.row][entry.column].text,
+                result.plainText.substring(entry.start, entry.end))
+            assertOffsets(result)
+        }
+    }
+
+    @Test fun tablePreKeepsAuthoredWhitespaceWithOrWithoutCodeWrapper() {
+        for (content in listOf("  alpha\nbeta  \n", " \t ")) {
+            for (pre in listOf("<pre>$content</pre>", "<pre><code>$content</code></pre>")) {
+                val result = MarkdownDocument.parse("<table><tr><td>$pre</td><td>Tail</td></tr></table>")
+                assertFalse(result.truncated)
+                val block = result.blocks.single { it.kind == MarkdownKind.TABLE }
+                val cell = block.rows.single().first()
+                assertEquals(content, cell.text)
+                assertTrue(cell.spans.any { it.code })
+                assertEquals("$content  Tail", result.plainText)
+                assertEquals(result.plainText, result.exportText())
+                for (entry in block.tableCells) assertEquals(block.rows[entry.row][entry.column].text,
+                    result.plainText.substring(entry.start, entry.end))
+                assertOffsets(result)
+            }
+        }
+    }
+
+    @Test fun authoredBreaksAndNoncollapsibleSpacesSurviveProseAndTableEdges() {
+        for ((markup, expected) in listOf(
+            "<br>First<br><br>" to "\nFirst\n\n",
+            "<br>" to "\n",
+            "&nbsp;First&nbsp;" to "\u00a0First\u00a0",
+            "&nbsp;" to "\u00a0",
+            "\u202fFirst\u202f" to "\u202fFirst\u202f",
+            "  ordinary   prose  " to "ordinary prose",
+            "  <code>  keep  </code>  " to "  keep  ",
+            "<br><strong>😀</strong><br>" to "\n😀\n",
+        )) {
+            val prose = MarkdownDocument.parse("<p>$markup</p>")
+            val table = MarkdownDocument.parse("<table><tr><td>$markup</td><td>Tail</td></tr></table>")
+            assertEquals(markup, expected, prose.plainText)
+            val block = table.blocks.single { it.kind == MarkdownKind.TABLE }
+            assertEquals(markup, expected, block.rows.single().first().text)
+            assertEquals(markup, "$expected  Tail", table.plainText)
+            for (entry in block.tableCells) assertEquals(block.rows[entry.row][entry.column].text,
+                table.plainText.substring(entry.start, entry.end))
+            for (result in listOf(prose, table)) {
+                assertFalse(result.truncated)
+                assertEquals(result.plainText, result.exportText())
+                assertEquals(result.plainText, result.toDocument().toPlainText())
+                assertTrue(result.toJson().contains("\"text\":" + buildString { jsonString(expected) }))
+                assertOffsets(result)
+                if (markup.contains("<strong>")) {
+                    val content = result.blocks.single().content
+                    val span = content.spans.single { it.bold }
+                    assertEquals("😀", content.text.substring(span.start, span.end))
+                }
+            }
+        }
     }
 
     private fun assertOffsets(document: MarkdownDocument) {

@@ -2,6 +2,8 @@
 .gradle-user/
 .kotlin/
 **/build/
+# Generated app output may use the approved SHM symlink.
+/app/build
 local.properties
 .tmp/
 **/__pycache__/

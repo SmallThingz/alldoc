@@ -1,0 +1,188 @@
+{
+  "schema": 1,
+  "recoveryCommit": "f9a0f2d92e2d8804fda01cdf727c4123d087d326",
+  "recoveryMethod": "git show RECOVERY_COMMIT:GIT_PATH > separate destination; verify sha256",
+  "allocatedBytesRetired": 50483200,
+  "entries": [
+    {
+      "gitPath": "third_party/native-ui/alldoc-15cc9fe.bundle",
+      "gitBlob": "096f9538629a693948744da2574c7b6957f0f17b",
+      "bytes": 2728907,
+      "sha256": "3b71a3eb9a10846f3d6ff2e4d9da466f940567c161f2bd410db908a7cf6fb348"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-43862a0.bundle",
+      "gitBlob": "dca9e2fdae4a0213651fe54f9c51c2a273398568",
+      "bytes": 2576104,
+      "sha256": "b3b7996bd28c97b22436cb9d911f1f4be19d74c516907a8050a6d560513f1732"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-475e0fb.bundle",
+      "gitBlob": "fbd61c894f3ad61d52f0a4fb203d168c364b182e",
+      "bytes": 2713711,
+      "sha256": "d9c2b63cf9a1e53d72172b66109c26bd7dd5120b771623afd8354043e1017f9f"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-5a9f8ae.bundle",
+      "gitBlob": "a40f57d812f45ad6911e8ac3a174d07a1e6b5179",
+      "bytes": 2894637,
+      "sha256": "67b642f9aa4dcd444027a9a72f5fe8248ad360475eabe2d65761ebaf5c542109"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-63aeb4e.bundle",
+      "gitBlob": "dc4ff95188f51e5ed9b3a499092e58c6acb86c40",
+      "bytes": 2681157,
+      "sha256": "f057862437332daa8023c2c3197ff8508efd328d31ab7ee79a9f012917dd16db"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-724bfd5.bundle",
+      "gitBlob": "29e8fac36b1ae02b322852f5b35626b07617493d",
+      "bytes": 2785105,
+      "sha256": "800c32fbad6404072ffe0a2be75905c474004c7a7ccd2d1e4301f6c3b0fb9a2e"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-7be81a0.bundle",
+      "gitBlob": "33799d111fba70a79d7dde60dd417cdf87d93c8c",
+      "bytes": 2889208,
+      "sha256": "237b3694d752bdb8985223f1a5b7a094b74661a518dbaab10b3a0ade2a497f37"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-7f5fc0a.bundle",
+      "gitBlob": "b9dcaf1e3a058d0607b7b9dc1bb49bd3f4c97efc",
+      "bytes": 2487720,
+      "sha256": "d4c9c42310aff11ffa7af18f16498355caed0f4f7f847730a62fff956c31c899"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-9807e39.bundle",
+      "gitBlob": "68c15e63875e2bb9633589489b73d7c38ad00338",
+      "bytes": 2696717,
+      "sha256": "a7f98408068817b97ab981dfd198c739ce5de3634e2dc42974553f1a814fe85c"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-aac6a46.bundle",
+      "gitBlob": "982e7ded2ce64641c131b83eb2a6999baa32f57c",
+      "bytes": 2611839,
+      "sha256": "bf7f5db40633bd0c126b42a52deee79b1f5cbbe1a9cb352ebf0a1c8a46e726d9"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-ba6119b.bundle",
+      "gitBlob": "26c673e38cb2837f7d65db68c84151e976f4bba7",
+      "bytes": 2921032,
+      "sha256": "7f785e484d72b6babc5a00fbd40c284ced039065a219a29b20494cee64bf64b3"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-be44d5f.bundle",
+      "gitBlob": "9334d70202f6af3cc5a69c99f5e9acfccd5c8b56",
+      "bytes": 2887083,
+      "sha256": "f78bb558dc74fee8a6051ed9c1b01dca04cb8466765a10767e5e2f0dab560171"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-bf4a872.bundle",
+      "gitBlob": "186da56521e2ac5de074f50cf3f62baabf800109",
+      "bytes": 2827325,
+      "sha256": "b0175d9b5186bb18653898d4701574c493793649db54f300cd6e9d421b8c56a8"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-cddaed1.bundle",
+      "gitBlob": "1f000a1121b68461b3f25e0af712647b25b9f1e0",
+      "bytes": 2912757,
+      "sha256": "b14313f9f34ec809dabc683606ef21046e71decd2189b5aea0a22cdc18680769"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-d802a1a.bundle",
+      "gitBlob": "db6554bde2a592ca999f80e5a93fa59c3cfa5791",
+      "bytes": 2747081,
+      "sha256": "7f5e26b1807e2fa1f100b96c5e4125d507bb319989b0787bb694eccac42e1023"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-d894856.bundle",
+      "gitBlob": "03d4752253973794ff81460016422fdb6e273b67",
+      "bytes": 2836797,
+      "sha256": "3a674c78744f19d8c87d628355107beb6572c39d628cbf3b2811415d7909af69"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-ff3cad3.bundle",
+      "gitBlob": "fccc86b7d115a63e2af9aba9d7c04ace0ae035c6",
+      "bytes": 2623512,
+      "sha256": "4b18b4c6640cf04756798ac2061ed2fef215560da1642f487d02aff2ad4e6ab1"
+    },
+    {
+      "gitPath": "third_party/native-ui/reverb-4c71d3e.bundle",
+      "gitBlob": "a47731d14d08db3aaa3c8fbc654941ffbcf2d822",
+      "bytes": 34896,
+      "sha256": "cf38d13eb04e07ae7eb0a9cf444c26cb81e4f953c7b0877f08ec276a378afd0e"
+    },
+    {
+      "gitPath": "third_party/native-ui/reverb-522f72f.bundle",
+      "gitBlob": "2227f643ed1f8acc4f070897f2802a6dc3b67feb",
+      "bytes": 1266000,
+      "sha256": "7824c29eead56a2ca7c7eadf4bcd5999119f027daf4e8a30d8e169dd7ad5b2bf"
+    },
+    {
+      "gitPath": "third_party/native-ui/reverb-66e2da2.bundle",
+      "gitBlob": "ca99a3d9b1a7d28ea53d8571411a3cafb800d576",
+      "bytes": 1004175,
+      "sha256": "2cf6d6def70787df0ed21b0cde265bd293c84073895d5c357740ff3fdeced156"
+    },
+    {
+      "gitPath": "third_party/native-ui/reverb-b813794.bundle",
+      "gitBlob": "fc198410f7f07bdbb855c2fc170a689825222e48",
+      "bytes": 1292034,
+      "sha256": "ca62a7587c6370b411a4b413c13f26a6c000cba2910e51852bde82dd598f8d88"
+    }
+  ],
+  "retainedWorkingCopies": [
+    {
+      "gitPath": "third_party/native-ui/alldoc-1f300fa.bundle",
+      "sha256": "48bdc4e13503739f1d7e18f582f18e4b98e7c0a3cc62de18214706a9085ac26c",
+      "keepReason": "docs/NATIVE_UI.md explicit qualified rollback"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-48f9d85.bundle",
+      "sha256": "3e3c493423a77859aa7c82d8ca8a6a52883833c3af0c4e5a9cfcc1d899337bbe",
+      "keepReason": "docs/NATIVE_UI.md explicit diagnostic preserved bundle"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-80bec80.bundle",
+      "sha256": "b558e496040efc053b2e0b9d6c6e81b3950a0bbfae3dc9da791c7c6fb1eea56d",
+      "keepReason": "protected777 rollback"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-888eaa4.bundle",
+      "sha256": "9aeaad48d97086313fe94fd862905b551a8d575d14fa1abf8754c3c702895b20",
+      "keepReason": "protected801 prior installed binding"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-ab0ffd3.bundle",
+      "sha256": "e8cb21ad0893c57c2b35e86898eb977d8741674522490709250b909ea809bb7c",
+      "keepReason": "heldscope372 sourcebf756eb"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-bc576f0.bundle",
+      "sha256": "9ce3643dbed398db4c42cbf3d7bfa91bfbe60901e7ef186608f44ec104932b19",
+      "keepReason": "protectedbd881 rollback"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-c8ca6a8.bundle",
+      "sha256": "98655d568dea66b7b2fdd867bbb3dca07a1f00da1d04cf9027ffff1b0e80b7cb",
+      "keepReason": "held350a sourcef4e13d0"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-d5ea552.bundle",
+      "sha256": "81dcbbb4496ab8f1beb2f194e3f5a883da7282b0c536dc71ead88340ae8b7f41",
+      "keepReason": "current source pin"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-e391d35.bundle",
+      "sha256": "7cffa9f51ea04bac9eef080368679539e9f323a28e32b3178c2f4dbe72019fd6",
+      "keepReason": "installed/current758d source binding per parent; retain regardless live install status"
+    },
+    {
+      "gitPath": "third_party/native-ui/alldoc-e644727.bundle",
+      "sha256": "cf9ab5746745548a9c6b1e7c8e88b9c2b094f092ca2eb3e91469e14d0ec40b73",
+      "keepReason": "docs/NATIVE_UI.md explicit source35 rollback"
+    }
+  ],
+  "historyPreserved": true,
+  "currentBundleNotReplacementForDivergentHistory": true
+}

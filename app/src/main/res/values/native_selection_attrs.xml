@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="diagram_previous_word" />
+    <item type="id" name="diagram_next_word" />
+    <item type="id" name="worksheet_selected_text" />
+    <declare-styleable name="ReaderSelectionArtwork">
+        <attr name="android:textSelectHandleLeft" />
+        <attr name="android:textSelectHandleRight" />
+    </declare-styleable>
+    <declare-styleable name="NativePageSelectionColors">
+        <attr name="android:colorBackground" />
+        <attr name="android:textColorPrimary" />
+        <attr name="android:colorAccent" />
+    </declare-styleable>
+</resources>

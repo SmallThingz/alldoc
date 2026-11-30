@@ -1,0 +1,2436 @@
+--- a/crates/merman-render/src/family/preparation.rs
++++ b/crates/merman-render/src/family/preparation.rs
+@@ -601,7 +601,7 @@
+     let layout = crate::gantt::layout_gantt_diagram_typed(
+         model,
+         meta.title.as_deref(),
+-        meta.effective_config.as_value(),
++        &meta.effective_config,
+         &task_theme,
+         execution.text_measurer(),
+         execution.container_width,
+--- a/crates/merman-render/src/gantt/theme.rs
++++ b/crates/merman-render/src/gantt/theme.rs
+@@ -2321,7 +2321,7 @@
+         let layout = crate::gantt::layout_gantt_diagram_typed(
+             &model,
+             None,
+-            &serde_json::json!({}),
++            &Default::default(),
+             &plan,
+             &crate::text::DeterministicTextMeasurer::default(),
+             800.0,
+--- a/crates/merman-render/src/gantt.rs
++++ b/crates/merman-render/src/gantt.rs
+@@ -843,6 +843,7 @@
+     range: f64,
+     left_padding: f64,
+     axis_format: &'a str,
++    adaptive_subday_labels: bool,
+     tick_interval: Option<&'a str>,
+     week_start: Option<&'a str>,
+     local_time_zone: &'a LocalTimeZone,
+@@ -855,6 +856,7 @@
+         range,
+         left_padding,
+         axis_format,
++        adaptive_subday_labels,
+         tick_interval,
+         week_start,
+         local_time_zone,
+@@ -900,6 +902,13 @@
+     let mut ticks = Vec::new();
+     let mut cur =
+         ceil_tick_start(min_ms, every, unit, week_start, local_time_zone).unwrap_or(min_ms);
++    let clock_format = match unit {
++        "hour" | "minute" => Some("%H:%M"),
++        "second" => Some("%H:%M:%S"),
++        "millisecond" => Some("%S.%L"),
++        _ => None,
++    }.filter(|_| adaptive_subday_labels);
++    let mut previous: Option<OffsetDateTime> = None;
+     let max_ticks = 2000;
+     for _ in 0..max_ticks {
+         if cur > max_ms {
+@@ -907,7 +916,20 @@
+         }
+         let x = scale_time(cur, min_ms, max_ms, range) + left_padding;
+         let label = instant_to_local(cur, local_time_zone)
+-            .map(|datetime| format_axis_tick_label(datetime, axis_format))
++            .map(|datetime| {
++                let mut format = axis_format;
++                if let (Some(clock), Some(last)) = (clock_format, previous) {
++                    if datetime.date() == last.date() {
++                        format = clock;
++                    }
++                }
++                let mut label = format_axis_tick_label(datetime, format);
++                if clock_format.is_some() && previous.is_some_and(|last| last.offset() != datetime.offset()) {
++                    label.push_str(&format_axis_tick_label(datetime, " %Z"));
++                }
++                previous = Some(datetime);
++                label
++            })
+             .unwrap_or_default();
+         ticks.push(GanttAxisTickLayout {
+             time_ms: cur,
+@@ -952,7 +974,7 @@
+ pub(crate) fn layout_gantt_diagram_typed(
+     model: &GanttDiagramRenderModel,
+     diagram_title: Option<&str>,
+-    config: &serde_json::Value,
++    presentation_config: &merman_model::presentation::PresentationConfig,
+     task_theme: &GanttTaskTheme,
+     text_measurer: &dyn TextMeasurer,
+     container_width: f64,
+@@ -966,6 +988,7 @@
+     let mut m = model.clone();
+     let title = m.title.as_deref().or(diagram_title).map(str::to_owned);
+ 
++    let config = presentation_config.as_value();
+     let gantt_cfg = config.get("gantt").unwrap_or(config);
+     let bar_gap = cfg_f64(gantt_cfg, &["barGap"]).unwrap_or(4.0);
+     let bar_height = cfg_f64(gantt_cfg, &["barHeight"]).unwrap_or(20.0);
+@@ -1365,6 +1388,9 @@
+     }
+ 
+     let axis_format = axis_format_to_strftime(&m.axis_format, &m.date_format, cfg_axis_format);
++    let adaptive_subday_labels = m.axis_format.trim().is_empty()
++        && axis_format == "%Y-%m-%d"
++        && !presentation_config.config_path_overrides_typed_default("gantt.axisFormat");
+     let tick_interval = m
+         .tick_interval
+         .as_deref()
+@@ -1386,6 +1412,7 @@
+             range,
+             left_padding,
+             axis_format: &axis_format,
++            adaptive_subday_labels,
+             tick_interval,
+             week_start,
+             local_time_zone,
+@@ -1401,6 +1428,7 @@
+             range,
+             left_padding,
+             axis_format: &axis_format,
++            adaptive_subday_labels,
+             tick_interval,
+             week_start,
+             local_time_zone,
+@@ -1515,7 +1543,7 @@
+         let layout = layout_gantt_diagram_typed(
+             &model,
+             None,
+-            &serde_json::json!({}),
++            &Default::default(),
+             &task_theme,
+             &DeterministicTextMeasurer::default(),
+             800.0,
+@@ -1619,5 +1647,39 @@
+             });
+ 
+         assert_eq!(next, Some(SECOND_ONE_OCLOCK));
+-    }
+-}
++
++        // System-zone builds can exercise the real New York transition. Isolate TZ
++        // from other tests and from the parent process's local-time cache.
++        #[cfg(feature = "system-timezone")]
++        {
++            const ZONE: &str = "America/New_York";
++            if std::env::var("TZ").as_deref() != Ok(ZONE) {
++                let status = std::process::Command::new(std::env::current_exe().unwrap())
++                    .args(["--exact", "gantt::tests::elapsed_hour_ceil_preserves_the_second_tick_in_a_fall_back_fold"])
++                    .env("TZ", ZONE)
++                    .status()
++                    .expect("run isolated Gantt fold test");
++                assert!(status.success());
++                return;
++            }
++            let zone = merman_model::time::LocalTimeZone::try_system().unwrap();
++            let ticks = super::build_ticks(super::GanttTickRequest {
++                min_ms: 1_730_606_400_000,
++                max_ms: 1_730_617_200_000,
++                range: 300.0,
++                left_padding: 0.0,
++                axis_format: "%Y-%m-%d",
++                adaptive_subday_labels: true,
++                tick_interval: Some("1hour"),
++                week_start: None,
++                local_time_zone: &zone,
++            });
++            let labels: Vec<_> = ticks.iter().map(|tick| tick.label.as_str()).collect();
++            assert_eq!(labels, ["2024-11-03", "01:00", "01:00 -0500", "02:00"]);
++            for pair in ticks.windows(2) {
++                assert_eq!(pair[1].time_ms - pair[0].time_ms, 3_600_000);
++                assert!(pair[1].x > pair[0].x);
++            }
++        }
++    }
++}
+--- a/crates/merman-render/tests/gantt_svg_test.rs
++++ b/crates/merman-render/tests/gantt_svg_test.rs
+@@ -2504,6 +2504,41 @@
+         "the one remaining Jison separator must be rendered exactly: {svg}"
+     );
+     assert!(!svg.contains(">Frontmatter schedule</text>"));
++}
++
++#[test]
++fn gantt_implicit_subday_labels_preserve_authored_format_and_tick_geometry() {
++    let basic = "gantt\n  title A Gantt Diagram\n  dateFormat  YYYY-MM-DD\n  section A\n  Task1 :a1, 2024-01-01, 1d\n\n";
++    let baseline = layout_gantt_from_text(basic);
++    assert!(baseline.top_ticks.is_empty());
++    let implicit = [
++        "2024-01-01", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "2024-01-02",
++    ];
++    let mut explicit = ["2024-01-01"; 9];
++    explicit[8] = "2024-01-02";
++    assert_eq!(baseline.bottom_ticks.len(), implicit.len());
++    for (index, tick) in baseline.bottom_ticks.iter().enumerate() {
++        assert_eq!(tick.label, implicit[index]);
++        assert_eq!(tick.time_ms, 1_704_067_200_000 + index as i64 * 10_800_000);
++    }
++
++    for (body_format, config_format, expected) in [
++        ("", "", &implicit),
++        ("  axisFormat %Y-%m-%d\n", "", &explicit),
++        ("", "    axisFormat: '%Y-%m-%d'\n", &explicit),
++    ] {
++        let body = basic.replacen("gantt\n", &format!("gantt\n{body_format}"), 1);
++        let source = format!("---\nconfig:\n  gantt:\n    topAxis: true\n{config_format}---\n{body}");
++        let layout = layout_gantt_from_text(&source);
++        for axis in [&layout.bottom_ticks, &layout.top_ticks] {
++            assert_eq!(axis.len(), expected.len());
++            for (index, tick) in axis.iter().enumerate() {
++                assert_eq!(tick.label, expected[index]);
++                assert_eq!(tick.time_ms, baseline.bottom_ticks[index].time_ms);
++                assert_eq!(tick.x, baseline.bottom_ticks[index].x);
++            }
++        }
++    }
+ }
+ 
+ #[test]
+--- a/crates/merman-render/src/svg/parity/architecture/nodes.rs
++++ b/crates/merman-render/src/svg/parity/architecture/nodes.rs
+@@ -100,6 +100,16 @@
+         out.push_str(r#"<g class="architecture-services"/>"#);
+     } else {
+         out.push_str(r#"<g class="architecture-services">"#);
++        let mut bottom_ports = rustc_hash::FxHashSet::default();
++        for edge in &model.edges {
++            checkpoints.checkpoint()?;
++            if edge.lhs_dir == 'B' {
++                bottom_ports.insert(edge.lhs_id.as_str());
++            }
++            if edge.rhs_dir == 'B' {
++                bottom_ports.insert(edge.rhs_id.as_str());
++            }
++        }
+         for (service_index, svc) in model
+             .nodes
+             .iter()
+@@ -146,6 +156,7 @@
+                         y,
+                         settings.icon_size_px,
+                         settings.icon_size_px * 1.5,
++                        bottom_ports.contains(svc.id.as_str()),
+                         text_measurer,
+                         &settings.text_style,
+                         service_title_style,
+--- a/crates/merman-render/src/svg/parity/architecture/labels.rs
++++ b/crates/merman-render/src/svg/parity/architecture/labels.rs
+@@ -641,17 +641,30 @@
+     #[cfg(merman_internal_theme_acceptance)] service_y: f64,
+     icon_size_px: f64,
+     title_width_px: f64,
++    bottom_port_occupied: bool,
+     measurer: &dyn crate::text::TextMeasurer,
+     style: &crate::text::TextStyle,
+     inline_style: Option<&str>,
+     #[cfg(merman_internal_theme_acceptance)] observe_bounds: bool,
+ ) -> ArchitectureTextWriterEmission {
+     let lines = wrap_svg_words_to_lines(title, title_width_px, measurer, style);
++    let center_x = icon_size_px / 2.0;
++    let side_x = icon_size_px * 0.75;
++    // Fit the title alongside the bottom connection without widening the service footprint.
++    let title_x = if bottom_port_occupied
++        && svg_service_title_bounds(&lines, measurer, style).is_some_and(|bounds| {
++            bounds.min_x + side_x >= center_x + icon_size_px / 8.0
++                && bounds.max_x + side_x <= icon_size_px
++        }) {
++        side_x
++    } else {
++        center_x
++    };
+     #[cfg(merman_internal_theme_acceptance)]
+     let terminal_bounds = observe_bounds.then(|| {
+         architecture_svg_text_terminal_bounds(
+             &lines,
+-            service_x + icon_size_px / 2.0,
++            service_x + title_x,
+             service_y + icon_size_px,
+             ArchitectureTextAnchor::Middle,
+             ArchitectureTextBaseline::Middle,
+@@ -662,7 +675,7 @@
+     let _ = write!(
+         out,
+         r#"<g dy="1em" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" transform="translate({x}, {y})"><g><rect class="background" style="stroke: none"/>"#,
+-        x = fmt(icon_size_px / 2.0),
++        x = fmt(title_x),
+         y = fmt(icon_size_px)
+     );
+     #[cfg(merman_internal_theme_acceptance)]
+@@ -781,6 +794,7 @@
+             0.0,
+             80.0,
+             120.0,
++            false,
+             &measurer,
+             &style,
+             None,
+@@ -799,6 +813,30 @@
+             out,
+             r#"<g dy="1em" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" transform="translate(40, 80)"><g><rect class="background" style="stroke: none"/><text y="-10.1" style=""><tspan class="text-outer-tspan row" x="0" y="-0.1em" dy="1.1em"><tspan font-style="normal" class="text-inner-tspan" font-weight="normal">s1</tspan></tspan></text></g></g>"#
+         );
++    }
++
++    #[test]
++    fn narrow_service_title_avoids_an_occupied_bottom_port() {
++        let measurer = crate::text::DeterministicTextMeasurer::default();
++        let mut out = String::new();
++        write_architecture_service_title(
++            &mut out,
++            "B",
++            #[cfg(merman_internal_theme_acceptance)]
++            0.0,
++            #[cfg(merman_internal_theme_acceptance)]
++            0.0,
++            80.0,
++            120.0,
++            true,
++            &measurer,
++            &text_style(),
++            Some("fill:#123456"),
++            #[cfg(merman_internal_theme_acceptance)]
++            false,
++        );
++        assert!(out.contains(r#"transform="translate(60, 80)""#));
++        assert!(out.contains("fill:#123456"));
+     }
+ 
+     #[test]
+@@ -814,6 +852,7 @@
+             0.0,
+             80.0,
+             120.0,
++            false,
+             &measurer,
+             &text_style(),
+             None,
+@@ -826,6 +865,7 @@
+             0.0,
+             80.0,
+             120.0,
++            false,
+             &measurer,
+             &text_style(),
+             None,
+--- a/crates/merman-render/src/svg/pipeline/builtin/prepared_math.rs
++++ b/crates/merman-render/src/svg/pipeline/builtin/prepared_math.rs
+@@ -3,7 +3,7 @@
+ };
+ use crate::xml_dom::Node;
+ use crate::{DiagramFamilyId, Error, Result};
+-use std::collections::HashSet;
++use std::collections::{HashMap, HashSet};
+ 
+ use super::util::{checkpoint_loop, find_tag_end_with_checkpoints};
+ 
+@@ -32,6 +32,9 @@
+     checkpoint()?;
+     let mut identifiers = HashSet::new();
+     let mut browser_occurrences = Vec::new();
++    let mut flowchart_paths = HashMap::new();
++    let mut flowchart_labels = HashMap::new();
++    let mut stylesheet_controls_geometry = false;
+     let mut has_native_projection = false;
+     for (index, node) in document
+         .descendants()
+@@ -48,6 +51,37 @@
+             browser_occurrences.push(node);
+         }
+         has_native_projection |= attribute(node, PREPARED_MATH_OCCURRENCE_ATTRIBUTE).is_some();
++        if family_id == Some(DiagramFamilyId::FLOWCHART)
++            && node.tag_name().name() == "path"
++            && attribute(node, "data-et") == Some("edge")
++            && has_class(node, "flowchart-link")
++            && let Some(id) = attribute(node, "data-id")
++            && let Some(paths) = node
++                .parent_element()
++                .filter(|parent| has_class(*parent, "edgePaths"))
++            && let Some(graph) = paths
++                .parent_element()
++                .filter(|parent| has_class(*parent, "root"))
++        {
++            flowchart_paths
++                .entry((graph.id(), id))
++                .and_modify(|existing| *existing = None)
++                .or_insert(Some(node));
++        }
++        if family_id == Some(DiagramFamilyId::FLOWCHART) {
++            if let Some((graph, edge_id, _, _)) = flowchart_edge_label_owner(node) {
++                flowchart_labels
++                    .entry((graph.id(), edge_id))
++                    .and_modify(|unique| *unique = false)
++                    .or_insert(true);
++            }
++            if node.tag_name().name() == "style" && !stylesheet_controls_geometry {
++                stylesheet_controls_geometry = node
++                    .children()
++                    .filter_map(|child| child.text())
++                    .any(css_controls_geometry);
++            }
++        }
+         for identifier in node.attributes().filter(|value| value.name() == "id") {
+             identifiers.insert(identifier.value().to_owned());
+         }
+@@ -121,8 +155,9 @@
+     let root_open_end = find_tag_end_with_checkpoints(svg, root.range().start, checkpoint)?
+         .ok_or_else(|| projection_error("missing root SVG start tag"))?;
+     let mut definitions = String::new();
+-    let mut output = String::with_capacity(svg.len());
+-    let mut cursor = 0usize;
++    let mut edits = Vec::new();
++    let mut last_projection_end = 0usize;
++    let viewport = attribute(root, "viewBox").and_then(viewport_bounds);
+     let mut projected = 0usize;
+     let mut next_identifier = 0usize;
+     let mut emitted = vec![0usize; evidence.entries().len()];
+@@ -212,16 +247,16 @@
+                 y + (height - projection_height) / 2.0,
+             )
+         };
+-        let replacement = foreign_object
++        let terminal = foreign_object
+             .parent_element()
+             .filter(|parent| {
+                 parent.tag_name().name() == "switch"
+                     && parent.tag_name().namespace() == root_namespace
+                     && attribute(*parent, SWITCH_ATTRIBUTE) == Some("v1")
+             })
+-            .unwrap_or(foreign_object)
+-            .range();
+-        if replacement.start < cursor {
++            .unwrap_or(foreign_object);
++        let replacement = terminal.range();
++        if replacement.start < last_projection_end {
+             return Err(projection_error(
+                 "prepared-math terminal wrappers must not overlap",
+             ));
+@@ -242,7 +277,35 @@
+         definitions.push_str(r#"">"#);
+         definitions.push_str(projection.svg());
+         definitions.push_str("</g>");
+-        output.push_str(&svg[cursor..replacement.start]);
++        if family_id == Some(DiagramFamilyId::FLOWCHART)
++            && occurrence_id.starts_with("flowchart/edge-label/")
++            && !stylesheet_controls_geometry
++            && let Some(viewport) = viewport
++            && let Some((graph, edge_id, offset)) = flowchart_edge_label(terminal)
++            && flowchart_labels.get(&(graph.id(), edge_id)) == Some(&true)
++            && let Some(Some(path)) = flowchart_paths.remove(&(graph.id(), edge_id))
++            && path.ancestors().all(|ancestor| {
++                attribute(ancestor, "transform").is_none() && !own_geometry_style(ancestor)
++            })
++            && let Some(tag) = svg.get(path.range().start..path.range().start + "<path".len())
++            && tag == "<path"
++            && let Some(cutout) = edge_cutout(
++                viewport,
++                (offset.0 + translate_x, offset.1 + translate_y),
++                (projection_width, projection_height),
++            )
++        {
++            // Clip only the matching edge, retaining its stroke, dash pattern and arrowheads.
++            let clip_id = format!("{identifier}-edge-clip");
++            if identifiers.insert(clip_id.clone()) {
++                definitions.push_str(&format!(
++                    r#"<clipPath id="{clip_id}"><path clip-rule="evenodd" d="{cutout}"/></clipPath>"#,
++                ));
++                let start = path.range().start + "<path".len();
++                edits.push((start..start, format!(r##" clip-path="url(#{clip_id})""##)));
++            }
++        }
++        let mut output = String::new();
+         output.push_str(r#"<use class=""#);
+         output.push_str(PREPARED_MATH_NATIVE_CLASS);
+         output.push_str(r#"" data-merman-prepared-math-occurrence=""#);
+@@ -254,10 +317,10 @@
+         output.push_str(r##")" href="#"##);
+         output.push_str(&identifier);
+         output.push_str(r#""/>"#);
+-        cursor = replacement.end;
++        last_projection_end = replacement.end;
++        edits.push((replacement, output));
+         projected += 1;
+     }
+-    output.push_str(&svg[cursor..]);
+     if projected != browser_count {
+         return Err(projection_error(
+             "prepared-math occurrence was not bound to a terminal foreignObject",
+@@ -275,9 +338,163 @@
+         )));
+     }
+     checkpoint()?;
+-    output.insert_str(root_open_end + 1, &format!("<defs>{definitions}</defs>"));
++    let definitions_start = root_open_end + 1;
++    edits.push((
++        definitions_start..definitions_start,
++        format!("<defs>{definitions}</defs>"),
++    ));
++    // Definitions can start at the same byte as a direct-root first-child foreignObject.
++    edits.sort_unstable_by_key(|(range, _)| (range.start, range.end));
++    let mut output = String::with_capacity(svg.len());
++    let mut cursor = 0;
++    for (index, (range, value)) in edits.into_iter().enumerate() {
++        checkpoint_loop(index, checkpoint)?;
++        if range.start < cursor {
++            return Err(projection_error("prepared-math edits must not overlap"));
++        }
++        output.push_str(&svg[cursor..range.start]);
++        output.push_str(&value);
++        cursor = range.end;
++    }
++    output.push_str(&svg[cursor..]);
+     checkpoint()?;
+     Ok(output)
++}
++
++fn has_class(node: Node<'_, '_>, class: &str) -> bool {
++    attribute(node, "class")
++        .is_some_and(|classes| classes.split_ascii_whitespace().any(|value| value == class))
++}
++
++fn css_controls_geometry(css: &str) -> bool {
++    // A stylesheet can target any edge or ancestor. Fall back if it can control geometry,
++    // including escaped property syntax. Avoid trying to duplicate the SVG CSS cascade here.
++    css.contains('\\')
++        || css
++            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
++            .any(|word| {
++                [
++                    "transform",
++                    "clip-path",
++                    "clip-rule",
++                    "translate",
++                    "rotate",
++                    "scale",
++                    "all",
++                ]
++                .iter()
++                .any(|property| word.eq_ignore_ascii_case(property))
++            })
++}
++
++fn own_geometry_style(node: Node<'_, '_>) -> bool {
++    attribute(node, "clip-path").is_some()
++        || attribute(node, "style").is_some_and(css_controls_geometry)
++}
++
++fn flowchart_edge_label_owner<'a, 'i>(
++    label: Node<'a, 'i>,
++) -> Option<(Node<'a, 'i>, &'a str, Node<'a, 'i>, Node<'a, 'i>)> {
++    if label.tag_name().name() != "g" || !has_class(label, "label") {
++        return None;
++    }
++    let edge_id = attribute(label, "data-id")?;
++    let outer = label
++        .parent_element()
++        .filter(|node| has_class(*node, "edgeLabel"))?;
++    let labels = outer
++        .parent_element()
++        .filter(|node| has_class(*node, "edgeLabels"))?;
++    let graph = labels
++        .parent_element()
++        .filter(|node| has_class(*node, "root"))?;
++    Some((graph, edge_id, outer, labels))
++}
++
++fn flowchart_edge_label<'a, 'i>(
++    terminal: Node<'a, 'i>,
++) -> Option<(Node<'a, 'i>, &'a str, (f64, f64))> {
++    let label = terminal.parent_element()?;
++    let (graph, edge_id, outer, labels) = flowchart_edge_label_owner(label)?;
++    if attribute(terminal, "transform").is_some()
++        || attribute(labels, "transform").is_some()
++        || [terminal, label, outer, labels]
++            .into_iter()
++            .any(own_geometry_style)
++    {
++        return None;
++    }
++    let (x1, y1) = translation(attribute(outer, "transform")?)?;
++    let (x2, y2) = translation(attribute(label, "transform")?)?;
++    Some((graph, edge_id, (x1 + x2, y1 + y2)))
++}
++
++fn translation(value: &str) -> Option<(f64, f64)> {
++    let args = value.strip_prefix("translate(")?.strip_suffix(')')?;
++    let [x, y] = finite_coordinates(args)?;
++    Some((x, y))
++}
++
++fn finite_coordinates<const N: usize>(value: &str) -> Option<[f64; N]> {
++    let mut parts = value
++        .split(|c: char| c == ',' || c.is_ascii_whitespace())
++        .filter(|part| !part.is_empty());
++    let mut coordinates = [0.0; N];
++    for coordinate in &mut coordinates {
++        *coordinate = parts
++            .next()?
++            .parse::<f64>()
++            .ok()
++            .filter(|value| value.is_finite())?;
++    }
++    parts.next().is_none().then_some(coordinates)
++}
++
++fn viewport_bounds(value: &str) -> Option<[f64; 4]> {
++    let [x, y, width, height] = finite_coordinates(value)?;
++    let (right, bottom) = (x + width, y + height);
++    (right.is_finite() && bottom.is_finite() && right > x && bottom > y)
++        .then_some([x, y, right, bottom])
++}
++
++fn edge_cutout(
++    [left, top, right, bottom]: [f64; 4],
++    (x, y): (f64, f64),
++    (width, height): (f64, f64),
++) -> Option<String> {
++    let padding = 2.0;
++    let [hole_left, hole_top, hole_right, hole_bottom] = [
++        x - padding,
++        y - padding,
++        x + width + padding,
++        y + height + padding,
++    ];
++    if !(left < hole_left && hole_right < right && top < hole_top && hole_bottom < bottom) {
++        return None;
++    }
++    let [
++        left,
++        top,
++        right,
++        bottom,
++        hole_left,
++        hole_top,
++        hole_right,
++        hole_bottom,
++    ] = [
++        left,
++        top,
++        right,
++        bottom,
++        hole_left,
++        hole_top,
++        hole_right,
++        hole_bottom,
++    ]
++    .map(format_number);
++    Some(format!(
++        "M{left} {top}H{right}V{bottom}H{left}Z M{hole_left} {hole_top}H{hole_right}V{hole_bottom}H{hole_left}Z"
++    ))
+ }
+ 
+ fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+@@ -442,6 +659,82 @@
+     }
+ 
+     #[test]
++    fn projection_clips_only_the_matching_flowchart_edge_without_repainting() {
++        let projection = concat!(
++            r#"<g data-merman-prepared-math-width="20" data-merman-prepared-math-height="10">"#,
++            r#"<svg width="20" height="10"><path d="M0 0L20 10"/></svg></g>"#,
++        );
++        let (occurrence_id, evidence) = evidence_for_projection(
++            DiagramFamilyId::FLOWCHART,
++            "edge-label",
++            0,
++            Some(projection),
++            1,
++        );
++        let svg = format!(
++            concat!(
++                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 90">"#,
++                r#"<g class="root"><g class="edges edgePaths">"#,
++                r##"<path class="flowchart-link" data-et="edge" data-id="same" d="M0 40H100" stroke="#123456" marker-end="url(#tip)"/>"##,
++                r#"</g><g class="edgeLabels"><g class="edgeLabel" transform="translate(50,40)">"#,
++                r#"<g class="label" data-id="same" transform="translate(-12,-8)">"#,
++                r#"<foreignObject width="24" height="16"><div><span class="merman-prepared-math" "#,
++                r#"data-merman-prepared-math-native="v1" data-merman-prepared-math-occurrence="{}">browser</span></div></foreignObject>"#,
++                r#"</g></g></g></g><g class="root"><g class="edges edgePaths">"#,
++                r#"<path class="flowchart-link" data-et="edge" data-id="same" d="M0 70H100"/>"#,
++                r#"</g></g></svg>"#,
++            ),
++            occurrence_id.as_str(),
++        );
++        let output =
++            project_prepared_math(&svg, Some(DiagramFamilyId::FLOWCHART), Some(&evidence)).unwrap();
++        assert!(output.contains(r#"clip-rule="evenodd" d="M0 0H120V90H0Z M38 33H62V47H38Z""#));
++        assert!(output.contains(r##"<path clip-path="url(#merman-prepared-math-0-edge-clip)" class="flowchart-link" data-et="edge" data-id="same" d="M0 40H100" stroke="#123456" marker-end="url(#tip)"/>"##));
++        assert!(output.contains(
++            r#"<path class="flowchart-link" data-et="edge" data-id="same" d="M0 70H100"/>"#
++        ));
++        assert!(output.contains(r#"transform="translate(2 3)""#));
++        assert!(!output.contains("<rect"));
++
++        let ambiguous_or_authored = [
++            svg.replacen(r#"</g></g></g></g><g class="root">"#, r#"</g></g><g class="edgeLabel"><g class="label" data-id="same"/></g></g></g><g class="root">"#, 1),
++            svg.replacen(r##"stroke="#123456""##, r##"stroke="#123456" style="clip-path:url(#author)""##, 1),
++            svg.replacen(r#"class="label" data-id="same""#, r#"class="label" data-id="same" style="transform:translate(7px)""#, 1),
++            svg.replacen(r#"viewBox="0 0 120 90">"#, r#"viewBox="0 0 120 90"><style>.flowchart-link { TrAnSfOrM: translate(7px); }</style>"#, 1),
++            svg.replacen(r#"viewBox="0 0 120 90">"#, r#"viewBox="0 0 120 90"><style>clipPath path {clip-rule:nonzero}</style>"#, 1),
++        ];
++        for variant in ambiguous_or_authored {
++            assert_ne!(variant, svg);
++            let output =
++                project_prepared_math(&variant, Some(DiagramFamilyId::FLOWCHART), Some(&evidence))
++                    .unwrap();
++            assert!(!output.contains("-edge-clip"), "{output}");
++            assert!(output.contains("merman-prepared-math-native"));
++        }
++    }
++
++    #[test]
++    fn direct_root_first_child_projection_places_definitions_before_the_use() {
++        let projection =
++            r#"<svg data-merman-prepared-math-width="2" data-merman-prepared-math-height="2"/>"#;
++        let (id, evidence) = evidence_for_projection(
++            DiagramFamilyId::FLOWCHART,
++            "node-label",
++            0,
++            Some(projection),
++            1,
++        );
++        let svg = format!(
++            r#"<svg><foreignObject width="2" height="2"><span class="merman-prepared-math" data-merman-prepared-math-native="v1" data-merman-prepared-math-occurrence="{}">browser</span></foreignObject></svg>"#,
++            id.as_str(),
++        );
++        let output =
++            project_prepared_math(&svg, Some(DiagramFamilyId::FLOWCHART), Some(&evidence)).unwrap();
++        assert!(output.starts_with("<svg><defs>"));
++        assert!(output.contains("</defs><use "));
++    }
++
++    #[test]
+     fn projection_replaces_the_owned_switch_and_discards_raw_math_fallback() {
+         let projection = concat!(
+             r#"<g data-merman-prepared-math-width="20" data-merman-prepared-math-height="10">"#,
+--- a/crates/merman-model/src/families/railroad.rs
++++ b/crates/merman-model/src/families/railroad.rs
+@@ -237,6 +237,10 @@
+         min: RailroadRepeatBound,
+         #[serde(default = "default_repeat_max")]
+         max: RailroadRepeatBound,
++        /// Authored ABNF count; its decimal digits may exceed binary64 precision.
++        /// The compatibility JSON keeps Mermaid's numeric min/max representation.
++        #[serde(skip)]
++        abnf_count: Option<String>,
+         #[serde(skip_serializing_if = "Option::is_none")]
+         separator: Option<Box<RailroadAstNode>>,
+         #[serde(skip_serializing, default = "zero_span")]
+--- a/crates/merman-core/src/diagrams/railroad.rs
++++ b/crates/merman-core/src/diagrams/railroad.rs
+@@ -1134,6 +1134,7 @@
+                 element,
+                 min: RailroadRepeatBound::ONE,
+                 max: RailroadRepeatBound::INFINITY,
++                abnf_count: None,
+                 separator: None,
+                 span,
+             },
+@@ -1141,6 +1142,7 @@
+                 element,
+                 min: RailroadRepeatBound::ZERO,
+                 max: RailroadRepeatBound::INFINITY,
++                abnf_count: None,
+                 separator: None,
+                 span,
+             },
+@@ -1213,6 +1215,7 @@
+                             element: Box::new(node.node),
+                             min: RailroadRepeatBound::ZERO,
+                             max: RailroadRepeatBound::INFINITY,
++                            abnf_count: None,
+                             separator: None,
+                         },
+                     });
+@@ -1229,6 +1232,7 @@
+                             element: Box::new(node.node),
+                             min: RailroadRepeatBound::ONE,
+                             max: RailroadRepeatBound::INFINITY,
++                            abnf_count: None,
+                             separator: None,
+                         },
+                     });
+@@ -1442,6 +1446,7 @@
+                         element: Box::new(element.node),
+                         min: RailroadRepeatBound::ZERO,
+                         max: RailroadRepeatBound::INFINITY,
++                        abnf_count: None,
+                         separator: None,
+                         span: SourceSpan::new(start, end.end),
+                     },
+@@ -1614,6 +1619,7 @@
+                 element: Box::new(primary.node),
+                 min,
+                 max,
++                abnf_count: Some(repeat.text),
+                 separator: None,
+                 span,
+             },
+@@ -1812,6 +1818,7 @@
+                     element: Box::new(primary.node),
+                     min: RailroadRepeatBound::ZERO,
+                     max: RailroadRepeatBound::INFINITY,
++                    abnf_count: None,
+                     separator: None,
+                 },
+             });
+@@ -1824,6 +1831,7 @@
+                     element: Box::new(primary.node),
+                     min: RailroadRepeatBound::ONE,
+                     max: RailroadRepeatBound::INFINITY,
++                    abnf_count: None,
+                     separator: None,
+                 },
+             });
+--- a/crates/merman-render/src/model.rs
++++ b/crates/merman-render/src/model.rs
+@@ -1652,6 +1652,8 @@
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+ #[cfg(feature = "diagram-railroad")]
+ pub struct RailroadDiagramLayout {
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub title_center_y: Option<f64>,
+     pub bounds: Option<Bounds>,
+     pub diagram_type: String,
+     pub width: f64,
+--- a/crates/merman-render/src/railroad.rs
++++ b/crates/merman-render/src/railroad.rs
+@@ -125,6 +125,19 @@
+     let mut max_width: f64 = 0.0;
+     let mut rules = Vec::new();
+ 
++    let title_center_y = model
++        .title
++        .as_deref()
++        .map(str::trim)
++        .filter(|title| !title.is_empty())
++        .map(|title| {
++            let (width, height) = measure_text_with_weight(title, style, measurer, Some("bold"));
++            max_width = width;
++            let center = y + height / 2.0;
++            y += height + style.padding;
++            center
++        });
++
+     for rule in &model.rules {
+         let mut rule_layout = layout_rule(rule, y, style, measurer);
+         y += rule_layout.height + style.vertical_separation;
+@@ -134,17 +147,18 @@
+     }
+ 
+     let width = if rules.is_empty() {
+-        200.0
++        if title_center_y.is_some() { 200.0_f64.max(max_width + style.padding * 2.0) } else { 200.0 }
+     } else {
+         max_width + style.padding * 2.0
+     };
+     let height = if rules.is_empty() {
+-        100.0
++        if title_center_y.is_some() { 100.0_f64.max(y + style.padding) } else { 100.0 }
+     } else {
+         y + style.padding
+     };
+ 
+     Ok(RailroadDiagramLayout {
++        title_center_y,
+         bounds: Some(Bounds {
+             min_x: 0.0,
+             min_y: 0.0,
+@@ -529,8 +543,12 @@
+             layout_choice(alternatives, style, measurer)
+         }
+         RailroadAstNode::Optional { element, .. } => layout_optional(element, style, measurer),
+-        RailroadAstNode::Repetition { element, min, .. } => {
+-            layout_repetition(element, *min, style, measurer)
++        RailroadAstNode::Repetition { element, min, max, abnf_count, .. } => {
++            if let Some(label) = repetition_label(*min, *max, abnf_count.as_deref()) {
++                layout_counted(element, label, style, measurer)
++            } else {
++                layout_repetition(element, *min, style, measurer)
++            }
+         }
+     }
+ }
+@@ -893,6 +911,103 @@
+     }
+ }
+ 
++// An ordinarily unrestricted loop remains a track. For any other multiplicity,
++// one labelled frame scopes the count to its whole operand without unrolling it.
++fn repetition_label(
++    min: RailroadRepeatBound,
++    max: RailroadRepeatBound,
++    spelling: Option<&str>,
++) -> Option<String> {
++    if let Some(token) = spelling {
++        return match token.split_once('*') {
++            Some((_, "")) if min.is_zero() || min.is_one() => None,
++            Some((lo, "")) => Some(format!("{lo} or more times")),
++            Some((lo, hi)) => Some(format!(
++                "{}–{hi} times",
++                if lo.is_empty() { "0" } else { lo }
++            )),
++            None if min.is_one() => Some("1 time".to_string()),
++            None => Some(format!("{token} times")),
++        };
++    }
++    if max.is_infinite() && (min.is_zero() || min.is_one() || min.is_infinite()) {
++        return None;
++    }
++    let lo = min.as_f64();
++    Some(if max.is_infinite() {
++        format!("{lo} or more times")
++    } else if min == max {
++        if min.is_one() {
++            "1 time".to_string()
++        } else {
++            format!("{lo} times")
++        }
++    } else {
++        format!("{lo}–{} times", max.as_f64())
++    })
++}
++
++fn layout_counted(
++    element: &RailroadAstNode,
++    label: String,
++    style: &RailroadStyle,
++    measurer: &dyn TextMeasurer,
++) -> ExprLayout {
++    let mut inner = layout_expr(element, style, measurer);
++    let (text_width, text_height) = measure_text(&label, style, measurer);
++    let pad = style.padding.max(style.stroke_width + 2.0);
++    let width = text_width.max(inner.width) + 2.0 * pad;
++    let x = (width - inner.width) / 2.0;
++    let y = text_height + 2.0 * pad;
++    let height = y + inner.height + pad;
++    let up = y + inner.up;
++    let caption = RailroadElementLayout {
++        kind: "repeat-count".into(),
++        label,
++        x: 0.0,
++        y: 0.0,
++        width,
++        height,
++        text_x: width / 2.0,
++        text_y: pad + text_height / 2.0,
++    };
++    translate_elements(&mut inner.elements, x, y);
++    translate_paths(&mut inner.paths, x, y);
++    inner.render_node.set_transform(x, y);
++    let mut children = vec![
++        RailroadRenderNode::Element {
++            layout: caption.clone(),
++            transform: None,
++        },
++        inner.render_node,
++    ];
++    let mut elements = vec![caption];
++    elements.extend(inner.elements);
++    for path in [
++        PathBuilder::new().move_to(0.0, up).line_to(x, up),
++        PathBuilder::new()
++            .move_to(x + inner.width, up)
++            .line_to(width, up),
++    ] {
++        let path = railroad_path(path.build());
++        inner.paths.push(path.clone());
++        children.push(RailroadRenderNode::Path(path));
++    }
++    ExprLayout {
++        width,
++        height,
++        up,
++        down: height - up,
++        elements,
++        paths: inner.paths,
++        render_node: RailroadRenderNode::Group {
++            class: "railroad-repetition",
++            transform: None,
++            children,
++        },
++    }
++}
++
+ fn layout_repetition(
+     element: &RailroadAstNode,
+     min: RailroadRepeatBound,
+@@ -1058,10 +1173,19 @@
+ }
+ 
+ fn measure_text(text: &str, style: &RailroadStyle, measurer: &dyn TextMeasurer) -> (f64, f64) {
++    measure_text_with_weight(text, style, measurer, None)
++}
++
++fn measure_text_with_weight(
++    text: &str,
++    style: &RailroadStyle,
++    measurer: &dyn TextMeasurer,
++    weight: Option<&str>,
++) -> (f64, f64) {
+     let text_style = TextStyle {
+         font_family: Some(style.font_family.clone()),
+         font_size: style.font_size,
+-        font_weight: None,
++        font_weight: weight.map(str::to_owned),
+         font_style: None,
+     };
+     let width = measurer.measure_svg_raw_text_bbox_width_px(text, &text_style);
+@@ -1305,6 +1429,7 @@
+             }),
+             min,
+             max: RailroadRepeatBound::INFINITY,
++            abnf_count: None,
+             separator: None,
+             span: merman_model::SourceSpan::new(0, 0),
+         };
+--- a/crates/merman-render/src/svg/parity/railroad.rs
++++ b/crates/merman-render/src/svg/parity/railroad.rs
+@@ -10,11 +10,16 @@
+     options: &SvgExecution<'_>,
+ ) -> Result<root_svg::RootedSvg> {
+     let diagram_id = options.diagram_id_or("railroad");
++    let visible_title = model
++        .title
++        .as_deref()
++        .map(str::trim)
++        .filter(|value| !value.is_empty());
+     let acc_title = model
+         .acc_title
+         .as_deref()
+         .map(str::trim)
+-        .filter(|value| !value.is_empty());
++        .filter(|value| !value.is_empty()).or(visible_title);
+     let acc_descr = model
+         .acc_descr
+         .as_deref()
+@@ -72,6 +77,17 @@
+     out.push_str("<g/>");
+     out.checkpoint()?;
+ 
++    if let (Some(title), Some(y)) = (visible_title, layout.title_center_y) {
++        let _ = write!(
++            &mut out,
++            r#"<g class="railroad-title"><text class="railroad-rule-name" x="{}" y="{}" text-anchor="middle" dominant-baseline="middle">{}</text></g>"#,
++            fmt(layout.width / 2.0),
++            fmt(y),
++            escape_xml_display(title)
++        );
++        out.checkpoint()?;
++        surface_receipt.record_rule_name_occurrence(&style.rule_name_color);
++    }
+     for (rule_index, rule) in layout.rules.iter().enumerate() {
+         let model_rule = model
+             .rules
+@@ -191,6 +207,22 @@
+     transform: Option<(f64, f64)>,
+     surface_receipt: &mut crate::railroad::RailroadSurfaceReceipt,
+ ) -> Result<()> {
++    if element.kind == "repeat-count" {
++        out.push_str(r#"<g class="railroad-repeat-count""#);
++        push_optional_transform(out, transform);
++        let _ = write!(
++            out,
++            r#"><rect class="railroad-line" x="0" y="0" width="{}" height="{}"></rect><text x="{}" y="{}">{}</text></g>"#,
++            fmt(element.width),
++            fmt(element.height),
++            fmt(element.text_x),
++            fmt(element.text_y),
++            escape_xml_display(&element.label)
++        );
++        out.checkpoint()?;
++        surface_receipt.record_comment_text(&element.label);
++        return Ok(());
++    }
+     let class = match element.kind.as_str() {
+         "terminal" => "railroad-terminal",
+         "nonterminal" => "railroad-nonterminal",
+@@ -330,6 +362,14 @@
+     write_railroad_css_scope(out, &diagram_id_css)?;
+     let _ = write!(
+         out,
++        " .railroad-repeat-count text{{fill:{};font-style:normal;font-weight:normal;font-family:{};font-size:{}px;text-anchor:middle;dominant-baseline:middle;}}",
++        style.comment_text_color, style.font_family, font_size_css
++    );
++    out.checkpoint()?;
++
++    write_railroad_css_scope(out, &diagram_id_css)?;
++    let _ = write!(
++        out,
+         " .railroad-special rect{{fill:{};stroke:{};stroke-width:{}px;stroke-dasharray:5,3;}}",
+         style.special_fill,
+         style.special_stroke,
+--- a/crates/merman-render/src/railroad/theme.rs
++++ b/crates/merman-render/src/railroad/theme.rs
+@@ -484,6 +484,7 @@
+             edge_count += rule.paths.len();
+             for element in &rule.elements {
+                 work_meter.charge(1)?;
++                if element.kind == "repeat-count" { edge_count += 1; }
+                 let role = match element.kind.as_str() {
+                     "terminal" => 0,
+                     "nonterminal" => 1,
+@@ -576,6 +577,9 @@
+             return Ok(());
+         }
+         let mut roles = Vec::new();
++        if layout.title_center_y.is_some() {
++            roles.push(RailroadTextRole::RuleName);
++        }
+         for rule in &layout.rules {
+             work_meter.charge(1)?;
+             for element in &rule.elements {
+@@ -586,7 +590,7 @@
+                 let role = match element.kind.as_str() {
+                     "terminal" => RailroadTextRole::Terminal,
+                     "nonterminal" => RailroadTextRole::Nonterminal,
+-                    "comment" => RailroadTextRole::Comment,
++                    "comment" | "repeat-count" => RailroadTextRole::Comment,
+                     "special" => RailroadTextRole::Special,
+                     _ => continue,
+                 };
+@@ -598,7 +602,8 @@
+             .iter()
+             .map(|role| !self.text_fill_roles.owns_role(*role))
+             .collect::<Vec<_>>();
+-        let title_owned_fill = vec![self.title_fill_config_owned; layout.rules.len()];
++        let title_count = layout.rules.len() + usize::from(layout.title_center_y.is_some());
++        let title_owned_fill = vec![self.title_fill_config_owned; title_count];
+         let mut evidence = FamilyThemeOutcomes::default();
+         reconcile_unsupported_terminal_domains(
+             theme,
+@@ -611,7 +616,7 @@
+                 .with_source_owned_fill(&text_owned_fill),
+                 UnsupportedTerminalDomain::direct(
+                     ThemeTarget::Title,
+-                    TerminalVariantDomain::uniform(layout.rules.len(), ThemeVariant::Default),
++                    TerminalVariantDomain::uniform(title_count, ThemeVariant::Default),
+                 )
+                 .with_source_owned_fill(&title_owned_fill),
+             ],
+--- a/crates/merman-render/tests/railroad_svg_test.rs
++++ b/crates/merman-render/tests/railroad_svg_test.rs
+@@ -493,7 +493,11 @@
+ }
+ 
+ impl RailroadTypographyProbeMeasurer {
+-    fn assert_style(&self, style: &TextStyle) {
++    fn assert_style(&self, text: &str, style: &TextStyle) {
++        if text == "1–2 times" {
++            assert_eq!(style.font_style.as_deref().unwrap_or("normal"), "normal");
++            assert_eq!(style.font_weight.as_deref().unwrap_or("normal"), "normal");
++        }
+         assert_eq!(
+             style.font_family.as_deref(),
+             Some(self.expected_font_family.as_str())
+@@ -508,7 +512,7 @@
+ 
+ impl TextMeasurer for RailroadTypographyProbeMeasurer {
+     fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
+-        self.assert_style(style);
++        self.assert_style(text, style);
+         TextMetrics {
+             width: Self::width(text),
+             height: self.expected_font_size * 2.0,
+@@ -517,12 +521,12 @@
+     }
+ 
+     fn measure_svg_raw_text_bbox_width_px(&self, text: &str, style: &TextStyle) -> f64 {
+-        self.assert_style(style);
++        self.assert_style(text, style);
+         Self::width(text)
+     }
+ 
+-    fn measure_svg_simple_text_bbox_height_px(&self, _text: &str, style: &TextStyle) -> f64 {
+-        self.assert_style(style);
++    fn measure_svg_simple_text_bbox_height_px(&self, text: &str, style: &TextStyle) -> f64 {
++        self.assert_style(text, style);
+         self.expected_font_size * 2.0
+     }
+ }
+@@ -749,6 +753,32 @@
+         "railroad-typed-font",
+     )
+     .expect("render directly themed Railroad");
++
++    let (counted, counted_svg) = try_render_railroad_source_with_theme(
++        "railroad-abnf-beta\nrule = 1*2\"hello\" ;\n",
++        &theme,
++        MermaidEngine::new(),
++        &environment,
++        "count-font",
++    )
++    .unwrap();
++    let count = counted.rules[0]
++        .elements
++        .iter()
++        .find(|e| e.kind == "repeat-count")
++        .unwrap();
++    assert_eq!(
++        count.width,
++        RailroadTypographyProbeMeasurer::width("1–2 times") + 20.0
++    );
++    assert_railroad_font_rule(
++        &railroad_style(counted_svg.svg()),
++        "count-font",
++        ".railroad-repeat-count text",
++        &expected_font_family,
++        "24",
++    );
++    assert_regular_count_and_italic_comment(counted_svg.svg(), "count-font");
+ 
+     let rule = &layout.rules[0];
+     let terminal = rule
+@@ -1577,7 +1607,7 @@
+         let rendered = artifact
+             .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+             .unwrap();
+-        for svg in [rendered.svg(), upstream] {
++        for (svg, native) in [(rendered.svg(), true), (upstream, false)] {
+             let document = roxmltree::Document::parse(svg).unwrap();
+             let texts: Vec<_> = document
+                 .descendants()
+@@ -1589,7 +1619,13 @@
+                         .collect::<String>()
+                 })
+                 .collect();
+-            assert_eq!(texts, labels, "{diagram_type}: complete source text order");
++            let mut expected = labels.clone();
++            if native {
++                let title = projection["semantic"]["title"].as_str().unwrap();
++                expected.insert(0, title);
++                if diagram_type == "railroadAbnf" { expected.insert(1, "2 times"); }
++            }
++            assert_eq!(texts, expected, "{diagram_type}: complete source text order");
+             for (class, count) in groups.iter().copied().chain([
+                 ("railroad-rule", 2),
+                 ("railroad-start", 2),
+@@ -1614,5 +1650,115 @@
+     }
+ }
+ 
++fn assert_regular_count_and_italic_comment(svg: &str, id: &str) {
++    let style = railroad_style(svg);
++    let generated = railroad_rule_body(&style, id, ".railroad-repeat-count text");
++    assert!(generated.contains("font-style:normal;") && generated.contains("font-weight:normal;"));
++    assert!(
++        railroad_rule_body(&style, id, ".railroad-comment text").contains("font-style:italic;")
++    );
++    let document = roxmltree::Document::parse(svg).unwrap();
++    let count = document
++        .descendants()
++        .find(|node| node.attribute("class") == Some("railroad-repeat-count"))
++        .unwrap();
++    let text = count
++        .children()
++        .find(|node| node.has_tag_name("text"))
++        .unwrap();
++    assert!(
++        text.attribute("style").is_none()
++            && text.attribute("font-style").is_none()
++            && text.attribute("font-weight").is_none()
++    );
++}
++
++#[test]
++fn railroad_visible_titles_and_scoped_abnf_counts_survive_the_svg_pipeline() {
++    fn render(source: &str) -> (RailroadDiagramLayout, String) {
++        let parsed = MermaidEngine::new()
++            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
++            .unwrap()
++            .unwrap()
++            .into_presentation();
++        let session = RenderEnvironment::deterministic().begin_session().unwrap();
++        let artifact =
++            family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
++        let layout = serde_json::from_value(
++            artifact.layout_json().unwrap()["layout"]["RailroadDiagram"].clone(),
++        )
++        .unwrap();
++        let svg = artifact
++            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
++            .unwrap();
++        (layout, svg.svg().to_owned())
++    }
++    let source = "railroad-beta\nrule = terminal(\"a\") ;\n";
++    let (plain, plain_svg) = render(source);
++    assert!(plain.title_center_y.is_none());
++    assert!(!plain_svg.contains("class=\"railroad-title\""));
++    let (titled, svg) = render(&source.replace(
++        "railroad-beta",
++        "railroad-beta\ntitle \"Simple Grammar\"\naccTitle: Accessible name",
++    ));
++    let doc = roxmltree::Document::parse(&svg).unwrap();
++    assert!(
++        doc.descendants()
++            .any(|n| n.has_tag_name("title") && n.text() == Some("Accessible name"))
++    );
++    assert!(
++        doc.descendants()
++            .any(|n| n.has_tag_name("text") && n.text() == Some("Simple Grammar"))
++    );
++    assert!(titled.rules[0].y > titled.title_center_y.unwrap());
++    assert!(titled.height > plain.height);
++
++    for (count, expected) in [
++        ("1*2", "1–2 times"),
++        ("2", "2 times"),
++        ("*4", "0–4 times"),
++        ("3*", "3 or more times"),
++        ("9007199254740993", "9007199254740993 times"),
++    ] {
++        let (layout, svg) = render(&format!(
++            "railroad-abnf-beta\nrule = {count}\"hello\" / [ other-rule ] / %x41 ;\n"
++        ));
++        let doc = roxmltree::Document::parse(&svg).unwrap();
++        let group = doc
++            .descendants()
++            .find(|n| n.attribute("class") == Some("railroad-repetition"))
++            .unwrap();
++        let labels: Vec<_> = group
++            .descendants()
++            .filter(|n| n.has_tag_name("text"))
++            .filter_map(|n| n.text())
++            .collect();
++        assert_eq!(labels, [expected, "hello"]);
++        assert_regular_count_and_italic_comment(&svg, "railroad");
++        assert!(
++            group
++                .descendants()
++                .filter(|n| n.has_tag_name("path"))
++                .all(|n| !n.attribute("d").unwrap().contains('A'))
++        );
++        let elements = &layout.rules[0].elements;
++        let frame = elements.iter().find(|e| e.kind == "repeat-count").unwrap();
++        let operand = elements.iter().find(|e| e.label == "hello").unwrap();
++        assert!(
++            frame.y + frame.text_y < operand.y
++                && operand.y + operand.height < frame.y + frame.height
++        );
++        assert!(frame.x < operand.x && operand.x + operand.width < frame.x + frame.width);
++        assert!(elements.iter().any(|e| e.label == "%x41"));
++    }
++    let (_, unbounded) = render("railroad-abnf-beta\nrule = 1*\"hello\" ;\n");
++    assert!(
++        !roxmltree::Document::parse(&unbounded)
++            .unwrap()
++            .descendants()
++            .any(|node| node.attribute("class") == Some("railroad-repeat-count"))
++    );
++}
++
+ #[allow(dead_code)]
+ mod common;
+--- a/crates/merman-render/src/treemap/css_binding.rs
++++ b/crates/merman-render/src/treemap/css_binding.rs
+@@ -16,6 +16,8 @@
+     pub(crate) leaf_fill_color: String,
+     pub(crate) label_font_size: String,
+     pub(crate) value_font_size: String,
++    pub(crate) numeric_label_font_size: bool,
++    pub(crate) numeric_value_font_size: bool,
+     pub(crate) title_font_size: String,
+     pub(crate) color_scale: Vec<String>,
+     pub(crate) color_scale_peer: Vec<String>,
+@@ -106,6 +108,8 @@
+             leaf_fill_color: style_option("leafFillColor", "#efefef"),
+             label_font_size: style_option("labelFontSize", "12px"),
+             value_font_size: style_option("valueFontSize", "10px"),
++            numeric_label_font_size: config["treemap"]["labelFontSize"].is_number(),
++            numeric_value_font_size: config["treemap"]["valueFontSize"].is_number(),
+             title_font_size: style_option("titleFontSize", "14px"),
+             color_scale,
+             color_scale_peer,
+--- a/crates/merman-render/src/svg/parity/css.rs
++++ b/crates/merman-render/src/svg/parity/css.rs
+@@ -1065,7 +1065,11 @@
+ }
+ 
+ #[cfg(all(test, feature = "diagram-treemap"))]
+-pub(super) fn treemap_css<I>(diagram_id: I, effective_config: &serde_json::Value) -> Result<String>
++pub(super) fn treemap_css<I>(
++    diagram_id: I,
++    effective_config: &serde_json::Value,
++    captured: bool,
++) -> Result<String>
+ where
+     I: SvgDiagramIdValue,
+ {
+@@ -1081,7 +1085,8 @@
+     )?;
+     let typography =
+         crate::treemap::TreemapTypographyThemePlan::resolve(None, &config, &layout, work)?;
+-    treemap_css_with_title_fill_and_font_family(diagram_id, &typography).map(|(css, _, _)| css)
++    treemap_css_with_title_fill_and_font_family(diagram_id, &typography, captured)
++        .map(|(css, _, _)| css)
+ }
+ 
+ pub(super) struct TreemapTitleCssEmission<'a> {
+@@ -1103,6 +1108,7 @@
+ pub(super) fn treemap_css_with_title_fill_and_font_family<'a, I>(
+     diagram_id: I,
+     typography_theme: &'a crate::treemap::TreemapTypographyThemePlan,
++    captured: bool,
+ ) -> Result<(
+     String,
+     TreemapTitleCssEmission<'a>,
+@@ -1117,6 +1123,18 @@
+     let theme = typography_theme.css_binding();
+     let label_color = &theme.label_color;
+     let value_color = &theme.value_color;
++    // The generated leaf rules are CSS, where numeric pixel lengths need a unit.
++    // Preserve the original spelling for parity output and for CSS supplied as a string.
++    let label_unit = if captured && theme.numeric_label_font_size {
++        "px"
++    } else {
++        ""
++    };
++    let value_unit = if captured && theme.numeric_value_font_size {
++        "px"
++    } else {
++        ""
++    };
+     let mut out = String::new();
+     let base_typography_emitted = theme
+         .common
+@@ -1125,7 +1143,7 @@
+ 
+     let _ = write!(
+         &mut out,
+-        r#"#{} .treemapNode.section{{stroke:{};stroke-width:{};fill:{};}}#{} .treemapNode.leaf{{stroke:{};stroke-width:{};fill:{};}}#{} .treemapLabel{{fill:{};font-size:{};}}#{} .treemapValue{{fill:{};font-size:{};}}"#,
++        r#"#{} .treemapNode.section{{stroke:{};stroke-width:{};fill:{};}}#{} .treemapNode.leaf{{stroke:{};stroke-width:{};fill:{};}}#{} .treemapLabel{{fill:{};font-size:{}{label_unit};}}#{} .treemapValue{{fill:{};font-size:{}{value_unit};}}"#,
+         id,
+         theme.section_stroke_color,
+         theme.section_stroke_width,
+--- a/crates/merman-render/src/svg/parity/treemap/render.rs
++++ b/crates/merman-render/src/svg/parity/treemap/render.rs
+@@ -623,11 +623,13 @@
+         out.checkpoint()?;
+     }
+ 
++    let captured = measurer.requires_prepared_svg_text();
+     let mut title_theme_receipt = title_theme.begin_terminal_receipt();
+     let (css, title_css_emission, typography_css_emission) =
+         super::super::css::treemap_css_with_title_fill_and_font_family(
+             diagram_id,
+             typography_theme,
++            captured,
+         )?;
+     if let Some(receipt) = title_theme_receipt.as_mut() {
+         receipt.record_stylesheet(title_css_emission.class(), title_css_emission.fill());
+@@ -677,8 +679,7 @@
+     out.checkpoint()?;
+ 
+     let computed_length_measurer = options.text_measurer_for(TextMeasurementPhase::ComputedLength);
+-    let captured_headers = measurer.requires_prepared_svg_text();
+-    let generated_ellipsis = if captured_headers {
++    let generated_ellipsis = if captured {
+         ""
+     } else {
+         " text-overflow: ellipsis;"
+@@ -854,7 +855,7 @@
+                 }
+             }
+ 
+-            if captured_headers && !label_text.is_empty() {
++            if captured && !label_text.is_empty() {
+                 // Prepared paths already use this measured text and keep the emitted clip.
+                 let clip_room = crate::number_format::canonicalize_number(section_clip_width)
+                     - section_label_inset_x;
+@@ -909,7 +910,7 @@
+             let section_value_style = if section.depth == 0 {
+                 "display: none;".to_string()
+             } else {
+-                if captured_headers && !value_text.is_empty() {
++                if captured && !value_text.is_empty() {
+                     let advance = measure_treemap_computed_length(
+                         &computed_length_measurer,
+                         &value_text,
+--- a/crates/merman-render/src/svg/parity/css/tests.rs
++++ b/crates/merman-render/src/svg/parity/css/tests.rs
+@@ -469,13 +469,29 @@
+         }
+     });
+ 
+-    let css = treemap_css("tm", &cfg).unwrap();
++    let css = treemap_css("tm", &cfg, false).unwrap();
+ 
+     assert!(css.contains("#tm .treemapNode.section{stroke:#111111;stroke-width:2;fill:#222222;}"));
+     assert!(css.contains("#tm .treemapNode.leaf{stroke:#333333;stroke-width:3;fill:#444444;}"));
+     assert!(css.contains("#tm .treemapLabel{fill:#555555;font-size:13px;}"));
+     assert!(css.contains("#tm .treemapValue{fill:#666666;font-size:11px;}"));
+     assert!(css.contains("#tm .treemapTitle{fill:#777777;font-size:15px;}"));
++}
++
++#[test]
++fn treemap_captured_leaf_css_emits_pixels_only_for_numeric_config() {
++    let cfg = serde_json::json!({"treemap": {"labelFontSize": 14, "valueFontSize": 12.5}});
++    let ordinary = treemap_css("tm", &cfg, false).unwrap();
++    let captured = treemap_css("tm", &cfg, true).unwrap();
++    for (class, size) in [("treemapLabel", "14"), ("treemapValue", "12.5")] {
++        assert!(ordinary.contains(&format!(".{class}{{fill:#333;font-size:{size};}}")));
++        assert!(captured.contains(&format!(".{class}{{fill:#333;font-size:{size}px;}}")));
++    }
++
++    let cfg = serde_json::json!({"treemap": {"labelFontSize": "14", "valueFontSize": "1.2em"}});
++    let captured = treemap_css("tm", &cfg, true).unwrap();
++    assert!(captured.contains(".treemapLabel{fill:#333;font-size:14;}"));
++    assert!(captured.contains(".treemapValue{fill:#333;font-size:1.2em;}"));
+ }
+ 
+ #[cfg(feature = "diagram-xychart")]
+--- a/crates/merman-render/src/svg/parity/c4/render.rs
++++ b/crates/merman-render/src/svg/parity/c4/render.rs
+@@ -200,6 +200,194 @@
+     attrs: &'a [(&'a str, &'a str)],
+ }
+ 
++fn c4_normalized_tspan_text(content: &str) -> String {
++    content
++        .replace("<br/>", "\n")
++        .replace("<br />", "\n")
++        .replace("<br>", "\n")
++}
++
++fn c4_relation_control_point(start: &LayoutPoint, end: &LayoutPoint) -> LayoutPoint {
++    LayoutPoint {
++        x: start.x + (end.x - start.x) / 2.0 - (end.x - start.x) / 4.0,
++        y: start.y + (end.y - start.y) / 2.0,
++    }
++}
++
++struct C4RelationLabelPlacement {
++    x: f64,
++    label_y: f64,
++    technology_y: f64,
++    bounds: Bounds,
++}
++
++fn c4_relation_stack_position(
++    start: &LayoutPoint,
++    end: &LayoutPoint,
++    control: Option<LayoutPoint>,
++    half_width: f64,
++    half_height: f64,
++) -> Option<LayoutPoint> {
++    let dx = end.x - start.x;
++    let dy = end.y - start.y;
++    let length = dx.hypot(dy);
++    if !length.is_finite() || length == 0.0 {
++        return None;
++    }
++    let mut center = LayoutPoint {
++        x: start.x + dx / 2.0,
++        y: start.y + dy / 2.0,
++    };
++    let (mut nx, mut ny) = (dy / length, -dx / length);
++    // For a straight shaft, keep the above/left side independent of arrow direction.
++    if ny > 0.0 || (ny == 0.0 && nx > 0.0) {
++        (nx, ny) = (-nx, -ny);
++    }
++    if let Some(control) = control {
++        // The quadratic reaches its greatest normal displacement at t = 1/2.
++        // Move outward from that point so the whole shaft stays behind the label.
++        let cx = control.x - center.x;
++        let cy = control.y - center.y;
++        if cx * nx + cy * ny < 0.0 {
++            (nx, ny) = (-nx, -ny);
++        }
++        center.x += cx / 2.0;
++        center.y += cy / 2.0;
++    }
++    // Project the full text rectangle onto the normal and leave a visible gap.
++    let distance = nx.abs() * half_width + ny.abs() * half_height + 4.0;
++    Some(LayoutPoint {
++        x: center.x + nx * distance,
++        y: center.y + ny * distance,
++    })
++}
++
++fn c4_relation_line_half_extents(
++    line: &str,
++    style: &TextStyle,
++    measurer: &dyn TextMeasurer,
++) -> (f64, f64) {
++    let (left, right) = measurer.measure_svg_text_bbox_x_with_ascii_overhang(line, style);
++    let half_height = match (
++        measurer.measure_svg_raw_text_bbox_y_offset_px(line, style),
++        measurer.measure_svg_raw_text_hanging_bbox_y_offset_px(line, style),
++    ) {
++        (Some(raw_top), Some(hanging_top)) => {
++            // Mathematical alignment translates the glyphs between these two baselines.
++            let height = measurer.measure_svg_raw_text_bbox_height_px(line, style);
++            raw_top
++                .abs()
++                .max(hanging_top.abs())
++                .max((raw_top + height).abs())
++                .max((hanging_top + height).abs())
++        }
++        _ => {
++            measurer.measure(line, style).height.max(style.font_size) / 2.0 + style.font_size / 4.0
++        }
++    };
++    (left.max(right), half_height)
++}
++
++fn c4_relation_text_half_extents(
++    content: &str,
++    style: &crate::text::TextStyle,
++    measurer: &dyn TextMeasurer,
++    options: &SvgExecution<'_>,
++) -> Result<(f64, f64)> {
++    let content = c4_normalized_tspan_text(content);
++    let mut half_width: f64 = 0.0;
++    let mut half_line_height = style.font_size / 2.0;
++    let mut line_count = 0;
++    for line in content.split('\n') {
++        options.checkpoint_emit()?;
++        if !line.trim().is_empty() {
++            let (line_half_width, line_half_height) =
++                c4_relation_line_half_extents(line, style, measurer);
++            half_width = half_width.max(line_half_width);
++            half_line_height = half_line_height.max(line_half_height);
++        }
++        line_count += 1;
++    }
++    Ok((
++        half_width,
++        half_line_height + (line_count - 1) as f64 * style.font_size / 2.0,
++    ))
++}
++
++fn c4_relation_label_placement(
++    rel: &crate::model::C4RelLayout,
++    curved: bool,
++    message_font: &crate::text::TextStyle,
++    measurer: &dyn TextMeasurer,
++    options: &SvgExecution<'_>,
++) -> Result<Option<C4RelationLabelPlacement>> {
++    if rel.offset_x.is_some() || rel.offset_y.is_some() {
++        return Ok(None);
++    }
++    let mut font = message_font.clone();
++    font.font_size = font.font_size.max(1.0);
++    let has_label = !rel.label.text.trim().is_empty();
++    let technology = rel
++        .techn
++        .as_ref()
++        .filter(|block| !block.text.trim().is_empty());
++    if !has_label && technology.is_none() {
++        return Ok(None);
++    }
++    let (mut half_width, label_half_height) = if has_label {
++        c4_relation_text_half_extents(&rel.label.text, &font, measurer, options)?
++    } else {
++        (0.0, 0.0)
++    };
++    let (technology_y, technology_half_height) = if let Some(technology) = technology {
++        font.font_style = Some("italic".to_owned());
++        let (technology_half_width, technology_half_height) = c4_relation_text_half_extents(
++            &format!("[{}]", technology.text),
++            &font,
++            measurer,
++            options,
++        )?;
++        half_width = half_width.max(technology_half_width);
++        let y = if has_label {
++            label_half_height + 3.0 + technology_half_height
++        } else {
++            0.0
++        };
++        (y, technology_half_height)
++    } else {
++        (0.0, 0.0)
++    };
++    let top = if has_label {
++        -label_half_height
++    } else {
++        -technology_half_height
++    };
++    let bottom = (technology_y + technology_half_height).max(label_half_height);
++    let half_height = (bottom - top) / 2.0;
++    let control = curved.then(|| c4_relation_control_point(&rel.start_point, &rel.end_point));
++    let Some(center) = c4_relation_stack_position(
++        &rel.start_point,
++        &rel.end_point,
++        control,
++        half_width,
++        half_height,
++    ) else {
++        return Ok(None);
++    };
++    let label_y = center.y - (top + bottom) / 2.0;
++    Ok(Some(C4RelationLabelPlacement {
++        x: center.x,
++        label_y,
++        technology_y: label_y + technology_y,
++        bounds: Bounds {
++            min_x: center.x - half_width,
++            max_x: center.x + half_width,
++            min_y: center.y - half_height,
++            max_y: center.y + half_height,
++        },
++    }))
++}
++
+ fn c4_write_text_by_tspan(out: &mut impl SvgOutput, text: C4TspanText<'_>) -> Result<bool> {
+     let C4TspanText {
+         content,
+@@ -221,10 +409,7 @@
+         font_family
+     );
+ 
+-    let normalized = content
+-        .replace("<br/>", "\n")
+-        .replace("<br />", "\n")
+-        .replace("<br>", "\n");
++    let normalized = c4_normalized_tspan_text(content);
+     let lines: Vec<&str> = normalized.split('\n').collect();
+     let n = lines.len().max(1) as f64;
+     let mut visible_text = false;
+@@ -787,7 +972,7 @@
+     model: &C4DiagramModel,
+     effective_config: &serde_json::Value,
+     diagram_title: Option<&str>,
+-    _measurer: &dyn TextMeasurer,
++    measurer: &dyn TextMeasurer,
+     typography_theme: &crate::c4::C4TypographyThemePlan,
+     cluster_theme: &crate::c4::C4ClusterThemePlan,
+     text_paint: &crate::c4::C4TextPaintPlan,
+@@ -825,8 +1010,26 @@
+     let viewbox_x = bounds.min_x - diagram_margin_x;
+     let viewbox_y = -(diagram_margin_y + extra_vert_for_title);
+     let hand_drawn_outset = if look.is_hand_drawn() { 8.0 } else { 0.0 };
+-    let root_width = width + 2.0 * hand_drawn_outset;
+-    let root_height = height + extra_vert_for_title + 2.0 * hand_drawn_outset;
++    let mut root_x = viewbox_x - hand_drawn_outset;
++    let mut root_y = viewbox_y - hand_drawn_outset;
++    let mut root_right = viewbox_x + width + hand_drawn_outset;
++    let mut root_bottom = viewbox_y + height + extra_vert_for_title + hand_drawn_outset;
++    let message_font = typography_theme.message_font();
++    let mut relation_labels = Vec::with_capacity(layout.rels.len());
++    for (index, relation) in layout.rels.iter().enumerate() {
++        options.checkpoint_emit()?;
++        let placement =
++            c4_relation_label_placement(relation, index != 0, message_font, measurer, options)?;
++        if let Some(label) = &placement {
++            root_x = root_x.min(label.bounds.min_x - 4.0);
++            root_y = root_y.min(label.bounds.min_y - 4.0);
++            root_right = root_right.max(label.bounds.max_x + 4.0);
++            root_bottom = root_bottom.max(label.bounds.max_y + 4.0);
++        }
++        relation_labels.push(placement);
++    }
++    let root_width = root_right - root_x;
++    let root_height = root_bottom - root_y;
+ 
+     let aria_roledescription = "c4";
+ 
+@@ -844,12 +1047,8 @@
+         .map(|_| format!("chart-title-{diagram_id}"));
+ 
+     let mut out = BoundedSvgOutput::new(options.work_meter());
+-    let root_bounds = root_svg::DiagramBounds::from_view_box(
+-        viewbox_x - hand_drawn_outset,
+-        viewbox_y - hand_drawn_outset,
+-        root_width,
+-        root_height,
+-    );
++    let root_bounds =
++        root_svg::DiagramBounds::from_view_box(root_x, root_y, root_width, root_height);
+     let root_spec = root_svg::RootViewportSpec::mermaid(root_bounds, use_max_width)
+         .with_max_width(root_svg::RootMaxWidth::SvgNumber(root_width));
+     let mut root_chrome = root_svg::RootChrome::new(diagram_id, aria_roledescription);
+@@ -1296,15 +1495,13 @@
+             out.push_str(r#" style="fill: none;"/>"#);
+             out.checkpoint()?;
+         } else {
+-            let cx = rel.start_point.x + (rel.end_point.x - rel.start_point.x) / 2.0
+-                - (rel.end_point.x - rel.start_point.x) / 4.0;
+-            let cy = rel.start_point.y + (rel.end_point.y - rel.start_point.y) / 2.0;
++            let control = c4_relation_control_point(&rel.start_point, &rel.end_point);
+             let d = format!(
+                 "M{} {} Q{} {} {} {}",
+                 fmt(rel.start_point.x),
+                 fmt(rel.start_point.y),
+-                fmt(cx),
+-                fmt(cy),
++                fmt(control.x),
++                fmt(control.y),
+                 fmt(rel.end_point.x),
+                 fmt(rel.end_point.y)
+             );
+@@ -1343,7 +1540,7 @@
+             + (rel.end_point.y - rel.start_point.y).abs() / 2.0
+             + offset_y;
+ 
+-        let message_font = typography_theme.message_font();
++        let placement = relation_labels[idx].as_ref();
+         let message_family = message_font
+             .font_family
+             .as_deref()
+@@ -1354,9 +1551,9 @@
+             &mut out,
+             C4TspanText {
+                 content: &rel.label.text,
+-                x: midx,
+-                y: midy,
+-                width: rel.label.width,
++                x: placement.map_or(midx, |label| label.x),
++                y: placement.map_or(midy, |label| label.label_y),
++                width: placement.map_or(rel.label.width, |_| 0.0),
+                 font_family: message_family,
+                 font_size: message_size,
+                 font_weight: message_weight,
+@@ -1375,9 +1572,9 @@
+                 &mut out,
+                 C4TspanText {
+                     content: &techn_text,
+-                    x: midx,
+-                    y: midy + message_size + 5.0,
+-                    width: rel.label.width.max(techn.width),
++                    x: placement.map_or(midx, |label| label.x),
++                    y: placement.map_or(midy + message_size + 5.0, |label| label.technology_y),
++                    width: placement.map_or(rel.label.width.max(techn.width), |_| 0.0),
+                     font_family: message_family,
+                     font_size: message_size,
+                     font_weight: message_weight,
+@@ -1504,6 +1701,48 @@
+                 Ok(())
+             }
+         }
++    }
++
++    #[test]
++    fn c4_relation_line_envelope_includes_asymmetric_ink_and_baselines() {
++        struct AsymmetricInk;
++        impl TextMeasurer for AsymmetricInk {
++            fn measure(&self, _: &str, _: &TextStyle) -> crate::text::TextMetrics {
++                crate::text::TextMetrics {
++                    width: 10.0,
++                    height: 9.0,
++                    line_count: 1,
++                }
++            }
++
++            fn measure_svg_text_bbox_x_with_ascii_overhang(
++                &self,
++                _: &str,
++                _: &TextStyle,
++            ) -> (f64, f64) {
++                (19.0, 4.0)
++            }
++
++            fn measure_svg_raw_text_bbox_y_offset_px(&self, _: &str, _: &TextStyle) -> Option<f64> {
++                Some(-14.0)
++            }
++
++            fn measure_svg_raw_text_hanging_bbox_y_offset_px(
++                &self,
++                _: &str,
++                _: &TextStyle,
++            ) -> Option<f64> {
++                Some(-2.0)
++            }
++
++            fn measure_svg_raw_text_bbox_height_px(&self, _: &str, _: &TextStyle) -> f64 {
++                19.0
++            }
++        }
++        assert_eq!(
++            c4_relation_line_half_extents("Back", &TextStyle::default(), &AsymmetricInk),
++            (19.0, 17.0)
++        );
+     }
+ 
+     #[test]
+--- a/crates/merman-render/tests/c4_relation_geometry_test.rs
++++ b/crates/merman-render/tests/c4_relation_geometry_test.rs
+@@ -157,6 +157,169 @@
+     assert_eq!(end.0, shape(&layout, "sys").x);
+ }
+ 
++fn relation_text_anchor(document: &roxmltree::Document<'_>, value: &str) -> (f64, f64) {
++    let span = document
++        .descendants()
++        .find(|node| node.has_tag_name("tspan") && node.text() == Some(value))
++        .unwrap();
++    let text = span.parent_element().unwrap();
++    let x = text.attribute("x").unwrap().parse::<f64>().unwrap();
++    let y = text.attribute("y").unwrap().parse::<f64>().unwrap();
++    let dy = span.attribute("dy").unwrap().parse::<f64>().unwrap();
++    (x, y + dy)
++}
++
++#[test]
++fn c4_default_relation_label_clears_diagonal_shaft_and_explicit_offset_is_retained() {
++    let source = r#"C4Context
++Person(customerA, "Customer", "A customer")
++System(sys, "Banking System", "Does banking")
++Rel(customerA, sys, "Uses")
++"#;
++    let (layout, svg) = render(source);
++    let doc = roxmltree::Document::parse(&svg).unwrap();
++    let relation = doc
++        .descendants()
++        .find(|node| node.has_tag_name("line") && node.attribute("marker-end").is_some())
++        .unwrap();
++    let [(x1, y1), (x2, y2)] = relation_points(relation);
++    let (x, y) = relation_text_anchor(&doc, "Uses");
++    assert!((y1 - y2).abs() > 1.0, "fixture must use a diagonal shaft");
++    let shaft_y = y1 + (y2 - y1) * (x - x1) / (x2 - x1);
++    assert!(
++        shaft_y - y > 10.0,
++        "relation should leave space for the whole label above the shaft"
++    );
++
++    let (_, styled) = render(&format!(
++        "{source}UpdateRelStyle(customerA, sys, $offsetY=\"18\", $textColor=\"red\")\n"
++    ));
++    let doc = roxmltree::Document::parse(&styled).unwrap();
++    let (x, y) = relation_text_anchor(&doc, "Uses");
++    assert!((x - ((x1 + x2 + layout.rels[0].label.width) / 2.0)).abs() < 0.01);
++    assert!((y - ((y1 + y2) / 2.0 + 18.0)).abs() < 0.01);
++    assert!(
++        doc.descendants()
++            .any(|node| node.has_tag_name("text") && node.attribute("fill") == Some("red"))
++    );
++}
++
++#[test]
++fn c4_vertical_multiline_relation_label_stays_beside_the_shaft_inside_the_viewport() {
++    let source = r#"C4Context
++UpdateLayoutConfig($c4ShapeInRow="1")
++System(a, "Node")
++System(b, "Node")
++Rel(b, a, "A much wider relation label than the node itself with more text<br/>Second line", "Technology")
++"#;
++    let (_, svg) = render(source);
++    let doc = roxmltree::Document::parse(&svg).unwrap();
++    let relation = doc
++        .descendants()
++        .find(|node| node.has_tag_name("line") && node.attribute("marker-end").is_some())
++        .unwrap();
++    let [(x1, y1), (x2, y2)] = relation_points(relation);
++    assert_eq!(x1, x2);
++    assert!(y1 > y2, "fixture must point up");
++    let (x, first_y) = relation_text_anchor(
++        &doc,
++        "A much wider relation label than the node itself with more text",
++    );
++    let (second_x, second_y) = relation_text_anchor(&doc, "Second line");
++    let (tech_x, tech_y) = relation_text_anchor(&doc, "[Technology]");
++    assert_eq!((x, x), (second_x, tech_x));
++    assert!(x < x1 - 50.0 && first_y < second_y && second_y < tech_y);
++    let left: f64 = doc
++        .root_element()
++        .attribute("viewBox")
++        .unwrap()
++        .split_whitespace()
++        .next()
++        .unwrap()
++        .parse()
++        .unwrap();
++    assert!(
++        left < x - 50.0,
++        "viewBox must extend past the shifted label"
++    );
++}
++
++#[test]
++fn c4_quadratic_relation_label_clears_the_shaft_and_retains_authored_paint() {
++    let (_, svg) = render(
++        r#"C4Context
++Person(customer, "Customer", "A customer")
++System(bank, "Banking System", "Does banking")
++Rel(customer, bank, "Uses")
++Rel(bank, customer, "Back")
++UpdateRelStyle(bank, customer, $textColor="red", $lineColor="blue")
++"#,
++    );
++    let document = roxmltree::Document::parse(&svg).unwrap();
++    let curve = document
++        .descendants()
++        .find(|node| {
++            node.has_tag_name("path")
++                && node.attribute("stroke") == Some("blue")
++                && node.attribute("marker-end").is_some()
++        })
++        .expect("authored blue return relation with an end marker");
++    let marker = curve
++        .attribute("marker-end")
++        .unwrap()
++        .strip_prefix("url(#")
++        .unwrap()
++        .strip_suffix(')')
++        .unwrap();
++    assert!(
++        document
++            .descendants()
++            .any(|node| node.has_tag_name("marker") && node.attribute("id") == Some(marker))
++    );
++    let coords: Vec<f64> = curve
++        .attribute("d")
++        .unwrap()
++        .split(|ch: char| ch == 'M' || ch == 'Q' || ch.is_ascii_whitespace())
++        .filter(|value| !value.is_empty())
++        .map(|value| value.parse().unwrap())
++        .collect();
++    let &[x1, y1, cx, cy, x2, y2] = coords.as_slice() else {
++        panic!("expected one quadratic segment")
++    };
++    assert!(
++        x1 > x2 && (y1 - y2).abs() > 1.0,
++        "fixture must point left on a diagonal"
++    );
++    let span = document
++        .descendants()
++        .find(|node| node.has_tag_name("tspan") && node.text() == Some("Back"))
++        .unwrap();
++    assert_eq!(
++        span.parent_element().unwrap().attribute("fill"),
++        Some("red")
++    );
++    let (x, y) = relation_text_anchor(&document, "Back");
++    let length = (x2 - x1).hypot(y2 - y1);
++    let (nx, ny) = ((y2 - y1) / length, (x1 - x2) / length);
++    let projection = |x: f64, y: f64| nx * (x - x1) + ny * (y - y1);
++    let shaft_middle = projection(cx, cy) / 2.0;
++    assert!(
++        shaft_middle.abs() > 1.0,
++        "fixture must bow away from its chord"
++    );
++    let outward = shaft_middle.signum();
++    for dx in [-8.0, 8.0] {
++        for dy in [-6.0, 6.0] {
++            // The quadratic's extreme normal projection is at its midpoint.
++            let clearance = outward * (projection(x + dx, y + dy) - shaft_middle);
++            assert!(
++                clearance >= 3.0,
++                "label corner too close to the quadratic shaft: {clearance}"
++            );
++        }
++    }
++}
++
+ #[test]
+ fn c4_dynamic_return_relation_keeps_the_upstream_nearly_horizontal_path() {
+     let (layout, svg) = render(include_str!(
+--- a/crates/merman-render/src/cynefin.rs
++++ b/crates/merman-render/src/cynefin.rs
+@@ -211,7 +211,19 @@
+         font_family_css,
+         measurer,
+     );
+-    let transitions = layout_transitions(model, &domain_layouts);
++    let transitions = if model.transitions.is_empty() {
++        Vec::new()
++    } else {
++        let occupied = occupied_domains(
++            &domain_layouts,
++            &items,
++            &settings,
++            theme,
++            font_family_css,
++            measurer,
++        );
++        layout_transitions(model, &domain_layouts, &occupied)
++    };
+     let total_width = settings.width + settings.padding * 2.0;
+     let total_height = settings.height + settings.padding * 2.0;
+ 
+@@ -565,27 +577,214 @@
+     });
+ }
+ 
++// Measure the same fixed domain title and italic subtitle rows as the SVG writer. Item
++// rectangles already include their text and padding, so reuse their prepared geometry.
++fn occupied_domains(
++    domains: &[CynefinDomainLayout],
++    items: &[CynefinItemLayout],
++    settings: &CynefinLayoutSettings,
++    theme: &CynefinTheme,
++    font_family_css: &str,
++    measurer: &dyn TextMeasurer,
++) -> Vec<Bounds> {
++    let title_style = TextStyle {
++        font_family: Some(font_family_css.to_owned()),
++        font_size: theme.domain_font_size,
++        font_weight: Some("bold".to_owned()),
++        ..Default::default()
++    };
++    let subtitle_style = TextStyle {
++        font_family: title_style.font_family.clone(),
++        font_size: (theme.item_font_size - 1.0).max(1.0),
++        font_style: Some("italic".to_owned()),
++        ..Default::default()
++    };
++    // The 10-unit viewBox scales to six stroke widths. The farthest marker corner
++    // is (9, 5) from the reference point, including when the marker is rotated.
++    let marker_radius = 0.6 * 9.0_f64.hypot(5.0);
++    let clearance = 2.0 + marker_radius * theme.arrow_width.max(0.0);
++    let mut occupied = domains
++        .iter()
++        .map(|domain| {
++            let confusion = domain.name == DOMAIN_CONFUSION;
++            let title_y = domain.cy
++                - if !settings.show_domain_descriptions {
++                    0.0
++                } else if confusion {
++                    10.0
++                } else {
++                    30.0
++                };
++            let mut bounds = domain_text_bounds(
++                domain.cx,
++                title_y,
++                domain_title(&domain.name),
++                &title_style,
++                measurer,
++            );
++            if settings.show_domain_descriptions {
++                let (model, practice) = domain_model_and_practice(&domain.name);
++                if !model.is_empty() {
++                    union_bounds(
++                        &mut bounds,
++                        domain_text_bounds(
++                            domain.cx,
++                            domain.cy - 10.0,
++                            model,
++                            &subtitle_style,
++                            measurer,
++                        ),
++                    );
++                }
++                let practice_y = domain.cy + if confusion { 8.0 } else { 5.0 };
++                union_bounds(
++                    &mut bounds,
++                    domain_text_bounds(domain.cx, practice_y, practice, &subtitle_style, measurer),
++                );
++            }
++            bounds
++        })
++        .collect::<Vec<_>>();
++    for item in items {
++        if let Some(index) = domains.iter().position(|domain| domain.name == item.domain) {
++            union_bounds(
++                &mut occupied[index],
++                Bounds {
++                    min_x: item.x,
++                    min_y: item.y,
++                    max_x: item.x + item.width,
++                    max_y: item.y + item.height,
++                },
++            );
++        }
++    }
++    for bounds in &mut occupied {
++        bounds.min_x -= clearance;
++        bounds.min_y -= clearance;
++        bounds.max_x += clearance;
++        bounds.max_y += clearance;
++    }
++    occupied
++}
++
++fn domain_text_bounds(
++    x: f64,
++    y: f64,
++    text: &str,
++    style: &TextStyle,
++    measurer: &dyn TextMeasurer,
++) -> Bounds {
++    let (left, right) = measurer.measure_svg_text_bbox_x_with_ascii_overhang(text, style);
++    let exact_vertical = measurer
++        .measure_svg_raw_text_middle_bbox_y_offset_px(text, style)
++        .and_then(|top| {
++            let height = measurer.measure_svg_raw_text_bbox_height_px(text, style);
++            let bottom = top + height;
++            (top.is_finite() && bottom.is_finite() && height > 0.0).then_some((top, bottom))
++        });
++    let (top, bottom) = exact_vertical.unwrap_or_else(|| {
++        let half_height = measurer.measure(text, style).height.max(style.font_size) / 2.0;
++        (-half_height, half_height)
++    });
++    Bounds {
++        min_x: x - left,
++        min_y: y + top,
++        max_x: x + right,
++        max_y: y + bottom,
++    }
++}
++
++fn union_bounds(bounds: &mut Bounds, other: Bounds) {
++    bounds.min_x = bounds.min_x.min(other.min_x);
++    bounds.min_y = bounds.min_y.min(other.min_y);
++    bounds.max_x = bounds.max_x.max(other.max_x);
++    bounds.max_y = bounds.max_y.max(other.max_y);
++}
++
++type Point = (f64, f64);
++type Quadratic = [Point; 3];
++
++fn lerp(a: Point, b: Point, t: f64) -> Point {
++    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
++}
++
++fn split_quadratic([a, b, c]: Quadratic, t: f64) -> (Quadratic, Quadratic) {
++    let ab = lerp(a, b, t);
++    let bc = lerp(b, c, t);
++    let midpoint = lerp(ab, bc, t);
++    ([a, ab, midpoint], [midpoint, bc, c])
++}
++
++fn contains(bounds: &Bounds, (x, y): Point) -> bool {
++    x >= bounds.min_x && x <= bounds.max_x && y >= bounds.min_y && y <= bounds.max_y
++}
++
++fn quadratic_clears(curve: Quadratic, bounds: &Bounds, depth: usize) -> bool {
++    let [a, b, c] = curve;
++    if a.0.max(b.0).max(c.0) < bounds.min_x
++        || a.0.min(b.0).min(c.0) > bounds.max_x
++        || a.1.max(b.1).max(c.1) < bounds.min_y
++        || a.1.min(b.1).min(c.1) > bounds.max_y
++    {
++        return true;
++    }
++    if depth == 0 || contains(bounds, a) || contains(bounds, c) {
++        return false;
++    }
++    let (left, right) = split_quadratic(curve, 0.5);
++    quadratic_clears(left, bounds, depth - 1) && quadratic_clears(right, bounds, depth - 1)
++}
++
++fn clear_transition_curve(
++    curve: Quadratic,
++    source: usize,
++    target: usize,
++    occupied: &[Bounds],
++) -> Option<Quadratic> {
++    // Find the first and last samples past the domain text/note bounds. Then verify
++    // the full retained arc against every domain using conservative control hulls.
++    const STEPS: u32 = 64;
++    let samples = (0..=STEPS).map(|i| f64::from(i) / f64::from(STEPS));
++    let start = samples
++        .clone()
++        .find(|&t| !contains(&occupied[source], split_quadratic(curve, t).0[2]))?;
++    let end = samples
++        .rev()
++        .find(|&t| !contains(&occupied[target], split_quadratic(curve, t).0[2]))?;
++    if end <= start {
++        return None;
++    }
++    let prefix = split_quadratic(curve, end).0;
++    let candidate = split_quadratic(prefix, start / end).1;
++    occupied
++        .iter()
++        .all(|bounds| quadratic_clears(candidate, bounds, 7))
++        .then_some(candidate)
++}
++
+ fn layout_transitions(
+     model: &CynefinDiagramModel,
+     domain_layouts: &[CynefinDomainLayout],
++    occupied: &[Bounds],
+ ) -> Vec<CynefinTransitionLayout> {
+     let mut out = Vec::new();
+     for transition in &model.transitions {
+         if transition.from == transition.to {
+             continue;
+         }
+-        let Some(from) = domain_layouts
++        let Some(source) = domain_layouts
+             .iter()
+-            .find(|layout| layout.name == transition.from)
++            .position(|layout| layout.name == transition.from)
+         else {
+             continue;
+         };
+-        let Some(to) = domain_layouts
++        let Some(target) = domain_layouts
+             .iter()
+-            .find(|layout| layout.name == transition.to)
++            .position(|layout| layout.name == transition.to)
+         else {
+             continue;
+         };
++        let (from, to) = (&domain_layouts[source], &domain_layouts[target]);
+         let dx = to.cx - from.cx;
+         let dy = to.cy - from.cy;
+         let len = (dx * dx + dy * dy).sqrt();
+@@ -597,16 +796,23 @@
+         let offset_amount = len * 0.15;
+         let nx = -dy / len;
+         let ny = dx / len;
++        let curve = [
++            (from.cx, from.cy),
++            (mx + nx * offset_amount, my + ny * offset_amount),
++            (to.cx, to.cy),
++        ];
++        let [(x1, y1), (cpx, cpy), (x2, y2)] =
++            clear_transition_curve(curve, source, target, occupied).unwrap_or(curve);
+         out.push(CynefinTransitionLayout {
+             from: transition.from.clone(),
+             to: transition.to.clone(),
+             label: transition.label.clone(),
+-            x1: from.cx,
+-            y1: from.cy,
+-            x2: to.cx,
+-            y2: to.cy,
+-            cpx: mx + nx * offset_amount,
+-            cpy: my + ny * offset_amount,
++            x1,
++            y1,
++            x2,
++            y2,
++            cpx,
++            cpy,
+         });
+     }
+     out
+@@ -670,6 +876,80 @@
+                 line_count: 1,
+             }
+         }
++    }
++
++    struct MiddleBaselineMeasurer;
++
++    impl TextMeasurer for MiddleBaselineMeasurer {
++        fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
++            FixedWidthMeasurer(30.0).measure(text, style)
++        }
++
++        fn measure_svg_raw_text_middle_bbox_y_offset_px(
++            &self,
++            _text: &str,
++            _style: &TextStyle,
++        ) -> Option<f64> {
++            Some(-12.0)
++        }
++
++        fn measure_svg_raw_text_bbox_height_px(&self, _text: &str, _style: &TextStyle) -> f64 {
++            15.0
++        }
++    }
++
++    #[test]
++    fn cynefin_bounds_follow_asymmetric_svg_middle_baseline() {
++        let style = TextStyle {
++            font_size: 20.0,
++            ..Default::default()
++        };
++        let exact = domain_text_bounds(100.0, 60.0, "Guidance", &style, &MiddleBaselineMeasurer);
++        assert_eq!((exact.min_y, exact.max_y), (48.0, 63.0));
++        let fallback =
++            domain_text_bounds(100.0, 60.0, "Guidance", &style, &FixedWidthMeasurer(30.0));
++        assert_eq!((fallback.min_y, fallback.max_y), (50.0, 70.0));
++    }
++
++    #[test]
++    fn cynefin_blocked_transition_keeps_exact_original_arc() {
++        let domains = build_domain_layouts(800.0, 600.0);
++        let model = CynefinDiagramModel {
++            transitions: vec![merman_model::families::cynefin::CynefinTransitionModel {
++                from: DOMAIN_CLEAR.into(),
++                to: DOMAIN_COMPLEX.into(),
++                label: Some("Probe".into()),
++            }],
++            ..Default::default()
++        };
++        let occupied = domains
++            .iter()
++            .map(|domain| {
++                if domain.name == DOMAIN_CONFUSION {
++                    Bounds {
++                        min_x: 350.0,
++                        min_y: 0.0,
++                        max_x: 450.0,
++                        max_y: 600.0,
++                    }
++                } else {
++                    Bounds {
++                        min_x: domain.cx - 20.0,
++                        min_y: domain.cy - 20.0,
++                        max_x: domain.cx + 20.0,
++                        max_y: domain.cy + 20.0,
++                    }
++                }
++            })
++            .collect::<Vec<_>>();
++        let edges = layout_transitions(&model, &domains, &occupied);
++        assert_eq!(edges.len(), 1);
++        let edge = &edges[0];
++        assert_eq!(
++            [(edge.x1, edge.y1), (edge.cpx, edge.cpy), (edge.x2, edge.y2)],
++            [(600.0, 450.0), (445.0, 240.0), (200.0, 150.0)]
++        );
++        assert_eq!(edge.label.as_deref(), Some("Probe"));
+     }
+ 
+     #[test]
+--- a/crates/merman-render/tests/cynefin_svg_test.rs
++++ b/crates/merman-render/tests/cynefin_svg_test.rs
+@@ -63,6 +63,38 @@
+         .to_owned();
+ 
+     (layout, svg)
++}
++
++#[test]
++fn cynefin_clear_to_complex_transition_clears_guidance_and_notes() {
++    let source = r#"cynefin-beta
++  title Team Practices
++  clear
++    "Runbook"
++  complex
++    "Retrospective"
++  clear --> complex : "Probe"
++"#;
++    let (layout, svg) = parse_layout_and_render(source, &LayoutOptions::default());
++    assert_eq!(layout.transitions.len(), 1);
++    let edge = &layout.transitions[0];
++    assert_eq!(
++        (&*edge.from, &*edge.to, edge.label.as_deref()),
++        ("clear", "complex", Some("Probe"))
++    );
++    assert!(edge.x1 < 600.0 && edge.y1 < 430.0, "{edge:?}");
++    assert!(edge.x2 > 246.0 && edge.y2 > 150.0, "{edge:?}");
++    assert_eq!(layout.items.len(), 2);
++    assert!(layout.items.iter().any(|note| note.label == "Runbook"));
++    assert!(
++        layout
++            .items
++            .iter()
++            .any(|note| note.label == "Retrospective")
++    );
++    assert!(svg.contains("Emergent Practices"));
++    assert!(svg.contains("Best Practices"));
++    assert!(svg.contains("marker-end=\"url(#cynefin-arrow-cynefin-test)\""));
+ }
+ 
+ fn try_render_cynefin_svg_with_resource_policy(

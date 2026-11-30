@@ -26,6 +26,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.withLock
 
 /** Source access is a descriptor capability. No path or URI is opened on a caller's behalf. */
@@ -39,6 +40,7 @@ class DocumentService : Service() {
     private val timer = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private val service = object : IAllDocService.Stub() {
         override fun version() = AllDocClient.VERSION
+        override fun capabilities(): Bundle = DocumentCapabilities.snapshot()
         override fun open(input: ParcelFileDescriptor?, name: String?, mime: String?, password: String?,
                           callback: IAllDocCallback?): IAllDocSession =
             openSession(input, name, mime, password, callback, false)
@@ -57,12 +59,13 @@ class DocumentService : Service() {
             val owner = Binder.getCallingUid()
             val session = synchronized(sessions) {
                 check(!stopping) { "Document service is stopping" }
-                check(sessions.size < 8 && sessions.count { it.owner == owner && !it.closed } < 2) { "Too many open documents" }
+                check(sessions.size < DocumentApiLimits.SESSIONS_TOTAL &&
+                    sessions.count { it.owner == owner && !it.closed } < DocumentApiLimits.SESSIONS_PER_UID) { "Too many open documents" }
                 Session(owner, callback).also { sessions.add(it) }
             }
             try {
                 memorySafe {
-                    callback.asBinder().linkToDeath(session, 0)
+                    session.linkCallback()
                     session.start(input, name, mime, password, preview)
                 }
                 adopted = true
@@ -92,7 +95,7 @@ class DocumentService : Service() {
         catch (_: OutOfMemoryError) { throw IllegalStateException("Not enough memory to read this document") }
 
     private fun submit(job: Job, work: () -> Unit) = memorySafe {
-        val deadline = timer.schedule({ job.signal.cancel() }, 60, TimeUnit.SECONDS)
+        val deadline = timer.schedule({ job.signal.cancel() }, DocumentApiLimits.CANCEL_AFTER_MILLIS, TimeUnit.MILLISECONDS)
         // Cancelled queued jobs still run their ownership cleanup.
         try { memorySafe { workers.execute { try { work() } finally { deadline.cancel(false) } } } }
         catch (error: RuntimeException) { deadline.cancel(false); job.signal.cancel(); throw error }
@@ -101,21 +104,76 @@ class DocumentService : Service() {
     private inner class Session(val owner: Int, private val callback: IAllDocCallback) :
         IAllDocSession.Stub(), IBinder.DeathRecipient {
         private val access = ReentrantLock()
+        // Immutable text streams retain their session without holding the native render mutex.
+        private val streamLifetime = ReentrantReadWriteLock()
         private val stateLock = Any()
         private val jobs = HashMap<Long, Job>()
+        private var stateRevision = 0L
+        private var notifiedRevision = 0L
+        private var notifying = false
         private val opening = Job()
-        private var document: DocumentSession? = null
+        @Volatile private var document: DocumentSession? = null
         @Volatile var closed = false
             private set
         private var state = Bundle().apply { putString("state", "opening"); putInt("version", AllDocClient.VERSION) }
+
+        fun linkCallback() {
+            val binder = callback.asBinder()
+            synchronized(stateLock) {
+                check(!closed) { "Document is closed" }
+                binder.linkToDeath(this, 0)
+            }
+        }
 
         private fun checkOwner() {
             if (Binder.getCallingUid() != owner) throw SecurityException("Document belongs to another caller")
         }
         override fun status(): Bundle { checkOwner(); return synchronized(stateLock) { Bundle(state) } }
         private fun publish(value: Bundle) {
-            synchronized(stateLock) { if (closed) return; state = value }
-            try { callback.onState(Bundle(value)) } catch (_: Exception) { finish() }
+            synchronized(stateLock) { if (closed) return; state = value; stateRevision++ }
+            notifyState()
+        }
+
+        // One caller drains the latest revisions. No remote callback runs under stateLock.
+        private fun notifyState() {
+            synchronized(stateLock) { if (closed || notifying) return; notifying = true }
+            while (true) {
+                val value = try {
+                    synchronized(stateLock) {
+                        if (closed || notifiedRevision == stateRevision) { notifying = false; return }
+                        val snapshot = Bundle(state)
+                        notifiedRevision = stateRevision
+                        snapshot
+                    }
+                } catch (error: Throwable) {
+                    // This caller still owns the drain claim; no other drainer can have started.
+                    synchronized(stateLock) { notifying = false }
+                    throw error
+                }
+                try { callback.onState(value) }
+                catch (_: Exception) {
+                    try { finish() } finally { synchronized(stateLock) { notifying = false } }
+                    return
+                } catch (error: Throwable) {
+                    synchronized(stateLock) { notifying = false }
+                    throw error
+                }
+            }
+        }
+
+        private fun completeRender(requestId: Long, job: Job,
+                                   rendered: Pair<DocumentSession, List<String>>): Boolean = synchronized(stateLock) {
+            job.signal.throwIfCanceled()
+            // Identity is volatile; only the immutable captured warnings are read here.
+            // Finishing this producer must not wait for another request's render under access.
+            if (closed || document !== rendered.first || jobs[requestId] !== job ||
+                state.getString("state") != "ready") return false
+            val previous = state.getStringArrayList("warnings").orEmpty()
+            val warnings = (previous + rendered.second).distinct().take(16)
+            if (warnings == previous) return false
+            state = Bundle(state).apply { putStringArrayList("warnings", ArrayList(warnings)) }
+            stateRevision++
+            true
         }
 
         fun start(input: ParcelFileDescriptor, name: String, mime: String, password: String, preview: Boolean) {
@@ -142,25 +200,40 @@ class DocumentService : Service() {
         }
 
         override fun read(requestId: Long, format: String, page: Int, width: Int,
-                          theme: String, preserveImages: Boolean): ParcelFileDescriptor = memorySafe {
+                          theme: String, imageTreatment: String): ParcelFileDescriptor = memorySafe {
             checkOwner()
-            output(requestId, format, page, width, settings(theme, ImageTreatment.fromLegacy(preserveImages)))
+            output(requestId, format, page, width, settings(theme, imagePolicy(imageTreatment)))
         }
 
         override fun readSheet(requestId: Long, sheet: Int, x: Double, y: Double, scale: Double,
                                width: Int, height: Int, theme: String, imageTreatment: String): ParcelFileDescriptor = memorySafe {
             checkOwner()
-            require(width in 64..2048 && height in 64..2048) { "Invalid worksheet image size" }
-            require(scale <= 32.0) { "Invalid worksheet scale" }
-            require(imageTreatment.length <= 8) { "Unknown image treatment" }
+            require(width in DocumentApiLimits.IMAGE_MIN..DocumentApiLimits.IMAGE_MAX &&
+                height in DocumentApiLimits.IMAGE_MIN..DocumentApiLimits.IMAGE_MAX) { "Invalid worksheet image size" }
+            require(scale <= DocumentApiLimits.SHEET_MAX_SCALE) { "Invalid worksheet scale" }
+            val images = imagePolicy(imageTreatment)
             val viewport = SheetViewport(sheet, x, y, scale, width, height).checked()
-            val images = when (imageTreatment.lowercase(Locale.ROOT)) {
+            output(requestId, "png", 0, width, settings(theme, images), viewport)
+        }
+
+        override fun readPageRegion(requestId: Long, page: Int, left: Float, top: Float, right: Float, bottom: Float,
+                                    width: Int, height: Int, theme: String, imageTreatment: String): ParcelFileDescriptor = memorySafe {
+            checkOwner()
+            require(width in DocumentApiLimits.PAGE_REGION_MIN..DocumentApiLimits.PAGE_REGION_MAX &&
+                height in DocumentApiLimits.PAGE_REGION_MIN..DocumentApiLimits.PAGE_REGION_MAX &&
+                width.toLong() * height <= DocumentApiLimits.PAGE_REGION_PIXELS) { "Invalid page region size" }
+            val region = app.smallthingz.alldoc.engine.PageRegion(left, top, right, bottom, width, height)
+            output(requestId, "png", page, width, settings(theme, imagePolicy(imageTreatment)), region = region)
+        }
+
+        private fun imagePolicy(value: String): ImageTreatment {
+            require(value.length <= 8) { "Unknown image treatment" }
+            return when (value.lowercase(Locale.ROOT)) {
                 "auto" -> ImageTreatment.AUTO
                 "keep" -> ImageTreatment.KEEP
                 "all" -> ImageTreatment.RECOLOR
                 else -> throw IllegalArgumentException("Unknown image treatment")
             }
-            output(requestId, "png", 0, width, settings(theme, images), viewport)
         }
 
         private fun settings(theme: String, images: ImageTreatment): ThemeSettings {
@@ -170,13 +243,16 @@ class DocumentService : Service() {
         }
 
         private fun output(requestId: Long, format: String, page: Int, width: Int, settings: ThemeSettings,
-                           viewport: SheetViewport? = null): ParcelFileDescriptor {
+                           viewport: SheetViewport? = null,
+                           region: app.smallthingz.alldoc.engine.PageRegion? = null): ParcelFileDescriptor {
             require(requestId > 0 && format in setOf("text", "json", "png")) { "Unknown output request" }
-            require(page >= 0 && width in 64..2048) { "Invalid page or width" }
+            require(page >= 0 && (if (region == null) width in DocumentApiLimits.IMAGE_MIN..DocumentApiLimits.IMAGE_MAX
+                else width == region.width)) { "Invalid page or width" }
             val job = Job()
             synchronized(stateLock) {
                 check(!closed && state.getString("state") == "ready") { "Document is not ready" }
-                check(jobs.size < 2 && requestId !in jobs) { "Too many requests or duplicate request id" }
+                if (region != null) check(state.getBoolean("supportsPageRegions")) { "Page regions unavailable for this document view" }
+                check(jobs.size < DocumentApiLimits.REQUESTS_PER_SESSION && requestId !in jobs) { "Too many requests or duplicate request id" }
                 jobs[requestId] = job
             }
             val pipe = try { memorySafe { ParcelFileDescriptor.createReliablePipe() } }
@@ -185,23 +261,56 @@ class DocumentService : Service() {
                 submit(job) {
                     try {
                         memorySafe {
+                            var rendered: Pair<DocumentSession, List<String>>? = null
+                            var changed = false
                             try {
                                 DescriptorOutput(pipe[1], job.signal).use { output ->
                                     when (format) {
                                         "text", "json" -> {
-                                            val text = access.withLock {
-                                                job.signal.throwIfCanceled()
-                                                val current = checkNotNull(document) { "Document is closed" }
-                                                if (format == "text") current.text(job.signal) else current.json(job.signal)
+                                            var streaming: DocumentSession? = null
+                                            try {
+                                                val text = access.withLock {
+                                                    job.signal.throwIfCanceled()
+                                                    val current = checkNotNull(document) { "Document is closed" }
+                                                    if (current.info.windowedText) {
+                                                        streamLifetime.readLock().lock()
+                                                        streaming = current
+                                                        null
+                                                    } else if (format == "text") current.text(job.signal)
+                                                    else current.json(job.signal)
+                                                }
+                                                // Pipe backpressure must not serialize unrelated page requests.
+                                                output.bufferedWriter(Charsets.UTF_8).use { writer ->
+                                                    val current = streaming
+                                                    if (current == null) writer.write(checkNotNull(text))
+                                                    else if (format == "text") current.writeText(writer, job.signal)
+                                                    else current.writeJson(writer, job.signal)
+                                                }
+                                            } finally {
+                                                if (streaming != null) streamLifetime.readLock().unlock()
                                             }
-                                            output.bufferedWriter(Charsets.UTF_8).use { it.write(text) }
                                         }
                                         else -> {
                                             val bitmap = access.withLock {
                                                 job.signal.throwIfCanceled()
                                                 val current = checkNotNull(document) { "Document is closed" }
-                                                if (viewport == null) current.renderPage(page, width, settings, job.signal)
-                                                else current.renderSheet(viewport, settings, job.signal)
+                                                val bitmap = when {
+                                                    region != null -> {
+                                                        check(current.supportsPageRegions) { "Page regions unavailable" }
+                                                        current.renderRegionWithContext(page, region, settings, job.signal,
+                                                            current.pageThemeContext(page, settings, job.signal))
+                                                            ?: throw UnsupportedOperationException("Page regions unavailable")
+                                                    }
+                                                    viewport != null -> current.renderSheet(viewport, settings, job.signal)
+                                                    else -> current.renderPage(page, width, settings, job.signal)
+                                                }
+                                                try {
+                                                    if (region != null && (bitmap.width != region.width || bitmap.height != region.height))
+                                                        throw IOException("Rendered region dimensions changed")
+                                                    rendered = current to current.info.warnings.asSequence()
+                                                        .map { it.takeScalarSafe(256) }.distinct().take(16).toList()
+                                                    bitmap
+                                                } catch (error: Throwable) { bitmap.recycle(); throw error }
                                             }
                                             try {
                                                 job.signal.throwIfCanceled()
@@ -211,12 +320,16 @@ class DocumentService : Service() {
                                         }
                                     }
                                     job.signal.throwIfCanceled()
+                                    // Commit successful producer metadata while this exact job still owns its ID.
+                                    // status() after the writer's EOF can therefore observe it even if callback delivery lags.
+                                    rendered?.let { changed = completeRender(requestId, job, it) }
                                 }
                             } finally {
                                 // EOF permits immediate ID reuse; retire only this completed request first.
                                 synchronized(stateLock) { jobs.remove(requestId, job) }
                             }
                             pipe[1].close()
+                            if (changed) notifyState()
                         }
                     } catch (error: Exception) {
                         try { pipe[1].closeWithError(error.message?.takeScalarSafe(200) ?: "Document request failed") }
@@ -258,9 +371,11 @@ class DocumentService : Service() {
             try { callback.asBinder().unlinkToDeath(this, 0) } catch (_: NoSuchElementException) { }
         }
         private fun release() {
-            val previous = document
-            document = null
-            try { previous?.close() } catch (_: Exception) { } catch (_: OutOfMemoryError) { }
+            streamLifetime.writeLock().withLock {
+                val previous = document
+                document = null
+                try { previous?.close() } catch (_: Exception) { } catch (_: OutOfMemoryError) { }
+            }
         }
     }
 
@@ -271,13 +386,17 @@ internal fun documentState(session: DocumentSession, preview: Boolean, signal: C
     signal.throwIfCanceled()
     val workbook = if (preview && session.info.supportsSheets) checkNotNull(session.workbook(signal)) else null
     val info = if (workbook == null) session.printInfo(signal) else session.info
+    val textInfo = session.textInfo
     return Bundle().apply {
         putInt("version", AllDocClient.VERSION); putString("state", "ready")
         putString("title", info.title.takeScalarSafe(512)); putString("mimeType", info.mimeType)
         putString("format", info.format); putBoolean("reflowable", info.reflowable)
         putBoolean("continuous", info.continuous); putBoolean("supportsSheets", info.supportsSheets)
+        putBoolean("supportsPageRegions", workbook == null && !info.continuous && session.supportsPageRegions)
         putBoolean("textAvailable", info.textAvailable); putString("fidelity", info.fidelity)
         putStringArrayList("warnings", ArrayList((info.warnings + workbook?.warnings.orEmpty()).distinct().take(16).map { it.takeScalarSafe(256) }))
+        putString("textFidelity", textInfo.fidelity.takeScalarSafe(80))
+        putStringArrayList("textWarnings", ArrayList(textInfo.warnings.distinct().take(16).map { it.takeScalarSafe(256) }))
         putString("view", if (workbook == null) "page" else "worksheet")
         putBoolean("paginationKnown", workbook == null)
         if (workbook == null) putInt("pageCount", info.pageCount)

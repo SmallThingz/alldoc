@@ -1,0 +1,141 @@
+--- a/crates/merman-render/src/environment.rs
++++ b/crates/merman-render/src/environment.rs
+@@ -2219,7 +2219,7 @@
+ /// Opaque operation session. Family code receives only the narrow projection it needs.
+ pub struct RenderSession {
+     text_measurement: TextMeasurementPolicy,
+-    #[cfg_attr(not(feature = "diagram-treemap"), allow(dead_code))]
++    #[cfg_attr(not(any(feature = "diagram-treemap", feature = "diagram-pie")), allow(dead_code))]
+     white_raster_background: bool,
+     #[cfg(feature = "diagram-pie")]
+     pie_selection: Option<Arc<OnceLock<crate::model::PieSelectionPaint>>>,
+@@ -2244,7 +2244,7 @@
+         self.white_raster_background.then_some(self.pie_selection.as_deref()).flatten()
+     }
+ 
+-    #[cfg(feature = "diagram-treemap")]
++    #[cfg(any(feature = "diagram-treemap", feature = "diagram-pie"))]
+     pub(crate) const fn white_raster_background(&self) -> bool {
+         self.white_raster_background
+     }
+--- a/crates/merman-render/src/model.rs
++++ b/crates/merman-render/src/model.rs
+@@ -1180,6 +1180,7 @@
+ pub struct PieSelectionPaint {
+     pub layout: PieDiagramLayout,
+     pub wedge_paths: Vec<String>,
++    pub darker_percentages: Vec<usize>,
+     pub legend_paint: Vec<(String,String)>,
+ }
+ 
+--- a/crates/merman-render/src/pie/theme.rs
++++ b/crates/merman-render/src/pie/theme.rs
+@@ -82,6 +82,7 @@
+ #[derive(Debug)]
+ pub(crate) struct PieThemePlan {
+     css: PieCssBinding,
++    stock_section_ink: bool,
+     label_indices: HashMap<String, usize>,
+     section_paint_indices: Vec<usize>,
+     paints: Vec<PieSlicePaint>,
+@@ -109,7 +110,20 @@
+         title: Option<&str>,
+     ) -> Self {
+         let (text, css) = PiePreparedText::new(model, title, effective_config, theme);
++        let stock_section_ink = theme.is_none()
++            && effective_config.palette_paint_authority() == merman_model::presentation::PalettePaintAuthority::PropertyInputs
++            && effective_config.get_str("theme").is_none_or(|t| t == "default")
++            && effective_config.get_str("look").is_none_or(|t| t == "classic")
++            && !effective_config.has_theme_variable_overrides_except_site_font()
++            && ["pie", "themeCSS", "look"].into_iter().all(|p| !effective_config.config_path_overrides_typed_default(p))
++            && match effective_config.as_value().get("themeCSS") {
++                None | Some(serde_json::Value::Null) => true,
++                Some(serde_json::Value::String(css)) => css.trim().is_empty(), _ => false,
++            }
++            && css.text_fill(PieTextRole::Section) == "#333" && css.text_size(PieTextRole::Section) == "17px"
++            && css.slice_opacity == "0.7";
+         let mut plan = Self {
++            stock_section_ink,
+             css,
+             label_indices: HashMap::new(),
+             section_paint_indices: Vec::with_capacity(model.sections.len()),
+@@ -478,6 +492,17 @@
+         index
+     }
+ 
++    /// Visual default only. The measured stock red is the only baseline slot below 4.5:1.
++    /// An authored palette/percentage fill, including an equal-valued override, keeps its paint.
++    pub(crate) fn darker_stock_percentage(&self, white: bool, label: &str, actual_fill: &str) -> bool {
++        if !white || !self.stock_section_ink { return false; }
++        let Some(&index) = self.label_indices.get(label) else { return false; };
++        let slot = index % MERMAID_PIE_PALETTE_SIZE;
++        let Some(owned) = self.paints.get(index) else { return false; };
++        slot == 8 && owned.typed_owner.is_none() && owned.fill == actual_fill
++            && actual_fill == default_pie_palette()[slot] && actual_fill == "hsl(0, 100%, 56.2745098039%)"
++    }
++
+     pub(crate) fn fill_for(&self, label: &str) -> Option<&str> {
+         let index = *self.label_indices.get(label)?;
+         self.paints.get(index).map(|paint| paint.fill.as_str())
+@@ -988,6 +1013,31 @@
+     use serde_json::json;
+ 
+     #[test]
++    fn only_stock_ninth_needs_darker_percent_ink_on_white() {
++        use merman_markup::theme_color::{ColorChannel,ThemeColor};
++        let model = PieDiagramModel {sections:(0..12).map(|i| PieSection {label:i.to_string(),value:1.}).collect(), ..Default::default()};
++        let plan = PieThemePlan::baseline(&model, &json!({}));
++        let red = default_pie_palette()[8];
++        for authored in [json!({"themeVariables":{"pieSectionTextColor":"#333"}}),
++            json!({"themeVariables":{"pie9":red}}), json!({"themeVariables":{"pieOpacity":0.7}}),
++            json!({"themeVariables":{"pieOpacity":0.4}}), json!({"pie":{"legendPosition":"right"}}),
++            json!({"themeCSS":""}), json!({"look":"classic"})] {
++            assert!(!PieThemePlan::baseline(&model,&authored).darker_stock_percentage(true,"8",red));
++        }
++        let linear = |v:f64| if v<=0.04045 {v/12.92} else {((v+0.055)/1.055).powf(2.4)};
++        for (index,fill) in default_pie_palette().into_iter().enumerate() {
++            let label=index.to_string(); let color=ThemeColor::parse(fill).unwrap();
++            let ch=|c| linear(((179.*color.channel(c).round()+76.*255.)/255.).round()/255.);
++            let l=0.2126*ch(ColorChannel::Red)+0.7152*ch(ColorChannel::Green)+0.0722*ch(ColorChannel::Blue);
++            let needs_change=(l+0.05)/(linear(51./255.)+0.05)<4.5;
++            assert_eq!(needs_change,index==8);
++            assert_eq!(plan.darker_stock_percentage(true,&label,fill),needs_change);
++            assert!(!plan.darker_stock_percentage(false,&label,fill));
++            if needs_change { assert!((l+0.05)/(linear(32./255.)+0.05)>=4.5); }
++        }
++    }
++
++    #[test]
+     fn bound_css_preserves_raw_values_and_color_fallbacks_without_typed_theme() {
+         let plan = PieThemePlan::baseline(
+             &PieDiagramModel::default(),
+--- a/crates/merman-render/src/svg/parity/pie/render.rs
++++ b/crates/merman-render/src/svg/parity/pie/render.rs
+@@ -453,13 +453,17 @@
+     });
+ 
+     let mut legend_paint = Vec::new();
++    let mut darker_percentages = Vec::new();
+     for (slice_index, slice) in layout.slices.iter().enumerate() {
+         options.checkpoint_emit()?;
+         let text = format!("{}%", slice.percent);
++        let darker = paint_plan.darker_stock_percentage(options.family.session().white_raster_background(), &slice.label, &slice.fill);
++        let fill_style = if darker { "fill:#202020;" } else { "" };
++        if darker && witness.is_some() { darker_percentages.push(slice_index); }
+         let element_start = out.len();
+         let _ = write!(
+             &mut out,
+-            r#"<text transform="translate({x},{y})" class="slice" style="text-anchor: middle;">{text}</text>"#,
++            r#"<text transform="translate({x},{y})" class="slice" style="text-anchor: middle;{fill_style}">{text}</text>"#,
+             x = fmt(slice.text_x),
+             y = fmt(slice.text_y),
+             text = escape_xml(&text)
+@@ -592,7 +596,7 @@
+             slice.text_x = crate::number_format::canonicalize_number(slice.text_x);
+             slice.text_y = crate::number_format::canonicalize_number(slice.text_y);
+         }
+-        let _ = target.set(crate::model::PieSelectionPaint { layout, wedge_paths, legend_paint });
++        let _ = target.set(crate::model::PieSelectionPaint { layout, wedge_paths, legend_paint, darker_percentages });
+     }
+     Ok(rooted_svg)
+ }

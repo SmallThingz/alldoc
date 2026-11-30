@@ -11,7 +11,16 @@ data class SavedFormat(val hash: String, val displayName: String, val mimeType: 
 data class PreparedDocument(val hash: String, val sizeBytes: Long, val displayName: String,
     val mimeType: String?, val session: DocumentSession, val sourceUri: Uri?, val importUri: Uri?,
     val evictedHashes: List<String> = emptyList(), val retentionWarning: String? = null,
-    val importVerified: Boolean = false) : Closeable {
+    val importVerified: Boolean = false,
+    internal val snapshotFile: java.io.File? = null, internal val originalMimeType: String? = null,
+    /** Positively owned input, distinct from a retained copy found for unrelated equal bytes. */
+    internal val ownedImportSourceUri: Uri? = null,
+    /** Original from the saved metadata used by this retained reopen, never a durable-access claim. */
+    internal val restoredEditOriginUri: Uri? = null,
+    /** Immutable admitted request environment; not a claim that an unsupported engine used fonts. */
+    internal val fontGeneration: String? = null,
+    /** Reading used baseline fonts after optional local-font admission failed; no empty registry was inferred. */
+    internal val fontsUnavailable: Boolean = false) : Closeable {
     override fun close() = session.close()
 }
 

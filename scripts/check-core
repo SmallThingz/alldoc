@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import urllib.request
 
 root = Path.cwd()
@@ -39,20 +40,23 @@ def artifact(pin):
         stage.unlink(missing_ok=True)
     return local
 
-# Library search uses Android's Looper guard; this check exercises the platform-free parsers and JNI.
-sources = sorted(p for p in Path('app/src/main/java/app/smallthingz/alldoc/core').glob('*.kt') if p.name != 'NativeFuzzy.kt')
+# Library search and descriptor operations require Android APIs; this check exercises platform-free parsers and JNI.
+sources = sorted(p for p in Path('app/src/main/java/app/smallthingz/alldoc/core').glob('*.kt') if p.name not in {'NativeFuzzy.kt', 'DescriptorFlags.kt'})
 sources += sorted(Path('app/src/test/java/app/smallthingz/alldoc/core').glob('*.kt'))
 native_sources = sorted(Path('native/documents/src').glob('*.rs')) + [Path('native/documents/'+name) for name in ['Cargo.toml','Cargo.lock','build.rs','bridge.c']]
 pins = {str(p): digest(p) for p in sources + native_sources}
 run(['python3', 'native/build_documents.py', 'host'])
 artifacts = [artifact(pin) for pin in json.loads(Path('scripts/core-tools.json').read_text())]
-classpath = os.pathsep.join(map(str, artifacts))
+classpath = os.pathsep.join(str(path.resolve()) for path in artifacts)
 configured_java = Path(os.environ.get('JAVA_HOME', ''))/'bin/java'
 java = str(configured_java) if configured_java.is_file() else shutil.which('java')
 if not java:
     raise RuntimeError('A JDK with java and javac is required.')
 runner = cache/'CoreCheck.kt'
 runner.write_text('''package app.smallthingz.alldoc.core
+import java.io.File
+import org.junit.Test
+import org.junit.runner.Description
 import org.junit.runner.JUnitCore
 import org.junit.runner.notification.Failure
 import org.junit.runner.notification.RunListener
@@ -63,20 +67,28 @@ object CoreCheck {
         val junit = JUnitCore()
         junit.addListener(object : RunListener() {
             override fun testAssumptionFailure(failure: Failure) { skipped++; System.err.println(failure) }
+            override fun testIgnored(description: Description) { skipped++; System.err.println(description) }
         })
-        val result = junit.run(DocumentParserTest::class.java, NativeDocumentTest::class.java, MarkdownDocumentTest::class.java)
+        val directory = File(args.single())
+        val tests = directory.walkTopDown().filter { it.isFile && it.extension == "class" }
+            .map { file -> Class.forName(file.relativeTo(directory).invariantSeparatorsPath.removeSuffix(".class").replace('/', '.'), false, CoreCheck::class.java.classLoader) }
+            .filter { type -> type.methods.any { it.isAnnotationPresent(Test::class.java) } }
+            .sortedBy { it.name }.toList()
+        check(tests.isNotEmpty()) { "No compiled core tests discovered." }
+        val result = junit.run(*tests.toTypedArray())
         result.failures.forEach { System.err.println(it.trace) }
         check(result.wasSuccessful() && skipped == 0 && result.runCount > 0) { "${result.failureCount} failures, $skipped assumptions skipped" }
-        println("PASS: ${result.runCount} core tests; real JNI loaded; no skipped assumptions")
+        println("PASS: ${result.runCount} core tests in ${tests.size} classes; real JNI loaded; no skipped tests")
     }
 }
 ''')
-classes = cache/'classes'
-classes.mkdir(exist_ok=True)
-run([java, '-cp', classpath, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-jvm-target', '17', '-no-stdlib', '-no-reflect', '-classpath', classpath, '-d', str(classes), *map(str,sources), str(runner)])
-run([java, '-Djava.library.path=.tmp/native/documents', '-Djava.io.tmpdir='+str(cache), '-cp', str(classes)+os.pathsep+classpath, 'app.smallthingz.alldoc.core.CoreCheck'])
+with tempfile.TemporaryDirectory(prefix='classes-', dir=cache) as directory:
+    classes = Path(directory)
+    run([java, '-cp', classpath, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-jvm-target', '17', '-no-stdlib', '-no-reflect', '-classpath', classpath, '-d', str(classes), *map(str,sources), str(runner)])
+    # Match Gradle's app-module working directory for packaged fixture paths.
+    run([java, '-Dalldoc.nativeHostTests=true', '-Djava.library.path='+str((root/'build/native/documents').resolve()), '-Djava.io.tmpdir='+str(cache.resolve()), '-cp', str(classes)+os.pathsep+classpath, 'app.smallthingz.alldoc.core.CoreCheck', str(classes)], cwd=root/'app')
 if pins != {str(p): digest(p) for p in sources + native_sources}:
     raise RuntimeError('Core sources changed during this run; repeat the check.')
-receipt = {'source_sha256':pins, 'result':'passed; real host JNI required; no skipped assumptions', 'tool_pins_sha256':digest(Path('scripts/core-tools.json')), 'host_jni_sha256':digest(Path('.tmp/native/documents/liballdoc.so'))}
+receipt = {'source_sha256':pins, 'result':'passed; real host JNI required; no skipped assumptions', 'tool_pins_sha256':digest(Path('scripts/core-tools.json')), 'host_jni_sha256':digest(Path('build/native/documents/liballdoc.so'))}
 (cache/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
 print('Receipt: .tmp/core-check/receipt.json')

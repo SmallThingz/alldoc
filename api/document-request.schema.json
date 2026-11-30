@@ -37,9 +37,13 @@
       ],
       "default": "original"
     },
-    "preserveImages": {
-      "type": "boolean",
-      "default": true
+    "imageTreatment": {
+      "enum": [
+        "auto",
+        "keep",
+        "all"
+      ],
+      "default": "auto"
     }
   }
 }

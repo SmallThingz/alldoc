@@ -1,0 +1,40 @@
+{
+  "profiles": [
+    {
+      "id": "progressive",
+      "width": 16,
+      "height": 16,
+      "orientation": 1,
+      "jpeg": "0cc0e48cb7e3503e7fb359591639d95dae2ba0da2dd1671284bb9e29e26ebf48",
+      "epub": "754ed368bb61f19c23ea1d46c8e9e227ee89cd9ed8dfd146b079beb5e7d9afd5",
+      "rtf": "45a6c8a329f3c4360118f1439cc0839f6a1484ce7b1ef71c229b0bbf51800fc4"
+    },
+    {
+      "id": "grayscale",
+      "width": 16,
+      "height": 16,
+      "orientation": 1,
+      "jpeg": "b1d8776cf66ad5001fd6c38cc4f9f2e4b460777677847a833a9becce1c55e475",
+      "epub": "0b4c54a37b0d4bce550fba8460de0444c885c2ec1626a5067307ace4335710ca",
+      "rtf": "a40a5cba99d230f094eed35f2d5150e7325ff29bea5d44f1071ddeb2c807775d"
+    },
+    {
+      "id": "exif",
+      "width": 16,
+      "height": 8,
+      "orientation": 6,
+      "jpeg": "770c9dcc9547e0ffacc2b6f0c0cfb9e42741f566076b54ed944ec012f03818c0",
+      "epub": "b121295fedd0e79b736f09d2c1b2bcea35e182fbbb37bb40be6a608013c4caa9",
+      "rtf": "3603270a00f122b09e62ec3d2ef29d35673bba9c4d030213f1a46ece6a15f88b"
+    },
+    {
+      "id": "icc",
+      "width": 16,
+      "height": 16,
+      "orientation": 1,
+      "jpeg": "14adf2f8ffce336f1bf6ee07d6eb58d2ba60c10adefb45ee71a3f14ea9d41043",
+      "epub": "590efa7ca8a6e1af57ffea165280d9a80210cc07fe508b444fa86e00a0e1955d",
+      "rtf": "b10bb08c7b4586d7b9efcc99928f914f992b6737d3102dfcb0f91c22dc92c5c7"
+    }
+  ]
+}

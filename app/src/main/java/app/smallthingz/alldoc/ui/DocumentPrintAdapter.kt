@@ -10,8 +10,12 @@ import android.print.PageRange
 import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import app.smallthingz.alldoc.engine.ContinuousPageLimitException
 import app.smallthingz.alldoc.engine.DocumentSession
+import app.smallthingz.alldoc.engine.MarkdownTableImageLimitException
 import app.smallthingz.alldoc.ipc.DescriptorOutput
 import java.io.BufferedOutputStream
 import java.io.OutputStream
@@ -23,8 +27,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.Deflater
 import java.util.zip.DeflaterOutputStream
 import kotlin.math.min
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.Dispatchers
 
-/** Holds a borrowed session until finishing and all canceled work has drained. */
+/** Holds a borrowed session until finishing and all admitted work has drained. */
 internal class DocumentPrintAdapter(
     private val session: DocumentSession,
     private val title: String,
@@ -39,6 +45,31 @@ internal class DocumentPrintAdapter(
     private var finished = false
     private var released = false
     private var layout: Layout? = null
+    private var ownerLifecycle: Lifecycle? = null
+    private val lifecycleObserver = object : DefaultLifecycleObserver {
+        override fun onDestroy(owner: LifecycleOwner) = abort()
+    }
+
+    /** Register before handing off to printing; only an affirmative job result transfers admission. */
+    fun launch(lifecycle: Lifecycle, start: () -> Boolean): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper()) { "Printing must start on the main thread" }
+        synchronized(lock) {
+            if (finished) return false
+            check(ownerLifecycle == null) { "Printing has already started" }
+            ownerLifecycle = lifecycle
+        }
+        return try {
+            val accepted = if (lifecycle.currentState == Lifecycle.State.DESTROYED) false else {
+                lifecycle.addObserver(lifecycleObserver)
+                start()
+            }
+            if (!accepted) abort()
+            accepted
+        } catch (failure: Throwable) {
+            abort()
+            throw failure
+        }
+    }
 
     override fun onLayout(oldAttributes: PrintAttributes?, newAttributes: PrintAttributes,
         cancellationSignal: CancellationSignal, callback: LayoutResultCallback, extras: Bundle?) {
@@ -58,7 +89,12 @@ internal class DocumentPrintAdapter(
     override fun onWrite(pages: Array<out PageRange>, destination: ParcelFileDescriptor,
         cancellationSignal: CancellationSignal, callback: WriteResultCallback) {
         val current = synchronized(lock) { layout }
-        submit(cancellationSignal, { callback.onWriteCancelled() }, { failure -> callback.onWriteFailed((failure as? ContinuousPageLimitException)?.message ?: "Couldn’t print this document.") },
+        submit(cancellationSignal, { callback.onWriteCancelled() }, { failure ->
+            callback.onWriteFailed(when (failure) {
+                is ContinuousPageLimitException, is MarkdownTableImageLimitException -> failure.message
+                else -> "Couldn’t print this document."
+            })
+        },
             cleanup = { destination.close() }) {
             val value = requireNotNull(current) { "Print layout is missing" }
             val selected = selectPages(pages, value.count, cancellationSignal)
@@ -79,10 +115,8 @@ internal class DocumentPrintAdapter(
         synchronized(lock) {
             if (finished) return
             finished = true
-            jobs.toList().forEach { job ->
-                job.signal.cancel()
-                if (worker.remove(job)) job.complete(job.cancelled)
-            }
+            // Shutdown drains queued work; each completion owns its descriptor cleanup.
+            jobs.forEach { it.signal.cancel() }
             worker.shutdown()
             releaseIfDone()
         }
@@ -98,7 +132,9 @@ internal class DocumentPrintAdapter(
                 if (worker.remove(old)) old.complete(old.cancelled)
             }
             jobs.add(job)
-            try { worker.execute(job) } catch (_: java.util.concurrent.RejectedExecutionException) { job.complete { failed(null) } }
+            try { worker.execute(job) } catch (failure: java.util.concurrent.RejectedExecutionException) {
+                job.complete({ failed(null) }, failure)
+            }
         }
     }
 
@@ -106,14 +142,28 @@ internal class DocumentPrintAdapter(
         val cleanup: () -> Unit, val action: () -> (() -> Unit)) : Runnable {
         private val done = AtomicBoolean()
         override fun run() {
+            var primaryFailure: Throwable? = null
             val result = try { signal.throwIfCanceled(); action() } catch (failure: Exception) {
+                primaryFailure = failure
                 if (signal.isCanceled) cancelled else ({ failed(failure) })
-            } catch (_: OutOfMemoryError) { { failed(null) } }
-            complete(result)
+            } catch (failure: OutOfMemoryError) {
+                primaryFailure = failure
+                ({ failed(null) })
+            }
+            if (done.compareAndSet(false, true)) finish(result, primaryFailure)
         }
-        fun complete(result: () -> Unit) {
+        fun complete(result: () -> Unit, primaryFailure: Throwable? = null) {
             if (!done.compareAndSet(false, true)) return
-            val delivery = try { cleanup(); result } catch (_: Exception) { { failed(null) } }
+            // Refused or retired work may arrive on Main after the render worker has shut down.
+            Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable { finish(result, primaryFailure) })
+        }
+        private fun finish(result: () -> Unit, primaryFailure: Throwable?) {
+            val delivery = try { cleanup(); result } catch (failure: Exception) {
+                if (primaryFailure != null) {
+                    if (failure !== primaryFailure) primaryFailure.addSuppressed(failure)
+                    result
+                } else ({ failed(failure) })
+            }
             main.post {
                 try {
                     if (signal.isCanceled || synchronized(lock) { finished }) cancelled() else delivery()
@@ -123,7 +173,15 @@ internal class DocumentPrintAdapter(
     }
 
     private fun releaseIfDone() {
-        if (finished && jobs.isEmpty() && !released) { released = true; main.post { onRelease() } }
+        if (finished && jobs.isEmpty() && !released) {
+            released = true
+            main.post {
+                val lifecycle = ownerLifecycle
+                ownerLifecycle = null
+                try { lifecycle?.removeObserver(lifecycleObserver) }
+                finally { onRelease() }
+            }
+        }
     }
 
     private data class Layout(val attributes: PrintAttributes, val count: Int) {
@@ -144,8 +202,18 @@ internal class DocumentPrintAdapter(
     private fun writePdf(destination: OutputStream, paper: Paper, pages: IntArray, monochrome: Boolean, signal: CancellationSignal) {
         val output = CountingStream(destination)
         val offsets = LongArray(3 + pages.size * 4)
+        val additionalOffsets = ArrayList<Long>()
+        fun reserveObjects(count: Int): Int {
+            val first = offsets.size + additionalOffsets.size
+            repeat(count) { additionalOffsets.add(0L) }
+            return first
+        }
         fun text(value: String) { output.write(value.toByteArray(Charsets.US_ASCII)) }
-        fun start(id: Int) { signal.throwIfCanceled(); offsets[id] = output.count; text("$id 0 obj\n") }
+        fun start(id: Int) {
+            signal.throwIfCanceled()
+            if (id < offsets.size) offsets[id] = output.count else additionalOffsets[id - offsets.size] = output.count
+            text("$id 0 obj\n")
+        }
         fun number(value: Double) = String.format(Locale.ROOT, "%.3f", value)
         text("%PDF-1.4\n")
         output.write(byteArrayOf(37, -30, -29, -49, -45, 10))
@@ -153,9 +221,12 @@ internal class DocumentPrintAdapter(
         start(2); text("<< /Type /Pages /Count ${pages.size} /Kids [")
         pages.indices.forEach { text("${3 + it * 4} 0 R ") }
         text("] >>\nendobj\n")
+        var carriesWordText = false
+        var textBudget = 32L * 1024 * 1024
         pages.forEachIndexed { position, index ->
             signal.throwIfCanceled()
-            val bitmap = session.renderPrintPage(index, 1600, signal)
+            val printed = session.renderPrintPageWithText(index, 1600, monochrome, signal)
+            val bitmap = printed.bitmap
             try {
                 require(bitmap.width in 1..4096 && bitmap.height > 0 && bitmap.width.toLong() * bitmap.height <= 16_000_000)
                 val id = 3 + position * 4
@@ -164,9 +235,23 @@ internal class DocumentPrintAdapter(
                 val height = bitmap.height * scale
                 val x = paper.left + (paper.width - paper.left - paper.right - width) / 2
                 val y = paper.bottom + (paper.height - paper.top - paper.bottom - height) / 2
-                val command = "q ${number(width)} 0 0 ${number(height)} ${number(x)} ${number(y)} cm /Im0 Do Q\n"
+                val imageCommand = "q ${number(width)} 0 0 ${number(height)} ${number(x)} ${number(y)} cm /Im0 Do Q\n"
+                val layer = printed.text?.takeIf { it.serializedBudget() <= textBudget }
+                val fontResources = StringBuilder()
+                val command = if (layer == null) imageCommand else {
+                    textBudget -= layer.serializedBudget()
+                    carriesWordText = true
+                    fontResources.append(" /Font <<")
+                    layer.fonts.forEachIndexed { fontIndex, subset ->
+                        val first = reserveObjects(subset.objectCount)
+                        subset.write(first, output, ::start, signal::throwIfCanceled)
+                        fontResources.append(" /F$fontIndex $first 0 R")
+                    }
+                    fontResources.append(" >>")
+                    layer.pageCommands(imageCommand, number(width), number(height), number(x), number(y), signal::throwIfCanceled)
+                }
                 start(id)
-                text("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${number(paper.width)} ${number(paper.height)}] /Resources << /XObject << /Im0 ${id + 1} 0 R >> >> /Contents ${id + 3} 0 R >>\nendobj\n")
+                text("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${number(paper.width)} ${number(paper.height)}] /Resources << /XObject << /Im0 ${id + 1} 0 R >>$fontResources >> /Contents ${id + 3} 0 R >>\nendobj\n")
                 start(id + 1)
                 text("<< /Type /XObject /Subtype /Image /Width ${bitmap.width} /Height ${bitmap.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${id + 2} 0 R >>\nstream\n")
                 val begin = output.count
@@ -177,14 +262,22 @@ internal class DocumentPrintAdapter(
                 start(id + 3); text("<< /Length ${command.length} >>\nstream\n${command}endstream\nendobj\n")
             } finally { bitmap.recycle() }
         }
+        val info = if (carriesWordText) {
+            val id = reserveObjects(1)
+            start(id)
+            text("<< /Subject (Word text selection may be partial. Some words are available only in the page image.) >>\nendobj\n")
+            " /Info $id 0 R"
+        } else ""
         val xref = output.count
-        text("xref\n0 ${offsets.size}\n0000000000 65535 f \n")
-        for (id in 1 until offsets.size) {
+        val objectCount = offsets.size + additionalOffsets.size
+        text("xref\n0 $objectCount\n0000000000 65535 f \n")
+        for (id in 1 until objectCount) {
             signal.throwIfCanceled()
-            check(offsets[id] in 1..9_999_999_999L)
-            text(String.format(Locale.ROOT, "%010d 00000 n \n", offsets[id]))
+            val offset = if (id < offsets.size) offsets[id] else additionalOffsets[id - offsets.size]
+            check(offset in 1..9_999_999_999L)
+            text(String.format(Locale.ROOT, "%010d 00000 n \n", offset))
         }
-        text("trailer\n<< /Size ${offsets.size} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+        text("trailer\n<< /Size $objectCount /Root 1 0 R$info >>\nstartxref\n$xref\n%%EOF\n")
         signal.throwIfCanceled()
     }
 

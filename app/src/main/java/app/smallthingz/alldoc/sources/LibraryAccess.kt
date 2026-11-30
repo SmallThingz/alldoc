@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
 import androidx.annotation.WorkerThread
+import app.smallthingz.alldoc.core.takeScalarSafe
 import java.io.File
 import java.io.IOException
 
@@ -44,6 +45,28 @@ internal object LibraryAccess {
             if (mounted(Environment.getExternalStorageState())) listOf(Environment.getExternalStorageDirectory()) else emptyList()
         }
         return readableRoots(candidates)
+    }
+
+    /** Optional platform label for the volume root itself, never a descendant scan folder. */
+    @WorkerThread
+    fun rootDisplayName(context: Context, root: File): String? {
+        return try {
+            val volume = context.getSystemService(StorageManager::class.java)?.getStorageVolume(root) ?: return null
+            val declaredRoot = if (Build.VERSION.SDK_INT >= 30) volume.directory else if (volume.isPrimary) {
+                @Suppress("DEPRECATION")
+                Environment.getExternalStorageDirectory()
+            } else null
+            storageRootDisplayName(root, declaredRoot) { volume.getDescription(context) }
+        } catch (_: IOException) { null }
+        catch (_: RuntimeException) { null }
+    }
+
+    internal fun storageRootDisplayName(root: File, declaredRoot: File?, description: () -> String?): String? {
+        return try {
+            if (declaredRoot == null || root.canonicalFile != declaredRoot.canonicalFile) null
+            else description()?.takeScalarSafe(256)?.takeIf { it.isNotBlank() && '\u0000' !in it }
+        } catch (_: IOException) { null }
+        catch (_: RuntimeException) { null }
     }
 
     internal fun readableRoots(candidates: Iterable<File>): List<File> = candidates.mapNotNull { root ->

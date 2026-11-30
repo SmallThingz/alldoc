@@ -1,0 +1,172 @@
+--- a/crates/merman-render/src/svg/icon_registry.rs
++++ b/crates/merman-render/src/svg/icon_registry.rs
+@@ -345,10 +345,7 @@
+     let rendered = if use_builtin {
+         static BUILTIN: std::sync::OnceLock<IconRegistry> = std::sync::OnceLock::new();
+         BUILTIN
+-            .get_or_init(|| {
+-                IconRegistry::from_packs([IconPack::new(include_bytes!("icon_registry/bpmn.json"))])
+-                    .expect("source-owned BPMN glyphs are valid IconifyJSON")
+-            })
++            .get_or_init(xml::builtin_bpmn_registry)
+             .render_icon(request)?
+     } else {
+         registry
+@@ -489,15 +486,35 @@
+     #[test]
+     fn bpmn_glyphs_use_the_validated_registry_and_preserve_an_existing_pack() {
+         let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+-        let pack: serde_json::Value =
+-            serde_json::from_slice(include_bytes!("icon_registry/bpmn.json")).unwrap();
+-        assert_eq!(pack["icons"].as_object().unwrap().len(), 29);
+-        for name in pack["icons"].as_object().unwrap().keys() {
+-            let svg = bpmn_icon(None, &format!("bpmn:{name}"), policy).unwrap();
++        let bytes = include_bytes!("icon_registry/bpmn.json");
++        let dynamic = IconRegistry::from_packs([IconPack::new(bytes)]).unwrap();
++        let builtin = xml::builtin_bpmn_registry();
++        let mut pack: serde_json::Value = serde_json::from_slice(bytes).unwrap();
++        let icons = pack.as_object_mut().unwrap().remove("icons").unwrap();
++        assert_eq!(pack, serde_json::json!({"prefix":"bpmn", "width":24, "height":24}));
++        assert_eq!(icons.as_object().unwrap().len(), 29);
++        assert_eq!(builtin.len(), dynamic.len());
++        assert_eq!(builtin.inner.prefixes, dynamic.inner.prefixes);
++        let mut elements = 0;
++        for (name, definition) in icons.as_object().unwrap() {
++            assert_eq!(definition.as_object().unwrap().len(), 1);
++            let source = definition["body"].as_str().unwrap();
++            let key = format!("bpmn:{name}");
++            let icon = &builtin.inner.icons[&key];
++            let parsed = &dynamic.inner.icons[&key];
++            assert_eq!(icon.body, parsed.body, "{name}: XML admission plan");
++            assert_eq!(icon.body.scope(icon_id_scope_for_test("bpmn")).unwrap(), source);
++            assert!(icon.body.element_count() > 0);
++            elements += icon.body.element_count();
++            assert_eq!((icon.left, icon.top, icon.width, icon.height, icon.h_flip, icon.v_flip, icon.rotate),
++                       (parsed.left, parsed.top, parsed.width, parsed.height, parsed.h_flip, parsed.v_flip, parsed.rotate));
++            let svg = bpmn_icon(None, &key, policy).unwrap();
++            assert_eq!(svg, bpmn_icon(Some(&dynamic), &key, policy).unwrap(), "{name}");
+             assert!(svg.contains("currentColor"), "{name}: {svg}");
+             assert!(svg.contains(r#"viewBox="0 0 24 24""#));
+             assert!(!svg.contains("ArialMT"));
+         }
++        assert_eq!(elements, 44);
+         let custom = br#"{"prefix":"custom","icons":{"message":{"body":"<path d=\"M1 2h3\"/>"}}}"#;
+         let registry =
+             IconRegistry::from_packs([IconPack::new(custom).with_registration_name("bpmn")])
+@@ -522,17 +539,18 @@
+     ))]
+     #[test]
+     fn bpmn_glyphs_cannot_bypass_svg_or_work_limits() {
+-        for limit in [
+-            ResourceLimitId::MaxSvgBytes,
+-            ResourceLimitId::MaxLayoutWorkUnits,
++        let dynamic = IconRegistry::from_packs([IconPack::new(include_bytes!("icon_registry/bpmn.json"))]).unwrap();
++        let name = "bpmn:message";
++        for (limit, maximum) in [
++            (ResourceLimitId::MaxSvgBytes, 1),
++            (ResourceLimitId::MaxLayoutWorkUnits, name.len()),
+         ] {
+-            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+-                .with_limit(limit, 1)
+-                .unwrap();
+-            assert!(matches!(
+-                bpmn_icon(None, "bpmn:message", policy),
+-                Err(crate::Error::ResourceLimitExceeded(_))
+-            ));
++            let policy = RenderResourcePolicy::unbounded_for_trusted_input().with_limit(limit, maximum).unwrap();
++            let rejection = |registry| match bpmn_icon(registry, name, policy) {
++                Err(crate::Error::ResourceLimitExceeded(reason)) => reason,
++                other => panic!("expected a resource limit, got {other:?}"),
++            };
++            assert_eq!(rejection(None), rejection(Some(&dynamic)));
+         }
+     }
+ 
+--- a/crates/merman-render/src/svg/icon_registry/xml.rs
++++ b/crates/merman-render/src/svg/icon_registry/xml.rs
+@@ -21,6 +21,7 @@
+ const DEFS_OPEN: &str = "<defs>";
+ const DEFS_CLOSE: &str = "</defs>";
+ 
++#[cfg_attr(test, derive(PartialEq, Eq))]
+ #[derive(Debug)]
+ pub(super) struct ValidatedIconBody {
+     source: Arc<str>,
+@@ -38,6 +39,77 @@
+ pub(super) struct XmlAdmissionUsage {
+     pub(super) retained_plan_bytes: usize,
+     pub(super) build_work_units: usize,
++}
++
++// This table is the plain-body subset used by the pinned BPMN pack. The parity test
++// compares every entry with the public Iconify loader, including its XML rewrite plan.
++#[cfg(any(
++    feature = "diagram-flowchart",
++    feature = "diagram-swimlane",
++    feature = "diagram-agentflow"
++))]
++pub(super) fn builtin_bpmn_registry() -> super::IconRegistry {
++    const GLYPHS: &[(&str, usize, &str)] = &[
++        ("message", 2, r#"<path fill="none" stroke="currentColor" stroke-width="1.6" d="M3 6h18v12H3z"/><path class="bpmn-glyph-fold" fill="none" stroke="currentColor" stroke-width="1.6" d="m3 6 9 7 9-7"/>"#),
++        ("timer", 3, r#"<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M12 7v5l3.5 2.5"/><path stroke="currentColor" stroke-width="1.2" d="M12 3v1.5M21 12h-1.5M12 21v-1.5M3 12h1.5"/>"#),
++        ("error", 1, r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" d="M4 21 9.5 6 13 12.5 20 4 14.5 19 11 12.5Z"/>"#),
++        ("escalation", 1, r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="m12 3 8 18-8-7-8 7z"/>"#),
++        ("signal", 1, r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M12 4 22 20H2z"/>"#),
++        ("conditional", 2, r#"<path fill="none" stroke="currentColor" stroke-width="1.6" d="M4 4h16v16H4z"/><path stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M7 9h10M7 12.5h10M7 16h10"/>"#),
++        ("link", 1, r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M3 9h10V5l8 7-8 7v-4H3z"/>"#),
++        ("compensation", 1, r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" d="M11 6 3 12l8 6zM21 6l-8 6 8 6z"/>"#),
++        ("cancel", 1, r#"<path stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="m5 5 14 14M19 5 5 19"/>"#),
++        ("terminate", 1, r#"<circle cx="12" cy="12" r="9" fill="currentColor"/>"#),
++        ("multiple", 1, r#"<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="m12 3 8.5 6.2-3.2 10H6.7l-3.2-10z"/>"#),
++        ("user", 2, r#"<circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.7"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M4.5 21a7.5 7.5 0 0 1 15 0"/>"#),
++        ("service", 2, r#"<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="m20.2 14.3-2 .6a6.6 6.6 0 0 1-1 1.7l.6 2-2.4 1.4-1.5-1.5a6.6 6.6 0 0 1-2 0l-1.5 1.5-2.4-1.4.6-2a6.6 6.6 0 0 1-1-1.7l-2-.6v-2.8l2-.6a6.6 6.6 0 0 1 1-1.7l-.6-2 2.4-1.4 1.5 1.5a6.6 6.6 0 0 1 2 0l1.5-1.5 2.4 1.4-.6 2a6.6 6.6 0 0 1 1 1.7l2 .6z"/><circle cx="12" cy="12.9" r="2.6" fill="none" stroke="currentColor" stroke-width="1.5"/>"#),
++        ("script", 2, r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" d="M8 3h9a2.5 2.5 0 0 0-2.5 2.5v13A2.5 2.5 0 0 1 12 21H3a2.5 2.5 0 0 0 2.5-2.5v-13A2.5 2.5 0 0 1 8 3Z"/><path stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M6.5 8h6M6.5 11.5h6M6.5 15h4"/>"#),
++        ("manual", 1, r#"<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" d="M8 11V5.5a1.8 1.8 0 0 1 3.5 0V10m0-.5a1.8 1.8 0 0 1 3.5 0V11m0-.5a1.8 1.8 0 0 1 3.5 0V16a5 5 0 0 1-5 5h-2a5 5 0 0 1-5-5v-4.5a1.8 1.8 0 0 1 1.5-1.8z"/>"#),
++        ("receive", 2, r#"<path fill="none" stroke="currentColor" stroke-width="1.6" d="M3 6h18v12H3z"/><path fill="none" stroke="currentColor" stroke-width="1.6" d="m3 6 9 7 9-7"/>"#),
++        ("send", 3, r#"<path fill="currentColor" d="M3 6h18v12H3z" opacity=".18"/><path fill="none" stroke="currentColor" stroke-width="1.6" d="M3 6h18v12H3z"/><path fill="none" stroke="currentColor" stroke-width="1.6" d="m3 6 9 7 9-7"/>"#),
++        ("rule", 2, r#"<path fill="none" stroke="currentColor" stroke-width="1.6" d="M3 5h18v14H3z"/><path stroke="currentColor" stroke-width="1.4" d="M3 9h18M3 13h18M8 9v10"/>"#),
++        ("loop", 2, r#"<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M20 12a8 8 0 1 1-2.7-6"/><path fill="currentColor" d="M20 3.2v5.4h-5.4z"/>"#),
++        ("parallel", 1, r#"<path stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 4v16M12 4v16M18 4v16"/>"#),
++        ("sequential", 1, r#"<path stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M4 6h16M4 12h16M4 18h16"/>"#),
++        ("ad-hoc", 1, r#"<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M3 15c2.5-6 6-6 8.5 0S18 21 21 15"/>"#),
++        ("subprocess", 2, r#"<path fill="none" stroke="currentColor" stroke-width="1.6" d="M3 3h18v18H3z"/><path stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 7v10M7 12h10"/>"#),
++        ("exclusive", 1, r#"<path stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="m6 6 12 12M18 6 6 18"/>"#),
++        ("parallel-multiple", 1, r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 5v14M5 12h14"/>"#),
++        ("inclusive", 1, r#"<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2.4"/>"#),
++        ("parallel-gateway", 1, r#"<path stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M12 4v16M4 12h16"/>"#),
++        ("event-based", 3, r#"<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="12" cy="12" r="6.8" fill="none" stroke="currentColor" stroke-width="1.3"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="m12 7.4 4 2.9-1.5 4.7h-5L8 10.3z"/>"#),
++        ("complex", 1, r#"<path stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/>"#),
++    ];
++    let mut icons = HashMap::with_capacity(GLYPHS.len());
++    for &(name, element_count, source) in GLYPHS {
++        let body = ValidatedIconBody {
++            source: Arc::from(source),
++            pack_index: 0,
++            element_count,
++            uses_xlink: false,
++            edits: Box::default(),
++            defs: Box::default(),
++            scoped_len: source.len(),
++            omitted_defs_scoped_len: 0,
++            defs_content_scoped_len: 0,
++        };
++        icons.insert(super::lookup::canonical_key("bpmn", name), super::ResolvedIcon {
++            body: Arc::new(body),
++            left: 0.0,
++            top: 0.0,
++            width: 24.0,
++            height: 24.0,
++            h_flip: false,
++            v_flip: false,
++            rotate: 0,
++        });
++    }
++    super::IconRegistry {
++        inner: Arc::new(super::IconRegistryInner {
++            icons,
++            prefixes: HashSet::from([String::from("bpmn")]),
++        }),
++    }
+ }
+ 
+ impl ValidatedIconBody {

@@ -11,15 +11,17 @@ internal object DocumentProbe {
     data class Identification(val mime: String?, val inconclusive: Boolean = false)
     private val unsupported = Identification(null)
     private val incomplete = Identification(null, true)
-    private const val PREFIX = 8192
+    const val PREFIX_BYTES = 8192
     private const val ZIP_PREFIX = 64 * 1024
     private const val ZIP_EXPANDED = 128 * 1024
     private val ZIP = byteArrayOf(0x50, 0x4b, 3, 4)
     private val OLE = byteArrayOf(0xd0.toByte(), 0xcf.toByte(), 0x11, 0xe0.toByte(), 0xa1.toByte(), 0xb1.toByte(), 0x1a, 0xe1.toByte())
-    private val textFormats = setOf("markdown", "html", "fictionbook")
+    private val dotHeader = Regex("(?is)^(?:strict\\s+)?(?:di)?graph\\b(?:\\s+(?:[A-Za-z_\\u0080-\\uffff][A-Za-z_0-9\\u0080-\\uffff]*|-?(?:\\.[0-9]+|[0-9]+(?:\\.[0-9]*)?)|\"(?:[^\"\\\\]|\\\\.)*\"))?\\s*\\{")
+    private val textFormats = setOf("markdown", "fictionbook", "mermaid", "graphviz")
     private val previewNames = setOf("QuickLook/Preview.pdf", "QuickLook/Thumbnail.jpg", "preview.jpg", "preview-micro.jpg", "preview-web.jpg")
     private val archives = setOf("word", "spreadsheet", "presentation", "opendocument", "epub", "iwork")
     private val compoundExtensions = setOf("doc", "dot", "xls", "ppt", "pps", "pot")
+    private val htmlRoot = Regex("(?is)^<(?:!DOCTYPE\\s+html\\b|(?:[A-Za-z_][\\w.-]*:)?html(?:\\s|>|/))")
     private val officePart = Regex("""\bPartName\s*=\s*(['"])/(word/document\.xml|xl/workbook\.xml|ppt/presentation\.xml)\1""")
     private val officeMime = mapOf(
         "word/document.xml" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -33,19 +35,20 @@ internal object DocumentProbe {
 
     /** Readers must bound blocking I/O themselves; cancellation is checked between every read. */
     fun read(read: (ByteArray, Int, Int) -> Int, cancel: () -> Boolean): Identification {
-        var bytes = ByteArray(PREFIX)
+        var bytes = ByteArray(PREFIX_BYTES)
         var used = 0
         while (true) {
             DocumentParser.check(cancel)
             if (used == bytes.size) {
-                if (bytes.size == PREFIX && bytes.starts(ZIP)) bytes = bytes.copyOf(ZIP_PREFIX) else break
+                if (bytes.size == PREFIX_BYTES && bytes.starts(ZIP)) bytes = bytes.copyOf(ZIP_PREFIX) else break
             }
             val count = read(bytes, used, bytes.size - used)
             if (count <= 0) break
             used += count
         }
         DocumentParser.check(cancel)
-        return identify(bytes.copyOf(used), used == bytes.size, cancel)
+        val prefixFull = used == bytes.size
+        return identify(if (prefixFull) bytes else bytes.copyOf(used), prefixFull, cancel)
     }
 
     fun mime(bytes: ByteArray, truncated: Boolean = false, cancel: () -> Boolean = { false }): String? =
@@ -55,6 +58,10 @@ internal object DocumentProbe {
         DocumentParser.check(cancel)
         return if (bytes.starts(ZIP)) zip(bytes, truncated, cancel) else Identification(content(bytes, truncated))
     }
+
+    /** Reject removed standalone signatures during the bounded input copy. */
+    fun excludedContent(bytes: ByteArray, truncated: Boolean): Boolean =
+        !bytes.starts(ZIP) && DocumentFormats.excludedMime(content(bytes, truncated))
 
     private fun content(bytes: ByteArray, truncated: Boolean): String? {
         if (bytes.isEmpty()) return "text/plain"
@@ -77,7 +84,8 @@ internal object DocumentProbe {
         val text = try { DocumentParser.decode(bytes, truncated).trimStart() } catch (_: IOException) { return null }
         val head = text.take(2048)
         return when {
-            head.startsWith("<!DOCTYPE html", true) || head.startsWith("<html", true) -> "text/html"
+            isDotHeader(head) -> "text/vnd.graphviz"
+            standaloneHtml(head) -> "text/html"
             head.startsWith("BEGIN:VCALENDAR", true) -> "text/calendar"
             head.startsWith("BEGIN:VCARD", true) -> "text/vcard"
             head.startsWith("-----BEGIN CERTIFICATE-----") -> "application/x-pem-file"
@@ -88,24 +96,62 @@ internal object DocumentProbe {
         }
     }
 
+    private fun standaloneHtml(value: String): Boolean {
+        // XML declarations and comments commonly precede standalone XHTML/HTML roots.
+        var head = value.trimStart()
+        while (true) {
+            head = when {
+                head.startsWith("<?xml", true) -> head.substringAfter("?>", "").trimStart()
+                head.startsWith("<!--") -> head.substringAfter("-->", "").trimStart()
+                else -> break
+            }
+        }
+        return htmlRoot.containsMatchIn(head)
+    }
+
     /** Strong content signatures override misleading extensions; plain text retains its useful syntax hint. */
     fun routingName(name: String, suppliedMime: String?, detectedMime: String?): String {
+        if (DocumentFormats.excludedName(name) || DocumentFormats.excludedMime(detectedMime)) return ""
         val hint = DocumentFormats.routingName(name, suppliedMime)
         val kind = DocumentFormats.find(hint)?.id
         return when {
+            DocumentFormats.extension(name) == "dot" && detectedMime == "application/x-ole-storage" -> "document.doc"
+            DocumentFormats.extension(name) == "dot" && kind == "word" && detectedMime == "text/plain" -> hint
             detectedMime == "application/x-ole-storage" -> hint.takeIf { DocumentFormats.extension(it) in compoundExtensions }
                 ?: DocumentFormats.routingName("", suppliedMime).takeIf { DocumentFormats.extension(it) in compoundExtensions }
                 ?: "document.cfb" // The native parser validates the streams; a signature alone is not support.
             detectedMime == null -> hint
-            detectedMime == "text/plain" && kind in textFormats -> hint
+            detectedMime == "text/plain" && (kind in textFormats || kind == TexSource.FORMAT) -> hint
             detectedMime == "application/xml" && (kind in textFormats || kind == "opendocument") -> hint
             detectedMime == "application/vnd.apple.pages" && kind == "iwork" -> hint
             else -> DocumentFormats.routingName("", detectedMime).ifEmpty { name }
         }
     }
 
+    /** Recognize only a DOT graph declaration; ordinary prose keeps its text-format hint. */
+    private fun isDotHeader(value: String): Boolean {
+        var rest = value.trimStart()
+        while (true) {
+            rest = when {
+                rest.startsWith("//") || rest.startsWith("#") -> {
+                    val end = rest.indexOf('\n')
+                    if (end < 0) return false
+                    rest.substring(end + 1).trimStart()
+                }
+                rest.startsWith("/*") -> {
+                    val end = rest.indexOf("*/", 2)
+                    if (end < 0) return false
+                    rest.substring(end + 2).trimStart()
+                }
+                else -> break
+            }
+        }
+        return dotHeader.containsMatchIn(rest)
+    }
+
     /** Public document admission. Image signatures remain useful for rejecting misleading names. */
     fun documentName(name: String, suppliedMime: String?, detected: Identification): String? {
+        if (DocumentFormats.excludedName(name) || DocumentFormats.excludedMime(detected.mime)) return null
         if (detected.inconclusive) return archiveHint(name, suppliedMime)?.let {
             DocumentFormats.routingName("", it).takeIf(DocumentFormats::supportedName)
         }
@@ -113,9 +159,10 @@ internal object DocumentProbe {
         val hint = DocumentFormats.routingName(name, suppliedMime)
         val format = DocumentFormats.find(hint)
         return when (mime) {
-            "text/plain" -> hint.takeIf { format?.id in textFormats }
+            "text/plain" -> hint.takeIf { format?.id in textFormats || format?.id == TexSource.FORMAT }
             "application/xml", "text/xml" -> hint.takeIf {
-                format?.id in textFormats || DocumentFormats.extension(it) in flatDocuments
+                format?.id in textFormats ||
+                    DocumentFormats.extension(it) in flatDocuments
             }
             "application/x-ole-storage" -> routingName(name, suppliedMime, mime)
                 .takeIf { DocumentFormats.extension(it) in compoundExtensions }
@@ -128,6 +175,8 @@ internal object DocumentProbe {
     /** Explicit opens can validate containers beyond the cheap scan; neither route advertises a format. */
     internal fun openingName(name: String, suppliedMime: String?, detected: Identification): String? =
         documentName(name, suppliedMime, detected) ?: when {
+            DocumentFormats.excludedName(name) || DocumentFormats.excludedMime(detected.mime) -> null
+            DocumentFormats.excludedMime(suppliedMime) && detected.inconclusive -> null
             detected.inconclusive -> "document.zip" // Only a ZIP signature can produce an inconclusive probe.
             detected.mime == "application/x-ole-storage" -> "document.cfb"
             else -> null
@@ -137,22 +186,26 @@ internal object DocumentProbe {
 
     /** Metadata-only filtering for persisted candidates; bytes are still checked before opening. */
     fun supportedRecord(name: String, mime: String?): Boolean {
+        if (DocumentFormats.excludedName(name) || DocumentFormats.excludedMime(mime)) return false
         val type = mime?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
         return if (type.isEmpty() || type == "application/octet-stream") DocumentFormats.supportedName(name)
             else documentName(name, type, Identification(type)) != null
     }
 
-    /** Older reading history stored provider MIME hints rather than verified content types. */
+    /** Reading history stores the admitted canonical MIME; legacy raw sessions remain saved. */
     fun supportedHistory(name: String, mime: String?): Boolean {
+        if (DocumentFormats.excludedName(name) || DocumentFormats.excludedMime(mime)) return false
         val type = mime?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
         return when (type) {
-            "", "text/plain", "application/xml", "text/xml", "application/octet-stream" -> DocumentFormats.supportedName(name)
+            "text/plain" -> false
+            "", "application/xml", "text/xml", "application/octet-stream" -> DocumentFormats.supportedName(name)
             else -> supportedRecord(name, type)
         }
     }
 
     /** An inconclusive archive may keep a compatible filename/provider hint, but never becomes PDF/image/text. */
     fun archiveHint(name: String, mime: String?): String? {
+        if (DocumentFormats.excludedName(name) || DocumentFormats.excludedMime(mime)) return null
         val hint = name.takeIf { DocumentFormats.find(it)?.id in archives } ?: DocumentFormats.routingName("", mime)
         return DocumentFormats.mimeType(hint).takeIf { DocumentFormats.find(hint)?.id in archives }
     }

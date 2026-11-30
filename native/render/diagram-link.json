@@ -1,0 +1,86 @@
+{
+  "architectures": {
+    "arm64-v8a": {
+      "backendArchive": "${ROOT}/build/native/dot-candidate/arm64-v8a/worker/liballdoc_dot_backend.a",
+      "explicitCargoLinker": "${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang",
+      "explicitCargoNativeLinkArguments": [
+        "${ROOT}/build/native/dot-candidate/arm64-v8a/worker/liballdoc_dot_backend.a",
+        "-Wl,--start-group",
+        "${ROOT}/build/native/dot-candidate/arm64-v8a/graphviz/plugin/dot_layout/.libs/libgvplugin_dot_layout.a",
+        "${ROOT}/build/native/dot-candidate/arm64-v8a/graphviz/plugin/core/.libs/libgvplugin_core.a",
+        "${ROOT}/build/native/dot-candidate/arm64-v8a/graphviz/lib/gvc/.libs/libgvc.a",
+        "${ROOT}/build/native/dot-candidate/arm64-v8a/graphviz/lib/pathplan/.libs/libpathplan.a",
+        "${ROOT}/build/native/dot-candidate/arm64-v8a/graphviz/lib/cgraph/.libs/libcgraph.a",
+        "${ROOT}/build/native/dot-candidate/arm64-v8a/graphviz/lib/cdt/.libs/libcdt.a",
+        "${ROOT}/build/native/dot-candidate/arm64-v8a/graphviz/lib/xdot/.libs/libxdot.a",
+        "${ROOT}/build/native/dot-candidate/arm64-v8a/graphviz/lib/util/.libs/libutil_C.a",
+        "-Wl,--end-group",
+        "${ROOT}/build/native/dot-candidate/arm64-v8a/expat/libexpat.a",
+        "-Wl,--start-group",
+        "${NDK}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_static.a",
+        "${NDK}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++abi.a",
+        "${NDK}/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/21/lib/linux/aarch64/libunwind.a",
+        "-Wl,--end-group",
+        "-lm",
+        "${NDK}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/28/libz.so",
+        "-ldl",
+        "-latomic",
+        "-Wl,--wrap=gv_fopen",
+        "-Wl,--no-undefined",
+        "-Wl,--fatal-warnings",
+        "-Wl,--gc-sections",
+        "-Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384"
+      ]
+    },
+    "host": {
+      "backendArchive": "${ROOT}/build/native/dot-candidate/host/worker/liballdoc_dot_backend.a",
+      "explicitCargoLinker": "/usr/bin/cc",
+      "explicitCargoNativeLinkArguments": [
+        "${ROOT}/build/native/dot-candidate/host/worker/liballdoc_dot_backend.a",
+        "-Wl,--start-group",
+        "${ROOT}/build/native/dot-candidate/host/graphviz/plugin/dot_layout/.libs/libgvplugin_dot_layout.a",
+        "${ROOT}/build/native/dot-candidate/host/graphviz/plugin/core/.libs/libgvplugin_core.a",
+        "${ROOT}/build/native/dot-candidate/host/graphviz/lib/gvc/.libs/libgvc.a",
+        "${ROOT}/build/native/dot-candidate/host/graphviz/lib/pathplan/.libs/libpathplan.a",
+        "${ROOT}/build/native/dot-candidate/host/graphviz/lib/cgraph/.libs/libcgraph.a",
+        "${ROOT}/build/native/dot-candidate/host/graphviz/lib/cdt/.libs/libcdt.a",
+        "${ROOT}/build/native/dot-candidate/host/graphviz/lib/xdot/.libs/libxdot.a",
+        "${ROOT}/build/native/dot-candidate/host/graphviz/lib/util/.libs/libutil_C.a",
+        "-Wl,--end-group",
+        "${ROOT}/build/native/dot-candidate/host/expat/libexpat.a",
+        "-lstdc++",
+        "-lm",
+        "-lz",
+        "-Wl,--wrap=gv_fopen",
+        "-Wl,--no-undefined",
+        "-Wl,--fatal-warnings",
+        "-Wl,--gc-sections",
+        "-Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384"
+      ]
+    }
+  },
+  "dependencyBuilder": "native/render/dot/build_candidate.py",
+  "fontHeader": "native/render/core/include/alldoc_diagram_fonts.h",
+  "provenance": {
+    "qualifiedRecipe": {
+      "bytes": 21359,
+      "sha256": "053108140376ce70f83b1bf0e38714434f8cc923e9301d1d57ca10d888cc43d7"
+    }
+  },
+  "runtimeSources": [
+    "native/render/dot/CMakeLists.txt",
+    "native/render/dot/dot_worker.cc",
+    "native/render/dot/dot_parse.c",
+    "native/render/dot/graphviz_plugins.c",
+    "native/render/dot/graphviz_font_shim.c",
+    "native/render/dot/build_candidate.py"
+  ],
+  "schema": 1,
+  "scope": "Reproducible current dependency build and final per-bin native link. The ordinary C builder materializes pinned Graphviz/Expat sources and emits current archive/configuration/source identities. No historical build receipt is a producer prerequisite. ROOT and NDK placeholders expand only to the selected checkout and NDK; final map is the existing explicit map-prefix argument. Production uses managed fonts with evaluation and fixture targets disabled. The evaluation dot_main.cc and managed-font fixture are outside the selected backend runtime source list.",
+  "sourceAuthority": {
+    "bytes": 167156,
+    "path": "third_party/diagram-source-closure.json",
+    "sha256": "61e0b6c825024f944f27844e6be9500b7c5d7bed6637434b55d386cbcdf6ac82"
+  },
+  "status": "maintained_recipe"
+}

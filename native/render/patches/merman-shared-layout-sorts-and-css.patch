@@ -1,0 +1,243 @@
+--- a/crates/merman-render/src/er.rs
++++ b/crates/merman-render/src/er.rs
+@@ -2228,8 +2228,8 @@
+             label_height: None,
+         });
+     }
+-    nodes.sort_by(|a, b| a.id.cmp(&b.id));
+-    clusters.sort_by(|a, b| a.id.cmp(&b.id));
++    LayoutNode::sort_by_id(&mut nodes);
++    crate::model::LayoutCluster::sort_by_id(&mut clusters);
+ 
+     let mut node_rect_by_id: HashMap<String, Rect> = HashMap::new();
+     for n in &nodes {
+@@ -2364,7 +2364,7 @@
+         .cloned()
+         .map(to_layout_edge)
+         .collect::<Vec<_>>();
+-    layout_edges.sort_by(|left, right| left.id.cmp(&right.id));
++    LayoutEdge::sort_by_id(&mut layout_edges);
+ 
+     let mut render_edges: Vec<LayoutEdge> = Vec::with_capacity(model.relationships.len());
+     for (idx, relationship) in model.relationships.iter().enumerate() {
+@@ -2660,8 +2660,8 @@
+         });
+     }
+ 
+-    out_nodes.sort_by(|left, right| left.id.cmp(&right.id));
+-    out_edges.sort_by(|left, right| left.id.cmp(&right.id));
++    LayoutNode::sort_by_id(&mut out_nodes);
++    LayoutEdge::sort_by_id(&mut out_edges);
+     // Mermaid paints groups by stable ancestor depth, then paints leaf nodes above them.
+     clusters.sort_by_key(|cluster| paint_index_by_id.get(cluster.id.as_str()).copied());
+     let bounds = er_layout_bounds(&out_nodes, &out_edges);
+--- a/crates/merman-render/src/er/swimlane.rs
++++ b/crates/merman-render/src/er/swimlane.rs
+@@ -533,7 +533,7 @@
+     }
+     // Label waypoints are an internal Swimlane detail; ER continues to expose one relationship
+     // with the original endpoints, prepared label, cardinalities, and identifying style.
+-    nodes.sort_by(|left, right| left.id.cmp(&right.id));
++    LayoutNode::sort_by_id(&mut nodes);
+     let bounds = er_layout_bounds(&nodes, &edges);
+     Ok(ErDiagramLayout {
+         nodes,
+--- a/crates/merman-render/src/state/elk.rs
++++ b/crates/merman-render/src/state/elk.rs
+@@ -378,9 +378,9 @@
+         });
+     }
+     prepare_paint_paths(&mut output, &source_nodes, &source_edges, config, work)?;
+-    output.nodes.sort_by(|a, b| a.id.cmp(&b.id));
+-    output.edges.sort_by(|a, b| a.id.cmp(&b.id));
+-    output.clusters.sort_by(|a, b| a.id.cmp(&b.id));
++    LayoutNode::sort_by_id(&mut output.nodes);
++    LayoutEdge::sort_by_id(&mut output.edges);
++    LayoutCluster::sort_by_id(&mut output.clusters);
+     Ok(output)
+ }
+ 
+--- a/crates/merman-render/src/state/layout.rs
++++ b/crates/merman-render/src/state/layout.rs
+@@ -2170,8 +2170,8 @@
+         });
+     }
+ 
+-    out_nodes.sort_by(|a, b| a.id.cmp(&b.id));
+-    clusters.sort_by(|a, b| a.id.cmp(&b.id));
++    LayoutNode::sort_by_id(&mut out_nodes);
++    LayoutCluster::sort_by_id(&mut clusters);
+ 
+     let (self_loop_segments, regular_segments): (Vec<_>, Vec<_>) = fragments
+         .edge_segments
+@@ -2241,7 +2241,7 @@
+             }
+         }
+     }
+-    out_edges.sort_by(|a, b| a.id.cmp(&b.id));
++    LayoutEdge::sort_by_id(&mut out_edges);
+ 
+     let bounds = {
+         let mut points: Vec<(f64, f64)> = Vec::new();
+--- a/crates/merman-render/src/flowchart/layout.rs
++++ b/crates/merman-render/src/flowchart/layout.rs
+@@ -4026,7 +4026,7 @@
+     }
+     let cluster_sort_work = checked_n_log_n(clusters.len(), work_control)?;
+     work_control.charge_adapter(cluster_sort_work)?;
+-    clusters.sort_by(|a, b| a.id.cmp(&b.id));
++    LayoutCluster::sort_by_id(&mut clusters);
+ 
+     let mut out_edge_candidates: Vec<FlowchartLayoutEdgeCandidate> = Vec::new();
+     work_control.charge_adapter(g.edge_slot_count())?;
+--- a/crates/merman-render/src/flowchart/elk.rs
++++ b/crates/merman-render/src/flowchart/elk.rs
+@@ -511,7 +511,7 @@
+     }
+     let cluster_sort_work = comparison_sort_work_units(clusters.len(), &work_control)?;
+     charge_adapter_work(&mut work_control, cluster_sort_work)?;
+-    clusters.sort_by(|a, b| a.id.cmp(&b.id));
++    LayoutCluster::sort_by_id(&mut clusters);
+ 
+     let edge_projection_work = layout.edges.iter().try_fold(0usize, |total, edge| {
+         let point_walks = checked_adapter_mul(&work_control, edge.points.len(), 2)?;
+--- a/crates/merman-render/src/model.rs
++++ b/crates/merman-render/src/model.rs
+@@ -143,6 +143,24 @@
+     /// Optional SVG dash pattern (e.g. identifying vs non-identifying ER relationships).
+     #[serde(default)]
+     pub stroke_dasharray: Option<String>,
++}
++
++impl LayoutNode {
++    pub(crate) fn sort_by_id(items: &mut [Self]) {
++        items.sort_by(|left, right| left.id.cmp(&right.id));
++    }
++}
++
++impl LayoutEdge {
++    pub(crate) fn sort_by_id(items: &mut [Self]) {
++        items.sort_by(|left, right| left.id.cmp(&right.id));
++    }
++}
++
++impl LayoutCluster {
++    pub(crate) fn sort_by_id(items: &mut [Self]) {
++        items.sort_by(|left, right| left.id.cmp(&right.id));
++    }
+ }
+ 
+ /// Edge geometry prepared by the same family-local route and label decisions as SVG.
+@@ -2040,3 +2058,28 @@
+     pub viewbox_height: f64,
+     pub max_width_px: f64,
+ }
++
++#[cfg(test)]
++mod layout_sort_tests {
++    use super::*;
++
++    #[test]
++    fn duplicate_node_ids_keep_their_input_order() {
++        let mut nodes: Vec<_> = (0..96)
++            .map(|i| LayoutNode {
++                id: (i % 3).to_string(),
++                x: f64::from(i),
++                y: 0.0,
++                width: 1.0,
++                height: 1.0,
++                is_cluster: false,
++                label_width: None,
++                label_height: None,
++            })
++            .collect();
++        LayoutNode::sort_by_id(&mut nodes);
++        let original_positions: Vec<_> = nodes.iter().map(|node| node.x as i32).collect();
++        let stable_order: Vec<_> = (0..3).flat_map(|id| (id..96).step_by(3)).collect();
++        assert_eq!(original_positions, stable_order);
++    }
++}
+--- a/crates/merman-elk-layered/src/p3order/sweep.rs
++++ b/crates/merman-elk-layered/src/p3order/sweep.rs
+@@ -2860,7 +2860,7 @@
+             self.connected_in_layer_ports_sorted_by_position(graph, upper_node, lower_node);
+         let upper_lower_crossings = self.count_in_layer_crossings_on_ports(graph, &ports);
+         self.switch_nodes(graph, upper_node, lower_node);
+-        ports.sort_by_key(|port| self.position_of(*port));
++        self.sort_ports_by_position(&mut ports);
+         let lower_upper_crossings = self.count_in_layer_crossings_on_ports(graph, &ports);
+         self.switch_nodes(graph, lower_node, upper_node);
+         (upper_lower_crossings, lower_upper_crossings)
+@@ -2906,7 +2906,7 @@
+         }
+ 
+         let mut ports = ports.into_iter().collect::<Vec<_>>();
+-        ports.sort_by_key(|port| self.position_of(*port));
++        self.sort_ports_by_position(&mut ports);
+         ports
+     }
+ 
+@@ -2946,6 +2946,10 @@
+         }
+ 
+         crossings
++    }
++
++    fn sort_ports_by_position(&self, ports: &mut [PortRef]) {
++        ports.sort_by_key(|port| self.position_of(*port));
+     }
+ 
+     fn position_of(&self, port: PortRef) -> usize {
+@@ -4579,6 +4583,22 @@
+             })),
+             label: None,
+         }
++    }
++
++    #[test]
++    fn port_sort_uses_current_positions_and_preserves_ties_and_missing_ports() {
++        let [a, b, c, missing_one, missing_two] = [0, 1, 2, 3, 4].map(|port| PortRef { node: 0, port });
++        let mut counter = InLayerCrossingCounter {
++            port_positions: HashMap::from([(a, 1), (b, 1), (c, 0)]),
++            node_cardinalities: HashMap::new(),
++            side: PortSide::West,
++        };
++        let mut ports = [missing_two, b, c, missing_one, a];
++        counter.sort_ports_by_position(&mut ports);
++        assert_eq!(ports, [c, b, a, missing_two, missing_one]);
++        counter.port_positions.insert(c, 2);
++        counter.sort_ports_by_position(&mut ports);
++        assert_eq!(ports, [b, a, c, missing_two, missing_one]);
+     }
+ 
+     fn prepared_graph(nodes: Vec<ElkInputNode>, edges: Vec<ElkInputEdge>) -> LGraph {
+--- a/crates/merman-render/src/svg/pipeline/builtin/scoped_css/rewrite.rs
++++ b/crates/merman-render/src/svg/pipeline/builtin/scoped_css/rewrite.rs
+@@ -62,14 +62,14 @@
+     }
+ }
+ 
+-struct StyleEndEscaper<'a, W> {
+-    output: &'a mut W,
++struct StyleEndEscaper<'a> {
++    output: &'a mut dyn fmt::Write,
+     pending: [u8; STYLE_END_ESCAPE_PATTERN.len()],
+     pending_len: usize,
+ }
+ 
+-impl<'a, W: fmt::Write> StyleEndEscaper<'a, W> {
+-    fn new(output: &'a mut W) -> Self {
++impl<'a> StyleEndEscaper<'a> {
++    fn new(output: &'a mut dyn fmt::Write) -> Self {
+         Self {
+             output,
+             pending: [0; STYLE_END_ESCAPE_PATTERN.len()],
+@@ -126,7 +126,7 @@
+     }
+ }
+ 
+-impl<W: fmt::Write> fmt::Write for StyleEndEscaper<'_, W> {
++impl fmt::Write for StyleEndEscaper<'_> {
+     fn write_str(&mut self, value: &str) -> fmt::Result {
+         self.write_chunk(value)
+     }

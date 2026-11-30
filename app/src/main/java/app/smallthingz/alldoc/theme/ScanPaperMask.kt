@@ -126,6 +126,9 @@ internal class ScanPaperMask private constructor(
             }
             if (paperCount * 2L < count) return null
             checkCancelled()
+            // Before reusing available, locate a protected paper-like pocket wider than ink.
+            val enclosedPaper = if (chromatic) widestEnclosedPaper() else -1
+            if (processedRuns > MAX_RUNS) return null
             available.clear()
             available.or(selected)
             blockedInk.or(selected)
@@ -143,12 +146,29 @@ internal class ScanPaperMask private constructor(
                 blockedInk.or(available)
                 next = blockedInk.nextClearBit(0)
                 while (next < count) {
-                    if (!flood(next, false, 4)) return null
+                    if (!flood(next, false, 4, enclosedPaper)) return null
                     next = blockedInk.nextClearBit(next)
                 }
             }
             checkCancelled()
             return ScanPaperMask(width, height, selected.toLongArray())
+        }
+
+        private fun widestEnclosedPaper(): Int {
+            var widest = -1
+            var extent = inkWidth
+            var start = available.nextSetBit(0)
+            while (start >= 0) {
+                if ((processedRuns and 127) == 0) checkCancelled()
+                if (++processedRuns > MAX_RUNS) break
+                val end = nextBlocked(start, (start / width + 1) * width, true)
+                if (end - start > extent) {
+                    extent = end - start
+                    widest = start
+                }
+                start = available.nextSetBit(end)
+            }
+            return widest
         }
 
         fun eligible(index: Int, paper: Boolean): Boolean =
@@ -229,7 +249,7 @@ internal class ScanPaperMask private constructor(
             return false
         }
 
-        fun flood(seed: Int, paper: Boolean, requiredSides: Int = 3): Boolean {
+        fun flood(seed: Int, paper: Boolean, requiredSides: Int = 3, enclosedPaper: Int = -1): Boolean {
             if (!eligible(seed, paper)) return true
             stackSize = 1
             stack[0] = seed
@@ -239,6 +259,8 @@ internal class ScanPaperMask private constructor(
             var bottom = 0
             var ink = !paper
             var savedRuns = 0
+            var ownsEnclosedPaper = false
+            var protectedPixels = 0
             while (stackSize > 0) {
                 if ((pops and 127) == 0) checkCancelled()
                 if (++pops > MAX_POPS) return false
@@ -259,6 +281,10 @@ internal class ScanPaperMask private constructor(
                     right = max(right, end - rowStart)
                     top = min(top, y)
                     bottom = max(bottom, y + 1)
+                    if (enclosedPaper >= 0) {
+                        protectedPixels += end - start
+                        if (enclosedPaper >= start && enclosedPaper < end) ownsEnclosedPaper = true
+                    }
                     if (left == 0 || right == width || top == 0 || bottom == height ||
                         right - left > inkWidth || bottom - top > inkHeight ||
                         savedRuns == INK_RUN_CAPACITY) ink = false
@@ -271,6 +297,10 @@ internal class ScanPaperMask private constructor(
                 if (y > 0 && !pushNeighbors(start, end, -width, paper)) return false
                 if (y + 1 < height && !pushNeighbors(start, end, width, paper)) return false
             }
+            // In a raster containing color, a wide pale pocket in an irregular figure can be
+            // the same painted ground as its surroundings. Keep that ambiguous image original.
+            // A solid photo with pale details, even with a small edge gap, still fits.
+            if (ownsEnclosedPaper && (right - left) * (bottom - top) - protectedPixels > inkWidth * inkHeight) return false
             if (ink) ink = surroundedByPaper(savedRuns, left, right, top, bottom, requiredSides)
             if (ink) for (run in 0 until savedRuns) {
                 if ((run and 127) == 0) checkCancelled()

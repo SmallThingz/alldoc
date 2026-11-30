@@ -28,10 +28,26 @@ import org.junit.runner.RunWith
 /** Optional, headless artifact capture for explicitly staged documents; not a visual pass oracle. */
 @RunWith(AndroidJUnit4::class)
 class AutoRenderQualificationTest {
-    @Test fun stagedDocumentRendersOriginalAndActualAuto() = capture()
-    @Test fun stagedWordFirstPageRetainsNativeLayoutAndCompleteText() = capture(WordPage.FIRST)
-    @Test fun stagedWordMiddlePageRetainsNativeLayoutAndCompleteText() = capture(WordPage.MIDDLE)
-    @Test fun stagedWordLastPageRetainsNativeLayoutAndCompleteText() = capture(WordPage.LAST)
+    @Test fun stagedDocumentRendersOriginalAndActualAuto() {
+        app.smallthingz.alldoc.sources.OwnedHeadlessGuard.admitIfRequested(
+            app.smallthingz.alldoc.sources.OwnedHeadlessGuard.NEW_WORD_CAPTURE)
+        capture()
+    }
+    @Test fun stagedWordFirstPageRetainsNativeLayoutAndCompleteText() {
+        app.smallthingz.alldoc.sources.OwnedHeadlessGuard.admitIfRequested(
+            app.smallthingz.alldoc.sources.OwnedHeadlessGuard.WORD_FIRST)
+        capture(WordPage.FIRST)
+    }
+    @Test fun stagedWordMiddlePageRetainsNativeLayoutAndCompleteText() {
+        app.smallthingz.alldoc.sources.OwnedHeadlessGuard.admitIfRequested(
+            app.smallthingz.alldoc.sources.OwnedHeadlessGuard.WORD_MIDDLE)
+        capture(WordPage.MIDDLE)
+    }
+    @Test fun stagedWordLastPageRetainsNativeLayoutAndCompleteText() {
+        app.smallthingz.alldoc.sources.OwnedHeadlessGuard.admitIfRequested(
+            app.smallthingz.alldoc.sources.OwnedHeadlessGuard.WORD_LAST)
+        capture(WordPage.LAST)
+    }
 
     private fun capture(wordPage: WordPage? = null) {
         val arguments = InstrumentationRegistry.getArguments()
@@ -66,7 +82,8 @@ class AutoRenderQualificationTest {
         val width = request.getInt("width")
         require(requestedPage >= 0 && width in 1..4096)
         if (wordPage != null) {
-            require(expectedInput == WORD_SHA && name == "long-72.docx")
+            require(expectedInput == WORD_SHA && name == "long-72.docx" ||
+                expectedInput == STRUCTURAL_WORD_SHA && name == "new-word72-structural-v1.docx")
             require(mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
             require(requestedPage == 0 && width == 1080)
         }
@@ -102,10 +119,12 @@ class AutoRenderQualificationTest {
                 name, mime, signal).use { session ->
                 report.put("openNanos", SystemClock.elapsedRealtimeNanos() - opened)
                 val count = session.pageCount(signal)
+                // This exact structural fixture ends with an authored page break, verified in its OOXML.
+                val structuralLastContent = wordPage == WordPage.LAST && expectedInput == STRUCTURAL_WORD_SHA
                 val page = when (wordPage) {
                     WordPage.FIRST -> 0
                     WordPage.MIDDLE -> count / 2
-                    WordPage.LAST -> count - 1
+                    WordPage.LAST -> count - if (structuralLastContent) 2 else 1
                     null -> requestedPage
                 }
                 require(page in 0 until count) { "Requested page is outside the document" }
@@ -116,7 +135,10 @@ class AutoRenderQualificationTest {
                     .put("warningCount", info.warnings.size)
                     .put("warnings", JSONArray(info.warnings.take(16).map { it.take(256) })))
                 if (wordPage != null) {
-                    report.put("wordSample", wordPage.name).put("trailingBlankPagePossible", wordPage == WordPage.LAST)
+                    report.put("wordSample", wordPage.name)
+                        .put("trailingBlankPagePossible", wordPage == WordPage.LAST && !structuralLastContent)
+                        .put("wordFixture", if (expectedInput == WORD_SHA) "original-pinned" else "new-structural-v1")
+                    if (structuralLastContent) report.put("authoredTrailingBlankPage", count - 1)
                     check(count >= 3 && !info.continuous && !info.reflowable)
                     check(info.fidelity == "VISUAL_BEST_EFFORT" &&
                         info.warnings.none { it.startsWith("Original-layout view unavailable:") }) {
@@ -136,9 +158,22 @@ class AutoRenderQualificationTest {
                     if (wordPage != null) {
                         val ink = inkSamples(original, signal)
                         report.put("originalInk", ink)
-                        // The source ends with an explicit page break; its last page may legitimately be blank.
-                        if (wordPage != WordPage.LAST) check(ink.getInt("darkSamples") >= 16) {
+                        // Retain the original pinned fixture's blank-page allowance; the structural case samples content.
+                        if (wordPage != WordPage.LAST || structuralLastContent) check(ink.getInt("darkSamples") >= 16) {
                             "Expected DOCX body content is missing from the selected page"
+                        }
+                        if (structuralLastContent) {
+                            val pageText = checkNotNull(session.pageText(page, signal)) {
+                                "Last-content DOCX page has no native visual text"
+                            }
+                            val finalHeading = pageText.text.contains("Section 72")
+                            val finalParagraph = pageText.text.contains("72.8 ")
+                            check(pageText.complete && pageText.boxes.isNotEmpty() && finalHeading && finalParagraph) {
+                                "Selected DOCX page does not contain the complete final section"
+                            }
+                            report.put("lastContentWitness", JSONObject().put("page", page)
+                                .put("nativeTextComplete", pageText.complete).put("boxes", pageText.boxes.size)
+                                .put("section72", finalHeading).put("paragraph72_8", finalParagraph))
                         }
                     }
                     val generation = original.generationId
@@ -299,6 +334,7 @@ class AutoRenderQualificationTest {
     private companion object {
         val SHA256 = Regex("[0-9a-f]{64}")
         const val WORD_SHA = "f18f6bee490f824473b09733e5fdbac54a07745fd8dca1f50d04ea72831f6b57"
+        const val STRUCTURAL_WORD_SHA = "bdf8f11d974873a0b73be209149c04c114353f61e63b2eb316b3740e02b76d4c"
         const val MAX_INPUT = 128L * 1024 * 1024
         const val MAX_PIXELS = 8_000_000L
         const val MAX_PNG = 40L * 1024 * 1024

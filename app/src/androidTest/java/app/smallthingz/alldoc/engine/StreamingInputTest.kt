@@ -8,6 +8,7 @@ import android.system.OsConstants
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.core.DocumentParser
+import app.smallthingz.alldoc.sources.OwnedHeadlessGuard
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -20,13 +21,18 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class StreamingInputTest {
-    @Test fun fragmentedPdfPrefixPreservesBytesAndHash() = fragmented(cancel = false)
-    @Test fun incompletePrefixRemainsCancellable() = fragmented(cancel = true)
+    @Test fun fragmentedPdfPrefixPreservesBytesAndHash() {
+        OwnedHeadlessGuard.admitIfRequested(OwnedHeadlessGuard.INPUT_FRAGMENTED_SUCCESS)
+        for (initiallyNonblocking in listOf(false, true)) fragmented(cancel = false, initiallyNonblocking)
+    }
+    @Test fun incompletePrefixRemainsCancellable() {
+        OwnedHeadlessGuard.admitIfRequested(OwnedHeadlessGuard.INPUT_FRAGMENTED_CANCEL)
+        for (initiallyNonblocking in listOf(false, true)) fragmented(cancel = true, initiallyNonblocking)
+    }
 
-    private fun fragmented(cancel: Boolean) {
+    private fun fragmented(cancel: Boolean, initiallyNonblocking: Boolean) {
         val file = File.createTempFile("prefix-", ".bin", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
         val pipe = ParcelFileDescriptor.createReliablePipe()
-        val flags = Os.fcntlInt(pipe[0].fileDescriptor, OsConstants.F_GETFL, 0)
         val signal = CancellationSignal()
         val parts = if (cancel) listOf("%") else listOf("%", "PDF", "-")
         val consumed = parts.map { CountDownLatch(1) }
@@ -45,19 +51,25 @@ class StreamingInputTest {
         }
         val suffix = "One complete stream".toByteArray()
         val worker = Executors.newSingleThreadExecutor()
-        val result = worker.submit<Throwable?> {
-            try {
-                ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
-                    for ((index, part) in parts.withIndex()) {
-                        output.write(part.toByteArray())
-                        check(consumed[index].await(3, TimeUnit.SECONDS)) { "The previous fragment was not read" }
-                    }
-                    if (cancel) signal.cancel() else output.write(suffix)
-                }
-                null
-            } catch (failure: Throwable) { failure }
-        }
         try {
+            val originalFlags = Os.fcntlInt(pipe[0].fileDescriptor, OsConstants.F_GETFL, 0)
+            if (initiallyNonblocking)
+                Os.fcntlInt(pipe[0].fileDescriptor, OsConstants.F_SETFL, originalFlags or OsConstants.O_NONBLOCK)
+            val flags = Os.fcntlInt(pipe[0].fileDescriptor, OsConstants.F_GETFL, 0)
+            assertEquals("Initial nonblocking state must match the case", initiallyNonblocking,
+                flags and OsConstants.O_NONBLOCK != 0)
+            val result = worker.submit<Throwable?> {
+                try {
+                    ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
+                        for ((index, part) in parts.withIndex()) {
+                            output.write(part.toByteArray())
+                            check(consumed[index].await(3, TimeUnit.SECONDS)) { "The previous fragment was not read" }
+                        }
+                        if (cancel) signal.cancel() else output.write(suffix)
+                    }
+                    null
+                } catch (failure: Throwable) { failure }
+            }
             if (cancel) {
                 try {
                     DocumentEngine.copyInput(pipe[0], file, 8, false, signal, digest, pdfHeaderLimit = 64)

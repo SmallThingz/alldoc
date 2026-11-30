@@ -1,0 +1,139 @@
+--- a/crates/merman/src/render/prepared.rs
++++ b/crates/merman/src/render/prepared.rs
+@@ -82,6 +82,16 @@
+         }
+     }
+ 
++    /// Borrows the built-in Mindmap nodes in source preorder.
++    #[cfg(feature = "diagram-mindmap")]
++    pub fn mindmap_model(&self) -> Option<&merman_model::families::mindmap::MindmapDiagramRenderModel> {
++        use merman_model::presentation::RenderSemanticModel;
++        match self.state.parsed.model() {
++            RenderSemanticModel::Mindmap(model) => Some(model),
++            _ => None,
++        }
++    }
++
+     /// Borrows the node and transition owners of the frozen State render model.
+     #[cfg(feature = "diagram-state")]
+     pub fn state_model(&self) -> Option<&merman_model::families::state::StateDiagramRenderModel> {
+--- a/crates/merman-render/src/svg/parity/mindmap/render.rs
++++ b/crates/merman-render/src/svg/parity/mindmap/render.rs
+@@ -6,6 +6,50 @@
+ enum MindmapPathNumberFormat {
+     D3Path,
+     JsNumber,
++}
++
++pub(crate) fn matches_classic_mindmap_background(path: &str, width: f64, height: f64) -> bool {
++    (16.0..=1_048_576.0).contains(&width) && (16.0..=1_048_576.0).contains(&height)
++        && path.len() <= 2048 && path == default_background_path(width, height, "classic")
++}
++
++fn default_background_path(w: f64, h: f64, look: &str) -> String {
++    let rd = 5.0;
++    let mut rect_path = format!(
++        "\n    M{} {}\n    v{}\n    q0,-{} {},-{}\n    h{}\n    q{},0 {},{}\n",
++        fmt_path(-(w / 2.0)),
++        fmt_path(h / 2.0 - rd),
++        fmt_path(-h + 2.0 * rd),
++        fmt_path(rd),
++        fmt_path(rd),
++        fmt_path(rd),
++        fmt_path(w - 2.0 * rd),
++        fmt_path(rd),
++        fmt_path(rd),
++        fmt_path(rd),
++    );
++    if look == "neo" {
++        let _ = write!(
++            &mut rect_path,
++            "    v{}\n    H{}\n    Z\n  ",
++            fmt_path(h - rd),
++            fmt_path(-(w / 2.0)),
++        );
++    } else {
++        let _ = write!(
++            &mut rect_path,
++            "    v{}\n    q0,{} -{},{}\n    h{}\n    q-{},0 -{},-{}\n    Z\n  ",
++            fmt_path(h - 2.0 * rd),
++            fmt_path(rd),
++            fmt_path(rd),
++            fmt_path(rd),
++            fmt_path(-w + 2.0 * rd),
++            fmt_path(rd),
++            fmt_path(rd),
++            fmt_path(rd),
++        );
++    }
++    rect_path
+ }
+ 
+ fn mindmap_path_number(v: f64, number_format: MindmapPathNumberFormat) -> String {
+@@ -1141,41 +1185,7 @@
+ 
+         match n.shape.as_str() {
+             "defaultMindmapNode" => {
+-                let rd = 5.0;
+-                let mut rect_path = format!(
+-                    "\n    M{} {}\n    v{}\n    q0,-{} {},-{}\n    h{}\n    q{},0 {},{}\n",
+-                    fmt_path(-(w / 2.0)),
+-                    fmt_path(h / 2.0 - rd),
+-                    fmt_path(-h + 2.0 * rd),
+-                    fmt_path(rd),
+-                    fmt_path(rd),
+-                    fmt_path(rd),
+-                    fmt_path(w - 2.0 * rd),
+-                    fmt_path(rd),
+-                    fmt_path(rd),
+-                    fmt_path(rd),
+-                );
+-                if look == "neo" {
+-                    let _ = write!(
+-                        &mut rect_path,
+-                        "    v{}\n    H{}\n    Z\n  ",
+-                        fmt_path(h - rd),
+-                        fmt_path(-(w / 2.0)),
+-                    );
+-                } else {
+-                    let _ = write!(
+-                        &mut rect_path,
+-                        "    v{}\n    q0,{} -{},{}\n    h{}\n    q-{},0 -{},-{}\n    Z\n  ",
+-                        fmt_path(h - 2.0 * rd),
+-                        fmt_path(rd),
+-                        fmt_path(rd),
+-                        fmt_path(rd),
+-                        fmt_path(-w + 2.0 * rd),
+-                        fmt_path(rd),
+-                        fmt_path(rd),
+-                        fmt_path(rd),
+-                    );
+-                }
++                let rect_path = default_background_path(w, h, look);
+ 
+                 // Recover label bbox dimensions from the rendered node size + padding rules.
+                 let bbox_w = label_w.unwrap_or_else(|| (w - 8.0 * half_padding).max(0.0));
+--- a/crates/merman-render/src/svg/parity/mindmap.rs
++++ b/crates/merman-render/src/svg/parity/mindmap.rs
+@@ -1,5 +1,5 @@
+ mod render;
+ 
+ pub(super) use render::{
+-    mindmap_cloud_rendered_bbox_size_px, render_mindmap_diagram_svg_model_with_config,
++    matches_classic_mindmap_background, mindmap_cloud_rendered_bbox_size_px, render_mindmap_diagram_svg_model_with_config,
+ };
+--- a/crates/merman-render/src/svg/parity.rs
++++ b/crates/merman-render/src/svg/parity.rs
+@@ -330,6 +330,12 @@
+         }
+     }
+     bounds[0].is_finite().then_some(bounds)
++}
++
++/// Checks an emitted classic Mindmap background against the original shape writer.
++#[cfg(feature = "diagram-mindmap")]
++pub fn matches_classic_mindmap_background(path: &str, width: f64, height: f64) -> bool {
++    mindmap::matches_classic_mindmap_background(path, width, height)
+ }
+ 
+ #[cfg(feature = "diagram-mindmap")]

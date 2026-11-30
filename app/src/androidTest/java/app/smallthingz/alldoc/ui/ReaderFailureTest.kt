@@ -12,20 +12,34 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.SystemClock
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.smallthingz.alldoc.engine.DocumentInfo
+import app.smallthingz.alldoc.engine.DocumentSession
 import app.smallthingz.alldoc.sources.DocumentSources
+import app.smallthingz.alldoc.sources.PreparedDocument
+import app.smallthingz.alldoc.state.CopySettings
 import app.smallthingz.alldoc.state.DocumentStore
+import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -232,24 +246,150 @@ class ReaderFailureTest {
             assertNull("Format recovery does not establish external ownership", documentStore.get(hash)!!.metadata.sourceUri)
 
             val changed = "Changed retained bytes " + UUID.randomUUID()
-            file.writeText("<!doctype html><html><body>$changed</body></html>")
+            file.writeText("<FictionBook><body><section><p>$changed</p></section></body></FictionBook>")
             val changedHash = java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toHexString()
             main { active().reopenDocument(hash) }
             await { active().documentHash == changedHash && active().run { loadText(); text != null } && !active().textLoading && !active().loading && !active().storageBusy }
             main {
                 assertNull(active().error)
-                assertEquals("html", active().info!!.format)
+                assertEquals("fb2", active().info!!.format)
                 assertEquals("A stale title must be rejected with the stale MIME", file.name, active().currentTitle)
                 active().loadText()
             }
             await { active().run { loadText(); text != null } }
             main { assertTrue(active().text!!.contains(changed)) }
             assertNull(documentStore.get(changedHash)!!.metadata.sourceUri)
-            assertEquals("text/html", documentStore.get(changedHash)!!.metadata.mimeType)
+            assertEquals("application/x-fictionbook+xml", documentStore.get(changedHash)!!.metadata.mimeType)
         } finally {
             reader?.let { closeModel(owner, it) }
             documentStore.close(); sources.close(); context.clear()
         }
+    }
+
+    @Test fun leavingPendingOpenRetiresItsLateSourceError() = ReaderPersistenceTest().Fixture().use { fixture ->
+        fixture.launch(width = 0)
+        val entered = CompletableDeferred<Job>()
+        val release = CompletableDeferred<Unit>()
+        val uri = Uri.fromFile(File(fixture.context.root, "departed.txt"))
+        try {
+            fixture.act { reader ->
+                reader.openPreparedDocument(uri) { _, _ ->
+                    entered.complete(requireNotNull(currentCoroutineContext()[Job]))
+                    withContext(NonCancellable) {
+                        release.await()
+                        throw IOException("Source failed after leaving the reader")
+                    }
+                }
+            }
+            val opening = runBlocking { withTimeout(5_000) { entered.await() } }
+            fixture.act { reader ->
+                assertTrue(reader.loading)
+                assertTrue(reader.showReader(false, reader.documentId))
+            }
+            release.complete(Unit)
+            runBlocking { withTimeout(5_000) { opening.join() } }
+            fixture.act { reader ->
+                assertFalse(reader.readerVisible)
+                assertFalse(reader.loading)
+                assertNull("A departed source must not present its error on Home", reader.error)
+                assertFalse(reader.canRetryOpening)
+            }
+        } finally { release.complete(Unit) }
+    }
+
+    @Test fun foregroundReturnWaitsForDismissalOfTheTextError() = ReaderPersistenceTest().Fixture().use { fixture ->
+        fixture.launch(width = 0)
+        val input = File(fixture.context.root, "recover.txt").apply { writeText("Recovered body") }
+        val uri = Uri.fromFile(input)
+        val hash = MessageDigest.getInstance("SHA-256").digest(input.readBytes()).toHexString()
+        val attempts = AtomicInteger()
+        val session = object : DocumentSession {
+            override val info = DocumentInfo(input.name, "text/plain", "plain_text", 1, true, "TEXT", continuous = true)
+            override fun text(signal: CancellationSignal): String {
+                if (attempts.incrementAndGet() == 1) throw IOException("Text temporarily unavailable")
+                return "Recovered body"
+            }
+            override fun json(signal: CancellationSignal): String = error("Unexpected JSON extraction")
+            override fun renderPage(index: Int, width: Int, settings: ThemeSettings, signal: CancellationSignal): Bitmap =
+                error("Unexpected page render")
+            override fun close() = Unit
+        }
+        fixture.act { reader ->
+            reader.openPreparedDocument(uri) { _, _ ->
+                PreparedDocument(hash, input.length(), input.name, session.info.mimeType, session, uri, null)
+            }
+        }
+        fixture.await(allowError = true) { it.error == "Text temporarily unavailable" && !it.textLoading }
+        fixture.act { reader ->
+            val failure = requireNotNull(reader.errorPresentation)
+            reader.setAppVisible(false)
+            reader.setAppVisible(true)
+            assertSame(failure, reader.errorPresentation)
+            assertFalse("Foregrounding must leave this retry to the reader", reader.textLoading)
+            assertNull(reader.text)
+            assertEquals(1, attempts.get())
+            reader.dismissError(reader.documentId, failure.message)
+            reader.loadText(reader.documentId)
+        }
+        fixture.await { it.text == "Recovered body" && !it.textLoading }
+        assertEquals(2, attempts.get())
+    }
+
+    @Test fun failedOpenKeepsItsOriginalErrorWhenAbandonedSessionCloseFails() {
+        val closes = AtomicInteger()
+        val paginationFailure = IOException("Authored pagination failure")
+        val closeFailure = IOException("Authored abandoned-session close failure")
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            fixture.launch(width = 0)
+            val input = File(fixture.context.root, "failed-open.txt").apply { writeText("Failed open fixture") }
+            val uri = Uri.fromFile(input)
+            val hash = MessageDigest.getInstance("SHA-256").digest(input.readBytes()).toHexString()
+            val session = object : DocumentSession {
+                override val info = DocumentInfo(input.name, "text/plain", "plain_text", 1, true, "TEXT")
+                override fun pageCount(signal: CancellationSignal): Int {
+                    signal.throwIfCanceled()
+                    throw paginationFailure
+                }
+                override fun text(signal: CancellationSignal): String = error("Unexpected text extraction")
+                override fun json(signal: CancellationSignal): String = error("Unexpected JSON extraction")
+                override fun renderPage(index: Int, width: Int, settings: ThemeSettings, signal: CancellationSignal): Bitmap =
+                    error("Unexpected page render")
+                override fun close() {
+                    closes.incrementAndGet()
+                    throw closeFailure
+                }
+            }
+            val opener: suspend (CopySettings?, CancellationSignal) -> PreparedDocument = { _, signal ->
+                signal.throwIfCanceled()
+                PreparedDocument(hash, input.length(), input.name, session.info.mimeType, session, uri, null)
+            }
+            lateinit var opening: Job
+            fixture.act { reader ->
+                ReaderModel::class.java.declaredMethods.single { it.name == "openDocument" }
+                    .apply { isAccessible = true }.invoke(reader, uri, null, opener)
+                val task = ReaderModel::class.java.getDeclaredField("opening").apply { isAccessible = true }.get(reader)
+                opening = task.javaClass.getDeclaredField("job").apply { isAccessible = true }.get(task) as Job
+            }
+            runBlocking { withTimeout(15_000) { opening.join() } }
+            fixture.act { reader ->
+                assertFalse("A handled open failure must complete normally", opening.isCancelled)
+                assertFalse(reader.loading)
+                assertTrue(reader.readerVisible)
+                assertEquals(paginationFailure.message, reader.error)
+                assertNull(reader.info)
+                assertNull(reader.bitmap)
+                assertEquals(1, closes.get())
+            }
+            val next = File(fixture.context.root, "after-failed-close.txt").apply { writeText("Readable after failed cleanup") }
+            fixture.act { it.open(Uri.fromFile(next)) }
+            fixture.await { !it.loading && it.info != null }
+            fixture.act {
+                assertEquals(next.name, it.currentTitle)
+                assertNull(it.error)
+                assertEquals(1, closes.get())
+            }
+        }
+        assertEquals("An unadopted session is closed exactly once", 1, closes.get())
     }
 
     @Test fun providerCancellationTerminatesOpeningAndTheNextDocumentStillOpens() {
@@ -396,7 +536,11 @@ class ReaderFailureTest {
             await { !current.exporting }
             main {
                 assertNull("Failed export must not retain or publish success", current.notice)
-                assertTrue(current.error.orEmpty().contains(ReportedDestinationFailure.MESSAGE))
+                val failure = requireNotNull(current.exportFailure)
+                assertEquals(input.nameWithoutExtension, failure.sourceName)
+                assertTrue(failure.message.contains(ReportedDestinationFailure.MESSAGE))
+                assertNull("An export failure does not become a document failure", current.error)
+                assertFalse("The failure remains pending until acknowledged", current.canExport)
             }
             assertEquals(1, opens)
             assertEquals(1, destination.checks)

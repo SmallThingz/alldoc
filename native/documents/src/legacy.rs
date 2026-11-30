@@ -373,7 +373,17 @@ fn sheet(
                 if flag > 1 {
                     return Err(unsupported("Rich formula string variant is unsupported"));
                 }
-                let value = string(&data[3..], n, flag == 1)?;
+                let mut parts = vec![&data[3..]];
+                while pos < bytes.len() {
+                    let (kind, data, end) = record(bytes, pos)?;
+                    if kind != 0x003c {
+                        break;
+                    }
+                    cx.tick()?;
+                    parts.push(data);
+                    pos = end;
+                }
+                let value = Segments { parts, part: 0, pos: 0 }.chars(n, flag == 1)?;
                 count += 1;
                 if count > 8192 {
                     return Err(limit("Legacy cell record limit exceeded"));
@@ -541,7 +551,7 @@ mod regression_tests {
         body.extend_from_slice(&7f64.to_le_bytes());
         record(0x0203, &body)
     }
-    fn parse_cells(cells: &[u8]) -> Result<Document> {
+    fn workbook_bytes(cells: &[u8]) -> Vec<u8> {
         let mut bytes = bof(5);
         let offset = (bytes.len() + 13 + 4) as u32;
         let mut bound = Vec::from(offset.to_le_bytes());
@@ -551,9 +561,185 @@ mod regression_tests {
         bytes.extend(bof(0x0010));
         bytes.extend_from_slice(cells);
         bytes.extend(record(0x000a, &[]));
+        bytes
+    }
+    fn parse_cells(cells: &[u8]) -> Result<Document> {
+        let bytes = workbook_bytes(cells);
         let mut cancel = || false;
         workbook(&bytes, &mut Context::new(&mut cancel))
     }
+    fn compound_workbook(
+        version: cfb::Version,
+        name: &str,
+        contents: &[u8],
+        stream_len: u64,
+    ) -> Vec<u8> {
+        use std::io::Write;
+        assert!(stream_len >= contents.len() as u64);
+        let mut compound = cfb::CompoundFile::create_with_version(
+            version,
+            Cursor::new(Vec::new()),
+        ).unwrap();
+        {
+            let mut stream = compound.create_stream(name).unwrap();
+            stream.write_all(contents).unwrap();
+            stream.set_len(stream_len).unwrap();
+            stream.flush().unwrap();
+        }
+        compound.flush().unwrap();
+        compound.into_inner().into_inner()
+    }
+    #[test]
+    fn compound_workbooks_preserve_mini_and_regular_stream_text() {
+        let mut short_cells = cached(2, 4, "Ω😀");
+        short_cells.extend(numeric(4, 6));
+        let short = workbook_bytes(&short_cells);
+        assert!(short.len() < 4096);
+
+        let expected = "X".repeat(9000);
+        let mut first = vec![0];
+        first.extend_from_slice(&expected.as_bytes()[..8221]);
+        let mut rest = vec![0];
+        rest.extend_from_slice(&expected.as_bytes()[8221..]);
+        let mut long_cells = continued_cached(2, 4, 9000, &[&first, &rest]);
+        long_cells.extend(numeric(4, 6));
+        let long = workbook_bytes(&long_cells);
+        assert!(long.len() >= 4096);
+
+        let fixtures = [(short, "Ω😀"), (long, expected.as_str())];
+        for version in [cfb::Version::V3, cfb::Version::V4] {
+            for name in ["/Workbook", "/Book"] {
+                for (contents, expected) in &fixtures {
+                    let input = compound_workbook(version, name, contents, contents.len() as u64);
+                    let mut cancel = || false;
+                    let doc = crate::preview(&input, "compound.xls", &mut cancel).unwrap();
+                    assert!(!doc.truncated);
+                    assert_eq!(doc.sections.len(), 1);
+                    let blocks = &doc.sections[0].blocks;
+                    assert_eq!(blocks.len(), 2);
+                    assert_eq!((blocks[0].row, blocks[0].column, blocks[0].text.as_str()), (2, 4, *expected));
+                    assert_eq!((blocks[1].row, blocks[1].column, blocks[1].text.as_str()), (4, 6, "7"));
+                }
+            }
+        }
+    }
+    #[test]
+    fn compound_workbook_stream_limit_keeps_the_eight_mib_boundary() {
+        let contents = workbook_bytes(&numeric(0, 0));
+        let maximum = 8 * 1024 * 1024;
+        for stream_len in [maximum, maximum + 1] {
+            let input = compound_workbook(cfb::Version::V3, "/Workbook", &contents, stream_len);
+            assert!(input.len() < crate::INPUT);
+            let mut cancel = || false;
+            let result = crate::preview(&input, "bounded.xls", &mut cancel);
+            if stream_len == maximum {
+                let doc = result.unwrap();
+                assert!(!doc.truncated);
+                assert_eq!(doc.sections.len(), 1);
+                assert_eq!(doc.sections[0].blocks.len(), 1);
+                assert_eq!(doc.sections[0].blocks[0].text.as_str(), "7");
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.code, "LIMIT");
+                assert_eq!(error.message, "Legacy document stream exceeds 8 MiB");
+            }
+        }
+    }
+    #[test]
+    fn compound_workbook_cancellation_after_admission_stays_cancelled() {
+        let contents = workbook_bytes(&cached(2, 4, "Ω😀"));
+        let input = compound_workbook(cfb::Version::V3, "/Workbook", &contents, contents.len() as u64);
+        let mut admitted = false;
+        // Admit the input, then cancel at the next cooperative check. This
+        // asserts classification, not how many CFB reads occur or their latency.
+        let mut cancel = || std::mem::replace(&mut admitted, true);
+        assert_eq!(crate::preview(&input, "cancelled.xls", &mut cancel).unwrap_err().code, "CANCELLED");
+    }
+    #[test]
+    fn apache_poi_word97_fixture_preserves_known_text() {
+        // Unmodified Apache POI fixture; provenance and license: scripts/fixtures/README.md.
+        let input = include_bytes!("../../../scripts/fixtures/simple.doc");
+        let mut cancel = || false;
+        let doc = crate::preview(input, "simple.doc", &mut cancel)
+            .expect("parse the independent Apache POI Word 97 fixture");
+        assert_eq!(doc.format, "DOC");
+        assert!(!doc.truncated, "the independent Word 97 fixture must be complete");
+        assert!(doc.sections.iter().flat_map(|section| section.blocks.iter())
+            .any(|block| block.text.contains("This is a simple file created with Word 97")),
+            "preserve the known Word 97 fixture text");
+    }
+
+    fn owned_libreoffice_export(name: &str) -> crate::Document {
+        use std::{fs, path::{Path, PathBuf}};
+        let provided = std::env::var_os("ALLDOC_LEGACY_FIXTURES")
+            .expect("set ALLDOC_LEGACY_FIXTURES to the owned LibreOffice export directory");
+        let fixtures = PathBuf::from(provided).canonicalize()
+            .expect("ALLDOC_LEGACY_FIXTURES must name an existing directory");
+        let expected = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.tmp/native/documents/fixtures/libreoffice")
+            .canonicalize().expect("generate the owned LibreOffice exports first");
+        assert_eq!(fixtures, expected, "use the owned LibreOffice export directory");
+        let bytes = fs::read(fixtures.join(name))
+            .unwrap_or_else(|error| panic!("missing or unreadable owned fixture {name}: {error}"));
+        let mut cancel = || false;
+        let doc = crate::preview(&bytes, name, &mut cancel)
+            .unwrap_or_else(|error| panic!("failed to parse owned fixture {name}: {error:?}"));
+        assert!(!doc.truncated, "owned fixture {name} must be complete");
+        doc
+    }
+
+    #[test]
+    #[ignore = "requires owned LibreOffice DOC export"]
+    fn owned_libreoffice_doc_preserves_unicode_paragraphs() {
+        let word = owned_libreoffice_export("sample.doc");
+        assert_eq!(word.format, "DOC");
+        assert_eq!(word.sections.len(), 1);
+        let paragraphs: Vec<&str> = word.sections[0].blocks.iter()
+            .map(|block| block.text.as_str()).filter(|text| !text.is_empty()).collect();
+        assert_eq!(paragraphs, ["Native heading", "Hello Ω 日本 😀", "Second paragraph"]);
+    }
+
+    #[test]
+    #[ignore = "requires owned LibreOffice XLS export"]
+    fn owned_libreoffice_xls_preserves_unicode_cells_and_coordinates() {
+        let workbook = owned_libreoffice_export("sample.xls");
+        assert_eq!(workbook.format, "XLS");
+        assert_eq!(workbook.sections.len(), 1);
+        assert_eq!(workbook.sections[0].title, "Numbers");
+        let cells: Vec<(i32, i32, &str)> = workbook.sections[0].blocks.iter()
+            .map(|block| (block.row, block.column, block.text.as_str())).collect();
+        // LibreOffice exported RK numeric 1 with General formatting, not a boolean.
+        // This retained fixture does not qualify boolean fidelity.
+        assert_eq!(cells, [(0, 0, "Cell Ω 日本 😀"), (0, 1, "42"), (1, 0, "1")]);
+    }
+
+    #[test]
+    #[ignore = "requires owned LibreOffice styled XLS export"]
+    fn owned_libreoffice_styled_xls_preserves_boolean_cells() {
+        let workbook = owned_libreoffice_export("styled.xls");
+        assert_eq!(workbook.format, "XLS");
+        assert_eq!(workbook.sections.len(), 1);
+        assert_eq!(workbook.sections[0].title, "Numbers");
+        let cells: Vec<(i32, i32, &str)> = workbook.sections[0].blocks.iter()
+            .map(|block| (block.row, block.column, block.text.as_str())).collect();
+        assert_eq!(cells, [(0, 0, "Cell Ω 日本 😀"), (0, 1, "42"), (1, 0, "TRUE")]);
+    }
+
+    #[test]
+    #[ignore = "requires owned LibreOffice PPT export"]
+    fn owned_libreoffice_ppt_preserves_unicode_text_and_slide_order() {
+        let slides = owned_libreoffice_export("sample.ppt");
+        assert_eq!(slides.format, "PPT");
+        assert_eq!(slides.sections.len(), 2);
+        for (section, expected) in slides.sections.iter()
+            .zip(["First slide Ω 日本 😀", "Second slide"]) {
+            assert_eq!(section.kind, "slide");
+            let paragraphs: Vec<&str> = section.blocks.iter()
+                .map(|block| block.text.as_str()).filter(|text| !text.is_empty()).collect();
+            assert_eq!(paragraphs, [expected]);
+        }
+    }
+
     #[test]
     fn cached_strings_keep_unicode_and_coordinates() {
         let mut cells = numeric(0, 0);
@@ -566,6 +752,50 @@ mod regression_tests {
             (1, 2, "Ω😀")
         );
     }
+    // A saved string result may span physical BIFF records. Formula tokens
+    // remain unevaluated; the cached result is the reader's source of truth.
+    fn continued_cached(row: u16, col: u16, units: u16, chunks: &[&[u8]]) -> Vec<u8> {
+        let cached = cached(row, col, "X");
+        let formula_end = 4 + u16le(&cached, 2).unwrap() as usize;
+        let mut out = cached[..formula_end].to_vec();
+        let mut first = Vec::from(units.to_le_bytes());
+        first.extend_from_slice(chunks[0]);
+        out.extend(record(0x0207, &first));
+        for chunk in &chunks[1..] {
+            out.extend(record(0x003c, chunk));
+        }
+        out
+    }
+    #[test]
+    fn continued_cached_strings_keep_long_values_and_following_cells() {
+        let expected = "X".repeat(9000);
+        let mut first = vec![0];
+        first.extend_from_slice(&expected.as_bytes()[..8221]);
+        let mut rest = vec![0];
+        rest.extend_from_slice(&expected.as_bytes()[8221..]);
+        let mut cells = continued_cached(2, 4, 9000, &[&first, &rest]);
+        cells.extend(numeric(4, 6));
+        let doc = parse_cells(&cells).unwrap();
+        assert!(!doc.truncated);
+        let blocks = &doc.sections[0].blocks;
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].row, blocks[0].column, blocks[0].text.as_str()), (2, 4, expected.as_str()));
+        assert_eq!((blocks[1].row, blocks[1].column, blocks[1].text.as_str()), (4, 6, "7"));
+    }
+    #[test]
+    fn continued_cached_strings_keep_encoding_changes_and_surrogate_pairs() {
+        let cells = continued_cached(1, 2, 5, &[
+            &[0, b'A'],
+            &[1, 0xa9, 0x03, 0x3d, 0xd8],
+            &[1, 0x00, 0xde, b'Z', 0],
+        ]);
+        let doc = parse_cells(&cells).unwrap();
+        assert!(!doc.truncated);
+        assert_eq!(doc.sections[0].blocks.len(), 1);
+        let block = &doc.sections[0].blocks[0];
+        assert_eq!((block.row, block.column, block.text.as_str()), (1, 2, "AΩ😀Z"));
+    }
+
     #[test]
     fn cached_strings_share_duplicate_checks() {
         let pairs = [

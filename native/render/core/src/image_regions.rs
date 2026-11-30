@@ -3,75 +3,96 @@
 //! An empty list proves only image absence, never page opacity.
 use deckcraft_geom::{Affine, Rect};
 use deckcraft_model::{resolve::{self, Ctx}, style::{Fill, PictureFill, PictureMode}, Presentation, Shape, ShapeKind};
-pub type ImageRegions = Option<Vec<[f32; 4]>>;
-// Header/chunk metadata only: do not decode image pixels again. Alpha-capable PNGs,
-// transparent palette/grayscale/RGB PNGs and other encodings remain unknown.
-fn opaque_encoding(bytes: &[u8]) -> bool {
-    if bytes.starts_with(&[0xff, 0xd8, 0xff]) { return true; }
-    if bytes.get(..8) != Some(b"\x89PNG\r\n\x1a\n") || bytes.get(12..16) != Some(b"IHDR")
-        || !matches!(bytes.get(25), Some(0 | 2 | 3)) { return false; }
-    let mut at = 8usize;
-    for _ in 0..4096 {
-        let Some(header) = bytes.get(at..at.saturating_add(8)) else { return false; };
-        let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
-        let Some(end) = at.checked_add(12).and_then(|v| v.checked_add(len)).filter(|v| *v <= bytes.len()) else { return false; };
-        if &header[4..8] == b"tRNS" { return false; }
-        if &header[4..8] == b"IEND" { return len == 0; }
-        at = end;
-    }
-    false
+pub use crate::raster_image_common::ImageRegions;
+use crate::raster_image_common::{Regions, opaque_encoding, rectangular_transform};
+#[cfg(test)]
+use crate::raster_image_common::LIMIT;
+pub use crate::sheet_image_regions::sheet_viewport;
+// Compile-time identity check: DeckCraft reexports the same locked Kurbo types.
+const _: fn(Affine, Rect) -> (kurbo::Affine, kurbo::Rect) = |a, r| (a, r);
+fn opaque_slide_media(bytes: &std::sync::Arc<Vec<u8>>) -> bool {
+    opaque_encoding(bytes) || deckcraft_render::cached_source_opacity(bytes) == Some(true)
 }
 fn opaque_picture(pres: &Presentation, fill: &PictureFill) -> bool {
     fill.alpha.unwrap_or(1.0) == 1.0 && fill.crop == [0.0; 4]
         && fill.adjust == Default::default()
         && matches!(&fill.mode, PictureMode::Stretch { fill_rect } if *fill_rect == [0.0; 4])
-        && pres.media(fill.media).is_some_and(|m| opaque_encoding(&m.data))
+        && pres.media(fill.media).is_some_and(|m| opaque_slide_media(&m.data))
 }
-const LIMIT: usize = 64;
-struct Regions { width: f64, height: f64, items: ImageRegions }
-impl Regions {
-    fn new(width: u32, height: u32) -> Self {
-        Self { width: width as f64, height: height as f64, items: Some(Vec::new()) }
-    }
-    fn add(&mut self, r: Rect, transform: Affine) {
-        if self.items.is_none() { return; }
-        let a = transform.as_coeffs();
-        if !a.iter().all(|v| v.is_finite()) || a[1].abs() > 1e-10 || a[2].abs() > 1e-10
-            || ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) {
-            self.items = None; return;
-        }
-        if r.width() <= 0.0 || r.height() <= 0.0 { return; }
-        let r = transform.transform_rect_bbox(r);
-        if ![r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) { self.items = None; return; }
-        let l = r.x0.max(0.0); let t = r.y0.max(0.0);
-        let right = r.x1.min(self.width); let bottom = r.y1.min(self.height);
-        if right <= l || bottom <= t { return; }
-        if let Some(items) = &mut self.items {
-            if items.len() == LIMIT { self.items = None; return; }
-            items.push([(l / self.width) as f32, (t / self.height) as f32,
-                (right / self.width) as f32, (bottom / self.height) as f32]);
-        }
-    }
+pub fn word_view<'a>(doc: &'a wordcraft_doc::Document, page: &wordcraft_layout::Page, view: Affine,
+    width: u32, height: u32, pending: &mut Vec<&'a str>, check: &mut impl FnMut() -> Result<(), String>) -> Result<ImageRegions, String> {
+    use wordcraft_layout::display::page_display;
+    check()?;
+    // Page pictures are drawn separately from the public display list. Until their
+    // decoded tile/stretch coverage is available, absence cannot be asserted.
+    if doc.settings.page_picture.is_some() { return Ok(None); }
+    let mut out = Regions::new(width, height);
+    let draws = page_display(doc, page, &crate::word_reader_display());
+    word_draws(doc, &draws, view, WordClip::Unbounded, 0, &mut 0, &mut out, pending, check)?;
+    if out.items.is_none() { pending.clear(); }
+    Ok(out.items)
 }
 
-pub fn word_view(doc: &wordcraft_doc::Document, page: &wordcraft_layout::Page, view: Affine,
-    width: u32, height: u32, check: &mut impl FnMut() -> Result<(), String>) -> Result<ImageRegions, String> {
-    use wordcraft_layout::display::{page_display, DisplayOptions, Draw};
-    let mut out = Regions::new(width, height);
-    // The public display list also covers floating pictures, headers and footers.
-    // Drop this list before rasterization; no second pixel buffer or media decode.
-    for (i, item) in page_display(doc, page, &DisplayOptions::default()).into_iter().enumerate() {
-        if i % 128 == 0 { check()?; }
-        if let Draw::Image { rect, alpha, media, crop } = item {
-            if alpha == 0.0 { continue; }
-            if alpha != 1.0 || !crop.iter().all(|v| v.is_finite())
-                || !doc.media.get(&media).is_some_and(|data| opaque_encoding(data)) { return Ok(None); }
-            { out.add(Rect::new(rect.x as f64, rect.y as f64, rect.right() as f64,
-                rect.bottom() as f64), view); }
-            if out.items.is_none() { break; }
+#[derive(Clone, Copy)]
+enum WordClip { Unbounded, Bounds(Rect), Unknown }
+
+fn word_draws<'a>(doc: &'a wordcraft_doc::Document, items: &[wordcraft_layout::display::Draw],
+    view: Affine, clip: WordClip, depth: usize, visited: &mut usize, out: &mut Regions, pending: &mut Vec<&'a str>,
+    check: &mut impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    use wordcraft_layout::display::Draw;
+    for item in items {
+        if out.items.is_none() { break; }
+        if *visited % 128 == 0 { check()?; }
+        *visited += 1;
+        if *visited > 32_768 || depth > 32 { out.items = None; break; }
+        match item {
+            Draw::Image { rect, alpha, media, crop, .. } => {
+                if *alpha == 0.0 { continue; }
+                if *alpha != 1.0 || !crop.iter().all(|v| v.is_finite())
+                    || matches!(clip, WordClip::Unknown) {
+                    out.items = None; continue;
+                }
+                let Some((name, data)) = doc.media.get_key_value(media) else {
+                    out.items = None; continue;
+                };
+                let header_opaque = opaque_encoding(data);
+                // The regular decoder computes an exact opacity flag while premultiplying RGBA.
+                // Keep uncertain coverage (e.g. cropped or unsupported sources) on the fallback path.
+                if !header_opaque && (crop != &[0.0; 4] || !data.starts_with(b"\x89PNG\r\n\x1a\n")
+                    || data.get(12..16) != Some(b"IHDR") || !matches!(data.get(25), Some(4 | 6))) {
+                    out.items = None; continue;
+                }
+                let before = out.items.as_ref().map_or(0, Vec::len);
+                let clipping = match clip { WordClip::Bounds(r) => Some(r), _ => None };
+                out.add_clipped(Rect::new(rect.x as f64, rect.y as f64, rect.right() as f64,
+                    rect.bottom() as f64), view, clipping);
+                if !header_opaque && out.items.as_ref().is_some_and(|items| items.len() > before) {
+                    pending.push(name.as_str());
+                }
+            }
+            Draw::Figure { draws, .. } => word_draws(doc, draws, view, clip, depth + 1, visited, out, pending, check)?,
+            Draw::Turned { x, y, turn, items } => {
+                let m = Affine::new(Draw::turn_matrix(*turn, *x, *y).map(f64::from));
+                word_draws(doc, items, view * m, clip, depth + 1, visited, out, pending, check)?;
+            }
+            Draw::Rotated { cx, cy, spin, items } => {
+                let m = Affine::new(spin.matrix(*cx, *cy).map(f64::from));
+                word_draws(doc, items, view * m, clip, depth + 1, visited, out, pending, check)?;
+            }
+            Draw::Clip { rect, items } => {
+                let r = Rect::new(rect.x as f64, rect.y as f64, rect.right() as f64, rect.bottom() as f64);
+                let next = if rectangular_transform(view) && [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()) {
+                    let r = view.transform_rect_bbox(r);
+                    let r = match clip { WordClip::Bounds(old) => old.intersect(r), _ => r };
+                    if r.width() <= 0.0 || r.height() <= 0.0 { continue; }
+                    if matches!(clip, WordClip::Unknown) { WordClip::Unknown } else { WordClip::Bounds(r) }
+                } else { WordClip::Unknown };
+                word_draws(doc, items, view, next, depth + 1, visited, out, pending, check)?;
+            }
+            _ => {}
         }
     }
-    Ok(out.items)
+    Ok(())
 }
 
 fn picture(fill: Option<&Fill>) -> bool { matches!(fill, Some(Fill::Picture(_))) }
@@ -112,7 +133,7 @@ fn slide_shapes(ctx: &Ctx, shapes: &[Shape], parent: Affine, depth: usize,
                 let opaque = match &s.kind {
                     ShapeKind::Picture { fill } => opaque_picture(ctx.pres, fill),
                     ShapeKind::Media(media) => media.poster.and_then(|id| ctx.pres.media(id))
-                        .is_some_and(|m| opaque_encoding(&m.data)),
+                        .is_some_and(|m| opaque_slide_media(&m.data)),
                     _ => match &fill { Some(Fill::Picture(p)) => opaque_picture(ctx.pres, p), _ => false },
                 };
                 if !opaque || (!matches!(&s.kind, ShapeKind::Media(_)) && s.geom.preset_name() != Some("rect")) {
@@ -194,29 +215,99 @@ pub fn sheet_view(wb: &gridcraft_model::Workbook, lay: &gridcraft_engine::cmd::p
     Ok(out.items)
 }
 
-/// Opaque image rectangles in the same nonpaginated, translated viewport coordinates.
-pub fn sheet_viewport(sheet: &gridcraft_model::Sheet, rows: &gridcraft_model::LineIndex,
-    columns: &gridcraft_model::LineIndex, x: f64, y: f64, scale: f64, width: u32, height: u32,
-    check: &mut impl FnMut() -> Result<(), String>) -> Result<ImageRegions, String> {
-    let mut out = Regions::new(width, height);
-    for (i, image) in sheet.images.iter().enumerate() {
-        if i % 128 == 0 { check()?; }
-        let anchor = &image.anchor;
-        let left = (columns.start(anchor.cell.col) + anchor.dx as f64 - x) * scale;
-        let top = (rows.start(anchor.cell.row) + anchor.dy as f64 - y) * scale;
-        let right = left + anchor.width.max(0.0) as f64 * scale;
-        let bottom = top + anchor.height.max(0.0) as f64 * scale;
-        if right <= 0.0 || bottom <= 0.0 || left >= width as f64 || top >= height as f64 { continue; }
-        if !opaque_encoding(&image.data) { return Ok(None); }
-        out.add(Rect::new(left, top, right, bottom), Affine::IDENTITY);
-        if out.items.is_none() { break; }
-    }
-    Ok(out.items)
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wordcraft_layout::display::Draw;
+    fn word_picture(doc: &mut wordcraft_doc::Document) -> Draw {
+        let pixels = image::RgbImage::from_pixel(2, 2, image::Rgb([20, 80, 150]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        Draw::Image { rect: wordcraft_geom::Rect::new(0.0, 0.0, 20.0, 10.0),
+            media: doc.add_media(bytes.into_inner(), "png"), crop: [0.0; 4], alpha: 1.0,
+            fx: Default::default(), alt: String::new(), decorative: false }
+    }
+    #[test] fn alpha_png_proof_is_requested_only_for_visible_unambiguous_picture_bounds() {
+        let mut doc = wordcraft_doc::Document::new();
+        let rgb = word_picture(&mut doc);
+        let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 80, 150, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let name = doc.add_media(png.into_inner(), "png");
+        let rgba = |x, crop| Draw::Image { rect: wordcraft_geom::Rect::new(x, 5.0, 10.0, 8.0),
+            media: name.clone(), crop, alpha: 1.0, fx: Default::default(), alt: String::new(), decorative: false };
+        let mut needed = Vec::new();
+        let mut out = Regions::new(100, 100);
+        word_draws(&doc, &[rgb, rgba(25.0, [0.0; 4]), rgba(200.0, [0.0; 4])], Affine::IDENTITY,
+            WordClip::Unbounded, 0, &mut 0, &mut out, &mut needed, &mut || Ok(())).unwrap();
+        assert_eq!(out.items, Some(vec![[0.0, 0.0, 0.2, 0.1], [0.25, 0.05, 0.35, 0.13]]));
+        assert_eq!(needed, [name.as_str()]);
+        let mut out = Regions::new(100, 100);
+        word_draws(&doc, &[rgba(25.0, [0.1; 4])], Affine::IDENTITY, WordClip::Unbounded,
+            0, &mut 0, &mut out, &mut Vec::new(), &mut || Ok(())).unwrap();
+        assert!(out.items.is_none());
+    }
+    #[test] fn nested_word_figures_turns_and_clips_preserve_actual_image_bounds() {
+        let mut doc = wordcraft_doc::Document::new();
+        let photo = word_picture(&mut doc);
+        let draws = [Draw::Clip {
+            rect: wordcraft_geom::Rect::new(42.0, 22.0, 6.0, 14.0),
+            items: vec![Draw::Figure { alt: String::new(), kind: None, draws: vec![Draw::Turned {
+                x: 50.0, y: 20.0, turn: wordcraft_doc::props::TextDirection::Down, items: vec![photo],
+            }] }],
+        }];
+        let mut out = Regions::new(200, 200);
+        word_draws(&doc, &draws, Affine::scale(2.0), WordClip::Unbounded, 0, &mut 0, &mut out, &mut Vec::new(), &mut || Ok(())).unwrap();
+        assert_eq!(out.items, Some(vec![[0.42, 0.22, 0.48, 0.36]]));
+    }
+    #[test] fn page_background_picture_cannot_be_reported_as_no_images() {
+        let mut doc = wordcraft_doc::Document::new();
+        let photo = word_picture(&mut doc);
+        let Draw::Image { media, .. } = photo else { unreachable!() };
+        doc.settings.page_picture = Some(wordcraft_doc::PagePicture {
+            media, fill_type: "tile".into(), ..Default::default()
+        });
+        let page = wordcraft_layout::Page { w: 100.0, h: 100.0, ..Default::default() };
+        assert!(word_view(&doc, &page, Affine::IDENTITY, 100, 100, &mut Vec::new(), &mut || Ok(())).unwrap().is_none());
+    }
+    #[test] fn fully_clipped_nested_image_proves_no_visible_image() {
+        let mut doc = wordcraft_doc::Document::new();
+        let photo = word_picture(&mut doc);
+        let draws = [Draw::Clip {
+            rect: wordcraft_geom::Rect::new(40.0, 40.0, 10.0, 10.0),
+            items: vec![Draw::Figure { alt: String::new(), kind: None, draws: vec![photo] }],
+        }];
+        let mut out = Regions::new(100, 100);
+        word_draws(&doc, &draws, Affine::IDENTITY, WordClip::Unbounded, 0, &mut 0, &mut out, &mut Vec::new(), &mut || Ok(())).unwrap();
+        assert_eq!(out.items, Some(vec![]));
+    }
+    #[test] fn mirrored_word_images_are_rectangular_but_oblique_rotations_are_unknown() {
+        let mut doc = wordcraft_doc::Document::new();
+        let photo = word_picture(&mut doc);
+        let mirrored = [Draw::Rotated { cx: 50.0, cy: 50.0,
+            spin: wordcraft_geom::Spin::new(0.0, true, false), items: vec![photo.clone()] }];
+        let mut out = Regions::new(100, 100);
+        word_draws(&doc, &mirrored, Affine::IDENTITY, WordClip::Unbounded, 0, &mut 0, &mut out, &mut Vec::new(), &mut || Ok(())).unwrap();
+        assert_eq!(out.items, Some(vec![[0.8, 0.0, 1.0, 0.1]]));
+        let rotated = [Draw::Rotated { cx: 50.0, cy: 50.0,
+            spin: wordcraft_geom::Spin::new(30.0, false, false), items: vec![photo] }];
+        let mut out = Regions::new(100, 100);
+        word_draws(&doc, &rotated, Affine::IDENTITY, WordClip::Unbounded, 0, &mut 0, &mut out, &mut Vec::new(), &mut || Ok(())).unwrap();
+        assert!(out.items.is_none(), "a rotated raster still renders, but its enclosing box is not opaque");
+    }
+    #[test] fn nested_word_images_retain_alpha_unknown_and_cancellation() {
+        let mut doc = wordcraft_doc::Document::new();
+        let mut photo = word_picture(&mut doc);
+        if let Draw::Image { alpha, .. } = &mut photo { *alpha = 0.5; }
+        let draws = [Draw::Figure { alt: String::new(), kind: None, draws: vec![photo] }];
+        let mut out = Regions::new(100, 100);
+        word_draws(&doc, &draws, Affine::IDENTITY, WordClip::Unbounded, 0, &mut 0, &mut out, &mut Vec::new(), &mut || Ok(())).unwrap();
+        assert!(out.items.is_none());
+        let error = word_draws(&doc, &draws, Affine::IDENTITY, WordClip::Unbounded, 0, &mut 0,
+            &mut Regions::new(100, 100), &mut Vec::new(), &mut || Err("cancelled".into())).unwrap_err();
+        assert_eq!(error, "cancelled");
+    }
     #[test] fn complete_bounds_clip_without_claiming_unsupported_or_overflowed_geometry() {
         let mut out = Regions::new(100, 200);
         assert_eq!(out.items.as_ref().unwrap().len(), 0);

@@ -1,0 +1,125 @@
+--- a/crates/merman-render/src/zenuml.rs
++++ b/crates/merman-render/src/zenuml.rs
+@@ -1762,20 +1762,27 @@
+         names: &HashSet<String>,
+         padding: (f64, f64),
+     ) -> (f64, f64) {
+-        let mut participant_names = names
+-            .iter()
+-            .filter(|name| self.positions.contains_key(*name))
+-            .map(String::as_str)
+-            .collect::<Vec<_>>();
+-        if participant_names.is_empty() {
++        let mut positioned = names.iter().filter_map(|name| {
++            self.positions
++                .get(name)
++                .map(|&position| (name.as_str(), position))
++        });
++        let Some(first) = positioned.next() else {
+             return (0.0, 0.0);
+-        }
+-        participant_names
+-            .sort_by(|left, right| self.position(left).total_cmp(&self.position(right)));
+-        let left_name = participant_names[0];
+-        let right_name = participant_names[participant_names.len() - 1];
+-        let left = self.position(left_name) - self.half_width(left_name);
+-        let right = self.position(right_name) + self.half_width(right_name);
++        };
++        let mut leftmost = first;
++        let mut rightmost = first;
++        // Preserve the first minimum and last maximum of the stable ordering.
++        for participant in positioned {
++            if participant.1.total_cmp(&leftmost.1).is_lt() {
++                leftmost = participant;
++            }
++            if participant.1.total_cmp(&rightmost.1).is_ge() {
++                rightmost = participant;
++            }
++        }
++        let left = leftmost.1 - self.half_width(leftmost.0);
++        let right = rightmost.1 + self.half_width(rightmost.0);
+         (
+             left,
+             (right - left + padding.0 + padding.1).max(FRAGMENT_MIN_WIDTH),
+@@ -2406,6 +2413,81 @@
+     use merman_model::presentation::RenderSemanticModel;
+ 
+     #[test]
++    fn fragment_bounds_match_the_stable_sort_endpoints() {
++        let positions = HashMap::from([
++            ("first-tie".to_owned(), -120.0),
++            ("second-tie".to_owned(), -120.0),
++            ("minus-zero".to_owned(), -0.0),
++            ("plus-zero".to_owned(), 0.0),
++            ("one".to_owned(), 350.0),
++            ("neg-nan".to_owned(), f64::from_bits(0xfff8_0000_0000_0001)),
++            ("pos-nan".to_owned(), f64::from_bits(0x7ff8_0000_0000_0001)),
++        ]);
++        let half_widths = HashMap::from([
++            ("first-tie".to_owned(), 60.0),
++            ("second-tie".to_owned(), 150.0),
++            ("minus-zero".to_owned(), 70.0),
++            ("plus-zero".to_owned(), 180.0),
++        ]);
++        let measurer = DeterministicTextMeasurer::default();
++        let label_style = TextStyle::default();
++        let builder = VerticalLayoutBuilder {
++            positions: &positions,
++            participant_half_widths: &half_widths,
++            measurer: &measurer,
++            fragment_label_style: &label_style,
++            cursor_y: ROOT_BLOCK_TOP,
++            messages: Vec::new(),
++            self_calls: Vec::new(),
++            creations: Vec::new(),
++            returns: Vec::new(),
++            max_return_bottom: 0.0,
++            occurrences: Vec::new(),
++            fragments: Vec::new(),
++            dividers: Vec::new(),
++            comments: Vec::new(),
++            creation_y: HashMap::new(),
++            active_occurrences: HashMap::new(),
++        };
++        let cases: &[&[&str]] = &[
++            &[],
++            &["missing"],
++            &["one", "missing"],
++            &["first-tie", "second-tie"],
++            &["minus-zero", "plus-zero", "missing"],
++            &["one", "neg-nan", "first-tie"],
++            &["one", "pos-nan", "first-tie"],
++            &["pos-nan", "neg-nan", "minus-zero", "plus-zero"],
++            &["first-tie", "second-tie", "one", "plus-zero"],
++        ];
++        let padding = (3.0, 11.0);
++        for case in cases {
++            let names: HashSet<String> = case.iter().map(|name| (*name).to_owned()).collect();
++            let mut ordered = names
++                .iter()
++                .filter(|name| positions.contains_key(*name))
++                .map(String::as_str)
++                .collect::<Vec<_>>();
++            ordered.sort_by(|left, right| builder.position(left).total_cmp(&builder.position(right)));
++            let expected = match ordered.first().zip(ordered.last()) {
++                Some((left_name, right_name)) => {
++                    let left = builder.position(left_name) - builder.half_width(left_name);
++                    let right = builder.position(right_name) + builder.half_width(right_name);
++                    (left, (right - left + padding.0 + padding.1).max(FRAGMENT_MIN_WIDTH))
++                }
++                None => (0.0, 0.0),
++            };
++            let actual = builder.fragment_horizontal_bounds(&names, padding);
++            if expected.0.is_nan() {
++                assert!(actual.0.is_nan(), "{case:?}");
++            } else {
++                assert_eq!(actual.0.to_bits(), expected.0.to_bits(), "{case:?}");
++            }
++            assert_eq!(actual.1.to_bits(), expected.1.to_bits(), "{case:?}");
++        }
++    }
++
++    #[test]
+     fn presentation_typography_measures_selected_fonts_and_preserves_vertical_clearance() {
+         struct RecordingMeasurer(std::sync::Mutex<Vec<(String, TextStyle)>>);
+ 

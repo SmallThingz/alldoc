@@ -8,47 +8,68 @@ data class Document(
     val warnings: List<String> = emptyList(),
     val sections: List<Section> = emptyList(),
     val markdown: MarkdownDocument? = null,
+    val reflowPictures: List<ReflowPicture> = emptyList(),
 ) {
-    fun toPlainText(): String = markdown?.exportText() ?: buildString {
-        if (truncated) appendLine("[Document excerpt: remaining content omitted.]\n")
+    fun toPlainText(): String = toPlainText(onBlock = null)
+
+    /** Reports ranges in the returned text, excluding generated separators after each block or section. */
+    internal fun toPlainText(
+        includeSectionTitles: Boolean = true,
+        onSection: ((Int, Int) -> Unit)? = null,
+        onBlock: ((Block, Int, Int) -> Unit)?,
+    ): String = markdown?.exportText() ?: buildString {
+        var contentEnd = 0
+        fun appendValue(value: String, block: Block? = null) {
+            val start = length
+            append(value)
+            contentEnd = length
+            if (block != null) onBlock?.invoke(block, start, length)
+        }
+        if (truncated) { appendValue("[Document excerpt: remaining content omitted.]"); append("\n\n") }
         sections.forEachIndexed { index, section ->
             if (index > 0) append('\n')
-            if (section.title.isNotBlank()) appendLine(section.title)
+            val start = length
+            if (includeSectionTitles && section.title.isNotBlank()) { appendValue(section.title); append('\n') }
             val sparse = section.hasSparseCells()
             var row = -1
             section.blocks.forEach { block ->
                 if (block.kind == "cell" && sparse) {
                     append("R").append(block.row.toLong() + 1).append("C").append(block.column.toLong() + 1)
-                        .append(": ").appendLine(block.text)
+                        .append(": ")
+                    appendValue(block.text, block); append('\n')
                 } else if (block.kind == "cell") {
                     if (row == block.row) append('\t') else if (row >= 0) append('\n')
-                    append(block.text)
+                    appendValue(block.text, block)
                     row = block.row
                 } else {
                     if (row >= 0) { append('\n'); row = -1 }
-                    appendLine(block.text)
+                    appendValue(block.text, block); append('\n')
                 }
             }
             if (row >= 0) append('\n')
+            onSection?.invoke(start, maxOf(start, contentEnd))
         }
-    }.trimEnd()
+        // Remove only trailing separators we added, never whitespace from the final value.
+        setLength(contentEnd)
+    }
 
-    fun toJson(): String = markdown?.toJson() ?: buildString {
-        append("{\"version\":1,\"format\":"); jsonString(format)
-        append(",\"fidelity\":"); jsonString(fidelity)
+    fun toJson(): String = markdown?.toJson(format, fidelity, continuous = format == "md" || format == TexSource.FORMAT) ?: buildString {
+        fun string(value: String) { jsonString(value) }
+        append("{\"version\":1,\"format\":"); string(format)
+        append(",\"fidelity\":"); string(fidelity)
         append(",\"truncated\":").append(truncated)
         append(",\"warnings\":[")
-        warnings.forEachIndexed { i, value -> if (i > 0) append(','); jsonString(value) }
+        warnings.forEachIndexed { i, value -> if (i > 0) append(','); string(value) }
         append("],\"sections\":[")
         sections.forEachIndexed { i, section ->
             if (i > 0) append(',')
-            append("{\"title\":"); jsonString(section.title)
-            append(",\"kind\":"); jsonString(section.kind)
+            append("{\"title\":"); string(section.title)
+            append(",\"kind\":"); string(section.kind)
             append(",\"blocks\":[")
             section.blocks.forEachIndexed { j, block ->
                 if (j > 0) append(',')
-                append("{\"kind\":"); jsonString(block.kind)
-                append(",\"text\":"); jsonString(block.text)
+                append("{\"kind\":"); string(block.kind)
+                append(",\"text\":"); string(block.text)
                 if (block.row >= 0) append(",\"row\":").append(block.row)
                 if (block.column >= 0) append(",\"column\":").append(block.column)
                 if (block.level > 0) append(",\"level\":").append(block.level)
@@ -56,23 +77,48 @@ data class Document(
             }
             append("]}")
         }
-        append("]}")
+        append(']')
+        append('}')
     }
 }
 
-data class Section(val title: String, val kind: String = "document", val blocks: List<Block> = emptyList())
-data class Block(val kind: String, val text: String, val row: Int = -1, val column: Int = -1, val level: Int = 0)
+/** Display-only original picture, anchored between ordinary semantic blocks. */
+class ReflowPicture internal constructor(val section: Int, val beforeBlock: Int, val displayWidth: Int,
+    val image: ReflowEncodedImage)
 
-internal fun StringBuilder.jsonString(value: String) {
+enum class ReflowImageKind(internal val mime: String) { PNG("image/png"), JPEG("image/jpeg") }
+
+class ReflowEncodedImage internal constructor(val kind: ReflowImageKind, val width: Int, val height: Int, internal val bytes: ByteArray)
+
+data class Section(val title: String, val kind: String = "document", val blocks: List<Block> = emptyList(),
+    val placement: OdpSlidePlacement? = null)
+
+/** Physical lengths in thousandths of a point. Block references are local to this slide. */
+data class OdpSlidePlacement(val width: Int, val height: Int, val frames: List<OdpTextFrame>, val styles: List<OdpParagraphStyle>)
+data class OdpTextFrame(val x: Int, val y: Int, val width: Int, val height: Int, val firstBlock: Int, val count: Int)
+data class OdpParagraphStyle(val size: Int, val bold: Boolean, val rgb: Int)
+data class InlineTextStyle(val start: Int, val end: Int, val bold: Boolean = false, val italic: Boolean = false)
+enum class ParagraphDirection { DEFAULT, LTR, RTL, AUTO_PER_LINE }
+enum class InlineDirection { LTR, RTL, OVERRIDE_LTR, OVERRIDE_RTL }
+data class DirectionRun(val start: Int, val end: Int, val kind: InlineDirection)
+data class BlockDirection(val base: ParagraphDirection, val runs: List<DirectionRun>)
+data class Block(val kind: String, val text: String, val row: Int = -1, val column: Int = -1,
+    val level: Int = 0, val styles: List<InlineTextStyle> = emptyList(), val direction: BlockDirection? = null,
+    val breakBeforePage: Boolean = false, val textRgb: Int? = null)
+
+internal fun StringBuilder.jsonString(value: String, escapeUnpairedSurrogates: Boolean = false) {
     append('"')
-    value.forEach { char ->
+    value.forEachIndexed { index, char ->
+        val unpaired = escapeUnpairedSurrogates &&
+            ((char.isHighSurrogate() && (index + 1 == value.length || !value[index + 1].isLowSurrogate())) ||
+                (char.isLowSurrogate() && (index == 0 || !value[index - 1].isHighSurrogate())))
         when (char) {
             '"' -> append("\\\"")
             '\\' -> append("\\\\")
             '\n' -> append("\\n")
             '\r' -> append("\\r")
             '\t' -> append("\\t")
-            else -> if (char < ' ') append("\\u").append(char.code.toString(16).padStart(4, '0')) else append(char)
+            else -> if (char < ' ' || unpaired) append("\\u").append(char.code.toString(16).padStart(4, '0')) else append(char)
         }
     }
     append('"')
@@ -95,9 +141,10 @@ private fun Section.hasSparseCells(): Boolean {
 }
 
 /** Cap UTF-16 storage without splitting a supplementary Unicode scalar. */
-internal fun String.takeScalarSafe(limit: Int): String {
+internal fun CharSequence.scalarSafePrefixEnd(limit: Int): Int {
     require(limit >= 0)
-    if (length <= limit) return this
-    val end = if (limit > 0 && this[limit - 1].isHighSurrogate() && this[limit].isLowSurrogate()) limit - 1 else limit
-    return substring(0, end)
+    if (length <= limit) return length
+    return if (limit > 0 && this[limit - 1].isHighSurrogate() && this[limit].isLowSurrogate()) limit - 1 else limit
 }
+
+internal fun String.takeScalarSafe(limit: Int): String = substring(0, scalarSafePrefixEnd(limit))

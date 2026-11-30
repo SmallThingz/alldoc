@@ -1,1 +1,25 @@
-<resources><string name="app_name">AllDoc</string></resources>
+<resources>
+    <string name="app_name">AllDoc</string>
+    <string name="action_open">Open</string>
+    <string name="action_import">Import</string>
+    <string name="action_details">Details</string>
+    <string name="action_hide_details">Hide details</string>
+    <string name="document_fonts">Document fonts</string>
+    <string name="appearance_document">This document\'s appearance</string>
+    <string name="appearance_defaults">Document defaults</string>
+    <string name="about_repository_no_browser">No browser available. Select GitHub to try again.</string>
+    <string name="about_repository_open_failed">Could not open GitHub. Select GitHub to try again.</string>
+    <string name="markdown_draft_updated">Updated %1$s, %2$s</string>
+    <plurals name="font_file_count">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+    <plurals name="font_face_count">
+        <item quantity="one">%1$d face</item>
+        <item quantity="other">%1$d faces</item>
+    </plurals>
+    <string name="reader_page_position">Page %1$d of %2$d</string>
+    <string name="reader_zoom_heading">Zoom</string>
+    <string name="reader_view_action">View</string>
+    <string name="reader_copying">Copying…</string>
+</resources>

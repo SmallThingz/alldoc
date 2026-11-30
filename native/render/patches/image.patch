@@ -1,0 +1,100 @@
+--- a/image/src/io/image_reader_type.rs
++++ b/image/src/io/image_reader_type.rs
+@@ -216,7 +216,11 @@
+     }
+ 
+     /// Convert the reader into a decoder.
+-    pub fn into_decoder(mut self) -> ImageResult<impl ImageDecoder + 'a> {
++    pub fn into_decoder(self) -> ImageResult<impl ImageDecoder + 'a> {
++        self.into_boxed_decoder()
++    }
++
++    fn into_boxed_decoder(mut self) -> ImageResult<Box<dyn ImageDecoder + 'a>> {
+         let mut decoder =
+             Self::make_decoder(self.require_format()?, self.inner, self.limits.clone())?;
+         decoder.set_limits(self.limits)?;
+@@ -311,15 +315,9 @@
+     pub fn decode(mut self) -> ImageResult<DynamicImage> {
+         let format = self.require_format()?;
+ 
+-        let mut limits = self.limits;
+-        let mut decoder = Self::make_decoder(format, self.inner, limits.clone())?;
+-
+-        // Check that we do not allocate a bigger buffer than we are allowed to
+-        // FIXME: should this rather go in `DynamicImage::from_decoder` somehow?
+-        limits.reserve(decoder.total_bytes())?;
+-        decoder.set_limits(limits)?;
+-
+-        DynamicImage::from_decoder(decoder)
++        let limits = self.limits;
++        let decoder = Self::make_decoder(format, self.inner, limits.clone())?;
++        DynamicImage::from_boxed_decoder_with_limits(decoder, limits)
+     }
+ 
+     fn require_format(&mut self) -> ImageResult<Format> {
+@@ -332,6 +330,26 @@
+     }
+ }
+ 
++impl<'a> ImageReader<Cursor<&'a [u8]>> {
++    /// Construct the decoder with this slice reader's format and limits.
++    #[inline(never)]
++    pub fn into_slice_decoder(self) -> ImageResult<Box<dyn ImageDecoder + 'a>> {
++        self.into_boxed_decoder()
++    }
++
++    /// Read dimensions without decoding the pixel buffer.
++    #[inline(never)]
++    pub fn slice_dimensions(self) -> ImageResult<(u32, u32)> {
++        self.into_slice_decoder().map(|decoder| decoder.dimensions())
++    }
++
++    /// Decode using the same allocation reservation and limits as `decode`.
++    #[inline(never)]
++    pub fn decode_slice(self) -> ImageResult<DynamicImage> {
++        self.decode()
++    }
++}
++
+ impl ImageReader<BufReader<File>> {
+     /// Open a file to read, format will be guessed from path.
+     ///
+--- a/image/src/images/dynimage.rs
++++ b/image/src/images/dynimage.rs
+@@ -244,6 +244,17 @@
+         decoder_to_image(decoder)
+     }
+ 
++    /// Decode an existing decoder, charging its output buffer against the supplied limits.
++    #[inline(never)]
++    pub fn from_boxed_decoder_with_limits(
++        mut decoder: Box<dyn ImageDecoder + '_>,
++        mut limits: crate::Limits,
++    ) -> ImageResult<Self> {
++        limits.reserve(decoder.total_bytes())?;
++        decoder.set_limits(limits)?;
++        Self::from_decoder(decoder)
++    }
++
+     /// Encodes a dynamic image into a buffer.
+     ///
+     /// **WARNING**: Conversion between RGB and Luma is not aware of the color space and always
+@@ -1676,7 +1687,7 @@
+ pub fn load_from_memory(buffer: &[u8]) -> ImageResult<DynamicImage> {
+     ImageReader::new(io::Cursor::new(buffer))
+         .with_guessed_format()?
+-        .decode()
++        .decode_slice()
+ }
+ 
+ /// Create a new image from a byte slice
+@@ -1695,8 +1706,7 @@
+     //
+     // However the type inference break of this is apparently quite large in the ecosystem so for
+     // now they are unfortunately not. See https://github.com/image-rs/image/issues/2585.
+-    let b = io::Cursor::new(buf);
+-    free_functions::load(b, format)
++    ImageReader::with_format(io::Cursor::new(buf), format).decode_slice()
+ }
+ 
+ #[cfg(test)]

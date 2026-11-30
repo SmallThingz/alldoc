@@ -1,0 +1,8 @@
+<resources>
+    <style name="AllDocMarkdownHistoryTheme" parent="">
+        <item name="android:editTextStyle">@style/AllDocMarkdownHistoryEditText</item>
+    </style>
+    <style name="AllDocMarkdownHistoryEditText" parent="android:style/Widget.Material.Light.EditText">
+        <item name="android:allowUndo">false</item>
+    </style>
+</resources>

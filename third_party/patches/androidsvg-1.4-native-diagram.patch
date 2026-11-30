@@ -1,0 +1,1827 @@
+--- a/com/caverock/androidsvg/CSSParser.java
++++ b/com/caverock/androidsvg/CSSParser.java
+@@ -51,6 +51,9 @@
+    private Source     source = null;    // Where these rules came from (Parser or RenderOptions)
+ 
+    private boolean  inMediaRule = false;
++   // Per parser, sticky across nested calls (including imports). Only the document
++   // stylesheet reader asks for this result. Existing partial rule sets still render.
++   boolean  completeSimpleSheet = true;
+ 
+ 
+    @SuppressWarnings("unused")
+@@ -400,7 +403,9 @@
+       CSSTextScanner  scan = new CSSTextScanner(sheet);
+       scan.skipWhitespace();
+ 
+-      return parseRuleset(scan);
++      Ruleset rules = parseRuleset(scan);
++      completeSimpleSheet &= scan.empty() && !rules.isEmpty();
++      return rules;
+    }
+ 
+ 
+@@ -1210,12 +1215,13 @@
+       {
+          while (!scan.empty())
+          {
+-            if (scan.consume("<!--"))
++            if (scan.consume("<!--") || scan.consume("-->")) {
++               completeSimpleSheet = false;
+                continue;
+-            if (scan.consume("-->"))
+-               continue;
++            }
+ 
+             if (scan.consume('@')) {
++               completeSimpleSheet = false;
+                parseAtRule(ruleset, scan);
+                continue;
+             }
+@@ -1223,11 +1229,13 @@
+                continue;
+ 
+             // Nothing recognisable found. Could be end of rule set. Return.
++            completeSimpleSheet = false;
+             break;
+          }
+       }
+       catch (CSSParseException e)
+       {
++         completeSimpleSheet = false;
+          Log.e(TAG, "CSS parser terminated early due to error: " + e.getMessage());
+          if (LibConfig.DEBUG)
+             Log.e(TAG,"Stacktrace:", e);
+@@ -1274,19 +1282,23 @@
+             throw new CSSParseException("Expected property value");
+          // Check for !important flag.
+          scan.skipWhitespace();
+-         if (scan.consume('!')) {
++         boolean important = scan.consume('!');
++         if (important) {
+             scan.skipWhitespace();
+-            if (!scan.consume("important")) {
++            String priority = scan.nextIdentifier();
++            if (!"important".equalsIgnoreCase(priority)) {
+                throw new CSSParseException("Malformed rule set: found unexpected '!'");
+             }
+-            // We don't do anything with these. We just ignore them. TODO
+             scan.skipWhitespace();
+          }
+          scan.consume(';');
+-         // TODO: support CSS only values such as "inherit"
+-         SVGParser.processStyleProperty(ruleStyle, propertyName, propertyValue);
++         SVGParser.processCssDeclaration(ruleStyle, propertyName, propertyValue, important);
+          scan.skipWhitespace();
+-         if (scan.empty() || scan.consume('}'))
++         if (scan.empty()) {
++            completeSimpleSheet = false;  // The final declaration block was never closed.
++            break;
++         }
++         if (scan.consume('}'))
+             break;
+       }
+       return ruleStyle;
+@@ -1472,6 +1484,10 @@
+                   if (!obj.classNames.contains(attr.value))
+                      return false;
+                   break;
++               case "data-look":
++                  if (attr.operation != AttribOp.EQUALS || !attr.value.equals(obj.dataLook))
++                     return false;
++                  break;
+                default:
+                   // Other attribute simpleSelectors not yet supported
+                   return false;
+--- a/com/caverock/androidsvg/SVG.java
++++ b/com/caverock/androidsvg/SVG.java
+@@ -14,6 +14,7 @@
+    limitations under the License.
+ */
+ 
++// AllDoc modification: SVG2 auto-start-reverse marker support.
+ package com.caverock.androidsvg;
+ 
+ import android.content.Context;
+@@ -86,6 +87,7 @@
+ 
+    // Resolver
+    private static SVGExternalFileResolver  externalFileResolver = null;
++   private SVGExternalFileResolver documentFontResolver;
+ 
+    // Parser configuration
+    private static boolean  enableInternalEntities = true;
+@@ -102,6 +104,18 @@
+ 
+    // CSS rules
+    private Ruleset  cssRules = new Ruleset();
++   private int documentStyleSources;  // 0 before a sheet, 1 for one embedded style, 2 otherwise.
++   private boolean documentStyleReadCompletely;
++   boolean hasInlineMultiplyGroup;
++
++   boolean needsBlendIsolation() {
++      if (hasInlineMultiplyGroup) return true;
++      if (hasCSSRules()) {
++         for (CSSParser.Rule rule : getCSSRules())
++            if (Boolean.TRUE.equals(rule.style.multiplyBlend)) return true;
++      }
++      return false;
++   }
+ 
+    // Map from id attribute to element
+    private Map<String, SvgElementBase> idToElementMap = new HashMap<>();
+@@ -306,6 +320,26 @@
+ 
+ 
+    /**
++    * Bind a font-only resolver to this document. It is captured once at the start
++    * of each render and is consulted before built-in generic font families.
++    * Image, stylesheet and format resolution are not redirected through it.
++    *
++    * The caller owns the immutable font snapshot and must retain its resources
++    * until all renders using this document finish. Null restores legacy font
++    * resolution; this method does not close or otherwise own the resolver.
++    */
++   public void setDocumentFontResolver(SVGExternalFileResolver resolver)
++   {
++      documentFontResolver = resolver;
++   }
++
++   SVGExternalFileResolver getDocumentFontResolver()
++   {
++      return documentFontResolver;
++   }
++
++
++   /**
+     * Set the DPI (dots-per-inch) value to use when rendering.  The DPI setting is used in the
+     * conversion of "physical" units - such an "pt" or "cm" - to pixel values.  The default DPI is 96.
+     * <p>
+@@ -528,6 +562,94 @@
+    @SuppressWarnings({"WeakerAccess", "unused"})
+    public void  renderToCanvas(Canvas canvas, RenderOptions renderOptions)
+    {
++      renderToCanvas(canvas, renderOptions, null, null);
++   }
++
++   /** One trusted stock Treemap draw may change explicit leaf strokes in its private tree. */
++   public interface StockTreemapStroke
++   {
++      int replace(int sourceColour);
++   }
++
++   public void replaceStockTreemapLeafStrokes(Runnable check, StockTreemapStroke replacement)
++   {
++      if (rootElement == null || !"treemap".equals(rootElement.id)) return;
++      Group container = null;
++      for (SvgObject node : rootElement.getChildren()) {
++         if (node instanceof Group) {
++            Group group = (Group) node;
++            if (group.classNames != null && group.classNames.contains("treemapContainer")) {
++               if (container != null) return;
++               container = group;
++            }
++         }
++      }
++      if (container == null) return;
++      for (SvgObject node : container.getChildren()) {
++         check.run();
++         if (!isStockTreemapLeafGroup(node)) continue;
++         Rect leaf = stockTreemapLeaf((Group) node);
++         if (leaf == null) return;
++         Style paint = leaf.baseStyle;
++         if (leaf.classNames == null || !leaf.classNames.contains("treemapLeaf") || leaf.style != null ||
++             paint == null || !(paint.stroke instanceof Colour) || !(paint.fill instanceof Colour) ||
++             paint.fillOpacity == null || paint.fillOpacity != .3f || paint.strokeOpacity != null && paint.strokeOpacity != 1f) return;
++         int source = ((Colour) paint.stroke).colour;
++         if ((source >>> 24) != 255 || ((Colour) paint.fill).colour != source) return;
++      }
++      for (SvgObject node : container.getChildren()) {
++         check.run();
++         if (!isStockTreemapLeafGroup(node)) continue;
++         Rect leaf = stockTreemapLeaf((Group) node);
++         int source = ((Colour) leaf.baseStyle.stroke).colour;
++         int corrected = replacement.replace(source);
++         if ((corrected >>> 24) == 255 && corrected != source) leaf.baseStyle.stroke = new Colour(corrected);
++      }
++   }
++
++   private static boolean isStockTreemapLeafGroup(SvgObject node)
++   {
++      return node instanceof Group && ((Group) node).classNames != null &&
++         ((Group) node).classNames.contains("treemapLeafGroup");
++   }
++
++   private static Rect stockTreemapLeaf(Group group)
++   {
++      if (group.getChildren().isEmpty() || !(group.getChildren().get(0) instanceof Rect)) return null;
++      return (Rect) group.getChildren().get(0);
++   }
++
++   /** Reports a nested label viewport local-to-device transform and hard device clip during this selected raster. */
++   public interface LabelClipProbe
++   {
++      void inspect(String owner, android.graphics.Matrix localToDevice, android.graphics.Rect deviceClip);
++      void reject();
++   }
++
++   /** One selected software draw records both prepared formula clips and later node shadows. */
++   public void renderToCanvasCheckingMathLabels(Canvas canvas, ClassShadowProbe shadows, LabelClipProbe clips)
++   {
++      renderToCanvas(canvas, null, shadows, clips);
++   }
++
++   public void renderToCanvasCheckingLabelClips(Canvas canvas, LabelClipProbe probe)
++   {
++      renderToCanvas(canvas, null, null, probe);
++   }
++
++   /** Called synchronously during a selected software raster. The alpha bitmap is borrowed only for this call. */
++   public interface ClassShadowProbe
++   {
++      void inspect(String nodeId, android.graphics.Bitmap alpha, android.graphics.Matrix bitmapToDevice);
++   }
++
++   public void renderToCanvasCheckingClassShadows(Canvas canvas, ClassShadowProbe probe)
++   {
++      renderToCanvas(canvas, null, probe, null);
++   }
++
++   private void renderToCanvas(Canvas canvas, RenderOptions renderOptions, ClassShadowProbe probe, LabelClipProbe clip)
++   {
+       if (renderOptions == null)
+          renderOptions = new RenderOptions();
+ 
+@@ -536,6 +658,8 @@
+       }
+ 
+       SVGAndroidRenderer  renderer = new SVGAndroidRenderer(canvas, this.renderDPI);
++      if (probe != null) renderer.setClassShadowProbe(canvas, probe);
++      if (clip != null) renderer.setLabelClipProbe(canvas, clip);
+ 
+       renderer.renderDocument(this, renderOptions);
+    }
+@@ -998,6 +1122,25 @@
+    //===============================================================================
+    // CSS support methods
+ 
++
++   void  noteDocumentStyleSource(boolean embedded)
++   {
++      documentStyleSources = (embedded && documentStyleSources == 0) ? 1 : 2;
++   }
++
++   void  addDocumentCSSRules(Ruleset ruleset, boolean complete)
++   {
++      addCSSRules(ruleset);
++      documentStyleReadCompletely = complete;
++   }
++
++   /** Whether the source document supplied exactly one embedded style element and its
++    * nonempty stylesheet was read to the end as closed ordinary rule blocks. This is a
++    * parser result; unsupported properties and selector matching are separate matters. */
++   public boolean  hasCompleteSimpleDocumentStyleSheet()
++   {
++      return documentStyleSources == 1 && documentStyleReadCompletely;
++   }
+ 
+    void  addCSSRules(Ruleset ruleset)
+    {
+@@ -1116,6 +1259,8 @@
+    static final long SPECIFIED_DIRECTION             = (1L<<36);
+    static final long SPECIFIED_IMAGE_RENDERING       = (1L<<37);
+ 
++   static final long SPECIFIED_FILTER = (1L<<38);
++
+    private static final long SPECIFIED_ALL = 0xffffffff;
+ 
+    /*
+@@ -1174,6 +1319,11 @@
+       FillRule   clipRule;
+ 
+       String     mask;
++      String     filter;
++      DropShadow cssShadow;
++      Boolean multiplyBlend;
++      Float cssBrightness;
++      RectRadius cssRx, cssRy;
+ 
+       SvgPaint   solidColor;
+       Float      solidOpacity;
+@@ -1291,6 +1441,7 @@
+          def.clipPath = null;
+          def.clipRule = FillRule.NonZero;
+          def.mask = null;
++         def.filter = null;
+          def.solidColor = null;
+          def.solidOpacity = 1f;
+          def.viewportFill = null;
+@@ -1313,6 +1464,10 @@
+          this.stopColor = Colour.BLACK;
+          this.stopOpacity = 1f;
+          this.mask = null;
++         this.filter = null;
++         this.cssShadow = null;
++         this.multiplyBlend = null;
++         this.cssBrightness = null;
+          this.solidColor = null;
+          this.solidOpacity = 1f;
+          this.viewportFill = null;
+@@ -1570,6 +1725,7 @@
+    static abstract class SvgElementBase extends SvgObject
+    {
+       String        id = null;
++      String        dataLook;
+       Boolean       spacePreserve = null;
+       Style         baseStyle = null;   // style defined by explicit style attributes in the element (eg. fill="black")
+       Style         style = null;       // style expressed in a 'style' attribute (eg. style="fill:black")
+@@ -1975,6 +2131,7 @@
+       Length   markerWidth;
+       Length   markerHeight;
+       Float    orient;
++      boolean  orientAutoStartReverse;
+ 
+       @Override
+       String  getNodeName() { return "marker"; }
+@@ -2096,6 +2253,39 @@
+       String  getNodeName() { return NODE_NAME; }
+    }
+ 
++
++   static class Filter extends SvgConditionalContainer implements NotDirectlyRendered
++   {
++      boolean filterUnitsAreUser = false;
++      Length x, y, width, height;
++      DropShadow shadow;
++      @Override String getNodeName() { return "filter"; }
++   }
++
++   static final class RectRadius
++   {
++      final Length length; // Null means auto, or explicit inherit.
++      final boolean inherit, important;
++
++      RectRadius(Length length, boolean inherit, boolean important)
++      {
++         this.length = length;
++         this.inherit = inherit;
++         this.important = important;
++      }
++
++      static RectRadius cascade(RectRadius previous, RectRadius next)
++      {
++         return next == null || previous != null && previous.important && !next.important ? previous : next;
++      }
++   }
++
++   static class DropShadow
++   {
++      float dx = 2f, dy = 2f, sigma;
++      Colour floodColor = Colour.BLACK;
++      float floodOpacity = 1f;
++   }
+ 
+    static class Mask extends SvgConditionalContainer implements NotDirectlyRendered
+    {
+--- a/com/caverock/androidsvg/SVGAndroidRenderer.java
++++ b/com/caverock/androidsvg/SVGAndroidRenderer.java
+@@ -14,12 +68,14 @@
+    limitations under the License.
+ */
+ 
++// AllDoc modification: SVG2 auto-start-reverse marker support.
+ package com.caverock.androidsvg;
+ 
+ 
+ import android.annotation.TargetApi;
+ import android.graphics.Bitmap;
+ import android.graphics.BitmapFactory;
++import android.graphics.BlurMaskFilter;
+ import android.graphics.Canvas;
+ import android.graphics.ColorMatrix;
+ import android.graphics.ColorMatrixColorFilter;
+@@ -29,6 +85,7 @@
+ import android.graphics.Paint;
+ import android.graphics.Path;
+ import android.graphics.PathMeasure;
++import android.graphics.Picture;
+ import android.graphics.PorterDuff;
+ import android.graphics.PorterDuffXfermode;
+ import android.graphics.RadialGradient;
+@@ -91,6 +148,65 @@
+    private static final String  TAG = "SVGAndroidRenderer";
+ 
+    private Canvas   canvas;
++   private Canvas probeDestination;
++   private SVG.ClassShadowProbe classShadowProbe;
++   private SVG.LabelClipProbe labelClipProbe;
++
++   void setLabelClipProbe(Canvas destination, SVG.LabelClipProbe probe)
++   {
++      probeDestination = destination;
++      labelClipProbe = probe;
++   }
++
++   private void complexLabelClip()
++   {
++      if (classShadowProbe == null) labelClipProbe.reject();
++      else state.complexLabelClip = true;
++   }
++
++   private static SVG.Group soleParent(SVG.SvgObject child)
++   {
++      if (!(child.parent instanceof SVG.Group)) return null;
++      SVG.Group parent = (SVG.Group)child.parent;
++      return parent.getChildren().size() == 1 && parent.getChildren().get(0) == child ? parent : null;
++   }
++
++   private void checkLabelClip(SVG.Svg obj, boolean compositing)
++   {
++      if (obj == document.getRootElement()) return;
++      String id;
++      if (classShadowProbe != null) {
++         SVG.Group line = soleParent(obj);
++         SVG.Group projection = line == null ? null : soleParent(line);
++         SVG.Group definition = projection == null ? null : soleParent(projection);
++         // Plain fallback SVG labels share the renderer, but only math definitions have this spine.
++         if (definition == null || definition.id == null || !definition.id.startsWith("merman-prepared-math-")) return;
++         id = definition.id;
++      } else id = obj.parent instanceof SVG.Group ? ((SVG.Group)obj.parent).id : null;
++      if (state.complexLabelClip || canvas != probeDestination || canvas.isHardwareAccelerated()
++          || compositing || state.style.overflow || state.style.clip != null || state.style.clipPath != null) {
++         labelClipProbe.reject(); return;
++      }
++      if (id == null) { labelClipProbe.reject(); return; }
++      Matrix actual = new Matrix(canvas.getMatrix());
++      android.graphics.Rect clip = new android.graphics.Rect();
++      int save = canvas.save();
++      try {
++         canvas.setMatrix(null);
++         if (!canvas.getClipBounds(clip)) { labelClipProbe.reject(); return; }
++      } finally { canvas.restoreToCount(save); }
++      labelClipProbe.inspect(id, actual, clip);
++   }
++
++
++   void setClassShadowProbe(Canvas destination, SVG.ClassShadowProbe probe)
++   {
++      probeDestination = destination;
++      classShadowProbe = probe;
++   }
++   private SVGExternalFileResolver documentFontResolver;
++   private final Stack<ShadowCapture> shadowCaptures = new Stack<>();
++   private boolean recordingLegacyMultiply;
+    private float    dpi;    // dots per inch. Needed for accurate conversion of length values that have real world units, such as "cm".
+ 
+    // Renderer state
+@@ -120,6 +236,7 @@
+    private class RendererState
+    {
+       Style    style;
++      boolean complexLabelClip;
+       boolean  hasFill;
+       boolean  hasStroke;
+       Paint    fillPaint;
+@@ -127,6 +244,8 @@
+       SVG.Box  viewPort;
+       SVG.Box  viewBox;
+       boolean  spacePreserve;
++      ShadowCapture shadowCapture;
++      Length rectRx, rectRy;
+ 
+       RendererState()
+       {
+@@ -151,6 +270,7 @@
+ 
+       RendererState(RendererState copy)
+       {
++         complexLabelClip = copy.complexLabelClip;
+          hasFill = copy.hasFill;
+          hasStroke = copy.hasStroke;
+          fillPaint = new Paint(copy.fillPaint);
+@@ -160,6 +280,8 @@
+          if (copy.viewBox != null)
+             viewBox = new Box(copy.viewBox);
+          spacePreserve = copy.spacePreserve;
++         rectRx = copy.rectRx;
++         rectRy = copy.rectRy;
+          try
+          {
+             style = (Style) copy.style.clone();
+@@ -252,6 +374,7 @@
+          throw new NullPointerException("renderOptions shouldn't be null");  // Sanity check. Should never happen
+ 
+       this.document = document;
++      this.documentFontResolver = document.getDocumentFontResolver();
+ 
+       SVG.Svg  rootObj = document.getRootElement();
+ 
+@@ -310,7 +433,21 @@
+          viewPort.height = rootObj.height.floatValue(this, viewPort.height);
+ 
+       // Render the document
+-      render(rootObj, viewPort, viewBox, preserveAspectRatio);
++      try {
++         if (document.needsBlendIsolation()) {
++            if (labelClipProbe != null) complexLabelClip();
++            // CSS blending within an SVG uses an initially transparent document backdrop.
++            Canvas destination = canvas;
++            int save = destination.saveLayer(null, null);
++            try { render(rootObj, viewPort, viewBox, preserveAspectRatio); }
++            finally { destination.restoreToCount(save); }
++         } else {
++            render(rootObj, viewPort, viewBox, preserveAspectRatio);
++         }
++      } catch (RuntimeException | Error failure) {
++         abortShadowCaptures(failure);
++         throw failure;
++      }
+ 
+       // Restore state
+       statePop();
+@@ -433,6 +570,7 @@
+       boolean  isRootSVG = (obj.parent == null);
+       state.style.resetNonInheritingProperties(isRootSVG);
+ 
++      SVG.RectRadius rx = null, ry = null;
+       // Apply the styles defined by style attributes on the element
+       if (obj.baseStyle != null)
+          updateStyle(state, obj.baseStyle);
+@@ -444,13 +582,23 @@
+          {
+             if (CSSParser.ruleMatch(this.ruleMatchContext, rule.selector, obj)) {
+                updateStyle(state, rule.style);
++               rx = SVG.RectRadius.cascade(rx, rule.style.cssRx);
++               ry = SVG.RectRadius.cascade(ry, rule.style.cssRy);
+             }
+          }
+       }
+ 
+-      // Apply the styles defined by the 'style' attribute. They have the highest precedence.
+-      if (obj.style != null)
++      // Inline paint keeps its existing precedence. Rect radii also honor CSS priority.
++      if (obj.style != null) {
+          updateStyle(state, obj.style);
++         rx = SVG.RectRadius.cascade(rx, obj.style.cssRx);
++         ry = SVG.RectRadius.cascade(ry, obj.style.cssRy);
++      }
++      SVG.Rect rect = obj instanceof SVG.Rect ? (SVG.Rect) obj : null;
++      // A radius is non-inheriting by default. A specified inherit uses the parent
++      // length, which is still on this copy of the render state.
++      if (rx == null || !rx.inherit) state.rectRx = rx != null ? rx.length : rect != null ? rect.rx : null;
++      if (ry == null || !ry.inherit) state.rectRy = ry != null ? ry.length : rect != null ? rect.ry : null;
+    }
+ 
+ 
+@@ -619,6 +767,8 @@
+ 
+       boolean  compositing = pushLayer();
+ 
++      if (labelClipProbe != null) checkLabelClip(obj, compositing);
++
+       // Action the viewport-fill property (if set)
+       viewportFill();
+ 
+@@ -663,14 +813,80 @@
+ 
+       checkForClipPath(obj);
+ 
+-      boolean  compositing = pushLayer();
+-
++      if (!Boolean.TRUE.equals(state.style.multiplyBlend)) {
++         renderGroupContents(obj);
++      } else if (Build.VERSION.SDK_INT >= 29) {
++         renderMultiplyGroup(obj);
++      } else {
++         renderLegacyMultiplyGroup(obj);
++      }
++      updateParentBoundingBox(obj);
++   }
++
++   private void renderGroupContents(SVG.Group obj)
++   {
++      boolean compositing = pushLayer();
+       renderChildren(obj, true);
+-
+-      if (compositing)
+-         popLayer(obj);
+-
+-      updateParentBoundingBox(obj);
++      if (compositing) popLayer(obj);
++   }
++
++   @TargetApi(29)
++   private void renderMultiplyGroup(SVG.Group obj)
++   {
++      Paint paint = new Paint();
++      paint.setBlendMode(android.graphics.BlendMode.MULTIPLY);
++      Canvas destination = canvas;
++      int save = destination.saveLayer(null, paint);
++      try { renderGroupContents(obj); }
++      finally { destination.restoreToCount(save); }
++   }
++
++   @SuppressWarnings("deprecation")
++   private void renderLegacyMultiplyGroup(SVG.Group obj)
++   {
++      if (recordingLegacyMultiply)
++         throw new UnsupportedOperationException("Nested group multiply requires Android 10 or later");
++      Canvas destination = canvas;
++      Picture source = new Picture();
++      Canvas recording = source.beginRecording(destination.getWidth(), destination.getHeight());
++      recordingLegacyMultiply = true;
++      try {
++         recording.setMatrix(destination.getMatrix());
++         canvas = recording;
++         renderGroupContents(obj);
++      } catch (RuntimeException | Error failure) {
++         try { source.endRecording(); } catch (RuntimeException | Error cleanup) {
++            if (failure != cleanup) failure.addSuppressed(cleanup);
++         }
++         throw failure;
++      } finally {
++         canvas = destination;
++         recordingLegacyMultiply = false;
++      }
++      source.endRecording();
++      int save = destination.save();
++      try {
++         destination.setMatrix(null);
++         // The opaque white matte M = (1-As)+S modulates D without changing Ad.
++         // The second pass adds (1-Ad)*S and produces the usual source-over alpha.
++         replayMultiplyPass(destination, source, PorterDuff.Mode.MULTIPLY);
++         replayMultiplyPass(destination, source, PorterDuff.Mode.DST_OVER);
++      } finally {
++         destination.restoreToCount(save);
++      }
++   }
++
++   private static void replayMultiplyPass(Canvas destination, Picture source, PorterDuff.Mode mode)
++   {
++      Paint paint = new Paint();
++      paint.setXfermode(new PorterDuffXfermode(mode));
++      int save = destination.saveLayer(null, paint);
++      try {
++         if (mode == PorterDuff.Mode.MULTIPLY) destination.drawColor(0xffffffff);
++         destination.drawPicture(source);
++      } finally {
++         destination.restoreToCount(save);
++      }
+    }
+ 
+ 
+@@ -727,13 +943,54 @@
+    {
+       if (!requiresCompositing())
+          return false;
++      if (labelClipProbe != null) complexLabelClip();
++
++      SVG.Filter filter = null;
++      if (state.style.filter != null) {
++         SvgObject reference = document.resolveIRI(state.style.filter);
++         if (!(reference instanceof SVG.Filter) || ((SVG.Filter) reference).shadow == null)
++            throw new IllegalArgumentException("Unsupported SVG filter reference");
++         filter = (SVG.Filter) reference;
++      }
+ 
+       // Custom version of statePush() that also saves the layer
+-      canvas.saveLayerAlpha(null, clamp255(state.style.opacity), Canvas.ALL_SAVE_FLAG);
++      Float brightness = state.style.cssBrightness;
++      int alpha = clamp255(state.style.opacity);
++      if (brightness == null || brightness == 1f) {
++         canvas.saveLayerAlpha(null, alpha, Canvas.ALL_SAVE_FLAG);
++      } else {
++         Paint layer = new Paint();
++         layer.setAlpha(alpha);
++         // Filter the layer's composed sRGB color, leaving its alpha unchanged.
++         layer.setColorFilter(new ColorMatrixColorFilter(new float[] {
++            brightness, 0, 0, 0, 0,
++            0, brightness, 0, 0, 0,
++            0, 0, brightness, 0, 0,
++            0, 0, 0, 1, 0
++         }));
++         canvas.saveLayer(null, layer, Canvas.ALL_SAVE_FLAG);
++      }
+ 
+       // Save style state
+       stateStack.push(state);
+       state = new RendererState(state);
++
++      if (filter != null || state.style.cssShadow != null) {
++         if (state.style.cssShadow != null && state.style.cssShadow.sigma > 0 &&
++             (recordingLegacyMultiply || !shadowCaptures.empty() || canvas.isHardwareAccelerated()))
++            throw new IllegalArgumentException("CSS shadow requires a software raster without a filtered ancestor");
++         ShadowCapture capture = new ShadowCapture(canvas, filter, state.style.cssShadow);
++         try {
++            shadowCaptures.push(capture);
++         } catch (RuntimeException | Error failure) {
++            try { capture.end(); } catch (RuntimeException | Error cleanup) {
++               if (cleanup != failure) failure.addSuppressed(cleanup);
++            }
++            throw failure;
++         }
++         state.shadowCapture = capture;
++         canvas = capture.recording;
++      }
+ 
+       if (state.style.mask != null) {
+          SVG.SvgObject  ref = document.resolveIRI(state.style.mask);
+@@ -765,6 +1022,9 @@
+     */
+    private void  popLayer(SvgElement obj, Box originalObjBBox)
+    {
++      if (state.shadowCapture != null)
++         finishShadowCapture(state.shadowCapture, obj, originalObjBBox);
++
+       // If this is masked content, apply the mask now
+       if (state.style.mask != null) {
+          // The masked content has been drawn, now we have to composite it with our mask layer.
+@@ -813,10 +1073,279 @@
+    }
+ 
+ 
++
++   // Record SourceGraphic once, then tint its composited alpha. Tinting individual
++   // children would produce a different shadow where translucent children overlap.
++   private static final class ShadowCapture
++   {
++      final Canvas destination;
++      final Canvas recording;
++      final Picture picture = new Picture();
++      final SVG.Filter filter;
++      final SVG.DropShadow shadow;
++      final float offsetX, offsetY, sigma, maskScaleX, maskScaleY;
++      final int left, top;
++      boolean ended;
++
++      ShadowCapture(Canvas destination, SVG.Filter filter, SVG.DropShadow cssShadow)
++      {
++         this.destination = destination;
++         this.filter = filter;
++         this.shadow = filter == null ? cssShadow : filter.shadow;
++         Matrix matrix = destination.getMatrix();
++         float[] spread = cssShadow == null || shadow.sigma == 0 ? null : deviceSpread(matrix, shadow.sigma);
++         float maxSpread = spread == null ? 0 : Math.max(spread[0], spread[1]);
++         // Supersample small positive sigmas instead of turning them into sharp shadows.
++         sigma = spread == null ? 0 : Math.max(1, maxSpread);
++         maskScaleX = spread == null ? 1 : sigma / spread[0];
++         maskScaleY = spread == null ? 1 : sigma / spread[1];
++         float[] delta = {shadow.dx, shadow.dy};
++         matrix.mapVectors(delta);
++         offsetX = delta[0];
++         offsetY = delta[1];
++         // Include source just outside the output surface when its shadow enters it.
++         double halo = Math.ceil(3 * maxSpread);
++         double x = Math.floor(Math.min(0, -offsetX) - halo);
++         double y = Math.floor(Math.min(0, -offsetY) - halo);
++         double width = Math.ceil(destination.getWidth() + Math.abs(offsetX) + 2 * halo);
++         double height = Math.ceil(destination.getHeight() + Math.abs(offsetY) + 2 * halo);
++         if (!Float.isFinite(offsetX) || !Float.isFinite(offsetY) ||
++             x < Integer.MIN_VALUE || y < Integer.MIN_VALUE ||
++             width <= 0 || height <= 0 || width > Integer.MAX_VALUE || height > Integer.MAX_VALUE)
++            throw new IllegalArgumentException("SVG shadow coordinates exceed the rendering bounds");
++         if (cssShadow != null && (Math.abs(offsetX) > 128 || Math.abs(offsetY) > 128 ||
++             (Math.ceil(width * maskScaleX) + 2 * Math.ceil(3 * sigma)) *
++             (Math.ceil(height * maskScaleY) + 2 * Math.ceil(3 * sigma)) > 10_000_000))
++            throw new IllegalArgumentException("CSS shadow exceeds the rendering bounds");
++         left = (int) x;
++         top = (int) y;
++         Canvas target = picture.beginRecording((int) width, (int) height);
++         try {
++            matrix.postTranslate(-left, -top);
++            target.setMatrix(matrix);
++         } catch (RuntimeException | Error failure) {
++            try { end(); } catch (RuntimeException | Error cleanup) {
++               if (cleanup != failure) failure.addSuppressed(cleanup);
++            }
++            throw failure;
++         }
++         recording = target;
++      }
++
++      private static float[] deviceSpread(Matrix matrix, float sigma)
++      {
++         // The raster uses axis-aligned sampling. Independent axis scales also cover
++         // detail tiles, whose rounded dimensions can differ slightly in X and Y.
++         float[] basis = {1, 0, 0, 1};
++         matrix.mapVectors(basis);
++         double x = Math.hypot(basis[0], basis[2]);
++         double y = Math.hypot(basis[1], basis[3]);
++         double covariance = (double) basis[0] * basis[1] + (double) basis[2] * basis[3];
++         if (!Double.isFinite(x) || !Double.isFinite(y) || x <= 0 || y <= 0 || sigma * Math.max(x, y) > 64 ||
++             Math.abs(covariance) > x * y * 0.0001)
++            throw new IllegalArgumentException("Unsupported CSS shadow transform");
++         return new float[] {(float) (sigma * x), (float) (sigma * y)};
++      }
++
++      void end()
++      {
++         if (!ended) {
++            ended = true;
++            picture.endRecording();
++         }
++      }
++   }
++
++   private void abortShadowCaptures(Throwable failure)
++   {
++      while (!shadowCaptures.empty()) {
++         ShadowCapture capture = shadowCaptures.pop();
++         canvas = capture.destination;
++         try {
++            capture.end();
++         } catch (RuntimeException | Error cleanup) {
++            if (cleanup != failure)
++               failure.addSuppressed(cleanup);
++         }
++      }
++   }
++
++   private void finishShadowCapture(ShadowCapture capture, SvgElement owner, Box bounds)
++   {
++      try {
++         capture.end();
++      } finally {
++         canvas = capture.destination;
++         if (shadowCaptures.empty() || shadowCaptures.pop() != capture)
++            throw new IllegalStateException("SVG shadow recording ownership changed");
++         state.shadowCapture = null;
++      }
++      SVG.Filter filter = capture.filter;
++      if (filter != null && !filter.filterUnitsAreUser && (bounds == null || bounds.width <= 0 || bounds.height <= 0))
++         throw new IllegalArgumentException("A bounding-box SVG filter requires nonzero geometry");
++      Box region = null;
++      if (filter != null && filter.filterUnitsAreUser) {
++         float x = filter.x == null ? new Length(-10, Unit.percent).floatValueX(this) : filter.x.floatValueX(this);
++         float y = filter.y == null ? new Length(-10, Unit.percent).floatValueY(this) : filter.y.floatValueY(this);
++         float w = filter.width == null ? new Length(120, Unit.percent).floatValueX(this) : filter.width.floatValueX(this);
++         float h = filter.height == null ? new Length(120, Unit.percent).floatValueY(this) : filter.height.floatValueY(this);
++         region = new Box(x, y, w, h);
++      } else if (filter != null) {
++         float x = filter.x == null ? -0.1f : filter.x.floatValue(this, 1);
++         float y = filter.y == null ? -0.1f : filter.y.floatValue(this, 1);
++         float w = filter.width == null ? 1.2f : filter.width.floatValue(this, 1);
++         float h = filter.height == null ? 1.2f : filter.height.floatValue(this, 1);
++         region = new Box(bounds.minX + x * bounds.width, bounds.minY + y * bounds.height,
++                          w * bounds.width, h * bounds.height);
++      }
++      if (region != null && (!Float.isFinite(region.minX) || !Float.isFinite(region.minY) ||
++          !Float.isFinite(region.width) || !Float.isFinite(region.height) ||
++          region.width < 0 || region.height < 0))
++         throw new IllegalArgumentException("Invalid SVG filter region");
++      android.graphics.Rect maskBounds = capture.sigma > 0 && owner instanceof Rect
++          ? simpleRectShadowMaskBounds(capture, (Rect) owner) : null;
++      int save = canvas.save();
++      try {
++         if (region != null) canvas.clipRect(region.minX, region.minY, region.maxX(), region.maxY());
++         canvas.setMatrix(new Matrix());
++         if (capture.sigma > 0) drawBlurredShadow(capture, maskBounds, owner);
++         else drawSharpShadow(capture);
++         canvas.translate(capture.left, capture.top);
++         canvas.drawPicture(capture.picture);
++      } finally {
++         canvas.restoreToCount(save);
++      }
++   }
++
++   private void drawSharpShadow(ShadowCapture capture)
++   {
++         int color = capture.shadow.floodColor.colour;
++         float opacity = capture.shadow.floodOpacity * ((color >>> 24) / 255f);
++         Paint tint = new Paint();
++         tint.setColorFilter(new ColorMatrixColorFilter(new float[] {
++            0, 0, 0, 0, (color >>> 16) & 255,
++            0, 0, 0, 0, (color >>> 8) & 255,
++            0, 0, 0, 0, color & 255,
++            0, 0, 0, opacity, 0
++         }));
++         int shadow = canvas.save();
++         try {
++            canvas.translate(capture.left + capture.offsetX, capture.top + capture.offsetY);
++            canvas.saveLayer(null, tint, Canvas.ALL_SAVE_FLAG);
++            canvas.drawPicture(capture.picture);
++         } finally {
++            canvas.restoreToCount(shadow);
++         }
++   }
++
++   // Crop the temporary pixels only. The recorded source and the final clip do not
++   // change: source outside the page can still cast a shadow into it.
++   private android.graphics.Rect simpleRectShadowMaskBounds(ShadowCapture capture, Rect rect)
++   {
++      if (state.style.vectorEffect == VectorEffect.NonScalingStroke) return null;
++      Matrix matrix = canvas.getMatrix();
++      if (!matrix.isAffine()) return null;
++      float x = rect.x == null ? 0 : rect.x.floatValueX(this);
++      float y = rect.y == null ? 0 : rect.y.floatValueY(this);
++      float w = rect.width.floatValueX(this);
++      float h = rect.height.floatValueY(this);
++      // A closed rectangle's corner or square-cap extension is less than one stroke
++      // width. Hairlines and antialias coverage are handled by the device-space pad.
++      float stroke = state.hasStroke ? state.strokePaint.getStrokeWidth() : 0;
++      if (!Float.isFinite(stroke) || stroke < 0) return null;
++      RectF ink = new RectF(x - stroke, y - stroke, x + w + stroke, y + h + stroke);
++      matrix.mapRect(ink);
++      if (!Float.isFinite(ink.left) || !Float.isFinite(ink.top) ||
++          !Float.isFinite(ink.right) || !Float.isFinite(ink.bottom)) return null;
++
++      int width = (int) Math.ceil((double) capture.picture.getWidth() * capture.maskScaleX);
++      int height = (int) Math.ceil((double) capture.picture.getHeight() * capture.maskScaleY);
++      // Keep the existing supersampled lattice and room for its kernel. Intersect
++      // with the original recording envelope (already includes offset and halo).
++      double kernel = Math.ceil(3 * capture.sigma);
++      int left = boundedMaskEdge(Math.floor((ink.left - 2d - capture.left) * capture.maskScaleX - kernel), width);
++      int top = boundedMaskEdge(Math.floor((ink.top - 2d - capture.top) * capture.maskScaleY - kernel), height);
++      int right = boundedMaskEdge(Math.ceil((ink.right + 2d - capture.left) * capture.maskScaleX + kernel), width);
++      int bottom = boundedMaskEdge(Math.ceil((ink.bottom + 2d - capture.top) * capture.maskScaleY + kernel), height);
++      return new android.graphics.Rect(left, top, right, bottom);
++   }
++
++   private static int boundedMaskEdge(double edge, int extent)
++   {
++      return (int) Math.max(0, Math.min(extent, edge));
++   }
++
++   private boolean isSelectionShadow(SvgElement owner, SVG.Group parent)
++   {
++      if (parent.id == null || !"neo".equals(parent.dataLook) || owner.classNames == null
++          || parent.classNames == null || !parent.classNames.contains("node")) return false;
++      boolean state = parent.id.startsWith("merman-state-");
++      boolean basic = owner.classNames.contains("basic") && owner.classNames.contains("label-container");
++      boolean rectangle = owner instanceof SVG.Rect && basic && owner.classNames.size() == 2
++          && parent.getChildren().size() == 2 && parent.getChildren().get(0) == owner && parent.getChildren().get(1) instanceof SVG.Group;
++      if (state) {
++         if (rectangle) return parent.classNames.size() == 2 && parent.classNames.contains("statediagram-state");
++         if (parent.classNames.size() != 2 || !parent.classNames.contains("default") || parent.getChildren().size() != 1
++             || parent.getChildren().get(0) != owner || owner.classNames.size() != 1) return false;
++         if (owner instanceof SVG.Circle && owner.classNames.contains("state-start")) return parent.id.startsWith("merman-state-root_start-");
++         return owner instanceof SVG.Group && owner.classNames.contains("outer-path") && parent.id.startsWith("merman-state-root_end-");
++      }
++      if (!parent.classNames.contains("default")) return false;
++      if (parent.id.startsWith("merman-entity-") || parent.id.startsWith("merman-merman-flowchart-document-node-")) return rectangle;
++      return basic && owner instanceof SVG.Group && owner.classNames.size() == 3 && owner.classNames.contains("outer-path");
++   }
++
++   private void drawBlurredShadow(ShadowCapture capture, android.graphics.Rect maskBounds, SvgElement owner)
++   {
++      if (maskBounds != null && maskBounds.isEmpty()) return;
++      // BlurMaskFilter converts its legacy radius to sigma as radius / sqrt(3) + 0.5.
++      float radius = (capture.sigma - 0.5f) * (float) Math.sqrt(3);
++      Paint blur = new Paint();
++      blur.setMaskFilter(new BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL));
++      int left = maskBounds == null ? 0 : maskBounds.left;
++      int top = maskBounds == null ? 0 : maskBounds.top;
++      int width = maskBounds == null ? (int) Math.ceil((double) capture.picture.getWidth() * capture.maskScaleX) : maskBounds.width();
++      int height = maskBounds == null ? (int) Math.ceil((double) capture.picture.getHeight() * capture.maskScaleY) : maskBounds.height();
++      Bitmap source = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
++      Bitmap alpha = null;
++      try {
++         Canvas maskCanvas = new Canvas(source);
++         maskCanvas.translate(-left, -top);
++         maskCanvas.scale(capture.maskScaleX, capture.maskScaleY);
++         maskCanvas.drawPicture(capture.picture);
++         int[] offset = new int[2];
++         alpha = source.extractAlpha(blur, offset);
++         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
++         paint.setColor(capture.shadow.floodColor.colour);
++         paint.setAlpha(clamp255(capture.shadow.floodOpacity));
++         int save = canvas.save();
++         try {
++            canvas.translate(capture.left + capture.offsetX, capture.top + capture.offsetY);
++            canvas.scale(1 / capture.maskScaleX, 1 / capture.maskScaleY);
++            canvas.drawBitmap(alpha, left + offset[0], top + offset[1], paint);
++            if (classShadowProbe != null && canvas == probeDestination && !canvas.isHardwareAccelerated()
++                && canvas.getDensity() == alpha.getDensity() && owner.parent instanceof SVG.Group) {
++               SVG.Group parent = (SVG.Group) owner.parent;
++               if (isSelectionShadow(owner, parent)) {
++                  Matrix bitmapToDevice = new Matrix(canvas.getMatrix());
++                  bitmapToDevice.preTranslate(left + offset[0], top + offset[1]);
++                  classShadowProbe.inspect(parent.id, alpha, bitmapToDevice);
++               }
++            }
++         } finally {
++            canvas.restoreToCount(save);
++         }
++      } finally {
++         source.recycle();
++         if (alpha != null) alpha.recycle();
++      }
++   }
++
+    private boolean requiresCompositing()
+    {
+       return (state.style.opacity < 1.0f) ||
+-             (state.style.mask != null);
++             (state.style.mask != null) || (state.style.filter != null) || (state.style.cssShadow != null) ||
++             (state.style.cssBrightness != null && state.style.cssBrightness != 1f);
+    }
+ 
+ 
+@@ -856,6 +1385,7 @@
+    {
+       String                   deviceLanguage = Locale.getDefault().getLanguage();
+       SVGExternalFileResolver  fileResolver = SVG.getFileResolver();
++      SVGExternalFileResolver  fontResolver = documentFontResolver != null ? documentFontResolver : fileResolver;
+ 
+       ChildLoop:
+       for (SVG.SvgObject child: obj.getChildren())
+@@ -894,13 +1424,16 @@
+                   continue ChildLoop;
+             }
+          }
+-         // Check formats (MIME types)
++         // Check fonts against the same render-bound resolver used for text.
+          Set<String>  reqfonts = condObj.getRequiredFonts();
+          if (reqfonts != null) {
+-            if (reqfonts.isEmpty() || fileResolver==null)
++            if (reqfonts.isEmpty() || fontResolver==null)
+                continue;
+             for (String fontName: reqfonts) {
+-               if (fileResolver.resolveFont(fontName, state.style.fontWeight, String.valueOf(state.style.fontStyle)) == null)
++               Typeface font = documentFontResolver != null ?
++                  resolveDocumentFont(fontName, state.style.fontWeight, state.style.fontStyle) :
++                  fontResolver.resolveFont(fontName, state.style.fontWeight, String.valueOf(state.style.fontStyle));
++               if (font == null)
+                   continue ChildLoop;
+             }
+          }
+@@ -1530,12 +2063,22 @@
+          SvgObject  child = iter.next();
+ 
+          if (child instanceof SVG.TextSequence) {
+-            textprocessor.processText(textXMLSpaceTransform(((SVG.TextSequence) child).text, isFirstChild, !iter.hasNext() /*isLastChild*/));
++            processText(textprocessor, textXMLSpaceTransform(((SVG.TextSequence) child).text, isFirstChild, !iter.hasNext() /*isLastChild*/));
+          } else {
+             processTextChild(child, textprocessor);
+          }
+          isFirstChild = false;
+       }
++   }
++
++
++   private void processText(TextProcessor textprocessor, String text)
++   {
++      // Resolve the inherited face before every real measurement, path conversion or draw.
++      // Empty formatting spans have no glyphs or advance and need no font binding.
++      if (documentFontResolver != null && !text.isEmpty())
++         updateTypeface(state);
++      textprocessor.processText(text);
+    }
+ 
+ 
+@@ -1627,9 +2170,9 @@
+             if (ref != null && (ref instanceof TextContainer))
+             {
+                StringBuilder  str = new StringBuilder();
+-               extractRawText((TextContainer) ref, str);
+-               if (str.length() > 0) {
+-                  textprocessor.processText(str.toString());
++                extractRawText((TextContainer) ref, str);
++                if (str.length() > 0) {
++                   processText(textprocessor, str.toString());
+                }
+             }
+             else
+@@ -2291,30 +2834,11 @@
+          state.style.fontStyle = style.fontStyle;
+       }
+ 
+-      // If typeface, weight or style has changed, update the paint typeface
+-      if (isSpecified(style, SVG.SPECIFIED_FONT_FAMILY | SVG.SPECIFIED_FONT_WEIGHT | SVG.SPECIFIED_FONT_STYLE))
+-      {
+-         Typeface  font = null;
+-
+-         if (state.style.fontFamily != null && document != null) {
+-            SVGExternalFileResolver  fileResolver = SVG.getFileResolver();
+-
+-            for (String fontName: state.style.fontFamily) {
+-               font = checkGenericFont(fontName, state.style.fontWeight, state.style.fontStyle);
+-               if (font == null && fileResolver != null) {
+-                  font = fileResolver.resolveFont(fontName, state.style.fontWeight, String.valueOf(state.style.fontStyle));
+-               }
+-               if (font != null)
+-                  break;
+-            }
+-         }
+-         if (font == null) {
+-            // Fall back to default font
+-            font = checkGenericFont(DEFAULT_FONT_FAMILY, state.style.fontWeight, state.style.fontStyle);
+-         }
+-         state.fillPaint.setTypeface(font);
+-         state.strokePaint.setTypeface(font);
+-      }
++      // A document-local resolver describes actual text faces, not the synthetic default
++      // style used during resetState() or a non-text ancestor. Resolve it at text use.
++      if (documentFontResolver == null &&
++          isSpecified(style, SVG.SPECIFIED_FONT_FAMILY | SVG.SPECIFIED_FONT_WEIGHT | SVG.SPECIFIED_FONT_STYLE))
++         updateTypeface(state);
+ 
+       if (isSpecified(style, SVG.SPECIFIED_TEXT_DECORATION))
+       {
+@@ -2384,9 +2908,19 @@
+          state.style.clipRule = style.clipRule;
+       }
+ 
++      if (style.multiplyBlend != null)
++         state.style.multiplyBlend = style.multiplyBlend;
++
+       if (isSpecified(style, SVG.SPECIFIED_MASK))
+       {
+          state.style.mask = style.mask;
++      }
++
++      if (isSpecified(style, SVG.SPECIFIED_FILTER))
++      {
++         state.style.filter = style.filter;
++         state.style.cssShadow = style.cssShadow;
++         state.style.cssBrightness = style.cssBrightness;
+       }
+ 
+       if (isSpecified(style, SVG.SPECIFIED_STOP_COLOR))
+@@ -2432,6 +2966,37 @@
+          state.fillPaint.setColor(col);
+       else
+          state.strokePaint.setColor(col);
++   }
++
++
++   private void updateTypeface(RendererState state)
++   {
++      Typeface font = null;
++      if (state.style.fontFamily != null && document != null) {
++         for (String fontName: state.style.fontFamily) {
++            font = resolveDocumentFont(fontName, state.style.fontWeight, state.style.fontStyle);
++            if (font != null)
++               break;
++         }
++      }
++      if (font == null)
++         font = resolveDocumentFont(DEFAULT_FONT_FAMILY, state.style.fontWeight, state.style.fontStyle);
++      state.fillPaint.setTypeface(font);
++      state.strokePaint.setTypeface(font);
++   }
++
++
++   private Typeface resolveDocumentFont(String fontName, Integer fontWeight, Style.FontStyle fontStyle)
++   {
++      if (documentFontResolver != null) {
++         Typeface font = documentFontResolver.resolveFont(fontName, fontWeight, String.valueOf(fontStyle));
++         return font != null ? font : checkGenericFont(fontName, fontWeight, fontStyle);
++      }
++      // Preserve the legacy global resolver ordering when no document binding exists.
++      Typeface font = checkGenericFont(fontName, fontWeight, fontStyle);
++      SVGExternalFileResolver fileResolver = SVG.getFileResolver();
++      return font != null || fileResolver == null ? font :
++             fileResolver.resolveFont(fontName, fontWeight, String.valueOf(fontStyle));
+    }
+ 
+ 
+@@ -2500,6 +3065,7 @@
+          bottom -= state.style.clip.bottom.floatValueY(this);
+       }
+ 
++      if (labelClipProbe != null && !canvas.getMatrix().rectStaysRect()) complexLabelClip();
+       canvas.clipRect(left, top, right, bottom);
+    }
+ 
+@@ -3032,7 +3598,7 @@
+       state.style.markerStart = state.style.markerMid = state.style.markerEnd = null;
+ 
+       if (_markerStart != null)
+-         renderMarker(_markerStart, markers.get(0));
++         renderMarker(_markerStart, markers.get(0), true);
+ 
+       if (_markerMid != null && markers.size() > 2)
+       {
+@@ -3044,14 +3610,14 @@
+             MarkerVector  nextPos = markers.get(i + 1);
+             if (thisPos.isAmbiguous)
+                thisPos = realignMarkerMid(lastPos, thisPos, nextPos);
+-            renderMarker(_markerMid, thisPos);
++            renderMarker(_markerMid, thisPos, false);
+             lastPos = thisPos;
+             thisPos = nextPos;
+          }
+       }
+ 
+       if (_markerEnd != null)
+-         renderMarker(_markerEnd, markers.get(markerCount - 1));
++         renderMarker(_markerEnd, markers.get(markerCount - 1), false);
+    }
+ 
+ 
+@@ -3094,7 +3660,7 @@
+    /*
+     * Render the given marker type at the given position
+     */
+-   private void renderMarker(Marker marker, MarkerVector pos)
++   private void renderMarker(Marker marker, MarkerVector pos, boolean isStart)
+    {
+       float  angle = 0f;
+       float  unitsScale;
+@@ -3109,6 +3675,9 @@
+             if (pos.dx != 0 || pos.dy != 0) {
+                angle = (float) Math.toDegrees( Math.atan2(pos.dy, pos.dx) );
+             }
++            // SVG2 reverses only start markers, including their viewport clip.
++            if (marker.orientAutoStartReverse && isStart)
++               angle += 180f;
+          } else {
+             angle = marker.orient;
+          }
+@@ -3418,7 +3987,7 @@
+       LinearGradient  gr = new LinearGradient(_x1, _y1, _x2, _y2, colours, positions, tileMode);
+       gr.setLocalMatrix(m);
+       paint.setShader(gr);
+-      paint.setAlpha(clamp255(state.style.fillOpacity));
++      paint.setAlpha(clamp255(isFill ? state.style.fillOpacity : state.style.strokeOpacity));
+    }
+ 
+ 
+@@ -3671,6 +4240,7 @@
+    {
+       if (state.style.clipPath == null)
+          return;
++      if (labelClipProbe != null) complexLabelClip();
+ 
+       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT)
+       {
+@@ -4181,16 +4751,18 @@
+    {
+       float x, y, w, h, rx, ry;
+ 
+-      if (obj.rx == null && obj.ry == null) {
++      Length xRadius = state.rectRx;
++      Length yRadius = state.rectRy;
++      if (xRadius == null && yRadius == null) {
+          rx = 0;
+          ry = 0;
+-      } else if (obj.rx == null) {
+-         rx = ry = obj.ry.floatValueY(this);
+-      } else if (obj.ry == null) {
+-         rx = ry = obj.rx.floatValueX(this);
++      } else if (xRadius == null) {
++         rx = ry = yRadius.floatValueY(this);
++      } else if (yRadius == null) {
++         rx = ry = xRadius.floatValueX(this);
+       } else {
+-         rx = obj.rx.floatValueX(this);
+-         ry = obj.ry.floatValueY(this);
++         rx = xRadius.floatValueX(this);
++         ry = yRadius.floatValueY(this);
+       }
+       rx = Math.min(rx, obj.width.floatValueX(this) / 2f);
+       ry = Math.min(ry, obj.height.floatValueY(this) / 2f);
+@@ -4586,7 +5158,9 @@
+       // Set the style for the mask (inherits from its own ancestors, not from callee's state)
+       // The 'opacity', 'filter' and 'display' properties do not apply to the 'mask' element" (sect 14.4)
+       state.style.opacity = 1f;
+-      //state.style.filter = null;
++      state.style.filter = null;
++      state.style.cssShadow = null;
++      state.style.cssBrightness = null;
+ 
+       boolean  compositing = pushLayer();
+ 
+--- a/com/caverock/androidsvg/SVGParser.java
++++ b/com/caverock/androidsvg/SVGParser.java
+@@ -14,6 +68,7 @@
+    limitations under the License.
+ */
+ 
++// AllDoc modifications: SVG2 marker orientation and resolved entity text.
+ package com.caverock.androidsvg;
+ 
+ import android.graphics.Matrix;
+@@ -55,6 +110,7 @@
+ import java.util.ArrayList;
+ import java.util.HashMap;
+ import java.util.HashSet;
++import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Locale;
+ import java.util.Map;
+@@ -105,6 +161,7 @@
+    // For handling <title> and <desc>
+    private boolean        inMetadataElement = false;
+    private SVGElem        metadataTag = null;
++   private boolean inDropShadow = false;
+    private StringBuilder  metadataElementContents = null;
+ 
+    // For handling <style>
+@@ -122,6 +179,8 @@
+       defs,
+       desc,
+       ellipse,
++      filter,
++      feDropShadow,
+       g,
+       image,
+       line,
+@@ -246,6 +305,8 @@
+       fill,
+       fill_rule,
+       fill_opacity,
++      mix_blend_mode,
++      filter,
+       font,
+       font_family,
+       font_size,
+@@ -604,6 +665,7 @@
+       }
+       finally
+       {
++         parsedPaths = null;
+          try {
+             is.close();
+          } catch (IOException e) {
+@@ -721,6 +783,12 @@
+                case XmlPullParser.CDSECT:
+                   text(parser.getText());
+                   break;
++               case XmlPullParser.ENTITY_REF:
++                  // nextToken() reports resolved references separately from TEXT.
++                  String entityText = parser.getText();
++                  if (entityText != null)
++                     text(entityText);
++                  break;
+                //case XmlPullParser.COMMENT:
+                //   text(parser.getText());
+                //   break;
+@@ -881,6 +949,8 @@
+          ignoreDepth++;
+          return;
+       }
++      if ((inDropShadow || currentElement instanceof SVG.Filter) && !SVG_NAMESPACE.equals(uri) && !"".equals(uri))
++         throw new SVGParseException("Unsupported namespace in SVG filter");
+       if (!SVG_NAMESPACE.equals(uri) && !"".equals(uri)) {
+          return;
+       }
+@@ -888,6 +958,8 @@
+       String tag = (localName.length() > 0) ? localName : qName;
+ 
+       SVGElem  elem = SVGElem.fromString(tag);
++      if (inDropShadow || (currentElement instanceof SVG.Filter && elem != SVGElem.feDropShadow))
++         throw new SVGParseException("Unsupported filter primitive or descendant");
+       switch (elem)
+       {
+          case svg:
+@@ -948,6 +1020,10 @@
+             view(attributes); break;
+          case mask:
+             mask(attributes); break;
++         case filter:
++            filter(attributes); break;
++         case feDropShadow:
++            dropShadow(attributes); break;
+          case style:
+             style(attributes); break;
+          case solidColor:
+@@ -1042,6 +1118,14 @@
+       String tag = (localName.length() > 0) ? localName : qName;
+       switch (SVGElem.fromString(tag))
+       {
++         case feDropShadow:
++            inDropShadow = false;
++            return;
++         case filter:
++            if (!(currentElement instanceof SVG.Filter) || ((SVG.Filter) currentElement).shadow == null)
++               throw new SVGParseException("Filter must contain one supported shadow");
++            currentElement = ((SvgObject) currentElement).parent;
++            return;
+          case title:
+          case desc:
+             inMetadataElement = false;
+@@ -1126,6 +1210,7 @@
+                css = "@media " + mediaAttr + " { " + css + "}";
+             }
+ 
++            svgDocument.noteDocumentStyleSource(false);
+             parseCSSStyleSheet(css);
+          }
+ 
+@@ -1978,8 +2063,9 @@
+                } 
+                break;
+             case orient:
+-               if ("auto".equals(val)) {
++               if ("auto".equals(val) || "auto-start-reverse".equals(val)) {
+                   obj.orient = Float.NaN;
++                  obj.orientAutoStartReverse = "auto-start-reverse".equals(val);
+                } else {
+                   obj.orient = parseFloat(val);
+                }
+@@ -2410,6 +2496,73 @@
+ 
+    
+    //=========================================================================
++   // The supported subset is one SourceGraphic shadow with no blur.
++   private void filter(Attributes attributes) throws SVGParseException
++   {
++      if (currentElement == null) throw new SVGParseException("Filter has no parent");
++      SVG.Filter obj = new SVG.Filter();
++      obj.document = svgDocument;
++      obj.parent = currentElement;
++      parseAttributesCore(obj, attributes);
++      for (int i = 0; i < attributes.getLength(); i++) {
++         if (attributes.getURI(i) != null && !attributes.getURI(i).isEmpty())
++            throw new SVGParseException("Unsupported filter attribute namespace");
++         String name = attributes.getLocalName(i), val = attributes.getValue(i).trim();
++         if (name.equals("id")) continue;
++         if (name.equals("filterUnits")) {
++            if (val.equals("userSpaceOnUse")) obj.filterUnitsAreUser = true;
++            else if (!val.equals("objectBoundingBox")) throw new SVGParseException("Unsupported filterUnits");
++         } else if (name.equals("primitiveUnits")) {
++            if (!val.equals("userSpaceOnUse")) throw new SVGParseException("Unsupported primitiveUnits");
++         } else if (name.equals("x")) obj.x = parseLength(val);
++         else if (name.equals("y")) obj.y = parseLength(val);
++         else if (name.equals("width")) { obj.width = parseLength(val); if (obj.width.isNegative()) throw new SVGParseException("Negative filter width"); }
++         else if (name.equals("height")) { obj.height = parseLength(val); if (obj.height.isNegative()) throw new SVGParseException("Negative filter height"); }
++         else throw new SVGParseException("Unsupported filter attribute: " + name);
++      }
++      currentElement.addChild(obj);
++      currentElement = obj;
++   }
++
++   private void dropShadow(Attributes attributes) throws SVGParseException
++   {
++      if (!(currentElement instanceof SVG.Filter) || ((SVG.Filter) currentElement).shadow != null)
++         throw new SVGParseException("Unsupported filter primitive sequence");
++      SVG.DropShadow shadow = new SVG.DropShadow();
++      boolean deviation = false;
++      for (int i = 0; i < attributes.getLength(); i++) {
++         if (attributes.getURI(i) != null && !attributes.getURI(i).isEmpty())
++            throw new SVGParseException("Unsupported shadow attribute namespace");
++         String name = attributes.getLocalName(i), val = attributes.getValue(i).trim();
++         if (name.equals("dx")) shadow.dx = finiteShadowNumber(val);
++         else if (name.equals("dy")) shadow.dy = finiteShadowNumber(val);
++         else if (name.equals("stdDeviation")) {
++            String[] parts = val.split("[\\s,]+", -1);
++            if (parts.length < 1 || parts.length > 2 || finiteShadowNumber(parts[0]) != 0f ||
++                (parts.length == 2 && finiteShadowNumber(parts[1]) != 0f))
++               throw new SVGParseException("Only zero blur shadows are supported");
++            deviation = true;
++         } else if (name.equals("in")) {
++            if (!val.equals("SourceGraphic")) throw new SVGParseException("Unsupported shadow input");
++         } else if (name.equals("flood-color")) shadow.floodColor = parseColour(val);
++         else if (name.equals("flood-opacity")) {
++            Float opacity = parseOpacity(val);
++            if (opacity == null || Float.isNaN(opacity) || Float.isInfinite(opacity)) throw new SVGParseException("Invalid flood opacity");
++            shadow.floodOpacity = opacity;
++         } else throw new SVGParseException("Unsupported shadow attribute: " + name);
++      }
++      if (!deviation) throw new SVGParseException("Shadow must explicitly specify zero blur");
++      ((SVG.Filter) currentElement).shadow = shadow;
++      inDropShadow = true;
++   }
++
++   private static float finiteShadowNumber(String value) throws SVGParseException
++   {
++      float result = parseFloat(value);
++      if (Float.isNaN(result) || Float.isInfinite(result)) throw new SVGParseException("Non-finite shadow value");
++      return result;
++   }
++
+    // <mask> element
+ 
+ 
+@@ -2699,6 +2852,37 @@
+       String  nextToken(char terminator)
+       {
+          return nextToken(terminator, false);
++      }
++
++      int inlinePriority;
++
++      String nextInlineStyleValue()
++      {
++         int start = position;
++         inlinePriority = -1;
++         int parentheses = 0;
++         char quote = 0;
++         while (position < inputLength) {
++            char ch = input.charAt(position);
++            if (ch == '\\' && position + 1 < inputLength) {
++               position += 2;
++               continue;
++            }
++            if (quote != 0) {
++               if (ch == quote) quote = 0;
++            } else if (ch == '\'' || ch == '"') {
++               quote = ch;
++            } else if (ch == '(') {
++               parentheses++;
++            } else if (ch == ')' && parentheses > 0) {
++               parentheses--;
++            } else if (parentheses == 0) {
++               if (ch == ';') break;
++               if (ch == '!') inlinePriority = position - start;
++            }
++            position++;
++         }
++         return position == start ? null : input.substring(start, position);
+       }
+ 
+       /*
+@@ -2906,6 +3090,13 @@
+    {
+       for (int i=0; i<attributes.getLength(); i++)
+       {
++         if ("data-look".equals(attributes.getQName(i))) {
++            obj.dataLook = attributes.getValue(i);
++            continue;
++         }
++         if ("filter".equals(attributes.getLocalName(i)) &&
++             attributes.getURI(i) != null && !attributes.getURI(i).isEmpty())
++            throw new SVGParseException("Unsupported filter attribute namespace");
+          String  val = attributes.getValue(i).trim();
+          if (val.length() == 0) {  // Empty attribute. Ignore it.
+             continue;
+@@ -2929,15 +3120,48 @@
+                break;
+          }
+       }
+-   }
+-
+-
+-   /*
+-    * Parse the 'style' attribute.
+-    */
++      if (obj instanceof SVG.Group && ((obj.style != null && Boolean.TRUE.equals(obj.style.multiplyBlend)) ||
++          (obj.baseStyle != null && Boolean.TRUE.equals(obj.baseStyle.multiplyBlend))))
++         svgDocument.hasInlineMultiplyGroup = true;
++   }
++
++
++   private static final java.util.regex.Pattern INLINE_IMPORTANT = java.util.regex.Pattern.compile(
++      "![ \\t\\n\\r\\f]*important[ \\t\\n\\r\\f]*", java.util.regex.Pattern.CASE_INSENSITIVE);
++
++   private static String inlineStyleWithoutComments(String style)
++   {
++      if (!style.contains("/*")) return style;
++      StringBuilder output = new StringBuilder(style.length());
++      char quote = 0;
++      for (int i = 0; i < style.length(); i++) {
++         char ch = style.charAt(i);
++         if (ch == '\\' && i + 1 < style.length()) {
++            output.append(ch).append(style.charAt(++i));
++            continue;
++         }
++         if (quote == 0 && ch == '/' && style.startsWith("/*", i)) {
++            int end = style.indexOf("*/", i + 2);
++            if (end < 0) return output.append(style, i, style.length()).toString();
++            output.append(' ');
++            i = end + 1;
++            continue;
++         }
++         if (quote != 0) {
++            if (ch == quote) quote = 0;
++         } else if (ch == '\'' || ch == '"') {
++            quote = ch;
++         }
++         output.append(ch);
++      }
++      return output.toString();
++   }
++
++   // Parse the declarations of a single inline style attribute.
+    private static void  parseStyle(SvgElementBase obj, String style)
+    {
+-      TextScanner  scan = new TextScanner(style.replaceAll("/\\*.*?\\*/", ""));  // regex strips block comments
++      TextScanner  scan = new TextScanner(inlineStyleWithoutComments(style));
++      ArrayList<String> important = null;
+ 
+       while (true)
+       {
+@@ -2946,7 +3170,7 @@
+          if (!scan.consume(':'))
+             break;  // Syntax error. Stop processing CSS rules.
+          scan.skipWhitespace();
+-         String  propertyValue = scan.nextTokenWithWhitespace(';');
++         String  propertyValue = scan.nextInlineStyleValue();
+          if (propertyValue == null)
+             break;  // Syntax error
+          scan.skipWhitespace();
+@@ -2954,12 +3178,62 @@
+          {
+             if (obj.style == null)
+                obj.style = new Style();
+-            processStyleProperty(obj.style, propertyName, propertyValue);
++            int priority = scan.inlinePriority;
++            if (priority > 0 && INLINE_IMPORTANT.matcher(propertyValue)
++                  .region(priority, propertyValue.length()).matches()) {
++               if (important == null) important = new ArrayList<>();
++               important.add(propertyName);
++               important.add(propertyValue.substring(0, priority).trim());
++            } else {
++               processCssDeclaration(obj.style, propertyName, propertyValue.trim(), false);
++            }
+             scan.skipWhitespace();
+          }
+       }
+-   }
+-
++      // Inline priorities win over ordinary declarations even if they appeared earlier.
++      if (important != null) {
++         for (int i = 0; i < important.size(); i += 2)
++            processCssDeclaration(obj.style, important.get(i), important.get(i + 1), true);
++      }
++   }
++
++
++   // Only rectangle radii opt into CSS geometry and stylesheet priorities.
++   static void processCssDeclaration(Style style, String name, String value, boolean important)
++   {
++      boolean xRadius = "rx".equalsIgnoreCase(name);
++      if (!xRadius && !"ry".equalsIgnoreCase(name)) {
++         processStyleProperty(style, name, value);
++         return;
++      }
++      SVG.RectRadius radius = parseCssRadius(value, important);
++      if (xRadius) style.cssRx = SVG.RectRadius.cascade(style.cssRx, radius);
++      else style.cssRy = SVG.RectRadius.cascade(style.cssRy, radius);
++   }
++
++   private static final java.util.regex.Pattern CSS_RADIUS = java.util.regex.Pattern.compile(
++      "([+-]?(?:[0-9]*\\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?)(px|%)?",
++      java.util.regex.Pattern.CASE_INSENSITIVE);
++
++   private static SVG.RectRadius parseCssRadius(String value, boolean important)
++   {
++      if ("inherit".equalsIgnoreCase(value)) return new SVG.RectRadius(null, true, important);
++      if ("auto".equalsIgnoreCase(value) || "initial".equalsIgnoreCase(value) || "unset".equalsIgnoreCase(value))
++         return new SVG.RectRadius(null, false, important);
++      if (value.length() > 64) return null;
++      java.util.regex.Matcher match = CSS_RADIUS.matcher(value);
++      if (!match.matches()) return null;
++      try {
++         java.math.BigDecimal amount = new java.math.BigDecimal(match.group(1));
++         if (amount.signum() < 0 || match.group(2) == null && amount.signum() != 0) return null;
++         float scalar = amount.floatValue();
++         if (!Float.isFinite(scalar)) return null;
++         Unit unit = "%".equals(match.group(2)) ? Unit.percent : Unit.px;
++         return new SVG.RectRadius(new Length(scalar, unit), false, important);
++      } catch (NumberFormatException invalid) {
++         return null;
++      }
++   }
+ 
+    static void  processStyleProperty(Style style, String localName, String val)// throws SVGParseException
+    {
+@@ -3179,6 +3453,11 @@
+                style.specifiedFlags |= SVG.SPECIFIED_CLIP;
+             break;
+ 
++         case mix_blend_mode:
++            if ("multiply".equalsIgnoreCase(val)) style.multiplyBlend = true;
++            else if ("normal".equalsIgnoreCase(val)) style.multiplyBlend = false;
++            break;
++
+          case clip_path:
+             style.clipPath = parseFunctionalIRI(val, localName);
+             style.specifiedFlags |= SVG.SPECIFIED_CLIP_PATH;
+@@ -3187,6 +3466,13 @@
+          case clip_rule:
+             style.clipRule = parseFillRule(val);
+             style.specifiedFlags |= SVG.SPECIFIED_CLIP_RULE;
++            break;
++
++         case filter:
++            style.cssShadow = parseCssShadow(val);
++            style.cssBrightness = parseCssBrightness(val);
++            style.filter = style.cssShadow == null && style.cssBrightness == null ? parseFilterIRI(val) : null;
++            style.specifiedFlags |= SVG.SPECIFIED_FILTER;
+             break;
+ 
+          case mask:
+@@ -4113,8 +4399,20 @@
+ 
+ 
+    // Parse the string that defines a path.
+-   private static SVG.PathDefinition  parsePath(String val)
+-   {
++   // Only complete command streams are shared. Transforms, styles and bounds belong to each element.
++   // Keep recently used outlines available even when earlier paths were all distinct.
++   private static final int PATH_CACHE_ENTRIES = 64;
++   private static final int PATH_CACHE_KEY_LENGTH = 1024;
++   private Map<String, SVG.PathDefinition> parsedPaths;
++
++   private SVG.PathDefinition  parsePath(String val)
++   {
++      boolean eligible = val.length() <= PATH_CACHE_KEY_LENGTH;
++      if (eligible && parsedPaths != null) {
++         SVG.PathDefinition existing = parsedPaths.get(val);
++         if (existing != null)
++            return existing;
++      }
+       TextScanner  scan = new TextScanner(val);
+ 
+       float   currentX = 0f, currentY = 0f;    // The last point visited in the subpath
+@@ -4354,6 +4652,13 @@
+             pathCommand = scan.nextChar();
+          }
+       }
++      if (eligible) {
++         if (parsedPaths == null)
++            parsedPaths = new LinkedHashMap<>(16, 0.75f, true);
++         else if (parsedPaths.size() == PATH_CACHE_ENTRIES)
++            parsedPaths.remove(parsedPaths.keySet().iterator().next());
++         parsedPaths.put(val, path);
++      }
+       return path;
+    }
+ 
+@@ -4425,6 +4730,74 @@
+       return result;
+    }
+ 
++
++   // Deliberately accept only one px/rgba drop shadow. Unrecognized functions still
++   // become invalid filter references, and therefore fail if actually applied.
++   private static final String SHADOW_NUMBER = "([+-]?(?:[0-9]{1,3}(?:\\.[0-9]{1,6})?|\\.[0-9]{1,6}))";
++   private static final java.util.regex.Pattern CSS_SHADOW = java.util.regex.Pattern.compile(
++      "drop-shadow\\(\\s*" + SHADOW_NUMBER + "px\\s+" + SHADOW_NUMBER + "px\\s+" +
++      SHADOW_NUMBER + "px\\s+rgba\\(\\s*([0-9]{1,3})\\s*,\\s*([0-9]{1,3})" +
++      "\\s*,\\s*([0-9]{1,3})\\s*,\\s*" + SHADOW_NUMBER + "\\s*\\)\\s*\\)");
++
++   private static SVG.DropShadow parseCssShadow(String value)
++   {
++      if (!value.startsWith("drop-shadow(") || value.length() > 128) return null;
++      java.util.regex.Matcher match = CSS_SHADOW.matcher(value);
++      if (!match.matches()) return null;
++      SVG.DropShadow shadow = new SVG.DropShadow();
++      shadow.dx = Float.parseFloat(match.group(1));
++      shadow.dy = Float.parseFloat(match.group(2));
++      shadow.sigma = Float.parseFloat(match.group(3));
++      int red = Integer.parseInt(match.group(4));
++      int green = Integer.parseInt(match.group(5));
++      int blue = Integer.parseInt(match.group(6));
++      shadow.floodOpacity = Float.parseFloat(match.group(7));
++      if (Math.abs(shadow.dx) > 32 || Math.abs(shadow.dy) > 32 ||
++          shadow.sigma < 0 || shadow.sigma > 16 || red > 255 || green > 255 || blue > 255 ||
++          shadow.floodOpacity < 0 || shadow.floodOpacity > 1) return null;
++      shadow.floodColor = new Colour(0xff000000 | red << 16 | green << 8 | blue);
++      return shadow;
++   }
++
++   private static final java.util.regex.Pattern CSS_BRIGHTNESS = java.util.regex.Pattern.compile(
++      "brightness\\([ \\t\\n\\r\\f]*(?:([+-]?(?:[0-9]*\\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?)(%?))?[ \\t\\n\\r\\f]*\\)",
++      java.util.regex.Pattern.CASE_INSENSITIVE);
++
++   private static Float parseCssBrightness(String value)
++   {
++      if (value.length() > 128 || !value.regionMatches(true, 0, "brightness(", 0, 11)) return null;
++      java.util.regex.Matcher match = CSS_BRIGHTNESS.matcher(value);
++      if (!match.matches()) return null;
++      if (match.group(1) == null) return 1f;
++      try {
++         java.math.BigDecimal amount = new java.math.BigDecimal(match.group(1));
++         if (amount.signum() < 0) return null;
++         double ratio = match.group(2).isEmpty() ? amount.doubleValue() : amount.scaleByPowerOfTen(-2).doubleValue();
++         // Keep channel multiplication finite even for out-of-range input colors.
++         return Double.isFinite(ratio) && ratio <= Float.MAX_VALUE / 255d ? (float) ratio : null;
++      } catch (NumberFormatException | ArithmeticException unsupportedAmount) {
++         return null;
++      }
++   }
++
++   private static String parseFilterIRI(String val)
++   {
++      if (NONE.equals(val)) return null;
++      // Empty is an invalid, non-null reference: an applied unsupported filter must
++      // fail in the renderer, while an unused CSS rule need not reject the document.
++      if (!val.startsWith("url(") || !val.endsWith(")")) return "";
++      String reference = val.substring(4, val.length() - 1).trim();
++      if (reference.length() >= 2 &&
++          ((reference.charAt(0) == '\'' && reference.charAt(reference.length() - 1) == '\'') ||
++           (reference.charAt(0) == '"' && reference.charAt(reference.length() - 1) == '"')))
++         reference = reference.substring(1, reference.length() - 1);
++      if (!reference.startsWith("#") || reference.length() == 1) return "";
++      for (int i = 1; i < reference.length(); i++) {
++         char ch = reference.charAt(i);
++         if (Character.isWhitespace(ch) || ch == '\'' || ch == '"' || ch == '(' || ch == ')' || ch == '\\') return "";
++      }
++      return reference;
++   }
+ 
+    private static String  parseFunctionalIRI(String val, String attrName)
+    {
+@@ -4452,6 +4825,8 @@
+       if (currentElement == null)
+          throw new SVGParseException("Invalid document. Root element must be <svg>");
+ 
++      // Count the element even when its type, media or empty contents prevent parsing.
++      svgDocument.noteDocumentStyleSource(true);
+       // Check style sheet is in CSS format
+       boolean  isTextCSS = true;
+       String   media = "all";
+@@ -4484,7 +4859,8 @@
+    private void  parseCSSStyleSheet(String sheet)
+    {
+       CSSParser  cssp = new CSSParser(MediaType.screen, CSSParser.Source.Document);
+-      svgDocument.addCSSRules(cssp.parse(sheet));
++      CSSParser.Ruleset rules = cssp.parse(sheet);
++      svgDocument.addDocumentCSSRules(rules, cssp.completeSimpleSheet);
+    }
+ 
+ }

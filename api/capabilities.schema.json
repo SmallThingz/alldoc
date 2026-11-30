@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AllDoc static service capabilities",
+  "description": "JSON projection of protocol 4 capabilities() Bundle, schema 4. Hints require worker content validation. Outputs describe supported request operations, not successful parsing, editing, OCR or extraction completeness. worksheetExtensions requires opened supportsSheets; embeddedPreview is saved iWork preview only. Across formats: IDs/extensions/MIMEs unique, <=64 extensions and <=128 MIME hints; worksheet extensions must be declared. Per-UID sessions <= total, minimum dimension/scale <= maximum. Serialized Android Bundle <=32768 bytes. These cross-field bounds are enforced by the SDK or service regression test. PAGE region availability requires opened supportsPageRegions=true; normalized geometry and exact output limits are described by page-region-request.schema.json. plainTextReader is false. TeX has its own tex format entry.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocolVersion",
+    "schemaVersion",
+    "inputIdentification",
+    "formats",
+    "worksheetExtensions",
+    "limits",
+    "plainTextReader"
+  ],
+  "properties": {
+    "protocolVersion": {
+      "const": 4
+    },
+    "schemaVersion": {
+      "const": 4
+    },
+    "inputIdentification": {
+      "const": "content_verified"
+    },
+    "formats": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "extensions",
+          "mimeTypes",
+          "outputs",
+          "contentScope"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^[a-z_]+$",
+            "not": {
+              "const": "plain_text"
+            }
+          },
+          "extensions": {
+            "type": "array",
+            "maxItems": 16,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16,
+              "pattern": "^[a-z0-9]+$",
+              "not": {
+                "enum": [
+                  "txt",
+                  "log"
+                ]
+              }
+            },
+            "minItems": 1
+          },
+          "mimeTypes": {
+            "type": "array",
+            "maxItems": 16,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-z0-9.+-]+/[a-z0-9.+-]+$",
+              "not": {
+                "const": "text/plain"
+              }
+            }
+          },
+          "outputs": {
+            "type": "array",
+            "maxItems": 3,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16,
+              "enum": [
+                "text",
+                "json",
+                "pagePng"
+              ]
+            },
+            "minItems": 1
+          },
+          "contentScope": {
+            "enum": [
+              "document",
+              "embeddedPreview"
+            ]
+          }
+        }
+      }
+    },
+    "worksheetExtensions": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 16,
+        "pattern": "^[a-z0-9]+$"
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sessionsTotal",
+        "sessionsPerUid",
+        "requestsPerSession",
+        "outputBytes",
+        "snapshotBytes",
+        "pdfSnapshotBytes",
+        "textPrefixBytes",
+        "cancelAfterMillis",
+        "imageMinDimension",
+        "imageMaxDimension",
+        "sheetMinScale",
+        "sheetMaxScale",
+        "pageRegionMinDimension",
+        "pageRegionMaxDimension",
+        "pageRegionMaxPixels"
+      ],
+      "properties": {
+        "sessionsTotal": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "sessionsPerUid": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "requestsPerSession": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "outputBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1073741824
+        },
+        "snapshotBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1073741824
+        },
+        "pdfSnapshotBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1073741824
+        },
+        "textPrefixBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1073741824
+        },
+        "cancelAfterMillis": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        },
+        "imageMinDimension": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "imageMaxDimension": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "sheetMinScale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 256
+        },
+        "sheetMaxScale": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 256
+        },
+        "pageRegionMinDimension": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "pageRegionMaxDimension": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "pageRegionMaxPixels": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000000
+        }
+      }
+    },
+    "plainTextReader": {
+      "const": false
+    }
+  }
+}

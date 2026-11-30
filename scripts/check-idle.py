@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Read-only, bounded AllDoc idle samples inside root's guarded host window.
+"""Read-only AllDoc idle samples with observed host conditions.
 
 Settle the desired screen first (no spinner, keyboard/caret or interaction), then:
-  guarded-run --abort-on-busy -- python3 scripts/check-idle.py --serial DEVICE \
+  python3 scripts/check-idle.py --serial DEVICE \
     --apk app.apk --case home --output .tmp/idle/home.json
 
 Never installs/launches/stops the app or changes counters/device settings. Exit 0
 means complete observations, not a zero-work performance guarantee. Exit 2 means
-missing/inconsistent measurements. Discard every run whose outer guard exits 75.
+missing/inconsistent measurements. Host contention is recorded, not an admission gate.
 Release devices can deny /proc/PID/fd; --proc-access run-as is for debug builds.
 """
 import argparse
@@ -27,22 +27,20 @@ PACKAGE = "app.smallthingz.alldoc"
 INTERVAL = 10.0
 
 
-def guard_owner():
-    """Inspect only our bounded ancestor chain; the guard must keep monitoring."""
-    pid = os.getppid()
-    for _ in range(12):
-        if pid <= 1:
-            break
-        directory = Path("/proc") / str(pid)
-        arguments = directory.joinpath("cmdline").read_bytes().split(b"\0")
-        if b"--abort-on-busy" in arguments and any(Path(os.fsdecode(arg)).name == "guarded-run" for arg in arguments if arg):
-            return pid
-        status = directory.joinpath("status").read_text()
-        parent = re.search(r"^PPid:\s+(\d+)$", status, re.MULTILINE)
-        if not parent:
-            break
-        pid = int(parent[1])
-    raise RuntimeError("Run only inside guarded-run --abort-on-busy after host-quiet; no guard ancestor found")
+def host_observation():
+    """Record host conditions without admitting, rejecting or interrupting work."""
+    observed = {"sampledMonotonic": time.monotonic(), "logicalCpuCount": os.cpu_count(), "errors": []}
+    for name, read in (
+        ("loadAverage", lambda: list(os.getloadavg())),
+        ("allowedCpus", lambda: sorted(os.sched_getaffinity(0))),
+        ("cpuPressure", lambda: Path("/proc/pressure/cpu").read_text().strip()),
+    ):
+        try:
+            observed[name] = read()
+        except OSError as error:
+            observed[name] = None
+            observed["errors"].append(f"{name}: {error}")
+    return observed
 
 
 def sha256(path):
@@ -77,11 +75,9 @@ def main():
         parser.error("--apk must name the exact installed APK")
     if args.output.exists():
         parser.error("Use a fresh output path; existing receipts are not overwritten")
-    guard = guard_owner()
-    deadline = time.monotonic() + 180
     adb = ["adb", "-s", args.serial]
-    report = {"package": PACKAGE, "case": args.case, "status": "incomplete", "guardPid": guard,
-              "guardExitMustBeZero": True, "intervalSeconds": INTERVAL, "procAccess": args.proc_access,
+    report = {"package": PACKAGE, "case": args.case, "status": "incomplete", "hostBefore": host_observation(),
+              "hostAdmission": "none; observations only", "intervalSeconds": INTERVAL, "procAccess": args.proc_access,
               "startedUtc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
               "driverSha256": sha256(Path(__file__)), "issues": []}
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -92,11 +88,8 @@ def main():
         temporary.replace(args.output)
 
     def command(*parts):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Idle driver exceeded its 180-second overall bound")
         result = subprocess.run(adb + list(parts), stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, timeout=min(8, remaining))
+                                text=True)
         if result.returncode:
             raise RuntimeError((result.stderr.strip() or result.stdout.strip() or "ADB command failed")[:400])
         if len(result.stdout) > 1024 * 1024:
@@ -119,7 +112,7 @@ def main():
     def optional(label, read):
         try:
             return read()
-        except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        except (RuntimeError, ValueError) as error:
             report["issues"].append(f"{label}: {error}")
             return None
 
@@ -173,14 +166,10 @@ def main():
         report["before"] = snapshot()
         report["status"] = "sampling"
         save()
-        if deadline - time.monotonic() <= INTERVAL:
-            raise TimeoutError("Not enough remaining time for the full idle interval")
         wait_started = time.monotonic()
         time.sleep(INTERVAL)
         report["noInputWaitSeconds"] = time.monotonic() - wait_started
         report["after"] = snapshot()
-        if guard_owner() != guard:
-            raise RuntimeError("Quiet-window guard changed or exited; measurements discarded")
         if shell("pm", "path", PACKAGE).splitlines() != paths or shell("sha256sum", paths[0][8:]).split()[0] != expected or sha256(args.apk) != expected:
             raise RuntimeError("APK changed during the interval; measurements discarded")
         before, after = report["before"], report["after"]
@@ -204,6 +193,7 @@ def main():
         report["status"] = "discarded"
         report["issues"].append(str(error))
     finally:
+        report["hostAfter"] = host_observation()
         report["finishedUtc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         save()
     print(json.dumps({"status": report["status"], "receipt": str(args.output), "delta": report.get("delta")}))

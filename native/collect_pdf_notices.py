@@ -36,7 +36,8 @@ def main():
             seen.add(key)
             todo.extend(nodes[key]['dependencies'])
         for package in metadata['packages']:
-            if package['id'] in seen and package['source'] is not None:
+            if package['id'] in seen and (package['source'] is not None or
+                    Path(package['manifest_path']).resolve() == (BASE / 'vendor/pdf-extract/Cargo.toml').resolve()):
                 packages[(package['name'], package['version'])] = package
 
     output = {}
@@ -50,6 +51,13 @@ def main():
         item = dict(name=name, version=version, license=package['license'],
                     source=package.get('repository'), revision=revision,
                     manifestSha256=digest((directory / 'Cargo.toml.orig').read_bytes()), notices=[])
+        if package['source'] is None:
+            item['projection'] = {
+                'file': 'native/pdf/vendor/pdf-extract/UPSTREAM.json',
+                'sha256': digest((directory / 'UPSTREAM.json').read_bytes()),
+                'manifestSha256': digest((directory / 'Cargo.toml').read_bytes()),
+                'sourceSha256': digest((directory / 'src/lib.rs').read_bytes()),
+            }
         files = [file for file in directory.iterdir() if file.is_file() and
                  file.name.upper().startswith(('LICENSE', 'COPYING', 'NOTICE', 'AUTHORS'))]
         if key in DECLARATIONS:
@@ -68,6 +76,16 @@ def main():
                 + (BASE / 'mit-terms.txt').read_text())
             files_data = [(f'{name}-{version}-MIT-DECLARATION.txt', notice.encode())]
             item['noticeBasis'] = 'Exact-version upstream Cargo SPDX declaration; standard MIT terms and declared author attribution.'
+        elif key == ('alloc-stdlib', '0.2.4'):
+            expected_revision = 'ae42d22078b98549e987d2f03d12df7b984fde47'
+            filename = 'alloc-stdlib-0.2.4-LICENSE'
+            data = (BASE / 'upstream-notices' / filename).read_bytes()
+            if (revision != expected_revision or package['license'] != 'BSD-3-Clause' or
+                    digest(data) != 'c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae'):
+                raise RuntimeError('alloc-stdlib upstream license identity changed')
+            files_data = [(filename, data)]
+            item['noticeBasis'] = 'The published subcrate omits the repository-root license; copied from its exact VCS revision.'
+            item['noticeSource'] = f'https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/{expected_revision}/LICENSE'
         else:
             files_data = [(f'{name}-{version}-{file.name}', file.read_bytes()) for file in sorted(files)]
             if not files_data:

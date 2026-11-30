@@ -1,6 +1,9 @@
 pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS); repositories { google(); mavenCentral() } }
 rootProject.name = 'AllDoc'
-include ':app', ':api'
+include ':app', ':api', ':androidsvg'
+project(':androidsvg').projectDir = file('third_party/androidsvg')
 include ':client-test'
 include ':oacp-sdk'
+
+apply from: 'scripts/native-ui.settings.gradle'

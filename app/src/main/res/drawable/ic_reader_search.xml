@@ -1,0 +1,30 @@
+<!--
+Copyright 2025 The Android Open Source Project
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+AllDoc modification: mechanically translated the Material icons 1.7.8 Icons.Outlined.Search
+path commands to an Android VectorDrawable; native controls supply palette tint.
+Exact source and binary hashes: third_party/material-icons.json.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:autoMirrored="false">
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="nonZero"
+        android:pathData="M15.5,14.0 h-0.79 l-0.28,-0.27 C15.41,12.59,16.0,11.11,16.0,9.5 C16.0,5.91,13.09,3.0,9.5,3.0 S3.0,5.91,3.0,9.5 S5.91,16.0,9.5,16.0 c1.61,0.0,3.09,-0.59,4.23,-1.57 l0.27,0.28 v0.79 l5.0,4.99 L20.49,19.0 l-4.99,-5.0 z M9.5,14.0 C7.01,14.0,5.0,11.99,5.0,9.5 S7.01,5.0,9.5,5.0 S14.0,7.01,14.0,9.5 S11.99,14.0,9.5,14.0 z" />
+</vector>

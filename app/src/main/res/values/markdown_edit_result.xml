@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Result-editing UI. Returning edits hands a saved result to the calling app. -->
+    <string name="markdown_edit_result_opening_title">Opening Markdown</string>
+    <string name="markdown_edit_result_checking_request">Preparing the editor.</string>
+    <string name="markdown_edit_result_open_failed_title">Could not open the editor</string>
+    <string name="markdown_edit_result_already_open_title">An editor is already open</string>
+    <string name="markdown_edit_result_already_open_detail">Finish or close this editor before opening the other document.</string>
+    <string name="markdown_edit_result_continue_editing">Continue editing</string>
+    <string name="markdown_edit_result_retaining_input">Opening a working copy.</string>
+    <string name="markdown_edit_result_show_failed_title">Could not show the editor</string>
+    <string name="markdown_edit_result_returning_title">Returning edits</string>
+    <string name="markdown_edit_result_waiting_for_result">Preparing your edits for the other app.</string>
+    <string name="markdown_edit_result_ready_title">Edits are ready</string>
+    <string name="markdown_edit_result_ready_detail">Your edits are saved on this device.</string>
+    <string name="markdown_edit_result_return_edits">Return edits</string>
+    <string name="markdown_edit_result_close_without_returning">Close without returning</string>
+    <string name="markdown_edit_result_completed_title">Editing is already complete</string>
+    <string name="markdown_edit_result_close">Close</string>
+    <string name="markdown_edit_result_cancelled_title">Editing cancelled</string>
+    <string name="markdown_edit_result_cancelled_detail">No edited result is available.</string>
+    <string name="markdown_edit_result_complete_failed_title">Could not complete editing</string>
+    <string name="markdown_edit_result_closing_title">Closing editor</string>
+    <string name="markdown_edit_result_waiting_for_draft_work">Finishing current work before closing.</string>
+    <string name="markdown_edit_result_delivery_failed_title">Could not return your edits</string>
+    <string name="markdown_edit_result_failure_detail">Close this editor and check the other app before trying again. Any files already saved by this editor have been left in place.</string>
+    <string name="markdown_edit_result_show_details">Show details</string>
+    <string name="markdown_edit_result_hide_details">Hide details</string>
+    <string name="markdown_edit_result_recovery_checking">Checking draft recovery… Editing and return are paused.</string>
+    <string name="markdown_edit_result_recovery_read_only">Read-only recovery · Editing and return are paused.</string>
+    <string name="markdown_edit_result_preparing_return">Preparing edits to return…</string>
+    <string name="markdown_edit_result_draft_saved">Draft saved on this device · return when ready</string>
+    <string name="markdown_edit_result_retained_until_return">Edits stay on this device until you return them.</string>
+    <string name="markdown_edit_result_finish_composition">Finish the current keyboard composition before returning edits.</string>
+    <string name="markdown_edit_result_editor_catching_up">The editor is still catching up. Your text is preserved.</string>
+    <string name="markdown_edit_result_draft_changed">The saved draft changed before return. Your current text is preserved.</string>
+    <string name="markdown_edit_result_return_incomplete">Your draft is still here. Check the other app to see whether your edits were received.</string>
+    <string name="markdown_edit_result_return_interrupted">Your draft is still here. Check the other app to see whether your edits were received.</string>
+    <string name="markdown_edit_result_return_memory">Not enough memory to return edits. Your saved draft is preserved.</string>
+    <string name="markdown_edit_result_return_failed_heading">Couldn’t return edits; your draft is preserved</string>
+</resources>

@@ -5,14 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
+import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -39,8 +37,8 @@ class ReaderSearchRestorationTest {
                 val model = ViewModelProvider(activity)[ReaderModel::class.java]
                 ready = model.page == 1 && !model.pageLoading && model.bitmap != null
             }; ready }
-            if (textOrigin) action("Read document text")
-            click("Find in document")
+            if (textOrigin) { click("Reading view"); click("Text") }
+            click("Find")
             await { visible("Close search") }
             setQuery("fixture")
             var old: ReaderModel? = null
@@ -63,8 +61,8 @@ class ReaderSearchRestorationTest {
                 assertEquals(1, page); assertTrue(horizontalPages); assertTrue(notesVisible)
             } }
             click("Close search")
-            await { !visible("Close search") && visible(if (textOrigin) "Return to pages" else "Document pages") }
-            if (textOrigin) click("Return to pages")
+            await { !visible("Close search") && if (textOrigin) textSurfaceVisible(scenario) else visible("Document pages") }
+            if (textOrigin) { click("Reading view"); click("Present") }
             await { visible("Document pages") }
             scenario.onActivity { activity -> ViewModelProvider(activity)[ReaderModel::class.java].apply {
                 assertFalse(textMode); assertTrue(readerVisible); assertEquals(1, page)
@@ -74,7 +72,7 @@ class ReaderSearchRestorationTest {
     }
 
     @Test fun laterSearchHitAndItsAnchorSurviveRecreationButNewQueriesAndDocumentsReset() = withDocument(pages = 12) { file, scenario ->
-        click("Find in document"); await { visible("Close search") }; setQuery("fixture")
+        click("Find"); await { visible("Close search") }; setQuery("fixture")
         await { visible("1 / 12") }
         repeat(6) {
             click("Next match")
@@ -126,23 +124,27 @@ class ReaderSearchRestorationTest {
                 }
                 ready && !visible("Close search")
             }
-            click("Find in document"); await { visible("Close search") && queryIs("") }; setQuery("Readable")
+            click("Find"); await { visible("Close search") && queryIs("") }; setQuery("Readable")
             await { visible("1 / 12") && activeHighlight(scenario, "Readable")?.startsWith("Readable PDF content") == true }
         } finally { nextFile.delete() }
     }
 
-    private fun composeRoot(view: View): ViewRootForTest? = (view as? ViewRootForTest) ?: (view as? ViewGroup)?.let { group ->
-        (0 until group.childCount).firstNotNullOfOrNull { composeRoot(group.getChildAt(it)) }
+    private fun findTextView(view: View): NativeReaderTextView? = (view as? NativeReaderTextView)?.takeIf { it.isShown }
+        ?: (view as? ViewGroup)?.let { group ->
+            (0 until group.childCount).firstNotNullOfOrNull { findTextView(group.getChildAt(it)) }
+        }
+
+    private fun textSurfaceVisible(scenario: ActivityScenario<MainActivity>): Boolean {
+        var visible = false
+        scenario.onActivity { visible = findTextView(it.window.decorView) != null }
+        return visible
     }
 
     private fun scrollText(scenario: ActivityScenario<MainActivity>, delta: Float) {
         scenario.onActivity { activity ->
-            fun scroll(node: SemanticsNode): Boolean {
-                if (node.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null &&
-                    node.config.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, delta) == true) return true
-                return node.children.any(::scroll)
-            }
-            assertTrue(scroll(checkNotNull(composeRoot(activity.window.decorView)).semanticsOwner.unmergedRootSemanticsNode))
+            val reader = requireNotNull(findTextView(activity.window.decorView))
+            assertTrue(reader.canScrollVertically(if (delta < 0) -1 else 1))
+            reader.scrollBy(0, delta.toInt())
         }
     }
 
@@ -159,29 +161,31 @@ class ReaderSearchRestorationTest {
         return position
     }
 
-    // The selected hit has the ordinary match span plus the overriding active color span.
-    // Inspect the actual text annotation so a retained count/query cannot hide a wrong highlight.
+    // Inspect the actual highlight so a retained count/query cannot hide a wrong match.
     private fun activeHighlight(scenario: ActivityScenario<MainActivity>, query: String): String? {
         var result: String? = null
         scenario.onActivity { activity ->
-            fun visit(node: SemanticsNode) {
-                node.config.getOrNull(SemanticsProperties.Text)?.forEach { text ->
-                    text.spanStyles.groupBy { it.start to it.end }.forEach { (range, spans) ->
-                        if (text.text.substring(range.first, range.second).equals(query, ignoreCase = true) &&
-                            spans.map { it.item.background }.distinct().size > 1) {
-                            result = text.text.substring(range.first, minOf(text.length, range.second + 20))
+            fun visit(view: View) {
+                if (view is TextView && view.isShown) {
+                    val text = view.text as? Spanned
+                    text?.getSpans(0, text.length, BackgroundColorSpan::class.java)?.forEach { span ->
+                        val first = text.getSpanStart(span)
+                        val end = text.getSpanEnd(span)
+                        if (span.backgroundColor == 0xffffc857.toInt() && first >= 0 && end <= text.length &&
+                            text.subSequence(first, end).toString().equals(query, ignoreCase = true)) {
+                            result = text.subSequence(first, minOf(text.length, end + 20)).toString()
                         }
                     }
                 }
-                node.children.forEach(::visit)
+                if (view is ViewGroup) for (index in 0 until view.childCount) visit(view.getChildAt(index))
             }
-            composeRoot(activity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode?.let(::visit)
+            findTextView(activity.window.decorView)?.let(::visit)
         }
         return result
     }
 
     @Test fun failedFreshModelOpenWithRestoredSearchStillAllowsSystemBack() = withDocument { file, scenario ->
-        click("Find in document"); await { visible("Close search") }; setQuery("fixture")
+        click("Find"); await { visible("Close search") }; setQuery("fixture")
         assertTrue(file.delete())
         scenario.onActivity { it.viewModelStore.clear() }
         scenario.recreate()
@@ -205,9 +209,10 @@ class ReaderSearchRestorationTest {
             assertTrue(model.showReader(false))
             defaultAppearance = model.appearanceForControls // Home controls expose the real global default.
             assertTrue(model.showReader(true))
-            val distinct = if (defaultAppearance.mode == app.smallthingz.alldoc.theme.ReadingMode.SEPIA)
-                app.smallthingz.alldoc.theme.ReadingMode.INVERT else app.smallthingz.alldoc.theme.ReadingMode.SEPIA
-            model.setAppearance(app.smallthingz.alldoc.theme.ThemeSettings(distinct))
+            val legacyPaper = app.smallthingz.alldoc.theme.ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.SEPIA).normalized()
+            val distinct = if (defaultAppearance == legacyPaper)
+                app.smallthingz.alldoc.theme.ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.INVERT) else legacyPaper
+            model.setAppearance(distinct)
             assertNotEquals(defaultAppearance, model.appearanceForControls)
         }
         click("Reading appearance"); await { visible("Original") }
@@ -221,7 +226,7 @@ class ReaderSearchRestorationTest {
         click("Close")
         awaitErrorDialogClosed(scenario)
         await { !visible("Original") }
-        assertFalse("A document popup must not expose global appearance controls", visible("Reset zoom and rotation"))
+        assertFalse("A document popup must not expose global appearance controls", visible("Reset view"))
         stateWorker.submit {}.get(15, java.util.concurrent.TimeUnit.SECONDS)
         scenario.onActivity {
             val model = ViewModelProvider(it)[ReaderModel::class.java]

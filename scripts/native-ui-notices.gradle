@@ -1,0 +1,19 @@
+def nativeUiAssets = rootProject.file('third_party/native-ui/assets')
+def noticePath = rootProject.name == 'AllDoc' ? 'native-ui-notices.txt' : 'licenses/native-ui-notices.txt'
+// ZFM feeds this file through its existing deduplicated notices catalog.
+if (rootProject.name != 'zfm') android.sourceSets.main.assets.srcDir(nativeUiAssets)
+def verifyNativeUiNotices = tasks.register('verifyNativeUiNotices', Exec) {
+    group = 'verification'
+    description = 'Verify the bundled native UI license and provenance match the source pin.'
+    inputs.file(rootProject.file('scripts/native-ui-notices.py'))
+    inputs.file(rootProject.file('third_party/native-ui/source.json'))
+    inputs.file(new File(nativeUiAssets, noticePath))
+    inputs.files(project(':native-ui').fileTree('.') { include 'LICENSE.txt', 'ORIGIN.json', 'SOURCE-*', 'build.gradle',
+        'docs/icons.md', 'docs/resource-provenance/**', 'src/main/resource-provenance/**',
+        'src/main/kotlin/smallthingz/ui/icons/MaterialRoundedPaths.kt' })
+    commandLine 'python3', rootProject.file('scripts/native-ui-notices.py'),
+        '--source', project(':native-ui').projectDir,
+        '--pin', rootProject.file('third_party/native-ui/source.json'),
+        '--output', new File(nativeUiAssets, noticePath), '--check'
+}
+tasks.named('preBuild').configure { dependsOn(verifyNativeUiNotices) }

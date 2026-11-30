@@ -52,12 +52,13 @@ class OacpIntegrationTest {
         assertEquals("0.3", declared.getString("oacpVersion"))
         assertEquals(application, declared.getString("appId"))
         val capabilities = declared.getJSONArray("capabilities")
-        assertEquals(actions.keys, (0 until capabilities.length()).map { capabilities.getJSONObject(it).getString("id") }.toSet())
+        val discoveryActions = actions + ("render_sheet" to "RENDER_SHEET")
+        assertEquals(discoveryActions.keys, (0 until capabilities.length()).map { capabilities.getJSONObject(it).getString("id") }.toSet())
         for (index in 0 until capabilities.length()) {
             val capability = capabilities.getJSONObject(index)
             val invoke = capability.getJSONObject("invoke").getJSONObject("android")
             assertEquals("activity", invoke.getString("type"))
-            assertEquals("$application.oacp.ACTION_${actions.getValue(capability.getString("id"))}", invoke.getString("action"))
+            assertEquals("$application.oacp.ACTION_${discoveryActions.getValue(capability.getString("id"))}", invoke.getString("action"))
             val intent = Intent(invoke.getString("action")).setPackage(application)
             assertTrue(context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).any {
                 it.activityInfo.packageName == application && it.activityInfo.exported && it.activityInfo.enabled

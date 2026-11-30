@@ -1,5 +1,6 @@
 //! Bounded admission of public Android system font files for the isolated renderer.
 //! No user directory, recursive discovery, document-supplied path or network input.
+pub mod managed;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;

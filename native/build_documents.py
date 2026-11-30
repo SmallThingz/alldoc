@@ -9,12 +9,13 @@ from verify_elf import verify_elf
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('abis', nargs='*', choices=['arm64-v8a', 'x86_64', 'host'])
-parser.add_argument('--ndk', default='../../.android/sdk/ndk/29.0.14206865')
-parser.add_argument('--jobs', type=int, default=2)
+parser.add_argument('--ndk', default=str(Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or Path.home()/'.android/sdk')/'ndk/30.0.16248370'))
+parser.add_argument('--jobs', type=int, default=None)
 args = parser.parse_args()
-if not 1 <= args.jobs <= 8:
-    parser.error('jobs must be 1..8')
-cache = Path('.tmp/native/documents')
+if args.jobs is not None and args.jobs <= 0:
+    parser.error('jobs must be positive')
+subprocess.run(['python3', str(Path(__file__).resolve().parents[1] / 'scripts/workspace-storage.py')], check=True)
+cache = Path('build/native/documents')
 cache.mkdir(parents=True, exist_ok=True)
 ndk = Path(args.ndk)
 tools = ndk/'toolchains/llvm/prebuilt/linux-x86_64/bin'
@@ -23,7 +24,9 @@ for abi in args.abis or ['arm64-v8a', 'x86_64']:
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     env['CARGO_TARGET_DIR'] = str(cache.resolve()/'target')
     env['RUSTFLAGS'] = '-C link-arg=-Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384 -C link-arg=-Wl,-soname,liballdoc.so'
-    command = ['cargo','build','--locked','--release','--manifest-path','native/documents/Cargo.toml','-j',str(args.jobs)]
+    command = ['cargo','build','--locked','--release','--manifest-path','native/documents/Cargo.toml']
+    if args.jobs is not None:
+        command += ['-j',str(args.jobs)]
     if abi == 'host':
         javac = Path(shutil.which('javac')).resolve()
         env['ALLDOC_DOC_JNI_INCLUDE'] = str(javac.parent.parent/'include')

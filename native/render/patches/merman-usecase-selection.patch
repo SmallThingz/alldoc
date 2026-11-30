@@ -1,0 +1,219 @@
+--- a/crates/merman/src/render/prepared.rs
++++ b/crates/merman/src/render/prepared.rs
+@@ -98,6 +98,15 @@
+         use merman_model::presentation::RenderSemanticModel;
+         match self.state.parsed.model() {
+             RenderSemanticModel::State(model) => Some(model),
++            _ => None,
++        }
++    }
++
++    /// Borrow the same Usecase model whose nodes produced the final paint occurrences.
++    #[cfg(feature = "diagram-usecase")]
++    pub fn usecase_model(&self) -> Option<&merman_model::families::usecase::UsecaseDiagramModel> {
++        match self.state.parsed.model() {
++            merman_model::presentation::RenderSemanticModel::Usecase(model) => Some(model),
+             _ => None,
+         }
+     }
+--- a/crates/merman-render/src/svg.rs
++++ b/crates/merman-render/src/svg.rs
+@@ -108,7 +108,16 @@
+     -> crate::Result<Vec<CapturedPaintFrame>> {
+     let execution = SvgPostprocessExecution::new(session);
+     pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
+-    fallback::captured_paint_frames(svg, execution, false)
++    fallback::captured_paint_frames(svg, execution, false, None)
++}
++
++/// Visible captured frames and conservative stroke extents of simple Usecase shells.
++/// The consumer certifies actual semantic owners and clips each accepted occurrence.
++pub fn usecase_paint_candidates(svg: &str, session: &crate::environment::RenderSession,
++    shells: &mut Vec<(usize, f64)>) -> crate::Result<Vec<CapturedPaintFrame>> {
++    let execution = SvgPostprocessExecution::new(session);
++    pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
++    fallback::captured_paint_frames(svg, execution, true, Some(shells))
+ }
+ 
+ /// A projected label can live inside a clipped foreign-object viewport. The
+@@ -117,5 +126,5 @@
+     -> crate::Result<Vec<CapturedPaintFrame>> {
+     let execution = SvgPostprocessExecution::new(session);
+     pipeline::final_validation::validate_well_formed_svg_with_execution(svg, execution)?;
+-    fallback::captured_paint_frames(svg, execution, true)
++    fallback::captured_paint_frames(svg, execution, true, None)
+ }
+--- a/crates/merman-render/src/svg/fallback.rs
++++ b/crates/merman-render/src/svg/fallback.rs
+@@ -3513,13 +3513,14 @@
+ }
+ pub(crate) fn captured_visible_paint_ranges(svg:&str,execution:SvgPostprocessExecution<'_>,
+     validation_only_depth:Option<usize>)->crate::Result<Vec<usize>>{
+-    direct_text::inspect_visible_paint(svg,execution,None,validation_only_depth,false)
++    direct_text::inspect_visible_paint(svg,execution,None,validation_only_depth,false,None)
+ }
+ 
+-pub(crate) fn captured_paint_frames(svg: &str, execution: SvgPostprocessExecution<'_>, clipped_class_candidate: bool)
++pub(crate) fn captured_paint_frames(svg: &str, execution: SvgPostprocessExecution<'_>, clipped_class_candidate: bool,
++    shells: Option<&mut Vec<(usize, f64)>>)
+     -> crate::Result<Vec<super::CapturedPaintFrame>> {
+     let mut frames = Vec::new();
+-    direct_text::inspect_visible_paint(svg, execution, Some(&mut frames), None, clipped_class_candidate)?;
++    direct_text::inspect_visible_paint(svg, execution, Some(&mut frames), None, clipped_class_candidate, shells)?;
+     frames.sort_by_key(|frame| (frame.occurrence_offset, frame.group_offset));
+     Ok(frames)
+ }
+--- a/crates/merman-render/src/svg/fallback/direct_text.rs
++++ b/crates/merman-render/src/svg/fallback/direct_text.rs
+@@ -400,8 +400,40 @@
+     Ok(Some(matrix))
+ }
+ 
++// The consumer separately checks the actual shell geometry and every translation operand.
++fn usecase_shell_stroke(
++    state: &mut State<'_>,
++    node: Node<'_, '_>,
++    execution: SvgPostprocessExecution<'_>,
++) -> Result<Option<f64>> {
++    let mut path = Vec::new();
++    for ancestor in node.ancestors().filter(Node::is_element) {
++        execution.checkpoint()?;
++        // The emitted root/container/root-layer/nodes/owner/shape chain has six elements.
++        if path.len() == 6 {
++            return Ok(None);
++        }
++        let tag = state.opening(ancestor, execution)?;
++        if tag.len() > 4096 {
++            return Ok(None);
++        }
++        path.push(CascadeIndex::source_element(
++            tag,
++            Namespace::Svg,
++            &mut || execution.checkpoint(),
++        )?);
++    }
++    path.reverse();
++    state
++        .cascade
++        .simple_shape_stroke(&path, &mut || execution.checkpoint(), &mut |a, m| {
++            Err(execution.selector_index_limit(a, m))
++        })
++}
++
+ pub(super) fn inspect_visible_paint(svg:&str,execution:SvgPostprocessExecution<'_>,
+-    mut frames: Option<&mut Vec<crate::svg::CapturedPaintFrame>>, validation_only_depth:Option<usize>, clipped_class_candidate:bool) -> Result<Vec<usize>> {
++    mut frames: Option<&mut Vec<crate::svg::CapturedPaintFrame>>, validation_only_depth:Option<usize>, clipped_class_candidate:bool,
++    shells:Option<&mut Vec<(usize,f64)>>) -> Result<Vec<usize>> {
+     let doc=Document::parse(svg).map_err(|_|failure("Invalid captured SVG visibility input"))?;
+     let cascade=CascadeIndex::new(svg,&mut||execution.checkpoint(),&mut|actual,maximum|Err(execution.selector_index_limit(actual,maximum)))?;
+     if let Some(depth) = validation_only_depth
+@@ -491,6 +523,20 @@
+         }
+         visible.push(group.range().start);
+     }
++    if let Some(shells) = shells {
++        let mut inspected = 0;
++        for node in doc.descendants().filter(Node::is_element) {
++            execution.checkpoint()?;
++            if !(node.has_tag_name("rect") || node.has_tag_name("ellipse"))
++                || !node.parent_element().is_some_and(|parent| parent.attribute("data-usecase-kind") == Some("usecase")) { continue; }
++            if node.parent_element().and_then(|p| p.parent_element()).and_then(|p| p.attribute("class")) != Some("nodes") { continue; }
++            inspected += 1;
++            if inspected > 512 { break; } // The remaining shells are unknown to the consumer.
++            if let Some(stroke) = usecase_shell_stroke(&mut state, node, execution)? {
++                shells.push((node.range().start, stroke));
++            }
++        }
++    }
+     execution.checkpoint()?;Ok(visible)
+ }
+ 
+--- a/crates/merman-render/src/svg/fallback/cascade.rs
++++ b/crates/merman-render/src/svg/fallback/cascade.rs
+@@ -911,6 +911,86 @@
+                 "clip"|"clip-path"|"mask"|"filter"|"transform"|"transform-origin"|"translate"|"rotate"|
+                 "scale"|"d"|"x"|"y"|"width"|"height"|"all") || (element.local_name=="path" && d.property=="fill")
+         })
++    }
++
++    // A bound is valid for Android even if it ignores an inline !important declaration.
++    // Examine every matching declaration, including ones the terminal CSS cascade lost.
++    pub(super) fn simple_shape_stroke<E>(
++        &mut self,
++        path: &[SourceElement],
++        checkpoint: &mut impl FnMut() -> Result<(), E>,
++        limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
++    ) -> Result<Option<f64>, E> {
++        if self.budget.projection_unbounded
++            || self.budget.admission_exhausted
++            || self.budget.postings_exhausted
++        {
++            return Ok(None);
++        }
++        let mut maximum: f64 = 1.;
++        let mut admit = |declaration: &Declaration| {
++            let property = declaration.property.as_str();
++            let value = declaration.value.trim();
++            match property {
++                "stroke-width" => {
++                    let Ok(width) = value.strip_suffix("px").unwrap_or(value).parse::<f64>() else {
++                        return false;
++                    };
++                    if !width.is_finite() || width < 0. {
++                        return false;
++                    }
++                    maximum = maximum.max(width);
++                    true
++                }
++                "filter" | "mask" | "clip-path" | "marker" | "marker-start" | "marker-mid"
++                | "marker-end" | "vector-effect" => value == "none",
++                // Paint color and typography cannot enlarge the supporting rectangle.
++                "stroke" | "fill" | "fill-opacity" | "stroke-opacity" | "opacity" | "color"
++                | "display" | "visibility" | "max-width" | "font-family" | "font-weight"
++                | "font-size" | "font-style" | "stroke-linecap" | "stroke-linejoin"
++                | "stroke-dasharray" | "stroke-dashoffset" => true,
++                _ => property.starts_with("--"),
++            }
++        };
++        for end in 1..=path.len() {
++            checkpoint()?;
++            let prefix = &path[..end];
++            let element = &prefix[end - 1];
++            let raw = element
++                .attributes
++                .get("style")
++                .and_then(|style| style.as_deref())
++                .unwrap_or_default();
++            let parsed = parse_declarations_with_limit(raw, 128, checkpoint)?;
++            if parsed.unparsed || parsed.limit_exceeded.is_some() {
++                return Ok(None);
++            }
++            for d in &parsed.declarations {
++                if !admit(d) {
++                    return Ok(None);
++                }
++            }
++            for d in &element.presentation {
++                // The caller reads these SVG presentation transforms from the actual tags.
++                if d.property != "transform" && !admit(d) {
++                    return Ok(None);
++                }
++            }
++            for idx in self.candidate_rules_for_path(prefix, limit)? {
++                checkpoint()?;
++                let rule = &self.rules[idx];
++                if !matches_branch(&rule.branch, prefix, checkpoint)? {
++                    continue;
++                }
++                if rule.projection_only
++                    || rule.projection_uncertain
++                    || rule.declarations.iter().any(|d| !admit(d))
++                {
++                    return Ok(None);
++                }
++            }
++        }
++        Ok((!self.budget.matching_exhausted).then_some(maximum))
+     }
+ 
+     /// A use shadow may match selectors differently. Only accept a referenced

@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "provenance": "Owned synthetic DOT compatibility examples; no external files or active content.",
+  "cases": [
+    {
+      "id": "html-ports",
+      "source": "digraph Ports {\n  rankdir=LR;\n  source [id=\"table_source\", shape=plain, label=<\n    <TABLE BORDER=\"1\" CELLBORDER=\"1\" CELLSPACING=\"0\">\n      <TR><TD PORT=\"input\">Input</TD><TD PORT=\"result\"><B>A &amp; B</B></TD></TR>\n      <TR><TD COLSPAN=\"2\">Ready</TD></TR>\n    </TABLE>\n  >];\n  sink [id=\"table_sink\", shape=box, label=\"Stored\"];\n  source:result:e -> sink:w [id=\"port_edge\", label=\"save\"];\n}\n",
+      "nodes": 2,
+      "edges": 1,
+      "clusters": 0,
+      "texts": [
+        "Input",
+        "A & B",
+        "Ready",
+        "Stored",
+        "save"
+      ]
+    },
+    {
+      "id": "clusters-polyline",
+      "source": "digraph Pipeline {\n  graph [rankdir=LR, splines=polyline];\n  node [shape=box];\n  subgraph cluster_ingest {\n    id=\"ingest_cluster\"; label=\"Ingest\";\n    read [id=\"read_node\", label=\"Read\"];\n    check [id=\"check_node\", label=\"Check\"];\n    read -> check [id=\"read_check\"];\n  }\n  subgraph cluster_publish {\n    id=\"publish_cluster\"; label=\"Publish\";\n    write [id=\"write_node\", label=\"Write\"];\n    done [id=\"done_node\", label=\"Done\"];\n    write -> done [id=\"write_done\"];\n  }\n  check -> write [id=\"transfer_edge\", label=\"transfer\"];\n}\n",
+      "nodes": 4,
+      "edges": 3,
+      "clusters": 2,
+      "texts": [
+        "Ingest",
+        "Read",
+        "Check",
+        "Publish",
+        "Write",
+        "Done",
+        "transfer"
+      ]
+    },
+    {
+      "id": "unicode-arrows",
+      "source": "digraph UnicodeArrows {\n  rankdir=LR;\n  a [id=\"unicode_a\", label=\"Café Ω\"];\n  b [id=\"unicode_b\", label=\"東京\"];\n  c [id=\"unicode_c\", label=\"München Δ\"];\n  a -> b [id=\"vee_edge\", label=\"go ✓\", style=dashed, arrowhead=vee];\n  b -> c [id=\"both_edge\", label=\"戻る\", dir=both, arrowtail=odot, arrowhead=normal];\n}\n",
+      "nodes": 3,
+      "edges": 2,
+      "clusters": 0,
+      "texts": [
+        "Café Ω",
+        "東京",
+        "München Δ",
+        "go ✓",
+        "戻る"
+      ]
+    },
+    {
+      "id": "undirected",
+      "source": "graph Links {\n  graph [rankdir=LR, splines=line];\n  node [shape=box];\n  a [id=\"north_node\", label=\"North\"];\n  b [id=\"center_node\", label=\"Center\"];\n  c [id=\"south_node\", label=\"South\"];\n  a -- b [id=\"shared_edge\", label=\"shared\"];\n  b -- c [id=\"dotted_edge\", style=dotted];\n  a -- c [id=\"bold_edge\", style=bold];\n}\n",
+      "nodes": 3,
+      "edges": 3,
+      "clusters": 0,
+      "texts": [
+        "North",
+        "Center",
+        "South",
+        "shared"
+      ]
+    }
+  ],
+  "pendingCases": [
+    {
+      "id": "trailing-second-graph",
+      "source": "digraph First { a [label=\"First graph\"]; }\ndigraph Second { b [label=\"Second graph\"]; }\n",
+      "reason": "Current Viz wrapper calls viz_read_one_graph once; native trailing-input behavior is not yet established. Do not assign a parity oracle from the wrapper alone."
+    }
+  ]
+}

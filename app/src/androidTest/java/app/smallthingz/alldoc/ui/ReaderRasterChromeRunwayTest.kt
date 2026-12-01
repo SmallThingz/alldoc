@@ -144,6 +144,106 @@ class ReaderRasterChromeRunwayTest {
         }
     }
 
+    @Test fun hiddenPresentDockSettlesAfterExportBeforeControlsReturn() {
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            fixture.launch(width = 0, onCreate = { it.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)) })
+            val raster = Bitmap.createBitmap(240, 960, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+            try {
+                fixture.act { model ->
+                    set(model, "info", ReaderModel::info, DocumentInfo("Present dock fixture", "application/pdf", "pdf", 1, true, "FIXTURE"))
+                    set(model, "readerVisible", ReaderModel::readerVisible, true)
+                    set(model, "horizontalPages", ReaderModel::horizontalPages, true)
+                    set(model, "currentTitle", ReaderModel::currentTitle, "Present dock fixture")
+                    set(model, "pageImages", ReaderModel::pageImages, mapOf(0 to ReaderPageImage(raster)))
+                    set(model, "pageAspects", ReaderModel::pageAspects, mapOf(0 to 4f))
+                }
+                launchReaderTestActivity(doubleFont = true).use { scenario ->
+                    lateinit var route: NativeReaderDocumentRoute
+                    lateinit var pages: NativeReaderPages
+                    lateinit var chrome: NativeDocumentChrome
+                    lateinit var dock: View
+                    var collector: Job? = null
+                    try {
+                        scenario.onActivity { activity ->
+                            assertEquals(2f, activity.resources.configuration.fontScale, 0f)
+                            route = NativeReaderDocumentRoute(activity, fixture.reader, {}, {}, {})
+                            activity.setContentView(FrameLayout(activity).apply {
+                                addView(route.view, FrameLayout.LayoutParams(activity.readerDp(240), activity.readerDp(480)))
+                            })
+                            collector = activity.lifecycleScope.launch { fixture.reader.changes.collect { route.bind(true) } }
+                            route.bind(true)
+                            pages = nativeTestViews(route.view).filterIsInstance<NativeReaderPages>().single()
+                            chrome = nativeTestViews(route.view).filterIsInstance<NativeDocumentChrome>().single()
+                        }
+                        await(scenario, "Idle Present fit or dock did not lay out") {
+                            !pages.isLayoutRequested && !chrome.isLayoutRequested && pages.displayedPageBitmap(0) === raster &&
+                                pages.pageGeometry(0) != null && chrome.visibleOccupiedDockHeight > 0
+                        }
+                        lateinit var idleFit: NativePageGeometry
+                        lateinit var viewport: Rect
+                        var idleHeight = 0
+                        scenario.onActivity {
+                            dock = requireNotNull(action(route.view, "Export"))
+                            while (dock.parent !== chrome) dock = dock.parent as View
+                            idleFit = requireNotNull(pages.pageGeometry(0))
+                            viewport = windowBounds(pages)
+                            idleHeight = dock.height
+                            assertEquals(idleHeight, chrome.occupiedDockHeight)
+                            // Publish the model status without starting fixture export IO.
+                            set(fixture.reader, "exporting", ReaderModel::exporting, true)
+                        }
+                        await(scenario, "The export status did not expand the dock and reduce the height-limited fit") {
+                            !pages.isLayoutRequested && !chrome.isLayoutRequested && chrome.visibleOccupiedDockHeight > idleHeight &&
+                                pages.pageGeometry(0)?.let { it.scale < idleFit.scale } == true
+                        }
+                        lateinit var workingFit: NativePageGeometry
+                        var workingHeight = 0
+                        scenario.onActivity {
+                            workingHeight = chrome.occupiedDockHeight
+                            workingFit = requireNotNull(pages.pageGeometry(0))
+                            chrome.toggleFromDocumentTap(fixture.reader.documentId)
+                        }
+                        await(scenario, "The hide transition and working fit did not settle") {
+                            dock.visibility == View.GONE && !chrome.isLayoutRequested && !pages.isLayoutRequested &&
+                                chrome.occupiedDockHeight == workingHeight && pages.pageGeometry(0) == workingFit &&
+                                chrome.lastVisibilityTransition(dock)?.matchesFadeEndpoint(dock.animation) == true
+                        }
+                        var reportedHiddenHeight = 0
+                        scenario.onActivity {
+                            val publish = chrome.onOccupiedHeightChanged
+                            chrome.onOccupiedHeightChanged = { headerHeight, dockHeight ->
+                                if (dock.visibility == View.GONE) reportedHiddenHeight = dockHeight
+                                publish(headerHeight, dockHeight)
+                            }
+                            set(fixture.reader, "exporting", ReaderModel::exporting, false)
+                        }
+                        await(scenario, "Export completion did not publish and apply the new hidden dock height") {
+                            reportedHiddenHeight == idleHeight && chrome.visibleOccupiedDockHeight == 0 &&
+                                chrome.occupiedDockHeight == idleHeight && !chrome.isLayoutRequested && !pages.isLayoutRequested &&
+                                pages.pageGeometry(0) == idleFit
+                        }
+                        scenario.onActivity {
+                            assertEquals(viewport, windowBounds(pages))
+                            chrome.toggleFromDocumentTap(fixture.reader.documentId)
+                        }
+                        await(scenario, "The revealed dock did not settle") {
+                            dock.visibility == View.VISIBLE && !chrome.isLayoutRequested && !pages.isLayoutRequested &&
+                                chrome.lastVisibilityTransition(dock)?.matchesFadeEndpoint(dock.animation) == true
+                        }
+                        scenario.onActivity {
+                            assertEquals(idleHeight, dock.height)
+                            assertEquals(idleHeight, chrome.visibleOccupiedDockHeight)
+                            assertEquals(viewport, windowBounds(pages))
+                            assertEquals("Revealing the dock must retain the settled Present fit", idleFit, pages.pageGeometry(0))
+                        }
+                    } finally {
+                        scenario.onActivity { collector?.cancel(); route.dispose() }
+                    }
+                }
+            } finally { raster.recycle() }
+        }
+    }
+
     private data class Snapshot(
         val viewport: Rect, val page: Rect, val readingBottom: Int, val canScrollForward: Boolean,
         val pose: ViewportState, val scale: Float, val dock: Rect?,

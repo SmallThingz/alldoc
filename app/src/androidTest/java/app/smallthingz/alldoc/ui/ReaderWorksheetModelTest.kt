@@ -431,6 +431,73 @@ class ReaderWorksheetModelTest {
         assertEquals(beforeHash, MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toHexString())
     }
 
+    @Test fun cancellingAnInFlightWorksheetCoverKeepsCoveredPinchOnItsRetainedFrame() = fixture().use { fixture ->
+        val native = NativeWorkbook(inlineOriginal = false)
+        val coverEntered = CountDownLatch(1)
+        val coverExited = CountDownLatch(1)
+        val releaseCover = CountDownLatch(1)
+        val coverCancelled = AtomicBoolean()
+        val session = object : DocumentSession by native, NativeSheetRasterSource {
+            override val nativeSheetRaster: NativeSheetRaster get() = native
+
+            override fun renderSheet(viewport: SheetViewport, settings: ThemeSettings, signal: CancellationSignal): Bitmap {
+                if (settings.mode == ReadingMode.ORIGINAL && coverEntered.count != 0L) {
+                    coverEntered.countDown()
+                    try {
+                        awaitRelease(releaseCover, signal)
+                    } finally {
+                        coverCancelled.set(signal.isCanceled)
+                        coverExited.countDown()
+                    }
+                }
+                return native.renderSheet(viewport, settings, signal)
+            }
+        }
+        try {
+            fixture.open(fixture.owned(session), fixture.file())
+            val delay = ReaderModel::class.java.getDeclaredField("sheetCoverDelay").apply { isAccessible = true }
+            val wake = ReaderModel::class.java.getDeclaredField("sheetCoverWake").apply { isAccessible = true }
+            val first = SheetViewport(3, 0.0, 0.0, 1.0, 512, 512)
+            val middle = first.copy(scale = 2.0)
+            val latest = first.copy(scale = 3.0)
+            fixture.act {
+                it.setAppearance(ThemeSettings(ReadingMode.ADAPTIVE))
+                delay.setLong(it, 60_000L)
+                it.requestSheetViewport(first)
+            }
+            fixture.await { assertNull(it.sheetsError); covers(it.sheetFrame, first) && wake.get(it) != null }
+            lateinit var retained: SheetFrame
+            fixture.act {
+                retained = requireNotNull(it.sheetFrame)
+                @Suppress("UNCHECKED_CAST")
+                (requireNotNull(wake.get(it)) as CompletableDeferred<Unit>).complete(Unit)
+            }
+            assertTrue("The optional cover must be rendering before the pinch", coverEntered.await(5, TimeUnit.SECONDS))
+            fixture.act {
+                for (request in listOf(middle, latest)) {
+                    assertTrue(worksheetRetainedRegionsCover(request, retained.regions.size) { index ->
+                        retained.regions[index].viewport
+                    })
+                }
+                it.setSheetZooming(true)
+                it.requestSheetViewport(middle)
+                assertFalse("Cancelling the cover must leave covered pinch refinement deferred", it.sheetWorkerRunning())
+                it.requestSheetViewport(latest)
+                assertFalse("Another covered sample must still defer", it.sheetWorkerRunning())
+                assertSame(retained, it.sheetFrame)
+                assertTrue(retained.regions.none { raster -> raster.bitmap.isRecycled })
+            }
+            assertTrue("The obsolete cover must leave its worker", coverExited.await(5, TimeUnit.SECONDS))
+            assertTrue("Visible demand must still cancel the cover", coverCancelled.get())
+            assertEquals(listOf(first), native.calls.map { it.viewport })
+            fixture.act { it.setSheetZooming(false) } // End alone must wake the latest scale.
+            fixture.await { assertNull(it.sheetsError); covers(it.sheetFrame, latest) }
+            assertEquals(listOf(first, latest), native.calls.map { it.viewport })
+        } finally {
+            releaseCover.countDown()
+        }
+    }
+
     @Test fun wrappedNativeWorksheetRejectsSupersededFringeWithoutCancellingWorker() = fixture().use { fixture ->
         val session = NativeWorkbook()
         fixture.open(fixture.owned(session), fixture.file())

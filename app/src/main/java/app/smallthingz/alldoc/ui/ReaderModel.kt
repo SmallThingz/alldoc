@@ -3867,7 +3867,8 @@ class ReaderModel internal constructor(application: Application, private val sup
             sheetMotionY = nextMotionY
             // Covered motion can make a missing directional fringe eligible without pendingSheet.
             if (coverDemandChanged) sheetCoverWake?.complete(Unit)
-            if (sheetCovering) pauseSheets() // Optional thumbnail work never delays a new visible viewport.
+            // Retire optional pixels without ending the gesture that owns the new demand.
+            if (sheetCovering) pauseSheets(retireZoom = false)
             val demand = timeWorksheetStage("AllDoc.sheet.snapshotDemand") { snapshotSheetDemand() }
             val admission = optionalSheetAdmission
             if (demand != null && admission != null) {
@@ -4470,8 +4471,8 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     /** Cancellation is immediate; child shutdown and session monitors are worker-only. */
-    private fun pauseSheets() {
-        sheetZooming = false
+    private fun pauseSheets(retireZoom: Boolean = true) {
+        if (retireZoom) sheetZooming = false
         sheetGeneration++
         trimSheetRegions()
         sheetRendering.cancel()

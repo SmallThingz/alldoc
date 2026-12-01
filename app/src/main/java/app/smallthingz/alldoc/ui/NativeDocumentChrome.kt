@@ -431,6 +431,7 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
             if (paletteChanged) findBar.applyPalette(value.palette)
             dialog?.let { applyDialogPalette(it, value.palette) }
         }
+        val workStatusChanged = previous?.working != value.working
         timeFullscreenStage("AllDoc.chrome.actions") {
             if (previous?.title != value.title) {
                 title.text = value.title
@@ -480,11 +481,14 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
             export.bindNeutralReaderAction(style.palette, enabled = usable && value.canExport)
             cancel.bindReaderAction(style.palette, enabled = usable)
             workRow.visibility = if (value.working != null) View.VISIBLE else View.GONE
-            if (previous?.working != value.working) workLabel.text = value.working.orEmpty()
+            if (workStatusChanged) workLabel.text = value.working.orEmpty()
         }
-        timeFullscreenStage("AllDoc.chrome.fonts") {
+        val fontStatusChanged = timeFullscreenStage("AllDoc.chrome.fonts") {
             val fontReport = visibleFontReport(value)
-            fontStatus.visibility = if (fontReport != null && value.fontUpdate != null) View.VISIBLE else View.GONE
+            val showFontStatus = fontReport != null && value.fontUpdate != null
+            val statusChanged = showFontStatus != (fontStatus.visibility == View.VISIBLE) ||
+                showFontStatus && previous?.fontUpdate != value.fontUpdate
+            fontStatus.visibility = if (showFontStatus) View.VISIBLE else View.GONE
             fontStatus.isEnabled = usable
             fonts.visibility = if (fontReport == null) View.GONE else View.VISIBLE
             fonts.bindReaderAction(style.palette, enabled = usable && fontReport != null)
@@ -506,6 +510,7 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
                 fonts.tooltipText = null
                 ViewCompat.setStateDescription(fonts, null)
             }
+            statusChanged
         }
         timeFullscreenStage("AllDoc.chrome.tabs") {
             // A single sheet has no tab strip. Keep real tab owners retained while Find hides them.
@@ -563,6 +568,12 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
             setChromeVisibility(headerSurface, shown && !value.searching, animateChrome)
             setChromeVisibility(topSafeSurface, shown || value.searching, animateChrome)
             setChromeVisibility(dockSurface, shown && (!value.searching || value.notesVisible), animateChrome)
+        }
+        if (value.horizontal && !value.searching && dockSurface.visibility == View.GONE &&
+            (workStatusChanged || fontStatusChanged)) {
+            // The GONE dock can still have a layout request and stop a descendant's next request.
+            // Present needs a new measurement even while the dock stays hidden.
+            requestLayout()
         }
         // Native fling(0) may synchronously move focus while stopping the inactive dock.
         // Complete this owned cleanup before recording the successor, just like re-enabling
@@ -1313,6 +1324,15 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
         val spare = if (bounded) available - params.width else 0
         params.setMargins(dockMargins.left + spare / 2, 0, dockMargins.right + (spare - spare / 2), dockMargins.bottom)
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (dockSurface.visibility == View.GONE && state?.let { it.horizontal && !it.searching } == true) {
+            // Present reserves the dock even while FrameLayout skips this GONE child.
+            measureChildWithMargins(dockSurface, widthMeasureSpec, 0, heightMeasureSpec, 0)
+            val height = dockSurface.measuredHeight
+            if (height > 0 && height != occupiedDockHeight) {
+                occupiedDockHeight = height
+                post { if (!disposed) onOccupiedHeightChanged(occupiedHeaderHeight, occupiedDockHeight) }
+            }
+        }
         if (topSafeSurface.visibility == View.VISIBLE) {
             val bar = if (findBar.visibility == View.VISIBLE) findBar else headerSurface
             val bottom = (bar.layoutParams as LayoutParams).topMargin + bar.measuredHeight

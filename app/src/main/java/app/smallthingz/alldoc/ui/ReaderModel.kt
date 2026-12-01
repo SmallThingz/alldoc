@@ -2722,6 +2722,9 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     private fun pendingVisiblePixels(): Boolean {
+        // The current page leads pageOrder. A fresh missing base needs pixels at any budget.
+        if (pageImages.isEmpty() && page in 0 until (info?.pageCount ?: 0) &&
+            page !in attemptedPages && page !in failedBasePages) return true
         val order = pageOrder()
         val budget = pageBudget()
         val active = renderWork?.takeUnless { it.preview || it.signal.isCanceled }?.page

@@ -240,6 +240,64 @@ class ReaderChromeTest {
         } } finally { file.delete() }
     }
 
+    @Test fun missingSavedPreviewShowsItsWarningWithoutInventingDocumentText() {
+        val file = File(instrumentation.targetContext.cacheDir, "reader-missing-preview-${UUID.randomUUID()}.key")
+        val marker = "UndecodedIwaBody-${UUID.randomUUID()}"
+        val warning = "This iWork package has no supported embedded preview. Export it as PDF or Office format."
+        java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("Index/Document.iwa"))
+            zip.write(marker.toByteArray(Charsets.UTF_8)); zip.closeEntry()
+        }
+        val sourceHash = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+        try {
+            withReader(file) { scenario, frames, _ ->
+                phase(scenario, frames, "open-missing-saved-preview")
+                open(scenario, file)
+                var epoch = -1L
+                scenario.onActivity { activity ->
+                    activity.verifyTestDisplay()
+                    val reader = ViewModelProvider(activity)[ReaderModel::class.java]
+                    epoch = reader.documentId
+                    assertEquals("iwork", reader.info?.format)
+                    assertEquals("Absent preview metadata has one rendered page", 1, requireNotNull(reader.info).pageCount)
+                    assertEquals("EMBEDDED_PREVIEW_ONLY", reader.info?.fidelity)
+                    assertTrue(requireNotNull(reader.info).warnings.contains(warning))
+                    reader.requestPageText(0, explicit = true)
+                }
+                await {
+                    var ready = false
+                    scenario.onActivity { activity ->
+                        activity.verifyTestDisplay()
+                        val reader = ViewModelProvider(activity)[ReaderModel::class.java]
+                        check(reader.documentId == epoch && reader.source == Uri.fromFile(file) &&
+                            reader.currentTitle == file.name && reader.readerVisible && reader.error == null)
+                        val text = reader.pageText[0]
+                        val pages = nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderPages>()
+                            .singleOrNull { it.isShown && it.isAttachedToWindow }
+                        if (text != null && pages != null && !reader.loading) {
+                            assertFalse("The IWA body must not be fabricated as readable text", marker in text.text)
+                            assertTrue("The complete metadata page must be available", text.complete)
+                            assertEquals("Only the exact legitimate saved-preview metadata is readable", "Saved previews", text.text)
+                            val raw = StringWriter().also { pages.dumpPageFrame("", PrintWriter(it)) }.toString()
+                            ready = raw.startsWith("alldocPageFrame=") &&
+                                readerVisibleDrawsCompleted(JSONObject(raw.substringAfter('=')), epoch, listOf(0))
+                        }
+                    }
+                    ready
+                }
+                phase(scenario, frames, "missing-preview-file-info")
+                click(scenario, "File info")
+                await { bounds(scenario, warning) != null }
+                assertFalse("The undecoded body must not leak into the visible information panel", visit(scenario) { node, _ ->
+                    node.text?.contains(marker) == true || node.contentDescription?.contains(marker) == true
+                })
+                // Metadata may legitimately be selected and copied; no blanket no-Copy assertion.
+            }
+            assertArrayEquals("Opening and inspecting the warning must preserve the original package", sourceHash,
+                MessageDigest.getInstance("SHA-256").digest(file.readBytes()))
+        } finally { file.delete() }
+    }
+
     private data class PreviewFrame(val bitmap: Bitmap, val generation: Int, val epoch: Long,
         val horizontal: Boolean, val pose: ViewportState, val geometry: NativePageGeometry,
         val publication: Long, val crop: Rect)

@@ -78,7 +78,7 @@ android {
    }
   }
  }
- buildTypes { release { buildConfigField 'boolean', 'READER_TIMING', 'false'; minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'; if (hasReleaseSigning) signingConfig signingConfigs.production } }
+ buildTypes { release { buildConfigField 'boolean', 'READER_TIMING', 'false'; buildConfigField 'boolean', 'DIAGRAM_TIMING', 'false'; buildConfigField 'boolean', 'LIBRARY_OBSERVATION', 'false'; buildConfigField 'boolean', 'MATH_GRIP_OBSERVATION', 'false'; minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'; if (hasReleaseSigning) signingConfig signingConfigs.production } }
  testOptions {
   unitTests.returnDefaultValues = true
   unitTests.all {
@@ -337,7 +337,7 @@ abstract class ProjectScrollPainterSelector extends DefaultTask {
 }
 
 if (providers.gradleProperty('alldocScrollPainterQa').getOrElse('false') == 'true') {
- if (gradle.ext.alldocNativeUiBaseCommit != '0ff58737d181e7801a42662d5c211e749afe4b4e') {
+ if (gradle.ext.alldocNativeUiBaseCommit != '7af678e425a896fffeee24be5c89b498b087db3e') {
   throw new GradleException('Scroll, Home grid, and reader glyph qualification require the reviewed Kotlin-UI pin.')
  }
  def projectSelector = tasks.register('projectScrollPainterSelector', ProjectScrollPainterSelector) {

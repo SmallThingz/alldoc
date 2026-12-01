@@ -2203,6 +2203,39 @@ class ReaderAllocationTest {
         }
     }
 
+    @Test fun failedFirstBaseAllowsPageTextAndWaitsForExplicitRasterRetry() {
+        val closes = AtomicInteger()
+        Fixture(closes, cachedSelection = true).use { fixture ->
+            val text = PageText("Page one", listOf(TextBox(0, 8, .1f, .1f, .8f, .2f)))
+            fixture.session.pageTextRead = { _, signal -> signal.throwIfCanceled(); text }
+            fixture.session.beforeRender = { _, _, _ -> throw java.io.IOException("Controlled first-base failure") }
+            main {
+                // This fake supplies page text even when the platform PDF backend does not.
+                val info = fixture.session.info.copy(supportsPageText = true)
+                fixture.session.info = info
+                ReaderModel::class.java.getDeclaredMethod("setInfo", DocumentInfo::class.java)
+                    .apply { isAccessible = true }.invoke(fixture.reader, info)
+                fixture.reader.setRenderWidth(720)
+            }
+            fixture.await { 0 in it.failedPages && !it.pageLoading }
+            main {
+                assertTrue(fixture.reader.pageImages.isEmpty())
+                fixture.reader.requestVisiblePages(0..0)
+                fixture.reader.requestPageText(0, explicit = false)
+            }
+            fixture.await { it.pageText[0] === text }
+            main {
+                assertEquals(listOf(0), fixture.session.pages.toList())
+                assertTrue(0 in fixture.reader.failedPages)
+                fixture.session.beforeRender = { _, _, _ -> }
+                fixture.reader.retryPage(0)
+            }
+            fixture.await { it.bitmap != null && 0 !in it.failedPages }
+            assertEquals(listOf(0, 0), fixture.session.pages.toList())
+        }
+        assertEquals(1, closes.get())
+    }
+
     @Test fun visiblePixelsPreemptOnlyAutomaticPageText() {
         val closes = AtomicInteger()
         val optionalEntered = CountDownLatch(1)

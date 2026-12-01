@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Synthetic source-only regression tests; never invoke Git, JVM or native code."""
+import importlib.util
+import io
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location('bootstrap', HERE/'bootstrap-native-ui.py')
+b = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(b)
+
+
+def patch_for(name, before, after, body, added=False):
+    old = '0'*40 if added else b.blob_id(before)
+    result = ('diff --git a/'+name+' b/'+name+'\n')
+    if added:
+        result += 'new file mode 100644\n'
+    result += 'index '+old+'..'+b.blob_id(after)+('' if added else ' 100644')+'\n'
+    result += ('--- /dev/null\n' if added else '--- a/'+name+'\n')+'+++ b/'+name+'\n'
+    return result.encode()+body
+
+
+class PatchTests(unittest.TestCase):
+    def test_exact_modification_preserves_unchanged_tail(self):
+        before=b'one\ntwo\nthree\nfour\n'
+        after=b'one\nTWO\nthree\nfour\n'
+        patch=b.parse_patch(patch_for('src/a.kt',before,after,b'@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n'))[0]
+        self.assertEqual(after,b.apply_text(before,patch))
+        with self.assertRaisesRegex(ValueError,'preimage'):
+            b.apply_text(b'one\nother\nthree\nfour\n',patch)
+
+    def test_added_text_file(self):
+        data=b'package sample\n'
+        patch=b.parse_patch(patch_for('src/new.kt',b'',data,b'@@ -0,0 +1 @@\n+package sample\n',True))[0]
+        self.assertEqual(data,b.apply_text(b'',patch))
+
+    def test_missing_final_newline(self):
+        before=b'old';after=b'new'
+        body=b'@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n'
+        self.assertEqual(after,b.apply_text(before,b.parse_patch(patch_for('src/a.kt',before,after,body))[0]))
+
+    def test_multiple_hunks_and_shifted_new_anchor(self):
+        before=b'a\nb\nc\nd\ne\n';after=b'a\nB\nextra\nc\nd\nE\n'
+        body=b'@@ -2 +2,2 @@\n-b\n+B\n+extra\n@@ -5 +6 @@\n-e\n+E\n'
+        self.assertEqual(after,b.apply_text(before,b.parse_patch(patch_for('src/a.kt',before,after,body))[0]))
+
+    def test_context_is_exact_not_fuzzy(self):
+        before=b'a\nb\n';after=b'a\nc\n'
+        body=b'@@ -1,2 +1,2 @@\n wrong\n-b\n+c\n'
+        with self.assertRaisesRegex(ValueError,'context'):
+            b.apply_text(before,b.parse_patch(patch_for('src/a.kt',before,after,body))[0])
+
+    def test_wrong_postimage_oid_rejected(self):
+        raw=patch_for('src/a.kt',b'a\n',b'b\n',b'@@ -1 +1 @@\n-a\n+c\n')
+        with self.assertRaisesRegex(ValueError,'postimage'):
+            b.apply_text(b'a\n',b.parse_patch(raw)[0])
+
+    def test_bad_count_and_anchor_rejected(self):
+        raw=patch_for('src/a.kt',b'a\n',b'b\n',b'@@ -1,2 +1 @@\n-a\n+b\n')
+        with self.assertRaisesRegex(ValueError,'count'):
+            b.parse_patch(raw)
+        raw=patch_for('src/a.kt',b'a\n',b'b\n',b'@@ -1 +2 @@\n-a\n+b\n')
+        with self.assertRaisesRegex(ValueError,'anchor'):
+            b.apply_text(b'a\n',b.parse_patch(raw)[0])
+
+    def test_document_delta_and_duplicate_path_rejected(self):
+        raw=patch_for(b.EXCLUDED,b'a\n',b'b\n',b'@@ -1 +1 @@\n-a\n+b\n')
+        with self.assertRaisesRegex(ValueError,'excluded'):
+            b.parse_patch(raw)
+        raw=patch_for('src/a.kt',b'a\n',b'b\n',b'@@ -1 +1 @@\n-a\n+b\n')
+        with self.assertRaisesRegex(ValueError,'duplicate'):
+            b.parse_patch(raw+raw)
+
+    def test_binary_rename_and_mode_change_headers_rejected(self):
+        for raw in (
+            b'diff --git a/src/a.kt b/src/a.kt\nGIT binary patch\nliteral 1\n',
+            b'diff --git a/src/a.kt b/src/b.kt\n',
+            b'diff --git a/src/a.kt b/src/a.kt\nold mode 100644\nnew mode 100755\n'):
+            with self.assertRaises(ValueError):
+                b.parse_patch(raw)
+
+    def test_nonregular_tree_entries_rejected(self):
+        for mode,kind in (('120000','blob'),('160000','commit')):
+            raw=(mode+' '+kind+' '+'a'*40+' 3\tsrc/a\0').encode()
+            with self.assertRaisesRegex(ValueError,'nonregular'):
+                b.parse_tree(raw)
+
+    def test_paths_reject_escape_and_git_metadata(self):
+        for name in ('../x','/x','src/../x','.git/index','src//x','src/./x','src\\x','src/\x00x'):
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                b.safe_name(name)
+
+
+class FileTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory(prefix='ui-bootstrap-test-',dir='/dev/shm')
+        self.root=Path(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+
+    def fixture(self):
+        values={'build.gradle':b'build\n','gradle.properties':b'properties\n',
+                'src/a.kt':b'class A\n','LICENSE.txt':b'license\n',b.EXCLUDED:b'public doc\n'}
+        expected={}
+        for name,value in values.items():
+            path=self.root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(value)
+            os.chmod(path,0o644)
+            expected[name]=dict(mode='100644',blob=b.blob_id(value))
+        pin=dict(files={name:hashlib.sha256(values[name]).hexdigest() for name in b.build_membership(values)},
+                 notice_sources={'LICENSE.txt':hashlib.sha256(values['LICENSE.txt']).hexdigest()})
+        old=b.EXCLUDED_BASE_SHA;b.EXCLUDED_BASE_SHA=hashlib.sha256(values[b.EXCLUDED]).hexdigest()
+        self.addCleanup(setattr,b,'EXCLUDED_BASE_SHA',old)
+        return pin,expected
+
+    def test_exact_membership_and_separate_attribution(self):
+        pin,expected=self.fixture()
+        self.assertEqual(dict(buildInputs=3,attributionInputs=1,distinctPinnedInputs=4,allSourceFiles=5),
+                         b.verify(self.root,pin,expected))
+
+    def test_extra_build_source_cannot_hide_behind_hashes(self):
+        pin,expected=self.fixture()
+        (self.root/'src/extra.kt').write_bytes(b'extra')
+        expected['src/extra.kt']=dict(mode='100644',blob=b.blob_id(b'extra'))
+        with self.assertRaisesRegex(ValueError,'build membership'):
+            b.verify(self.root,pin,expected)
+
+    def test_missing_build_input_rejected(self):
+        pin,expected=self.fixture()
+        (self.root/'src/a.kt').unlink()
+        with self.assertRaisesRegex(ValueError,'membership'):
+            b.verify(self.root,pin,expected)
+
+    def test_attribution_hash_is_not_covered_by_build_hashes(self):
+        pin,expected=self.fixture()
+        pin['notice_sources']['LICENSE.txt']='0'*64
+        with self.assertRaisesRegex(ValueError,'notice_sources SHA'):
+            b.verify(self.root,pin,expected)
+
+    def test_bad_build_hash_and_mode_rejected(self):
+        pin,expected=self.fixture()
+        pin['files']['src/a.kt']='0'*64
+        with self.assertRaisesRegex(ValueError,'files SHA'):
+            b.verify(self.root,pin,expected)
+        pin,expected=self.fixture()
+        os.chmod(self.root/'src/a.kt',0o755)
+        with self.assertRaisesRegex(ValueError,'mode'):
+            b.verify(self.root,pin,expected)
+
+    def test_omitted_doc_must_keep_public_base_bytes(self):
+        pin,expected=self.fixture()
+        (self.root/b.EXCLUDED).write_bytes(b'wrong doc\n')
+        expected[b.EXCLUDED]['blob']=b.blob_id(b'wrong doc\n')
+        with self.assertRaisesRegex(ValueError,'documentation'):
+            b.verify(self.root,pin,expected)
+
+    def test_linked_files_and_directories_rejected(self):
+        path=self.root/'a';path.write_bytes(b'a')
+        os.link(path,self.root/'hard')
+        with self.assertRaisesRegex(ValueError,'single-link'):
+            b.digest_file(path)
+        (self.root/'linked').symlink_to('/dev/shm',target_is_directory=True)
+        with self.assertRaisesRegex(ValueError,'linked directory'):
+            b.list_files(self.root)
+
+    def test_existing_destination_is_preserved(self):
+        path=self.root/'exists';path.mkdir()
+        keep=path/'keep';keep.write_bytes(b'keep')
+        with self.assertRaisesRegex(ValueError,'exists'):
+            b.Destination(path,guard=lambda reserve=0:None)
+        self.assertEqual(b'keep',keep.read_bytes())
+
+    def test_allocation_cap_rejects_before_file_creation(self):
+        dest=b.Destination(self.root/'bounded',cap=4096,guard=lambda reserve=0:None)
+        with self.assertRaisesRegex(ValueError,'allocation cap'):
+            dest.write('too-big', [b'x'*8192],8192,'100644')
+        self.assertFalse((dest.root/'too-big').exists())
+
+    def test_partial_write_has_no_verified_receipt(self):
+        dest=b.Destination(self.root/'partial',guard=lambda reserve=0:None)
+        failure=OSError('injected ENOSPC')
+        def chunks():
+            yield b'a'
+            raise failure
+        with self.assertRaises(OSError) as caught:
+            dest.write('a',chunks(),2,'100644')
+        self.assertIs(failure,caught.exception)
+        self.assertEqual(b'a',(dest.root/'a').read_bytes())
+        self.assertFalse((dest.root/b.RECEIPT).exists())
+
+    def test_floors_are_independent(self):
+        old=b.free
+        try:
+            b.free=lambda path: b.ROOT_FLOOR-1 if path!='/dev/shm' else b.SHM_FLOOR+99999999
+            with self.assertRaisesRegex(ValueError,'ROOT'):
+                b.space_guard()
+            b.free=lambda path: b.ROOT_FLOOR if path!='/dev/shm' else b.SHM_FLOOR+4095
+            with self.assertRaisesRegex(ValueError,'SHM'):
+                b.space_guard(4096)
+        finally:
+            b.free=old
+
+
+class ProducerTests(unittest.TestCase):
+    def test_failed_consumer_settles_the_same_producer_and_preserves_first_error(self):
+        events=[]
+        class Fake:
+            def __init__(self):
+                self.stdin=io.BytesIO();self.stdout=io.BytesIO();self.returncode=None
+            def poll(self):return self.returncode
+            def terminate(self):events.append('terminate');self.returncode=-15
+            def wait(self):events.append('wait');self.returncode=-15;return -15
+        fake=Fake();old=b.subprocess.Popen;b.subprocess.Popen=lambda *args,**kwargs:fake
+        try:
+            failure=OSError('write failed')
+            with self.assertRaises(OSError) as caught:
+                with b.Objects('/unused'):
+                    raise failure
+            self.assertIs(failure,caught.exception)
+            self.assertEqual(['terminate','wait'],events)
+            self.assertTrue(fake.stdin.closed and fake.stdout.closed)
+        finally:
+            b.subprocess.Popen=old
+
+
+if __name__=='__main__':
+    suite=unittest.defaultTestLoader.loadTestsFromModule(__import__(__name__))
+    result=unittest.TextTestRunner(verbosity=2).run(suite)
+    summary=dict(testsRun=result.testsRun,failures=len(result.failures),errors=len(result.errors),
+                 successful=result.wasSuccessful(),gitOrNativeProducerUsed=False,
+                 maxRssBytes=b.resource.getrusage(b.resource.RUSAGE_SELF).ru_maxrss*1024)
+    print(json.dumps(summary,sort_keys=True))
+    raise SystemExit(0 if result.wasSuccessful() else 1)

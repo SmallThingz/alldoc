@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.PointF
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -26,6 +27,7 @@ import app.smallthingz.alldoc.engine.TextBox
 import app.smallthingz.alldoc.state.ViewportState
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -482,6 +484,143 @@ class NativePageSelectionInteractionTest {
                         pages.dispose()
                         if (original != null) clipboard.setPrimaryClip(original!!) else if (android.os.Build.VERSION.SDK_INT >= 28) clipboard.clearPrimaryClip()
                     }
+                }
+            }
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun rangeCopyRestoresOwnedWritesAndLeavesForeignWritesAlone() {
+        val authored = "Small"
+        val source = PageText(authored, listOf(TextBox(0, authored.length, .2f, .2f, .5f, .35f)))
+        val bitmap = Bitmap.createBitmap(400, 160, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        try {
+            launchReaderTestActivity().use { scenario ->
+                lateinit var pages: NativeReaderPages
+                var created = false
+                try {
+                    scenario.onActivity { activity ->
+                        pages = NativeReaderPages(activity, NativeReaderPagesCallbacks(
+                            allowed = { it == 756L }, visiblePages = { _, _ -> }, position = { _, _, _ -> },
+                            viewport = { _, _ -> }, gestureEnd = {}, zoomAnimation = { _, _ -> },
+                            currentPage = { _, _ -> }, navigationSettled = {}, scrollDirection = { _, _ -> },
+                            tap = {}, revealControls = { false }, retryPage = { _, _ -> }, readText = null,
+                            requestPageText = { _, _ -> }, selectPageText = null, visibleRegions = { _, _ -> }))
+                        created = true
+                        activity.setContentView(pages)
+                        pages.bind(NativeReaderPagesState(756L, 1, 0, 0f, ViewportState(), 0L,
+                            mapOf(0 to ReaderPageImage(bitmap)), mapOf(0 to .4f), emptyMap(), mapOf(0 to source),
+                            emptySet(), null, false, true, true, false, Color.WHITE, 0, 0,
+                            ReaderSelectionToolbarInsets()))
+                    }
+                    await(scenario) { pages.pageGeometry(0) != null && pages.hasWindowFocus() }
+                    var down = 0L
+                    var x = 0f
+                    var y = 0f
+                    scenario.onActivity {
+                        val page = requireNotNull(pages.layoutManager?.findViewByPosition(0))
+                        val geometry = requireNotNull(pages.pageGeometry(0))
+                        val point = geometry.itemAt(.35f, .275f * geometry.fullHeight)
+                        x = page.left + point.x
+                        y = page.top + point.y
+                        down = SystemClock.uptimeMillis()
+                        dispatch(pages, down, down, MotionEvent.ACTION_DOWN, x, y)
+                    }
+                    SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 100)
+                    scenario.onActivity { dispatch(pages, down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y) }
+                    await(scenario) { nativeTestAction(pages, "Copy selected text") != null }
+                    scenario.onActivity { activity ->
+                        fun owner() {
+                            assertTrue(pages.isAttachedToWindow && activity.window.decorView.hasWindowFocus())
+                            assertTrue(pages.hasActiveSelection(756L))
+                        }
+                        owner()
+                        val clipboard = requireNotNull(activity.getSystemService(ClipboardManager::class.java))
+                        val original = clipboard.primaryClip
+                        fun assertRestored(preimage: ClipData? = original) {
+                            assertTrue("Original clipboard content must be restored",
+                                nativeTestSameRestorableClip(preimage, clipboard.primaryClip) &&
+                                    (preimage != null || !clipboard.hasPrimaryClip()))
+                        }
+                        var restored = false
+                        nativeTestCopyCrossElement(pages, authored, onRestored = { restored = true }, assertOwner = ::owner)
+                        assertTrue(restored)
+                        assertRestored()
+
+                        restored = false
+                        val mismatch = assertThrows(AssertionError::class.java) {
+                            nativeTestCopyCrossElement(pages, "Wrong expected range", onRestored = { restored = true },
+                                afterCopyAction = {
+                                    assertEquals(authored, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+                                }, assertOwner = ::owner)
+                        }
+                        assertTrue(mismatch.message.orEmpty().startsWith("Copy must produce the exact authored range"))
+                        assertTrue("Wrong real Copy output must still restore", restored)
+                        assertRestored()
+
+                        restored = false
+                        val injected = IllegalStateException("Injected after real Copy")
+                        var sentinelMarker: String? = null
+                        val caught = assertThrows(IllegalStateException::class.java) {
+                            nativeTestCopyCrossElement(pages, authored, onRestored = { restored = true },
+                                onSentinelWritten = {
+                                    sentinelMarker = clipboard.primaryClip?.description?.extras
+                                        ?.getString(NATIVE_READER_COPY_TEST_MARKER)
+                                    assertFalse("The sentinel must be marked", sentinelMarker.isNullOrEmpty())
+                                },
+                                afterCopyAction = {
+                                    val copy = requireNotNull(clipboard.primaryClip)
+                                    assertEquals("Document text", copy.description.label?.toString())
+                                    assertEquals(1, copy.itemCount)
+                                    assertEquals(authored, copy.getItemAt(0).text?.toString())
+                                    val copyMarker = copy.description.extras?.getString(NATIVE_READER_COPY_TEST_MARKER)
+                                    assertFalse("Real Copy must have its own marker", copyMarker.isNullOrEmpty())
+                                    assertNotEquals(sentinelMarker, copyMarker)
+                                    throw injected
+                                }, assertOwner = ::owner)
+                        }
+                        assertSame(injected, caught)
+                        assertTrue("The write must be retired even before its first readback", restored)
+                        assertRestored()
+
+                        restored = false
+                        val sentinelFailure = IllegalStateException("Injected after marking the sentinel")
+                        assertSame(sentinelFailure, assertThrows(IllegalStateException::class.java) {
+                            nativeTestCopyCrossElement(pages, authored, onRestored = { restored = true },
+                                onSentinelWritten = { throw sentinelFailure }, assertOwner = ::owner)
+                        })
+                        assertTrue(restored)
+                        assertRestored()
+
+                        val foreignKey = "app.smallthingz.alldoc.test.foreignRegressionWrite"
+                        val foreignMarker = UUID.randomUUID().toString()
+                        val foreign = ClipData.newPlainText("Document text", authored).apply {
+                            description.extras = PersistableBundle().apply {
+                                putString(foreignKey, foreignMarker)
+                            }
+                        }
+                        fun foreignStillCurrent() =
+                            clipboard.primaryClip?.description?.extras?.getString(foreignKey) == foreignMarker
+                        var admittedPreimage: ClipData? = null
+                        try {
+                            val changed = assertThrows(IllegalStateException::class.java) {
+                                nativeTestCopyCrossElement(pages, authored,
+                                    onRestored = { fail("The helper must leave the foreign write in place") },
+                                    onSentinelWritten = { admittedPreimage = it },
+                                    onExactCopy = { clipboard.setPrimaryClip(foreign) }, assertOwner = ::owner)
+                            }
+                            assertEquals("Clipboard ownership changed; current contents preserved", changed.message)
+                            assertTrue("Matching label and text are insufficient for ownership", foreignStillCurrent())
+                        } finally {
+                            // Only this outer test owns the simulated foreign write.
+                            owner()
+                            if (foreignStillCurrent()) {
+                                admittedPreimage?.let(clipboard::setPrimaryClip) ?: clipboard.clearPrimaryClip()
+                            }
+                        }
+                        assertRestored(admittedPreimage)
+                    }
+                } finally {
+                    scenario.onActivity { if (created) pages.dispose() }
                 }
             }
         } finally { bitmap.recycle() }

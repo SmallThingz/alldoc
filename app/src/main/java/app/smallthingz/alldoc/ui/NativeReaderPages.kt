@@ -14,6 +14,8 @@ import android.graphics.RectF
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Bundle
+import android.os.Looper
+import android.os.PersistableBundle
 import android.os.Build
 import android.text.Layout
 import android.text.StaticLayout
@@ -114,6 +116,8 @@ internal fun nativePageRetryPosition(pageStart: Int, pageSize: Int, viewportStar
 }
 
 /** Native, virtualized page surface. The host keeps one instance for a document owner. */
+internal const val NATIVE_READER_COPY_TEST_MARKER = "app.smallthingz.alldoc.test.selectionCopyWrite"
+
 internal class NativeReaderPages(context: Context, private val callbacks: NativeReaderPagesCallbacks) : RecyclerView(context) {
     private var state: NativeReaderPagesState? = null
     private data class ColdDetachedBinding(
@@ -2825,11 +2829,25 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         return true
     }
 
+    private var nextSelectionCopyMarkerForTest: (() -> String?)? = null
+
+    /** Marks one real clipboard write on this view during the synchronous debug test action. */
+    internal fun <T> withSelectionCopyMarkerForTest(marker: String, action: () -> T): T {
+        check(BuildConfig.DEBUG && Looper.myLooper() == Looper.getMainLooper())
+        check(nextSelectionCopyMarkerForTest == null)
+        var pending: String? = marker
+        nextSelectionCopyMarkerForTest = { pending.also { pending = null } }
+        return try { action() } finally { nextSelectionCopyMarkerForTest = null }
+    }
+
     private fun copySelection(): Boolean {
         selection?.clearIfGeometryChanged(::staleSelectionPage)
         val text = selection?.copyText ?: return false
-        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-            .setPrimaryClip(ClipData.newPlainText("Document text", text))
+        val clip = ClipData.newPlainText("Document text", text)
+        if (BuildConfig.DEBUG) nextSelectionCopyMarkerForTest?.invoke()?.let { marker ->
+            clip.description.extras = PersistableBundle().apply { putString(NATIVE_READER_COPY_TEST_MARKER, marker) }
+        }
+        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
         return true
     }
 

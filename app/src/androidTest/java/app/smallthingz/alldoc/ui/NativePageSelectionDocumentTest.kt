@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -1493,8 +1494,25 @@ internal fun nativeTestRangeCopyReadback(accepted: Boolean, clip: ClipData?, sen
     return receipt
 }
 
+internal fun nativeTestSameRestorableClip(original: ClipData?, current: ClipData?): Boolean {
+    if (original == null || current == null) return original === current
+    return original.itemCount == current.itemCount &&
+        original.description.label?.toString() == current.description.label?.toString() &&
+        original.description.mimeTypeCount == current.description.mimeTypeCount &&
+        (0 until current.description.mimeTypeCount).all {
+            original.description.getMimeType(it) == current.description.getMimeType(it)
+        } &&
+        (0 until current.itemCount).all { index ->
+            val item = current.getItemAt(index)
+            val before = original.getItemAt(index)
+            item.uri == null && item.intent == null &&
+                item.htmlText == before.htmlText && item.text?.toString() == before.text?.toString()
+        }
+}
+
 internal fun nativeTestCopyCrossElement(pages: NativeReaderPages, expected: String, onRestored: () -> Unit,
-    onSentinelWritten: () -> Unit = {}, onExactCopy: () -> Unit = {}, assertOwner: () -> Unit) {
+    onSentinelWritten: (ClipData?) -> Unit = {}, onExactCopy: () -> Unit = {}, afterCopyAction: () -> Unit = {},
+    assertOwner: () -> Unit) {
     assertOwner()
     val clipboard = requireNotNull(pages.context.getSystemService(ClipboardManager::class.java))
     val original = clipboard.primaryClip
@@ -1505,6 +1523,10 @@ internal fun nativeTestCopyCrossElement(pages: NativeReaderPages, expected: Stri
     } } != false) { "A restorable plain-text clipboard is required" }
     val action = requireNotNull(nativeTestAction(pages, "Copy selected text"))
     val sentinel = "alldoc-cross-element-${UUID.randomUUID()}"
+    val sentinelMarker = UUID.randomUUID().toString()
+    val copyMarker = UUID.randomUUID().toString()
+    fun marked(clip: ClipData?, marker: String) =
+        clip?.description?.extras?.getString(NATIVE_READER_COPY_TEST_MARKER) == marker
     fun matches(clip: ClipData?, label: String, text: String): Boolean {
         if (clip == null || clip.itemCount != 1) return false
         val item = clip.getItemAt(0)
@@ -1512,56 +1534,47 @@ internal fun nativeTestCopyCrossElement(pages: NativeReaderPages, expected: Stri
             clip.description.mimeTypeCount == 1 && clip.description.getMimeType(0) == "text/plain" &&
             item.uri == null && item.intent == null && item.htmlText == null && item.text?.toString() == text
     }
-    var wroteSentinel = false
+    var attemptedSentinel = false
     var sentinelTime: Long? = null
     var resultTime: Long? = null
     var primaryFailure: Throwable? = null
     try {
         assertOwner()
         val prior = clipboard.primaryClip
-        val unchanged = if (original == null || prior == null) original === prior && !clipboard.hasPrimaryClip() else
-            original.itemCount == prior.itemCount &&
-                original.description.timestamp == prior.description.timestamp &&
-                original.description.label?.toString() == prior.description.label?.toString() &&
-                original.description.mimeTypeCount == prior.description.mimeTypeCount &&
-                (0 until prior.description.mimeTypeCount).all {
-                    original.description.getMimeType(it) == prior.description.getMimeType(it)
-                } &&
-                (0 until prior.itemCount).all { index ->
-                    val item = prior.getItemAt(index)
-                    val originalItem = original.getItemAt(index)
-                    item.uri == null && item.intent == null &&
-                        item.htmlText == originalItem.htmlText && item.text?.toString() == originalItem.text?.toString()
-                }
-        check(unchanged) { "Clipboard changed before the range test's first write" }
-        clipboard.setPrimaryClip(ClipData.newPlainText(sentinel, sentinel))
-        wroteSentinel = true
-        onSentinelWritten()
+        check(nativeTestSameRestorableClip(original, prior) &&
+            original?.description?.timestamp == prior?.description?.timestamp &&
+            (prior != null || !clipboard.hasPrimaryClip())) { "Clipboard changed before the range test's first write" }
+        val sentinelClip = ClipData.newPlainText(sentinel, sentinel).apply {
+            description.extras = PersistableBundle().apply { putString(NATIVE_READER_COPY_TEST_MARKER, sentinelMarker) }
+        }
+        attemptedSentinel = true
+        clipboard.setPrimaryClip(sentinelClip)
+        onSentinelWritten(original)
+        assertOwner()
         val marker = requireNotNull(clipboard.primaryClip)
-        check(matches(marker, sentinel, sentinel)) { "Clipboard changed before Copy" }
+        check(marked(marker, sentinelMarker) && matches(marker, sentinel, sentinel)) { "Clipboard changed before Copy" }
         val writtenAt = marker.description.timestamp
         sentinelTime = writtenAt
-        assertOwner()
-        val copied = action()
+        val copied = pages.withSelectionCopyMarkerForTest(copyMarker) { action().also { afterCopyAction() } }
         val result = clipboard.primaryClip
-        val timestamp = result?.description?.timestamp
-        if (copied && timestamp != null && timestamp >= writtenAt &&
-            matches(result, "Document text", expected)) resultTime = timestamp
-        if (resultTime == null) fail("Copy must produce the exact authored range in a new plain-text clip: " +
-            nativeTestRangeCopyReadback(copied, result, sentinel, writtenAt, expected))
+        val observedResultTime = result?.takeIf { marked(it, copyMarker) }?.description?.timestamp
+        resultTime = observedResultTime
+        if (!copied || observedResultTime == null || observedResultTime < writtenAt ||
+            !matches(result, "Document text", expected))
+            fail("Copy must produce the exact authored range in a new plain-text clip: " +
+                nativeTestRangeCopyReadback(copied, result, sentinel, writtenAt, expected))
         onExactCopy()
     } catch (failure: Throwable) {
         primaryFailure = failure
         throw failure
     } finally {
-        if (wroteSentinel) try {
+        if (attemptedSentinel) try {
             assertOwner()
             val current = clipboard.primaryClip
             val timestamp = current?.description?.timestamp
-            val ownSentinel = sentinelTime != null && timestamp == sentinelTime &&
-                matches(current, sentinel, sentinel)
-            val ownResult = resultTime != null && timestamp == resultTime &&
-                matches(current, "Document text", expected)
+            // A write may have reached Android before an exception prevented its first readback.
+            val ownSentinel = marked(current, sentinelMarker) && (sentinelTime == null || timestamp == sentinelTime)
+            val ownResult = marked(current, copyMarker) && (resultTime == null || timestamp == resultTime)
             check(ownSentinel || ownResult) { "Clipboard ownership changed; current contents preserved" }
             if (original == null) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(original)
             onRestored()

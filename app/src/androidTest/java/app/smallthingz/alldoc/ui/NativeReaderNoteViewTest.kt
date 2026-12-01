@@ -1,6 +1,23 @@
 package app.smallthingz.alldoc.ui
 
 import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.widget.LinearLayout
+import smallthingz.ui.alldoc.AllDocAppearance
+import smallthingz.ui.components.NativeGrainPreset
+import smallthingz.ui.graphics.NoiseDrawable
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.MutableContextWrapper
+import android.content.res.Configuration
+import android.view.View
+import smallthingz.ui.components.NativeText
+import smallthingz.ui.components.NativeTextStyle
+import smallthingz.ui.text.TextStyle
+import smallthingz.ui.text.font.FontWeight
+import smallthingz.ui.unit.Density
+import smallthingz.ui.unit.sp
 import android.text.Selection
 import android.text.Spannable
 import android.view.KeyEvent
@@ -106,9 +123,154 @@ class NativeReaderNoteViewTest {
         }
     }
 
+    @Test fun retainedTypographyUsesSharedDensityAndKeepsSelectionCopyAndPageAction() {
+        launchReaderTestActivity().use { scenario ->
+            lateinit var row: NativeReaderNoteView
+            lateinit var configured: MutableContextWrapper
+            val pages = mutableListOf<Int>()
+            val note = "Selectable note\nSecond line"
+            scenario.onActivity { activity ->
+                configured = MutableContextWrapper(activity.createConfigurationContext(
+                    Configuration(activity.resources.configuration).apply { fontScale = 1f }))
+                row = NativeReaderNoteView(configured)
+                activity.setContentView(row)
+                bind(row, note, page = 1, onPage = pages::add)
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            scenario.onActivity {
+                val body = row.getChildAt(1) as TextView
+                assertTrue(body.isTextSelectable)
+                Selection.setSelection(body.text as Spannable, 0, 10)
+            }
+            // Same retained children, including a return to the original scale: no stale metrics.
+            for (scale in listOf(1f, 1.5f, 2f, 1f)) {
+                scenario.onActivity { activity ->
+                    val configuration = Configuration(activity.resources.configuration).apply { fontScale = scale }
+                    configured.setBaseContext(activity.createConfigurationContext(configuration))
+                    row.dispatchConfigurationChanged(configuration)
+                    bind(row, note, page = 1, onPage = pages::add)
+                }
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity {
+                    val palette = nativeSystemControlPalette(configured)
+                    fun assertText(actual: TextView, style: NativeTextStyle) {
+                        val reference = NativeText(configured, palette, style).apply { text = actual.text.toString() }
+                        reference.measure(View.MeasureSpec.makeMeasureSpec(actual.width, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                        assertEquals("Shared text size at $scale", reference.textSize, actual.textSize, .01f)
+                        assertEquals("Shared leading at $scale", reference.lineHeight, actual.lineHeight)
+                        assertEquals("Shared spacing at $scale", reference.letterSpacing, actual.letterSpacing, .0001f)
+                        assertEquals(reference.baseline, actual.baseline)
+                    }
+                    val label = row.getChildAt(0) as TextView
+                    val body = row.getChildAt(1) as TextView
+                    assertText(label, NativeTextStyle(12f, 16f, 500, letterSpacingSp = .5f))
+                    assertText(body, NativeTextStyle(14f, 20f, letterSpacingSp = .25f))
+                    assertEquals(with(Density(configured)) { 14.sp.toPx() }, body.textSize, .01f)
+                    assertEquals(0, body.selectionStart)
+                    assertEquals(10, body.selectionEnd)
+                    val action = row.getChildAt(2) as NativeMaterialButtonView
+                    val reference = readerAction(configured, "Page 2", palette,
+                        typography = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)) {}
+                    try {
+                        val width = View.MeasureSpec.makeMeasureSpec(row.width, View.MeasureSpec.AT_MOST)
+                        val height = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                        reference.measure(width, height)
+                        action.measure(width, height)
+                        assertEquals("Shared action width at $scale", reference.measuredWidth, action.measuredWidth)
+                        assertEquals("Shared action height at $scale", reference.measuredHeight, action.measuredHeight)
+                        assertEquals(reference.label.baseline, action.label.baseline)
+                    } finally { reference.close() }
+                    val clipboard = it.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val previous = clipboard.primaryClip
+                    try {
+                        assertTrue(body.onTextContextMenuItem(android.R.id.copy))
+                        assertEquals("Selectable", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+                    } finally {
+                        if (previous == null) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(previous)
+                    }
+                    // Copy may end platform selection mode; arm the next configuration transition explicitly.
+                    Selection.setSelection(body.text as Spannable, 0, 10)
+                    assertTrue(action.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                }
+            }
+            assertEquals(listOf(1, 1, 1, 1), pages)
+        }
+    }
+
+    @Test fun dividerOwnsSharedForegroundAndRebindsWithoutChangingSiblingOrSelection() {
+        awaitReaderArtworkTexture()
+        launchReaderTestActivity().use { scenario ->
+            lateinit var row: NativeReaderNoteView
+            lateinit var sibling: NativeReaderNoteView
+            scenario.onActivity { activity ->
+                row = NativeReaderNoteView(activity)
+                sibling = NativeReaderNoteView(activity)
+                activity.setContentView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(row); addView(sibling)
+                })
+                val controls = nativeSystemControlPalette(activity).copy(surfacePreset = NativeGrainPreset(0f, 0f))
+                row.bind("Author", "Selectable note", null, true, { true }, {}, Color.BLACK, Color.DKGRAY,
+                    Color.BLUE, Color.GRAY, dividerPalette = controls)
+                sibling.bind("Sibling", "Other note", null, true, { true }, {}, Color.BLACK, Color.DKGRAY,
+                    Color.BLUE, Color.CYAN, dividerPalette = controls)
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            scenario.onActivity { activity ->
+                val divider = row.getChildAt(3)
+                val other = sibling.getChildAt(3)
+                val originalBackground = divider.background
+                val siblingBackground = other.background
+                val geometry = listOf(divider.width, divider.height, divider.top, divider.left)
+                val siblingPixels = noteDividerPixels(other)
+                val body = row.getChildAt(1) as TextView
+                Selection.setSelection(body.text as Spannable, 0, 10)
+                assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, divider.importantForAccessibility)
+                assertFalse(divider.isClickable)
+                for ((intensity, fill) in listOf(0f to Color.GRAY, .5f to Color.GRAY,
+                    0f to Color.GRAY, .5f to Color.LTGRAY, .5f to Color.TRANSPARENT)) {
+                    val controls = nativeSystemControlPalette(activity).copy(surfacePreset = NativeGrainPreset(0f, intensity))
+                    row.bind("Author", "Selectable note", null, true, { true }, {}, Color.BLACK, Color.DKGRAY,
+                        Color.BLUE, fill, dividerPalette = controls)
+                    assertSame("Rebinding retains the shared drawable", originalBackground, divider.background)
+                    assertTrue(divider.background is NoiseDrawable)
+                    assertSame(siblingBackground, other.background)
+                    assertArrayEquals("No shared-paint mutation of sibling", siblingPixels, noteDividerPixels(other))
+                    assertEquals(geometry, listOf(divider.width, divider.height, divider.top, divider.left))
+                    assertEquals(0, body.selectionStart)
+                    assertEquals(10, body.selectionEnd)
+                    val actual = noteDividerPixels(divider)
+                    val reference = View(activity).apply {
+                        background = AllDocAppearance.foregroundDrawable(fill, controls)
+                        layout(0, 0, divider.width, divider.height)
+                    }
+                    assertArrayEquals("Exact common drawable output", noteDividerPixels(reference), actual)
+                    if (intensity == 0f || fill == Color.TRANSPARENT) {
+                        assertTrue("Flat/transparent policy keeps exact fill", actual.all { it == fill })
+                    } else {
+                        assertTrue("Opaque divider itself must paint grain without parent help", actual.toSet().size > 1)
+                    }
+                }
+            }
+        }
+    }
+
     private fun bind(row: NativeReaderNoteView, text: String, page: Int? = null, active: Boolean = true,
         allowed: () -> Boolean = { true }, onPage: (Int) -> Unit = {}) {
         row.bind("Author", text, page, active, allowed, onPage, Color.BLACK, Color.DKGRAY,
-            Color.BLUE, Color.GRAY, 42f, 60, 36f, 42f)
+            Color.BLUE, Color.GRAY)
     }
+}
+
+/** Draw only the existing divider, so parent background grain cannot satisfy the oracle. */
+internal fun noteDividerPixels(view: View): IntArray {
+    require(view.width > 0 && view.height > 0)
+    val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+    try {
+        view.draw(Canvas(bitmap))
+        return IntArray(bitmap.width * bitmap.height).also {
+            bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        }
+    } finally { bitmap.recycle() }
 }

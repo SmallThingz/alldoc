@@ -1,10 +1,8 @@
 package app.smallthingz.alldoc.ui
 
 import android.content.Context
-import android.graphics.Typeface
 import android.text.Selection
 import android.text.Spannable
-import android.util.TypedValue
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -13,7 +11,11 @@ import android.view.View
 import android.widget.LinearLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
+import smallthingz.ui.alldoc.AllDocAppearance
+import smallthingz.ui.controls.ControlPalette
+import smallthingz.ui.graphics.NoiseDrawable
 import smallthingz.ui.unit.Density
+import smallthingz.ui.unit.sp
 import smallthingz.ui.text.TextStyle
 import smallthingz.ui.text.font.FontWeight
 import smallthingz.ui.components.NativeText
@@ -45,8 +47,7 @@ internal class NativeReaderNoteView(context: Context) : LinearLayout(context) {
     fun bind(
         metadata: String, text: String, targetPage: Int?, active: Boolean, inputAllowed: () -> Boolean,
         onPage: (Int) -> Unit, textColor: Int, labelColor: Int, actionColor: Int, dividerColor: Int,
-        bodySizePx: Float, bodyLineHeightPx: Int, labelSizePx: Float, actionSizePx: Float,
-        documentId: Long? = null,
+        documentId: Long? = null, dividerPalette: ControlPalette = nativeSystemControlPalette(context),
     ) {
         if (pageOwner != documentId || pageTarget != targetPage) pageAction.cancelInput()
         pageOwner = documentId
@@ -56,27 +57,24 @@ internal class NativeReaderNoteView(context: Context) : LinearLayout(context) {
         label.visibility = if (metadata.isEmpty()) GONE else VISIBLE
         if (label.text.toString() != metadata) label.text = metadata
         label.setTextColor(labelColor)
-        label.setTextSize(TypedValue.COMPLEX_UNIT_PX, labelSizePx)
-        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-        label.setLineHeight((labelSizePx * (16f / 12f)).roundToInt())
         val gap = if (metadata.isEmpty()) 0 else dp(6)
         (body.layoutParams as LayoutParams).let { params ->
             if (params.topMargin != gap) { params.topMargin = gap; body.layoutParams = params }
         }
         body.bind(text, active, inputAllowed)
         body.setTextColor(textColor)
-        body.setTextSize(TypedValue.COMPLEX_UNIT_PX, bodySizePx)
-        body.setLineHeight(bodyLineHeightPx)
         pageAction.visibility = if (targetPage == null) GONE else VISIBLE
         val pageLabel = targetPage?.let { "Page ${it + 1}" }.orEmpty()
         val density = Density(context)
-        val typography = with(density) { TextStyle(fontSize = actionSizePx.toSp(),
-            lineHeight = (actionSizePx * (20f / 14f)).toSp(), fontWeight = FontWeight.Medium) }
+        // Keep size and leading in SP; shared Density owns nonlinear scaling.
+        val typography = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
         pageAction.bindTypography(typography, density, readerFontResolver(context))
         pageAction.bind(pageLabel, active, android.graphics.Color.TRANSPARENT, if (active) actionColor else labelColor, onClick = {
             if (binding === token && isAttachedToWindow && started() && active && inputAllowed() && targetPage != null) onPage(targetPage)
         })
-        divider.setBackgroundColor(dividerColor)
+        val background = divider.background as? NoiseDrawable
+        if (background == null) divider.background = AllDocAppearance.foregroundDrawable(dividerColor, dividerPalette)
+        else AllDocAppearance.bindForegroundBackground(background, dividerPalette, dividerColor)
     }
 
     fun release() {

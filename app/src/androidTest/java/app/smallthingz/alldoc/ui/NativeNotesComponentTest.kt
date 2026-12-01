@@ -15,6 +15,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import smallthingz.ui.components.NativeCircularProgress
 import smallthingz.ui.components.NativeMaterialButtonView
+import smallthingz.ui.components.NativeText
+import smallthingz.ui.components.NativeDarkSurfacePreset
+import smallthingz.ui.graphics.NoiseDrawable
+import smallthingz.ui.components.NativeTextStyle
+import smallthingz.ui.controls.ControlPalette
+import smallthingz.ui.unit.Density
+import smallthingz.ui.unit.sp
 import smallthingz.ui.animation.view.ViewColorTransition
 import app.smallthingz.alldoc.state.AppTheme
 
@@ -107,6 +114,46 @@ class NativeNotesComponentTest {
         assertEquals("The filter remains fixed while the notes scroll", filterBounds, f.bounds("Show all notes"))
     }
 
+    @Test fun noteRowsAndMessagesUseSharedTypographyAtEverySupportedScale() {
+        for (scale in listOf(1f, 1.5f, 2f)) fixture(fontScale = scale).use { f ->
+            f.notes = DocumentNotes(listOf(
+                DocumentNote("First line\nSecond line", author = "Note author", page = 0),
+                DocumentNote("Other page note", author = "Other author", page = 1)),
+                warnings = listOf("Parser warning"))
+            f.bind()
+            f.await { f.visible("First line\nSecond line") && f.visible("Parser warning") }
+            f.assertSharedText("First line\nSecond line", NativeTextStyle(14f, 20f, letterSpacingSp = .25f))
+            f.assertSharedText("Note author", NativeTextStyle(12f, 16f, 500, letterSpacingSp = .5f))
+            f.assertSharedText("Parser warning", NativeTextStyle(12f, 16f, letterSpacingSp = .4f))
+            // The real adapter rebind must not restore linear overrides on an existing row.
+            f.click("Show all notes")
+            f.await { f.visible("Other page note") && f.visible("Page 2") }
+            f.assertSharedText("Other page note", NativeTextStyle(14f, 20f, letterSpacingSp = .25f))
+            f.click("Page 2")
+            f.await { f.page == 1 && !f.visible("Page 2") }
+            f.assertSharedText("Other page note", NativeTextStyle(14f, 20f, letterSpacingSp = .25f))
+        }
+    }
+
+    @Test fun noteDividerReceivesThePaneForegroundPolicyOnSameColorRebind() {
+        awaitReaderArtworkTexture()
+        fixture().use { f ->
+            f.notes = DocumentNotes(listOf(DocumentNote("Divider owner", author = "Author", page = 0)))
+            f.bind()
+            f.await { f.visible("Divider owner") }
+            f.assertDividerForegroundRebind()
+        }
+    }
+
+    @Test fun notePaletteIdentitySurvivesHolderRebindAndRefreshesOnlyAtPolicyBoundaries() {
+        fixture().use { f ->
+            f.notes = DocumentNotes(listOf(DocumentNote("Palette owner", page = 0)))
+            f.bind()
+            f.await { f.visible("Palette owner") }
+            f.assertRetainedDividerPaletteIdentity()
+        }
+    }
+
     private fun fixture(fontScale: Float = 1f) = Fixture(fontScale)
     private inner class Fixture(fontScale: Float) : AutoCloseable {
         private val scenario = launchReaderTestActivity()
@@ -127,6 +174,100 @@ class NativeNotesComponentTest {
             pane.bind(info.copy(supportsNotes = supported), notes, loading, page, 14L, active, { true },
                 { value -> page = value; bindOnUi() }, if (failed) ({ retries++; loading = true; bindOnUi() }) else null,
                 {}, 0)
+        }
+        fun assertRetainedDividerPaletteIdentity() = scenario.onActivity {
+            // Observe the production pane cache, without adding a test-only product accessor.
+            val field = NativeReaderNotesPane::class.java.getDeclaredField("controls").apply { isAccessible = true }
+            fun current() = field.get(pane) as ControlPalette
+            val initial = current()
+            assertEquals("Initial unbound pane uses the common system palette",
+                nativeSystemControlPalette(pane.context), initial)
+            val recycler = nativeTestViews(pane).filterIsInstance<RecyclerView>().single()
+            recycler.itemAnimator = null
+            @Suppress("UNCHECKED_CAST")
+            val adapter = requireNotNull(recycler.adapter) as RecyclerView.Adapter<RecyclerView.ViewHolder>
+            val holder = requireNotNull(recycler.findViewHolderForAdapterPosition(0))
+            repeat(3) {
+                adapter.bindViewHolder(holder, 0)
+                assertSame("Ordinary Row.Note binding must reuse the pane palette", initial, current())
+            }
+            val dark = NativeReaderTheme.palette(pane.context, AppTheme.DARK)
+            val flat = dark.copy(colorScheme = dark.colorScheme.copy(
+                surfacePreset = NativeDarkSurfacePreset.Amoled.copy(foregroundGrain = 0f)))
+            pane.applyPalette(flat)
+            val flatControls = current()
+            assertNotSame(initial, flatControls)
+            assertEquals(NativeControlStyle(flat).palette, flatControls)
+            pane.applyPalette(flat)
+            adapter.bindViewHolder(holder, 0)
+            assertSame("Equal palette and holder bind retain identity", flatControls, current())
+            val noisyPreset = NativeDarkSurfacePreset.Amoled.copy(foregroundGrain = .5f)
+            val noisy = flat.copy(colorScheme = flat.colorScheme.copy(surfacePreset = noisyPreset))
+            pane.applyPalette(noisy)
+            val noisyControls = current()
+            assertNotSame("Foreground-only updates must refresh the cache", flatControls, noisyControls)
+            assertEquals(flatControls.copy(surfacePreset = noisyPreset), noisyControls)
+            assertEquals(.5f, noisyPreset.foregroundGrain, 0f)
+            adapter.bindViewHolder(holder, 0)
+            assertSame(noisyControls, current())
+            // Notification itself refreshes before the next bind, even if colors stay equal.
+            pane.dispatchConfigurationChanged(Configuration(pane.resources.configuration))
+            val configured = current()
+            assertNotSame(noisyControls, configured)
+            assertEquals(noisyControls, configured)
+            bindOnUi()
+            adapter.bindViewHolder(holder, 0)
+            assertSame("Configuration refresh is not repeated per row", configured, current())
+        }
+        fun assertDividerForegroundRebind() {
+            // This checks adapter paint binding, not RecyclerView change-animation replacement.
+            scenario.onActivity { nativeTestViews(pane).filterIsInstance<RecyclerView>().single().itemAnimator = null }
+            lateinit var divider: View
+            var background: android.graphics.drawable.Drawable? = null
+            var flat: IntArray? = null
+            var grain: IntArray? = null
+            for (intensity in listOf(0f, .5f, 0f)) {
+                scenario.onActivity {
+                    val dark = NativeReaderTheme.palette(pane.context, AppTheme.DARK)
+                    val colors = dark.copy(colorScheme = dark.colorScheme.copy(
+                        surfacePreset = NativeDarkSurfacePreset.Amoled.copy(foregroundGrain = intensity)))
+                    pane.applyPalette(colors)
+                }
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity {
+                    val row = nativeTestViews(pane).filterIsInstance<NativeReaderNoteView>().single()
+                    val current = row.getChildAt(3)
+                    if (background == null) { divider = current; background = current.background }
+                    else { assertSame(divider, current); assertSame(background, current.background) }
+                    assertTrue(current.background is NoiseDrawable)
+                    val pixels = noteDividerPixels(current)
+                    if (intensity == 0f) {
+                        assertEquals("Pane flat policy reaches the child-owned divider", 1, pixels.toSet().size)
+                        if (flat == null) flat = pixels else assertArrayEquals("Off/on/off restores exact original fill", flat, pixels)
+                    } else {
+                        assertTrue("Foreground-only change must update opaque divider pixels", pixels.toSet().size > 1)
+                        assertFalse(requireNotNull(flat).contentEquals(pixels))
+                        grain = pixels
+                    }
+                }
+            }
+            assertNotNull("Positive-grain branch exercised", grain)
+        }
+        fun assertSharedText(value: String, style: NativeTextStyle) = scenario.onActivity {
+            val actual = requireNotNull(visibleMatch(value)) as TextView
+            val reference = NativeText(pane.context, nativeSystemControlPalette(pane.context), style).apply { text = value }
+            reference.measure(View.MeasureSpec.makeMeasureSpec(actual.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            assertEquals("Shared nonlinear size for $value", with(Density(pane.context)) { style.sizeSp.sp.toPx() },
+                actual.textSize, .01f)
+            assertEquals(reference.lineHeight, actual.lineHeight)
+            assertEquals(reference.letterSpacing, actual.letterSpacing, .0001f)
+            assertEquals(reference.baseline, actual.baseline)
+            assertEquals(reference.layout.lineCount, actual.layout.lineCount)
+            if (actual.layout.lineCount > 1) {
+                assertEquals("Shared multiline baseline spacing", reference.layout.getLineBaseline(1) - reference.layout.getLineBaseline(0),
+                    actual.layout.getLineBaseline(1) - actual.layout.getLineBaseline(0))
+            }
         }
         fun assertUnchangedBindDoesNotDispatchRows() = scenario.onActivity {
             val adapter = requireNotNull(nativeTestViews(pane).filterIsInstance<RecyclerView>().single().adapter)

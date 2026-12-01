@@ -60,6 +60,7 @@ internal class NativeReaderNotesPane(context: Context) : NativeSurface(context,
     private var navigationRevision = 0
     private var bindingRevision = 0L
     private var palette: NativeReaderPalette? = null
+    private var controls: ControlPalette = nativeSystemControlPalette(context)
     private var pendingPosition: NativeReaderNotesPosition? = null
     private var resetPending = false
     private var sizingPending = false
@@ -143,6 +144,8 @@ internal class NativeReaderNotesPane(context: Context) : NativeSurface(context,
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        // Refresh only at an actual configuration boundary, before adapter notifications.
+        controls = palette?.let { NativeControlStyle(it).palette } ?: nativeSystemControlPalette(context)
         configurationChanged = true
     }
 
@@ -155,7 +158,6 @@ internal class NativeReaderNotesPane(context: Context) : NativeSurface(context,
         filter.contentDescription = if (currentPageOnly) "Show all notes" else "Show current page notes"
         filter.tooltipText = filter.contentDescription
         filter.isSelected = !currentPageOnly
-        val controls = palette?.let { NativeControlStyle(it).palette } ?: nativeSystemControlPalette(context)
         filter.bindReaderAction(controls, enabled = active, container = controls.selection)
         val rows = mutableListOf<Row>()
         when {
@@ -205,7 +207,7 @@ internal class NativeReaderNotesPane(context: Context) : NativeSurface(context,
     fun applyPalette(value: NativeReaderPalette) {
         if (palette == value) return
         palette = value
-        val controls = NativeControlStyle(value).palette
+        controls = NativeControlStyle(value).palette
         AllDocAppearance.bindSurface(this, controls,
             NativeSurfaceStyle(value.surface, cornerRadiusDp = 0f, outlineWidthDp = 0f))
         filter.bindReaderAction(controls, enabled = active, container = controls.selection)
@@ -254,16 +256,13 @@ internal class NativeReaderNotesPane(context: Context) : NativeSurface(context,
                     val label = listOfNotNull(note.author.takeIf { it.isNotBlank() },
                         note.location.takeIf { it.isNotBlank() && (!currentPageOnly && page == currentPage || page == null ||
                             it != "Page ${page + 1}" && it != "Slide ${page + 1}") }).joinToString(" · ")
-                    val metrics = resources.displayMetrics
-                    val body = 14f * metrics.scaledDensity
                     (holder.itemView as NativeReaderNoteView).bind(label, note.text, page?.takeUnless { note.includesPage(currentPage) },
                         active, { active && identity == boundIdentity && revision == bindingRevision && inputAllowed() },
                         { if (active && identity == boundIdentity && revision == bindingRevision && inputAllowed()) onPage(it) },
                         palette?.content ?: color(android.R.attr.textColorPrimary),
                         palette?.muted ?: color(android.R.attr.textColorSecondary), palette?.accent ?: color(android.R.attr.colorAccent),
                         palette?.raised ?: Color.GRAY,
-                        body, (20f * metrics.scaledDensity).toInt(), 12f * metrics.scaledDensity, 14f * metrics.scaledDensity,
-                        boundIdentity)
+                        boundIdentity, dividerPalette = controls)
                 }
                 is Row.Message -> (holder.itemView as NativeText).apply {
                     text = row.text
@@ -272,7 +271,6 @@ internal class NativeReaderNotesPane(context: Context) : NativeSurface(context,
                     palette?.let { applyPalette(NativeControlStyle(it).palette) }
                 }
                 Row.Retry -> {
-                    val controls = palette?.let { NativeControlStyle(it).palette } ?: nativeSystemControlPalette(context)
                     (holder.itemView as NativeMaterialButtonView).bindReaderAction(controls, enabled = active, container = controls.selection)
                 }
                 Row.Loading -> (holder.itemView as LoadingRow).apply {

@@ -11,6 +11,8 @@ import android.os.SystemClock
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
 import android.view.View
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -26,6 +28,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.ReaderTestActivity
 import app.smallthingz.alldoc.state.AppTheme
 import java.io.File
+import java.security.MessageDigest
 import kotlin.math.roundToInt
 import org.junit.Assert.*
 import org.junit.Test
@@ -568,6 +571,212 @@ class NativeReaderErrorsTest {
         fixture.await("Cancel retires the displayed password challenge") {
             fixture.model.error == null && !fixture.model.passwordRequired && fixture.currentSheet() == null
         }
+    }
+
+
+    @Test
+    @SdkSuppress(minSdkVersion = 35)
+    fun passwordImeGoRejectsEmptyAndStalePresentationThenSubmitsExactlyOnce() = withPasswordError { fixture, fixtureUri, fixtureHash ->
+        fixture.onMain { fixture.errors.bind(active = true, readerRoute = true, panelVisible = false) }
+        fixture.awaitSheet()
+        lateinit var oldEditor: android.widget.EditText
+        lateinit var oldConnection: android.view.inputmethod.InputConnection
+        var originalIdentity = 0L
+        var submittedIdentity = 0L
+        var replacementMessage = ""
+        fixture.onMain {
+            oldEditor = fixture.bodyNodes().filterIsInstance<NativeLabeledTextField>().single().editor
+            assertTrue(oldEditor.requestFocus())
+            val info = EditorInfo()
+            oldConnection = requireNotNull(oldEditor.onCreateInputConnection(info))
+            assertEquals(EditorInfo.IME_ACTION_GO, info.imeOptions and EditorInfo.IME_MASK_ACTION)
+            originalIdentity = fixture.model.documentId
+            val presentation = fixture.model.errorPresentation
+            assertTrue(oldConnection.performEditorAction(EditorInfo.IME_ACTION_GO))
+            assertEquals(originalIdentity, fixture.model.documentId)
+            assertSame(presentation, fixture.model.errorPresentation)
+            assertFalse(fixture.model.loading)
+            oldEditor.setText("alldoc-test")
+            oldConnection.performEditorAction(EditorInfo.IME_ACTION_SEARCH)
+            assertEquals("Unselected IME action cannot submit", originalIdentity, fixture.model.documentId)
+            replacementMessage = requireNotNull(fixture.model.error)
+            fixture.model.showError(ReaderModel.ErrorPresentation(replacementMessage)) // Same key, new incident.
+            assertNotSame(presentation, fixture.model.errorPresentation)
+            oldConnection.performEditorAction(EditorInfo.IME_ACTION_GO)
+            assertEquals("Shown stale listener cannot submit a new incident", originalIdentity, fixture.model.documentId)
+            assertFalse(fixture.model.loading)
+            fixture.errors.bind(active = true, readerRoute = true, panelVisible = false)
+        }
+        fixture.awaitSheet()
+        fixture.onMain {
+            val field = fixture.bodyNodes().filterIsInstance<NativeLabeledTextField>().single()
+            val editor = field.editor
+            assertNotSame(oldEditor, editor)
+            editor.setText("alldoc-test")
+            editor.setSelection(1, 3)
+            assertTrue(editor.requestFocus())
+            val editable = editor.text
+            val sheet = fixture.sheet()
+            fixture.model.updateAppTheme(if (fixture.model.appTheme == AppTheme.DARK) AppTheme.LIGHT else AppTheme.DARK)
+            fixture.errors.bind(active = true, readerRoute = true, panelVisible = false)
+            assertSame(sheet, fixture.sheet())
+            assertSame(editable, editor.text)
+            assertEquals(1, editor.selectionStart); assertEquals(3, editor.selectionEnd)
+            assertTrue(editor.transformationMethod is PasswordTransformationMethod)
+            val input = requireNotNull(editor.onCreateInputConnection(EditorInfo()))
+            assertTrue(input.performEditorAction(EditorInfo.IME_ACTION_GO))
+            submittedIdentity = fixture.model.documentId
+            assertTrue("Fresh IME Go initiates the existing password retry", submittedIdentity > originalIdentity)
+            input.performEditorAction(EditorInfo.IME_ACTION_GO)
+            oldConnection.performEditorAction(EditorInfo.IME_ACTION_GO)
+            assertEquals("Repeated/retired actions cannot start another request", submittedIdentity, fixture.model.documentId)
+        }
+        fixture.await("Fresh password IME Go opens the encrypted fixture") {
+            !fixture.model.loading && fixture.model.info?.mimeType == "application/pdf" &&
+                (fixture.model.info?.pageCount ?: 0) > 0 && fixture.model.documentHash == fixtureHash &&
+                fixture.model.source == fixtureUri && fixture.model.documentId == submittedIdentity &&
+                fixture.model.error == null && !fixture.model.passwordRequired
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 35)
+    fun passwordEnterRequiresFreshUnmodifiedUncancelledPairAndCancelRetiresIt() {
+        for (keyCode in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+            withPasswordError { fixture, fixtureUri, fixtureHash ->
+                fixture.onMain { fixture.errors.bind(active = true, readerRoute = true, panelVisible = false) }
+                fixture.awaitSheet()
+                lateinit var retainedEditor: android.widget.EditText
+                var challengeIdentity = 0L
+                var submittedIdentity = 0L
+                var message = ""
+                var staleDown = 0L
+                fixture.onMain {
+                    retainedEditor = fixture.bodyNodes().filterIsInstance<NativeLabeledTextField>().single().editor
+                    assertTrue(retainedEditor.requestFocus())
+                    challengeIdentity = fixture.model.documentId
+                    message = requireNotNull(fixture.model.error)
+                    fun event(action: Int, down: Long, repeat: Int = 0, meta: Int = 0, flags: Int = 0, code: Int = keyCode) =
+                        KeyEvent(down, SystemClock.uptimeMillis(), action, code, repeat, meta,
+                            android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags)
+                    fun unchanged() {
+                        assertEquals(challengeIdentity, fixture.model.documentId)
+                        assertEquals(message, fixture.model.error)
+                        assertFalse(fixture.model.loading)
+                    }
+                    var down = SystemClock.uptimeMillis()
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_DOWN, down))
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_UP, down))
+                    unchanged() // Empty native Enter never submits.
+                    retainedEditor.setText("alldoc-test")
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_UP, SystemClock.uptimeMillis()))
+                    unchanged() // An orphan release is not a press.
+                    down = SystemClock.uptimeMillis()
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_DOWN, down))
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_UP, down, flags = KeyEvent.FLAG_CANCELED))
+                    unchanged()
+                    down = SystemClock.uptimeMillis()
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_DOWN, down))
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_DOWN, down, repeat = 1))
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_UP, down))
+                    unchanged()
+                    down = SystemClock.uptimeMillis()
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_DOWN, down, meta = KeyEvent.META_CTRL_ON))
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_UP, down, meta = KeyEvent.META_CTRL_ON))
+                    unchanged()
+                    down = SystemClock.uptimeMillis()
+                    val otherKey = if (keyCode == KeyEvent.KEYCODE_ENTER) KeyEvent.KEYCODE_NUMPAD_ENTER else KeyEvent.KEYCODE_ENTER
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_DOWN, down))
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_UP, down, code = otherKey))
+                    unchanged() // Same downTime from another Enter key cannot complete the press.
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_UP, down))
+                    unchanged() // A rejected mismatch consumed its pending press.
+                    val originalFocusListener = retainedEditor.onFocusChangeListener
+                    val editable = retainedEditor.text
+                    retainedEditor.setSelection(1, 3)
+                    down = SystemClock.uptimeMillis()
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_DOWN, down))
+                    val focusTarget = fixture.action("Cancel")
+                    val wasFocusable = focusTarget.isFocusable
+                    val wasFocusableInTouchMode = focusTarget.isFocusableInTouchMode
+                    try {
+                        focusTarget.isFocusableInTouchMode = true
+                        assertTrue(focusTarget.requestFocus())
+                        assertFalse(retainedEditor.isFocused)
+                        assertTrue(retainedEditor.requestFocus())
+                        retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_UP, down))
+                        unchanged() // Losing and regaining focus invalidates the pending down.
+                        assertSame(originalFocusListener, retainedEditor.onFocusChangeListener)
+                        assertSame(editable, retainedEditor.text)
+                        assertEquals(1, retainedEditor.selectionStart); assertEquals(3, retainedEditor.selectionEnd)
+                        assertTrue(retainedEditor.transformationMethod is PasswordTransformationMethod)
+                    } finally {
+                        focusTarget.isFocusableInTouchMode = wasFocusableInTouchMode
+                        focusTarget.isFocusable = wasFocusable
+                    }
+                    staleDown = SystemClock.uptimeMillis()
+                    retainedEditor.dispatchKeyEvent(event(KeyEvent.ACTION_DOWN, staleDown))
+                    assertTrue(fixture.action("Cancel").performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                }
+                fixture.await("Cancel retires the password dialog and pending key") {
+                    fixture.currentSheet() == null && fixture.model.error == null && !fixture.model.passwordRequired
+                }
+                fixture.onMain {
+                    retainedEditor.dispatchKeyEvent(KeyEvent(staleDown, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, keyCode, 0))
+                    retainedEditor.onEditorAction(EditorInfo.IME_ACTION_GO)
+                    assertEquals(challengeIdentity, fixture.model.documentId)
+                    assertFalse(fixture.model.loading)
+                    // Cancel genuinely retires its challenge. Only a fresh normal open creates another.
+                    fixture.model.open(fixtureUri, mimeHint = "application/pdf")
+                }
+                fixture.await("A new ordinary open creates a fresh password challenge") {
+                    !fixture.model.loading && fixture.model.passwordRequired
+                }
+                fixture.onMain {
+                    challengeIdentity = fixture.model.documentId
+                    retainedEditor.onEditorAction(EditorInfo.IME_ACTION_GO)
+                    assertEquals(challengeIdentity, fixture.model.documentId)
+                    assertFalse(fixture.model.loading)
+                    fixture.errors.bind(active = true, readerRoute = true, panelVisible = false)
+                }
+                fixture.awaitSheet()
+                fixture.onMain {
+                    val editor = fixture.bodyNodes().filterIsInstance<NativeLabeledTextField>().single().editor
+                    assertNotSame(retainedEditor, editor)
+                    editor.setText("alldoc-test")
+                    assertTrue(editor.requestFocus())
+                    val down = SystemClock.uptimeMillis()
+                    editor.dispatchKeyEvent(KeyEvent(down, down, KeyEvent.ACTION_DOWN, keyCode, 0))
+                    assertEquals("Enter down alone does not submit", challengeIdentity, fixture.model.documentId)
+                    editor.dispatchKeyEvent(KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, keyCode, 0))
+                    submittedIdentity = fixture.model.documentId
+                    assertTrue("A fresh complete ordinary Enter submits", submittedIdentity > challengeIdentity)
+                    editor.dispatchKeyEvent(KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, keyCode, 0))
+                    assertEquals(submittedIdentity, fixture.model.documentId)
+                }
+                fixture.await("Fresh Enter opens the encrypted fixture") {
+                    !fixture.model.loading && fixture.model.info?.mimeType == "application/pdf" &&
+                        (fixture.model.info?.pageCount ?: 0) > 0 && fixture.model.documentHash == fixtureHash &&
+                        fixture.model.source == fixtureUri && fixture.model.documentId == submittedIdentity &&
+                        fixture.model.error == null && !fixture.model.passwordRequired
+                }
+            }
+        }
+    }
+
+    private fun withPasswordError(action: (ErrorFixture, Uri, String) -> Unit) {
+        lateinit var uri: Uri
+        lateinit var hash: String
+        withErrors(prepare = { state ->
+            val file = File(state.context.root, "native-error-ime-password.pdf")
+            instrumentation.context.assets.open("encrypted.pdf").use { input ->
+                file.outputStream().use { output -> input.copyTo(output) }
+            }
+            uri = Uri.fromFile(file)
+            hash = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toHexString()
+            state.act { it.open(uri, mimeHint = "application/pdf") }
+            state.await(allowError = true) { !it.loading && it.error != null && it.passwordRequired }
+        }, action = { action(it, uri, hash) })
     }
 
     private fun assertCompleteAction(button: NativeChip, container: ViewGroup) {

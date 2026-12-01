@@ -10,9 +10,12 @@ import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
@@ -80,6 +83,7 @@ internal class NativeReaderErrors(private val anchor: View, private val model: R
                 val passwordTypeface = editor.typeface
                 editor.setSingleLine(true)
                 editor.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                editor.imeOptions = EditorInfo.IME_ACTION_GO
                 editor.typeface = passwordTypeface
                 editor.filters = arrayOf(InputFilter.LengthFilter(256))
                 content.addField(this)
@@ -99,13 +103,80 @@ internal class NativeReaderErrors(private val anchor: View, private val model: R
             if (password != null) {
                 content.addAction("Cancel", ::owns, ::dismissError)
                 content.addDiagnostic(presentation.diagnostic, ::owns)
-                val open = content.addAction("Open", ::owns) {
+                var submitted = false
+                fun submitPassword() {
+                    if (!owns() || submitted) return
                     val value = password.text.toString().takeScalarSafe(256)
                     if (value.isNotEmpty()) {
+                        submitted = true
                         model.retryWithPassword(value, identity, message)
                         shown.dismiss()
                     }
-                }.apply { isEnabled = false }
+                }
+                val open = content.addAction("Open", ::owns, ::submitPassword).apply { isEnabled = false }
+                var enterDown: Long? = null
+                var enterKey: Int? = null
+                fun clearEnter() { enterDown = null; enterKey = null }
+                val focusChanges = ViewTreeObserver.OnGlobalFocusChangeListener { old, _ ->
+                    if (old === password) clearEnter()
+                }
+                val windowFocusChanges = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+                    if (!focused) clearEnter()
+                }
+                var focusTree: ViewTreeObserver? = null
+                fun unwatchFocus() {
+                    clearEnter()
+                    focusTree?.takeIf { it.isAlive }?.let {
+                        it.removeOnGlobalFocusChangeListener(focusChanges)
+                        it.removeOnWindowFocusChangeListener(windowFocusChanges)
+                    }
+                    focusTree = null
+                }
+                fun watchFocus() {
+                    unwatchFocus()
+                    password.viewTreeObserver.also {
+                        it.addOnGlobalFocusChangeListener(focusChanges)
+                        it.addOnWindowFocusChangeListener(windowFocusChanges)
+                        focusTree = it
+                    }
+                }
+                val attachment = object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(view: View) = watchFocus()
+                    override fun onViewDetachedFromWindow(view: View) = unwatchFocus()
+                }
+                password.addOnAttachStateChangeListener(attachment)
+                if (password.isAttachedToWindow) watchFocus()
+                fun editorOwns() = owns() && shown.isShowing && shown.hasCurrentWindowFocus &&
+                    password.isAttachedToWindow && password.isShown && password.isEnabled && password.isFocused
+                password.setOnEditorActionListener { _, actionId, event ->
+                    when {
+                        event == null && actionId == EditorInfo.IME_ACTION_GO -> {
+                            clearEnter()
+                            if (editorOwns()) submitPassword()
+                            true
+                        }
+                        event != null && (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) -> {
+                            val admitted = editorOwns() && event.hasNoModifiers() && !event.isCanceled
+                            when (event.action) {
+                                KeyEvent.ACTION_DOWN -> {
+                                    clearEnter()
+                                    if (admitted && event.repeatCount == 0) {
+                                        enterDown = event.downTime
+                                        enterKey = event.keyCode
+                                    }
+                                }
+                                KeyEvent.ACTION_UP -> {
+                                    val matched = enterDown == event.downTime && enterKey == event.keyCode
+                                    clearEnter()
+                                    if (admitted && matched && event.repeatCount == 0) submitPassword()
+                                }
+                                else -> clearEnter()
+                            }
+                            true
+                        }
+                        else -> { clearEnter(); false }
+                    }
+                }
                 val watcher = object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -114,7 +185,12 @@ internal class NativeReaderErrors(private val anchor: View, private val model: R
                     override fun afterTextChanged(s: Editable?) = Unit
                 }
                 password.addTextChangedListener(watcher)
-                content.releaseEditor = { password.removeTextChangedListener(watcher) }
+                content.releaseEditor = {
+                    unwatchFocus()
+                    password.removeOnAttachStateChangeListener(attachment)
+                    password.setOnEditorActionListener(null)
+                    password.removeTextChangedListener(watcher)
+                }
             } else {
                 content.addAction("Close", ::owns, ::dismissError)
                 content.addDiagnostic(presentation.diagnostic, ::owns)

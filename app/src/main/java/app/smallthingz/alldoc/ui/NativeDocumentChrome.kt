@@ -464,16 +464,20 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
                 value.horizontal -> "Present"
                 else -> "Normal"
             })
-            for (control in listOf(search, contents, notes, appearance, viewMode)) {
+            for (control in listOf(search, contents, notes)) {
                 control.bindReaderAction(style.palette, enabled = usable, ink = when {
                     !usable -> style.palette.muted
                     control.isSelected -> style.palette.accent
                     else -> style.palette.content
                 })
             }
+            for (control in listOf(appearance, viewMode)) {
+                control.bindNeutralReaderAction(style.palette, enabled = usable,
+                    enabledInk = if (control.isSelected) style.palette.accent else style.palette.content)
+            }
             edit.bindReaderAction(style.palette, enabled = usable && value.canEdit)
-            share.bindReaderAction(style.palette, enabled = usable && value.canShare)
-            export.bindReaderAction(style.palette, enabled = usable && value.canExport)
+            share.bindNeutralReaderAction(style.palette, enabled = usable && value.canShare)
+            export.bindNeutralReaderAction(style.palette, enabled = usable && value.canExport)
             cancel.bindReaderAction(style.palette, enabled = usable)
             workRow.visibility = if (value.working != null) View.VISIBLE else View.GONE
             if (previous?.working != value.working) workLabel.text = value.working.orEmpty()

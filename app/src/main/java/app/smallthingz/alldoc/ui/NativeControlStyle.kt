@@ -116,6 +116,12 @@ internal fun NativeMaterialButtonView.bindReaderAction(palette: ControlPalette,
     AllDocAppearance.bindButton(this, palette, text, enabled, container, ink)
 }
 
+/** Opt-in for the document dock's four neutral commands; raw/custom action roles stay separate. */
+internal fun NativeMaterialButtonView.bindNeutralReaderAction(palette: ControlPalette,
+    text: String = label.getText(), enabled: Boolean = isEnabled, enabledInk: Int = palette.content) {
+    AllDocAppearance.bindNeutralReaderButton(this, palette, text, enabled, Color.TRANSPARENT, enabledInk)
+}
+
 /** Keep the reader's current mode or filter state on the official merged button node. */
 internal fun NativeMaterialButtonView.exposeReaderActionState() {
     accessibilityDelegate = object : View.AccessibilityDelegate() {

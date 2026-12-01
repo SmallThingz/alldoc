@@ -1,5 +1,6 @@
 package app.smallthingz.alldoc.ui
 
+import smallthingz.ui.alldoc.AllDocEditableFields
 import smallthingz.ui.alldoc.AllDocFieldOutlines
 
 import smallthingz.ui.alldoc.AllDocFieldLabels
@@ -86,6 +87,7 @@ internal class NativeReaderErrors(private val anchor: View, private val model: R
                 editor.imeOptions = EditorInfo.IME_ACTION_GO
                 editor.typeface = passwordTypeface
                 editor.filters = arrayOf(InputFilter.LengthFilter(256))
+                AllDocEditableFields.enablePassword(editor)
                 content.addField(this)
             } else null
             val password = passwordField?.editor

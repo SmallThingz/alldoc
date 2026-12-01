@@ -1,8 +1,8 @@
 {
-  "base_commit": "40c3d56d85145d526f103c741323efcb009cb2f6",
+  "base_commit": "2e19a8ecf049f361ef991e35797caeea10d8fc1a",
   "bootstrap": {
-    "bundle": "alldoc-40c3d56d85145d526f103c741323efcb009cb2f6.bundle",
-    "bundle_sha256": "3e2fcd4193d3e9111f5e8282e69600ed0d714a7426d2aae07dc82cbc0837f990"
+    "bundle": "alldoc-2e19a8ecf049f361ef991e35797caeea10d8fc1a.bundle",
+    "bundle_sha256": "a51f54f4ac52ea39a2f097435d5f5ee3162571047037431ff615fcef27ba4c0f"
   },
   "files": {
     "build.gradle": "1422d78e1d8fa33c6b41fddfa8107e35343b8638710bea219104d5198560ff1b",
@@ -53,7 +53,7 @@
     "src/androidTest/java/smallthingz/ui/components/NativeDialogConstructorCompatibilityFixture.kt": "5cccaa090e990de142c25e610d0be302992b6389735112e6cdfef69802316fe8",
     "src/androidTest/java/smallthingz/ui/components/NativeDropdownFeedbackIntegrationTest.kt": "1e8bce7520323c313b80938b805443cc4db9c66ebc87e6b47bc00ae4d0d4fae1",
     "src/androidTest/java/smallthingz/ui/components/NativeDurationWheelMotionIntegrationTest.kt": "3e050a4b678bde1bdc25d7a1e5246732ad67ae59dd8aa5acdb9ae663b2fa8718",
-    "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt": "141c6dfe292d4d23f7d96e95e3d639822f62849d7827abe507d0a2762e1e760d",
+    "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt": "15e3d393561ea763948ba7dc37ecf6947d46d7f07c29222e76cd3f0d9d25b54c",
     "src/androidTest/java/smallthingz/ui/components/NativeGroupOutlineGrainIntegrationTest.kt": "05eb0aec880978b90ee02f17bb70d49d4190b9a9e5b3d9b22516e7b3bda5a7f6",
     "src/androidTest/java/smallthingz/ui/components/NativeImmediateGroupBindingIntegrationTest.kt": "37be75b0d5022cbb80ad063d82582a0d7ff1475038a26ba2e669ea621591ba55",
     "src/androidTest/java/smallthingz/ui/components/NativeJoinedApplicationGridIntegrationTest.kt": "6c3aae501386e21c96d871bf0c7825050378133db29fc2da046333c7dc340a75",
@@ -209,7 +209,7 @@
     "src/androidTest/res/values/reverb_topbar_test_colors.xml": "3e7ca0ab9febdb41d1e9c91effdfa08b06ce11dd095f81b926d0bdc5ec140fa4",
     "src/main/AndroidManifest.xml": "571f2735faf5e857752ee057ac8ef63425576a721616c60b86ee5d4c0a2d682f",
     "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt": "02c8e7ac560ac8414ec70d0147d46d00a12d1eacb92eaa29e923a5f7a14d8d5b",
-    "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt": "9457ab05dbe5f05b604368c994063d10e3ffd5b6c96d77697bd482b83b9b1fe9",
+    "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt": "a1008cdef48f7d8a5696c9f383b5efb25a29c11d8bc94e726f6e7dce1eb3d828",
     "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldLabels.kt": "a8902fb96f513751216066ed8329549a8b58ac96de75a055372934b0c5ff31b5",
     "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldOutlines.kt": "46e758345a3fd0dceb87d594a7dd9ce115417cf2f6a355c6934fa9817ed0ca3b",
     "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFlingCarry.kt": "8ec56518db84960901b7f071aa16fc73185a2c3854c9145316de52fc41721969",
@@ -417,7 +417,7 @@
     "src/main/adapters/kotlin/smallthingz/ui/reverb/onboarding/NativeOnboardingPagerMath.kt": "10ba419e95f6577992b06b710f90e83f0bd09125b91089f0b4b629f3454e0d9e",
     "src/main/adapters/kotlin/smallthingz/ui/reverb/onboarding/NativeOnboardingPagerPhaseBinding.kt": "4fb7397309ddf638a53d4e16d71cad6d73740e25891f4aa0209321a2c5bb9d3f",
     "src/main/adapters/kotlin/smallthingz/ui/reverb/onboarding/NativeOnboardingPagerScrollOwner.kt": "93e11a6a6f08bbcfe454f6060c464a4e3cd14bbe7d4d7bdb615be610fece648f",
-    "src/main/adapters/kotlin/smallthingz/ui/reverb/onboarding/NativeOnboardingPlacedPagerViewport.kt": "d2f85daaaca697c02e02865e4c57c6081319fc2b264017d96ddb962b8f7c6adf",
+    "src/main/adapters/kotlin/smallthingz/ui/reverb/onboarding/NativeOnboardingPlacedPagerViewport.kt": "074bbe92967bdc5853818fa087c780278406cdd476f2c985a48ac8977ae15ba9",
     "src/main/adapters/kotlin/smallthingz/ui/reverb/onboarding/NativeOnboardingSemanticTransform.kt": "d12e41dc5c0f87ed26603a38d8d6c92121a86710ab58a33550c9a8f491d626cc",
     "src/main/adapters/kotlin/smallthingz/ui/reverb/onboarding/NativeOnboardingTouchBounds.kt": "8b80c5f44d7f9198e32e64aa2cf6abee92f185274c54847de631a9ac7936962f",
     "src/main/adapters/kotlin/smallthingz/ui/reverb/onboarding/NativePagerBeyondBoundsFocus.kt": "9615e53057d090456e01c794c0e872a5d6c03b0a233caf26088ef7f0c57be72a",
@@ -571,7 +571,7 @@
     "src/main/kotlin/smallthingz/ui/components/NativeCompactFieldRecipe.kt": "8f53cd22b75446c1547d13586d83e18c7395199ba961fdbe9f0303a86b113f4b",
     "src/main/kotlin/smallthingz/ui/components/NativeComponentLineHeight.kt": "616b26ca9633e682e28ec9a4a66ea9cb8e675941343dd603784d276f79cb60ce",
     "src/main/kotlin/smallthingz/ui/components/NativeControlRow.kt": "e364ed3d7e43b82be2cdd244a7ad50e815215b6186df536a6d1c068117e4e71f",
-    "src/main/kotlin/smallthingz/ui/components/NativeControls.kt": "dfd45238022e2104ca79dc668324e02214352fec91645000ad54b515c2a1a1d4",
+    "src/main/kotlin/smallthingz/ui/components/NativeControls.kt": "0375b48627fc3d765bfefdafa6eb4159654bd289f87e037512950c7b99e1038c",
     "src/main/kotlin/smallthingz/ui/components/NativeDarkSurfacePreset.kt": "88f955d8b8b0fb37c4ed2b08bb306eabdb44535da1e5e896d397d522137b497f",
     "src/main/kotlin/smallthingz/ui/components/NativeDarkSurfaceRecipe.kt": "9853ac2e8a90da8c338f3a55f76283209e281596b9f3721b97b79e80913513b6",
     "src/main/kotlin/smallthingz/ui/components/NativeDarkSurfaces.kt": "0a70e1d4b96875e23c59b06b4f725348e39af05f77ca74730c8c38f60df019c8",
@@ -794,7 +794,7 @@
     "src/main/kotlin/smallthingz/ui/runtime/MonotonicFrameClock.kt": "bc0a11cfd0e0ca206d59d4f4c6e0a0451d133958eee522894991c04470743332",
     "src/main/kotlin/smallthingz/ui/runtime/PausableMonotonicFrameClock.kt": "b28c48c497818e808a253256917b8673f4e6885c47648f6d6dd58baab5d111d1",
     "src/main/kotlin/smallthingz/ui/runtime/State.kt": "5f2949b8699d8e1dfba5ab7eb35df5222ee6efd7f4a1e1e42727dce21dafc077",
-    "src/main/kotlin/smallthingz/ui/scroll/NativeAxisOverscroll.kt": "7bc068332aba55c7e1069311303c6bd2c43cbfbc38e9d01ca4bd3a542fc138ac",
+    "src/main/kotlin/smallthingz/ui/scroll/NativeAxisOverscroll.kt": "c90935bd61c4282cc16888210ae74b4a6ef831c2c1e7ed60a06ef142e6db5f24",
     "src/main/kotlin/smallthingz/ui/scroll/NativeBringIntoViewRequest.kt": "0d52c88774d36bf8c5e1df846d1c40e59d38e482569053781a2673a04ec5f4ff",
     "src/main/kotlin/smallthingz/ui/scroll/NativeBringIntoViewRequestQueue.kt": "707d7f487722b0eeae48efc39929695e0a99ceb941e447117b003999f0996b14",
     "src/main/kotlin/smallthingz/ui/scroll/NativeContentInViewOwner.kt": "3bfba3922af4db3fa7b46a6ce25a2f02d4310b3dd4a48a72d859ad6fba021cbb",
@@ -806,7 +806,7 @@
     "src/main/kotlin/smallthingz/ui/scroll/NativeScrollIndicatorPainter.kt": "93c90a54e9133a9440d350b859f2274ebd2be06d12c30dd6e5b0b43f8dfb7465",
     "src/main/kotlin/smallthingz/ui/scroll/NativeScrollIndicatorScrollView.kt": "5ef7f617706c7db8bfceda880509b8a06e80da240a14d1e8a8cb92484236aadd",
     "src/main/kotlin/smallthingz/ui/scroll/NativeScrollIndicatorStyle.kt": "40e086a6f0710c10f4dae97e987358f07915e5bccbd42bae196ca245dffb2f7f",
-    "src/main/kotlin/smallthingz/ui/scroll/NativeSourceRecyclerView.kt": "b6a6f519b9ad598e9a7e2ceabb34865df602d4e3a6b430d5247181fbd8d615fd",
+    "src/main/kotlin/smallthingz/ui/scroll/NativeSourceRecyclerView.kt": "2d2f76bc4e2bf8a6d2291f5bd5c7603d5c9f8be57f15b56bcc47de1d4d28d732",
     "src/main/kotlin/smallthingz/ui/scroll/NativeVerticalAccessibility.kt": "37bacb94052673cee2160b44e1cea8171333e4297e274249874bc234f6d47995",
     "src/main/kotlin/smallthingz/ui/scroll/NativeVerticalDragChannel.kt": "38301d2c2e094e5296ed4e7033a610136cf689b379ec4bcc1420a6307df15730",
     "src/main/kotlin/smallthingz/ui/scroll/NativeVerticalOverscroll.kt": "f8481c5487d7098549b2eb7bdd290b24ace551055d34f0fb925956ffec220fa2",
@@ -814,7 +814,7 @@
     "src/main/kotlin/smallthingz/ui/scroll/NativeVerticalScrollAccessibilityBinding.kt": "065bde81c89a1366e7a1f7ce4f0b3d8b4668a751a34599cf474d2d07c2d7ec9e",
     "src/main/kotlin/smallthingz/ui/scroll/NativeVerticalScrollEngine.kt": "cdbd74ab901ecf914257d1d3bc5f04a417492338f2d65eca2c48f634d17f9196",
     "src/main/kotlin/smallthingz/ui/scroll/NativeVerticalScrollOwner.kt": "1ed17500d85762b5f6b4014d59b0dad02b4463340648be443e643b5938df7580",
-    "src/main/kotlin/smallthingz/ui/scroll/NativeVerticalViewport.kt": "3ab68ea9bda6927d84de796c9c4a23dda6b1b792e576d14a8e93fdabe526ecf2",
+    "src/main/kotlin/smallthingz/ui/scroll/NativeVerticalViewport.kt": "0bd5ec7c8b226b395dc2c2edb0be7552409abc5e7e160b796c3459a01e39fa7f",
     "src/main/kotlin/smallthingz/ui/scroll/NativeWindowScrollAccessibilityEvents.kt": "6abd10c6c6ece3026694cf7be52a351fc9dc71290a4834d237432a5daa48db25",
     "src/main/kotlin/smallthingz/ui/scroll/SOURCE.md": "1c87e99d32d5ff14344cddc245d1756efeed9d00d16f1a1d0e5b1da4aefb23be",
     "src/main/kotlin/smallthingz/ui/text/NativeEditorLineHeightSpan.kt": "45385d50be4d340e5867e8b250ad046b176e5080b8102188283ce77de7715c97",
@@ -1303,7 +1303,7 @@
     "src/test/kotlin/smallthingz/ui/graphics/HalfFloatBoundaryTest.kt": "2c4c23567c56a9b465ab20054a7c7313ffe3307d5eb435b5ad3ce0c2b48d9b75",
     "src/test/kotlin/smallthingz/ui/graphics/MatrixRectMappingTest.kt": "74815395e6400589a83a8519aa33c0782eb51857c6174ae42ce887be51842dc1",
     "src/test/kotlin/smallthingz/ui/graphics/NativeColorEncodingTest.kt": "cb9dd3b0aaca0ad431d95ec6304a3cc3a6961730c517940b2206ebb0250bd81d",
-    "src/test/kotlin/smallthingz/ui/graphics/NoiseGraphicsReleaseHostTest.kt": "6142f675b5fa5af3555fed39fc984b04d9704a0097fbd5487aead10038ca0605",
+    "src/test/kotlin/smallthingz/ui/graphics/NoiseGraphicsReleaseHostTest.kt": "0d4b5b0d67368d27ac02e78364a65274fe12a57c3a664cff512abe6e1687ee81",
     "src/test/kotlin/smallthingz/ui/graphics/NoiseSurfaceRangeTest.kt": "86fb4b7d353992afcc01a7cb32a501a375c7d857bcc336d14fdbc47d6fbaf32e",
     "src/test/kotlin/smallthingz/ui/graphics/NoiseUiLifecycleIntegrationTest.kt": "5ba6fa9af25c9939821df176f89182ce1957111a8727784ffeb7bbdf85767fde",
     "src/test/kotlin/smallthingz/ui/graphics/ProceduralNoiseTest.kt": "9cb6f468466527a121630ea122b9036f243af37b36412ed4a17d33ccfe444363",
@@ -1376,50 +1376,7 @@
     "src/test/kotlin/smallthingz/ui/zfm/ZfmChooserDefaultFocusTest.kt": "f31433eef683cca3d44a70a57ea72066d6b6f11cb0388c327001017ebebdca8c",
     "src/test/kotlin/smallthingz/ui/zfm/ZfmSearchLayoutTest.kt": "a95e403bbe3c3c37d08285f7859426254c949080a18d73c8ee5c6e60fe31074d"
   },
-  "historical_shared_ui_observation_118": {
-    "commit": "01389d071797853c4f85f4c0de06af1662194b04",
-    "evidence": "/workspace/alldoc-storage/source118-latest-ui-status01/result.json; /workspace/alldoc-storage/source118-latest-ui-integration-review01/result.json; /workspace/alldoc-storage/source118-latest-ui-integration-proposal01/exact-fetch.json",
-    "observedUtc": "2026-11-29T08:02:48.322160+00:00",
-    "reference": "refs/heads/main",
-    "source": "Ordinary configured origin readback, bounded exactAPI comparison, then fixedSHA acquisition only into approved isolated integration checkout"
-  },
-  "historical_shared_ui_observation_125": {
-    "commit": "f37932c24eb7c37865cee482c512888f1d3a7e8f",
-    "evidence": "/workspace/alldoc-storage/source125-latest-ui-integration-proposal01/exact-fetch.json",
-    "observedUtc": "2026-11-29T12:53:12.467906+00:00",
-    "reference": "refs/heads/main",
-    "source": "Explicit published owner notices ui-library48094/48096/48098/48099 and exact fixed-commit acquisition; no latest-HEAD chase"
-  },
-  "historical_shared_ui_observation_143_before_8e": {
-    "commit": "20ce920a50ebc881b6e356288ff8356af446264f",
-    "evidence": "/workspace/alldoc-storage/source143-ui-publication-coordination01/REMOTE-READ.json",
-    "evidenceSha256": "323f74c905d42a24087142c96e4824d9afc77e38ab10de5b63766449543b0913",
-    "observedUtc": "2026-11-30T01:28:58.990565+00:00",
-    "reference": "refs/heads/main",
-    "source": "Exact ordinary remote-ref observation and subsequent exact-source fetch; not an ongoing latest-HEAD claim."
-  },
-  "historical_shared_ui_observation_143_before_91fd": {
-    "commit": "8e7f23b041d178aba784029291996cf1a43ea614",
-    "evidence": {
-      "bytes": 773,
-      "path": "/dev/shm/alldoc-source143-publication-cutoff02/REMOTE-READ.json",
-      "sha256": "78fc646ad8bada4fcf72b9360a8eaf2937dec7b8ec039b027d35ac9022d0cf13"
-    },
-    "observedUtc": "2026-11-30T03:51:27.639213+00:00",
-    "reference": "refs/heads/main",
-    "source": "One ordinary read-only remote-ref observation; exact normal Git fetch in existing owned repo, no further HEAD chase."
-  },
-  "historical_shared_ui_observation_143_before_9f": {
-    "commit": "91fd981f170273193830c6d5dbe7b8020d7554a6",
-    "evidence": {
-      "bytes": 981,
-      "path": "/dev/shm/alldoc-source143-publication-sidecar01/PUBLISHED-MAIN-REFRESH-20261130T185629Z.json",
-      "sha256": "3c85cf7bdee9cca42d27ece64167c4359b487299602d5d5704096146ad8319d0"
-    },
-    "reference": "refs/heads/main",
-    "source": "Retained ordinary read-only ref observation; exact one isolated source fetch; no repeated lookup during generation."
-  },
-  "integration": {
+  "historical_integration_before_dcf301": {
     "active_selection_control_content_commit": "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c",
     "authored_base": "ef1324052e6996aaa3dfb0072918d991c9cc9295",
     "authored_commit": "f4a58e28124032eb2cbd504e8cdd3ceba9ae39c2",
@@ -1468,55 +1425,50 @@
     "unpublished_shared_candidate": "843c99dca9c11baf5ff5978b84317868bedd571a",
     "worksheet_range_outline_commit": "e4c8983c9b5f98ffcd11754c98307ce3ddd7b8dd"
   },
-  "latest_common_ui_integration": {
-    "compiled": false,
-    "merge": "c635d0fde3bb099ec05e115050c6cbed0a9b5e60",
-    "previous": "0229e3260dff187eb1bc40b886bfc742adc6dabe",
-    "qaReceiptStatus": "Existing owner receipts requested ui-library48102/48103; no exact new common runtime receipt supplied yet.",
-    "runtimeQualified": false,
-    "sourceReview": "PENDING existing Hooke review",
-    "upstream": "f37932c24eb7c37865cee482c512888f1d3a7e8f"
-  },
-  "latest_gallery_rail_integration": {
-    "all47RetainedPathsUnchanged": true,
-    "changedFiles": [
-      "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryEditorActionRail.kt"
-    ],
-    "currentDebugTargetPreserved": 117,
-    "currentTestsPreserved": 118,
-    "merge": "0229e3260dff187eb1bc40b886bfc742adc6dabe",
-    "oldPinnedInputsUnchanged": 1356,
-    "preservationMap": "/workspace/alldoc-storage/source118-latest-ui-integration-proposal01/preservation-map.json",
-    "publicationQa": {
-      "associatedPrs": 0,
-      "attachedStatusContexts": 0,
-      "checkRuns": 0,
-      "galleryRuntimeQualified": false,
-      "publishedOnMain": true
-    },
-    "status": "ISOLATED_SOURCE_PROPOSAL_PARENT_ADOPTION_AND_RELEASE_BUILD_PENDING",
-    "tree": "99f4df0fc778e8d3004e66bb8c93a84b951a0375",
-    "upstream": "01389d071797853c4f85f4c0de06af1662194b04"
-  },
-  "latest_reverb_observation": {
-    "app_commit": "953bb409732d5b07e8a2d439c07d70ace476eb0f",
-    "evidence": "/workspace/alldoc-storage/source118-latest-ui-status01/reverb-tree-verification.json; exact fixed953bb409 tree native-ui gitlinkcf588 verified; no newer-head chase",
-    "observedUtc": "2026-11-29T08:03:07.277793+00:00",
+  "historical_shared_ui_observation_118": {
+    "commit": "01389d071797853c4f85f4c0de06af1662194b04",
+    "evidence": "/workspace/alldoc-storage/source118-latest-ui-status01/result.json; /workspace/alldoc-storage/source118-latest-ui-integration-review01/result.json; /workspace/alldoc-storage/source118-latest-ui-integration-proposal01/exact-fetch.json",
+    "observedUtc": "2026-11-29T08:02:48.322160+00:00",
     "reference": "refs/heads/main",
-    "ui_gitlink": "cf588df4429851d2c8a67d9f57e233022d81d629"
+    "source": "Ordinary configured origin readback, bounded exactAPI comparison, then fixedSHA acquisition only into approved isolated integration checkout"
   },
-  "latest_settings_row_merge": {
-    "changedFiles": [
-      "src/main/kotlin/smallthingz/ui/components/NativeSettings.kt",
-      "src/test/kotlin/smallthingz/ui/components/NativeSettingsRowAdmissionHostTest.kt"
-    ],
-    "preservationMap": "/workspace/alldoc-storage/source115-latest-ui-integration-prep01/preservation-map.json",
-    "previousBase": "0340a1c8f30d6b787c74c9e90e4cb9f3ad695fa5",
-    "previousPublishedBase": "86a06e325a32aee8ff4c23d6f0b1594fc1c69f3c",
-    "scope": "Conditional row relayout when trailing value participation changes; samegeometry callbacks/semantics still rebound;0340iconGrain hooks retained.",
-    "status": "SOURCE_PROPOSAL_NOT_CANONICALLY_ADOPTED_NOT_BUILT"
+  "historical_shared_ui_observation_125": {
+    "commit": "f37932c24eb7c37865cee482c512888f1d3a7e8f",
+    "evidence": "/workspace/alldoc-storage/source125-latest-ui-integration-proposal01/exact-fetch.json",
+    "observedUtc": "2026-11-29T12:53:12.467906+00:00",
+    "reference": "refs/heads/main",
+    "source": "Explicit published owner notices ui-library48094/48096/48098/48099 and exact fixed-commit acquisition; no latest-HEAD chase"
   },
-  "latest_shared_ui_observation": {
+  "historical_shared_ui_observation_143_before_8e": {
+    "commit": "20ce920a50ebc881b6e356288ff8356af446264f",
+    "evidence": "/workspace/alldoc-storage/source143-ui-publication-coordination01/REMOTE-READ.json",
+    "evidenceSha256": "323f74c905d42a24087142c96e4824d9afc77e38ab10de5b63766449543b0913",
+    "observedUtc": "2026-11-30T01:28:58.990565+00:00",
+    "reference": "refs/heads/main",
+    "source": "Exact ordinary remote-ref observation and subsequent exact-source fetch; not an ongoing latest-HEAD claim."
+  },
+  "historical_shared_ui_observation_143_before_91fd": {
+    "commit": "8e7f23b041d178aba784029291996cf1a43ea614",
+    "evidence": {
+      "bytes": 773,
+      "path": "/dev/shm/alldoc-source143-publication-cutoff02/REMOTE-READ.json",
+      "sha256": "78fc646ad8bada4fcf72b9360a8eaf2937dec7b8ec039b027d35ac9022d0cf13"
+    },
+    "observedUtc": "2026-11-30T03:51:27.639213+00:00",
+    "reference": "refs/heads/main",
+    "source": "One ordinary read-only remote-ref observation; exact normal Git fetch in existing owned repo, no further HEAD chase."
+  },
+  "historical_shared_ui_observation_143_before_9f": {
+    "commit": "91fd981f170273193830c6d5dbe7b8020d7554a6",
+    "evidence": {
+      "bytes": 981,
+      "path": "/dev/shm/alldoc-source143-publication-sidecar01/PUBLISHED-MAIN-REFRESH-20261130T185629Z.json",
+      "sha256": "3c85cf7bdee9cca42d27ece64167c4359b487299602d5d5704096146ad8319d0"
+    },
+    "reference": "refs/heads/main",
+    "source": "Retained ordinary read-only ref observation; exact one isolated source fetch; no repeated lookup during generation."
+  },
+  "historical_shared_ui_observation_before_dcf301": {
     "commit": "9f483242bec3ff016c290db4179ab48a856d3ed4",
     "evidence": {
       "bytes": 2344,
@@ -1526,55 +1478,7 @@
     "reference": "refs/heads/main",
     "source": "Retained ordinary read-only ref observation; exact one isolated source fetch; no repeated lookup during generation."
   },
-  "library_settling_adoption_proposal": {
-    "actualFailure": "11329917->29946/1; strictclosure29982/0 separately",
-    "independentReviewSha256": "6e30a69484532cda4c88ccb378c99c570b47af3e5d12460ba838e56e4a6a2870",
-    "manifestSha256": "0564bdf802041d761e4122f14f70ba6a17796563d33b12f47016ed8afb695657",
-    "scope": "One AllDoc shared production file; app test transition separately required. No cold-shader test inclusion.",
-    "sourceProposal": "/workspace/alldoc-storage/source113-library-settling-focus-proposal01",
-    "status": "ISOLATED_NOT_CANONICALLY_ADOPTED_NOT_BUILT"
-  },
-  "notice_sources": {
-    "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "ORIGIN.json": "d1c1851f242d960b19d6b773139e539d26946c0dc5785cea311fe279abb7ac64",
-    "SOURCE-appearance-controls.md": "cae2d66b1df144b5845ecd58dbe279a73055da3e1e72f1c8e67dbf43505166b2",
-    "SOURCE-audio-blob.json": "3d03f3ef11a284b603d33949acfc750f08402c0bad5d8bc5e98f929f5108c882",
-    "SOURCE-buffer-segment.json": "805bbf36ed7b62d1aec5e5720933a02a478cf1b57a04e43fb3866d61269d9d0c",
-    "SOURCE-capture-control-surface.json": "8bffd3941060353919e11a7a8fc8e762e0412cfd49f23fe64561f4183b335091",
-    "SOURCE-click-interactions.json": "94736e00a94be9a574f5c9320df6aaec293d31ebbac658117efd4999b886654a",
-    "SOURCE-controls.json": "701dfd26141946d754a50c8877cfd1d0578821abb64a176bf9524621b4080ab7",
-    "SOURCE-detail-cards.json": "dc60b82268e128b160e98ed782bbd1cb1eda6df857c5bad3e3aaff10086acfbb",
-    "SOURCE-dialogs.json": "34242d549fdd8246f8f921517d1762ad8c4f153fb35e7959cd6bb7ce4c8d393b",
-    "SOURCE-foundation.json": "0aa0aac5147ebebd81f05c55bb9e019d719c4b533b0be3f9f9f076ea852ba75d",
-    "SOURCE-motion.json": "afa51cf184cff7977f5349ad5401dcb3653d941944a20681d76280360b4e1cd8",
-    "SOURCE-motion.md": "7c0c4c5361a2ee9283edf33ed59d392a017d38d3e346c757397308bb1db45919",
-    "SOURCE-paragraph-views.json": "a78cde071be5e7fbcd917c2c7b10a6eabf08e94ccc98eaa612e5e3f50898a30b",
-    "SOURCE-path-icon-mask.md": "c2b56ec3a2817706fd601afc763f93e6c4d0399aa75942db0bd66b91c2f4ff06",
-    "SOURCE-text.json": "1bf34dbc9365deeef5bad13f2a32c09b1077fc4aa125ae39db60b5151535f944",
-    "SOURCE-theme.json": "63c371bbba2fb9205c17ea4427c58104187a4f304d5f1c88b5fe6b29101cc9ab",
-    "SOURCE-view-animation.json": "6adc130bfb3af413c2acc2ce3de161a563733340de206added65bd33b4e230cb",
-    "SOURCE-waveform.json": "b31d9d2afe91ec71e32c20669d45e5c71eee80637e7ef1bb257b4cf37d11590d",
-    "docs/icons.md": "1bb3aeac2335a5da6100b059abf4d80f66ea5468741f2e3117f9b2418114961f",
-    "docs/resource-provenance/reverb-icons/APACHE-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    "docs/resource-provenance/reverb-icons/GPL-3.0.txt": "12ac5047f2af0522f06798b1589ffc4599bc29c91f954d7874e0320634e777c0",
-    "docs/resource-provenance/reverb-icons/OWNERSHIP.json": "4409ce44806f80465977d37e637f3e65b7dcb89017afb8cc60789f9e062eb822",
-    "docs/resource-provenance/reverb-icons/README.md": "21bb38028bc4925b00719111f7bb39b377e0d8f3601a841b2a6c5a24c7a34901",
-    "docs/resource-provenance/reverb-icons/SOURCE.json": "c036420faab0c68a1fccf0d40a7baaacf24ff8f9914b152d3dd6fb5c0e20451a"
-  },
-  "previous_shared_ui_observation": {
-    "commit": "27c724d539ad4b59c1a59e610f0e3c61f400d8a1",
-    "evidence": "/workspace/alldoc-storage/source132-latest-published-ui-prep01/REMOTE-READ.json",
-    "evidenceSha256": "937372521f4b9c44e1598c72ca53572f815fac9e308c96002f8da3cb2e011b14",
-    "observedUtc": "2026-11-29T18:42:12.323323Z",
-    "reference": "refs/heads/main",
-    "source": "Exact normal Git remote-ref observation; fixed selected revision only."
-  },
-  "repository": "https://github.com/SmallThingz/kotlin-ui.git",
-  "reverb_commit": "953bb409732d5b07e8a2d439c07d70ace476eb0f",
-  "reverb_gitlink_commit": "cf588df4429851d2c8a67d9f57e233022d81d629",
-  "reverb_reference": "refs/heads/main",
-  "schema": 1,
-  "source_overlay": {
+  "historical_source_overlay_before_dcf301": {
     "activeRangeAttachedNodeCoverage143": {
       "commit": "eab5f15073c8d9e4ae17a3ccfd3e4af4daf72936",
       "originalFailures": [
@@ -2886,6 +2790,1516 @@
       }
     }
   },
-  "source_tree": "b9340528678239d6db114c90198d9c80f1d6cb0b",
-  "upstream_commit": "9f483242bec3ff016c290db4179ab48a856d3ed4"
+  "integration": {
+    "active_selection_control_content_commit": "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c",
+    "authored_base": "ef1324052e6996aaa3dfb0072918d991c9cc9295",
+    "authored_commit": "f4a58e28124032eb2cbd504e8cdd3ceba9ae39c2",
+    "commit": "2e19a8ecf049f361ef991e35797caeea10d8fc1a",
+    "common_components": [
+      "NativeForeground",
+      "NativeForegroundGrain",
+      "NativeCircularProgress",
+      "NativeLinearProgressView",
+      "NativeDeterminateLinearProgress",
+      "NativeScrollIndicatorPainter"
+    ],
+    "fresh_keydown_cherry_pick": "8a1784e2a700e6a4b8daece65cc34e9a7d884987",
+    "fresh_keydown_commit": "099eec113c8edfff0debd0255536bccb2018ae2c",
+    "home_cover_foreground_commit": "ec67da06a0be0b46355b910bf2cb85c78342cc1e",
+    "home_outline_foreground_commit": "5dd27f5a316bf5eef64d541ac337fd12e771a48b",
+    "horizontal_indicator_commit": "d5ea552723a2486764c5963a3bb486e136edf9ad",
+    "horizontal_indicator_namespace": "smallthingz.ui.scroll",
+    "latest_shared_merge_commit": "41fddd99c754fc3820a2241a96257c42dd528a69",
+    "library_settling_focus_commit": "0340a1c8f30d6b787c74c9e90e4cb9f3ad695fa5",
+    "local_delta": true,
+    "local_overlay_commit": "2e19a8ecf049f361ef991e35797caeea10d8fc1a",
+    "merge_commit": "50fd5d79d6887e3f1f347b13a5e37f93b6d9a346",
+    "mode": "local-source-overlay",
+    "mounted_settings_android_test_commit": "6a5bf5a05494ce5276567e6d9ec89fb208ded0e5",
+    "namespace": "smallthingz.ui.alldoc",
+    "previous_pin": "50fd5d79d6887e3f1f347b13a5e37f93b6d9a346",
+    "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
+    "production_base_commit": "50fd5d79d6887e3f1f347b13a5e37f93b6d9a346",
+    "published_upstream": "dcf301658262091dd76a5fea3118204e42e3d838",
+    "purpose": "Enable password-only foreground grain through the AllDoc namespace while preserving Android masking, reveal, cursor and selection. Source reviewed; build and physical qualification pending.",
+    "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
+    "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
+    "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
+    "scroll_indicator_commit": "cddaed183ca9e30bf3a8555f33054f8b89910726",
+    "scroll_indicator_gutter_commit": "e391d35514f9b3fdc894b6ffe35ca46a8d9ff93b",
+    "scroll_indicator_painter_commit": "50aa741a0d1569f6a9c47b667860dff41af7fae7",
+    "scroll_indicator_painter_namespace": "smallthingz.ui.scroll",
+    "selectable_highlight_palette_commit": "a73c4eb15017968119bf38b993d4b1d4bb547281",
+    "status_viewport_commit": "5a9f8ae2c5051bfe81abb8023a6451249573bdcd",
+    "swatch_badge_grain_commit": "e40fa7738a2a998d31b8c98e47b5e8077ac9c81e",
+    "test_only_commit": "eab5f15073c8d9e4ae17a3ccfd3e4af4daf72936",
+    "unpublished_home_grid_focus_commit": "e97f6f3b249f1bd5ddf2e28920838a8857caf5a3",
+    "unpublished_reader_motion_commit": "7f5d7b184c8163e48f3bc89d54a41b96725a49dc",
+    "unpublished_scroll_compositing_commit": "6e027b791a4c3e167249396c2bee6b4810a3452d",
+    "unpublished_shared_candidate": "843c99dca9c11baf5ff5978b84317868bedd571a",
+    "worksheet_range_outline_commit": "e4c8983c9b5f98ffcd11754c98307ce3ddd7b8dd"
+  },
+  "latest_common_ui_integration": {
+    "compiled": false,
+    "merge": "c635d0fde3bb099ec05e115050c6cbed0a9b5e60",
+    "previous": "0229e3260dff187eb1bc40b886bfc742adc6dabe",
+    "qaReceiptStatus": "Existing owner receipts requested ui-library48102/48103; no exact new common runtime receipt supplied yet.",
+    "runtimeQualified": false,
+    "sourceReview": "PENDING existing Hooke review",
+    "upstream": "f37932c24eb7c37865cee482c512888f1d3a7e8f"
+  },
+  "latest_gallery_rail_integration": {
+    "all47RetainedPathsUnchanged": true,
+    "changedFiles": [
+      "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryEditorActionRail.kt"
+    ],
+    "currentDebugTargetPreserved": 117,
+    "currentTestsPreserved": 118,
+    "merge": "0229e3260dff187eb1bc40b886bfc742adc6dabe",
+    "oldPinnedInputsUnchanged": 1356,
+    "preservationMap": "/workspace/alldoc-storage/source118-latest-ui-integration-proposal01/preservation-map.json",
+    "publicationQa": {
+      "associatedPrs": 0,
+      "attachedStatusContexts": 0,
+      "checkRuns": 0,
+      "galleryRuntimeQualified": false,
+      "publishedOnMain": true
+    },
+    "status": "ISOLATED_SOURCE_PROPOSAL_PARENT_ADOPTION_AND_RELEASE_BUILD_PENDING",
+    "tree": "99f4df0fc778e8d3004e66bb8c93a84b951a0375",
+    "upstream": "01389d071797853c4f85f4c0de06af1662194b04"
+  },
+  "latest_reverb_observation": {
+    "app_commit": "953bb409732d5b07e8a2d439c07d70ace476eb0f",
+    "evidence": "/workspace/alldoc-storage/source118-latest-ui-status01/reverb-tree-verification.json; exact fixed953bb409 tree native-ui gitlinkcf588 verified; no newer-head chase",
+    "observedUtc": "2026-11-29T08:03:07.277793+00:00",
+    "reference": "refs/heads/main",
+    "ui_gitlink": "cf588df4429851d2c8a67d9f57e233022d81d629"
+  },
+  "latest_settings_row_merge": {
+    "changedFiles": [
+      "src/main/kotlin/smallthingz/ui/components/NativeSettings.kt",
+      "src/test/kotlin/smallthingz/ui/components/NativeSettingsRowAdmissionHostTest.kt"
+    ],
+    "preservationMap": "/workspace/alldoc-storage/source115-latest-ui-integration-prep01/preservation-map.json",
+    "previousBase": "0340a1c8f30d6b787c74c9e90e4cb9f3ad695fa5",
+    "previousPublishedBase": "86a06e325a32aee8ff4c23d6f0b1594fc1c69f3c",
+    "scope": "Conditional row relayout when trailing value participation changes; samegeometry callbacks/semantics still rebound;0340iconGrain hooks retained.",
+    "status": "SOURCE_PROPOSAL_NOT_CANONICALLY_ADOPTED_NOT_BUILT"
+  },
+  "latest_shared_ui_observation": {
+    "commit": "dcf301658262091dd76a5fea3118204e42e3d838",
+    "evidence": {
+      "bytes": 1323,
+      "path": "/dev/shm/alldoc-source143-latest-ui-dcf301-consumer-source01/future-isolated-merge01/ACTUAL-PUBLIC-OBJECTS.json",
+      "sha256": "a583e2730e21226df99c16bab58e908b7c667566fcf6d1563d25faf85b8d7dd0"
+    },
+    "note": "Exact Parent supplied fetched public merge; no new network lookup",
+    "reference": "refs/heads/main"
+  },
+  "library_settling_adoption_proposal": {
+    "actualFailure": "11329917->29946/1; strictclosure29982/0 separately",
+    "independentReviewSha256": "6e30a69484532cda4c88ccb378c99c570b47af3e5d12460ba838e56e4a6a2870",
+    "manifestSha256": "0564bdf802041d761e4122f14f70ba6a17796563d33b12f47016ed8afb695657",
+    "scope": "One AllDoc shared production file; app test transition separately required. No cold-shader test inclusion.",
+    "sourceProposal": "/workspace/alldoc-storage/source113-library-settling-focus-proposal01",
+    "status": "ISOLATED_NOT_CANONICALLY_ADOPTED_NOT_BUILT"
+  },
+  "notice_sources": {
+    "LICENSE.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "ORIGIN.json": "d1c1851f242d960b19d6b773139e539d26946c0dc5785cea311fe279abb7ac64",
+    "SOURCE-appearance-controls.md": "cae2d66b1df144b5845ecd58dbe279a73055da3e1e72f1c8e67dbf43505166b2",
+    "SOURCE-audio-blob.json": "3d03f3ef11a284b603d33949acfc750f08402c0bad5d8bc5e98f929f5108c882",
+    "SOURCE-buffer-segment.json": "805bbf36ed7b62d1aec5e5720933a02a478cf1b57a04e43fb3866d61269d9d0c",
+    "SOURCE-capture-control-surface.json": "8bffd3941060353919e11a7a8fc8e762e0412cfd49f23fe64561f4183b335091",
+    "SOURCE-click-interactions.json": "94736e00a94be9a574f5c9320df6aaec293d31ebbac658117efd4999b886654a",
+    "SOURCE-controls.json": "701dfd26141946d754a50c8877cfd1d0578821abb64a176bf9524621b4080ab7",
+    "SOURCE-detail-cards.json": "dc60b82268e128b160e98ed782bbd1cb1eda6df857c5bad3e3aaff10086acfbb",
+    "SOURCE-dialogs.json": "34242d549fdd8246f8f921517d1762ad8c4f153fb35e7959cd6bb7ce4c8d393b",
+    "SOURCE-foundation.json": "0aa0aac5147ebebd81f05c55bb9e019d719c4b533b0be3f9f9f076ea852ba75d",
+    "SOURCE-motion.json": "afa51cf184cff7977f5349ad5401dcb3653d941944a20681d76280360b4e1cd8",
+    "SOURCE-motion.md": "7c0c4c5361a2ee9283edf33ed59d392a017d38d3e346c757397308bb1db45919",
+    "SOURCE-paragraph-views.json": "a78cde071be5e7fbcd917c2c7b10a6eabf08e94ccc98eaa612e5e3f50898a30b",
+    "SOURCE-path-icon-mask.md": "c2b56ec3a2817706fd601afc763f93e6c4d0399aa75942db0bd66b91c2f4ff06",
+    "SOURCE-text.json": "1bf34dbc9365deeef5bad13f2a32c09b1077fc4aa125ae39db60b5151535f944",
+    "SOURCE-theme.json": "63c371bbba2fb9205c17ea4427c58104187a4f304d5f1c88b5fe6b29101cc9ab",
+    "SOURCE-view-animation.json": "6adc130bfb3af413c2acc2ce3de161a563733340de206added65bd33b4e230cb",
+    "SOURCE-waveform.json": "b31d9d2afe91ec71e32c20669d45e5c71eee80637e7ef1bb257b4cf37d11590d",
+    "docs/icons.md": "1bb3aeac2335a5da6100b059abf4d80f66ea5468741f2e3117f9b2418114961f",
+    "docs/resource-provenance/reverb-icons/APACHE-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "docs/resource-provenance/reverb-icons/GPL-3.0.txt": "12ac5047f2af0522f06798b1589ffc4599bc29c91f954d7874e0320634e777c0",
+    "docs/resource-provenance/reverb-icons/OWNERSHIP.json": "4409ce44806f80465977d37e637f3e65b7dcb89017afb8cc60789f9e062eb822",
+    "docs/resource-provenance/reverb-icons/README.md": "21bb38028bc4925b00719111f7bb39b377e0d8f3601a841b2a6c5a24c7a34901",
+    "docs/resource-provenance/reverb-icons/SOURCE.json": "c036420faab0c68a1fccf0d40a7baaacf24ff8f9914b152d3dd6fb5c0e20451a"
+  },
+  "previous_shared_ui_observation": {
+    "commit": "27c724d539ad4b59c1a59e610f0e3c61f400d8a1",
+    "evidence": "/workspace/alldoc-storage/source132-latest-published-ui-prep01/REMOTE-READ.json",
+    "evidenceSha256": "937372521f4b9c44e1598c72ca53572f815fac9e308c96002f8da3cb2e011b14",
+    "observedUtc": "2026-11-29T18:42:12.323323Z",
+    "reference": "refs/heads/main",
+    "source": "Exact normal Git remote-ref observation; fixed selected revision only."
+  },
+  "repository": "https://github.com/SmallThingz/kotlin-ui.git",
+  "reverb_commit": "953bb409732d5b07e8a2d439c07d70ace476eb0f",
+  "reverb_gitlink_commit": "cf588df4429851d2c8a67d9f57e233022d81d629",
+  "reverb_reference": "refs/heads/main",
+  "schema": 1,
+  "source_overlay": {
+    "activeRangeAttachedNodeCoverage143": {
+      "commit": "eab5f15073c8d9e4ae17a3ccfd3e4af4daf72936",
+      "originalFailures": [
+        "125501 JUnitFAIL preserved",
+        "130665 JUnitFAIL preserved; strictPASS separate"
+      ],
+      "parent": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
+      "patchSha256": "5ad4085ff677b3bbea97f41dd7d5e73729f8c86fa36cbea67f2340907a038be2",
+      "remotePublished": false,
+      "requiredSelectors": [
+        "smallthingz.ui.components.NativeForegroundGrainIntegrationTest#allDocSelectableRangeKeepsHighlightCopyActionAndResumesGrain",
+        "smallthingz.ui.components.NativeForegroundGrainIntegrationTest#allDocSelectableAttachedNodesMatchNativeRangeAndCopy"
+      ],
+      "review": {
+        "bytes": 5630,
+        "path": "/dev/shm/alldoc-source143-active-range-attached-node-proposal01/revision-r3/MCCLINTOCK-REVIEW.json",
+        "sha256": "ce448b7d0f451dc561937a9d0b09b2f1f36393210ec5f921150ed15544bf7232"
+      },
+      "runtimeCredit": false,
+      "scope": "Original API28 raster/nativeCopy-offer coverage retained; distinct API29+ attached-node strict range/Copy/nativeTextView parity; existing fresh-task helper visibility-only; no production/manifest change.",
+      "sourceAdoption": {
+        "bytes": 1833,
+        "path": "/dev/shm/alldoc-source143-active-range-attached-node-integration01/SOURCE-ADOPTION.json",
+        "sha256": "bcbea0e874009e040d2491717734e4a7a00627d0580941c298e9a62e7f1031b7"
+      },
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 95126,
+            "path": "/dev/shm/alldoc-source143-active-range-attached-node-proposal01/revision-r3/candidate/NativeForegroundGrainIntegrationTest.kt",
+            "sha256": "817096e68904c39ca11f7d95333f382f69cba3696adb8834e0abdb4ca22ec4c8"
+          },
+          "preimage": {
+            "bytes": 88757,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt",
+            "sha256": "cb6ec4bda860f4b52c3fcec57bb8376917a1c7ddd905ef0bc05e5dc6b2168a66"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 50611,
+            "path": "/dev/shm/alldoc-source143-active-range-attached-node-proposal01/revision-r3/candidate/NativeButtonWindowRecipeIntegrationTest.kt",
+            "sha256": "a2bb76e95a8fca3a8d0c8a948870dabd7c5541edc7f5badb94f73d44ccd5c1c0"
+          },
+          "preimage": {
+            "bytes": 50610,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt",
+            "sha256": "670a0f5f717b304562ed1f9df4aa04f51284f08b4e5afc6ff39124282f3a5328"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt"
+        }
+      ]
+    },
+    "activeRangeFixtureLayoutParamsCorrection143": {
+      "commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
+      "originalFailure": "125501 JUnitFAIL; strictPASS separate; preserved",
+      "parent": "41fddd99c754fc3820a2241a96257c42dd528a69",
+      "patchSha256": "4292fa44f890dfbd6d92032aec6e4f3a849e7fa2e5c4646ce001227533f89927",
+      "postimageSha256": "cb6ec4bda860f4b52c3fcec57bb8376917a1c7ddd905ef0bc05e5dc6b2168a66",
+      "preimageSha256": "9d15a0f1f84d15972dbcbbc46673822979cc0124b078e3c6837b752c738bf458",
+      "remotePublished": false,
+      "runtimeCredit": false,
+      "scope": "Null-only256x96 LayoutParams in existing placeLabel testhelper; sixuses/testbodies/oracles unchanged; no productionchange.",
+      "sourceAdoption": {
+        "bytes": 1362,
+        "path": "/dev/shm/alldoc-source143-active-range-layoutparams-integration01/SOURCE-ADOPTION.json",
+        "sha256": "63b50befe18c775c02e2648e4dfe39f7f4d4d43db51f433809ceaff7a88f014b"
+      }
+    },
+    "activeSelectionControlContent143": {
+      "commit": "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c",
+      "contract": "Explicit AllDoc plain noneditable native glyph+highlight combined-alpha mask; existing label-only contract retained.",
+      "fullPatchSha256": "078925f1ca1b5859cd02e03c0cb72be244f1ab8dcfb8add2357970fac02e9158",
+      "limitations": [
+        "Unsupported metadata and oversized clips remain flat",
+        "No hardware/highcontrast/handles/actionmode qualification",
+        "Software source oracles unexecuted; actual Copy separately pending",
+        "No document/page texture changes"
+      ],
+      "parent": "43af7e16863b4bffece1c9e5f1265f7314667460",
+      "r1ContrastFindingPreserved": true,
+      "review": "/workspace/alldoc-storage/source143-ui-consumer-integration01/source-receipts/active-selection-review.json",
+      "reviewSha256": "fcb454698ac405c6701249e6c3d7af72935ece86537c0cfaae4037a0c392081b",
+      "runtimeCredit": false
+    },
+    "actualParents": [
+      "50fd5d79d6887e3f1f347b13a5e37f93b6d9a346"
+    ],
+    "before91fdPublishedIdentityHistorical": {
+      "canonicalSourceCommit": "8e7f23b041d178aba784029291996cf1a43ea614",
+      "canonicalSourceTree": "abf2fff973567e7acb678400f0ea03e57e0826b7",
+      "latestPublishedMerge": {
+        "commit": "41fddd99c754fc3820a2241a96257c42dd528a69",
+        "parents": [
+          "a73c4eb15017968119bf38b993d4b1d4bb547281",
+          "8e7f23b041d178aba784029291996cf1a43ea614"
+        ],
+        "publishedQa": "Four native-graphics host test sources reviewed, execution not established. No AllDoc device replay inferred.",
+        "sourceReview": {
+          "bytes": 2031,
+          "path": "/dev/shm/alldoc-source143-ui8e7-review01/RESULT.json",
+          "sha256": "31025e2a2a211de22cb651acc0af825a64095451c5c17597d2c2a574c44f904f"
+        }
+      },
+      "publicationStatus": "UNPUBLISHED_LOCAL_ALLDOC_INTEGRATION on exact published8e7f23",
+      "qualificationStatus": "SOURCE_REVIEW_PASS_NEW_RELEASE_ARTIFACT_PENDING_EXISTING143_EVIDENCE_UNCHANGED"
+    },
+    "before9fPublishedIdentityHistorical": {
+      "canonicalSourceCommit": "91fd981f170273193830c6d5dbe7b8020d7554a6",
+      "canonicalSourceTree": "52af6ab254b789457e3dd279a1ee7b4552862be2",
+      "latestPublishedMerge": {
+        "commit": "0ff58737d181e7801a42662d5c211e749afe4b4e",
+        "parents": [
+          "5ba5df447a5a32af1f8e51a12c1eeb43a26a3fd2",
+          "91fd981f170273193830c6d5dbe7b8020d7554a6"
+        ],
+        "publishedQa": "Existing exactAndroid9/run/builtSHA and Reverb renderedhandoff requested in ui-library49286; none supplied in bound evidence. Not an adoption gate or runtime credit.",
+        "sourceReview": {
+          "bytes": 4803,
+          "path": "/dev/shm/alldoc-source143-upstream91fd-successor-prep01/REVIEW.md",
+          "sha256": "b48ce17e379b206bec6eb87d72c4a2790e89c93bcbd3badcdc4c00df2b043579"
+        }
+      },
+      "publicationStatus": "UNPUBLISHED_LOCAL_ALLDOC_INTEGRATION on exact published91fd981",
+      "qualificationStatus": "SOURCE_REVIEW_PASS_NEW_ARTIFACT_PENDING_EXISTING5BA_EVIDENCE_UNCHANGED"
+    },
+    "buildExecuted": false,
+    "buttonWindowDiagnostic135": {
+      "geometryCorrection": "160dpi button-only resource context",
+      "originalFailure": "69532/1 preserved",
+      "patchSha256": "1902e7461d7caa8d25ff39b5fbccbd8d1c8fa623992961618f3f503b1c745d66",
+      "runtimeQualification": "PENDING"
+    },
+    "canonicalSourceCommit": "dcf301658262091dd76a5fea3118204e42e3d838",
+    "canonicalSourceTree": "f70efc9f623a684247e49f17f861eab1e2e47352",
+    "currentSourceAcquisition": {
+      "fetchCommands": {
+        "bytes": 9153,
+        "path": "/dev/shm/alldoc-source143-ui8e7-review01/SOURCE-COMMANDS.json",
+        "sha256": "dfbc1dbc30fae0fba968c58b9bdf0ace698eb94d0804f93a72afc54b849f6834"
+      },
+      "fetchTerminal": {
+        "bytes": 704,
+        "path": "/dev/shm/alldoc-source143-ui8e7-review01/SOURCE-TERMINAL.json",
+        "sha256": "0be662d8b92099afa8283801e541f6cb3027d65a8629737e75aa2414a37bcaab"
+      },
+      "kind": "Normal exact-SHA Git fetch and reviewed clean merge in existing owned checkout",
+      "localMerge": "41fddd99c754fc3820a2241a96257c42dd528a69",
+      "ownerQa": "Existing request48659; no new execution receipt supplied at bounded review cutoff.",
+      "published": "8e7f23b041d178aba784029291996cf1a43ea614",
+      "sourceAdoption": {
+        "bytes": 577,
+        "path": "/dev/shm/alldoc-source143-ui8e7-consumer01/SOURCE-ADOPTION.json",
+        "sha256": "ea21d51af3b815cae9d1ddef0b01f18e2894443faf677932ed4eff6ec719e432"
+      },
+      "sourceReview": {
+        "bytes": 2031,
+        "path": "/dev/shm/alldoc-source143-ui8e7-review01/RESULT.json",
+        "sha256": "31025e2a2a211de22cb651acc0af825a64095451c5c17597d2c2a574c44f904f"
+      },
+      "sourceReviewScope": "Inject application tile only, common/AllDoc/Android tests byte-identical to installed143 source; no artifact/runtime equivalence claim.",
+      "tree": "b2800d56731109f9b043ea7ccfdb13d00f31fd67"
+    },
+    "disabledReaderInkR2_143": {
+      "adoptedAppFiles": [
+        {
+          "bytes": 6732,
+          "path": "/workspace/alldoc/NOTICE",
+          "sha256": "e7b8d6369cbe034d0bae5899bc4ba517d5920400e851b08bc798b5e4298f8e34"
+        },
+        {
+          "bytes": 36443,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderChromeTest.kt",
+          "sha256": "74209476d7b872c138b202949a97bffa78e4b6b636315ce4306c4be52779b576"
+        },
+        {
+          "bytes": 6975,
+          "path": "/workspace/alldoc/docs/DARK_MODE.md",
+          "sha256": "081a77e3baa6b3aa4ca415f186ebb316aaaa7151284d82f4cb64da10a677c19f"
+        },
+        {
+          "bytes": 281604,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/ReaderModel.kt",
+          "sha256": "ff3e50317b8a6fce446faad2bec48acaa79ff3d778bf35a28bf16fe735f45604"
+        },
+        {
+          "bytes": 182743,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderAllocationTest.kt",
+          "sha256": "fe6626efe3af026b46fe9d24042087260a26b4df87c7f7977617233ca2ab5419"
+        },
+        {
+          "bytes": 8919,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeControlStyle.kt",
+          "sha256": "cf714df6ebf5dc07af5e4803e032bd0a8d08632957e82b998f44a541cf5d8cc0"
+        },
+        {
+          "bytes": 80288,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeDocumentChrome.kt",
+          "sha256": "affe1b55b2b1216e471bd1a103c8d5f9fa1a97cabe848ff2428e43d15ebfb036"
+        }
+      ],
+      "commit": "18bfc507c8553d174b85c5eba94f9766ed03a0e7",
+      "compileCredit": false,
+      "parents": [
+        "7af678e425a896fffeee24be5c89b498b087db3e"
+      ],
+      "previousConsumer": "7af678e425a896fffeee24be5c89b498b087db3e",
+      "remotePublished": false,
+      "runtimeCredit": false,
+      "sourceAdoption": {
+        "bytes": 7086,
+        "path": "/dev/shm/alldoc-source143-disabled-ink-integration01/SOURCE-ADOPTION.json",
+        "sha256": "cacd82ef247110f86477fa0dbb4e9ee573e4661120507677760113a951168b20"
+      },
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 6869,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt",
+            "sha256": "02c8e7ac560ac8414ec70d0147d46d00a12d1eacb92eaa29e923a5f7a14d8d5b"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt",
+          "trackedByGenerator": true
+        },
+        {
+          "postimage": {
+            "bytes": 15981,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt",
+            "sha256": "5c88285d74b586c21479ebcc430df923f4fbb1b09c727808f0d8e90765e522f3"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt",
+          "trackedByGenerator": true
+        }
+      ],
+      "sourceJoin": {
+        "bytes": 3586,
+        "path": "/dev/shm/alldoc-source143-disabled-ink-consumer-integration01/SOURCE-JOIN.json",
+        "sha256": "2c5d2fe282c786465c289bdcdcc0407c5037576f6586926889fbb479d65cb300"
+      },
+      "sourceReview": {
+        "bytes": 13535,
+        "path": "/dev/shm/alldoc-source143-disabled-reader-action-ink-proposal01/revision-r2/SARTRE-REVIEW02/RESULT.json",
+        "sha256": "a69978320377b1f2fc548e2c58bd3bad10642498537e91bbf221794209d3d4e8"
+      }
+    },
+    "editableUiGrainR2_143": {
+      "commit": "76bd89fcbfed4783808ecc9f320155bd142b0714",
+      "latestPublished": {
+        "bytes": 562,
+        "path": "/dev/shm/alldoc-source143-publication-sidecar01/PUBLISHED-MAIN-REFRESH-20261130T140240Z.json",
+        "sha256": "d8464e488b497ff6053c15efa2929e3217879e8d909c50898d685270c3ae0696"
+      },
+      "parent": "422f892155f8bf3eb92ed3b32f3549037364d09d",
+      "parentSourceAdoption": {
+        "bytes": 4463,
+        "path": "/dev/shm/alldoc-source143-editable-ui-grain-integration01/SOURCE-ADOPTION.json",
+        "sha256": "9b14c8e4130dfe4f2fd88357e35dd334581009ea309e149fb30275ddfad03a69"
+      },
+      "previousConsumer": "422f892155f8bf3eb92ed3b32f3549037364d09d",
+      "remaining": "Floating-label/styled-placeholder and unsupported/editor caret boundaries remain separate; no all-foreground completion",
+      "remotePublished": false,
+      "review": {
+        "bytes": 3411,
+        "path": "/dev/shm/alldoc-source143-editable-ui-grain-review01/revision-r2/MCCLINTOCK-REVIEW.json",
+        "sha256": "5fc82b042c84a87f9f15133cc4afbc042c85294560b2dbff935966997ea5ab19"
+      },
+      "runtimeCredit": false,
+      "scope": "Default-off editable control contract with explicit AllDoc Find/Library/Examples-Licenses/Jump opt-ins. Identity-only native SingleLineTransformation metadata admission; original read-only gate unchanged. Four added tests, unsupported spans/custom drawing/API28 flat; no document-body expansion.",
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 137815,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt",
+            "sha256": "3ac2328d4b64e96ad52c2fca6f68078fa83a5e3e1b1ac882d9c0560dc9b34655"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 978,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt",
+            "sha256": "9457ab05dbe5f05b604368c994063d10e3ffd5b6c96d77697bd482b83b9b1fe9"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 37874,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeControls.kt",
+            "sha256": "32336db73eb1b7d2b3fd40eda494f1e2c981676888d77579e9190366f03543f8"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeControls.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 15271,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeForegroundGrain.kt",
+            "sha256": "ae06c7d9798082dc4f545c519905af64247ffa6660a713f8fdef48b776dff021"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeForegroundGrain.kt"
+        }
+      ],
+      "sourceJoin": {
+        "bytes": 3492,
+        "path": "/dev/shm/alldoc-source143-editable-r2-consumer-integration01/SOURCE-JOIN.json",
+        "sha256": "ad137111d786ac68aed5a787b9b8ade354883f072a829929409c3439fc2f91a4"
+      }
+    },
+    "exporterAndroidEvidence": {
+      "path": "/workspace/alldoc-storage/source106-phone-install-results01/UIQA-NOISE-HANDOFF.json",
+      "scope": "Historical two physical passes, exact exporter/noise source bytes unchanged; no whole-child runtime claim and no implied APK-size saving.",
+      "sha256": "5abd6056a2fc61186430761e1ceac695e0460b7e83e57053c101f4ee74f7b1df"
+    },
+    "exporterHostEvidence": {
+      "path": "/workspace/alldoc-storage/source104-noise-lossless-hostcheck01/result.json",
+      "scope": "Exact exporter and pure recipes only; Android/AAPT/packaging remains unqualified",
+      "sha256": "360113c3d64dd372c7223a09945c33dbb97febd3282d5dfc39d13853330a0ccd"
+    },
+    "externalOwnerAckObserved": false,
+    "finalGrainBatch143": {
+      "adoptedAppFiles": [
+        {
+          "postimage": {
+            "bytes": 39177,
+            "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeCatalogRoutes.kt",
+            "sha256": "a85d868106e8a97dfd04065b34c1314354bba69fe0cea9048d9168302ef9f481"
+          },
+          "relativePath": "app/src/main/java/app/smallthingz/alldoc/ui/NativeCatalogRoutes.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 27906,
+            "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeLibraryControls.kt",
+            "sha256": "ca82c697139128106833dd90ad152c67d94082df11bd690557b8d9ba4af0cbe0"
+          },
+          "relativePath": "app/src/main/java/app/smallthingz/alldoc/ui/NativeLibraryControls.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 17078,
+            "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderErrors.kt",
+            "sha256": "2de923a8c7e3514bcb7a5c11fa8e1e797b9e9d2c03430f88aa2e8084b71cfd4e"
+          },
+          "relativePath": "app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderErrors.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 77135,
+            "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeWorksheetView.kt",
+            "sha256": "e6a164a6a155bbf7fb4403b2a0d42e198f24e96dfdfb135947648066542ec7b4"
+          },
+          "relativePath": "app/src/main/java/app/smallthingz/alldoc/ui/NativeWorksheetView.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 35554,
+            "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeWorksheetZoomUiTest.kt",
+            "sha256": "4eced7e6fa7cc499528812a41052c44c6d43d4c28d556fb272b0466f76e079d8"
+          },
+          "relativePath": "app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeWorksheetZoomUiTest.kt"
+        }
+      ],
+      "commit": "36e17764ecde6a2c8f29918885ab6cfcf09ef006",
+      "compileCredit": false,
+      "composition": {
+        "bytes": 4510,
+        "path": "/dev/shm/alldoc-source143-final-grain-batch-prep01/COMPOSITION-WITH-ZOOM.json",
+        "sha256": "78116e3e59eb4f9c4847ee1d1a70d2c539a5a7aafef6feb1eda5930014b99c73"
+      },
+      "parent": "2d026cbe89c084e2adb10f865288f77f50e5f2ef",
+      "parentSourceAdoption": {
+        "bytes": 4519,
+        "path": "/dev/shm/alldoc-source143-final-grain-batch-prep01/ADOPTION.json",
+        "sha256": "1a79fe835d3cbb28cec03e875f129ded2676a1a3648289dc15adc04239eb4aaa"
+      },
+      "previousConsumer": "2d026cbe89c084e2adb10f865288f77f50e5f2ef",
+      "remotePublished": false,
+      "reviews": [
+        {
+          "bytes": 4450,
+          "path": "/dev/shm/alldoc-source143-floating-label-grain-review01/MCCLINTOCK-REVIEW.json",
+          "sha256": "aad14c5e6e81137371171a33a4ffbcce8fb4620936b469f91fba9a7171255072"
+        },
+        {
+          "bytes": 5261,
+          "path": "/dev/shm/alldoc-source143-native-ime-ink-grain-review01/MCCLINTOCK-REVIEW.json",
+          "sha256": "001bab72ae3455e6ac0179a45a78d040b1cfcf95c79b4cb1df8bf1334a82c9ed"
+        },
+        {
+          "bytes": 3621,
+          "path": "/dev/shm/alldoc-source143-worksheet-animated-zoom-deferral-review01/revision-r3/LORENTZ-REVIEW.json",
+          "sha256": "2aac6032474abc18cc99953fe214a46d74bd8c45d238609f10bba0b6f43fb582"
+        },
+        {
+          "bytes": 3082,
+          "path": "/dev/shm/alldoc-source143-native-handle-color-diagnosis01/FRAMEWORK-AND-HELPER.md",
+          "sha256": "bd725541695de9a0311e01f15daa72a4b3c8c01d98f3af8193505b69464547cb"
+        }
+      ],
+      "runtimeCredit": false,
+      "scope": "Exact parent-selected six UI and five app postimages: floating labels, native IME ink, failure-only initial accent diagnostics and worksheet animated-zoom R3. Four imported assertions retained.",
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 22266,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeCompactFieldIntegrationTest.kt",
+            "sha256": "6325ebafa6659c085e12409b77200f8c242baae5956c1902d955ec83020b4df7"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeCompactFieldIntegrationTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 695,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldLabels.kt",
+            "sha256": "a8902fb96f513751216066ed8329549a8b58ac96de75a055372934b0c5ff31b5"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldLabels.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 44617,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeLabeledTextField.kt",
+            "sha256": "d4d847fe4442e3741c286e13473463da9efb5673d49db162cffde92afd90d5b5"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeLabeledTextField.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 38243,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeControls.kt",
+            "sha256": "dfd45238022e2104ca79dc668324e02214352fec91645000ad54b515c2a1a1d4"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeControls.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 155530,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt",
+            "sha256": "fb4b1c663df17169c94cdaa6524fa860e8851da5ba8cb50c626aec3d8cc3fba5"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 15354,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeForegroundGrain.kt",
+            "sha256": "c735f66a8aa77df36699e6c76dfe4c63ede4ced38ca44bffef8b020c990a4863"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeForegroundGrain.kt"
+        }
+      ],
+      "sourceJoin": {
+        "bytes": 4169,
+        "path": "/dev/shm/alldoc-source143-final-grain-consumer-integration01/SOURCE-JOIN.json",
+        "sha256": "29ea1af1821cc190e128f662d208b377331bdab3d8543010a083b581253e47f4"
+      }
+    },
+    "fixtureTeardownAdoption": {
+      "parentApproval": "Explicit user instruction to adopt reviewed two-file patch",
+      "patchSha256": "e488a6d56c66a872caab581aa93a04016f55bcbb4f5f74d06935b6ddf0659ab2",
+      "proposalReview": "/workspace/alldoc-storage/source107-uiqa-owned-fixture-teardown-proposal01/source-review.json",
+      "scope": "Only two existing fixture cleanup expressions; guard isTaskRoot then finishAndRemoveTask; no production change"
+    },
+    "fourJUnitImports143": {
+      "commit": "2d026cbe89c084e2adb10f865288f77f50e5f2ef",
+      "compileCredit": false,
+      "failedBuild": {
+        "bytes": 91264,
+        "path": "/dev/shm/alldoc-source143-popup-open-combined-build01/result03.json",
+        "sha256": "9fcc21aa2239eb6d91bf36ef32b401c2d9dcd0e0d81cad1fab98cf42835e6a1d"
+      },
+      "parent": "76bd89fcbfed4783808ecc9f320155bd142b0714",
+      "parentSourceAdoption": {
+        "bytes": 841,
+        "path": "/dev/shm/alldoc-source143-uiqa-import-fix01/ADOPTION.json",
+        "sha256": "e3dbc4f850cffd302da4cb6383c57f44a99e5090353654ae449daacf62949ba6"
+      },
+      "previousConsumer": "76bd89fcbfed4783808ecc9f320155bd142b0714",
+      "remotePublished": false,
+      "runtimeCredit": false,
+      "scope": "Only four org.junit.Assert imports; existing production, test bodies and selector inventory unchanged.",
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 137966,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt",
+            "sha256": "e76f3823a008c6d3d60b8bb630bc8e3734c410d1cc4e31f35256e120094cbdbc"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt"
+        }
+      ],
+      "sourceJoin": {
+        "bytes": 2478,
+        "path": "/dev/shm/alldoc-source143-four-import-consumer-integration01/SOURCE-JOIN.json",
+        "sha256": "e3682765fc1d259bde7e0ff41e7278bd255798cb5e0b304b0a3eb777fd932bed"
+      },
+      "sourceRelease": {
+        "bytes": 1816,
+        "path": "/dev/shm/alldoc-source143-popup-open-combined-build01/BUILD-CLOSED-SOURCE-RELEASE03.json",
+        "sha256": "5fd8b43bf6b65316010b8352cf4d44b80b84f3661890397a52b50b98025417f8"
+      }
+    },
+    "homeCoverForeground135": {
+      "appPatchSha256": "ccf3086860074be9a96f0923c37af713893ec5d11d0abf42389293128c2371a4",
+      "authoredBitmapBranchUnchanged": true,
+      "hardwareQualification": "PENDING",
+      "ownerCoordinationMessage": 48381,
+      "reviewPath": "/workspace/alldoc-storage/source134-home-cover-foreground-proposal01/r2/PEIRCE-REVIEW.json",
+      "reviewSha256": "9bc92448b2cdb3d8aecff91f7d6e82f26ae357a7f3e4947ac4effc792db10d14",
+      "uiPatchSha256": "b4e4d558ece1d95fc0bc67d992445f17fd37c38c112176c0f53f06a472554735"
+    },
+    "instrumentationStrategy": "Existing libraryAndroidTest package, no app-local copies; two existingnoise tests andsix newcommon regressionports; two mounted Settings row regressions in existing shared components test class",
+    "latestPublishedMerge": {
+      "commit": "dcf301658262091dd76a5fea3118204e42e3d838",
+      "executionCredit": false,
+      "parents": [
+        "9f483242bec3ff016c290db4179ab48a856d3ed4",
+        "3eb83f69bcdb1c84749edb71e51dd0d651702d23"
+      ],
+      "sourceReview": {
+        "bytes": 857,
+        "path": "/dev/shm/alldoc-source143-latest-ui-dcf301-consumer-integration01/PUBLIC-REVIEW-CONTEXT.json",
+        "sha256": "c0854a86687c5db30954426c7f532d282de4050c3e56d4dc08d6e5208b159479"
+      }
+    },
+    "latestUpstreamSourceHandoffStillPending": false,
+    "localCommit": "2e19a8ecf049f361ef991e35797caeea10d8fc1a",
+    "localTree": "b0e87646b1835f2727bf9424b9e19b0d27f9232f",
+    "mode": "local-source-overlay",
+    "mountedRtlRegression": {
+      "commit": "a10b5540422ad6221016b8a2c3fe2ae0832aac8c",
+      "constructorFix": {
+        "change": "Named onClick = {} only; all rendering oracles unchanged.",
+        "patchSha256": "8bb492e62c5987da4382b485ab8fd92c1a7a426b6842b22940fccfd7a33a5aad",
+        "reviewPath": "/workspace/alldoc-storage/source126-rtl-constructor-fix01/REVIEW.json",
+        "reviewSha256": "cfb9207be6013adcb47569882b403b0585ce8afc29490adb93b27dc168f5463b",
+        "testSha256": "cef35d32a419a8e2243dcaf9ff7cd95d360f5a179be095942d67b962eb85310f"
+      },
+      "initialTestCommit": "b5761a641247db2be5b06e97e6407d8aae72feb7",
+      "oldCodeFailureClaimed": false,
+      "patchSha256": "193487901d03574821623534841c0c429ec6992806cd8c66eb39b8aa8ee74b97",
+      "reviewPath": "/workspace/alldoc-storage/source125-dynamic-rtl-window-test-proposal01/revision-r4/REVIEW.json",
+      "reviewSha256": "7a8544e7c4676d3953d80cf8139dc2c6da1b4c158d285b99e0ca35341c15b226",
+      "runtimeExecuted": false,
+      "scope": "Fixed outer/content/icon geometry; actual committed RTL/LTR silhouette, AllDoc foreground grain and exact return. No callback-timing failure oracle.",
+      "selector": "smallthingz.ui.components.NativeButtonWindowRecipeIntegrationTest#directionChangeRefreshesCommittedCompositeGlyphAndGrainAtFixedBounds"
+    },
+    "mountedSettingsRegression": {
+      "patchSha256": "b4eb582d0f66b89fab501588be49a1763ab02005490b8ba967dfc3cbec4db7ca",
+      "review": "/workspace/alldoc-storage/source115-settings-mounted-regression-proposal01/independent-review.json",
+      "sourceOnly": true
+    },
+    "nativePopupHandleGrainR2_143": {
+      "commit": "422f892155f8bf3eb92ed3b32f3549037364d09d",
+      "latestPublished": {
+        "bytes": 562,
+        "path": "/dev/shm/alldoc-source143-publication-sidecar01/PUBLISHED-MAIN-REFRESH-20261130T140240Z.json",
+        "sha256": "d8464e488b497ff6053c15efa2929e3217879e8d909c50898d685270c3ae0696"
+      },
+      "parent": "bd7cb178b99eae94a4f9dfea50f412f1f832c7bc",
+      "parentSourceAdoption": {
+        "bytes": 3531,
+        "path": "/dev/shm/alldoc-source143-native-popup-handle-grain-integration01/SOURCE-ADOPTION.json",
+        "sha256": "42985dc33f2546b58b270fd7b111f5d8531d5d7a75e7b12b8cdabdeaef6ceaa7"
+      },
+      "parentTestAdoption": {
+        "bytes": 836,
+        "path": "/dev/shm/alldoc-source143-native-popup-handle-grain-integration01/POPUP-TEST-ADOPTION.json",
+        "sha256": "85b2e26378390ec07177e5f79199515f16fd33b8f563c89a40b82582115d449a"
+      },
+      "previousConsumer": "5c1daad807be3caec42b2f52f9094f016d5c381c",
+      "productionReview": {
+        "bytes": 9076,
+        "path": "/dev/shm/alldoc-source143-native-popup-handle-grain-review01/revision-r2/MCCLINTOCK-REVIEW.json",
+        "sha256": "93f9b1e117320e47957470e4ca8bfafee20a1e75d8d47d99a38c77deddbf2f01"
+      },
+      "remaining": "Editable UI glyph/caret grain and API28 theme fallback remain scoped gaps; no all-foreground completion",
+      "remotePublished": false,
+      "runtimeCredit": false,
+      "scope": "Reviewed seven-path popup R2 plus one test-only qualification file. Four wrapper tests plus one cold popup test; no runtime/hardware credit. Same-process shader warmup invalidates cold-test precondition; no reset/fresh-process authority inferred.",
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 120715,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt",
+            "sha256": "d943a7eaa1bb0e41f6033cd841a85578de1713a846287f058cf2e13e80ae52fd"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 21374,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeSelectionHandlePopupWindowTest.kt",
+            "sha256": "0502bded7404658f54ea94a38ba6df2cbfd06fab836b77701e9068909b6b1fc3"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeSelectionHandlePopupWindowTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 1981,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt",
+            "sha256": "bf6c3d3069fca59fccf9e43cbd27757092108b1190b4ddb522d6daacab68ec83"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 3129,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt",
+            "sha256": "d376b72fb8ce09c2f906cec333a042762c18791a38a400697aea790e484a787d"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 34143,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeControls.kt",
+            "sha256": "4613d508ea1d62000300671a089b764092f0d663fa93c5d3d18a22322e648573"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeControls.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 14732,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeForegroundGrain.kt",
+            "sha256": "32a2fefea2f709891ee220a9f6d6293fbfbcb3c347b5d98c7e1fe3bed565fa96"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeForegroundGrain.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 5653,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeSelectionHandleArtwork.kt",
+            "sha256": "569a0a5c03bfd6f29851a17c54a8f9c41fabb70297c95c6d34f2d42ff64740a9"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeSelectionHandleArtwork.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 1778,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/graphics/ViewGrain.kt",
+            "sha256": "7f1d316d9357abf5c59347da7b2e15ae5d70308e5a12efdd0299c5d93204ade7"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/graphics/ViewGrain.kt"
+        }
+      ],
+      "sourceJoin": {
+        "bytes": 4648,
+        "path": "/dev/shm/alldoc-source143-popup-final-consumer-integration01/SOURCE-JOIN.json",
+        "sha256": "0c4dc187f1ab664e9ff6da6cd11eafda17fcb1292c43d56cb790132045127c68"
+      },
+      "testReview": {
+        "bytes": 4051,
+        "path": "/dev/shm/alldoc-source143-native-popup-handle-grain-review01/qualification/revision-r2/MCCLINTOCK-REVIEW.json",
+        "sha256": "3e539507583d3ec1c40847a10916eeb9e9ba3107608978cef2814e93d6efbc40"
+      }
+    },
+    "outlinesFringeBatch143": {
+      "adoptedAppFiles": [
+        {
+          "postimage": {
+            "bytes": 180980,
+            "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderAllocationTest.kt",
+            "sha256": "3c8a13b90025fd76a13833e80c08083bd070f0ff77b955582af358f877b04ffd"
+          },
+          "relativePath": "app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderAllocationTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 175266,
+            "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderWorksheetModelTest.kt",
+            "sha256": "6ce068dd8ba88409a599c182035f38e810ae7eb6798eac0f03e5a31e379d5e4f"
+          },
+          "relativePath": "app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderWorksheetModelTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 281355,
+            "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/ReaderModel.kt",
+            "sha256": "eae1e6c62862708df4bda0d26ab035b789f4cfa8a60e8e01e76cb8c5a5754a12"
+          },
+          "relativePath": "app/src/main/java/app/smallthingz/alldoc/ui/ReaderModel.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 10586,
+            "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/WorksheetTilePlan.kt",
+            "sha256": "031aa86a5ec1420fd041e5207ee73e0db2b531c5ecd810281b50f64f7e920e34"
+          },
+          "relativePath": "app/src/main/java/app/smallthingz/alldoc/ui/WorksheetTilePlan.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 13248,
+            "path": "/workspace/alldoc/app/src/test/java/app/smallthingz/alldoc/ui/WorksheetFrozenPanesTest.kt",
+            "sha256": "e9a472ca8cd219bed6acf53b687019b11311dedd1605373980b5d9929078e0a7"
+          },
+          "relativePath": "app/src/test/java/app/smallthingz/alldoc/ui/WorksheetFrozenPanesTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 39259,
+            "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeCatalogRoutes.kt",
+            "sha256": "9eec394b28ce208efe011042ab4b6ec0f8e9cc3f7e6d5fd04536055d2eb3f1db"
+          },
+          "relativePath": "app/src/main/java/app/smallthingz/alldoc/ui/NativeCatalogRoutes.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 80035,
+            "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeDocumentChrome.kt",
+            "sha256": "624da71dc6222ebb40805968410dcb350664d20950f911e6002fc07eaec97c9e"
+          },
+          "relativePath": "app/src/main/java/app/smallthingz/alldoc/ui/NativeDocumentChrome.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 27988,
+            "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeLibraryControls.kt",
+            "sha256": "08d08914b4adc520389a234e3771c67b424f3be1af456da11ddb7dfd85fd59ea"
+          },
+          "relativePath": "app/src/main/java/app/smallthingz/alldoc/ui/NativeLibraryControls.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 17177,
+            "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderErrors.kt",
+            "sha256": "7c2a37afd4563c99abade832ba7bc4753847e48b0df744796dd8d4d435a9dc4d"
+          },
+          "relativePath": "app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderErrors.kt"
+        }
+      ],
+      "candidateTestScope": {
+        "bytes": 3521,
+        "path": "/dev/shm/alldoc-source143-outlines-fringe-integration01/CANDIDATE-TEST-SCOPE.json",
+        "sha256": "47684cdae517312a273136f8dfba8bb772f73ae2e760368d0b6525dfb6498e8f"
+      },
+      "commit": "5ba5df447a5a32af1f8e51a12c1eeb43a26a3fd2",
+      "compileCredit": false,
+      "composition": {
+        "bytes": 8622,
+        "path": "/dev/shm/alldoc-source143-outlines-fringe-integration01/COMPOSITION-CHECKS.json",
+        "sha256": "52175168bf2ab8b10847ecaac63589481057e53c827b167de6481b38adc5739e"
+      },
+      "parent": "36e17764ecde6a2c8f29918885ab6cfcf09ef006",
+      "parentReview": {
+        "bytes": 1859,
+        "path": "/dev/shm/alldoc-source143-parent-build02-review01/OUTLINE-PACKET-REVIEW.json",
+        "sha256": "87760b484a8d103fd8f81f69651ab145b0c059285a485d77a6a60286d7411d9e"
+      },
+      "previousConsumer": "36e17764ecde6a2c8f29918885ab6cfcf09ef006",
+      "remotePublished": false,
+      "runtimeCredit": false,
+      "scope": "Exact reviewed surface/group/field outlines and page retention/fringe source; strict divider projection digest updated independently.",
+      "sourceAdoption": {
+        "bytes": 8417,
+        "path": "/dev/shm/alldoc-source143-outlines-fringe-integration01/SOURCE-ADOPTION.json",
+        "sha256": "da71d15cf077f708dc7d5b18535ae89e45823bac2aba2ca1617e78088e7b70a6"
+      },
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 19896,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeSurface.kt",
+            "sha256": "fc6a5fe09929548f39be4b4f50fbeddeaa32709a907cd479e2dd13c49c6e0cd5"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeSurface.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 5738,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt",
+            "sha256": "31ffdf640433861bd5ec337624bb9c47b856301a865030115e8211d662a5f8a6"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 19278,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeSurfaceOutlineGrainIntegrationTest.kt",
+            "sha256": "954eb1a0c96e78c9f39b441bbf27051d0a7b2c6853907383688b1f538d77b249"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeSurfaceOutlineGrainIntegrationTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 155786,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt",
+            "sha256": "141c6dfe292d4d23f7d96e95e3d639822f62849d7827abe507d0a2762e1e760d"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 11684,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeGroupOutlineGrainIntegrationTest.kt",
+            "sha256": "05eb0aec880978b90ee02f17bb70d49d4190b9a9e5b3d9b22516e7b3bda5a7f6"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeGroupOutlineGrainIntegrationTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 9325,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/JoinedGroupShape.kt",
+            "sha256": "01196b29853b69f77f0021499767457d3fb7aa4dd53eb42acf4225c747169d93"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/JoinedGroupShape.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 28098,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeGroupLayout.kt",
+            "sha256": "5495716de7a1e91db758ae4276fcfab93d721c408c00b430d5197b6a4f4b9537"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeGroupLayout.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 38319,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeCompactFieldIntegrationTest.kt",
+            "sha256": "0f3f0404c559e46c7cc0bd30ace2c554cf07c7838795f479053e87243ddb9c56"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeCompactFieldIntegrationTest.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 767,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldOutlines.kt",
+            "sha256": "46e758345a3fd0dceb87d594a7dd9ce115417cf2f6a355c6934fa9817ed0ca3b"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldOutlines.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 45121,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeLabeledTextField.kt",
+            "sha256": "c02eba38d47d1af578363c0780b1857aa2d6c735f5551917e6007720fcbbbe51"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeLabeledTextField.kt"
+        }
+      ],
+      "sourceJoin": {
+        "bytes": 5299,
+        "path": "/dev/shm/alldoc-source143-outlines-fringe-consumer-integration01/SOURCE-JOIN.json",
+        "sha256": "f6656fe92c540c68d30b755c6ce80144e0f737f597219cb89f05afc7e5e373d3"
+      }
+    },
+    "ownedDcf301Integration143": {
+      "checkpoint": {
+        "bytes": 972,
+        "path": "/workspace/alldoc-storage/source-sync-20261201/NOTE-CONTROL-PALETTE-PUBLISHED-READBACK.json",
+        "sha256": "66276605d0ab253aa0ea49fd2a9aff85d6c5c6a2d1bc837331ef12f3a749b1d5"
+      },
+      "fullAppLintQualified": false,
+      "labelAdoption": {
+        "bytes": 4605,
+        "path": "/workspace/alldoc-storage/source143-note-label-pageaction-adoption01/ADOPTION.json",
+        "sha256": "df17da6951dd2e271cea4531ca29930e4f783af30354a049fc81a1e8ef89aa8f"
+      },
+      "mergeReceipt": {
+        "bytes": 841,
+        "path": "/dev/shm/alldoc-source143-latest-ui-dcf301-consumer-source01/future-isolated-merge01/OWNED-MERGE-COMMIT.json",
+        "sha256": "7b669545f84e6c4b379195295777e7566a3503e109e272309bc78b723dcb3d41"
+      },
+      "moduleLintQualified": false,
+      "notesAdoption": {
+        "bytes": 4327,
+        "path": "/workspace/alldoc-storage/source143-notes-density-divider-adoption01/ADOPTION.json",
+        "sha256": "23119c6ce2902857c1df99e022edea9dc5c76838d2c260e2d0c4b3529499f4f2"
+      },
+      "requiredHostRegression": {
+        "executed": false,
+        "selector": "NoiseGraphicsReleaseHostTest#hiddenWindowReleasesStretchAndResumeRecordsFreshContent",
+        "state": "REQUIRED_FUTURE_PRICED_UI_HOST_EXECUTION"
+      },
+      "sourceJoin": {
+        "bytes": 4338,
+        "path": "/dev/shm/alldoc-source143-latest-ui-dcf301-consumer-integration02/SOURCE-JOIN.json",
+        "sha256": "03d7eb7e5810002f3923119f6119bfea2898044b78d5d23302a9a9e056bc521d"
+      }
+    },
+    "passwordForeground145": {
+      "appPatchSha256": "865d7a8e13743afc769b398d3602546c79f61859c3ee783d8dc96cbe553d4c70",
+      "compiled": false,
+      "patchSha256": "2ebf62da921a0303746de25a74c9bb3f5e4beeddd054607e723588c47fe43bba",
+      "previousOverlay": "50fd5d79d6887e3f1f347b13a5e37f93b6d9a346",
+      "published": false,
+      "review": "Parent and independent source review",
+      "runtimeQualified": false
+    },
+    "pdfContinuityPresetVisibility143": {
+      "adoptedAppFiles": [
+        {
+          "bytes": 6732,
+          "path": "/workspace/alldoc/NOTICE",
+          "sha256": "e7b8d6369cbe034d0bae5899bc4ba517d5920400e851b08bc798b5e4298f8e34"
+        },
+        {
+          "bytes": 36443,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderChromeTest.kt",
+          "sha256": "74209476d7b872c138b202949a97bffa78e4b6b636315ce4306c4be52779b576"
+        },
+        {
+          "bytes": 6975,
+          "path": "/workspace/alldoc/docs/DARK_MODE.md",
+          "sha256": "081a77e3baa6b3aa4ca415f186ebb316aaaa7151284d82f4cb64da10a677c19f"
+        },
+        {
+          "bytes": 282660,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/ReaderModel.kt",
+          "sha256": "0384c8d022c7725e9663ee15a0152fbd2d5e77c9cae2dd2bd385af5ce4d99a7a"
+        },
+        {
+          "bytes": 182743,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderAllocationTest.kt",
+          "sha256": "fe6626efe3af026b46fe9d24042087260a26b4df87c7f7977617233ca2ab5419"
+        },
+        {
+          "bytes": 8919,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeControlStyle.kt",
+          "sha256": "cf714df6ebf5dc07af5e4803e032bd0a8d08632957e82b998f44a541cf5d8cc0"
+        },
+        {
+          "bytes": 80288,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeDocumentChrome.kt",
+          "sha256": "affe1b55b2b1216e471bd1a103c8d5f9fa1a97cabe848ff2428e43d15ebfb036"
+        },
+        {
+          "bytes": 4021,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/engine/PdfReaderDisplay.kt",
+          "sha256": "60e2c221be314d4103894e1c983953dede248b8f12a3aad55b77f74cd1922812"
+        },
+        {
+          "bytes": 43707,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/pdf/PdfDocument.kt",
+          "sha256": "5a6e4c8743798f2fbfaed95962cc1b66cbff506e2ffcd106808cac69fb683baa"
+        },
+        {
+          "bytes": 7233,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPagesContract.kt",
+          "sha256": "7c5bd73c9a70901fe171fd4d7b3b6a54ec6b6f3533f2d60a63ad5ea678e2ad91"
+        },
+        {
+          "bytes": 78266,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderPdfSourceStateTest.kt",
+          "sha256": "5849173014793c05297d9cb4d689aba99d651c4c2985975c412b368e9dc1cb2e"
+        },
+        {
+          "bytes": 2035,
+          "path": "/workspace/alldoc/app/src/test/java/app/smallthingz/alldoc/engine/PdfReaderContinuityTest.kt",
+          "sha256": "4b1d65f9dc6c6d04cd84911806d05de3ad1f91dd23ae4a7ad7339a7be10bb43b"
+        }
+      ],
+      "commit": "40c3d56d85145d526f103c741323efcb009cb2f6",
+      "compileCredit": false,
+      "parents": [
+        "18bfc507c8553d174b85c5eba94f9766ed03a0e7"
+      ],
+      "previousConsumer": "18bfc507c8553d174b85c5eba94f9766ed03a0e7",
+      "remotePublished": false,
+      "runtimeCredit": false,
+      "sourceAdoption": {
+        "bytes": 8962,
+        "path": "/dev/shm/alldoc-source143-pdf-preset-integration01/SOURCE-ADOPTION.json",
+        "sha256": "919be6c65d8224539685cedf9eba61a056e78cfd6e7c1f6ca57e301c7b6c0ec0"
+      },
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 16027,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt",
+            "sha256": "e96c7a4fe85a7b0553004343e5c1d2ad227cf335d845a6ff99038855a6de6a1a"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt",
+          "trackedByGenerator": true
+        }
+      ],
+      "sourceJoin": {
+        "bytes": 4346,
+        "path": "/dev/shm/alldoc-source143-pdf-preset-consumer-integration01/SOURCE-JOIN.json",
+        "sha256": "c1ccd77ee4cf556b8835402c81f8b9ef04b7fada107b4a201e8407ddc1664673"
+      },
+      "sourceReview": {
+        "bytes": 3663,
+        "path": "/dev/shm/alldoc-source143-reader-icon-preset-visibility-proposal01/SARTRE-REVIEW01/RESULT.json",
+        "sha256": "9fd7d6b66a512e5b2f61bbe082fd2b4adaf9a4651d23d299b96a4d749bcce18b"
+      }
+    },
+    "previousIdentity142Historical": {
+      "actualParents": [
+        "3075cb87116011bdf4f7ebd3c0d723aa60adae35"
+      ],
+      "canonicalSourceCommit": "27c724d539ad4b59c1a59e610f0e3c61f400d8a1",
+      "canonicalSourceTree": "25549ac670f121ce8f561807fd3a38e70bdea2bb",
+      "localCommit": "6a7282223c89b1d42f390e0916e72329387f4517",
+      "localTree": "f659f012c138f6958c8f7a7e80210c616ef9572b",
+      "publicationStatus": "UNPUBLISHED_LOCAL_ALLDOC_INTEGRATION on latest verified published27c through849.",
+      "qualificationStatus": "SOURCE142_REVIEWED_LOCAL_SOURCE_UNBUILT_RUNTIME_PENDING"
+    },
+    "previousIdentity143A73Historical": {
+      "actualParents": [
+        "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c"
+      ],
+      "canonicalSourceCommit": "20ce920a50ebc881b6e356288ff8356af446264f",
+      "canonicalSourceTree": "ab6bd4ec1b2906ec3cdf4ad2c3494accf996d70a",
+      "latestPublishedMerge": {
+        "commit": "43af7e16863b4bffece1c9e5f1265f7314667460",
+        "parents": [
+          "6a7282223c89b1d42f390e0916e72329387f4517",
+          "20ce920a50ebc881b6e356288ff8356af446264f"
+        ],
+        "publishedQa": "Host test source reviewed; no upstream execution receipt included and no local host/runtime execution.",
+        "sourceReview": "/workspace/alldoc-storage/source143-ui-consumer-integration01/source-receipts/published-merge-review.json",
+        "sourceReviewSha256": "4df5cf0a5da0b529d31812d2ed904b91ff22b8db4ffb536b84117bf614bc3120"
+      },
+      "localCommit": "a73c4eb15017968119bf38b993d4b1d4bb547281",
+      "localTree": "3fc7aaa7dffc8770c8d82a848e3e3c6672ac4f9d",
+      "publicationStatus": "UNPUBLISHED_LOCAL_ALLDOC_INTEGRATION on exact published20ce",
+      "qualificationStatus": "SOURCE143_REVIEWED_COMBINED_LOCAL_SOURCE_UNBUILT_RUNTIME_PENDING",
+      "sourceAcquisition": "Normal exact20ce Git fetch and reviewed merge43af; reviewed active-selectionR2 child7d5 and highlightpalettechilda73c in existing checkout."
+    },
+    "previousPublishedMergeHistorical": {
+      "commit": "849ed9982139a4679fb740adc79fa18c333eab2f",
+      "parents": [
+        "05c7c27345c4e8838d13d211733914d88f21eef4",
+        "27c724d539ad4b59c1a59e610f0e3c61f400d8a1"
+      ],
+      "publishedQa": "Owner source/compatibility receipts only; exact new Reverb physical receipt not supplied.",
+      "sourceReview": "/workspace/alldoc-storage/source132-latest-published-ui-prep01/REVIEW.json",
+      "sourceReviewSha256": "dff5d9ae8e14f69c6f21f182a6ae616f28776ef2641c171a2de6e0979acebbb2",
+      "unchangedDiagnosticArtifact": {
+        "scope": "Existing qualified artifact remains separately usable; no artifact relabel or runtime credit.",
+        "sha256": "2e52907b54825b29fd15bc0d0d529c77d8c705e606a8baae7b42c45d42c8908c",
+        "testSha256": "472f74fe6c8718ed7bfeef1206abe19e1bd1f2e993f83b10b0cea7db703e922c"
+      }
+    },
+    "previousReverbObservation": {
+      "app_commit": "8d2449f9a4391965d33dc62f594d3ac686bf0c6e",
+      "evidence": "User-accepted ordinary remote observation at23:14; local fixed8d object and native-ui cf588 gitlink verified again by cce869, no Reverb remote requery for this proposal.",
+      "observedUtc": "2026-11-28T23:14Z",
+      "reference": "refs/heads/main",
+      "ui_gitlink": "cf588df4429851d2c8a67d9f57e233022d81d629"
+    },
+    "previousSourcePin": {
+      "path": "/workspace/alldoc-storage/source135-home-foreground-integration01/before-app/third_party/native-ui/source.json",
+      "sha256": "39fb6bec73c24af85c458c86938b3c8040f759ff23c28471a80d27ca24b2edef"
+    },
+    "productionBatch9f143": {
+      "adoptedAppFiles": [
+        {
+          "bytes": 6732,
+          "path": "/workspace/alldoc/NOTICE",
+          "sha256": "e7b8d6369cbe034d0bae5899bc4ba517d5920400e851b08bc798b5e4298f8e34"
+        },
+        {
+          "bytes": 36443,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderChromeTest.kt",
+          "sha256": "74209476d7b872c138b202949a97bffa78e4b6b636315ce4306c4be52779b576"
+        },
+        {
+          "bytes": 6975,
+          "path": "/workspace/alldoc/docs/DARK_MODE.md",
+          "sha256": "081a77e3baa6b3aa4ca415f186ebb316aaaa7151284d82f4cb64da10a677c19f"
+        },
+        {
+          "bytes": 281604,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/ReaderModel.kt",
+          "sha256": "ff3e50317b8a6fce446faad2bec48acaa79ff3d778bf35a28bf16fe735f45604"
+        },
+        {
+          "bytes": 182743,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderAllocationTest.kt",
+          "sha256": "fe6626efe3af026b46fe9d24042087260a26b4df87c7f7977617233ca2ab5419"
+        }
+      ],
+      "commit": "7af678e425a896fffeee24be5c89b498b087db3e",
+      "compileCredit": false,
+      "parents": [
+        "0ff58737d181e7801a42662d5c211e749afe4b4e",
+        "9f483242bec3ff016c290db4179ab48a856d3ed4"
+      ],
+      "previousConsumer": "0ff58737d181e7801a42662d5c211e749afe4b4e",
+      "remotePublished": false,
+      "runtimeCredit": false,
+      "sourceAdoption": {
+        "bytes": 5885,
+        "path": "/dev/shm/alldoc-source143-production-batch9f-integration01/SOURCE-ADOPTION.json",
+        "sha256": "fa80c2c7968153b29f3ce209177cb3b5b0805debd45a349a96f3024e398844d8"
+      },
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 6206,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/gallery/GalleryViewerChromeBackdropTest.kt",
+            "sha256": "e80cd5620d8736e35364d888c7512f5905e75e1b521b35eb340eff03dd5bde5f"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/gallery/GalleryViewerChromeBackdropTest.kt",
+          "trackedByGenerator": true
+        },
+        {
+          "postimage": {
+            "bytes": 3614,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryViewerChromeBackdrop.kt",
+            "sha256": "8159bcb60ea27539531cf1899fa87c278fb269a2f3d5faf93c87b18bcf58a421"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryViewerChromeBackdrop.kt",
+          "trackedByGenerator": true
+        }
+      ],
+      "sourceJoin": {
+        "bytes": 3191,
+        "path": "/dev/shm/alldoc-source143-production-batch9f-consumer-integration01/SOURCE-JOIN.json",
+        "sha256": "243d8479ff78d80af2de0d10bbfb2ee6965e27961507017c4faafed938a508e9"
+      },
+      "sourceReview": {
+        "bytes": 2200,
+        "path": "/dev/shm/alldoc-source143-upstream9f483-successor-prep01/REVIEW.json",
+        "sha256": "bb2dba5aafe2814c9ad8bb2bee15e33999884cc3a1335f51da7f92f444769b0a"
+      }
+    },
+    "publicationStatus": "UNPUBLISHED_LOCAL_ALLDOC_INTEGRATION_ON_EXACT_PUBLIC_DCF301",
+    "qualificationStatus": "SOURCE_INTEGRATED_HOST_REGRESSION_AND_BUILD_PENDING",
+    "retainedFailedBuild": {
+      "commit": "b5761a641247db2be5b06e97e6407d8aae72feb7",
+      "failedTask": ":native-ui:compileDebugAndroidTestKotlin",
+      "path": "/workspace/alldoc-storage/source126-app-uiqa-build01/BUILD-FAILED-HANDOFF.json",
+      "sha256": "61f3d8ab1cb450b6611bcc1196a4a72bc43dddf16e47144f7c86d89f9e7f0979",
+      "supersededSourceOnlyAssessment": "Earlier review missed required onClick; original failure not rewritten as PASS."
+    },
+    "rtlDiagnosticAndFreshFixture": {
+      "candidateRuntimeExecuted": false,
+      "commit": "05c7c27345c4e8838d13d211733914d88f21eef4",
+      "diagnosticExtra": "button_rtl_rasters",
+      "oraclesUnchanged": true,
+      "parent": "a10b5540422ad6221016b8a2c3fe2ae0832aac8c",
+      "patchSha256": "f4e8037b8af2534e3578f71d3689a120a82077301a305ad917e2245100e51928",
+      "predicateSelector": "smallthingz.ui.components.NativeButtonWindowRecipeIntegrationTest#freshWindowTaskProofRejectsReuseSharedOrChangedTasks",
+      "previousRtlRuntime": "FAILED initialflatLTR corner FFFF00FF versus FFC000C4; noRTLflip/noPNG",
+      "previousStrictClosure": "FAILED fresh emptyUIQAtask40132 left; noforeigntaskremoved",
+      "selector": "smallthingz.ui.components.NativeButtonWindowRecipeIntegrationTest#directionChangeRefreshesCommittedCompositeGlyphAndGrainAtFixedBounds",
+      "sourceReview": "/workspace/alldoc-storage/source132-uiqa-rtl-diagnostic-proposal01/revision-r2/REVIEW.json",
+      "sourceReviewSha256": "ace48348ddf6c126c11d578a282ed41e5b002dede6530c31e7e1ad46acb717b6",
+      "testSha256": "472f74fe6c8718ed7bfeef1206abe19e1bd1f2e993f83b10b0cea7db703e922c"
+    },
+    "rtlProductionMerge": {
+      "commit": "9b8fae6212f0a266f6bf7345ce88d845642f7675",
+      "parents": [
+        "c635d0fde3bb099ec05e115050c6cbed0a9b5e60",
+        "88f9409ca84b1ae4bd2556cc1b4789e2383b9057"
+      ]
+    },
+    "selectableHandlePaletteR2_143": {
+      "commit": "5c1daad807be3caec42b2f52f9094f016d5c381c",
+      "originalFailures": [
+        "125501 JUnitFAIL preserved",
+        "130665 JUnitFAIL preserved; strictPASS separate"
+      ],
+      "parent": "eab5f15073c8d9e4ae17a3ccfd3e4af4daf72936",
+      "patchSha256": "1123ea70c9c7dee1783f57685ab69060fe4fb2c8724e5d79dd421e5c76a6daee",
+      "remotePublished": false,
+      "requiredSelectors": [
+        "smallthingz.ui.components.NativeForegroundGrainIntegrationTest#allDocSelectableHandleAccentStartsImmediatelyAndDoesNotLeak",
+        "smallthingz.ui.components.NativeForegroundGrainIntegrationTest#allDocSelectableAccentOnlyRebindRetainsAttachedRangeAndCopy",
+        "smallthingz.ui.components.NativeForegroundGrainIntegrationTest#allDocSelectableApi28AccentBindKeepsNativeRangeAndThemeFallback"
+      ],
+      "review": {
+        "bytes": 3150,
+        "path": "/dev/shm/alldoc-source143-selectable-handle-palette-review01/MCCLINTOCK-R2-REVIEW.json",
+        "sha256": "ce82219ab49dbf0b7eb28d1489cf69572acba5bce9daeed8c182b3cea9d05b3d"
+      },
+      "runtimeCredit": false,
+      "scope": "Exact two reviewed UI production paths and three focused tests in existing grain owner; opaque-interior/positive-coverage R2 oracle. No edge-RGB or live-popup repaint credit; document body and manifest untouched.",
+      "sourceAdoption": {
+        "bytes": 2166,
+        "path": "/dev/shm/alldoc-source143-selectable-handle-palette-integration01/SOURCE-ADOPTION.json",
+        "sha256": "53b5404f8fd88754fedfcc748c2a0727bad405b587ede32763a220f4567370e9"
+      },
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 33421,
+            "path": "/dev/shm/alldoc-source143-selectable-handle-palette-proposal01/revision-r2/candidate/src/main/kotlin/smallthingz/ui/components/NativeControls.kt",
+            "sha256": "3cd6fd9f2ab504f65d1cd2fe96b9e2360c335bffc763282bf1abcc9c6a7b0f87"
+          },
+          "preimage": {
+            "bytes": 32640,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/components/NativeControls.kt",
+            "sha256": "b9e66c43841422f1275c04846f0286ba8c0a2242be8841db9072b3541ee7f011"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/components/NativeControls.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 1652,
+            "path": "/dev/shm/alldoc-source143-selectable-handle-palette-proposal01/revision-r2/candidate/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt",
+            "sha256": "08016c313198156afa2e590f43accf275cdeabdfb19dc56318d80667db3e5560"
+          },
+          "preimage": {
+            "bytes": 1393,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt",
+            "sha256": "0a148ac66a37ba78fc646e82b327f9cad9fb04d72c924011f996a2c3c3dd97cf"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt"
+        },
+        {
+          "postimage": {
+            "bytes": 105669,
+            "path": "/dev/shm/alldoc-source143-selectable-handle-palette-proposal01/revision-r2/candidate/src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt",
+            "sha256": "99cde567f107818455f746b04eb363c83f373acb0e3bb76e912f9e94ff6a8cc1"
+          },
+          "preimage": {
+            "bytes": 95126,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt",
+            "sha256": "817096e68904c39ca11f7d95333f382f69cba3696adb8834e0abdb4ca22ec4c8"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt"
+        }
+      ]
+    },
+    "selectableHighlightPalette143": {
+      "commit": "a73c4eb15017968119bf38b993d4b1d4bb547281",
+      "contract": "Selection-role changes retarget native highlight; grain-only binds preserve direct native highlight assignments.",
+      "parent": "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c",
+      "review": "/workspace/alldoc-storage/source143-ui-consumer-integration01/source-receipts/highlight-review.json",
+      "reviewSha256": "70305cddc98e1e174934beb9cc902ea9026c1aaa06779c5329f83adc7d4dce90",
+      "runtimeCredit": false,
+      "uiPatchSha256": "929fcc13e2531102e513eaa9c49ce8ab3c743ec055abd416596e6b00853c4f8d"
+    },
+    "selectablePlainControlLabels142": {
+      "limits": [
+        "Active selection and unsupported span metadata retain native flat drawing",
+        "Per-draw span scan cost unmeasured",
+        "No document ParagraphView or page texture change"
+      ],
+      "previousOverlayIdentityHistorical": {
+        "actualParents": [
+          "849ed9982139a4679fb740adc79fa18c333eab2f"
+        ],
+        "buildExecuted": false,
+        "canonicalSourceCommit": "27c724d539ad4b59c1a59e610f0e3c61f400d8a1",
+        "canonicalSourceTree": "25549ac670f121ce8f561807fd3a38e70bdea2bb",
+        "localCommit": "ec67da06a0be0b46355b910bf2cb85c78342cc1e",
+        "localTree": "fc16d454d2f0909434040df4dbab17253779bf5d",
+        "qualificationStatus": "Home cover production and button diagnostic source reviews passed; new integration not compiled or runtime qualified."
+      },
+      "published": false,
+      "review": "/workspace/alldoc-storage/source141-selectable-control-grain-proposal01/revision-r2/LOVELACE-RESULT.json",
+      "runtimePassesAdded": 0,
+      "scopeStatus": "Historical SOURCE142 contract; active-range flat limitation superseded at source by activeSelectionControlContent143, no historical evidence rewritten.",
+      "sourceAdoption": {
+        "bytes": 5881,
+        "path": "/workspace/alldoc-storage/source142-ui-performance-integration01/PARENT-SOURCE-ADOPTION.json",
+        "sha256": "08c185aa4f01bcc02281700f11cc47d44e1de3b4c05bb571ac26af1c5aeeac91"
+      },
+      "uiFiles": [
+        "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt",
+        "src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt",
+        "src/main/kotlin/smallthingz/ui/components/NativeControls.kt"
+      ]
+    },
+    "sharedOwnerQa": {
+      "current143Status": "Existing owner observations retained separately; no new execution receipt supplied in this packet, no duplicate job.",
+      "disposition": "No reply in bounded retained topic read after48141; no new owner QA job. Exact rendered RTL QA not supplied.",
+      "existingRequest": 48141
+    },
+    "sourceAcquisition": "Normal exact20ce Git fetch and reviewed merge43af; reviewed active-selectionR2 child7d5 and highlightpalettechilda73c in existing checkout.",
+    "sourceAcquisitionIsHistorical": true,
+    "upstream91fdRetry143": {
+      "adoptedAppFiles": [
+        {
+          "bytes": 50341,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeMarkdownDiagramRow.kt",
+          "sha256": "31b424cc8dc9fe65f4f6768b853bf38739ef6486a82be6cc3aa690b0c9a3874e"
+        },
+        {
+          "bytes": 8874,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownRetryOutlineTest.kt",
+          "sha256": "bf98bfc9c364f1b49f41d9cee1950b81f76e4ca30f6ac39ef6af306aaad96736"
+        }
+      ],
+      "commit": "0ff58737d181e7801a42662d5c211e749afe4b4e",
+      "compileCredit": false,
+      "parents": [
+        "5ba5df447a5a32af1f8e51a12c1eeb43a26a3fd2",
+        "91fd981f170273193830c6d5dbe7b8020d7554a6"
+      ],
+      "previousConsumer": "5ba5df447a5a32af1f8e51a12c1eeb43a26a3fd2",
+      "remotePublished": false,
+      "runtimeCredit": false,
+      "sourceAdoption": {
+        "bytes": 1553,
+        "path": "/dev/shm/alldoc-source143-upstream91fd-retry-integration01/SOURCE-ADOPTION.json",
+        "sha256": "6bf5b7dd4f246ff95488f21787694ccb1301e79eb25d643464465ea2ca7e76d6"
+      },
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 2500,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/README.md",
+            "sha256": "c9da368565957a0ebb43a9926e814cabdbc01bedd59ae2de9559c9725f4d8050"
+          },
+          "relativePath": "README.md",
+          "trackedByGenerator": false
+        },
+        {
+          "postimage": {
+            "bytes": 13568,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/components/ControlStyleGrainDrawableIntegrationTest.kt",
+            "sha256": "9ce82c82fe511c115555d42dcb477a36af4eb027889f71de636e022a4ac4ea65"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/components/ControlStyleGrainDrawableIntegrationTest.kt",
+          "trackedByGenerator": true
+        },
+        {
+          "postimage": {
+            "bytes": 3907,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/email/EmailStorageChart.kt",
+            "sha256": "411ba3fd1b51604473424572a999836adde38c3ff806617b2349c816587750b6"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/email/EmailStorageChart.kt",
+          "trackedByGenerator": false
+        },
+        {
+          "postimage": {
+            "bytes": 1487,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/adapters/kotlin/smallthingz/ui/mail/Mail.kt",
+            "sha256": "e731cbb5ef3692cecb6c84090bb50bd2de14c02f62affb77d5477ede7ce9a61f"
+          },
+          "relativePath": "src/main/adapters/kotlin/smallthingz/ui/mail/Mail.kt",
+          "trackedByGenerator": true
+        },
+        {
+          "postimage": {
+            "bytes": 18972,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/main/kotlin/smallthingz/ui/controls/ControlStyle.kt",
+            "sha256": "359738a3abe6f2087254a5bf1f0d8bab46fc42e5c41d53879a2ed739e5bf7ed5"
+          },
+          "relativePath": "src/main/kotlin/smallthingz/ui/controls/ControlStyle.kt",
+          "trackedByGenerator": true
+        }
+      ],
+      "sourceJoin": {
+        "bytes": 3473,
+        "path": "/dev/shm/alldoc-source143-upstream91fd-consumer-integration01/SOURCE-JOIN.json",
+        "sha256": "e0e32e16fea82c1b334a7d599c22bb350bf60793b6375af504dd54ca6b836ce7"
+      },
+      "sourceReview": {
+        "bytes": 4803,
+        "path": "/dev/shm/alldoc-source143-upstream91fd-successor-prep01/REVIEW.md",
+        "sha256": "b48ce17e379b206bec6eb87d72c4a2790e89c93bcbd3badcdc4c00df2b043579"
+      }
+    }
+  },
+  "source_tree": "b0e87646b1835f2727bf9424b9e19b0d27f9232f",
+  "upstream_commit": "dcf301658262091dd76a5fea3118204e42e3d838"
 }

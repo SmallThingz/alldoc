@@ -29,6 +29,7 @@ internal class NativeReaderNoteView(context: Context) : LinearLayout(context) {
     private var binding: Any? = null
     private var pageOwner: Long? = null
     private var pageTarget: Int? = null
+    private var pagePalette: ControlPalette? = null
     private val label = NativeText(context, nativeSystemControlPalette(context),
         NativeTextStyle(12f, 16f, 500, letterSpacingSp = .5f)).apply { includeFontPadding = false }
     private val body = nativeView(context, ::NoteTextView) { includeFontPadding = false }
@@ -56,6 +57,7 @@ internal class NativeReaderNoteView(context: Context) : LinearLayout(context) {
         binding = token
         label.visibility = if (metadata.isEmpty()) GONE else VISIBLE
         if (label.text.toString() != metadata) label.text = metadata
+        label.applyPalette(dividerPalette)
         label.setTextColor(labelColor)
         val gap = if (metadata.isEmpty()) 0 else dp(6)
         (body.layoutParams as LayoutParams).let { params ->
@@ -72,6 +74,12 @@ internal class NativeReaderNoteView(context: Context) : LinearLayout(context) {
         pageAction.bind(pageLabel, active, android.graphics.Color.TRANSPARENT, if (active) actionColor else labelColor, onClick = {
             if (binding === token && isAttachedToWindow && started() && active && inputAllowed() && targetPage != null) onPage(targetPage)
         })
+        // Keep the fresh callback above; refresh shared paint policy only when it changes.
+        if (pagePalette != dividerPalette) {
+            AllDocAppearance.bindButton(pageAction, dividerPalette, pageLabel, active,
+                android.graphics.Color.TRANSPARENT, if (active) actionColor else labelColor)
+            pagePalette = dividerPalette
+        }
         val background = divider.background as? NoiseDrawable
         if (background == null) divider.background = AllDocAppearance.foregroundDrawable(dividerColor, dividerPalette)
         else AllDocAppearance.bindForegroundBackground(background, dividerPalette, dividerColor)

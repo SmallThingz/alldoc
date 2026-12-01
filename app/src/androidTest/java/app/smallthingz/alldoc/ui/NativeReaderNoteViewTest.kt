@@ -7,6 +7,8 @@ import android.widget.LinearLayout
 import smallthingz.ui.alldoc.AllDocAppearance
 import smallthingz.ui.components.NativeGrainPreset
 import smallthingz.ui.graphics.NoiseDrawable
+import smallthingz.ui.controls.ControlPalette
+import smallthingz.ui.animation.view.ViewColorTransition
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.MutableContextWrapper
@@ -250,6 +252,103 @@ class NativeReaderNoteViewTest {
                         assertTrue("Flat/transparent policy keeps exact fill", actual.all { it == fill })
                     } else {
                         assertTrue("Opaque divider itself must paint grain without parent help", actual.toSet().size > 1)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun metadataAndPageLabelRebindForegroundWhileNoteBodyStaysFlat() {
+        awaitReaderArtworkTexture()
+        launchReaderTestActivity().use { scenario ->
+            lateinit var row: NativeReaderNoteView
+            lateinit var flat: ControlPalette
+            lateinit var noisy: ControlPalette
+            lateinit var expectedMetadata: IntArray
+            lateinit var expectedPage: IntArray
+            lateinit var bodyPixels: IntArray
+            val metadata = "Metadata WWWMMM"
+            val text = "Selectable note body"
+            val labelInk = Color.rgb(61, 91, 121)
+            val actionInk = Color.rgb(33, 83, 133)
+            fun bindPolicy(policy: ControlPalette) {
+                row.bind(metadata, text, 1, true, { true }, {}, Color.DKGRAY, labelInk,
+                    actionInk, Color.GRAY, documentId = 7L, dividerPalette = policy)
+            }
+            fun settle(action: NativeMaterialButtonView): ViewColorTransition {
+                val motion = NativeMaterialButtonView::class.java.getDeclaredField("colorMotion")
+                    .apply { isAccessible = true }.get(action) as ViewColorTransition
+                motion.doFrame(Long.MAX_VALUE)
+                return motion
+            }
+            fun fit(reference: View, actual: View) {
+                reference.measure(View.MeasureSpec.makeMeasureSpec(actual.width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(actual.height, View.MeasureSpec.EXACTLY))
+                reference.layout(0, 0, actual.width, actual.height)
+            }
+            scenario.onActivity { activity ->
+                flat = nativeSystemControlPalette(activity).copy(surfacePreset = NativeGrainPreset(0f, 0f))
+                noisy = flat.copy(surfacePreset = NativeGrainPreset(0f, .5f))
+                row = NativeReaderNoteView(activity)
+                activity.setContentView(row)
+                bindPolicy(flat)
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            scenario.onActivity { activity ->
+                val label = row.getChildAt(0) as TextView
+                val body = row.getChildAt(1) as TextView
+                val action = row.getChildAt(2) as NativeMaterialButtonView
+                settle(action)
+                val referenceLabel = NativeText(activity, flat,
+                    NativeTextStyle(12f, 16f, 500, letterSpacingSp = .5f)).apply {
+                    this.text = metadata
+                    setTextColor(labelInk)
+                }
+                fit(referenceLabel, label)
+                expectedMetadata = noteDividerPixels(referenceLabel)
+                val referenceAction = readerAction(activity, "Page 2", flat,
+                    typography = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)) {}
+                try {
+                    referenceAction.bind("Page 2", true, Color.TRANSPARENT, actionInk)
+                    settle(referenceAction)
+                    fit(referenceAction, action)
+                    expectedPage = noteDividerPixels(referenceAction.label)
+                } finally { referenceAction.close() }
+                assertTrue(body.isTextSelectable)
+                Selection.setSelection(body.text as Spannable, 0, 10)
+                bodyPixels = noteDividerPixels(body)
+            }
+            fun assertGrain(flatPixels: IntArray, actual: IntArray, ink: Int) {
+                assertEquals(flatPixels.size, actual.size)
+                val interior = flatPixels.indices.filter { flatPixels[it] == ink && Color.alpha(flatPixels[it]) == 255 }
+                assertTrue("Independent flat glyph has opaque interior", interior.size >= 8)
+                assertTrue("Retained control glyph itself paints foreground grain",
+                    interior.count { actual[it] != ink } >= 2 && interior.map { actual[it] }.toSet().size > 1)
+                for (index in flatPixels.indices) assertEquals("Grain preserves glyph coverage",
+                    Color.alpha(flatPixels[index]), Color.alpha(actual[index]))
+            }
+            for ((policy, textured) in listOf(flat to false, noisy to true, flat to false)) {
+                scenario.onActivity { bindPolicy(policy) }
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity {
+                    val label = row.getChildAt(0) as TextView
+                    val body = row.getChildAt(1) as TextView
+                    val action = row.getChildAt(2) as NativeMaterialButtonView
+                    val motion = settle(action)
+                    assertEquals("Caller metadata ink remains explicit", labelInk, label.currentTextColor)
+                    assertEquals("Caller page ink remains the settled target", actionInk, motion.color(1))
+                    assertEquals(Color.DKGRAY, body.currentTextColor)
+                    assertEquals(0, body.selectionStart)
+                    assertEquals(10, body.selectionEnd)
+                    assertArrayEquals("Document-note pixels must not acquire control grain", bodyPixels, noteDividerPixels(body))
+                    val actualLabel = noteDividerPixels(label)
+                    val actualPage = noteDividerPixels(action.label)
+                    if (textured) {
+                        assertGrain(expectedMetadata, actualLabel, labelInk)
+                        assertGrain(expectedPage, actualPage, actionInk)
+                    } else {
+                        assertArrayEquals("Metadata returns to exact independent flat glyphs", expectedMetadata, actualLabel)
+                        assertArrayEquals("Page action returns to exact independent flat glyphs", expectedPage, actualPage)
                     }
                 }
             }

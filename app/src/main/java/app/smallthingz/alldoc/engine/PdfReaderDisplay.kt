@@ -70,6 +70,18 @@ internal class PdfReaderSource internal constructor(
             owner === replacement.owner && page == replacement.page &&
             (paper and 0xffffff) == (requestedPaper and 0xffffff) &&
             (ink and 0xffffff) == (requestedInk and 0xffffff) && roughness == requestedRoughness
+
+    /** A successful automatic upgrade must not recolor an already displayed authored page.
+     * Requested paper roughness belongs to the displayed model policy, not this fallback's
+     * effective roughness (zero). Explicit per-page Retry may permit one recovery attempt.
+     */
+    internal fun keepsAuthoredAppearance(replacement: PdfReaderSource, requestedPaper: Int,
+        requestedInk: Int, requestedRoughness: Int, displayedRequestedRoughness: Int): Boolean =
+        immutableSnapshot && !applied && replacement.applied &&
+            owner === replacement.owner && page == replacement.page &&
+            (paper and 0xffffff) == (requestedPaper and 0xffffff) &&
+            (ink and 0xffffff) == (requestedInk and 0xffffff) &&
+            displayedRequestedRoughness == requestedRoughness
 }
 
 internal class PdfReaderBase(val bitmap: Bitmap, val source: PdfReaderSource)

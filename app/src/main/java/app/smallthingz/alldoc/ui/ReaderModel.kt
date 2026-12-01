@@ -2782,6 +2782,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                     owner !== current || generation != renderGeneration || pageImages[index] !== base || !request.current()) return@start
                 val labeled = base.copy(bitmap = image, themeContext = null,
                     themeContextRequired = false, renderedLabels = labels, fontUsage = null, wordBase = null, pdfSource = null, pdfAppliedSource = null,
+                    pdfAuthoredSource = null, pdfRequestedRoughness = 0, pdfAuthoredRetry = false,
                     pdfSourceRequired = false, unscaledAuthoredPdf = false)
                 val retained = retainPageImages(pageImages + (index to labeled))
                 if (retained[index] !== labeled) return@start
@@ -3209,6 +3210,12 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     fun retryPage(index: Int, identity: Long = documentId) {
         if (identity != documentId || index !in failedPages) return
+        val retained = pageImages[index]
+        if (index in failedBasePages && retained?.pdfAuthoredSource != null) {
+            // Authorize one explicit recovery, never an automatic zoom/viewport retry.
+            // The positive->fallback guard remains independent, including during Retry.
+            pageImages = pageImages + (index to retained.copy(pdfAuthoredRetry = true))
+        }
         slideRecovery.remove(index)
         failedBasePages = failedBasePages - index
         failedDetails = failedDetails - index
@@ -3494,6 +3501,11 @@ class ReaderModel internal constructor(application: Application, private val sup
                     var wordBase: app.smallthingz.alldoc.render.WordReaderRetainedBase? = null
                     var pdfSource: PdfReaderSource? = null
                     val previousImage = pageImages[index]
+                    val recoverAuthoredPdf = previousImage?.pdfAuthoredRetry == true
+                    if (recoverAuthoredPdf && previousImage != null) {
+                        // Consume before dispatch; failed/cancelled work cannot grant a later zoom.
+                        pageImages = pageImages + (index to previousImage.copy(pdfAuthoredRetry = false))
+                    }
                     var crop = if (cropMargins) previousImage?.crop else null
                     val discoverCrop = cropMargins && previousImage == null
                     var requestedWidth = 1
@@ -3654,6 +3666,20 @@ class ReaderModel internal constructor(application: Application, private val sup
                                 syncPage()
                                 continue
                             }
+                            val authoredPdfSource = pageImages[index]?.pdfAuthoredSource
+                            val explicitAuthoredRecovery = recoverAuthoredPdf &&
+                                pageImages[index]?.bitmap === previousImage?.bitmap &&
+                                authoredPdfSource === previousImage?.pdfAuthoredSource
+                            if (!explicitAuthoredRecovery && authoredPdfSource != null &&
+                                replacementPdf != null && pdfPalette != null &&
+                                authoredPdfSource.keepsAuthoredAppearance(replacementPdf, pdfPalette.background,
+                                    pdfPalette.foreground, pdfRoughness, pageImages.getValue(index).pdfRequestedRoughness)) {
+                                // Retain authored base/details across automatic zoom. The unpublished
+                                // themed upgrade is disposed by finally; a deliberate Retry can recover.
+                                failedBasePages = failedBasePages + index
+                                syncPage()
+                                continue
+                            }
                             val image = requireNotNull(result)
                             val bounds = crop
                             // Bitmap dimensions are rounded at each raster resolution. Using them
@@ -3661,6 +3687,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                             rememberAspect(index, pageDisplayAspect(aspect, bounds?.width() ?: 1f, bounds?.height() ?: 1f))
                             val candidates = pageImages + (index to ReaderPageImage(image, crop, requestedWidth, themeContext,
                                 fontUsage = renderedFontUsage, wordBase = wordBase, pdfSource = pdfSource,
+                                pdfRequestedRoughness = pdfRoughness,
                                 wordFit = if (fitRenderer != null) WordPageFit(baseWidth, pose.rotation % 2 != 0, budget) else null,
                                 unscaledAuthoredPdf = authoredPdf != null && !rasterResampled))
                             val retained = retainPageImages(candidates, publicationOrder)

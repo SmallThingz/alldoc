@@ -1059,6 +1059,181 @@ class ReaderPdfSourceStateTest {
         }
     }
 
+    @Test fun initialAuthoredPdfKeepsPixelsAcrossSettledZoomUntilExplicitRetry() =
+        checkInitialAuthoredContinuity(evictDetailToken = false)
+
+    @Test fun initialAuthoredPdfProvenanceSurvivesDetailTokenEviction() =
+        checkInitialAuthoredContinuity(evictDetailToken = true)
+
+    private fun checkInitialAuthoredContinuity(evictDetailToken: Boolean) {
+        val session = Session(continuityPixels = true).apply { fallbackBaseOrdinals = setOf(1) }
+        Harness(session, pdfPaperGrainQualified = true).use { h ->
+            h.act { it.setAppearance(ThemeSettings(ReadingMode.ADAPTIVE, paper = true, paperRoughness = 40)) }
+            h.start()
+            val first = session.bases.single()
+            val originalGeneration = first.image.generationId
+            h.act { reader ->
+                assertEquals(0, first.source.roughness)
+                assertEquals(40, requireNotNull(reader.pageImages[0]).pdfRequestedRoughness)
+                reader.requestVisibleRegions(mapOf(0 to near))
+            }
+            h.await { 0 in it.pageDetails && idle(it) }
+            val firstDetail = requireNotNull(session.details.single().image)
+            if (evictDetailToken) session.evicted = first.source
+            h.act { reader ->
+                if (evictDetailToken) reader.requestVisibleRegions(mapOf(0 to far))
+                else {
+                    reader.setZoomAnimation(true)
+                    reader.updateViewport(reader.viewport.copy(zoom = 4f))
+                    reader.setZoomAnimation(false)
+                }
+            }
+            h.await { session.bases.size == 2 && 0 in it.failedPages && idle(it) }
+            val rejected = session.bases[1]
+            h.act { reader ->
+                val image = requireNotNull(reader.pageImages[0])
+                assertTrue(rejected.source.applied)
+                if (!evictDetailToken) assertTrue(rejected.image.width > first.image.width)
+                assertSame(first.image, image.bitmap)
+                assertSame(first.source, image.pdfAuthoredSource)
+                assertEquals(40, image.pdfRequestedRoughness)
+                assertNull(image.pdfAppliedSource)
+                assertEquals(originalGeneration, first.image.generationId)
+                assertEquals(Color.WHITE, reader.bitmap!!.getPixel(0, 0))
+                assertEquals(Color.MAGENTA, first.image.getPixel(first.image.width / 2, first.image.height / 2))
+                assertTrue(rejected.image.isRecycled)
+                assertFalse(first.image.isRecycled)
+                assertFalse(firstDetail.isRecycled)
+                assertTrue(session.details.none { it.source === rejected.source })
+                if (evictDetailToken) {
+                    assertNull(image.pdfSource)
+                    assertTrue(image.missingThemeContext)
+                } else assertSame(firstDetail, reader.pageDetails[0]?.bitmap)
+                repeat(20) { reader.requestVisiblePages() }
+                assertEquals("Identical demand cannot retry the rejected refinement", 2, session.bases.size)
+                reader.retryPage(0, reader.documentId + 1)
+                assertFalse(requireNotNull(reader.pageImages[0]).pdfAuthoredRetry)
+                reader.retryPage(0)
+            }
+            h.await { session.bases.size == 3 && it.pageImages[0]?.pdfSource === session.bases[2].source &&
+                0 in it.pageDetails && idle(it) }
+            h.act { reader ->
+                val recovered = session.bases[2]
+                assertTrue(recovered.source.applied)
+                assertSame(recovered.image, reader.bitmap)
+                assertSame(recovered.source, reader.pageImages[0]?.pdfAppliedSource)
+                assertNull(reader.pageImages[0]?.pdfAuthoredSource)
+                assertFalse(requireNotNull(reader.pageImages[0]).pdfAuthoredRetry)
+                assertSame(recovered.source, session.details.last().source)
+                assertEquals(recovered.color, reader.bitmap!!.getPixel(0, 0))
+                assertEquals(Color.MAGENTA, recovered.image.getPixel(recovered.image.width / 2, recovered.image.height / 2))
+                assertFalse(first.image.isRecycled)
+                assertTrue(reader.failedPages.isEmpty())
+            }
+        }
+    }
+
+    @Test fun authoredRetryThatFallsBackDoesNotAuthorizeAnotherAutomaticThemeFlip() {
+        val session = Session(continuityPixels = true).apply { fallbackBaseOrdinals = setOf(1, 3) }
+        Harness(session, pdfPaperGrainQualified = true).use { h ->
+            h.act { it.setAppearance(ThemeSettings(ReadingMode.ADAPTIVE, paper = true, paperRoughness = 40)) }
+            h.start()
+            h.act { it.updateViewport(it.viewport.copy(zoom = 3f)) }
+            h.await { session.bases.size == 2 && 0 in it.failedPages && idle(it) }
+            h.act { it.retryPage(0) }
+            h.await { session.bases.size == 3 && it.pageImages[0]?.pdfSource === session.bases[2].source && idle(it) }
+            val retried = session.bases[2]
+            h.act { reader ->
+                assertFalse(retried.source.applied)
+                assertEquals(40, requireNotNull(reader.pageImages[0]).pdfRequestedRoughness)
+                assertFalse(requireNotNull(reader.pageImages[0]).pdfAuthoredRetry)
+                reader.updateViewport(reader.viewport.copy(zoom = 5f))
+            }
+            h.await { session.bases.size == 4 && 0 in it.failedPages && idle(it) }
+            h.act { reader ->
+                assertSame(retried.image, reader.bitmap)
+                assertEquals(Color.WHITE, reader.bitmap!!.getPixel(0, 0))
+                assertTrue(session.bases[3].source.applied)
+                assertTrue(session.bases[3].image.isRecycled)
+                reader.retryPage(0)
+            }
+            h.await { session.bases.size == 5 && it.pageImages[0]?.pdfSource === session.bases[4].source && idle(it) }
+            h.act { assertTrue(session.bases[4].source.applied); assertTrue(it.failedPages.isEmpty()) }
+        }
+    }
+
+    @Test fun cancelledAuthoredRecoveryCannotAuthorizeTheNextAutomaticZoom() {
+        val session = Session(continuityPixels = true).apply { fallbackBaseOrdinals = setOf(1) }
+        Harness(session).use { h ->
+            h.start()
+            val first = session.bases.single()
+            h.act { it.updateViewport(it.viewport.copy(zoom = 3f)) }
+            h.await { session.bases.size == 2 && 0 in it.failedPages && idle(it) }
+            val pending = h.gate()
+            session.afterBase = { if (it.ordinal == 3) pending.block() }
+            h.act { it.retryPage(0) }
+            pending.awaitEntered()
+            h.act { reader ->
+                assertFalse("Permission is consumed before native work returns",
+                    requireNotNull(reader.pageImages[0]).pdfAuthoredRetry)
+                reader.updateViewport(reader.viewport.copy(zoom = 5f))
+                assertTrue(session.bases[2].signal.isCanceled)
+            }
+            pending.open()
+            h.await { session.bases.size == 4 && 0 in it.failedPages && idle(it) }
+            h.act { reader ->
+                assertSame(first.image, reader.bitmap)
+                assertSame(first.source, reader.pageImages[0]?.pdfAuthoredSource)
+                assertTrue(session.bases[2].image.isRecycled)
+                assertTrue(session.bases[3].image.isRecycled)
+                assertFalse(first.image.isRecycled)
+                reader.retryPage(0)
+            }
+            h.await { session.bases.size == 5 && it.pageImages[0]?.pdfSource === session.bases[4].source && idle(it) }
+        }
+    }
+
+    @Test fun explicitRequestedPaperChangeRecoversInitialAuthoredPdf() {
+        val session = Session(continuityPixels = true).apply { fallbackBaseOrdinals = setOf(1) }
+        Harness(session, pdfPaperGrainQualified = true).use { h ->
+            h.act { it.setAppearance(ThemeSettings(ReadingMode.ADAPTIVE, paper = true, paperRoughness = 40)) }
+            h.start()
+            val first = session.bases.single()
+            h.act { it.setAppearance(ThemeSettings(ReadingMode.ADAPTIVE, paper = true, paperRoughness = 80)) }
+            h.await { session.bases.size == 2 && it.pageImages[0]?.pdfSource === session.bases[1].source && idle(it) }
+            h.act { reader ->
+                val recovered = session.bases[1]
+                assertTrue(recovered.source.applied)
+                assertEquals(80, recovered.source.roughness)
+                assertSame(recovered.image, reader.bitmap)
+                assertNull(reader.pageImages[0]?.pdfAuthoredSource)
+                assertFalse(first.image.isRecycled)
+                assertTrue(reader.failedPages.isEmpty())
+            }
+        }
+    }
+
+    @Test fun explicitRetryStillCannotPublishFallbackOverPositivePdf() {
+        val session = Session(continuityPixels = true).apply { fallbackBaseOrdinals = setOf(2, 3) }
+        Harness(session).use { h ->
+            h.start()
+            val first = session.bases.single()
+            h.act { it.setRenderWidth(1200) }
+            h.await { session.bases.size == 2 && 0 in it.failedPages && idle(it) }
+            h.act { it.retryPage(0) }
+            h.await { session.bases.size == 3 && 0 in it.failedPages && idle(it) }
+            h.act { reader ->
+                assertSame(first.image, reader.bitmap)
+                assertSame(first.source, reader.pageImages[0]?.pdfAppliedSource)
+                assertFalse(requireNotNull(reader.pageImages[0]).pdfAuthoredRetry)
+                assertTrue(session.bases[1].image.isRecycled)
+                assertTrue(session.bases[2].image.isRecycled)
+                reader.retryPage(0)
+            }
+            h.await { session.bases.size == 4 && it.pageImages[0]?.pdfSource === session.bases[3].source && idle(it) }
+        }
+    }
+
     @Test fun explicitPdfPaletteChangeDoesNotCarryTheOldPositiveContinuityConstraint() {
         val session = Session(continuityPixels = true)
         Harness(session).use { h ->

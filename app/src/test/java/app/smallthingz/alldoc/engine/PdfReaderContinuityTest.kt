@@ -43,4 +43,43 @@ class PdfReaderContinuityTest {
     @Test fun paletteAlphaDoesNotChangeTheDerivativeRgbKey() {
         assertTrue(source(true).keepsAppliedAppearance(source(false), paper or (0xff shl 24), ink or (0xff shl 24), 40))
     }
+
+    @Test fun initialAuthoredAppearanceRejectsAutomaticPositiveBaseAtRequestedRoughness() {
+        val authored = source(false)
+        assertTrue(authored.keepsAuthoredAppearance(source(true), paper, ink, 40, 40))
+        assertTrue(authored.keepsAuthoredAppearance(source(true), paper, ink, 0, 0))
+        assertFalse("Effective fallback roughness0 cannot replace requested40 provenance",
+            authored.keepsAuthoredAppearance(source(true), paper, ink, 0, 40))
+    }
+
+    @Test fun anotherAuthoredRasterRemainsPublishableWithoutNegativeCaching() {
+        assertFalse(source(false).keepsAuthoredAppearance(source(false), paper, ink, 40, 40))
+    }
+
+    @Test fun authoredContinuityCannotBorrowAnotherPageOrOwner() {
+        assertFalse(source(false).keepsAuthoredAppearance(source(true, page = 1), paper, ink, 40, 40))
+        assertFalse(source(false).keepsAuthoredAppearance(source(true, sourceOwner = Any()), paper, ink, 40, 40))
+    }
+
+    @Test fun mutableAuthoredFallbackDoesNotAcquireImmutableContinuity() {
+        assertFalse(source(false, immutable = false).keepsAuthoredAppearance(source(true), paper, ink, 40, 40))
+    }
+
+    @Test fun requestedAppearanceChangeAllowsAuthoredRecovery() {
+        val authored = source(false)
+        assertFalse(authored.keepsAuthoredAppearance(source(true), paper + 1, ink, 40, 40))
+        assertFalse(authored.keepsAuthoredAppearance(source(true), paper, ink - 1, 40, 40))
+        assertFalse(authored.keepsAuthoredAppearance(source(true), paper, ink, 80, 40))
+    }
+
+    @Test fun authoredPaletteAlphaDoesNotInventAnAppearanceChange() {
+        assertTrue(source(false).keepsAuthoredAppearance(source(true), paper or (0xff shl 24),
+            ink or (0xff shl 24), 40, 40))
+    }
+
+    @Test fun authoredGuardDoesNotReplaceThePositiveFailureGuard() {
+        val positive = source(true)
+        assertFalse(positive.keepsAuthoredAppearance(source(false), paper, ink, 40, 40))
+        assertTrue(positive.keepsAppliedAppearance(source(false), paper, ink, 40))
+    }
 }

@@ -56,8 +56,20 @@ internal class PdfReaderSource internal constructor(
     val paper: Int,
     val ink: Int,
     val roughness: Int = 0,
+    internal val immutableSnapshot: Boolean = false,
 ) {
     val applied get() = selection != null
+
+    /** A failed upgrade must not change an already displayed immutable page's appearance.
+     * The requested roughness matters: authored fallbacks intentionally carry roughness zero.
+     * This token owns no renderer, descriptor or pixels; it can outlive detail-token eviction.
+     */
+    internal fun keepsAppliedAppearance(replacement: PdfReaderSource, requestedPaper: Int,
+        requestedInk: Int, requestedRoughness: Int): Boolean =
+        immutableSnapshot && applied && !replacement.applied &&
+            owner === replacement.owner && page == replacement.page &&
+            (paper and 0xffffff) == (requestedPaper and 0xffffff) &&
+            (ink and 0xffffff) == (requestedInk and 0xffffff) && roughness == requestedRoughness
 }
 
 internal class PdfReaderBase(val bitmap: Bitmap, val source: PdfReaderSource)

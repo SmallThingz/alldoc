@@ -1,8 +1,8 @@
 {
-  "base_commit": "18bfc507c8553d174b85c5eba94f9766ed03a0e7",
+  "base_commit": "40c3d56d85145d526f103c741323efcb009cb2f6",
   "bootstrap": {
-    "bundle": "alldoc-18bfc507c8553d174b85c5eba94f9766ed03a0e7.bundle",
-    "bundle_sha256": "c791cff3b6e55bc7e472cece86c19aa831ba2d221dddf16719cae9a6e012f80f"
+    "bundle": "alldoc-40c3d56d85145d526f103c741323efcb009cb2f6.bundle",
+    "bundle_sha256": "3e2fcd4193d3e9111f5e8282e69600ed0d714a7426d2aae07dc82cbc0837f990"
   },
   "files": {
     "build.gradle": "1422d78e1d8fa33c6b41fddfa8107e35343b8638710bea219104d5198560ff1b",
@@ -27,7 +27,7 @@
     "src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeActionsIntegrationTest.kt": "d36a18b0cd4fc352eaad15b6ce94c62106712ae39526a2fdd88e244d47bf3d90",
     "src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt": "a948852bab18b6523f8a26a1ec5ffbef18a462106e29098e1d8dd1fa1dfd684e",
     "src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt": "2e2db8b7c74292d15bb3e6e38e1e220209011a45b36b64cc5287e157bca977eb",
-    "src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt": "5c88285d74b586c21479ebcc430df923f4fbb1b09c727808f0d8e90765e522f3",
+    "src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt": "e96c7a4fe85a7b0553004343e5c1d2ad227cf335d845a6ff99038855a6de6a1a",
     "src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt": "2e3c58bcbc657c1433bc7e342ef192cb280d54369e2c77a15e02f28acb6725c5",
     "src/androidTest/java/smallthingz/ui/common/CredentialFieldGroupIntegrationTest.kt": "663ee09cee97b9447ef487556c84c8dfb17525664520fe9888653dcad021e908",
     "src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationFocusTest.kt": "e864535600c45dfcf1cc1c098d4d6ea38dd6114d410f2b1525e868e8b8ebf8f2",
@@ -1423,7 +1423,7 @@
     "active_selection_control_content_commit": "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c",
     "authored_base": "ef1324052e6996aaa3dfb0072918d991c9cc9295",
     "authored_commit": "f4a58e28124032eb2cbd504e8cdd3ceba9ae39c2",
-    "commit": "18bfc507c8553d174b85c5eba94f9766ed03a0e7",
+    "commit": "40c3d56d85145d526f103c741323efcb009cb2f6",
     "common_components": [
       "NativeForeground",
       "NativeForegroundGrain",
@@ -1441,16 +1441,16 @@
     "latest_shared_merge_commit": "41fddd99c754fc3820a2241a96257c42dd528a69",
     "library_settling_focus_commit": "0340a1c8f30d6b787c74c9e90e4cb9f3ad695fa5",
     "local_delta": true,
-    "local_overlay_commit": "18bfc507c8553d174b85c5eba94f9766ed03a0e7",
-    "merge_commit": "18bfc507c8553d174b85c5eba94f9766ed03a0e7",
+    "local_overlay_commit": "40c3d56d85145d526f103c741323efcb009cb2f6",
+    "merge_commit": "40c3d56d85145d526f103c741323efcb009cb2f6",
     "mode": "local-source-overlay",
     "mounted_settings_android_test_commit": "6a5bf5a05494ce5276567e6d9ec89fb208ded0e5",
     "namespace": "smallthingz.ui.alldoc",
-    "previous_pin": "7af678e425a896fffeee24be5c89b498b087db3e",
+    "previous_pin": "18bfc507c8553d174b85c5eba94f9766ed03a0e7",
     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
-    "production_base_commit": "7af678e425a896fffeee24be5c89b498b087db3e",
+    "production_base_commit": "18bfc507c8553d174b85c5eba94f9766ed03a0e7",
     "published_upstream": "9f483242bec3ff016c290db4179ab48a856d3ed4",
-    "purpose": "Integrate independently reviewed disabled neutral reader dock ink opt-in and two tests; generic custom raw bindings and fixed9f historical observations remain unchanged. Source-only, no compile/runtime credit.",
+    "purpose": "Integrate reviewed reader-icon test preset visibility correction while preserving six adopted PDF continuity app postimages; assertions, UI production and fixed9f observations unchanged. Source-only, no compile/runtime credit.",
     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
@@ -1662,7 +1662,7 @@
       "runtimeCredit": false
     },
     "actualParents": [
-      "7af678e425a896fffeee24be5c89b498b087db3e"
+      "18bfc507c8553d174b85c5eba94f9766ed03a0e7"
     ],
     "before91fdPublishedIdentityHistorical": {
       "canonicalSourceCommit": "8e7f23b041d178aba784029291996cf1a43ea614",
@@ -2102,8 +2102,8 @@
       }
     },
     "latestUpstreamSourceHandoffStillPending": false,
-    "localCommit": "18bfc507c8553d174b85c5eba94f9766ed03a0e7",
-    "localTree": "cc162d7b6ed271a4b9133904b88ef2cf29608670",
+    "localCommit": "40c3d56d85145d526f103c741323efcb009cb2f6",
+    "localTree": "b9340528678239d6db114c90198d9c80f1d6cb0b",
     "mode": "local-source-overlay",
     "mountedRtlRegression": {
       "commit": "a10b5540422ad6221016b8a2c3fe2ae0832aac8c",
@@ -2423,6 +2423,104 @@
         "sha256": "f6656fe92c540c68d30b755c6ce80144e0f737f597219cb89f05afc7e5e373d3"
       }
     },
+    "pdfContinuityPresetVisibility143": {
+      "adoptedAppFiles": [
+        {
+          "bytes": 6732,
+          "path": "/workspace/alldoc/NOTICE",
+          "sha256": "e7b8d6369cbe034d0bae5899bc4ba517d5920400e851b08bc798b5e4298f8e34"
+        },
+        {
+          "bytes": 36443,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderChromeTest.kt",
+          "sha256": "74209476d7b872c138b202949a97bffa78e4b6b636315ce4306c4be52779b576"
+        },
+        {
+          "bytes": 6975,
+          "path": "/workspace/alldoc/docs/DARK_MODE.md",
+          "sha256": "081a77e3baa6b3aa4ca415f186ebb316aaaa7151284d82f4cb64da10a677c19f"
+        },
+        {
+          "bytes": 282660,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/ReaderModel.kt",
+          "sha256": "0384c8d022c7725e9663ee15a0152fbd2d5e77c9cae2dd2bd385af5ce4d99a7a"
+        },
+        {
+          "bytes": 182743,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderAllocationTest.kt",
+          "sha256": "fe6626efe3af026b46fe9d24042087260a26b4df87c7f7977617233ca2ab5419"
+        },
+        {
+          "bytes": 8919,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeControlStyle.kt",
+          "sha256": "cf714df6ebf5dc07af5e4803e032bd0a8d08632957e82b998f44a541cf5d8cc0"
+        },
+        {
+          "bytes": 80288,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeDocumentChrome.kt",
+          "sha256": "affe1b55b2b1216e471bd1a103c8d5f9fa1a97cabe848ff2428e43d15ebfb036"
+        },
+        {
+          "bytes": 4021,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/engine/PdfReaderDisplay.kt",
+          "sha256": "60e2c221be314d4103894e1c983953dede248b8f12a3aad55b77f74cd1922812"
+        },
+        {
+          "bytes": 43707,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/pdf/PdfDocument.kt",
+          "sha256": "5a6e4c8743798f2fbfaed95962cc1b66cbff506e2ffcd106808cac69fb683baa"
+        },
+        {
+          "bytes": 7233,
+          "path": "/workspace/alldoc/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPagesContract.kt",
+          "sha256": "7c5bd73c9a70901fe171fd4d7b3b6a54ec6b6f3533f2d60a63ad5ea678e2ad91"
+        },
+        {
+          "bytes": 78266,
+          "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderPdfSourceStateTest.kt",
+          "sha256": "5849173014793c05297d9cb4d689aba99d651c4c2985975c412b368e9dc1cb2e"
+        },
+        {
+          "bytes": 2035,
+          "path": "/workspace/alldoc/app/src/test/java/app/smallthingz/alldoc/engine/PdfReaderContinuityTest.kt",
+          "sha256": "4b1d65f9dc6c6d04cd84911806d05de3ad1f91dd23ae4a7ad7339a7be10bb43b"
+        }
+      ],
+      "commit": "40c3d56d85145d526f103c741323efcb009cb2f6",
+      "compileCredit": false,
+      "parents": [
+        "18bfc507c8553d174b85c5eba94f9766ed03a0e7"
+      ],
+      "previousConsumer": "18bfc507c8553d174b85c5eba94f9766ed03a0e7",
+      "remotePublished": false,
+      "runtimeCredit": false,
+      "sourceAdoption": {
+        "bytes": 8962,
+        "path": "/dev/shm/alldoc-source143-pdf-preset-integration01/SOURCE-ADOPTION.json",
+        "sha256": "919be6c65d8224539685cedf9eba61a056e78cfd6e7c1f6ca57e301c7b6c0ec0"
+      },
+      "sourceFiles": [
+        {
+          "postimage": {
+            "bytes": 16027,
+            "path": "/dev/shm/alldoc-source132-latest-published-ui-prep01/ui/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt",
+            "sha256": "e96c7a4fe85a7b0553004343e5c1d2ad227cf335d845a6ff99038855a6de6a1a"
+          },
+          "relativePath": "src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt",
+          "trackedByGenerator": true
+        }
+      ],
+      "sourceJoin": {
+        "bytes": 4346,
+        "path": "/dev/shm/alldoc-source143-pdf-preset-consumer-integration01/SOURCE-JOIN.json",
+        "sha256": "c1ccd77ee4cf556b8835402c81f8b9ef04b7fada107b4a201e8407ddc1664673"
+      },
+      "sourceReview": {
+        "bytes": 3663,
+        "path": "/dev/shm/alldoc-source143-reader-icon-preset-visibility-proposal01/SARTRE-REVIEW01/RESULT.json",
+        "sha256": "9fd7d6b66a512e5b2f61bbe082fd2b4adaf9a4651d23d299b96a4d749bcce18b"
+      }
+    },
     "previousIdentity142Historical": {
       "actualParents": [
         "3075cb87116011bdf4f7ebd3c0d723aa60adae35"
@@ -2556,7 +2654,7 @@
       }
     },
     "publicationStatus": "UNPUBLISHED_LOCAL_ALLDOC_INTEGRATION on fixed observed published9f483242",
-    "qualificationStatus": "DISABLED_READER_INK_R2_SOURCE_REVIEW_PASS_COMPILATION_AND_RUNTIME_PENDING",
+    "qualificationStatus": "PDF_PRESET_SOURCE_REVIEW_PASS_COMPILATION_AND_RUNTIME_PENDING",
     "retainedFailedBuild": {
       "commit": "b5761a641247db2be5b06e97e6407d8aae72feb7",
       "failedTask": ":native-ui:compileDebugAndroidTestKotlin",
@@ -2788,6 +2886,6 @@
       }
     }
   },
-  "source_tree": "cc162d7b6ed271a4b9133904b88ef2cf29608670",
+  "source_tree": "b9340528678239d6db114c90198d9c80f1d6cb0b",
   "upstream_commit": "9f483242bec3ff016c290db4179ab48a856d3ed4"
 }

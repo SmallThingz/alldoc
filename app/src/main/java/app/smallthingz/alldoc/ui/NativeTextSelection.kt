@@ -328,9 +328,11 @@ internal class NativeTextSelection(
                     val previous = node.stateDescription
                     node.stateDescription = if (previous.isNullOrBlank()) accessibilityMarker else "$previous, $accessibilityMarker"
                 }
-                if (preparedText != null) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_SELECTION)
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction(START_HERE, "Start selection here"))
-                if (anchor.source >= 0) info.addAction(AccessibilityNodeInfo.AccessibilityAction(EXTEND_HERE, "Extend selection to end of this text"))
+                if (preparedText != null) {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_SELECTION)
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(START_HERE, "Start selection here"))
+                    if (anchor.source >= 0) info.addAction(AccessibilityNodeInfo.AccessibilityAction(EXTEND_HERE, "Extend selection to end of this text"))
+                }
                 if (hasSelection()) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_COPY)
             }
 
@@ -347,8 +349,17 @@ internal class NativeTextSelection(
                     setSelection(range.first, range.second)
                     return true
                 }
-                if (action == START_HERE) { list.requestFocus(); setSelection(row.start, row.start); return true }
-                if (action == EXTEND_HERE && anchor.source >= 0) { list.requestFocus(); setRange(anchor, MarkdownRangePoint(row.start + row.length)); return true }
+                if (action == START_HERE) {
+                    if (preparedText == null) return false
+                    list.requestFocus()
+                    val point = MarkdownRangePoint(row.start)
+                    return setTouchRange(point, point)
+                }
+                if (action == EXTEND_HERE && anchor.source >= 0) {
+                    if (preparedText == null) return false
+                    list.requestFocus()
+                    return setTouchRange(anchor, MarkdownRangePoint(row.start + row.length))
+                }
                 if (action == AccessibilityNodeInfo.ACTION_COPY && hasSelection()) return copy()
                 return super.performAccessibilityAction(host, action, args)
             }

@@ -223,6 +223,76 @@ class NativeTextSelectionTest {
         }
     }
 
+    @Test fun customAccessibilityExtendAcrossSplitClusterCopiesTheWholeCanonicalCluster() {
+        val cluster = "a" + "\u0301".repeat(MAX_TEXT_CHUNK * 2)
+        val source = "North $cluster South"
+        val clusterStart = 6
+        val clusterEnd = clusterStart + cluster.length
+        var offset = 0
+        val rows = splitText(source).map { text -> RowSpec(offset, text).also { offset += text.length } }
+        assertEquals(source, rows.joinToString("") { it.text })
+        val internalEnds = rows.filter { it.start + it.text.length in (clusterStart + 1) until clusterEnd }
+        assertTrue("Use actual splitText boundaries inside the oversized cluster", internalEnds.isNotEmpty())
+        MountedRows().use { h ->
+            for ((ordinal, edgeRow) in internalEnds.withIndex()) {
+                val mounted = listOf(rows.first(), edgeRow).distinct()
+                h.ui { h.replaceSourceRows(800L + ordinal, source, mounted) }
+                h.awaitRows()
+                h.ui {
+                    val start = h.row(0)
+                    val end = h.row(mounted.indexOf(edgeRow))
+                    assertTrue(start.performAccessibilityAction(h.action(start, "Start selection here"), null))
+                    assertTrue(h.selection.hasAnchor())
+                    assertFalse("Start stays a caret, not a selected cluster", h.selection.hasSelection())
+                    assertTrue(end.performAccessibilityAction(h.action(end, "Extend selection to end of this text"), null))
+                    h.assertRange(0, clusterEnd)
+                    h.copyExpected("North $cluster", end)
+                }
+            }
+        }
+    }
+
+    @Test fun customAccessibilityStartInsideSplitClusterAndBackwardExtendKeepWholeEndpoints() {
+        val cluster = "a" + "\u0301".repeat(MAX_TEXT_CHUNK * 2)
+        val source = "North $cluster South"
+        val first = 6
+        val last = first + cluster.length
+        var offset = 0
+        val rows = splitText(source).map { text -> RowSpec(offset, text).also { offset += text.length } }
+        val inside = rows.first { it.start in (first + 1) until last && it.start + it.text.length < last }
+        val mounted = listOf(inside, rows.last()).distinct()
+        MountedRows().use { h ->
+            h.ui { h.replaceSourceRows(820, source, mounted) }
+            h.awaitRows()
+            h.ui {
+                val middle = h.row(0)
+                val tail = h.row(mounted.lastIndex)
+                assertTrue(middle.performAccessibilityAction(h.action(middle, "Start selection here"), null))
+                assertTrue(h.selection.hasAnchor())
+                h.assertRange(first, first)
+                assertTrue(tail.performAccessibilityAction(h.action(tail, "Extend selection to end of this text"), null))
+                h.assertRange(first, source.length)
+                h.copyExpected("$cluster South", tail)
+
+                // Seed an end caret through the already grapheme-safe standard action;
+                // the custom Extend must snap backwards without exchanging anchor/focus.
+                val end = rows.last().text.length
+                val caret = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, end)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+                }
+                assertTrue(tail.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, caret))
+                h.assertRange(source.length, source.length)
+                assertTrue(middle.performAccessibilityAction(h.action(middle, "Extend selection to end of this text"), null))
+                h.assertRange(first, source.length)
+                h.copyExpected("$cluster South", middle)
+                assertTrue(tail.performAccessibilityAction(h.action(tail, "Extend selection to end of this text"), null))
+                h.assertRange(source.length, source.length)
+                assertTrue("Backward extension kept its original end anchor", h.selection.hasAnchor())
+            }
+        }
+    }
+
     @Test fun preparedSelectionMapsRejectMissingForeignAndRetiredSources() {
         val prepared = NativeSelectionText("North 👍🏽 South")
         val foreign = NativeSelectionText("North 🇨🇦 South")
@@ -238,6 +308,14 @@ class NativeTextSelectionTest {
                     selection.updateSource(1, prepared.text)
                     selection.bindRow(row, 0, prepared.text.length)
                     assertFalse(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, arguments))
+                    val startHere = 0x0102a001
+                    val extendHere = 0x0102a002
+                    assertFalse(row.performAccessibilityAction(startHere, null))
+                    assertFalse(row.performAccessibilityAction(extendHere, null))
+                    assertFalse(selection.hasAnchor())
+                    val unpreparedNode = row.createAccessibilityNodeInfo()
+                    try { assertTrue(unpreparedNode.actionList.none { it.id == startHere || it.id == extendHere }) }
+                    finally { unpreparedNode.recycle() }
                     assertFalse(selection.installPreparedText(2, prepared))
                     assertFalse(selection.installPreparedText(1, foreign))
                     assertTrue(selection.installPreparedText(1, prepared))
@@ -246,6 +324,10 @@ class NativeTextSelectionTest {
                     assertTrue(selection.hasSelection())
                     selection.updateSource(2, prepared.text)
                     assertNull(selection.preparedTextFor(2, prepared.text))
+                    selection.bindRow(row, 0, prepared.text.length)
+                    assertFalse(row.performAccessibilityAction(startHere, null))
+                    assertFalse(row.performAccessibilityAction(extendHere, null))
+                    assertFalse(selection.hasAnchor())
                     assertFalse(selection.installPreparedText(1, prepared))
                     assertTrue(selection.installPreparedText(2, prepared))
                     assertSame(prepared, selection.preparedTextFor(2, prepared.text))
@@ -806,6 +888,16 @@ class NativeTextSelectionTest {
             sourceKey = key
             specs = listOf(RowSpec(0, first, projection), RowSpec(first.length + separator.length, second))
             selection.updateSource(key, source)
+            adapter.notifyDataSetChanged()
+        }
+        fun replaceSourceRows(key: Long, canonical: String, rows: List<RowSpec>) {
+            require(rows.isNotEmpty() && rows.size <= 2)
+            require(rows.all { it.start >= 0 && it.start + it.text.length <= canonical.length &&
+                canonical.regionMatches(it.start, it.text, 0, it.text.length) })
+            source = canonical
+            sourceKey = key
+            specs = rows
+            selection.updateSource(key, canonical)
             adapter.notifyDataSetChanged()
         }
         fun awaitRows() {

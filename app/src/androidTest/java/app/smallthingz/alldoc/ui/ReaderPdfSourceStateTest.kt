@@ -972,6 +972,113 @@ class ReaderPdfSourceStateTest {
         }
     }
 
+    @Test fun evictedAppliedPdfKeepsPixelsWhenReacquireFallsBackUntilExplicitRetry() =
+        checkAppliedFallbackContinuity(evictDetailToken = true)
+
+    @Test fun appliedPdfUpgradeKeepsPixelsWhenBaseDrawFallsBackUntilExplicitRetry() =
+        checkAppliedFallbackContinuity(evictDetailToken = false)
+
+    private fun checkAppliedFallbackContinuity(evictDetailToken: Boolean) {
+        val session = Session(continuityPixels = true)
+        Harness(session, pdfPaperGrainQualified = true).use { h ->
+            h.act { it.setAppearance(ThemeSettings(ReadingMode.ADAPTIVE, paper = true, paperRoughness = 40)) }
+            h.start()
+            val first = session.bases.single()
+            val generation = first.image.generationId
+            assertTrue(first.source.applied)
+            assertTrue(first.source.immutableSnapshot)
+            assertEquals(40, first.source.roughness)
+            h.act { it.requestVisibleRegions(mapOf(0 to near)) }
+            h.await { 0 in it.pageDetails && idle(it) }
+            val originalDetail = requireNotNull(session.details.single().image)
+            session.fallbackBaseOrdinals = setOf(2)
+            if (evictDetailToken) session.evicted = first.source
+            h.act { reader ->
+                if (evictDetailToken) reader.requestVisibleRegions(mapOf(0 to far))
+                else reader.setRenderWidth(1200)
+            }
+            h.await { 0 in it.failedPages && idle(it) }
+            val rejected = session.bases[1]
+            h.act { reader ->
+                assertFalse(rejected.source.applied)
+                assertEquals("Authored fallback deliberately has no paper texture", 0, rejected.source.roughness)
+                val retained = requireNotNull(reader.pageImages[0])
+                assertSame(first.image, retained.bitmap)
+                assertSame(first.image, reader.bitmap)
+                assertSame(first.source, retained.pdfAppliedSource)
+                assertEquals(generation, first.image.generationId)
+                assertEquals(first.color, first.image.getPixel(0, 0))
+                assertEquals(Color.MAGENTA, first.image.getPixel(first.image.width / 2, first.image.height / 2))
+                assertFalse(first.image.isRecycled)
+                assertTrue("Only the unpublished authored fallback is disposed", rejected.image.isRecycled)
+                assertFalse(reader.pageLoading)
+                assertTrue(session.details.none { it.source === rejected.source })
+                if (evictDetailToken) {
+                    assertNull(retained.pdfSource)
+                    assertTrue(retained.missingThemeContext)
+                    assertFalse(0 in reader.pageDetails)
+                } else {
+                    assertSame(first.source, retained.pdfSource)
+                    assertSame(originalDetail, reader.pageDetails[0]?.bitmap)
+                }
+                repeat(20) { reader.requestVisiblePages() }
+                assertEquals("Repeated demand cannot loop failed refinement", 2, session.bases.size)
+                reader.retryPage(0)
+            }
+            h.await { session.bases.size == 3 && it.pageImages[0]?.pdfSource === session.bases[2].source &&
+                0 in it.pageDetails && idle(it) }
+            h.act { reader ->
+                val recovered = session.bases[2]
+                assertTrue(recovered.source.applied)
+                assertSame(recovered.image, reader.bitmap)
+                assertSame(recovered.source, reader.pageImages[0]?.pdfAppliedSource)
+                assertSame(recovered.source, session.details.last().source)
+                assertEquals(first.color, recovered.image.getPixel(0, 0))
+                assertEquals(Color.MAGENTA, recovered.image.getPixel(recovered.image.width / 2, recovered.image.height / 2))
+                assertFalse(first.image.isRecycled)
+                assertFalse(originalDetail.isRecycled)
+                assertTrue(reader.failedPages.isEmpty())
+            }
+        }
+    }
+
+    @Test fun initialAuthoredFallbackStillPublishesAndDetailsWithoutPositiveProvenance() {
+        val session = Session(continuityPixels = true).apply { fallbackBaseOrdinals = setOf(1) }
+        Harness(session).use { h ->
+            h.start()
+            h.act { reader ->
+                val base = requireNotNull(reader.pageImages[0])
+                assertFalse(requireNotNull(base.pdfSource).applied)
+                assertNull(base.pdfAppliedSource)
+                assertSame(session.bases.single().image, reader.bitmap)
+                assertTrue(reader.failedPages.isEmpty())
+                reader.requestVisibleRegions(mapOf(0 to near))
+            }
+            h.await { 0 in it.pageDetails && idle(it) }
+            h.act { assertSame(session.bases.single().source, session.details.single().source) }
+        }
+    }
+
+    @Test fun explicitPdfPaletteChangeDoesNotCarryTheOldPositiveContinuityConstraint() {
+        val session = Session(continuityPixels = true)
+        Harness(session).use { h ->
+            h.start()
+            val first = session.bases.single()
+            session.fallbackBaseOrdinals = setOf(2)
+            h.act { it.setAppearance(ThemeSettings(ReadingMode.SEPIA)) }
+            h.await { session.bases.size == 2 && it.pageImages[0]?.pdfSource === session.bases[1].source && idle(it) }
+            h.act { reader ->
+                val replacement = session.bases[1]
+                assertNotEquals(first.source.paper, replacement.source.paper)
+                assertFalse(replacement.source.applied)
+                assertSame(replacement.image, reader.bitmap)
+                assertNull(requireNotNull(reader.pageImages[0]).pdfAppliedSource)
+                assertFalse(first.image.isRecycled)
+                assertTrue(reader.failedPages.isEmpty())
+            }
+        }
+    }
+
     @Test fun detailsStaySourcePairedAcrossAnotherPageAndEvictionRecovery() {
         Harness().use { h ->
             h.start(0..1)
@@ -1055,8 +1162,15 @@ class ReaderPdfSourceStateTest {
         }
     }
 
-    @Test fun cancelledDirectPdfBaseIsRecycledWithoutPublishingItsOldAppearance() {
+    @Test fun cancelledDirectPdfBaseIsRecycledWithoutPublishingItsOldAppearance() =
+        checkCancelledPdfBase(authoredFallback = false)
+
+    @Test fun cancelledAuthoredFallbackCannotOverwriteAppliedPixelsOrPoisonTheNewPalette() =
+        checkCancelledPdfBase(authoredFallback = true)
+
+    private fun checkCancelledPdfBase(authoredFallback: Boolean) {
         Harness().use { h ->
+            if (authoredFallback) h.session.fallbackBaseOrdinals = setOf(2)
             h.start()
             val first = h.session.bases.single()
             val blocked = h.gate()
@@ -1283,7 +1397,8 @@ class ReaderPdfSourceStateTest {
         @Volatile var returned = false
     }
 
-    private open class Session(private val authored: Boolean = false, private val rasterAspect: Float = .5f) :
+    private open class Session(private val authored: Boolean = false, private val rasterAspect: Float = .5f,
+        private val continuityPixels: Boolean = false) :
         DocumentSession, PdfReaderDisplayOwner, PdfReaderDisplay {
         override val info = DocumentInfo("pdf-source-state.pdf", "application/pdf", "pdf", 2, false, "ORIGINAL_LAYOUT")
         override val pdfReaderDisplay: PdfReaderDisplay get() = this
@@ -1294,6 +1409,7 @@ class ReaderPdfSourceStateTest {
         val authoredRenders = CopyOnWriteArrayList<Bitmap>()
         val fakeDisposals = AtomicInteger()
         val closes = AtomicInteger()
+        @Volatile var fallbackBaseOrdinals: Set<Int> = emptySet()
         @Volatile var evicted: PdfReaderSource? = null
         @Volatile var afterAuthored: () -> Unit = {}
         @Volatile var afterBase: (BaseCall) -> Unit = {}
@@ -1323,12 +1439,19 @@ class ReaderPdfSourceStateTest {
             roughness: Int): PdfReaderBase {
             signal.throwIfCanceled()
             val ordinal = bases.size + 1
-            val source = PdfReaderSource(this, index, Any(), paper, ink, roughness)
+            // Models the real readerBase contract after non-cancelled reopen/draw failure:
+            // a valid authored bitmap with selection=null and roughness zero.
+            val applied = ordinal !in fallbackBaseOrdinals
+            val source = PdfReaderSource(this, index, if (applied) Any() else null, paper, ink,
+                if (applied) roughness else 0, immutableSnapshot = true)
             val image = Bitmap.createBitmap(width, (width * rasterAspect).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-            val color = Color.rgb(ordinal * 40, index * 80, 90)
+            val color = if (!applied) Color.WHITE else if (continuityPixels) paper or (0xff shl 24)
+                else Color.rgb(ordinal * 40, index * 80, 90)
             val call = BaseCall(ordinal, index, source, image, color, signal)
             try {
                 image.eraseColor(color)
+                // A fixed authored-image marker must not be recolored or cleared by continuity.
+                if (continuityPixels) image.setPixel(image.width / 2, image.height / 2, Color.MAGENTA)
                 bases += call
                 afterBase(call)
                 // No cancellation check here: tests require ReaderModel to reject/dispose late returns.

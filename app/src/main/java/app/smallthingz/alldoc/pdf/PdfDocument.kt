@@ -297,7 +297,7 @@ class PdfDocument private constructor(
                 signal.throwIfCanceled()
                 val selection = if (prepared != null) live?.selection else null
                 val source = PdfReaderSource(readerOwner, index, selection, key.paper, key.ink,
-                    if (selection == null) 0 else key.roughness)
+                    if (selection == null) 0 else key.roughness, immutableSnapshot = snapshot != null)
                 PdfReaderBase(bitmap, source)
             } catch (failure: Throwable) {
                 bitmap.recycle()

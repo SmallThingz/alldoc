@@ -23,7 +23,10 @@ internal data class ReaderPageImage(val bitmap: Bitmap, val crop: RectF? = null,
     val pdfSource: app.smallthingz.alldoc.engine.PdfReaderSource? = null,
     val pdfSourceRequired: Boolean = pdfSource != null,
     val slideBaseExpired: Boolean = false,
-    val unscaledAuthoredPdf: Boolean = false) {
+    val unscaledAuthoredPdf: Boolean = false,
+    // Survives copy(pdfSource = null); only a published positive immutable base sets it.
+    val pdfAppliedSource: app.smallthingz.alldoc.engine.PdfReaderSource? =
+        pdfSource?.takeIf { it.applied && it.immutableSnapshot }) {
     val missingThemeContext get() = slideBaseExpired || themeContextRequired && themeContext == null || pdfSourceRequired && pdfSource == null
     // Charge the retained report's UTF-16 payload to the existing page budget, without copying it.
     val retainedBytes: Long = bitmap.allocationByteCount.toLong() + (fontUsage?.let { usage ->

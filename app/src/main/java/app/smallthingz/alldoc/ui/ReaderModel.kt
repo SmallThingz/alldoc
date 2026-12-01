@@ -2781,7 +2781,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                     image.allocationByteCount > base.bitmap.allocationByteCount || identity != documentId ||
                     owner !== current || generation != renderGeneration || pageImages[index] !== base || !request.current()) return@start
                 val labeled = base.copy(bitmap = image, themeContext = null,
-                    themeContextRequired = false, renderedLabels = labels, fontUsage = null, wordBase = null, pdfSource = null,
+                    themeContextRequired = false, renderedLabels = labels, fontUsage = null, wordBase = null, pdfSource = null, pdfAppliedSource = null,
                     pdfSourceRequired = false, unscaledAuthoredPdf = false)
                 val retained = retainPageImages(pageImages + (index to labeled))
                 if (retained[index] !== labeled) return@start
@@ -3641,6 +3641,19 @@ class ReaderModel internal constructor(application: Application, private val sup
                         }
                         val publicationOrder = pageOrder()
                         if (index in publicationOrder) {
+                            val publishedPdf = pageImages[index]?.pdfAppliedSource
+                            val replacementPdf = pdfSource
+                            if (publishedPdf != null && replacementPdf != null && pdfPalette != null &&
+                                publishedPdf.keepsAppliedAppearance(replacementPdf, pdfPalette.background,
+                                    pdfPalette.foreground, pdfRoughness)) {
+                                // A non-cancelled derivative/reopen failure may return a valid authored
+                                // fallback. Do not publish it over same-policy semantic pixels. Keep
+                                // the last base (and any still-matching detail); the existing Retry owns
+                                // recovery. Finally recycles only this unpublished fallback bitmap.
+                                failedBasePages = failedBasePages + index
+                                syncPage()
+                                continue
+                            }
                             val image = requireNotNull(result)
                             val bounds = crop
                             // Bitmap dimensions are rounded at each raster resolution. Using them

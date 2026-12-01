@@ -175,6 +175,26 @@ class NativeWorksheetSelectionExtendedTest {
                         assertFalse("Toolbar Copy is unavailable while native text selection owns copying",
                             requireNotNull(button(host, "Copy")).isEnabled)
                         assertSelectedTextSemantics(field, "A \"quoted\" text")
+                        // Opening text does not make the still-visible grid unfocusable.
+                        // Exercise the mounted key dispatcher, not a selection helper.
+                        assertTrue(host.worksheet.requestFocus())
+                        assertTrue(host.worksheet.hasFocus())
+                        val openText = field.text
+                        val openSelection = state(host)
+                        val openPose = host.worksheet.currentPosition
+                        val extractionCount = session.calls.get()
+                        for (modifier in listOf(0, KeyEvent.META_SHIFT_ON)) {
+                            for (code in listOf(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT,
+                                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT)) {
+                                assertFalse("Open cell text owns range navigation: $code/$modifier",
+                                    worksheetChord(host.worksheet, code, modifier))
+                                assertTrue("An arrow must not dismiss extracted text", field.isShown)
+                                assertSame("An arrow must not replace the text buffer", openText, field.text)
+                                assertEquals(openSelection, state(host))
+                                assertEquals(openPose, host.worksheet.currentPosition)
+                                assertEquals(extractionCount, session.calls.get())
+                            }
+                        }
                         field.addTextChangedListener(changes)
                         assertTrue(field.requestFocus())
                         val span = field.text as Spannable
@@ -203,6 +223,12 @@ class NativeWorksheetSelectionExtendedTest {
                         assertTrue("Repeated closed binds must not rewrite empty text", changes.values.isEmpty())
                         assertTrue("Closing text restores whole-cell Copy",
                             requireNotNull(button(host, "Copy")).isEnabled)
+                        assertTrue(host.worksheet.requestFocus())
+                        assertTrue("Closing text readmits ordinary cell navigation",
+                            worksheetChord(host.worksheet, KeyEvent.KEYCODE_DPAD_DOWN))
+                        assertTrue(state(host).contains("selected A2"))
+                        assertTrue(worksheetChord(host.worksheet, KeyEvent.KEYCODE_DPAD_UP))
+                        assertTrue(state(host).contains("selected A1"))
                         session.cellTsv = "\n"
                         assertTrue(requireNotNull(button(host, "Select text")).performClick())
                     }
@@ -265,6 +291,77 @@ class NativeWorksheetSelectionExtendedTest {
                 }
             }
         }
+    }
+
+    @Test fun keyboardZoomRejectsAltAndMetaButKeepsCtrlAndShiftPlus() {
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            fixture.launch(width = 0)
+            val session = Workbook(rows = 200)
+            val file = File(fixture.context.root, "keyboard-${UUID.randomUUID()}.xlsx").apply { writeText("fixture") }
+            val uri = Uri.fromFile(file)
+            val hash = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toHexString()
+            val opener: suspend (CopySettings?, CancellationSignal) -> PreparedDocument = { _, signal ->
+                signal.throwIfCanceled()
+                PreparedDocument(hash, file.length(), file.name, session.info.mimeType, session, uri, null)
+            }
+            fixture.act { reader ->
+                ReaderModel::class.java.declaredMethods.single { it.name == "openDocument" }.apply { isAccessible = true }
+                    .invoke(reader, uri, null, opener)
+            }
+            fixture.await { !it.loading && it.sheetMode && it.sheetGeometry != null }
+            launchReaderTestActivity().use { scenario ->
+                lateinit var host: NativeWorksheetHost
+                scenario.onActivity { activity ->
+                    host = NativeWorksheetHost(activity)
+                    activity.setContentView(host, ViewGroup.LayoutParams(-1, -1))
+                    host.bind(fixture.reader, true)
+                }
+                try {
+                    await { onMain(scenario) {
+                        host.bind(fixture.reader, true)
+                        host.worksheet.isShown && host.worksheet.bodySize.width > 0f && host.worksheet.bodySize.height > 0f
+                    } }
+                    scenario.onActivity {
+                        assertTrue(host.worksheet.requestFocus())
+                        val before = host.worksheet.currentPosition
+                        val modifiers = listOf(0, KeyEvent.META_ALT_ON, KeyEvent.META_META_ON,
+                            KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON,
+                            KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON,
+                            KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON or KeyEvent.META_META_ON)
+                        for (modifier in modifiers) {
+                            for (code in listOf(KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_MINUS)) {
+                                assertFalse("Unselected zoom chord must not start an animation: $code/$modifier",
+                                    worksheetChord(host.worksheet, code, modifier))
+                                assertEquals(before, host.worksheet.currentPosition)
+                            }
+                        }
+                        assertTrue(worksheetChord(host.worksheet, KeyEvent.KEYCODE_EQUALS, KeyEvent.META_CTRL_ON))
+                    }
+                    await { onMain(scenario) { kotlin.math.abs(host.worksheet.currentPosition.zoom - 1.5f) < .01f } }
+                    scenario.onActivity {
+                        assertTrue("Shift remains allowed for keyboards that produce plus with it",
+                            worksheetChord(host.worksheet, KeyEvent.KEYCODE_PLUS, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON))
+                    }
+                    await { onMain(scenario) { kotlin.math.abs(host.worksheet.currentPosition.zoom - 2.25f) < .03f } }
+                    scenario.onActivity {
+                        assertTrue(worksheetChord(host.worksheet, KeyEvent.KEYCODE_MINUS, KeyEvent.META_CTRL_ON))
+                    }
+                    await { onMain(scenario) { kotlin.math.abs(host.worksheet.currentPosition.zoom - 1.5f) < .03f } }
+                    scenario.onActivity {
+                        host.bind(fixture.reader, false)
+                        assertFalse("Inactive owner cannot use otherwise admitted zoom chord",
+                            worksheetChord(host.worksheet, KeyEvent.KEYCODE_EQUALS, KeyEvent.META_CTRL_ON))
+                    }
+                } finally { scenario.onActivity { host.dispose() } }
+            }
+        }
+    }
+
+    private fun worksheetChord(view: View, code: Int, modifiers: Int = 0): Boolean {
+        val time = SystemClock.uptimeMillis()
+        val consumed = view.dispatchKeyEvent(KeyEvent(time, time, KeyEvent.ACTION_DOWN, code, 0, modifiers))
+        view.dispatchKeyEvent(KeyEvent(time, time, KeyEvent.ACTION_UP, code, 0, modifiers))
+        return consumed
     }
 
     private class CellTextChanges : TextWatcher {

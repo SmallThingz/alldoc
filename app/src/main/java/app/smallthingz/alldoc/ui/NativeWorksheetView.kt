@@ -1095,17 +1095,21 @@ internal class NativeWorksheetView(
             return true
         }
         val selected = selection != null
+        // Match the cell-text owner's accessibility selection-navigation guard.
+        // Viewport paging remains available; moving the range would close its text.
+        val navigateSelection = selected && !selectionTextOpen
+        val zoomChord = event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
         val consumed = when (keyCode) {
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE -> if (!selected) selectFirstVisible() else false
-            KeyEvent.KEYCODE_DPAD_LEFT -> if (selected) moveSelection(0, -1, event.isShiftPressed) else step(-64f * density, 0f)
-            KeyEvent.KEYCODE_DPAD_RIGHT -> if (selected) moveSelection(0, 1, event.isShiftPressed) else step(64f * density, 0f)
-            KeyEvent.KEYCODE_DPAD_UP -> if (selected) moveSelection(-1, 0, event.isShiftPressed) else step(0f, -48f * density)
-            KeyEvent.KEYCODE_DPAD_DOWN -> if (selected) moveSelection(1, 0, event.isShiftPressed) else step(0f, 48f * density)
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (selected) navigateSelection && moveSelection(0, -1, event.isShiftPressed) else step(-64f * density, 0f)
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (selected) navigateSelection && moveSelection(0, 1, event.isShiftPressed) else step(64f * density, 0f)
+            KeyEvent.KEYCODE_DPAD_UP -> if (selected) navigateSelection && moveSelection(-1, 0, event.isShiftPressed) else step(0f, -48f * density)
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (selected) navigateSelection && moveSelection(1, 0, event.isShiftPressed) else step(0f, 48f * density)
             KeyEvent.KEYCODE_PAGE_UP -> step(0f, -bodyHeight * .8f)
             KeyEvent.KEYCODE_PAGE_DOWN -> step(0f, bodyHeight * .8f)
             KeyEvent.KEYCODE_MOVE_HOME -> { cancelMotion(); publishPose(displayPose().copy(x = 0.0, y = 0.0)); finishMotion(); true }
-            KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS -> event.isCtrlPressed && animateZoom(bodyWidth / 2f, bodyHeight / 2f, displayPose().zoom * 1.5f)
-            KeyEvent.KEYCODE_MINUS -> event.isCtrlPressed && animateZoom(bodyWidth / 2f, bodyHeight / 2f, displayPose().zoom / 1.5f)
+            KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS -> zoomChord && animateZoom(bodyWidth / 2f, bodyHeight / 2f, displayPose().zoom * 1.5f)
+            KeyEvent.KEYCODE_MINUS -> zoomChord && animateZoom(bodyWidth / 2f, bodyHeight / 2f, displayPose().zoom / 1.5f)
             KeyEvent.KEYCODE_ESCAPE -> if (selected && !selectionTextOpen) { select(null); true } else false
             else -> false
         }

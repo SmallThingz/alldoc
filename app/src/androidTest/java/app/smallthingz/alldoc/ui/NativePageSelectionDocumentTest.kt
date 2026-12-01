@@ -103,6 +103,12 @@ class NativePageSelectionDocumentTest {
         crossElementCopy(pdf = true)
     }
 
+    /** Real PDF Type3 mapping -> mounted cross-line selection -> restored Android clipboard. */
+    @Test(timeout = 60_000) fun pdfType3UnicodeMappingCopiesAcrossAuthoredLines(): Unit {
+        assumeTrue(PdfBackend.current() != PdfBackend.LEGACY)
+        crossElementCopy(pdf = true, type3Unicode = true)
+    }
+
     @Test(timeout = 90_000) fun pdfZoomedPannedEndHandleCopiesAcrossAuthoredLines(): Unit {
         assumeTrue(PdfBackend.current() != PdfBackend.LEGACY)
         crossElementCopy(pdf = true, zoomedPdfHandle = true)
@@ -165,7 +171,8 @@ class NativePageSelectionDocumentTest {
         val firstEnd: PointF? = null, val boxes: List<TextBox> = emptyList())
 
     private fun crossElementCopy(pdf: Boolean, example: ExampleDocument? = null, savedPdf: SavedPdfFixture? = null,
-        zoomedPdfHandle: Boolean = false) {
+        zoomedPdfHandle: Boolean = false, type3Unicode: Boolean = false) {
+        require(!type3Unicode || pdf && example == null && savedPdf == null && !zoomedPdfHandle)
         require(!zoomedPdfHandle || pdf && example == null && savedPdf == null)
         val bundledWord = example != null && !pdf
         val deadline = SystemClock.elapsedRealtime() + if (zoomedPdfHandle) 70_000 else 40_000
@@ -173,12 +180,13 @@ class NativePageSelectionDocumentTest {
             fixture.store.saveCopySettings(CopySettings(enabled = false))
             val input = if (example == null) {
                 File(fixture.context.root, if (pdf) "authored-lines.pdf" else "authored-paragraphs.docx")
-                    .also { writeCrossElementFixture(it, pdf) }
+                    .also { if (type3Unicode) Type3UnicodePdfFixture.write(it) else writeCrossElementFixture(it, pdf) }
             } else File(fixture.context.filesDir, "examples/${example.name}")
             val hash = example?.sha256 ?: MessageDigest.getInstance("SHA-256").digest(input.readBytes()).toHexString()
             diagnostic("ALLDOC_CROSS_ELEMENT_INPUT format=${example?.extension ?: if (pdf) "pdf" else "docx"} " +
                 "sha256=$hash bytes=${example?.bytes ?: input.length()}")
-            fixture.launch(width = 0)
+            if (type3Unicode) fixture.launch(width = 0, onCreate = { it.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)) })
+            else fixture.launch(width = 0)
             val reader = fixture.reader
             if (example != null) checkSavedPdfPreviewLaunch()
             launchReaderTestActivity().use { scenario ->
@@ -288,7 +296,8 @@ class NativePageSelectionDocumentTest {
                     val range = runBlocking {
                         withTimeout((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1)) {
                             withContext(Dispatchers.Main.immediate) {
-                                if (savedPdf != null) measureSavedPdfPreviewRange(reader, epoch, savedPdf)
+                                if (type3Unicode) measureType3UnicodeRange(reader, epoch)
+                                else if (savedPdf != null) measureSavedPdfPreviewRange(reader, epoch, savedPdf)
                                 else measureCrossElementRange(reader, epoch, pdf, example?.takeIf { bundledWord })
                             }
                         }
@@ -586,6 +595,38 @@ class NativePageSelectionDocumentTest {
         }
         error("${savedPdf.extension} preview range unavailable. backend=${PdfBackend.current()} first=$first anchor=$anchor " +
             "targetY=$targetY probes=$probes")
+    }
+
+    private suspend fun measureType3UnicodeRange(reader: ReaderModel, epoch: Long): CrossElementRange {
+        val authored = Type3UnicodePdfFixture
+        val extracted = requireNotNull(reader.readPageSearchText(0, epoch)) {
+            "Real Type3 PDF backend must expose page text"
+        }
+        // Only PDF line-ending representation is normalized. No NFC, bidi repair, missing
+        // character filtering or backend-derived expected string is permitted.
+        assertTrue(extracted.complete)
+        assertEquals(authored.EXPECTED + "\n" + authored.EXCLUDED,
+            extracted.text.replace("\r\n", "\n").trimEnd('\r', '\n'))
+        val seed = PointF(authored.START_X, authored.START_Y)
+        val target = PointF(authored.STOP_X, authored.STOP_Y)
+        val initial = requireNotNull(reader.selectPageText(0, seed.x, seed.y, seed.x, seed.y, epoch))
+        assertEquals("The actual font-mapped seed must be the authored word", "AllDoc", initial.text)
+        val selected = requireNotNull(reader.selectPageText(0, initial.start.x, seed.y,
+            target.x, target.y, epoch))
+        val accepted = setOf(authored.EXPECTED, authored.EXPECTED.replace("\n", "\r\n"))
+        assertTrue("Exact combining/surrogate/bidi range required, got=${selected.text.quoteForSelectionTrace()}",
+            selected.text in accepted)
+        assertFalse(selected.text.contains(authored.EXCLUDED))
+        assertTrue("Backend selection must span both authored ink bands", selected.boxes.any {
+            it.top < 100f / 840f && it.bottom > 83.2f / 840f
+        } && selected.boxes.any { it.top < 140f / 840f && it.bottom > 123.2f / 840f })
+        val bitmap = requireNotNull(reader.pageImages[0]).bitmap
+        assertInk(bitmap, TextBox(0, 1, 38f / 600f, 85f / 840f, 46f / 600f, 97f / 840f, false))
+        assertInk(bitmap, TextBox(0, 1, 38f / 600f, 125f / 840f, 46f / 600f, 137f / 840f, false))
+        // The existing mounted path must independently drag to this fixed endpoint and Copy
+        // the literal-validated text. It never receives synthetic PageText/selection callbacks.
+        return CrossElementRange(seed, target, selected.text,
+            PointF(initial.end.x, initial.end.y), selected.boxes)
     }
 
     private suspend fun measureCrossElementRange(reader: ReaderModel, epoch: Long, pdf: Boolean,

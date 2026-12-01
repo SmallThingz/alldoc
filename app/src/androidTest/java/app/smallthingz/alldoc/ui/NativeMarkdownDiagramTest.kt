@@ -14,6 +14,9 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Looper
 import android.os.SystemClock
+import android.text.Selection
+import android.text.Spannable
+import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import android.view.KeyEvent
@@ -83,6 +86,7 @@ import kotlin.math.min
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativeSurfacePreset
 import smallthingz.ui.components.NativeText
+import smallthingz.ui.components.NativeGrainPreset
 import smallthingz.ui.alldoc.AllDocAppearance
 import smallthingz.ui.animation.view.ViewColorTransition
 import smallthingz.ui.controls.ControlPalette
@@ -93,6 +97,254 @@ import smallthingz.ui.reverb.ReverbDesign
 
 /** Real offline engines plus bounded owned failure/budget fixtures; no document files or shared state. */
 class NativeMarkdownDiagramTest {
+
+    @Test fun diagramMetadataUsesAppGrainWithDocumentContrastAndCopyableErrors() = readerCase("diagram-metadata-grain") { fixture ->
+        awaitReaderArtworkTexture() // Off Main: idle UI does not qualify the shared async texture.
+        val attempts = AtomicInteger()
+        val diagnostic = "Owned plain error: A -> B\nExpected closing bracket."
+        val value = markdown("mermaid", mermaid()).diagrams().single()
+        lateinit var row: NativeMarkdownDiagramRow
+        lateinit var source: TextView
+        lateinit var canonical: CharSequence
+        lateinit var flat: ControlPalette
+        var previousClip: ClipData? = null
+        var clipboardOwned = false
+        fixture.onMain { activity ->
+            fixture.root.removeView(fixture.view)
+            source = TextView(activity).apply {
+                text = SpannableString(value.source).apply {
+                    setSpan(BackgroundColorSpan(Color.YELLOW), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
+            canonical = source.text
+            row = NativeMarkdownDiagramRow(activity, fixture.scope,
+                HorizontalScrollView(activity).apply { addView(source) }) { _, _, _, _ ->
+                attempts.incrementAndGet()
+                throw IOException(diagnostic)
+            }
+            flat = NativeControlStyle(NativeReaderTheme.palette(activity, AppTheme.DARK)).palette
+                .copy(surfacePreset = NativeGrainPreset(0f, 0f))
+            row.applyAppPalette(flat)
+            fixture.root.addView(row, FrameLayout.LayoutParams(-1, -2))
+            row.bind(344, value, false, false, 1f, Color.BLACK, Color.WHITE, true,
+                ThemeSettings(ReadingMode.ORIGINAL), {}, {})
+        }
+        try {
+            fixture.await("metadata failure settled") {
+                visibleText(row).any { it.text.toString() == "Diagram could not be rendered." } && rowField(row, "job") == null
+            }
+            for (paper in listOf(false, true)) {
+                val foreground = if (paper) Color.WHITE else Color.BLACK
+                val background = if (paper) Color.BLACK else Color.WHITE
+                fixture.onMain {
+                    row.bind(344, value, false, false, 1f, foreground, background, true,
+                        ThemeSettings(ReadingMode.ADAPTIVE, paper = paper), {}, {})
+                    val disclosure = rowField(row, "detailsToggle") as NativeMaterialButtonView
+                    if (disclosure.contentDescription.toString() == "Show diagram error details")
+                        assertTrue(disclosure.performClick())
+                    row.applyAppPalette(flat)
+                }
+                fixture.await("expanded error laid out") {
+                    visibleText(row).any { it.text.toString() == diagnostic && it.width > 0 && it.height > 0 }
+                }
+                lateinit var labels: List<TextView>
+                lateinit var flatPixels: List<IntArray>
+                var revision: Any? = null
+                var renders = 0
+                fixture.onMain {
+                    labels = listOf(rowField(row, "title") as TextView, rowField(row, "status") as TextView,
+                        visibleText(row).single { it.text.toString() == diagnostic })
+                }
+                val expectedInk = ColorUtils.blendARGB(foreground, background, .28f)
+                val inkMotion = NativeText::class.java.getDeclaredField("inkMotion").apply { isAccessible = true }
+                var previousLayout: List<Int>? = null
+                fixture.await("document label ink and layout settled before flat reference") {
+                    val current = if (labels.all { label ->
+                        label.isShown && label.isLaidOut && !label.isLayoutRequested && label.layout != null &&
+                            label.width > 0 && label.height > 0 && label.currentTextColor == expectedInk &&
+                            (inkMotion.get(label) as? ViewColorTransition)?.isInterpolating != true
+                    }) labels.flatMap { listOf(it.left, it.top, it.right, it.bottom, it.layout.height) } else null
+                    val stable = current != null && current == previousLayout
+                    previousLayout = current
+                    stable
+                }
+                fixture.onMain {
+                    flatPixels = labels.map(::diagramMetadataPixels)
+                    revision = rowField(row, "revision")
+                    renders = attempts.get()
+                    assertTrue(labels.last().isTextSelectable)
+                    assertEquals("Plain diagnostic, no authored rich spans", diagnostic, labels.last().text.toString())
+                }
+                for (grain in listOf(.5f, 0f)) {
+                    fixture.onMain { row.applyAppPalette(flat.copy(surfacePreset = NativeGrainPreset(0f, grain))) }
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                    fixture.onMain {
+                        val ink = ColorUtils.blendARGB(foreground, background, .28f)
+                        labels.forEachIndexed { index, label ->
+                            assertEquals("Document contrast is independent of app colors/paper", ink, label.currentTextColor)
+                            val actual = diagramMetadataPixels(label)
+                            val original = flatPixels[index]
+                            if (grain == 0f) assertArrayEquals("Exact flat glyph restoration", original, actual)
+                            else {
+                                val interior = original.indices.filter { original[it] == ink && Color.alpha(original[it]) == 255 }
+                                assertTrue("Glyph-only opaque evidence", interior.size >= 8)
+                                assertTrue("Title/status/error glyph must inherit foreground grain",
+                                    interior.count { actual[it] != original[it] } >= 2)
+                                original.indices.forEach { assertEquals("Coverage must remain unchanged",
+                                    Color.alpha(original[it]), Color.alpha(actual[it])) }
+                            }
+                        }
+                        assertEquals(revision, rowField(row, "revision"))
+                        assertNull(rowField(row, "job"))
+                        assertEquals("App grain must not retry rendering", renders, attempts.get())
+                        assertSame("Authored source and spans remain untouched", canonical, source.text)
+                        assertEquals(1, (source.text as Spanned).getSpans(0, 1, BackgroundColorSpan::class.java).size)
+                    }
+                }
+            }
+            fixture.onMain { activity ->
+                val text = visibleText(row).single { it.text.toString() == diagnostic }
+                val clipboard = activity.getSystemService(ClipboardManager::class.java)
+                previousClip = clipboard.primaryClip
+                check(previousClip?.let { clip -> (0 until clip.itemCount).all {
+                    val item = clip.getItemAt(it); item.text != null && item.uri == null && item.intent == null
+                } } != false) { "Fixture requires a restorable plain-text clipboard" }
+                assertTrue(text.requestFocusFromTouch())
+                Selection.setSelection(text.text as Spannable, 0, diagnostic.length)
+                row.applyAppPalette(flat.copy(surfacePreset = NativeGrainPreset(0f, .5f)))
+                assertEquals(0, text.selectionStart)
+                assertEquals(diagnostic.length, text.selectionEnd)
+                clipboardOwned = true
+                assertTrue(text.onTextContextMenuItem(android.R.id.copy))
+                assertEquals(diagnostic, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+                row.setActive(false)
+                assertFalse(text.isEnabled)
+                assertFalse(text.isFocused)
+                assertSame(canonical, source.text)
+            }
+        } finally { fixture.cleanup { activity ->
+            row.release(); fixture.root.removeView(row)
+            if (clipboardOwned) {
+                val clipboard = activity.getSystemService(ClipboardManager::class.java)
+                val clip = clipboard.primaryClip
+                if (clip?.itemCount == 1 && clip.getItemAt(0).let {
+                    it.uri == null && it.intent == null && it.text?.toString() == diagnostic
+                }) previousClip?.let(clipboard::setPrimaryClip) ?: clipboard.clearPrimaryClip()
+            }
+        } }
+    }
+
+    @Test fun authoredDiagramDescriptionStaysFlatSelectedAndSourcePairedAcrossAppGrain() = readerCase("diagram-description-no-control-grain") { fixture ->
+        awaitReaderArtworkTexture() // Off Main: idle UI does not qualify the shared async texture.
+        val value = markdown("mermaid", mermaid()).diagrams().single()
+        val prose = "Authored description: North connects to South."
+        val graphic = DiagramGraphic("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#ff0000\"/></svg>",
+            16f, 16f, DiagramTextDescription.Available(prose))
+        val renders = AtomicInteger()
+        lateinit var row: NativeMarkdownDiagramRow
+        lateinit var flat: ControlPalette
+        var previousClip: ClipData? = null
+        var clipboardOwned = false
+        fixture.onMain { activity ->
+            fixture.root.removeView(fixture.view)
+            row = NativeMarkdownDiagramRow(activity, fixture.scope,
+                HorizontalScrollView(activity).apply { addView(TextView(activity).apply { text = value.source }) }) { _, _, _, signal ->
+                signal.throwIfCanceled(); renders.incrementAndGet(); graphic
+            }
+            flat = NativeControlStyle(NativeReaderTheme.palette(activity, AppTheme.LIGHT)).palette
+                .copy(surfacePreset = NativeGrainPreset(0f, 0f))
+            row.applyAppPalette(flat)
+            fixture.root.addView(row, FrameLayout.LayoutParams(-1, -2))
+            row.bind(345, value, false, false, 1f, Color.WHITE, Color.BLACK, true,
+                ThemeSettings(ReadingMode.ADAPTIVE, paper = true), {}, {})
+        }
+        try {
+            fixture.await("owned description image") { visibleBitmap(row) != null && rowField(row, "job") == null }
+            fixture.onMain { assertTrue(button(row, "Show diagram description").performClick()) }
+            fixture.await("description laid out") { visibleText(row).any { it.text.toString() == prose && it.height > 0 } }
+            val imageBefore = fixture.imagePixels(row)
+            lateinit var description: TextView
+            lateinit var pixels: IntArray
+            lateinit var textIdentity: CharSequence
+            lateinit var image: Bitmap
+            var revision: Any? = null
+            var count = 0
+            fixture.onMain {
+                description = visibleText(row).single { it.text.toString() == prose }
+                assertTrue(description is NativeText)
+                assertTrue(description.isTextSelectable)
+            }
+            val expectedInk = ColorUtils.blendARGB(Color.WHITE, Color.BLACK, .28f)
+            val inkMotion = NativeText::class.java.getDeclaredField("inkMotion").apply { isAccessible = true }
+            var previousLayout: List<Int>? = null
+            fixture.await("authored description ink and layout settled before flat reference") {
+                val current = if (description.isShown && description.isLaidOut && !description.isLayoutRequested &&
+                    description.layout != null && description.width > 0 && description.height > 0 &&
+                    description.currentTextColor == expectedInk &&
+                    (inkMotion.get(description) as? ViewColorTransition)?.isInterpolating != true)
+                    listOf(description.left, description.top, description.right, description.bottom, description.layout.height)
+                else null
+                val stable = current != null && current == previousLayout
+                previousLayout = current
+                stable
+            }
+            fixture.onMain {
+                pixels = diagramMetadataPixels(description)
+                textIdentity = description.text
+                image = requireNotNull(visibleBitmap(row))
+                revision = rowField(row, "revision"); count = renders.get()
+            }
+            for (grain in listOf(.5f, 0f)) {
+                fixture.onMain { row.applyAppPalette(flat.copy(surfacePreset = NativeGrainPreset(0f, grain))) }
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                fixture.onMain {
+                    assertSame(textIdentity, description.text)
+                    assertArrayEquals("Authored description never opts in to UI grain", pixels, diagramMetadataPixels(description))
+                    assertSame(image, visibleBitmap(row))
+                    assertEquals(revision, rowField(row, "revision"))
+                    assertNull(rowField(row, "job")); assertEquals(count, renders.get())
+                }
+                assertArrayEquals("Authored diagram pixels unchanged", imageBefore, fixture.imagePixels(row))
+            }
+            fixture.onMain { activity ->
+                val clipboard = activity.getSystemService(ClipboardManager::class.java)
+                previousClip = clipboard.primaryClip
+                check(previousClip?.let { clip -> (0 until clip.itemCount).all {
+                    val item = clip.getItemAt(it); item.text != null && item.uri == null && item.intent == null
+                } } != false) { "Fixture requires a restorable plain-text clipboard" }
+                assertTrue(description.requestFocusFromTouch())
+                Selection.setSelection(description.text as Spannable, 0, prose.length)
+                row.applyAppPalette(flat.copy(surfacePreset = NativeGrainPreset(0f, .5f)))
+                assertEquals(0, description.selectionStart); assertEquals(prose.length, description.selectionEnd)
+                clipboardOwned = true
+                assertTrue(description.onTextContextMenuItem(android.R.id.copy))
+                assertEquals(prose, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+                assertEquals(prose, description.createAccessibilityNodeInfo().text.toString())
+                assertEquals(View.ACCESSIBILITY_LIVE_REGION_NONE, description.accessibilityLiveRegion)
+                assertTrue(button(row, "Hide diagram description").performClick())
+                assertFalse(description.isFocused); assertEquals(View.GONE, description.visibility)
+            }
+        } finally { fixture.cleanup { activity ->
+            row.release(); fixture.root.removeView(row)
+            if (clipboardOwned) {
+                val clipboard = activity.getSystemService(ClipboardManager::class.java)
+                val clip = clipboard.primaryClip
+                if (clip?.itemCount == 1 && clip.getItemAt(0).let {
+                    it.uri == null && it.intent == null && it.text?.toString() == prose
+                }) previousClip?.let(clipboard::setPrimaryClip) ?: clipboard.clearPrimaryClip()
+            }
+        } }
+    }
+
+    private fun diagramMetadataPixels(view: View): IntArray {
+        check(view.width > 0 && view.height > 0)
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        try {
+            view.draw(Canvas(bitmap))
+            return IntArray(bitmap.width * bitmap.height).also { bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height) }
+        } finally { bitmap.recycle() }
+    }
+
     @Test fun diagramCommandsRetainAppPaintAcrossDocumentAndAdmissionChanges() = readerCase("diagram-command-paint") { fixture ->
         lateinit var row: NativeMarkdownDiagramRow
         lateinit var controls: ControlPalette

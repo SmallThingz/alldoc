@@ -38,6 +38,7 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.floor
 import kotlin.math.sqrt
 import smallthingz.ui.alldoc.AllDocAppearance
+import smallthingz.ui.alldoc.AllDocSelectableLabels
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextRole
 import smallthingz.ui.components.NativeTextStyle
@@ -112,6 +113,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
     private var commandPalette = initialPalette
     private var documentUnderlay: Long? = null
     private var documentBackground = Color.WHITE
+    private var documentForeground = Color.BLACK
     private val title = NativeText(context, initialPalette, NativeTextStyle(14f), NativeTextRole.MUTED).apply {
         maxLines = 2
         minimumHeight = context.readerDp(48)
@@ -129,6 +131,14 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
     private val details = NativeText(context, initialPalette, NativeTextStyle(14f, lineHeightSp = 20f), NativeTextRole.MUTED).apply {
         setPadding(context.readerDp(16), 0, context.readerDp(16), context.readerDp(8))
         setTextIsSelectable(true)
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        visibility = View.GONE
+    }
+    // Errors are copyable UI metadata. Authored descriptions keep the plain details view above.
+    private val errorDetails = AllDocSelectableLabels.create(context, initialPalette, "",
+        NativeTextStyle(14f, lineHeightSp = 20f, fontFamily = "monospace"), NativeTextRole.MUTED).apply {
+        setPadding(context.readerDp(16), 0, context.readerDp(16), context.readerDp(8))
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         visibility = View.GONE
@@ -241,6 +251,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
             marginStart = context.readerDp(16); bottomMargin = context.readerDp(8)
         })
         addView(details, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(errorDetails, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(imageScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(sourceScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         setPadding(0, 0, 0, context.readerDp(8))
@@ -332,6 +343,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
         this.zoom = zoom
         this.settings = nextSettings
         documentBackground = background
+        documentForeground = foreground
         refreshIndicatorGeometry()
         image.setBackgroundColor(DocumentColors.palette(nextSettings).background)
         showingSource = sourceVisible
@@ -349,12 +361,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
         title.text = value.displayName.removeSuffix(" diagram")
         title.contentDescription = value.displayName
         updateImageDescription()
-        val muted = ColorUtils.blendARGB(foreground, background, .28f)
-        val raised = ColorUtils.blendARGB(background, foreground, .07f)
-        val colors = NativeControlStyle(foreground, muted, foreground, background, raised)
-        title.applyPalette(colors.palette)
-        status.applyPalette(colors.palette)
-        details.applyPalette(colors.palette)
+        bindMetadataPaint()
         retry.label.setText(if (math) "Retry math" else "Retry diagram")
         toggle.label.setText(if (sourceVisible) graphicName else "Source")
         bindCommandPaint()
@@ -362,6 +369,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
             else if (sourceVisible) "Show ${graphicName.lowercase()}" else "Show source"
         toggle.tooltipText = toggle.contentDescription
         details.isEnabled = active
+        errorDetails.isEnabled = active
         if (sourceVisible || !active) retireDetailsInput()
         // Source/Appearance retain only bounded SVGs. A separately admitted pause may
         // keep this row's completed presentation; neither permission keeps pending work.
@@ -385,6 +393,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
             return
         }
         commandPalette = palette
+        bindMetadataPaint()
         refreshIndicatorGeometry()
         bindRetryOutline()
         bindCommandPaint()
@@ -409,6 +418,20 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
     private fun bindRetryOutline() {
         val outline = ControlStyle(context, commandPalette).shape(Color.TRANSPARENT, 12, commandPalette.outline)
         retry.foreground = AllDocAppearance.foregroundIcon(retry, outline, commandPalette)
+    }
+
+    /** Metadata keeps document contrast; only UI labels inherit app foreground grain. */
+    private fun bindMetadataPaint() {
+        val muted = ColorUtils.blendARGB(documentForeground, documentBackground, .28f)
+        val raised = ColorUtils.blendARGB(documentBackground, documentForeground, .07f)
+        val document = NativeControlStyle(documentForeground, muted, documentForeground,
+            documentBackground, raised)
+        val metadata = document.copy(basePalette = commandPalette).palette
+        title.applyPalette(metadata)
+        status.applyPalette(metadata)
+        errorDetails.applyPalette(metadata)
+        // Description is authored document prose, not an opted-in UI label.
+        details.applyPalette(document.palette)
     }
 
     private fun bindCommandPaint() {
@@ -442,6 +465,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
         retainPresentationWhileInactive = presentation
         bindCommandPaint()
         details.isEnabled = value
+        errorDetails.isEnabled = value
         if (!value) { retireActionInput(); retireDetailsInput() }
         if (!value) retire(DiagramRowLifecycleTrace.Event.SET_INACTIVE, keepGraphic = retain,
             keepPresentation = presentation, requestedPresentation = retainCompletedPresentation) else {
@@ -469,7 +493,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
     }
 
     fun ownsControlAt(x: Float, y: Float): Boolean =
-        hit(toggle, x, y) || hit(retry, x, y) || hit(detailsToggle, x, y) || hit(details, x, y) ||
+        hit(toggle, x, y) || hit(retry, x, y) || hit(detailsToggle, x, y) || hit(details, x, y) || hit(errorDetails, x, y) ||
             (image.hasLabelSelection && hit(imageScroll, x, y) && hit(image, x, y))
 
     fun dismissLabelOutside(x: Float, y: Float) {
@@ -558,16 +582,17 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
     }
 
     private fun showDetails(content: DiagramDetails) {
+        val description = content.kind == DetailsKind.DESCRIPTION
+        val detailView = if (description) details else errorDetails
         if (detailsContent != content) {
             resetDetails()
             detailsContent = content
             // Parser caret markers use character columns; descriptions remain prose.
-            details.applyStyle(NativeTextStyle(14f, lineHeightSp = 20f,
-                fontFamily = if (content.kind == DetailsKind.ERROR) "monospace" else "sans-serif"))
+            detailView.applyStyle(NativeTextStyle(14f, lineHeightSp = 20f,
+                fontFamily = if (description) "sans-serif" else "monospace"))
             // Full text is selectable; only the concise rendering status is a live region.
-            details.text = content.text
+            detailView.text = content.text
         }
-        val description = content.kind == DetailsKind.DESCRIPTION
         detailsToggle.label.setText(if (description) {
             if (detailsExpanded) "Hide description" else "Description"
         } else if (detailsExpanded) "Hide details" else "Details")
@@ -579,9 +604,9 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
         detailsToggle.tooltipText = detailsToggle.contentDescription
         ViewCompat.setStateDescription(detailsToggle, if (detailsExpanded) "Expanded" else "Collapsed")
         detailsToggle.visibility = View.VISIBLE
-        details.importantForAccessibility = if (detailsExpanded) View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        detailView.importantForAccessibility = if (detailsExpanded) View.IMPORTANT_FOR_ACCESSIBILITY_YES
             else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        details.visibility = if (detailsExpanded) View.VISIBLE else View.GONE
+        detailView.visibility = if (detailsExpanded) View.VISIBLE else View.GONE
     }
 
     private fun retireActionInput() {
@@ -595,6 +620,9 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
         details.cancelPendingInputEvents()
         details.isPressed = false
         details.clearFocus()
+        errorDetails.cancelPendingInputEvents()
+        errorDetails.isPressed = false
+        errorDetails.clearFocus()
     }
 
     private fun hideDetails() {
@@ -602,6 +630,8 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
         detailsToggle.visibility = View.GONE
         details.visibility = View.GONE
         details.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        errorDetails.visibility = View.GONE
+        errorDetails.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
     private fun resetDetails() {
@@ -610,6 +640,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
         detailsContent = null
         detailsExpanded = false
         details.text = ""
+        errorDetails.text = ""
     }
 
     private fun schedule() {

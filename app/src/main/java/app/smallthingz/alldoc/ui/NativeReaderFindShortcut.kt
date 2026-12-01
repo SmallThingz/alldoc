@@ -51,7 +51,7 @@ internal class NativeReaderFindShortcut(
             return owned
         }
         if (event.action != KeyEvent.ACTION_DOWN || !event.hasModifiers(KeyEvent.META_CTRL_ON)) return false
-        if (!pressed || event.repeatCount == 0) onFind()
+        if (event.repeatCount == 0) onFind()
         pressed = true
         return true
     }

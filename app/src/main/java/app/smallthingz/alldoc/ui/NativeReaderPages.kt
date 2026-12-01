@@ -3559,11 +3559,38 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             return true
         }
 
-        private fun matchesDiagramPlacement(value: NativeReaderPagesState, previous: DiagramPlacement) =
+        private fun matchesDiagramPlacement(value: NativeReaderPagesState, previous: AppearanceDiagramDraw) =
             previous.identity == value.identity && previous.revision == value.positionRevision && previous.page == index &&
                 previous.viewport == pose && previous.x == diagramLocation[0] && previous.y == diagramLocation[1] &&
                 previous.width == width && previous.height == height && previous.density == resources.displayMetrics.density &&
                 previous.leading == value.leadingInset && previous.trailing == value.trailingInset && previous.visible == diagramVisible
+
+        private fun rememberAppearanceDiagramDraw(value: NativeReaderPagesState, bitmap: android.graphics.Bitmap,
+            geometry: NativePageGeometry) {
+            val previous = appearanceDiagramDraw
+            val sameBitmap = previous?.bitmap?.get() === bitmap
+            if (previous != null && sameBitmap && previous.geometry == geometry &&
+                previous.paper == value.paper && matchesDiagramPlacement(value, previous)) return
+
+            val draw = previous ?: AppearanceDiagramDraw(java.lang.ref.WeakReference(bitmap), geometry, pose, value.paper)
+            if (previous != null && !sameBitmap) draw.bitmap = java.lang.ref.WeakReference(bitmap)
+            draw.geometry = geometry
+            draw.paper = value.paper
+            draw.identity = value.identity
+            draw.revision = value.positionRevision
+            draw.page = index
+            draw.viewport = pose
+            draw.x = diagramLocation[0]
+            draw.y = diagramLocation[1]
+            draw.width = width
+            draw.height = height
+            draw.density = resources.displayMetrics.density
+            draw.leading = value.leadingInset
+            draw.trailing = value.trailingInset
+            // Placement checks overwrite diagramVisible, including during fallback.
+            draw.visible.set(diagramVisible)
+            appearanceDiagramDraw = draw
+        }
 
         fun geometry(): NativePageGeometry? {
             val value = state ?: return null
@@ -3719,7 +3746,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                     !value.active && index !in value.failedPages && bitmap != null &&
                     !bitmap.isRecycled && previous != null && previous.bitmap.get() === bitmap &&
                     previous.geometry.fullHeight == (value.aspects[index] ?: 1.4142135f) &&
-                    measureDiagramPlacement() && matchesDiagramPlacement(value, previous.placement)) {
+                    measureDiagramPlacement() && matchesDiagramPlacement(value, previous)) {
                     // The uncropped aspect and every placement input still match the saved draw.
                     drawBase(canvas, value.horizontal, previous.paper, bitmap, previous.geometry)
                     canvas.restore()
@@ -3738,14 +3765,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             drawBase(canvas, value.horizontal, value.paper, bitmap, geometry)
             if (value.standaloneDiagram && value.horizontal && value.count == 1 && index == 0 &&
                 rendered.crop == null && rendered.renderedLabels == null && index !in value.details && measureDiagramPlacement()) {
-                val previous = appearanceDiagramDraw
-                if (previous == null || previous.bitmap.get() !== bitmap || previous.geometry != geometry ||
-                    previous.paper != value.paper || !matchesDiagramPlacement(value, previous.placement)) {
-                    val placement = DiagramPlacement(value.identity, value.positionRevision, index, pose,
-                        diagramLocation[0], diagramLocation[1], width, height, resources.displayMetrics.density,
-                        value.leadingInset, value.trailingInset, Rect(diagramVisible))
-                    appearanceDiagramDraw = AppearanceDiagramDraw(java.lang.ref.WeakReference(bitmap), geometry, placement, value.paper)
-                }
+                rememberAppearanceDiagramDraw(value, bitmap, geometry)
             } else clearAppearanceDiagramDraw()
             val source = geometry.source
             value.details[index]?.let { detail ->
@@ -3813,12 +3833,20 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         }
     }
 
-    private data class DiagramPlacement(val identity: Long, val revision: Long, val page: Int, val viewport: ViewportState,
-        val x: Int, val y: Int, val width: Int, val height: Int, val density: Float,
-        val leading: Int, val trailing: Int, val visible: Rect)
-
-    private data class AppearanceDiagramDraw(val bitmap: java.lang.ref.WeakReference<android.graphics.Bitmap>,
-        val geometry: NativePageGeometry, val placement: DiagramPlacement, val paper: Int)
+    private class AppearanceDiagramDraw(var bitmap: java.lang.ref.WeakReference<android.graphics.Bitmap>,
+        var geometry: NativePageGeometry, var viewport: ViewportState, var paper: Int) {
+        var identity = 0L
+        var revision = 0L
+        var page = 0
+        var x = 0
+        var y = 0
+        var width = 0
+        var height = 0
+        var density = 0f
+        var leading = 0
+        var trailing = 0
+        val visible = Rect()
+    }
 
     // Debug-only, bounded scalar snapshots. No bitmap, document, session or view is retained.
     // Two slots keep the previous completed CPU draw intact if a later draw exits early or fails.

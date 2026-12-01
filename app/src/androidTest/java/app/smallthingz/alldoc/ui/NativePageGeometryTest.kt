@@ -1,5 +1,6 @@
 package app.smallthingz.alldoc.ui
 
+import android.content.res.Configuration
 import android.graphics.RectF
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -10,6 +11,8 @@ import android.os.Handler
 import android.os.Looper
 import android.graphics.Rect
 import android.view.PixelCopy
+import android.view.View
+import android.widget.FrameLayout
 import androidx.test.core.app.ActivityScenario
 import app.smallthingz.alldoc.ReaderTestActivity
 import app.smallthingz.alldoc.state.ViewportState
@@ -28,25 +31,11 @@ class NativePageGeometryTest {
         try {
             launchReaderTestActivity().use { scenario ->
                 lateinit var pages: NativeReaderPages
-                val callbacks = NativeReaderPagesCallbacks(
-                    allowed = { true }, visiblePages = { _, _ -> }, position = { _, _, _ -> },
-                    viewport = { _, _ -> }, gestureEnd = {}, zoomAnimation = { _, _ -> },
-                    currentPage = { _, _ -> }, navigationSettled = {}, scrollDirection = { _, _ -> },
-                    tap = {}, revealControls = { false }, retryPage = { _, _ -> }, readText = null,
-                    requestPageText = { _, _ -> }, selectPageText = null, visibleRegions = { _, _ -> },
-                )
-                val ready = NativeReaderPagesState(
-                    identity = 1, count = 1, page = 0, fraction = 0f, viewport = ViewportState(), positionRevision = 0,
-                    images = mapOf(0 to ReaderPageImage(bitmap)), aspects = mapOf(0 to 1f),
-                    details = emptyMap(), text = emptyMap(), failedPages = emptySet(), searchHighlight = null,
-                    horizontal = true, active = false, accessiblePageText = false, retainInactiveRegions = false,
-                    paper = Color.GREEN, leadingInset = 0, trailingInset = 0, selectionInsets = ReaderSelectionToolbarInsets(),
-                    standaloneDiagram = true,
-                )
-                val pending = ready.copy(images = emptyMap(), paper = Color.BLUE, appearanceDiagram = WeakReference(bitmap))
+                val ready = appearanceDiagramReady(bitmap)
+                val pending = appearanceDiagramPending(ready)
                 try {
                     scenario.onActivity { activity ->
-                        pages = NativeReaderPages(activity, callbacks)
+                        pages = NativeReaderPages(activity, appearanceDiagramCallbacks())
                         activity.setContentView(pages)
                         pages.bind(ready)
                     }
@@ -66,6 +55,82 @@ class NativePageGeometryTest {
                 } finally { scenario.onActivity { pages.dispose() } }
             }
         } finally { bitmap.recycle() }
+    }
+
+    @Test fun appearanceDiagramDrawTracksLatestPoseAndRetiresReplacedBitmap() {
+        val replacement = diagramRaster(Color.CYAN)
+        try {
+            withMountedAppearanceDiagram { pages, _, ready ->
+                val row = diagramRow(pages)
+                val original = ready.images.getValue(0).bitmap
+                assertDiagramColors(row, "Initial pose", Color.RED, Color.RED)
+                assertSame(original, pages.displayedPageBitmap(0))
+                assertEquals(ready.viewport, pages.displayedPagePose(0))
+
+                val moved = ready.copy(viewport = ready.viewport.copy(centerY = .5625f), paper = Color.YELLOW)
+                pages.bind(moved)
+                assertSame("The new pose must update the same page view", row, diagramRow(pages))
+                assertDiagramColors(row, "Same bitmap at the new pose", Color.RED, Color.YELLOW)
+                assertSame(original, pages.displayedPageBitmap(0))
+                assertEquals(moved.viewport, pages.displayedPagePose(0))
+
+                val pending = appearanceDiagramPending(moved)
+                pages.bind(pending)
+                assertDiagramColors(row, "Fallback uses the new pose and its paper", Color.RED, Color.YELLOW)
+                assertNull(pages.displayedPageBitmap(0))
+                assertNull(pages.displayedPagePose(0))
+
+                pages.bind(pending.copy(viewport = ready.viewport))
+                assertDiagramColors(row, "The old pose cannot use the newer snapshot", Color.BLUE, Color.BLUE)
+                pages.bind(pending)
+                assertDiagramColors(row, "Returning to the new pose cannot revive a rejected snapshot", Color.BLUE, Color.BLUE)
+
+                pages.bind(moved)
+                assertDiagramColors(row, "Original draw reestablishes the snapshot", Color.RED, Color.YELLOW)
+                val replaced = moved.copy(images = mapOf(0 to ReaderPageImage(replacement)))
+                pages.bind(replaced)
+                assertDiagramColors(row, "Replacement raster at the same placement", Color.CYAN, Color.YELLOW)
+                assertSame(replacement, pages.displayedPageBitmap(0))
+                val pendingReplacement = appearanceDiagramPending(replaced)
+                pages.bind(pendingReplacement)
+                assertDiagramColors(row, "Fallback uses the replacement raster", Color.CYAN, Color.YELLOW)
+
+                pages.bind(pending)
+                assertDiagramColors(row, "The still-live old bitmap cannot use the replacement snapshot", Color.BLUE, Color.BLUE)
+                pages.bind(pendingReplacement)
+                assertDiagramColors(row, "The rejected bitmap handoff retires the snapshot", Color.BLUE, Color.BLUE)
+            }
+        } finally { replacement.recycle() }
+    }
+
+    @Test fun appearanceDiagramDrawRejectsAnOlderEqualSizeClipWithoutReviving() {
+        withMountedAppearanceDiagram { pages, host, ready ->
+            val row = diagramRow(pages)
+            val location = IntArray(2).also(row::getLocationInWindow)
+            val size = row.width to row.height
+            val leftClip = Rect(0, 0, row.width - 32, row.height)
+            val rightClip = Rect(32, 0, row.width, row.height)
+            fun clipTo(expected: Rect) {
+                host.clipBounds = Rect(expected).apply { offset(pages.left + row.left, pages.top + row.top) }
+                assertArrayEquals("Clipping alone must preserve window location", location, IntArray(2).also(row::getLocationInWindow))
+                assertEquals("Clipping alone must preserve view size", size, row.width to row.height)
+                val visible = Rect()
+                assertTrue("The clipped page must still be visible", row.getLocalVisibleRect(visible))
+                assertEquals("Only the ancestor clip should change local visible bounds", expected, visible)
+            }
+
+            clipTo(leftClip)
+            assertDiagramColors(row, "Ready under the original clip", Color.RED, Color.RED)
+            clipTo(rightClip)
+            assertDiagramColors(row, "Ready under an equal-sized shifted clip", Color.RED, Color.RED)
+            pages.bind(appearanceDiagramPending(ready))
+            assertDiagramColors(row, "Fallback matches the last drawn clip", Color.RED, Color.RED)
+
+            clipTo(leftClip)
+            assertDiagramColors(row, "The previous clip must not match the saved rectangle", Color.BLUE, Color.BLUE)
+            clipTo(rightClip)
+            assertDiagramColors(row, "Restoring the last clip cannot revive a rejected snapshot", Color.BLUE, Color.BLUE)
+        }
     }
 
     @Test fun rasterResolutionDoesNotMoveCroppedQuarterTurnViewportAtHighZoom() {
@@ -131,6 +196,89 @@ class NativePageGeometryTest {
             lowBitmap.recycle()
             highBitmap.recycle()
         }
+    }
+
+    private fun appearanceDiagramCallbacks() = NativeReaderPagesCallbacks(
+        allowed = { true }, visiblePages = { _, _ -> }, position = { _, _, _ -> },
+        viewport = { _, _ -> }, gestureEnd = {}, zoomAnimation = { _, _ -> },
+        currentPage = { _, _ -> }, navigationSettled = {}, scrollDirection = { _, _ -> },
+        tap = {}, revealControls = { false }, retryPage = { _, _ -> }, readText = null,
+        requestPageText = { _, _ -> }, selectPageText = null, visibleRegions = { _, _ -> },
+    )
+
+    private fun appearanceDiagramReady(bitmap: Bitmap) = NativeReaderPagesState(
+        identity = 1, count = 1, page = 0, fraction = 0f, viewport = ViewportState(), positionRevision = 0,
+        images = mapOf(0 to ReaderPageImage(bitmap)), aspects = mapOf(0 to 1f),
+        details = emptyMap(), text = emptyMap(), failedPages = emptySet(), searchHighlight = null,
+        horizontal = true, active = false, accessiblePageText = false, retainInactiveRegions = false,
+        paper = Color.GREEN, leadingInset = 0, trailingInset = 0, selectionInsets = ReaderSelectionToolbarInsets(),
+        standaloneDiagram = true,
+    )
+
+    private fun appearanceDiagramPending(ready: NativeReaderPagesState) = ready.copy(
+        images = emptyMap(), paper = Color.BLUE, appearanceDiagram = WeakReference(ready.images.getValue(0).bitmap),
+    )
+
+    private fun diagramRaster(ink: Int) = Bitmap.createBitmap(80, 240, Bitmap.Config.ARGB_8888).apply {
+        Canvas(this).drawRect(0f, 0f, 80f, 120f, Paint().apply { color = ink })
+    }
+
+    private fun withMountedAppearanceDiagram(
+        exercise: (NativeReaderPages, FrameLayout, NativeReaderPagesState) -> Unit,
+    ) {
+        val source = diagramRaster(Color.RED)
+        val ready = appearanceDiagramReady(source).copy(
+            viewport = ViewportState(zoom = 3f, centerY = .375f), aspects = mapOf(0 to 3f),
+        )
+        try {
+            launchReaderTestActivity().use { scenario ->
+                lateinit var host: FrameLayout
+                lateinit var pages: NativeReaderPages
+                scenario.onActivity { activity ->
+                    val pixelContext = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply {
+                        densityDpi = 160
+                        fontScale = 1f
+                    })
+                    host = FrameLayout(activity)
+                    pages = NativeReaderPages(pixelContext, appearanceDiagramCallbacks())
+                    host.addView(pages, FrameLayout.LayoutParams(240, 240))
+                    activity.setContentView(host)
+                    pages.bind(ready)
+                }
+                try {
+                    val deadline = SystemClock.uptimeMillis() + 5_000L
+                    while (true) {
+                        var exercised = false
+                        scenario.onActivity {
+                            val row = pages.layoutManager?.findViewByPosition(0)
+                            if (row != null && row.isAttachedToWindow && row.width == 240 && row.height == 240 &&
+                                !row.isLayoutRequested && !pages.isLayoutRequested && !pages.hasPendingAdapterUpdates() &&
+                                row.getLocalVisibleRect(Rect())) {
+                                // Draw and rebind in one UI turn so traversal cannot record an intervening ready frame.
+                                exercise(pages, host, ready)
+                                exercised = true
+                            }
+                        }
+                        if (exercised) break
+                        assertTrue("The diagram page did not settle", SystemClock.uptimeMillis() < deadline)
+                        SystemClock.sleep(16)
+                    }
+                } finally { scenario.onActivity { pages.dispose() } }
+            }
+        } finally { source.recycle() }
+    }
+
+    private fun diagramRow(pages: NativeReaderPages): View = requireNotNull(pages.layoutManager?.findViewByPosition(0))
+
+    private fun assertDiagramColors(row: View, phase: String, upper: Int, lower: Int) {
+        val raster = Bitmap.createBitmap(row.width, row.height, Bitmap.Config.ARGB_8888)
+        try {
+            row.invalidate()
+            row.draw(Canvas(raster))
+            // Both probes are inside either ancestor clip and away from centered placeholder text.
+            assertEquals("$phase, upper probe", upper, raster.getPixel(row.width / 2, row.height / 2 - 56))
+            assertEquals("$phase, lower probe", lower, raster.getPixel(row.width / 2, row.height / 2 + 56))
+        } finally { raster.recycle() }
     }
 
     private fun awaitColor(scenario: ActivityScenario<ReaderTestActivity>, pages: NativeReaderPages, color: Int,

@@ -373,7 +373,7 @@ internal class NativeReaderPanels(
         }
         next.setOnKeyListener { _, key, event ->
             if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_ESCAPE) {
-                if (event.action == KeyEvent.ACTION_UP && owns(token)) close()
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled && owns(token)) close()
                 true
             } else false
         }

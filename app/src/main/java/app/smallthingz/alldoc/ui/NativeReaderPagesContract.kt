@@ -79,6 +79,7 @@ internal data class NativeReaderPagesState(
     val appearanceDiagram: WeakReference<Bitmap>? = null,
     val canReadDocumentText: Boolean = false,
     val slideGeometryRevisions: Map<Int, Long> = emptyMap(),
+    val normalCutoutReclaimed: Boolean = false,
 ) {
     fun selectionText(index: Int): PageText? {
         images[index]?.renderedLabels?.let { return it }

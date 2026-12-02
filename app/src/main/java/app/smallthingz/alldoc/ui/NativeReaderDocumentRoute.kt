@@ -313,6 +313,7 @@ internal class NativeReaderDocumentRoute(
     private var systemBottom = 0
     private var imeBottom = 0
     private var hiddenReadingTop = 0
+    private var visibleCaptionTop = 0
     private var cutoutBottom = 0
     private var presentationSafeTop = 0
     private var shortcut: NativeReaderFindShortcut? = null
@@ -518,7 +519,8 @@ internal class NativeReaderDocumentRoute(
             pages.updatePresentationWindowInsets(insets)
             val safe = readerSafeInsets(insets)
             val cutout = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.displayCutout())
-            val hiddenTop = maxOf(cutout.top, insets.getInsets(WindowInsetsCompat.Type.captionBar()).top)
+            val captionTop = insets.getInsets(WindowInsetsCompat.Type.captionBar()).top
+            val hiddenTop = maxOf(cutout.top, captionTop)
             // Present fits against the same top obstructions the header clears, including
             // desktop caption bars. Bar visibility must not change the fitted page size.
             val stableTop = insets.getInsetsIgnoringVisibility(
@@ -527,10 +529,11 @@ internal class NativeReaderDocumentRoute(
             val bottom = maxOf(safe.bottom, ime)
             if (safeLeft != safe.left || safeTop != safe.top || safeRight != safe.right || safeBottom != bottom ||
                 systemBottom != safe.bottom || imeBottom != ime || hiddenReadingTop != hiddenTop ||
-                cutoutBottom != cutout.bottom || presentationSafeTop != stableTop) {
+                visibleCaptionTop != captionTop || cutoutBottom != cutout.bottom || presentationSafeTop != stableTop) {
                 safeLeft = safe.left; safeTop = safe.top; safeRight = safe.right; safeBottom = bottom
                 systemBottom = safe.bottom; imeBottom = ime
-                hiddenReadingTop = hiddenTop; cutoutBottom = cutout.bottom; presentationSafeTop = stableTop
+                hiddenReadingTop = hiddenTop; visibleCaptionTop = captionTop
+                cutoutBottom = cutout.bottom; presentationSafeTop = stableTop
                 root.post { render() }
             }
             insets
@@ -925,6 +928,11 @@ internal class NativeReaderDocumentRoute(
             chromeHidden -> hiddenReadingTop
             else -> safeTop + leading
         }
+        // Only the live, unoccluded Normal page route reclaims cutout height. A window
+        // caption is still occupied UI. Controls keep the independently delivered safe insets.
+        val reclaimNormalCutout = chromeHidden && !showNotes && !model.horizontalPages &&
+            chosen === pages && destination === pages && hiddenReadingTop > visibleCaptionTop
+        val pageReadingTop = if (reclaimNormalCutout) visibleCaptionTop else readingTop
         val documentBottomInset = when {
             showNotes && !landscape -> 0
             chromeHidden -> maxOf(cutoutBottom, imeBottom)
@@ -958,7 +966,7 @@ internal class NativeReaderDocumentRoute(
         updateTextRunway(id, readingTop, documentBottomInset, input && chosen === textContainer && !searching)
         if (input && chosen === pages && destination === pages && !searching &&
             lastPages?.let { it.identity == id && it.horizontal == model.horizontalPages &&
-                (it.leadingInset != readingTop || it.trailingInset != pageBottomInset) } == true) {
+                (it.leadingInset != pageReadingTop || it.trailingInset != pageBottomInset) } == true) {
             pages.preserveTerminalPageForNotesResize(id)
         }
         // The upper strip exposes live sheet paper and canvas gestures. Keep headings,
@@ -975,14 +983,15 @@ internal class NativeReaderDocumentRoute(
         val nextPages = if (info != null) NativeReaderPagesState(id, info.pageCount, model.anchorPage, model.pageFraction,
             model.viewport, model.pagePositionRevision, model.pageImages, model.pageAspects, model.pageDetails,
             model.pageText, model.failedPages, highlight, model.horizontalPages,
-            input && chosen === pages, info.supportsPageText, retainPageDetails, palette.background, readingTop, pageBottomInset,
+            input && chosen === pages, info.supportsPageText, retainPageDetails, palette.background, pageReadingTop, pageBottomInset,
             documentOverlayInsets, supportsPointSelection = info.supportsPointSelection,
             supportsRenderedLabels = info.supportsRenderedLabels, explicitJump = model.isPageJump,
             restoredReadingPage = model.visibleReadingPage.takeIf { model.authoredSlides },
             standaloneDiagram = model.isStandaloneDiagramPresentation,
             appearanceDiagram = model.appearanceDiagramBitmap(appearanceDiagramOwner),
             slideGeometryRevisions = model.slideGeometryRevisions,
-            canReadDocumentText = textViewAvailable && !model.loading && !model.textMode) else null
+            canReadDocumentText = textViewAvailable && !model.loading && !model.textMode,
+            normalCutoutReclaimed = reclaimNormalCutout) else null
         // Only the live Appearance bind may carry paint-only pixels across a render.
         if (destination === pages && nextPages != null) lastPages =
             if (nextPages.appearanceDiagram == null) nextPages else nextPages.copy(appearanceDiagram = null)

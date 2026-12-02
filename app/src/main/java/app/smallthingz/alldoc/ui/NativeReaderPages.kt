@@ -861,9 +861,10 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             val page = findChildViewUnder(event.x, event.y) as? PageView
             val hadSelection = selection?.selection != null
             selection?.clear()
-            if (!hadSelection && page != null && page.index in value.failedPages && page.index !in value.images)
-                callbacks.retryPage(value.identity, page.index)
-            else if (!hadSelection && !tapRevealed) callbacks.tap(value.identity)
+            if (!hadSelection && page != null && page.index in value.failedPages && page.index !in value.images) {
+                if (!value.normalCutoutReclaimed || event.y >= value.selectionInsets.top)
+                    callbacks.retryPage(value.identity, page.index)
+            } else if (!hadSelection && !tapRevealed) callbacks.tap(value.identity)
             tapRevealed = false
             return true
         }
@@ -3155,33 +3156,41 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             val page = retryIndex
             val value = state
             if (value != null && value.identity == owner && index == page && value.active &&
-                callbacks.allowed(owner) && page in value.failedPages) callbacks.retryPage(owner, page)
+                callbacks.allowed(owner) && page in value.failedPages &&
+                (!value.normalCutoutReclaimed || retryAvailable())) callbacks.retryPage(owner, page)
         }
         init {
             setWillNotDraw(false)
             addView(retry, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }
         fun positionRetry() {
-            // A property write on a GONE child without a display list can invalidate the
-            // parent's recorded draw. refreshState and onLayout position the visible action.
-            if (retry.visibility != VISIBLE) {
+            // A GONE child has no action to position. INVISIBLE Retry still measures so
+            // it can return when its scrolled row has room below the cutout.
+            if (retry.visibility == GONE) {
                 val pending = retryTouch ?: retryHandoff ?: retryStarting
                 if (pending?.page === this) cancelRetryTouch()
                 return
             }
             val margin = 8f * resources.displayMetrics.density
             val viewport = this@NativeReaderPages
-            val insets = state?.selectionInsets
+            val value = state
+            val insets = value?.selectionInsets
+            val controlTop = maxOf(viewport.paddingTop, insets?.top ?: 0, displayTop)
             retry.translationX = nativePageRetryPosition(left, width,
                 max(viewport.paddingLeft, insets?.left ?: 0),
                 viewport.width - max(viewport.paddingRight, insets?.right ?: 0),
                 retry.width, margin, alignEnd = true) - retry.left
             retry.translationY = nativePageRetryPosition(top, height,
-                maxOf(viewport.paddingTop, insets?.top ?: 0, displayTop),
-                minOf(viewport.height - max(viewport.paddingBottom, insets?.bottom ?: 0), displayBottom),
+                controlTop, minOf(viewport.height - max(viewport.paddingBottom, insets?.bottom ?: 0), displayBottom),
                 retry.height, margin, alignEnd = false) - retry.top
+            val clearsCutout = value?.normalCutoutReclaimed != true || top + retry.y >= controlTop
+            val visibility = if (clearsCutout) VISIBLE else INVISIBLE
+            if (retry.visibility != visibility) {
+                if (!clearsCutout) retry.cancelInput()
+                retry.visibility = visibility
+            }
             val pending = retryTouch ?: retryHandoff ?: retryStarting
-            if (pending?.page === this && pending.bounds != retryBounds()) cancelRetryTouch()
+            if (pending?.page === this && (!clearsCutout || pending.bounds != retryBounds())) cancelRetryTouch()
         }
         fun bindRetry(identity: Long, page: Int) {
             if (retryIdentity != identity || retryIndex != page) {
@@ -3193,7 +3202,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         }
         fun retryHit(x: Float, y: Float): Boolean = retry.visibility == VISIBLE &&
             x >= retry.x && x <= retry.x + retry.width && y >= retry.y && y <= retry.y + retry.height
-        fun retryAvailable() = retry.isEnabled && retry.isShown && retry.isAttachedToWindow
+        fun retryAvailable(): Boolean = retry.isEnabled && retry.isShown && retry.isAttachedToWindow
         fun retryBounds() = RectF(left + retry.x, top + retry.y, left + retry.x + retry.width, top + retry.y + retry.height).apply {
             if (clippedPresentation && !intersect(0f, displayTop.toFloat(), this@NativeReaderPages.width.toFloat(),
                     displayBottom.toFloat())) setEmpty()
@@ -3459,7 +3468,8 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             val value = state ?: return
             applyStyle(if (value.horizontal) presentationPageSurfaceStyle else normalPageSurfaceStyle)
             applyControlPalette()
-            retry.visibility = if (index in value.failedPages) VISIBLE else GONE
+            if (index !in value.failedPages) retry.visibility = GONE
+            else if (retry.visibility == GONE) retry.visibility = VISIBLE
             positionRetry() // Chrome insets can change without changing this page's measured bounds.
             refreshSelectionAccessibility()
             if (!value.accessiblePageText) contentDescription = nativePageRenderDescription(index,
@@ -3687,7 +3697,9 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             val viewportLeft = lowerBand?.left?.toInt() ?: 0
             val viewportRight = lowerBand?.right?.toInt() ?: this@NativeReaderPages.width
             val viewportBottom = lowerBand?.bottom?.toInt() ?: displayBottom
-            if (clippedPresentation && !handleVisible.intersect(viewportLeft - left, displayTop - top,
+            val viewportTop = if (value.normalCutoutReclaimed) maxOf(displayTop, value.selectionInsets.top) else displayTop
+            if ((clippedPresentation || value.normalCutoutReclaimed) &&
+                !handleVisible.intersect(viewportLeft - left, viewportTop - top,
                     viewportRight - left, viewportBottom - top)) {
                 handles.clear()
                 return

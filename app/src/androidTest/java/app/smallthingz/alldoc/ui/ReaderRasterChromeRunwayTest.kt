@@ -13,8 +13,12 @@ import android.view.KeyEvent
 import android.view.PixelCopy
 import android.view.View
 import android.widget.FrameLayout
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
+import androidx.test.filters.SdkSuppress
 import app.smallthingz.alldoc.ReaderTestActivity
 import app.smallthingz.alldoc.engine.DocumentInfo
 import app.smallthingz.alldoc.state.ViewportState
@@ -25,6 +29,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Test
+import smallthingz.ui.components.NativeMaterialButtonView
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -238,6 +243,138 @@ class ReaderRasterChromeRunwayTest {
                         }
                     } finally {
                         scenario.onActivity { collector?.cancel(); route.dispose() }
+                    }
+                }
+            } finally { raster.recycle() }
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 30)
+    fun hiddenNormalPageUsesCaptionRunwayAndKeepsRetryOutsideTheCutout() {
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            fixture.launch(width = 0, onCreate = { it.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)) })
+            val raster = Bitmap.createBitmap(320, 448, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+            fixture.act { model ->
+                set(model, "info", ReaderModel::info, DocumentInfo("Top runway", "application/pdf", "pdf", 1, true, "FIXTURE"))
+                set(model, "readerVisible", ReaderModel::readerVisible, true)
+                set(model, "pageImages", ReaderModel::pageImages, mapOf(0 to ReaderPageImage(raster)))
+                set(model, "pageAspects", ReaderModel::pageAspects, mapOf(0 to 1.4f))
+            }
+            try {
+                launchReaderTestActivity().use { scenario ->
+                    lateinit var route: NativeReaderDocumentRoute
+                    lateinit var pages: NativeReaderPages
+                    lateinit var chrome: NativeDocumentChrome
+                    lateinit var host: FrameLayout
+                    var collector: Job? = null
+                    var routeCreated = false
+                    var cutoutTop = 0
+                    var captionTop = 0
+                    var platformInsets: WindowInsetsCompat? = null
+                    val captionBar = WindowInsetsCompat.Type.captionBar()
+                    val cutout = WindowInsetsCompat.Type.displayCutout()
+                    fun row() = pages.layoutManager?.findViewByPosition(0)
+                    fun retry() = nativeTestViews(pages).filterIsInstance<NativeMaterialButtonView>()
+                        .singleOrNull { nativeTestReaderControlLabel(it, "Retry page 1") }
+                    fun settled() = pages.isShown && !pages.isLayoutRequested && !pages.isComputingLayout &&
+                        !pages.hasPendingAdapterUpdates() && row()?.isLayoutRequested == false
+                    fun awaitHidden(top: Int) = await(scenario, "Hidden Normal page did not honor the delivered caption ($top px)") {
+                        settled() && chrome.visibleOccupiedHeaderHeight == 0 && chrome.visibleOccupiedDockHeight == 0 &&
+                            pages.paddingTop == top && row()?.top == top
+                    }
+                    try {
+                        scenario.onActivity { activity ->
+                            activity.verifyTestDisplay()
+                            cutoutTop = activity.readerDp(42)
+                            captionTop = activity.readerDp(14)
+                            route = NativeReaderDocumentRoute(activity, fixture.reader, {}, {}, {})
+                            routeCreated = true
+                            host = FrameLayout(activity).apply {
+                                addView(route.view, FrameLayout.LayoutParams(activity.readerDp(320), activity.readerDp(520)))
+                            }
+                            ViewCompat.setOnApplyWindowInsetsListener(host) { _, original ->
+                                platformInsets = original
+                                val cutoutInsets = Insets.of(0, cutoutTop, 0, 0)
+                                val captionInsets = Insets.of(0, captionTop, 0, 0)
+                                WindowInsetsCompat.Builder(original)
+                                    .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.NONE)
+                                    .setVisible(WindowInsetsCompat.Type.systemBars(), false)
+                                    .setInsets(cutout, cutoutInsets).setInsetsIgnoringVisibility(cutout, cutoutInsets)
+                                    .setInsets(captionBar, captionInsets).setInsetsIgnoringVisibility(captionBar, captionInsets)
+                                    .setVisible(captionBar, captionTop > 0).build()
+                            }
+                            activity.setContentView(host)
+                            ViewCompat.requestApplyInsets(host)
+                            collector = activity.lifecycleScope.launch { fixture.reader.changes.collect { route.bind(true) } }
+                            route.bind(true)
+                            pages = nativeTestViews(route.view).filterIsInstance<NativeReaderPages>().single()
+                            chrome = nativeTestViews(route.view).filterIsInstance<NativeDocumentChrome>().single()
+                        }
+                        await(scenario, "Shown Normal page and cutout-safe header did not settle") {
+                            platformInsets != null && settled() && pages.displayedPagePose(0) != null &&
+                                pages.paddingTop > cutoutTop && chrome.visibleOccupiedHeaderHeight > 0
+                        }
+                        lateinit var shownRow: Rect
+                        lateinit var geometry: NativePageGeometry
+                        lateinit var pose: ViewportState
+                        var shownPadding = -1
+                        scenario.onActivity {
+                            shownRow = windowBounds(requireNotNull(row()))
+                            shownPadding = pages.paddingTop
+                            geometry = requireNotNull(pages.pageGeometry(0))
+                            pose = requireNotNull(pages.displayedPagePose(0))
+                            chrome.toggleFromDocumentTap(fixture.reader.documentId)
+                        }
+                        awaitHidden(captionTop)
+                        scenario.onActivity { activity ->
+                            assertEquals(geometry, pages.pageGeometry(0))
+                            assertEquals(pose, pages.displayedPagePose(0))
+                            // Both caption heights are smaller than the same cutout. If only the
+                            // max(caption, cutout) is tracked, this second delivery is lost.
+                            captionTop = activity.readerDp(23)
+                            ViewCompat.dispatchApplyWindowInsets(host, requireNotNull(platformInsets))
+                        }
+                        awaitHidden(captionTop)
+                        scenario.onActivity {
+                            assertEquals(geometry, pages.pageGeometry(0))
+                            assertEquals(pose, pages.displayedPagePose(0))
+                            chrome.toggleFromDocumentTap(fixture.reader.documentId)
+                        }
+                        await(scenario, "Showing controls did not restore the original Normal page bounds") {
+                            settled() && chrome.visibleOccupiedHeaderHeight > 0 && pages.paddingTop == shownPadding &&
+                                row()?.let(::windowBounds) == shownRow && pages.displayedPagePose(0) == pose
+                        }
+                        scenario.onActivity {
+                            assertEquals(geometry, pages.pageGeometry(0))
+                            chrome.toggleFromDocumentTap(fixture.reader.documentId)
+                        }
+                        awaitHidden(captionTop)
+                        scenario.onActivity {
+                            set(fixture.reader, "pageImages", ReaderModel::pageImages, emptyMap<Int, ReaderPageImage>())
+                            set(fixture.reader, "failedBasePages", ReaderModel::failedPages, setOf(0))
+                        }
+                        await(scenario, "Retry must fit below the cutout on the reclaimed Normal page") {
+                            settled() && retry()?.let {
+                                it.isShown && it.height > 0 && windowBounds(it).top >= windowBounds(pages).top + cutoutTop
+                            } == true
+                        }
+                        scenario.onActivity { set(fixture.reader, "pageAspects", ReaderModel::pageAspects, mapOf(0 to .02f)) }
+                        await(scenario, "A failed row entirely inside the cutout band must hide Retry") {
+                            settled() && row()?.bottom?.let { it in (captionTop + 1)..cutoutTop } == true &&
+                                retry()?.visibility == View.INVISIBLE
+                        }
+                        scenario.onActivity {
+                            val hiddenRetry = requireNotNull(retry())
+                            hiddenRetry.performClick()
+                            assertTrue("A retired action must not clear the failed page", 0 in fixture.reader.failedPages)
+                            set(fixture.reader, "pageAspects", ReaderModel::pageAspects, mapOf(0 to 1.4f))
+                        }
+                        await(scenario, "Retry must recover when the row has safe space again") {
+                            settled() && retry()?.let { it.isShown && windowBounds(it).top >= windowBounds(pages).top + cutoutTop } == true
+                        }
+                    } finally {
+                        scenario.onActivity { collector?.cancel(); if (routeCreated) route.dispose() }
                     }
                 }
             } finally { raster.recycle() }

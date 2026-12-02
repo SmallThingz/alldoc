@@ -1725,7 +1725,11 @@ class OrdinaryMainActivityFullscreenTest {
     private fun runGeometry(evidence: WindowEvidence?) {
         persistence.runOrdinaryFullscreen { scenario ->
             val file = File(persistence.context.cacheDir, "ordinary-fullscreen.pdf")
-            writeReaderPdf(file, pages = 1)
+            val topInk = listOf(
+                EdgeInk("top-left", RectF(0f, 0f, 300f, 120f), 0xffb04723.toInt()),
+                EdgeInk("top-right", RectF(300f, 0f, 600f, 120f), 0xff167c60.toInt()),
+            )
+            writePresentPdf(file, topInk)
             val sourceHash = sha256(file)
             evidence?.receipt?.put("sourceSha256", sourceHash)
             lateinit var readerOwner: ReaderModel
@@ -1745,10 +1749,14 @@ class OrdinaryMainActivityFullscreenTest {
                 ready
             }
             val (baselineInsets, baselineCutoutMode) = baseline
-            scenario.onActivity { readerOwner.open(Uri.fromFile(file)) }
+            val homeStatusTop = baselineInsets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            scenario.onActivity {
+                readerOwner.setAppearance(ThemeSettings(ReadingMode.ORIGINAL))
+                readerOwner.open(Uri.fromFile(file))
+            }
             assertFullscreen(scenario, "entry")
             val entered = settledReader(scenario, "entry", normalControlsShown = true)
-            evidence?.let { captureReader(scenario, it, "reader-shown", entered, emptyList(), true) }
+            evidence?.let { captureReader(scenario, it, "reader-shown", entered, emptyList(), true, sourceHash) }
 
             // Owned semantic actions exercise the actual Chrome route; no global accessibility or pointer injection.
             for ((label, shown) in listOf("Hide reading controls" to false, "Show reading controls" to true)) {
@@ -1765,8 +1773,16 @@ class OrdinaryMainActivityFullscreenTest {
                         changed.reading.height() > entered.reading.height())
                 }
                 assertFullscreen(scenario, label)
-                evidence?.let {
-                    captureReader(scenario, it, if (shown) "reader-shown-again" else "reader-hidden", changed, probes, shown)
+                if (shown) {
+                    scenario.onActivity { activity ->
+                        assertTrue("The restored Home control stays fully visible", safeControl(activity, "Home"))
+                        val home = screenRect(requireNotNull(control(activity, "Home")))
+                        assertTrue("The restored Home control clears the cutout",
+                            home.top >= changed.decor.top + requireNotNull(changed.normalObstructions).cutoutTop)
+                    }
+                    evidence?.let { captureReader(scenario, it, "reader-shown-again", changed, probes, true, sourceHash) }
+                } else {
+                    captureReader(scenario, evidence, "reader-hidden", changed, probes, false, sourceHash, homeStatusTop, topInk)
                 }
             }
 
@@ -1819,19 +1835,50 @@ class OrdinaryMainActivityFullscreenTest {
             .put("captureStatus", "incomplete_or_failed").put("captures", captures)
     }
 
-    private fun captureReader(scenario: ActivityScenario<MainActivity>, evidence: WindowEvidence, phase: String,
-        expected: Frame, probes: List<FadeProbe>, shown: Boolean) {
-        captureWindow(scenario, evidence, phase) { activity ->
+    private fun captureReader(scenario: ActivityScenario<MainActivity>, evidence: WindowEvidence?, phase: String,
+        expected: Frame, probes: List<FadeProbe>, shown: Boolean, sourceHash: String,
+        homeStatusTop: Int = 0, topInk: List<EdgeInk> = emptyList()) {
+        var topProbe: EdgePatch? = null
+        var matchingPixels = 0
+        val inspectTop: ((Bitmap, Rect) -> Unit)? = if (shown) null else { bitmap, _ ->
+            val probe = requireNotNull(topProbe)
+            val pixels = IntArray(25)
+            bitmap.getPixels(pixels, 0, 5, probe.screen.left - expected.decor.left, probe.screen.top - expected.decor.top, 5, 5)
+            matchingPixels = pixels.count { authoredPixel(it, probe.color) }
+            evidence?.receipt?.put("normalAuthoredTopStrip", JSONObject()
+                .put("boundsOnScreen", probe.screen.toShortString())
+                .put("authoredArgb", Integer.toHexString(probe.color)).put("matchingPixels", matchingPixels)
+                .put("homeStatusTop", homeStatusTop)
+                .put("cutoutTop", requireNotNull(expected.normalObstructions).cutoutTop))
+        }
+        captureWindow(scenario, evidence, phase, inspect = inspectTop) { activity ->
             val current = checkNotNull(frame(activity, normalControlsShown = shown) { error("$phase cannot capture: $it") })
             assertEquals("$phase changed after the settled geometry check", expected, current)
-            assertEquals("$phase changed the admitted fixture source", evidence.receipt.getString("sourceSha256"), current.document)
+            assertEquals("$phase changed the admitted fixture source", sourceHash, current.document)
+            assertEquals(ReadingMode.ORIGINAL, ViewModelProvider(activity)[ReaderModel::class.java].effectiveSettings.mode)
             assertTrue("$phase no longer has the settled chrome transition", probes.all { it.sample(shown).settled })
             assertEquals("$phase actual Home control visibility", shown, control(activity, "Home") != null)
             val obstructions = checkNotNull(current.normalObstructions)
+            if (!shown) {
+                val insets = checkNotNull(ViewCompat.getRootWindowInsets(activity.window.decorView))
+                val cutouts = insets.displayCutout?.boundingRects.orEmpty()
+                // Prefer pixels inside the former cutout-height padding, away from the physical
+                // cutout itself. A probe restricted to the last pixels of the old status strip
+                // could pass even with the old full-width cutout clearance still present.
+                val upperBottom = if (obstructions.cutoutTop > obstructions.captionTop)
+                    minOf(homeStatusTop, obstructions.cutoutTop) else homeStatusTop
+                val strip = Rect(current.area.left, current.area.top + obstructions.captionTop,
+                    current.area.right, current.area.top + upperBottom)
+                topProbe = checkNotNull(topInk.firstNotNullOfOrNull { findEdgePatch(current, it, strip, cutouts) }) {
+                    "No authored Normal page bounds inside the former status strip outside the cutouts: $strip $cutouts"
+                }
+            }
             val configuration = activity.resources.configuration
             windowInsetsEvidence(activity).put("chromeShown", shown)
                 .put("orientation", configuration.orientation).put("fontScale", configuration.fontScale.toDouble())
                 .put("cutoutTop", obstructions.cutoutTop).put("cutoutBottom", obstructions.cutoutBottom)
+                .put("captionTop", obstructions.captionTop)
+                .put("normalAuthoredProbeBounds", topProbe?.screen?.toShortString() ?: JSONObject.NULL)
                 .put("imeBottom", obstructions.imeBottom)
                 .put("areaBoundsOnScreen", current.area.toShortString())
                 .put("readingBoundsOnScreen", current.reading.toShortString())
@@ -1840,6 +1887,7 @@ class OrdinaryMainActivityFullscreenTest {
                 .put("displayedPose", current.displayedPose.toString())
                 .put("page", current.page).put("fraction", current.fraction.toDouble())
         }
+        if (!shown) assertEquals("The reclaimed strip must contain committed authored PDF color", 25, matchingPixels)
     }
 
     private fun windowInsetsEvidence(activity: MainActivity): JSONObject {
@@ -1862,7 +1910,7 @@ class OrdinaryMainActivityFullscreenTest {
     private data class CaptureStamp(val boundsInWindow: Rect, val boundsOnScreen: Rect, val phaseJson: String)
 
     @android.annotation.TargetApi(30) // OrdinaryMainActivityScope admits API 30+.
-    private fun captureWindow(scenario: ActivityScenario<MainActivity>, evidence: WindowEvidence, phase: String,
+    private fun captureWindow(scenario: ActivityScenario<MainActivity>, evidence: WindowEvidence?, phase: String,
         inspect: ((Bitmap, Rect) -> Unit)? = null, state: (MainActivity) -> JSONObject) {
         val deadline = SystemClock.uptimeMillis() + 2_500
         fun remaining() = (deadline - SystemClock.uptimeMillis()).coerceAtLeast(1)
@@ -1956,6 +2004,7 @@ class OrdinaryMainActivityFullscreenTest {
                 assertEquals("$phase state changed during capture", observed, stamp(activity))
             }
             inspect?.invoke(bitmap, bounds)
+            if (evidence == null) return
             val file = File(evidence.directory, "$phase.png")
             check(file.createNewFile())
             val hash = MessageDigest.getInstance("SHA-256")
@@ -1986,7 +2035,7 @@ class OrdinaryMainActivityFullscreenTest {
         assertFalse(editor.externalResultOnly)
     }
 
-    private data class NormalObstructions(val cutoutTop: Int, val cutoutBottom: Int, val imeBottom: Int)
+    private data class NormalObstructions(val cutoutTop: Int, val cutoutBottom: Int, val imeBottom: Int, val captionTop: Int)
 
     private data class Frame(val document: String, val page: Int, val fraction: Float, val viewport: ViewportState,
         val decor: Rect, val area: Rect, val reading: Rect, val pageBounds: Rect, val geometry: NativePageGeometry,
@@ -2061,15 +2110,16 @@ class OrdinaryMainActivityFullscreenTest {
         val obstructions = normalControlsShown?.let { shown ->
             val cutout = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.displayCutout())
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val captionTop = insets.getInsets(WindowInsetsCompat.Type.captionBar()).top
             if (!shown) {
                 // Insets can arrive before the route's posted layout. Wait for matching padding on two draws.
                 val available = area.height() - 1
-                val top = minOf(cutout.top, available)
+                val top = minOf(captionTop, available)
                 val bottom = minOf(maxOf(cutout.bottom, imeBottom), available - top)
                 if (reading.top != area.top + top || reading.bottom != area.bottom - bottom)
-                    return reject("Hidden Normal reading=$reading area=$area cutout=$cutout imeBottom=$imeBottom")
+                    return reject("Hidden Normal reading=$reading area=$area captionTop=$captionTop cutout=$cutout imeBottom=$imeBottom")
             }
-            NormalObstructions(cutout.top, cutout.bottom, imeBottom)
+            NormalObstructions(cutout.top, cutout.bottom, imeBottom, captionTop)
         }
         return Frame(requireNotNull(model.documentHash), page, model.pageFraction, model.viewport.copy(), screenRect(decor),
             area, reading, screenRect(child), geometry.copy(source = RectF(geometry.source)), pose.copy(), checkpoint.copy(),

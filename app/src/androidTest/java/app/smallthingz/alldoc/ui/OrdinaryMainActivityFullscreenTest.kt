@@ -470,14 +470,17 @@ class OrdinaryMainActivityFullscreenTest {
                 val baseline = state(activity).toString()
                 val image = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888)
                 val observer = decor.viewTreeObserver
-                var pending: Runnable? = null
                 var copyIssued = false
                 var observing = true
-                fun invariant() {
+                val attempt = JSONObject().put("commitsObserved", 0).put("copyRequests", 0)
+                evidence.receipt.put("$phase-attempt", attempt)
+                fun invariant(checkState: Boolean = true) {
+                    check(Looper.myLooper() === Looper.getMainLooper())
                     check(observing && SystemClock.uptimeMillis() < deadline)
                     check(activity.window.decorView === decor && decor.windowToken === token &&
                         decor.hasWindowFocus() && decor.isAttachedToWindow && screenRect(decor) == screen)
-                    assertEquals("$phase changed document/pose/insets around a committed frame", baseline, state(activity).toString())
+                    if (checkState) assertEquals("$phase changed document/pose/insets around a committed frame",
+                        baseline, state(activity).toString())
                 }
                 fun draws(): List<FadeSample> = probes.map { it.sample(shown) }.also { samples ->
                     check(samples.size == 3 && samples.all {
@@ -492,57 +495,71 @@ class OrdinaryMainActivityFullscreenTest {
                         .put("drawTimeMillis", checkNotNull(it.lastDraw).timeMillis)
                         .put("running", checkNotNull(it.lastDraw).running)
                 })
-                lateinit var preDraw: ViewTreeObserver.OnPreDrawListener
-                val expire = Runnable { result.completeExceptionally(AssertionError("$phase no genuine committed interior image within deadline")) }
-                preDraw = ViewTreeObserver.OnPreDrawListener {
-                    if (!result.isDone && observing) try {
-                        invariant()
-                        val samples = draws()
-                        if (!copyIssued && pending == null && interior(samples)) {
-                            // These are framework draw observations, NOT a claimed PixelCopy frame ID.
-                            val before = report(samples)
-                            pending = Runnable {
-                                handler.post {
-                                    if (!result.isDone && observing) try {
-                                        invariant()
-                                        val current = draws()
-                                        check(interior(current)) { "$phase faded to an endpoint before the sole copy request" }
-                                        val metadata = JSONObject(baseline).put("controlsTargetShown", shown)
-                                            .put("observedBeforeCommit", before).put("observedAtCopyRequest", report(current))
-                                            .put("copyRequestUptimeMillis", SystemClock.uptimeMillis())
-                                            .put("frameIdentity", "commit precedes request; PixelCopy has no exact frame ID")
-                                        copyIssued = true
-                                        try {
-                                            PixelCopy.request(activity.window, bounds, image, { status ->
-                                                if (status != PixelCopy.SUCCESS) {
-                                                    image.recycle()
-                                                    result.completeExceptionally(AssertionError("$phase PixelCopy=$status"))
-                                                } else if (result.isDone) image.recycle()
-                                                else try {
-                                                    invariant()
-                                                    metadata.put("observedAtCopyCompletion", report(draws()))
-                                                        .put("copyCompletedUptimeMillis", SystemClock.uptimeMillis())
-                                                    if (!result.complete(image to metadata)) image.recycle()
-                                                } catch (caught: Throwable) {
-                                                    image.recycle(); result.completeExceptionally(caught)
-                                                }
-                                            }, handler)
-                                        } catch (caught: Throwable) {
-                                            image.recycle(); result.completeExceptionally(caught)
-                                        }
-                                    } catch (caught: Throwable) { result.completeExceptionally(caught) }
-                                }
-                            }.also(observer::registerFrameCommitCallback)
+                var commitUptime = 0L
+                val sampler = FullscreenCommitSampler<List<FadeSample>>(
+                    register = { observer.registerFrameCommitCallback(it) },
+                    unregister = { if (observer.isAlive) observer.unregisterFrameCommitCallback(it); Unit },
+                    sample = {
+                        if (result.isDone || !observing) null else {
+                            invariant(checkState = false)
+                            commitUptime = SystemClock.uptimeMillis()
+                            val current = draws()
+                            attempt.put("commitsObserved", attempt.getInt("commitsObserved") + 1)
+                                .put("lastCommitUptimeMillis", commitUptime)
+                            if (current.all { it.lastDraw != null }) attempt.put("lastObservedAtCommit", report(current))
+                            current.takeIf(::interior)
                         }
+                    },
+                    request = { committed ->
+                        // Stay in the actual commit callback: neither wait for another traversal
+                        // nor post behind the next animation frame. PixelCopy still has no frame ID.
+                        invariant(checkState = false)
+                        val current = draws()
+                        check(interior(current)) { "$phase lost its interior observation before copy request" }
+                        val metadata = JSONObject(baseline).put("controlsTargetShown", shown)
+                            .put("observedAtCommit", report(committed)).put("observedAtCopyRequest", report(current))
+                            .put("commitCallbackUptimeMillis", commitUptime)
+                            .put("copyRequestUptimeMillis", SystemClock.uptimeMillis())
+                            .put("frameIdentity", "commit precedes request; PixelCopy has no exact frame ID")
+                        copyIssued = true
+                        attempt.put("copyRequests", 1)
+                        try {
+                            PixelCopy.request(activity.window, bounds, image, { status ->
+                                if (status != PixelCopy.SUCCESS) {
+                                    image.recycle()
+                                    result.completeExceptionally(AssertionError("$phase PixelCopy=$status"))
+                                } else if (result.isDone) image.recycle()
+                                else try {
+                                    invariant()
+                                    metadata.put("observedAtCopyCompletion", report(draws()))
+                                        .put("copyCompletedUptimeMillis", SystemClock.uptimeMillis())
+                                    if (!result.complete(image to metadata)) image.recycle()
+                                } catch (caught: Throwable) {
+                                    image.recycle(); result.completeExceptionally(caught)
+                                }
+                            }, handler)
+                        } catch (caught: Throwable) {
+                            image.recycle(); throw caught
+                        }
+                        // Full ownership/pose/inset/environment validation still runs in this
+                        // callback, after submission, and again on completion. Failure rejects
+                        // the capture; an already-requested bitmap stays owned by its callback.
+                        invariant()
+                    },
+                    failed = { result.completeExceptionally(it); Unit },
+                )
+                val expire = Runnable { result.completeExceptionally(AssertionError("$phase no genuine committed interior image within deadline")) }
+                val preDraw = ViewTreeObserver.OnPreDrawListener {
+                    if (!result.isDone && observing) try {
+                        invariant(checkState = false)
+                        sampler.beforeDraw()
                     } catch (caught: Throwable) { result.completeExceptionally(caught) }
                     true
                 }
                 cleanup = {
                     observing = false
-                    if (observer.isAlive) {
-                        observer.removeOnPreDrawListener(preDraw)
-                        pending?.let(observer::unregisterFrameCommitCallback)
-                    }
+                    sampler.close()
+                    if (observer.isAlive) observer.removeOnPreDrawListener(preDraw)
                     handler.removeCallbacks(expire)
                     if (!copyIssued) image.recycle() // Once requested, the PixelCopy callback owns late completion.
                 }
@@ -2779,4 +2796,43 @@ internal fun qualifyMotionBlend(shown: IntArray, hidden: IntArray, middle: IntAr
         "Captured pixels are not a coherent non-endpoint blend: alpha=$alpha rms=$rms close=$close/${eligible.size}"
     }
     return MotionPixelBlend(eligible.size, alpha, rms)
+}
+
+/** Test-only single-copy gate. Observations come from commit delivery, never a previous pre-draw. */
+internal class FullscreenCommitSampler<T : Any>(
+    private val register: (Runnable) -> Unit,
+    private val unregister: (Runnable) -> Unit,
+    private val sample: () -> T?,
+    private val request: (T) -> Unit,
+    private val failed: (Throwable) -> Unit,
+) {
+    private var pending: Runnable? = null
+    private var closed = false
+    private var issued = false
+
+    fun beforeDraw() {
+        if (closed || issued || pending != null) return
+        val callback = Runnable {
+            pending = null
+            if (!closed && !issued) try {
+                sample()?.let {
+                    issued = true // Any request failure is terminal; never retry PixelCopy.
+                    request(it)
+                }
+            } catch (caught: Throwable) {
+                closed = true
+                failed(caught)
+            }
+        }
+        pending = callback
+        try { register(callback) }
+        catch (caught: Throwable) { pending = null; closed = true; throw caught }
+    }
+
+    fun close() {
+        closed = true
+        val callback = pending
+        pending = null
+        if (callback != null) unregister(callback)
+    }
 }

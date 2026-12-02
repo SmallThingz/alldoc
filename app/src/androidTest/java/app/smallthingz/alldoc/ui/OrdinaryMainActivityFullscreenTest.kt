@@ -233,6 +233,346 @@ class OrdinaryMainActivityFullscreenTest {
         }
     }
 
+    @Test
+    @SdkSuppress(minSdkVersion = 30)
+    fun ordinaryPresentChromeMotionRetainsCommittedArtworkAndTerminalReachability() {
+        OrdinaryMainActivityScope.checkAdmission()
+        val nonce = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocEvidenceNonce"))
+        require(nonce.matches(Regex("[0-9a-f]{32}")))
+        val directory = File(instrumentation.targetContext.cacheDir, "ordinary-present-midpixels-$nonce")
+        check(directory.mkdir())
+        val evidence = WindowEvidence(directory, nonce,
+            "ordinaryPresentChromeMotionRetainsCommittedArtworkAndTerminalReachability")
+        evidence.receipt.put("motionScope", "Present chrome hide/show only; not Home navigation or SystemUI animation")
+            .put("motionSmoothnessQualified", false).put("terminalScope", "complete final marker visible at fit; no scroll claim")
+        var failure: Throwable? = null
+        try {
+            persistence.runOrdinaryFullscreen { scenario ->
+                val deadline = SystemClock.uptimeMillis() + 55_000
+                lateinit var home: EdgeHome
+                lateinit var environment: String
+                awaitActivity(scenario, "Ordinary Home did not expose its actual baseline") { activity ->
+                    check(SystemClock.uptimeMillis() < deadline)
+                    assertPrivateOwners(activity)
+                    home = edgeHome(activity) ?: return@awaitActivity false
+                    environment = motionEnvironment(activity)
+                    check(android.animation.ValueAnimator.areAnimatorsEnabled() &&
+                        readCachedAnimatorDurationScale(activity).let { it.isFinite() && it > 0f }) {
+                        "Actual enabled animations required; no setting override or skip qualification"
+                    }
+                    true
+                }
+                val ink = listOf(
+                    EdgeInk("top-left", RectF(0f, 0f, 300f, 420f), 0xffb04723.toInt()),
+                    EdgeInk("top-right", RectF(300f, 0f, 600f, 420f), 0xff167c60.toInt()),
+                    EdgeInk("bottom-left", RectF(0f, 420f, 300f, 840f), 0xff72379a.toInt()),
+                    EdgeInk("bottom-right", RectF(300f, 420f, 600f, 840f), 0xff1857b6.toInt()),
+                    EdgeInk("terminal", RectF(180f, 810f, 420f, 834f), 0xffd020a0.toInt()),
+                )
+                val file = File(persistence.context.cacheDir, "ordinary-present-midpixels.pdf")
+                writePresentPdf(file, ink)
+                val hash = sha256(file)
+                evidence.receipt.put("sourceSha256", hash).put("fixturePageCount", 1)
+                    .put("authoredRects", JSONArray(ink.map {
+                        JSONObject().put("name", it.name).put("source", it.source.toString())
+                            .put("argb", Integer.toHexString(it.color))
+                    }))
+                scenario.onActivity { activity -> ViewModelProvider(activity)[ReaderModel::class.java].open(Uri.fromFile(file)) }
+                motionReady(scenario, deadline, present = false)
+                scenario.onActivity { activity ->
+                    val reader = ViewModelProvider(activity)[ReaderModel::class.java]
+                    reader.setAppearance(ThemeSettings(ReadingMode.ORIGINAL), reader.documentId)
+                }
+                motionReady(scenario, deadline, present = false)
+                chooseReaderView(scenario, "Present")
+                motionReady(scenario, deadline)
+                var entry = emptyList<FadeProbe>()
+                scenario.onActivity { activity ->
+                    if (control(activity, "Home") == null) entry = startChromeTransition(activity, "Show reading controls")
+                }
+                val baseline = motionReady(scenario, deadline, probes = entry, shown = true)
+                assertEquals(hash, baseline.document)
+                assertEquals(0, baseline.page)
+                assertEquals(1f, baseline.displayedPose.zoom, 0f)
+                assertEquals(0, baseline.geometry.rotation)
+                lateinit var header: Rect
+                lateinit var dock: Rect
+                lateinit var cutouts: List<Rect>
+                lateinit var invariantInsets: String
+                scenario.onActivity { activity ->
+                    assertEquals(environment, motionEnvironment(activity))
+                    val bars = chromeSurfaces(activity).map(::screenRect)
+                    dock = checkNotNull(bars.singleOrNull { it.centerY() > baseline.decor.centerY() })
+                    header = checkNotNull(bars.filter { it.bottom <= baseline.decor.centerY() }.maxByOrNull { it.bottom })
+                    cutouts = checkNotNull(ViewCompat.getRootWindowInsets(activity.window.decorView))
+                        .displayCutout?.boundingRects.orEmpty().map { Rect(it) }
+                    invariantInsets = windowInsetsEvidence(activity).toString()
+                    assertTrue(safeControl(activity, "Home") && safeControl(activity, "View and zoom"))
+                }
+                val body = Rect(baseline.decor).apply { top = header.bottom; bottom = dock.top }
+                val terminal = motionInkBounds(baseline, ink.last())
+                check(body.contains(terminal) && baseline.area.contains(terminal) && terminal.width() >= 20 && terminal.height() >= 8) {
+                    "The entire final 810..834/840 artwork must be reachable above the shown dock: $terminal / $body"
+                }
+                check(cutouts.none { Rect.intersects(it, terminal) })
+                val authored = ink.take(4).map { projectEdgePatch(baseline, it, body, cutouts) } +
+                    EdgePatch("terminal", Rect(terminal).apply { inset(3, 3) }, ink.last().color)
+                evidence.receipt.put("frame", baseline.toString()).put("environment", JSONObject(environment))
+                    .put("deliveredInsets", JSONObject(invariantInsets)).put("header", header.toShortString())
+                    .put("dock", dock.toShortString()).put("terminalBounds", terminal.toShortString())
+                    .put("probes", JSONArray(authored.map {
+                        JSONObject().put("name", it.name).put("bounds", it.screen.toShortString())
+                            .put("argb", Integer.toHexString(it.color))
+                    }))
+                fun state(activity: MainActivity): JSONObject {
+                    check(SystemClock.uptimeMillis() < deadline) { "Owned motion work deadline elapsed" }
+                    OrdinaryMainActivityScope.verify(activity)
+                    assertEquals(environment, motionEnvironment(activity))
+                    assertEquals(invariantInsets, windowInsetsEvidence(activity).toString())
+                    val current = checkNotNull(frame(activity, present = true) { error(it) })
+                    assertFramePreserved("Chrome motion", baseline, current)
+                    assertEquals(ReadingMode.ORIGINAL, ViewModelProvider(activity)[ReaderModel::class.java].effectiveSettings.mode)
+                    return JSONObject().put("frame", current.toString()).put("insets", JSONObject(invariantInsets))
+                        .put("environment", JSONObject(environment))
+                }
+                fun endpoint(phase: String, shown: Boolean, probes: List<FadeProbe>) {
+                    assertFramePreserved(phase, baseline, motionReady(scenario, deadline, probes = probes, shown = shown))
+                    captureWindow(scenario, evidence, phase) { activity ->
+                        val stamp = state(activity)
+                        check(probes.all { it.sample(shown).settled })
+                        check(chromeSurfaces(activity).all { it.visibility == if (shown) View.VISIBLE else View.GONE })
+                        if (shown) check(safeControl(activity, "Home") && safeControl(activity, "View and zoom"))
+                        stamp.put("controlsShown", shown)
+                    }
+                }
+                endpoint("shown-before", true, entry)
+                val hide = captureChromeMotion(scenario, evidence, "mid-hide", false, deadline, ::state)
+                endpoint("hidden", false, hide)
+                val show = captureChromeMotion(scenario, evidence, "mid-show", true, deadline, ::state)
+                endpoint("shown-restored", true, show)
+                check(evidence.captures.length() == 5)
+                // Originals are saved before any pixel oracle. Decode one at a time into finite probe arrays.
+                val phases = listOf("shown-before", "mid-hide", "hidden", "mid-show", "shown-restored")
+                val regions = listOf(header, dock) + authored.map { it.screen }
+                val samples = phases.associateWith { phase ->
+                    val image = checkNotNull(android.graphics.BitmapFactory.decodeFile(File(directory, "$phase.png").path))
+                    try {
+                        check(image.width == baseline.decor.width() && image.height == baseline.decor.height())
+                        regions.map { rect -> motionPixels(image, rect, baseline.decor) }
+                    } finally { image.recycle() }
+                }
+                val before = checkNotNull(samples["shown-before"])
+                val hidden = checkNotNull(samples["hidden"])
+                val restored = checkNotNull(samples["shown-restored"])
+                val checks = JSONObject()
+                evidence.receipt.put("pixelChecks", checks)
+                for ((i, patch) in authored.withIndex()) {
+                    val reference = before[i + 2]
+                    check(reference.isNotEmpty() && reference.all { authoredPixel(it, patch.color) }) {
+                        "Actual baseline lacks authored ${patch.name}"
+                    }
+                    for (phase in phases) assertArrayEquals("$phase changed authored ${patch.name}", reference,
+                        checkNotNull(samples[phase])[i + 2])
+                    checks.put(patch.name, reference.size)
+                }
+                for ((i, name) in listOf("header", "dock").withIndex()) {
+                    assertArrayEquals("Shown $name did not restore its pixels", before[i], restored[i])
+                    for (phase in listOf("mid-hide", "mid-show")) {
+                        val blend = qualifyMotionBlend(before[i], hidden[i], checkNotNull(samples[phase])[i], regions[i].width())
+                        checks.put("$phase-$name", JSONObject().put("samples", blend.samples)
+                            .put("fittedShownAlpha", blend.alpha).put("rmsError", blend.rms))
+                    }
+                }
+                assertEquals(hash, sha256(file))
+                evidence.receipt.put("sourceAfterSha256", hash)
+                scenario.onActivity { activity ->
+                    state(activity)
+                    check(checkNotNull(control(activity, "Home")).performClick())
+                }
+                awaitActivity(scenario, "Home insets/rotation did not restore after chrome-only qualification") {
+                    check(SystemClock.uptimeMillis() < deadline)
+                    motionEnvironment(it) == environment && edgeHome(it) == home
+                }
+                evidence.receipt.put("homeRestored", true)
+            }
+            evidence.receipt.put("captureStatus", "captured")
+        } catch (caught: Throwable) {
+            failure = caught
+            evidence.receipt.put("failure", caught.toString())
+            throw caught
+        } finally {
+            try { File(directory, "receipt.json").also { check(it.createNewFile()) }.writeText(evidence.receipt.toString(2)) }
+            catch (writeFailure: Throwable) { failure?.addSuppressed(writeFailure) ?: throw writeFailure }
+        }
+    }
+
+    private fun motionEnvironment(activity: MainActivity): String {
+        val accessibility = checkNotNull(activity.getSystemService(android.view.accessibility.AccessibilityManager::class.java))
+        return JSONObject().put("orientation", activity.resources.configuration.orientation)
+            .put("rotation", checkNotNull(activity.window.decorView.display).rotation)
+            .put("requestedOrientation", activity.requestedOrientation)
+            .put("fontScale", activity.resources.configuration.fontScale.toDouble())
+            .put("animatorScale", readCachedAnimatorDurationScale(activity).toDouble())
+            .put("accessibilityEnabled", accessibility.isEnabled)
+            .put("touchExploration", accessibility.isTouchExplorationEnabled).toString()
+    }
+
+    private fun motionReady(scenario: ActivityScenario<MainActivity>, deadline: Long, present: Boolean = true,
+        probes: List<FadeProbe> = emptyList(), shown: Boolean? = null): Frame {
+        var result: Frame? = null
+        awaitActivity(scenario, "Mounted page or actual fade endpoint did not become ready") { activity ->
+            check(SystemClock.uptimeMillis() < deadline) { "Owned motion work deadline elapsed" }
+            val endpoint = shown == null || chromeSurfaces(activity).all { bar ->
+                val transition = mountedChrome(activity).lastVisibilityTransition(bar)
+                bar.visibility == (if (shown) View.VISIBLE else View.GONE) &&
+                    (transition?.let { it.shown == shown && it.matchesFadeEndpoint(bar.animation) }
+                        ?: (shown && bar.animation == null))
+            }
+            result = frame(activity, present) {}?.takeIf { endpoint && probes.all { it.sample(checkNotNull(shown)).settled } }
+            result != null
+        }
+        return checkNotNull(result)
+    }
+
+    private fun motionInkBounds(frame: Frame, ink: EdgeInk): Rect {
+        val a = frame.geometry.itemAt(ink.source.left / 600f, ink.source.top * frame.geometry.fullHeight / 840f)
+        val b = frame.geometry.itemAt(ink.source.right / 600f, ink.source.bottom * frame.geometry.fullHeight / 840f)
+        return Rect(ceil(a.x).toInt(), ceil(a.y).toInt(), kotlin.math.floor(b.x).toInt(), kotlin.math.floor(b.y).toInt())
+            .apply { offset(frame.pageBounds.left, frame.pageBounds.top) }
+    }
+
+    private fun motionPixels(bitmap: Bitmap, onScreen: Rect, decor: Rect): IntArray {
+        check(!onScreen.isEmpty && decor.contains(onScreen))
+        return IntArray(onScreen.width() * onScreen.height()).also {
+            bitmap.getPixels(it, 0, onScreen.width(), onScreen.left - decor.left, onScreen.top - decor.top,
+                onScreen.width(), onScreen.height())
+        }
+    }
+
+    private fun captureChromeMotion(scenario: ActivityScenario<MainActivity>, evidence: WindowEvidence,
+        phase: String, shown: Boolean, workDeadline: Long, state: (MainActivity) -> JSONObject): List<FadeProbe> {
+        val deadline = minOf(workDeadline, SystemClock.uptimeMillis() + 2_500)
+        val result = CompletableFuture<Pair<Bitmap, JSONObject>>()
+        val handler = Handler(Looper.getMainLooper())
+        var probes = emptyList<FadeProbe>()
+        var cleanup: (() -> Unit)? = null
+        var acquired = false
+        var failure: Throwable? = null
+        try {
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                val token = checkNotNull(decor.windowToken)
+                check(decor.isHardwareAccelerated && decor.hasWindowFocus() && decor.isAttachedToWindow)
+                val where = IntArray(2).also(decor::getLocationInWindow)
+                val bounds = Rect(where[0], where[1], where[0] + decor.width, where[1] + decor.height)
+                check(!bounds.isEmpty && bounds.width().toLong() * bounds.height() <= 16_777_216)
+                val screen = screenRect(decor)
+                val baseline = state(activity).toString()
+                val image = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888)
+                val observer = decor.viewTreeObserver
+                var pending: Runnable? = null
+                var copyIssued = false
+                var observing = true
+                fun invariant() {
+                    check(observing && SystemClock.uptimeMillis() < deadline)
+                    check(activity.window.decorView === decor && decor.windowToken === token &&
+                        decor.hasWindowFocus() && decor.isAttachedToWindow && screenRect(decor) == screen)
+                    assertEquals("$phase changed document/pose/insets around a committed frame", baseline, state(activity).toString())
+                }
+                fun draws(): List<FadeSample> = probes.map { it.sample(shown) }.also { samples ->
+                    check(samples.size == 3 && samples.all {
+                        it.attached && it.retainedTransition && it.targetShown == shown && it.animated
+                    })
+                }
+                fun interior(samples: List<FadeSample>) = samples.all {
+                    it.animationAttached && it.lastDraw?.let { draw -> draw.running && draw.alpha > .1f && draw.alpha < .9f } == true
+                }
+                fun report(samples: List<FadeSample>) = JSONArray(samples.map {
+                    JSONObject().put("bar", it.bar).put("alpha", checkNotNull(it.lastDraw).alpha.toDouble())
+                        .put("drawTimeMillis", checkNotNull(it.lastDraw).timeMillis)
+                        .put("running", checkNotNull(it.lastDraw).running)
+                })
+                lateinit var preDraw: ViewTreeObserver.OnPreDrawListener
+                val expire = Runnable { result.completeExceptionally(AssertionError("$phase no genuine committed interior image within deadline")) }
+                preDraw = ViewTreeObserver.OnPreDrawListener {
+                    if (!result.isDone && observing) try {
+                        invariant()
+                        val samples = draws()
+                        if (!copyIssued && pending == null && interior(samples)) {
+                            // These are framework draw observations, NOT a claimed PixelCopy frame ID.
+                            val before = report(samples)
+                            pending = Runnable {
+                                handler.post {
+                                    if (!result.isDone && observing) try {
+                                        invariant()
+                                        val current = draws()
+                                        check(interior(current)) { "$phase faded to an endpoint before the sole copy request" }
+                                        val metadata = JSONObject(baseline).put("controlsTargetShown", shown)
+                                            .put("observedBeforeCommit", before).put("observedAtCopyRequest", report(current))
+                                            .put("copyRequestUptimeMillis", SystemClock.uptimeMillis())
+                                            .put("frameIdentity", "commit precedes request; PixelCopy has no exact frame ID")
+                                        copyIssued = true
+                                        try {
+                                            PixelCopy.request(activity.window, bounds, image, { status ->
+                                                if (status != PixelCopy.SUCCESS) {
+                                                    image.recycle()
+                                                    result.completeExceptionally(AssertionError("$phase PixelCopy=$status"))
+                                                } else if (result.isDone) image.recycle()
+                                                else try {
+                                                    invariant()
+                                                    metadata.put("observedAtCopyCompletion", report(draws()))
+                                                        .put("copyCompletedUptimeMillis", SystemClock.uptimeMillis())
+                                                    if (!result.complete(image to metadata)) image.recycle()
+                                                } catch (caught: Throwable) {
+                                                    image.recycle(); result.completeExceptionally(caught)
+                                                }
+                                            }, handler)
+                                        } catch (caught: Throwable) {
+                                            image.recycle(); result.completeExceptionally(caught)
+                                        }
+                                    } catch (caught: Throwable) { result.completeExceptionally(caught) }
+                                }
+                            }.also(observer::registerFrameCommitCallback)
+                        }
+                    } catch (caught: Throwable) { result.completeExceptionally(caught) }
+                    true
+                }
+                cleanup = {
+                    observing = false
+                    if (observer.isAlive) {
+                        observer.removeOnPreDrawListener(preDraw)
+                        pending?.let(observer::unregisterFrameCommitCallback)
+                    }
+                    handler.removeCallbacks(expire)
+                    if (!copyIssued) image.recycle() // Once requested, the PixelCopy callback owns late completion.
+                }
+                observer.addOnPreDrawListener(preDraw)
+                handler.postDelayed(expire, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(1))
+                // No invalidation, forced frame, getTransformation, sleep or progress/time override.
+                probes = startChromeTransition(activity, if (shown) "Show reading controls" else "Hide reading controls")
+            }
+            val (image, metadata) = result.get((deadline - SystemClock.uptimeMillis()).coerceAtLeast(1), TimeUnit.MILLISECONDS)
+            acquired = true
+            try {
+                val file = File(evidence.directory, "$phase.png")
+                check(file.createNewFile())
+                file.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                evidence.captures.put(metadata.put("phase", phase).put("png", file.name).put("sha256", sha256(file))
+                    .put("bytes", file.length()).put("width", image.width).put("height", image.height)
+                    .put("method", "Window PixelCopy requested after a natural frame commit; intermediate pixels independently required"))
+            } finally { image.recycle() }
+            return probes
+        } catch (caught: Throwable) { failure = caught; throw caught }
+        finally {
+            if (!acquired) {
+                result.whenComplete { captured, _ -> captured?.first?.recycle() }
+                result.cancel(false)
+            }
+            try { scenario.onActivity { cleanup?.invoke() } }
+            catch (cleanupFailure: Throwable) { failure?.addSuppressed(cleanupFailure) ?: throw cleanupFailure }
+        }
+    }
+
     @Test(timeout = 90_000)
     @SdkSuppress(minSdkVersion = 30)
     fun ordinaryPresentHideReversedDuringDrawRetainsCommittedPageAndWorkingControls() {
@@ -2386,4 +2726,57 @@ internal fun fullscreenFadeTimingReport(animated: Boolean, timing: ReaderChromeF
         .put("lastScale", if (timing.draws > 0) scale(timing.lastScale) else JSONObject.NULL)
         .put("minScale", scale(timing.minScale)).put("maxScale", scale(timing.maxScale)).put("scaleChanges", timing.scaleChanges)
         .put("scope", "Actual getTransformation calls; clocks kept separate. Not compositor presentation; alpha retarget probes excluded.")
+}
+
+/** Pure pixel oracle; the two captured endpoints supply colors, never animation metadata. */
+internal data class MotionPixelBlend(val samples: Int, val alpha: Double, val rms: Double)
+
+internal fun qualifyMotionBlend(shown: IntArray, hidden: IntArray, middle: IntArray, width: Int): MotionPixelBlend {
+    require(width > 0 && shown.isNotEmpty() && shown.size % width == 0 &&
+        shown.size == hidden.size && shown.size == middle.size)
+    val eligible = shown.indices.filter { i ->
+        shown[i] ushr 24 == 255 && hidden[i] ushr 24 == 255 &&
+            (0..16 step 8).any { shift -> abs((shown[i] ushr shift and 255) - (hidden[i] ushr shift and 255)) >= 64 }
+    }
+    check(eligible.size >= 64 && eligible.map { (it % width) * 4 / width }.distinct().size >= 2) {
+        "Insufficient spatially separated endpoint contrast for an actual fade image"
+    }
+    var numerator = 0.0
+    var denominator = 0.0
+    for (i in eligible) {
+        check(middle[i] ushr 24 == 255)
+        for (shift in 0..16 step 8) {
+            val low = (hidden[i] ushr shift and 255).toDouble()
+            val delta = (shown[i] ushr shift and 255) - low
+            numerator += ((middle[i] ushr shift and 255) - low) * delta
+            denominator += delta * delta
+        }
+    }
+    val alpha = numerator / denominator
+    check(alpha.isFinite() && alpha >= 0.12 && alpha <= 0.88) { "Captured image is an endpoint, not a genuine interior fade: $alpha" }
+    var residual = 0.0
+    var fromShown = 0.0
+    var fromHidden = 0.0
+    var close = 0
+    for (i in eligible) {
+        var allChannelsClose = true
+        for (shift in 0..16 step 8) {
+            val a = (shown[i] ushr shift and 255).toDouble()
+            val b = (hidden[i] ushr shift and 255).toDouble()
+            val actual = (middle[i] ushr shift and 255).toDouble()
+            val error = actual - (b + alpha * (a - b))
+            residual += error * error
+            fromShown += (actual - a) * (actual - a)
+            fromHidden += (actual - b) * (actual - b)
+            if (abs(error) > 12.0) allChannelsClose = false
+        }
+        if (allChannelsClose) close++
+    }
+    val channels = eligible.size * 3.0
+    val rms = kotlin.math.sqrt(residual / channels)
+    check(rms <= 8.0 && close * 10 >= eligible.size * 9 &&
+        kotlin.math.sqrt(fromShown / channels) >= 12.0 && kotlin.math.sqrt(fromHidden / channels) >= 12.0) {
+        "Captured pixels are not a coherent non-endpoint blend: alpha=$alpha rms=$rms close=$close/${eligible.size}"
+    }
+    return MotionPixelBlend(eligible.size, alpha, rms)
 }

@@ -76,7 +76,8 @@ fn stock_axis(raw: &str, source: &merman::PreparedSource) -> Option<usize> {
             .any(|p| config.config_path_overrides_typed_default(p))
         || !(2..=8).contains(&model.nodes.len()) || model.edges.len() + 1 != model.nodes.len()
         || !model.class_defs.is_empty() || !model.subgraphs.is_empty()
-        || model.edge_defaults.is_some() || !model.dropped_subgraph_members.is_empty()
+        || model.edge_defaults.as_ref().is_some_and(|d| !d.style.is_empty() || d.interpolate.is_some())
+        || !model.dropped_subgraph_members.is_empty()
         || !model.tooltips.is_empty()
     { return None; }
     for node in &model.nodes {
@@ -157,6 +158,40 @@ mod tests {
         assert!(ReaderPaperRequest::from_json(&" ".repeat(257)).is_none());
         assert!(!ReaderPaperRequest { paper:[128;3], ink:[128;3] }.usable());
     }
+    #[test]
+    fn real_start_review_fixture_accepts_parser_owned_empty_edge_defaults() {
+        // Exact source from the failed Android native-contract assertion. The parser
+        // always publishes Some(defaults); its empty container is not authored paint.
+        let raw = "flowchart LR\nA[Start] --> B[Review]\n";
+        let source = prepared(raw);
+        let defaults = source.flowchart_model().unwrap().edge_defaults.as_ref().unwrap();
+        assert!(defaults.style.is_empty());
+        assert!(defaults.interpolate.is_none());
+        assert_eq!(stock_axis(raw, &source), Some(0));
+    }
+
+    #[test]
+    fn authored_default_edge_style_still_declines_even_when_equal_to_stock() {
+        for style in ["stroke:#333", "stroke:#20d060"] {
+            let raw = format!("flowchart LR\nA[Start] --> B[Review]\nlinkStyle default {style}\n");
+            let source = prepared(&raw);
+            let defaults = source.flowchart_model().unwrap().edge_defaults.as_ref().unwrap();
+            assert!(defaults.style.iter().any(|item| item == style));
+            assert!(defaults.interpolate.is_none());
+            assert_eq!(stock_axis(&raw, &source), None, "{style}");
+        }
+    }
+
+    #[test]
+    fn authored_default_edge_interpolation_still_declines_without_paint_style() {
+        let raw = "flowchart LR\nA[Start] --> B[Review]\nlinkStyle default interpolate basis\n";
+        let source = prepared(raw);
+        let defaults = source.flowchart_model().unwrap().edge_defaults.as_ref().unwrap();
+        assert!(defaults.style.is_empty());
+        assert_eq!(defaults.interpolate.as_deref(), Some("basis"));
+        assert_eq!(stock_axis(raw, &source), None);
+    }
+
     #[test]
     fn typed_author_paints_remain_authored_even_when_they_equal_stock_rgb() {
         let stock = "flowchart LR\nA[Owned] --> B[Owned]\n";

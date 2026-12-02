@@ -4042,13 +4042,15 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     private fun sheetFringe(request: SheetViewport, spare: Long, demand: SheetDemandPlan?): List<WorksheetTile> {
         val geometry = sheetGeometry?.takeIf { it.sheet.index == request.sheet } ?: return emptyList()
-        val cached = sheetTiles.entries.filter { (key, raster) ->
-            val right = kotlin.math.ceil(geometry.sheet.width * key.scale).toLong()
-            val bottom = kotlin.math.ceil(geometry.sheet.height * key.scale).toLong()
-            key.sheet == request.sheet && key.scale == request.scale &&
-                raster.viewport.width.toLong() == minOf(WORKSHEET_TILE_EDGE.toLong(), right - key.gridX * WORKSHEET_TILE_EDGE) &&
-                raster.viewport.height.toLong() == minOf(WORKSHEET_TILE_EDGE.toLong(), bottom - key.gridY * WORKSHEET_TILE_EDGE)
-        }.mapTo(HashSet()) { it.key }
+        val right = kotlin.math.ceil(geometry.sheet.width * request.scale).toLong()
+        val bottom = kotlin.math.ceil(geometry.sheet.height * request.scale).toLong()
+        val cached = HashSet<WorksheetTileKey>()
+        for ((key, raster) in sheetTiles) {
+            if (key.sheet != request.sheet || key.scale != request.scale) continue
+            if (raster.viewport.width.toLong() == minOf(WORKSHEET_TILE_EDGE.toLong(), right - key.gridX * WORKSHEET_TILE_EDGE) &&
+                raster.viewport.height.toLong() == minOf(WORKSHEET_TILE_EDGE.toLong(), bottom - key.gridY * WORKSHEET_TILE_EDGE))
+                cached.add(key)
+        }
         return planWorksheetFringe(geometry, request, usesFrozenTilePlan(geometry, request),
             sheetSafePaneHeight, sheetMotionX, sheetMotionY, spare, cached,
             demand?.visibleFor(request, effectiveSettings))

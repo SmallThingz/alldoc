@@ -298,9 +298,17 @@ class DiagramReaderPaintNativeTest {
         report.put("phase", phase)
         await(scenario, "settled $phase") { stamp(it, file, settings, zoom) != null }
         lateinit var root: View
-        lateinit var before: Stamp
-        scenario.onActivity { root = it.window.decorView; before = requireNotNull(stamp(it, file, settings, zoom)) }
-        val capture = copyOwnedCommittedWindow(scenario, root, phase, { it: Stamp -> it.bounds },
+        lateinit var committed: Stamp
+        lateinit var committedRaster: IntArray
+        scenario.onActivity { root = it.window.decorView }
+        val capture = copyOwnedCommittedWindow(scenario, root, phase, { frame: Stamp ->
+            // The helper validates this committed stamp on the Activity thread before
+            // requesting PixelCopy and checks its full identity again after the copy.
+            // Snapshot model pixels here; later PNG encoding may overlap a valid upgrade.
+            committed = frame
+            committedRaster = pixels(frame.image)
+            Rect(frame.bounds)
+        },
             minOf(deadline, SystemClock.uptimeMillis() + 10_000), OrdinaryMainActivityScope::verify) {
             stamp(it, file, settings, zoom)
         }
@@ -311,7 +319,7 @@ class DiagramReaderPaintNativeTest {
             val row = JSONObject().put("phase", phase).put("png", output.name).put("pngBytes", output.length())
                 .put("pngSha256", sha(output.readBytes())).put("width", capture.width).put("height", capture.height)
                 .put("sourceSha256", sha(file.readBytes())).put("zoom", zoom.toDouble()).put("paper", expectedPaper)
-                .put("bounds", JSONArray(listOf(before.bounds.left, before.bounds.top, before.bounds.right, before.bounds.bottom)))
+                .put("bounds", JSONArray(listOf(committed.bounds.left, committed.bounds.top, committed.bounds.right, committed.bounds.bottom)))
                 .put("ink", expectedInk ?: JSONObject.NULL).put("paperPixels", count(capture, expectedPaper))
                 .put("inkPixels", expectedInk?.let { count(capture, it) } ?: 0).put("committed", true)
                 .put("outsidePalettePixels", if (expectedPaper == paper.paper) outsidePalette(capture) else JSONObject.NULL)
@@ -321,12 +329,7 @@ class DiagramReaderPaintNativeTest {
             if (expectedInk != null) assertTrue("Committed $phase contains unchanged expected ink/author paint", row.getInt("inkPixels") >= 8)
             if (expectedPaper == paper.paper) assertEquals("No white islands or out-of-palette paint in generated $phase",
                 0, row.getInt("outsidePalettePixels"))
-            var result = IntArray(0)
-            scenario.onActivity {
-                assertEquals(before, stamp(it, file, settings, zoom))
-                result = pixels(before.image)
-            }
-            return Capture(result, pixels(capture), Rect(before.bounds))
+            return Capture(committedRaster, pixels(capture), Rect(committed.bounds))
         } finally { capture.recycle() }
     }
 

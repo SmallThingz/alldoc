@@ -231,6 +231,414 @@ class NativeNotesIntegrationTest {
         }
     }
 
+    /** Independent terminal-content case: no credit inherited from the short page-2 Notes capture. */
+    @SdkSuppress(minSdkVersion = 30)
+    @Test fun ordinaryFinalSlideArtworkAndLongNoteClearShownLandscapeDockAcrossHideShow() {
+        val args = InstrumentationRegistry.getArguments()
+        check(args.getString("alldocOrdinaryFullscreen") == "true")
+        OrdinaryMainActivityScope.checkAdmission()
+        val nonce = requireNotNull(args.getString("alldocEvidenceNonce"))
+        require(nonce.matches(Regex("[0-9a-f]{32}")))
+        val directory = File(instrumentation.targetContext.cacheDir, "notes-terminal-evidence-$nonce")
+        check(directory.mkdir())
+        val evidence = NotesEvidence(directory, nonce,
+            "app.smallthingz.alldoc.ui.NativeNotesIntegrationTest#ordinaryFinalSlideArtworkAndLongNoteClearShownLandscapeDockAcrossHideShow")
+        evidence.receipt.put("parentSourceSha256", NOTES_SOURCE_SHA).put("sourceSha256", JSONObject.NULL)
+            .put("fixture", "derived-office-guide-terminal.pptx")
+        var failure: Throwable? = null
+        workDeadline = SystemClock.uptimeMillis() + 45_000
+        try {
+            withReader(ordinary = true) { scenario ->
+                // Persistence scope owns the file until workers and the Activity have closed.
+                val file = File(persistence.context.cacheDir, "notes-terminal-$nonce.pptx")
+                writeTerminalNotesFixture(file, evidence)
+                val hash = sha256(file)
+                evidence.receipt.put("sourceSha256", hash)
+                var entry: NotesOrientation? = null
+                var bodyFailure: Throwable? = null
+                try {
+                    scenario.onActivity { activity ->
+                        OrdinaryMainActivityScope.verify(activity)
+                        ViewModelProvider(activity)[ReaderModel::class.java].open(Uri.fromFile(file))
+                    }
+                    await(detail = { "Real derived PPTX and long final note must load" }) {
+                        var ready = false
+                        scenario.onActivity { activity ->
+                            val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                            assertNull(model.error)
+                            ready = model.documentHash == hash && model.info?.pageCount == 5 && !model.loading &&
+                                !model.notesLoading && model.notes.entries.any { it.includesPage(4) && it.text == terminalNoteText() }
+                        }
+                        ready && readingControlsVisible() && visible("Notes")
+                    }
+                    scenario.onActivity { activity -> ViewModelProvider(activity)[ReaderModel::class.java].apply {
+                        setAppearance(app.smallthingz.alldoc.theme.ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL))
+                        choosePageView(false)
+                        updateViewport(app.smallthingz.alldoc.state.ViewportState())
+                        goToPage(3)
+                    } }
+                    val until = minOf(checkNotNull(workDeadline), SystemClock.uptimeMillis() + 10_000)
+                    scenario.onActivity { activity ->
+                        OrdinaryMainActivityScope.verify(activity)
+                        val observed = notesOrientation(activity)
+                        val focused = activity.window.decorView.hasWindowFocus()
+                        evidence.receipt.put("orientationEntry", observed.json().put("hasWindowFocus", focused))
+                        check(focused && observed.configuration == Configuration.ORIENTATION_PORTRAIT &&
+                            observed.displayRotation == Surface.ROTATION_0 && observed.decorWidth > 0 &&
+                            observed.decorHeight > observed.decorWidth) { "Expected focused portrait/rotation0 before rotation" }
+                        entry = observed
+                        OrdinaryMainActivityScope.requestNotesOrientation(activity, ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+                            Configuration.ORIENTATION_LANDSCAPE, until)
+                    }
+                    await(limit = until, detail = { "Owned landscape recreation" }) {
+                        var ready = false
+                        scenario.onActivity { ready = OrdinaryMainActivityScope.notesOrientationReady(it,
+                            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE) }
+                        ready && readingControlsVisible() && visible("Notes")
+                    }
+                    clickLabel("Notes")
+                    await(detail = { "Penultimate slide and shown Notes before positive document scrolling" }) {
+                        var ready = false
+                        scenario.onActivity { activity ->
+                            val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                            ready = model.documentHash == hash && model.page == 3 && model.notesVisible && !model.notesLoading &&
+                                !model.pageLoading && model.bitmap != null &&
+                                nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderNotesPane>().any { it.isShown }
+                        }
+                        ready
+                    }
+                    scrollTerminalPane(scenario, notesPane = false, evidence = evidence)
+                    await(detail = { "Final slide must select its real long note after document scroll" }) {
+                        var ready = false
+                        scenario.onActivity { activity ->
+                            val model = ViewModelProvider(activity)[ReaderModel::class.java]
+                            ready = model.page == 4 && !model.pageLoading && !model.notesLoading && terminalNoteView(activity) != null
+                        }
+                        ready
+                    }
+                    scrollTerminalPane(scenario, notesPane = true, evidence = evidence)
+                    val shown = captureTerminalNotes(scenario, hash, "shown-terminal", true, evidence)
+                    assertEquals(1f, shown.pose.zoom, 0f)
+                    assertEquals(0, shown.pose.rotation)
+                    check(visit { node -> node.isVisibleToUser && node.actionList.firstOrNull {
+                        it.label?.toString() == "Hide reading controls"
+                    }?.let { node.performAction(it.id) } == true })
+                    val hidden = captureTerminalNotes(scenario, hash, "hidden-terminal", false, evidence)
+                    assertTerminalDimensions(shown, hidden)
+                    check(visit { node -> node.isVisibleToUser && node.actionList.firstOrNull {
+                        it.label?.toString() == "Show reading controls"
+                    }?.let { node.performAction(it.id) } == true })
+                    val reshown = captureTerminalNotes(scenario, hash, "reshown-terminal", true, evidence)
+                    assertTerminalDimensions(shown, reshown)
+                    // Re-show must preserve both actual terminal witnesses without another scroll.
+                    assertEquals(shown.marker, reshown.marker)
+                    assertEquals(shown.glyphs, reshown.glyphs)
+                } catch (caught: Throwable) { bodyFailure = caught; throw caught }
+                finally {
+                    var primary = bodyFailure
+                    fun cleanup(action: () -> Unit) {
+                        try { action() } catch (caught: Throwable) {
+                            val existing = primary
+                            if (existing == null) primary = caught else if (existing !== caught) existing.addSuppressed(caught)
+                        }
+                    }
+                    cleanup { entry?.let { restoreOrdinaryNotesOrientation(scenario, it, evidence) } }
+                    cleanup {
+                        val unchanged = sha256(file) == hash
+                        evidence.receipt.put("fixtureBytesPreserved", unchanged)
+                        check(unchanged)
+                    }
+                    if (bodyFailure == null) primary?.let { throw it }
+                }
+            }
+            check(evidence.captures.length() == 3)
+            evidence.receipt.put("captureStatus", "captured")
+        } catch (caught: Throwable) {
+            failure = caught
+            evidence.receipt.put("failure", "${caught.javaClass.name}: ${caught.message}")
+            throw caught
+        } finally {
+            workDeadline = null
+            try {
+                val receipt = File(directory, "receipt.json")
+                check(receipt.createNewFile()); receipt.writeText(evidence.receipt.toString(2))
+                instrumentation.addResults(Bundle().apply {
+                    putString("alldoc.notes.terminal.captures", "cache/${directory.name}")
+                    putString("alldoc.notes.terminal.receipt", "cache/${directory.name}/receipt.json")
+                })
+            } catch (cleanup: Throwable) { failure?.addSuppressed(cleanup) ?: throw cleanup }
+        }
+    }
+
+    private fun terminalNoteText() = (1..24).joinToString(" ") {
+        "Final note paragraph $it keeps the actual reader scrolling through the authored explanation."
+    } + " END_NOTE_145"
+
+    /** Only two XML members change; all other decompressed source members remain exact. */
+    private fun writeTerminalNotesFixture(file: File, evidence: NotesEvidence) {
+        val original = instrumentation.targetContext.assets.open(NOTES_ASSET).use { it.readBytes() }
+        fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+        check(digest(original) == NOTES_SOURCE_SHA)
+        val members = linkedMapOf<String, ByteArray>()
+        java.util.zip.ZipInputStream(original.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                check(members.put(entry.name, zip.readBytes()) == null)
+                zip.closeEntry()
+            }
+        }
+        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        fun xml(bytes: ByteArray) = factory.newDocumentBuilder().parse(bytes.inputStream())
+        fun encoded(document: org.w3c.dom.Document): ByteArray {
+            val output = java.io.ByteArrayOutputStream()
+            javax.xml.transform.TransformerFactory.newInstance().newTransformer().transform(
+                javax.xml.transform.dom.DOMSource(document), javax.xml.transform.stream.StreamResult(output))
+            return output.toByteArray()
+        }
+        val p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+        val a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+        val size = xml(members.getValue("ppt/presentation.xml")).getElementsByTagNameNS(p, "sldSz")
+        check(size.length == 1)
+        val dimensions = size.item(0) as org.w3c.dom.Element
+        val width = dimensions.getAttribute("cx").toLong(); val height = dimensions.getAttribute("cy").toLong()
+        check(width > 0 && height > 0)
+        val slideName = "ppt/slides/slide5.xml"
+        val noteName = "ppt/notesSlides/notesSlide5.xml"
+        val presentation = xml(members.getValue("ppt/presentation.xml"))
+        val slideIds = presentation.getElementsByTagNameNS(p, "sldId"); check(slideIds.length == 5)
+        val lastId = (slideIds.item(4) as org.w3c.dom.Element).getAttributeNS(
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id")
+        fun relationships(name: String): List<org.w3c.dom.Element> {
+            val nodes = xml(members.getValue(name)).getElementsByTagNameNS(
+                "http://schemas.openxmlformats.org/package/2006/relationships", "Relationship")
+            return (0 until nodes.length).map { nodes.item(it) as org.w3c.dom.Element }
+        }
+        check(relationships("ppt/_rels/presentation.xml.rels").single { it.getAttribute("Id") == lastId }
+            .getAttribute("Target") in setOf("slides/slide5.xml", "/ppt/slides/slide5.xml"))
+        check(relationships("ppt/slides/_rels/slide5.xml.rels").single { it.getAttribute("Type").endsWith("/notesSlide") }
+            .getAttribute("Target") in setOf("../notesSlides/notesSlide5.xml", "/ppt/notesSlides/notesSlide5.xml"))
+        val slide = xml(members.getValue(slideName))
+        val ids = slide.getElementsByTagNameNS(p, "cNvPr")
+        val id = (0 until ids.length).maxOf { (ids.item(it) as org.w3c.dom.Element).getAttribute("id").toInt() } + 1
+        val x = width / 10; val y = height * 94 / 100
+        val w = width * 8 / 10; val h = height * 5 / 100
+        val shape = xml(("""<p:sp xmlns:p="$p" xmlns:a="$a"><p:nvSpPr><p:cNvPr id="$id" name="Terminal artwork 145"/>""" +
+            """<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="$x" y="$y"/><a:ext cx="$w" cy="$h"/>""" +
+            """</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="D020A0"/>""" +
+            """</a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>""").toByteArray(Charsets.UTF_8))
+        val trees = slide.getElementsByTagNameNS(p, "spTree"); check(trees.length == 1)
+        trees.item(0).appendChild(slide.importNode(shape.documentElement, true))
+        val note = xml(members.getValue(noteName))
+        val texts = note.getElementsByTagNameNS(a, "t")
+        val target = (0 until texts.length).map(texts::item).single { it.textContent == fixtureNotes.last() }
+        target.textContent = terminalNoteText()
+        val replacements = mapOf(slideName to encoded(slide), noteName to encoded(note))
+        check(file.createNewFile())
+        java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+            for ((name, bytes) in members) {
+                zip.putNextEntry(java.util.zip.ZipEntry(name).apply { time = 0L })
+                zip.write(replacements[name] ?: bytes); zip.closeEntry()
+            }
+        }
+        val verified = linkedMapOf<String, ByteArray>()
+        java.util.zip.ZipInputStream(file.inputStream()).use { zip ->
+            while (true) { val entry = zip.nextEntry ?: break
+                check(verified.put(entry.name, zip.readBytes()) == null); zip.closeEntry() }
+        }
+        check(verified.keys == members.keys)
+        for ((name, bytes) in members) check(verified.getValue(name).contentEquals(replacements[name] ?: bytes))
+        evidence.receipt.put("fixtureDerivation", JSONObject().put("changedMembers", JSONArray(replacements.keys.toList()))
+            .put("slideXmlSha256", digest(replacements.getValue(slideName))).put("noteXmlSha256", digest(replacements.getValue(noteName)))
+            .put("unchangedMembers", members.size - 2).put("slideWidthEmu", width).put("slideHeightEmu", height)
+            .put("markerEmu", JSONArray(listOf(x, y, w, h))).put("markerRgb", "D020A0")
+            .put("terminalTextSha256", digest(terminalNoteText().toByteArray(Charsets.UTF_8))))
+    }
+
+    private fun terminalNoteView(activity: MainActivity): TextView? = nativeTestViews(activity.window.decorView)
+        .filterIsInstance<NativeReaderNotesPane>().singleOrNull { it.isShown }?.let { pane ->
+            nativeTestViews(pane).filterIsInstance<TextView>().singleOrNull { it.isShown && it.text.toString() == terminalNoteText() }
+        }
+
+    private fun terminalList(activity: MainActivity, notesPane: Boolean): androidx.recyclerview.widget.RecyclerView {
+        OrdinaryMainActivityScope.verify(activity)
+        val root = activity.window.decorView
+        check(root.hasWindowFocus())
+        return if (notesPane) nativeTestViews(nativeTestViews(root).filterIsInstance<NativeReaderNotesPane>().single { it.isShown })
+            .filterIsInstance<androidx.recyclerview.widget.RecyclerView>().single { it.isShown }
+        else nativeTestViews(root).filterIsInstance<NativeReaderPages>().single { it.isShown }
+    }
+
+    private fun scrollTerminalPane(scenario: ActivityScenario<MainActivity>, notesPane: Boolean, evidence: NotesEvidence) {
+        var moved = 0
+        var done = false
+        val until = minOf(checkNotNull(workDeadline), SystemClock.uptimeMillis() + 10_000)
+        var scrollSteps = 0
+        while (!done && scrollSteps < 64 && SystemClock.uptimeMillis() < until) {
+            run {
+                checkWorkTime()
+                var layoutPending = false
+                scenario.onActivity { activity ->
+                    val list = terminalList(activity, notesPane)
+                    layoutPending = list.isLayoutRequested || list.isComputingLayout || list.hasPendingAdapterUpdates()
+                    if (!layoutPending) {
+                        if (!list.canScrollVertically(1)) done = true
+                        else {
+                            val listener = object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+                                override fun onScrolled(view: androidx.recyclerview.widget.RecyclerView, dx: Int, dy: Int) { if (dy > 0) moved += dy }
+                            }
+                            list.addOnScrollListener(listener)
+                            scrollSteps++
+                            try { list.scrollBy(0, (list.height / 2).coerceAtLeast(1)) }
+                            finally { list.removeOnScrollListener(listener) }
+                        }
+                    }
+                }
+                if (!done) { instrumentation.waitForIdleSync(); SystemClock.sleep(40) }
+            }
+        }
+        check(done && moved > 0) { "${if (notesPane) "Notes" else "Pages"} must positively scroll to its real terminal edge: moved=$moved" }
+        evidence.receipt.put(if (notesPane) "notesScrollPixels" else "documentScrollPixels", moved)
+    }
+
+    private data class TerminalFrame(
+        val bounds: Rect, val task: Int, val document: Long, val page: Int, val image: Bitmap, val generation: Int,
+        val pages: NativeReaderPages, val row: View, val rowBounds: Rect, val geometry: NativePageGeometry,
+        val pose: app.smallthingz.alldoc.state.ViewportState, val pane: NativeReaderNotesPane, val paneBounds: Rect,
+        val note: TextView, val noteBounds: Rect, val glyphs: List<Rect>, val ink: Int, val marker: Rect,
+        val dock: Rect?, val list: androidx.recyclerview.widget.RecyclerView, val listBounds: Rect,
+    )
+
+    private fun terminalFrame(activity: MainActivity, hash: String, shown: Boolean): TerminalFrame? {
+        OrdinaryMainActivityScope.verify(activity)
+        val decor = activity.window.decorView
+        if (!decor.isAttachedToWindow || !decor.hasWindowFocus() || !decor.isHardwareAccelerated || decor.isLayoutRequested ||
+            activity.resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE) return null
+        val origin = IntArray(2).also(decor::getLocationOnScreen)
+        fun bounds(view: View): Rect { val at = IntArray(2).also(view::getLocationInWindow)
+            return Rect(at[0], at[1], at[0] + view.width, at[1] + view.height) }
+        fun exposed(view: View): Rect? = Rect().takeIf { view.isShown && !view.isLayoutRequested && view.getGlobalVisibleRect(it) && !it.isEmpty }
+            ?.apply { offset(-origin[0], -origin[1]) }
+        val bars = ViewCompat.getRootWindowInsets(decor) ?: return null
+        if (bars.isVisible(WindowInsetsCompat.Type.systemBars())) return null
+        if (nativeTestViews(decor).any { it.isShown && it.animation?.hasEnded() == false }) return null
+        val model = ViewModelProvider(activity)[ReaderModel::class.java]
+        assertNull(model.error)
+        val image = model.bitmap ?: return null
+        if (image.isRecycled || model.documentHash != hash || model.page != 4 || model.loading || model.pageLoading ||
+            model.notesLoading || !model.notesVisible || model.horizontalPages || model.textMode) return null
+        val pages = terminalList(activity, false) as NativeReaderPages
+        val list = terminalList(activity, true)
+        if (list.isLayoutRequested || list.isComputingLayout || list.hasPendingAdapterUpdates() || list.canScrollVertically(1) ||
+            pages.isLayoutRequested || pages.isComputingLayout || pages.hasPendingAdapterUpdates() || pages.canScrollVertically(1) ||
+            pages.displayedPageBitmap(4) !== image) return null
+        val row = pages.layoutManager?.findViewByPosition(4) ?: return null
+        if (row.parent !== pages || row.windowToken !== decor.windowToken || pages.getChildAdapterPosition(row) != 4) return null
+        val geometry = pages.pageGeometry(4) ?: return null
+        val pose = pages.displayedPagePose(4) ?: return null
+        if (pose != model.viewport || pose.rotation != 0 || geometry.rotation != 0 ||
+            geometry.source != android.graphics.RectF(0f, 0f, 1f, geometry.fullHeight)) return null
+        val pane = nativeTestViews(decor).filterIsInstance<NativeReaderNotesPane>().single { it.isShown }
+        val note = terminalNoteView(activity) ?: return null
+        val layout = note.layout ?: return null
+        val markerText = "END_NOTE_145"
+        val start = note.text.length - markerText.length
+        val line = layout.getLineForOffset(start)
+        if (line != layout.lineCount - 1 || layout.getLineForOffset(note.text.length - 1) != line) return null
+        val noteRect = bounds(note)
+        val glyphs = markerText.indices.filter { !markerText[it].isWhitespace() }.map { characterIndex ->
+            val x1 = layout.getPrimaryHorizontal(start + characterIndex); val x2 = layout.getPrimaryHorizontal(start + characterIndex + 1)
+            Rect(kotlin.math.floor(minOf(x1, x2)).toInt(), layout.getLineTop(line),
+                kotlin.math.ceil(maxOf(x1, x2)).toInt(), layout.getLineBottom(line)).apply {
+                offset(noteRect.left + note.totalPaddingLeft - note.scrollX, noteRect.top + note.totalPaddingTop - note.scrollY)
+            }
+        }
+        val rowRect = bounds(row)
+        val a = geometry.itemAt(.1f, geometry.fullHeight * .94f)
+        val b = geometry.itemAt(.9f, geometry.fullHeight * .99f)
+        val marker = Rect(kotlin.math.ceil(a.x).toInt() + rowRect.left, kotlin.math.ceil(a.y).toInt() + rowRect.top,
+            kotlin.math.floor(b.x).toInt() + rowRect.left, kotlin.math.floor(b.y).toInt() + rowRect.top)
+        val chrome = nativeTestViews(decor).filterIsInstance<NativeDocumentChrome>().single { it.isShown }
+        val dock = Rect().takeIf(chrome::visibleDockBounds)?.apply { offset(-origin[0], -origin[1]) }
+        if ((dock != null) != shown) return null
+        val pageVisible = exposed(pages) ?: return null
+        val noteVisible = exposed(note) ?: return null
+        val listVisible = exposed(list) ?: return null
+        val paneRect = bounds(pane)
+        if (paneRect.left < bounds(pages).right || marker.width() < 20 || marker.height() < 8 ||
+            !pageVisible.contains(marker) || glyphs.any { it.isEmpty || !noteVisible.contains(it) || !listVisible.contains(it) }) return null
+        if (dock != null && (marker.bottom >= dock.top || glyphs.any { it.bottom >= dock.top })) return null
+        // Fixed header/dock clearances, independent of screenshot bookkeeping rectangles.
+        val clearTop = maxOf(bounds(pages).top + pages.paddingTop, paneRect.top + pane.paddingTop)
+        if (marker.top < clearTop || glyphs.any { it.top < clearTop }) return null
+        return TerminalFrame(Rect(0, 0, decor.width, decor.height), activity.taskId, model.documentId, model.page,
+            image, image.generationId, pages, row, rowRect, geometry, pose, pane, paneRect, note, noteRect,
+            glyphs, note.currentTextColor, marker, dock, list, bounds(list))
+    }
+
+    private fun captureTerminalNotes(scenario: ActivityScenario<MainActivity>, hash: String, phase: String,
+        shown: Boolean, evidence: NotesEvidence): TerminalFrame {
+        var settled: TerminalFrame? = null
+        var stable = 0
+        await(detail = { "$phase actual final slide and last note line above chrome; stable=$stable" }) {
+            var current: TerminalFrame? = null
+            scenario.onActivity { current = terminalFrame(it, hash, shown) }
+            stable = if (current != null && current == settled) stable + 1 else 0
+            settled = current
+            stable >= 3
+        }
+        val expected = checkNotNull(settled)
+        lateinit var decor: View
+        scenario.onActivity { decor = it.window.decorView }
+        val image = copyOwnedCommittedWindow(scenario, decor, phase, TerminalFrame::bounds,
+            minOf(checkNotNull(workDeadline), SystemClock.uptimeMillis() + 3_000), { OrdinaryMainActivityScope.verify(it) }) {
+            terminalFrame(it, hash, shown)?.also { observed -> check(observed == expected) { "$phase geometry changed before committed capture" } }
+        }
+        try {
+            fun near(actual: Int, color: Int, tolerance: Int): Boolean =
+                kotlin.math.abs(android.graphics.Color.red(actual) - android.graphics.Color.red(color)) <= tolerance &&
+                kotlin.math.abs(android.graphics.Color.green(actual) - android.graphics.Color.green(color)) <= tolerance &&
+                kotlin.math.abs(android.graphics.Color.blue(actual) - android.graphics.Color.blue(color)) <= tolerance
+            val patch = Rect(expected.marker).apply { inset(3, 3) }
+            var authored = 0; var samples = 0
+            for (y in patch.top until patch.bottom step 2) for (x in patch.left until patch.right step 2) {
+                samples++; if (near(image.getPixel(x, y), 0xffd020a0.toInt(), 3)) authored++
+            }
+            check(samples >= 20 && authored * 100 >= samples * 95) { "$phase missing authored terminal artwork $authored/$samples" }
+            val glyphInk = expected.glyphs.map { rect ->
+                var ink = 0; var background = 0
+                for (y in rect.top until rect.bottom) for (x in rect.left until rect.right) {
+                    val pixel = image.getPixel(x, y)
+                    if (near(pixel, expected.ink, 24)) ink++ else if (!near(pixel, expected.ink, 80)) background++
+                }
+                check(ink >= 3 && background >= 3) { "$phase final note glyph lacks rendered contrasting ink: $rect ink=$ink background=$background" }
+                ink
+            }
+            val png = File(evidence.directory, "$phase.png"); check(png.createNewFile())
+            png.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            fun rect(value: Rect) = JSONArray(listOf(value.left, value.top, value.right, value.bottom))
+            evidence.captures.put(JSONObject().put("phase", phase).put("method", "Window PixelCopy after frame commit")
+                .put("png", png.name).put("pngBytes", png.length()).put("pngSha256", sha256(png))
+                .put("width", image.width).put("height", image.height).put("sourceSha256", hash)
+                .put("page", 5).put("mode", "Normal").put("dock", expected.dock?.let(::rect) ?: JSONObject.NULL)
+                .put("row", rect(expected.rowBounds)).put("pane", rect(expected.paneBounds))
+                .put("marker", rect(expected.marker)).put("markerMatched", authored).put("markerSamples", samples)
+                .put("terminalGlyphRects", JSONArray(expected.glyphs.map(::rect))).put("terminalGlyphInk", JSONArray(glyphInk))
+                .put("zoom", expected.pose.zoom).put("rotation", expected.pose.rotation).put("scale", expected.geometry.scale)
+                .put("pageWidth", expected.rowBounds.width()).put("pageHeight", expected.rowBounds.height()))
+            return expected
+        } finally { image.recycle() }
+    }
+
+    private fun assertTerminalDimensions(before: TerminalFrame, after: TerminalFrame) {
+        assertEquals(before.document, after.document); assertEquals(before.page, after.page)
+        assertEquals(before.pose, after.pose)
+        assertEquals(before.rowBounds.width(), after.rowBounds.width()); assertEquals(before.rowBounds.height(), after.rowBounds.height())
+        assertEquals(before.geometry.source, after.geometry.source)
+        assertEquals(before.geometry.scale, after.geometry.scale, 0f)
+        assertEquals(before.geometry.rotation, after.geometry.rotation)
+        assertEquals(before.paneBounds, after.paneBounds)
+    }
+
     private data class NotesOrientation(
         val requestedOrientation: Int, val configuration: Int, val displayRotation: Int,
         val decorWidth: Int, val decorHeight: Int,
@@ -548,10 +956,11 @@ class NativeNotesIntegrationTest {
         else persistence.run(Intent(instrumentation.targetContext, MainActivity::class.java).setAction(Intent.ACTION_MAIN), run)
     }
 
-    private class NotesEvidence(val directory: File, nonce: String) {
+    private class NotesEvidence(val directory: File, nonce: String, selector: String =
+        "app.smallthingz.alldoc.ui.NativeNotesIntegrationTest#actualNotesUseTheToolbarToggleAndEmptyDocumentsHideNotesAndContents") {
         val captures = JSONArray()
         val receipt = JSONObject().put("schema", 1)
-            .put("selector", "app.smallthingz.alldoc.ui.NativeNotesIntegrationTest#actualNotesUseTheToolbarToggleAndEmptyDocumentsHideNotesAndContents")
+            .put("selector", selector)
             .put("nonce", nonce).put("fixture", NOTES_ASSET).put("sourceSha256", NOTES_SOURCE_SHA)
             .put("captureStatus", "incomplete_or_failed").put("captures", captures)
     }

@@ -96,6 +96,50 @@ class PatchTests(unittest.TestCase):
                 b.safe_name(name)
 
 
+class BoundInputsTests(unittest.TestCase):
+    def setUp(self):
+        root = HERE.parent / 'third_party/native-ui'
+        self.pin = root / 'source.json'
+        self.patch = root / 'patches/alldoc-owned-code67.patch'
+
+    def test_checkout_pair_binds_exact_current_ui_and_replaced_block(self):
+        pin, patches = b.load_bound_inputs(self.pin, self.patch)
+        path = 'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'
+        self.assertEqual('a812eab42ad58035c4a5c321937a394e4045d39b', pin['base_commit'])
+        self.assertEqual('a81f94bac73db65f2a5532356b8eb9b69e6b0161', pin['source_tree'])
+        self.assertEqual('35975569c9482da048695684193076d1c69ec43ac56c1645759af3339e010bae', pin['files'][path])
+        self.assertEqual('454d46bc8bdc406dd4eafbcae6f0025f21d812f6', b.BASE)
+        self.assertEqual('6802c948dd435ebe0a6930d5a5c60ad773513871', b.BASE_TREE)
+        patched_paths = {entry['path'] for entry in patches}
+        public_path = 'src/androidTest/java/smallthingz/ui/gallery/GalleryLooksScrollViewIntegrationTest.kt'
+        self.assertEqual('721fec36e0d5693e1eca8496d7632d3543edf08e4592271681072d5293964d75', pin['files'][public_path])
+        self.assertNotIn(public_path, patched_paths)
+        public_path = 'src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryLooksScrollView.kt'
+        self.assertEqual('13e2345b313e71da23b388aa1c8631a1ecc4d5c60056180c3a776a62901bb11c', pin['files'][public_path])
+        self.assertNotIn(public_path, patched_paths)
+        self.assertEqual(67, len(patches))
+        self.assertNotIn(b.EXCLUDED, {p['path'] for p in patches})
+        self.assertEqual(25, len(pin['notice_sources']))
+        replacement, = (entry for entry in patches if entry['path'] == path)
+        self.assertEqual(('6779f0772f6157d03119aaf96519ab4f38ff253d',
+                          '3752ca3d9d554f622d607cbda9e1dbd21c83ecae', '100644'),
+                         (replacement['old'], replacement['new'], replacement['mode']))
+
+    def test_equivalent_but_unreviewed_manifest_bytes_are_rejected_first(self):
+        with tempfile.TemporaryDirectory(prefix='ui-bootstrap-pin-test-', dir='/dev/shm') as directory:
+            altered = Path(directory) / 'source.json'
+            altered.write_bytes(self.pin.read_bytes() + b'\n')
+            with self.assertRaisesRegex(ValueError, 'input SHA mismatch: .*source.json'):
+                b.load_bound_inputs(altered, Path(directory) / 'must-not-be-opened')
+
+    def test_unreviewed_delta_is_rejected_with_current_manifest(self):
+        with tempfile.TemporaryDirectory(prefix='ui-bootstrap-patch-test-', dir='/dev/shm') as directory:
+            altered = Path(directory) / 'code.patch'
+            altered.write_bytes(self.patch.read_bytes() + b'\n')
+            with self.assertRaisesRegex(ValueError, 'input SHA mismatch: .*code.patch'):
+                b.load_bound_inputs(self.pin, altered)
+
+
 class FileTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(prefix='ui-bootstrap-test-',dir='/dev/shm')

@@ -1,8 +1,8 @@
 {
-  "base_commit": "4d5fdfb197489bd2890d657133fb4232f9d12a38",
+  "base_commit": "a812eab42ad58035c4a5c321937a394e4045d39b",
   "bootstrap": {
-    "bundle": "alldoc-4d5fdfb197489bd2890d657133fb4232f9d12a38.bundle",
-    "bundle_sha256": "394ff8a587d763c1fc83af7ca01701ee9833111b1a699045736a64336da7f6ab"
+    "bundle": "alldoc-a812eab42ad58035c4a5c321937a394e4045d39b.bundle",
+    "bundle_sha256": "048586930edbb58d1823fcf31849001aca3a58d9a6edbe696f61e406c9991656"
   },
   "files": {
     "build.gradle": "1422d78e1d8fa33c6b41fddfa8107e35343b8638710bea219104d5198560ff1b",
@@ -154,7 +154,7 @@
     "src/androidTest/java/smallthingz/ui/gallery/GalleryHealReservedDecisionLayoutIntegrationTest.kt": "d169e3ca241917a22ab98d5c804d8ef4ccbf4a47eb6fa6b86aa7f6ed442cb920",
     "src/androidTest/java/smallthingz/ui/gallery/GalleryHealStatusRowIntegrationTest.kt": "4ccd9c1d5962a16863975f66f6a06804aae7b36e270012fc299701a2d05f12d8",
     "src/androidTest/java/smallthingz/ui/gallery/GalleryLibraryChromeLayoutIntegrationTest.kt": "b2381b462bf98563ecbcb249f387ab2987b55b922b09204916748e3a7eee0de2",
-    "src/androidTest/java/smallthingz/ui/gallery/GalleryLooksScrollViewIntegrationTest.kt": "d291198d2915fa0ec07ae37a2c5161d0db69626226463acf4eec0fca18c0182c",
+    "src/androidTest/java/smallthingz/ui/gallery/GalleryLooksScrollViewIntegrationTest.kt": "721fec36e0d5693e1eca8496d7632d3543edf08e4592271681072d5293964d75",
     "src/androidTest/java/smallthingz/ui/gallery/GalleryNavigationBarIntegrationTest.kt": "7aaa4e6af027270784f81bdb1efd3f44412fbec123082b90312658ae596a64af",
     "src/androidTest/java/smallthingz/ui/gallery/GalleryPlatformScrollIndicatorIntegrationTest.kt": "04caedd61798e1ad1ce660c97f0078021642911a004b2d2ef1aae1c1942d549a",
     "src/androidTest/java/smallthingz/ui/gallery/GallerySearchInputLayoutIntegrationTest.kt": "ecf7150ac2b8650036044d19975f4633e3c5b50d7912738874227a006d1f2628",
@@ -248,7 +248,7 @@
     "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryInspectControls.kt": "1fdecb59f5957ac064e6402d859766f9747f286de5f79378376b463ecdd8078b",
     "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryLibraryChromeLayout.kt": "bf39643fa9100f46f2ffb16aed34c911777ef190004b05091c55a5311b61969d",
     "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryLibraryTabs.kt": "3ef3d0c06d02a00e246cdbc5f1b45f3dae33d182a993ffc66ce7d031bc329fcf",
-    "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryLooksScrollView.kt": "e30d57560d30684e95366b26911d5008f93340ef800063793cf6f7291d0f8ba2",
+    "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryLooksScrollView.kt": "13e2345b313e71da23b388aa1c8631a1ecc4d5c60056180c3a776a62901bb11c",
     "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryNavigationBar.kt": "7757dfed701b0f252b24182f54ea35759e67576c03b750a24510147dabc02cf8",
     "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryPhotoPagingMotion.kt": "c724d1c681474aebb89fa386bb4850c86a8c8b3af199c5b36df9bf8463f41402",
     "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryPlatformScrollIndicator.kt": "c9d38ec4c2e3a909abac60487343d5f102483ec49f847ad6152bc0b332bbbfa3",
@@ -1425,6 +1425,55 @@
     "unpublished_shared_candidate": "843c99dca9c11baf5ff5978b84317868bedd571a",
     "worksheet_range_outline_commit": "e4c8983c9b5f98ffcd11754c98307ce3ddd7b8dd"
   },
+  "historical_integration_before_public454": {
+    "active_selection_control_content_commit": "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c",
+    "authored_base": "ef1324052e6996aaa3dfb0072918d991c9cc9295",
+    "authored_commit": "f4a58e28124032eb2cbd504e8cdd3ceba9ae39c2",
+    "commit": "4d5fdfb197489bd2890d657133fb4232f9d12a38",
+    "common_components": [
+      "NativeForeground",
+      "NativeForegroundGrain",
+      "NativeCircularProgress",
+      "NativeLinearProgressView",
+      "NativeDeterminateLinearProgress",
+      "NativeScrollIndicatorPainter"
+    ],
+    "fresh_keydown_cherry_pick": "8a1784e2a700e6a4b8daece65cc34e9a7d884987",
+    "fresh_keydown_commit": "099eec113c8edfff0debd0255536bccb2018ae2c",
+    "home_cover_foreground_commit": "ec67da06a0be0b46355b910bf2cb85c78342cc1e",
+    "home_outline_foreground_commit": "5dd27f5a316bf5eef64d541ac337fd12e771a48b",
+    "horizontal_indicator_commit": "d5ea552723a2486764c5963a3bb486e136edf9ad",
+    "horizontal_indicator_namespace": "smallthingz.ui.scroll",
+    "latest_shared_merge_commit": "41fddd99c754fc3820a2241a96257c42dd528a69",
+    "library_settling_focus_commit": "0340a1c8f30d6b787c74c9e90e4cb9f3ad695fa5",
+    "local_delta": true,
+    "local_overlay_commit": "4d5fdfb197489bd2890d657133fb4232f9d12a38",
+    "merge_commit": "50fd5d79d6887e3f1f347b13a5e37f93b6d9a346",
+    "mode": "local-source-overlay",
+    "mounted_settings_android_test_commit": "6a5bf5a05494ce5276567e6d9ec89fb208ded0e5",
+    "namespace": "smallthingz.ui.alldoc",
+    "previous_pin": "6861d7e9b5dfbfb0548fa8f27f080eb1eb61a1ca",
+    "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
+    "production_base_commit": "2e19a8ecf049f361ef991e35797caeea10d8fc1a",
+    "published_upstream": "dcf301658262091dd76a5fea3118204e42e3d838",
+    "purpose": "Correct detached password test geometry while retaining the native baseline, exact alpha, grain, insertion/expiry and identity assertions. Test-only; build and physical qualification pending.",
+    "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
+    "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
+    "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
+    "scroll_indicator_commit": "cddaed183ca9e30bf3a8555f33054f8b89910726",
+    "scroll_indicator_gutter_commit": "e391d35514f9b3fdc894b6ffe35ca46a8d9ff93b",
+    "scroll_indicator_painter_commit": "50aa741a0d1569f6a9c47b667860dff41af7fae7",
+    "scroll_indicator_painter_namespace": "smallthingz.ui.scroll",
+    "selectable_highlight_palette_commit": "a73c4eb15017968119bf38b993d4b1d4bb547281",
+    "status_viewport_commit": "5a9f8ae2c5051bfe81abb8023a6451249573bdcd",
+    "swatch_badge_grain_commit": "e40fa7738a2a998d31b8c98e47b5e8077ac9c81e",
+    "test_only_commit": "eab5f15073c8d9e4ae17a3ccfd3e4af4daf72936",
+    "unpublished_home_grid_focus_commit": "e97f6f3b249f1bd5ddf2e28920838a8857caf5a3",
+    "unpublished_reader_motion_commit": "7f5d7b184c8163e48f3bc89d54a41b96725a49dc",
+    "unpublished_scroll_compositing_commit": "6e027b791a4c3e167249396c2bee6b4810a3452d",
+    "unpublished_shared_candidate": "843c99dca9c11baf5ff5978b84317868bedd571a",
+    "worksheet_range_outline_commit": "e4c8983c9b5f98ffcd11754c98307ce3ddd7b8dd"
+  },
   "historical_shared_ui_observation_118": {
     "commit": "01389d071797853c4f85f4c0de06af1662194b04",
     "evidence": "/workspace/alldoc-storage/source118-latest-ui-status01/result.json; /workspace/alldoc-storage/source118-latest-ui-integration-review01/result.json; /workspace/alldoc-storage/source118-latest-ui-integration-proposal01/exact-fetch.json",
@@ -1477,6 +1526,16 @@
     },
     "reference": "refs/heads/main",
     "source": "Retained ordinary read-only ref observation; exact one isolated source fetch; no repeated lookup during generation."
+  },
+  "historical_shared_ui_observation_before_public454": {
+    "commit": "dcf301658262091dd76a5fea3118204e42e3d838",
+    "evidence": {
+      "bytes": 1323,
+      "path": "/dev/shm/alldoc-source143-latest-ui-dcf301-consumer-source01/future-isolated-merge01/ACTUAL-PUBLIC-OBJECTS.json",
+      "sha256": "a583e2730e21226df99c16bab58e908b7c667566fcf6d1563d25faf85b8d7dd0"
+    },
+    "note": "Exact Parent supplied fetched public merge; no new network lookup",
+    "reference": "refs/heads/main"
   },
   "historical_source_overlay_before_dcf301": {
     "activeRangeAttachedNodeCoverage143": {
@@ -2794,7 +2853,7 @@
     "active_selection_control_content_commit": "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c",
     "authored_base": "ef1324052e6996aaa3dfb0072918d991c9cc9295",
     "authored_commit": "f4a58e28124032eb2cbd504e8cdd3ceba9ae39c2",
-    "commit": "4d5fdfb197489bd2890d657133fb4232f9d12a38",
+    "commit": "a812eab42ad58035c4a5c321937a394e4045d39b",
     "common_components": [
       "NativeForeground",
       "NativeForegroundGrain",
@@ -2812,16 +2871,16 @@
     "latest_shared_merge_commit": "41fddd99c754fc3820a2241a96257c42dd528a69",
     "library_settling_focus_commit": "0340a1c8f30d6b787c74c9e90e4cb9f3ad695fa5",
     "local_delta": true,
-    "local_overlay_commit": "4d5fdfb197489bd2890d657133fb4232f9d12a38",
-    "merge_commit": "50fd5d79d6887e3f1f347b13a5e37f93b6d9a346",
+    "local_overlay_commit": "a812eab42ad58035c4a5c321937a394e4045d39b",
+    "merge_commit": "a812eab42ad58035c4a5c321937a394e4045d39b",
     "mode": "local-source-overlay",
     "mounted_settings_android_test_commit": "6a5bf5a05494ce5276567e6d9ec89fb208ded0e5",
     "namespace": "smallthingz.ui.alldoc",
-    "previous_pin": "6861d7e9b5dfbfb0548fa8f27f080eb1eb61a1ca",
+    "previous_pin": "4d5fdfb197489bd2890d657133fb4232f9d12a38",
     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
-    "production_base_commit": "2e19a8ecf049f361ef991e35797caeea10d8fc1a",
-    "published_upstream": "dcf301658262091dd76a5fea3118204e42e3d838",
-    "purpose": "Correct detached password test geometry while retaining the native baseline, exact alpha, grain, insertion/expiry and identity assertions. Test-only; build and physical qualification pending.",
+    "production_base_commit": "4d5fdfb197489bd2890d657133fb4232f9d12a38",
+    "published_upstream": "454d46bc8bdc406dd4eafbcae6f0025f21d812f6",
+    "purpose": "Merge exact published Gallery overflow fade into retained AllDoc local integration, preserving password geometry correction and all other local source. Source-only; new build and physical qualification pending.",
     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
@@ -2888,13 +2947,15 @@
     "status": "SOURCE_PROPOSAL_NOT_CANONICALLY_ADOPTED_NOT_BUILT"
   },
   "latest_shared_ui_observation": {
-    "commit": "dcf301658262091dd76a5fea3118204e42e3d838",
+    "commit": "454d46bc8bdc406dd4eafbcae6f0025f21d812f6",
     "evidence": {
-      "bytes": 1323,
-      "path": "/dev/shm/alldoc-source143-latest-ui-dcf301-consumer-source01/future-isolated-merge01/ACTUAL-PUBLIC-OBJECTS.json",
-      "sha256": "a583e2730e21226df99c16bab58e908b7c667566fcf6d1563d25faf85b8d7dd0"
+      "bytes": 298,
+      "path": "/dev/shm/alldoc-source145-public454-integration01/MERGED.json",
+      "sha256": "d65ef5729d25be6525337b5f6c52fd9b42b3361c3556fa419a2721dd7a0a6c5d"
     },
-    "note": "Exact Parent supplied fetched public merge; no new network lookup",
+    "note": "Remote identity supplied by parent; fetched exact Git object and actual local merge independently verified. No new remote lookup; not owner QA.",
+    "parentReportedFetch": "14513d\u2192df5f21/0",
+    "parentReportedRemoteRead": "680ea8",
     "reference": "refs/heads/main"
   },
   "library_settling_adoption_proposal": {
@@ -3033,7 +3094,8 @@
       "runtimeCredit": false
     },
     "actualParents": [
-      "6861d7e9b5dfbfb0548fa8f27f080eb1eb61a1ca"
+      "4d5fdfb197489bd2890d657133fb4232f9d12a38",
+      "454d46bc8bdc406dd4eafbcae6f0025f21d812f6"
     ],
     "before91fdPublishedIdentityHistorical": {
       "canonicalSourceCommit": "8e7f23b041d178aba784029291996cf1a43ea614",
@@ -3449,17 +3511,7 @@
         "sha256": "5fd8b43bf6b65316010b8352cf4d44b80b84f3661890397a52b50b98025417f8"
       }
     },
-    "homeCoverForeground135": {
-      "appPatchSha256": "ccf3086860074be9a96f0923c37af713893ec5d11d0abf42389293128c2371a4",
-      "authoredBitmapBranchUnchanged": true,
-      "hardwareQualification": "PENDING",
-      "ownerCoordinationMessage": 48381,
-      "reviewPath": "/workspace/alldoc-storage/source134-home-cover-foreground-proposal01/r2/PEIRCE-REVIEW.json",
-      "reviewSha256": "9bc92448b2cdb3d8aecff91f7d6e82f26ae357a7f3e4947ac4effc792db10d14",
-      "uiPatchSha256": "b4e4d558ece1d95fc0bc67d992445f17fd37c38c112176c0f53f06a472554735"
-    },
-    "instrumentationStrategy": "Existing libraryAndroidTest package, no app-local copies; two existingnoise tests andsix newcommon regressionports; two mounted Settings row regressions in existing shared components test class",
-    "latestPublishedMerge": {
+    "historicalLatestPublishedMergeBefore454": {
       "commit": "dcf301658262091dd76a5fea3118204e42e3d838",
       "executionCredit": false,
       "parents": [
@@ -3472,9 +3524,27 @@
         "sha256": "c0854a86687c5db30954426c7f532d282de4050c3e56d4dc08d6e5208b159479"
       }
     },
+    "homeCoverForeground135": {
+      "appPatchSha256": "ccf3086860074be9a96f0923c37af713893ec5d11d0abf42389293128c2371a4",
+      "authoredBitmapBranchUnchanged": true,
+      "hardwareQualification": "PENDING",
+      "ownerCoordinationMessage": 48381,
+      "reviewPath": "/workspace/alldoc-storage/source134-home-cover-foreground-proposal01/r2/PEIRCE-REVIEW.json",
+      "reviewSha256": "9bc92448b2cdb3d8aecff91f7d6e82f26ae357a7f3e4947ac4effc792db10d14",
+      "uiPatchSha256": "b4e4d558ece1d95fc0bc67d992445f17fd37c38c112176c0f53f06a472554735"
+    },
+    "instrumentationStrategy": "Existing libraryAndroidTest package, no app-local copies; two existingnoise tests andsix newcommon regressionports; two mounted Settings row regressions in existing shared components test class",
+    "latestPublishedMerge": {
+      "commit": "454d46bc8bdc406dd4eafbcae6f0025f21d812f6",
+      "executionCredit": false,
+      "parents": [
+        "dcf301658262091dd76a5fea3118204e42e3d838"
+      ],
+      "sourceReview": "Independent source delta review: two disjoint Gallery paths; owner QA requested ui-library50324/50327/50328, not established."
+    },
     "latestUpstreamSourceHandoffStillPending": false,
-    "localCommit": "4d5fdfb197489bd2890d657133fb4232f9d12a38",
-    "localTree": "e2c3f0278481673763925b6dc566c7bd118e0f20",
+    "localCommit": "a812eab42ad58035c4a5c321937a394e4045d39b",
+    "localTree": "a81f94bac73db65f2a5532356b8eb9b69e6b0161",
     "mode": "local-source-overlay",
     "mountedRtlRegression": {
       "commit": "a10b5540422ad6221016b8a2c3fe2ae0832aac8c",
@@ -4104,8 +4174,31 @@
         "sha256": "bb2dba5aafe2814c9ad8bb2bee15e33999884cc3a1335f51da7f92f444769b0a"
       }
     },
-    "publicationStatus": "UNPUBLISHED_LOCAL_ALLDOC_INTEGRATION_ON_EXACT_PUBLIC_DCF301",
-    "qualificationStatus": "TEST_ONLY_SOURCE_INTEGRATED_BUILD_AND_DEVICE_PENDING",
+    "public454Integration145": {
+      "changedFiles": {
+        "src/androidTest/java/smallthingz/ui/gallery/GalleryLooksScrollViewIntegrationTest.kt": "721fec36e0d5693e1eca8496d7632d3543edf08e4592271681072d5293964d75",
+        "src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryLooksScrollView.kt": "13e2345b313e71da23b388aa1c8631a1ecc4d5c60056180c3a776a62901bb11c"
+      },
+      "commit": "a812eab42ad58035c4a5c321937a394e4045d39b",
+      "compiled": false,
+      "mergeReceipt": {
+        "bytes": 298,
+        "path": "/dev/shm/alldoc-source145-public454-integration01/MERGED.json",
+        "sha256": "d65ef5729d25be6525337b5f6c52fd9b42b3361c3556fa419a2721dd7a0a6c5d"
+      },
+      "ownerQa": "Requested in ui-library50324/50327/50328; no matching receipt supplied at preparation.",
+      "parents": [
+        "4d5fdfb197489bd2890d657133fb4232f9d12a38",
+        "454d46bc8bdc406dd4eafbcae6f0025f21d812f6"
+      ],
+      "previousConsumer": "4d5fdfb197489bd2890d657133fb4232f9d12a38",
+      "remoteUiPublished": false,
+      "runtimeQualified": false,
+      "tree": "a81f94bac73db65f2a5532356b8eb9b69e6b0161",
+      "upstream": "454d46bc8bdc406dd4eafbcae6f0025f21d812f6"
+    },
+    "publicationStatus": "UNPUBLISHED_LOCAL_ALLDOC_INTEGRATION_ON_EXACT_PUBLIC_454D46B",
+    "qualificationStatus": "SOURCE_INTEGRATED_BUILD_AND_DEVICE_PENDING",
     "retainedFailedBuild": {
       "commit": "b5761a641247db2be5b06e97e6407d8aae72feb7",
       "failedTask": ":native-ui:compileDebugAndroidTestKotlin",
@@ -4337,6 +4430,6 @@
       }
     }
   },
-  "source_tree": "e2c3f0278481673763925b6dc566c7bd118e0f20",
-  "upstream_commit": "dcf301658262091dd76a5fea3118204e42e3d838"
+  "source_tree": "a81f94bac73db65f2a5532356b8eb9b69e6b0161",
+  "upstream_commit": "454d46bc8bdc406dd4eafbcae6f0025f21d812f6"
 }

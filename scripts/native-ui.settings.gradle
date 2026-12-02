@@ -22,9 +22,10 @@ def inputs = [:]
     def entry = new File(nativeUiDirectory, name)
     if (entry.exists()) inputs[name] = entry
 }
+def nativeUiSourceHelp = 'Set -PnativeUiDir or NATIVE_UI_DIR to the pinned source directory. For offline preparation, run python3 scripts/bootstrap-native-ui.py --help.'
 def sources = new File(nativeUiDirectory, 'src')
 if (!sources.isDirectory()) {
-    throw new GradleException('Missing the pinned Reverb native-ui checkout. See docs/NATIVE_UI.md or set -PnativeUiDir.')
+    throw new GradleException("Missing the pinned Reverb native-ui checkout. ${nativeUiSourceHelp}")
 }
 // Older UI revisions have no exporter; present build-tool sources belong to the same exact pin.
 [sources, new File(nativeUiDirectory, 'scripts/foreground-resource-exporter'),
@@ -37,7 +38,7 @@ if (!sources.isDirectory()) {
     }
 }
 if (inputs.keySet() != pin.files.keySet()) {
-    throw new GradleException('native-ui source files changed. Update the reviewed source pin before building; see docs/NATIVE_UI.md.')
+    throw new GradleException("native-ui source files changed. ${nativeUiSourceHelp}")
 }
 inputs.each { name, entry ->
     if (!entry.isFile()) throw new GradleException("Missing native-ui input: ${name}")
@@ -48,7 +49,7 @@ inputs.each { name, entry ->
         while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count)
     }
     if (digest.digest().encodeHex().toString() != pin.files[name]) {
-        throw new GradleException("native-ui input changed: ${name}. Update the reviewed source pin before building; see docs/NATIVE_UI.md.")
+        throw new GradleException("native-ui input changed: ${name}. ${nativeUiSourceHelp}")
     }
 }
 gradle.ext.alldocNativeUiBaseCommit = pin.base_commit

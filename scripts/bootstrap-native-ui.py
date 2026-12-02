@@ -2,7 +2,7 @@
 """Reconstruct the pinned AllDoc UI build inputs from local public-base objects.
 
 No fetch, build, checkout, index update or dependency publication. The new SHM
-destination is a source directory without .git, never an invented UI2e19 commit.
+destination is a source directory without .git. It does not create a UI commit.
 """
 import resource
 # RSS is checked at I/O boundaries as well as requested with RLIMIT_RSS.
@@ -21,12 +21,12 @@ import stat
 import subprocess
 import sys
 
-BASE = 'dcf301658262091dd76a5fea3118204e42e3d838'
-BASE_TREE = 'f70efc9f623a684247e49f17f861eab1e2e47352'
-TARGET = '2e19a8ecf049f361ef991e35797caeea10d8fc1a'
-TARGET_TREE = 'b0e87646b1835f2727bf9424b9e19b0d27f9232f'
-PIN_SHA = 'd1c4bb80720a99443d84d5ed31b64394a701628254495d5dceb7ad219138ac26'
-PATCH_SHA = 'd7cd97e31f88fa2bdd05519843f7b061c52527784d11b872a32c86abeaf21a03'
+BASE = '454d46bc8bdc406dd4eafbcae6f0025f21d812f6'
+BASE_TREE = '6802c948dd435ebe0a6930d5a5c60ad773513871'
+TARGET = 'a812eab42ad58035c4a5c321937a394e4045d39b'
+TARGET_TREE = 'a81f94bac73db65f2a5532356b8eb9b69e6b0161'
+PIN_SHA = '483a5aab489c851877b0389d73ff34a7c7e916e814e2b0bf1748c86a8255a14c'
+PATCH_SHA = '112fb8f0abc058945af78ac3655b3cd67511b7a3404800ad396f4a6604765895'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
@@ -391,11 +391,8 @@ def verify(root, pin, expected):
                 allSourceFiles=len(files))
 
 
-def reconstruct(source, destination, pin_path, patch_path, retained_destinations=()):
-    source = Path(source).resolve(strict=True)
-    destination = Path(destination)
-    require(destination.is_absolute() and '..' not in destination.parts, 'absolute destination required')
-    require(source != destination and source not in destination.parents, 'destination inside source')
+def load_bound_inputs(pin_path, patch_path):
+    """Check the exact reviewed manifest and code delta before reading base objects."""
     pin_data = read_bound(pin_path, PIN_SHA, 1024*1024)
     patch_data = read_bound(patch_path, PATCH_SHA, 1024*1024)
     pin = json.loads(pin_data)
@@ -405,6 +402,15 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
         safe_name(name)
     patches = parse_patch(patch_data)
     require(len(patches) == 67 and all(p['path'] in pin['files'] for p in patches), 'code67 scope')
+    return pin, patches
+
+
+def reconstruct(source, destination, pin_path, patch_path, retained_destinations=()):
+    source = Path(source).resolve(strict=True)
+    destination = Path(destination)
+    require(destination.is_absolute() and '..' not in destination.parts, 'absolute destination required')
+    require(source != destination and source not in destination.parents, 'destination inside source')
+    pin, patches = load_bound_inputs(pin_path, patch_path)
     require(git_read(source, 'rev-parse', BASE+'^{tree}').decode().strip() == BASE_TREE, 'wrong public base')
     raw = git_read(source, 'ls-tree', '-rlz', '--full-tree', BASE)
     entries = parse_tree(raw)
@@ -475,7 +481,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', required=True, type=Path,
-        help='Caller-owned local Git source containing the exact public dcf301 base; working files/HEAD are not exported.')
+        help=f'Caller-owned local Git source containing public base {BASE}. Uses Git objects only.')
     parser.add_argument('--destination', required=True, type=Path, help='New absent source directory under /dev/shm.')
     parser.add_argument('--pin', type=Path, default=root/'third_party/native-ui/source.json')
     parser.add_argument('--patch', type=Path, default=root/'third_party/native-ui/patches/alldoc-owned-code67.patch')

@@ -10,4 +10,5 @@ plugins {
 
 project(':native-ui') {
  layout.buildDirectory.set(rootProject.layout.buildDirectory.dir('native-ui'))
+ apply from: rootProject.file('scripts/native-ui-consumer.gradle')
 }

@@ -1,0 +1,54 @@
+// AllDoc uses common UI, its own namespace and Reverb's application widgets.
+// Other application namespaces remain available to every shared-library test.
+// This changes only AllDoc's subproject configuration, never the library checkout.
+def library = project
+if (library.path != ':native-ui') throw new GradleException('AllDoc UI partition requires the native-ui subproject.')
+library.pluginManager.withPlugin('com.android.library') {
+    library.extensions.getByName('androidComponents').finalizeDsl { dsl ->
+        if (dsl.namespace != 'smallthingz.ui') {
+            throw new GradleException('Unexpected native-ui namespace; review AllDoc source partition.')
+        }
+        def required = ['alldoc', 'reverb'] as Set
+        def testOnly = ['email', 'gallery', 'inject', 'zfm'] as Set
+        def known = required + testOnly
+        def applications = library.file('applications').canonicalFile.toPath()
+        def sourceSets = dsl.sourceSets
+        def moved = []
+        ['kotlin', 'java'].each { kind ->
+            def main = sourceSets.getByName('main')[kind]
+            def original = main.srcDirs.toList()
+            def move = original.findAll { directory ->
+                def path = directory.canonicalFile.toPath()
+                if (!path.startsWith(applications)) return false
+                def relative = applications.relativize(path)
+                if (relative.nameCount < 4 || relative.getName(1).toString() != 'src' ||
+                    relative.getName(2).toString() != 'main' ||
+                    !known.contains(relative.getName(0).toString())) {
+                    throw new GradleException("Unreviewed native-ui application source root: ${directory}")
+                }
+                testOnly.contains(relative.getName(0).toString())
+            }
+            main.setSrcDirs(original.findAll { !move.contains(it) })
+            ['test', 'androidTest'].each { testName ->
+                def tests = sourceSets.getByName(testName)[kind]
+                move.each { directory -> tests.srcDir(directory) }
+                if (!tests.srcDirs.containsAll(move)) {
+                    throw new GradleException("Missing shared UI fixture roots for ${testName}/${kind}")
+                }
+            }
+            required.each { application ->
+                def directory = library.file("applications/${application}/src/main/${kind}")
+                if (directory.isDirectory() && !main.srcDirs.contains(directory)) {
+                    throw new GradleException("Missing required AllDoc UI source root: ${directory}")
+                }
+            }
+            moved.addAll(move)
+        }
+        if (moved.isEmpty()) {
+            throw new GradleException('No expected UI fixture roots moved; review the pinned library configuration.')
+        }
+        // Resources, manifests, assets, dependencies, compiler flags and all
+        // existing test roots stay intact. No test is excluded or skipped.
+        library.logger.lifecycle('AllDoc UI production namespaces=common,alldoc,reverb; other namespaces retained in test and androidTest')
+    }
+}

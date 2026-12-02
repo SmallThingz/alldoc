@@ -45,6 +45,7 @@ internal class TextSession(name: String, mime: String, private val document: Doc
     private val pageBreakOffsets = HashSet<Int>()
     // All draws on a session are synchronized. Color spans affect drawing only.
     private var drawOriginalInk = false
+    private val pictureOffsets = ArrayList<Int>(document.reflowPictures.size)
     private val headingReading = when (document.format) {
         "fb2", "ODT" -> plainTextWithHeadings(document)
         else -> null
@@ -56,7 +57,6 @@ internal class TextSession(name: String, mime: String, private val document: Doc
         document.toPlainText(includeSectionTitles = false, onSection = { start, end -> slides.add(start until end) }, onBlock = null)
     } ?: headingReading?.toString() ?: document.toPlainText()
     private val epubDirections = ArrayList<EpubParagraphDirection>()
-    private val pictureOffsets = ArrayList<Int>(document.reflowPictures.size)
     private val pictureBoundary: ((Int, Int, Int) -> Unit)? = if (document.reflowPictures.isEmpty()) null
         else { section, block, offset ->
             while (pictureOffsets.size < document.reflowPictures.size) {
@@ -346,13 +346,30 @@ internal class TextSession(name: String, mime: String, private val document: Doc
     private fun plainTextWithHeadings(document: Document): CharSequence {
         val styled = ArrayList<Triple<Block, Int, Int>>()
         var hasPreviousBlock = false
+        var blockIndex = 0
         val text = document.toPlainText { block, start, end ->
+            if (document.format == "fb2") {
+                while (pictureOffsets.size < document.reflowPictures.size) {
+                    val picture = document.reflowPictures[pictureOffsets.size]
+                    if (picture.section != 0 || picture.beforeBlock != blockIndex) break
+                    require(picture.offsetInBlock in 0..(end - start))
+                    pictureOffsets += start + picture.offsetInBlock
+                }
+                blockIndex++
+            }
             // Keep the section label with its first authored block. A later empty
             // paragraph can also carry a break at its real offset in the shared text.
             if (hasPreviousBlock && block.breakBeforePage) pageBreakOffsets.add(start)
             hasPreviousBlock = true
             if (end > start && (block.kind == "heading" || block.textRgb != null)) {
                 styled += Triple(block, start, end)
+            }
+        }
+        if (document.format == "fb2") {
+            while (pictureOffsets.size < document.reflowPictures.size) {
+                val picture = document.reflowPictures[pictureOffsets.size]
+                require(picture.section == 0 && picture.beforeBlock == blockIndex && picture.offsetInBlock == 0)
+                pictureOffsets += text.length
             }
         }
         if (styled.isEmpty()) return text

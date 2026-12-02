@@ -159,6 +159,8 @@ object DocumentParser {
         if (excerpt) throw IOException("FictionBook exceeds the 512 KiB XML input limit.")
         if (text.contains("<!DOCTYPE") || text.contains("<!ENTITY")) throw IOException("FictionBook document types and entities are unsupported.")
         val blocks = ArrayList<Block>()
+        val pictures = FictionBookPictures(cancel)
+        val path = ArrayList<String>()
         val body = StringBuilder()
         var depth = 0; var capture = 0; var events = 0; var truncated = false
         var row = -1; var column = -1; var capturedKind = "paragraph"
@@ -178,8 +180,13 @@ object DocumentParser {
                 check(cancel)
                 if (depth == 0 && localName != "FictionBook") throw SAXException("Not a FictionBook document")
                 if (++depth > 64 || ++events > 100_000) throw SAXException("XML structure limit")
+                path += localName
                 // Description metadata includes revision history; only direct bodies are reading content.
                 if (depth == 2 && localName == "body") bodyDepth = depth
+                // The retained terminal boundary is valid only before any captured block
+                // is discarded. Images in/after omitted prose must not migrate to that end.
+                val pictureBlock = if (truncated || capture > 0 && blocks.size >= BLOCK_LIMIT) -1 else blocks.size
+                pictures.start(path, attributes, bodyDepth > 0, pictureBlock, if (capture > 0) body.length else 0)
                 if (bodyDepth == 0) return
                 if (localName == "section") sectionDepth++
                 if (localName == "title" && titleDepth == 0) titleDepth = depth
@@ -200,8 +207,13 @@ object DocumentParser {
                     }
                 }
             }
-            override fun characters(chars: CharArray, start: Int, length: Int) { if (capture > 0 && body.length < TEXT_LIMIT) body.append(chars, start, minOf(length, TEXT_LIMIT - body.length)) }
+            override fun characters(chars: CharArray, start: Int, length: Int) {
+                pictures.characters(chars, start, length)
+                if (capture > 0 && body.length < TEXT_LIMIT) body.append(chars, start, minOf(length, TEXT_LIMIT - body.length))
+            }
             override fun endElement(uri: String?, localName: String, qName: String?) {
+                pictures.end(path)
+                path.removeAt(path.lastIndex)
                 if (bodyDepth > 0 && localName in capturedTags && --capture == 0) {
                     if (blocks.size < BLOCK_LIMIT) blocks += Block(capturedKind, body.toString(),
                         row = if (capturedKind == "cell") row.coerceAtLeast(0) else -1,
@@ -214,7 +226,7 @@ object DocumentParser {
                 depth--
             }
         })
-        return Document("fb2", truncated = truncated, sections = listOf(Section("", blocks = blocks)))
+        return pictures.attach(Document("fb2", truncated = truncated, sections = listOf(Section("", blocks = blocks))))
     }
 
     private val previewNames = setOf("QuickLook/Preview.pdf", "preview.jpg", "preview-web.jpg", "QuickLook/Thumbnail.jpg", "preview-micro.jpg")

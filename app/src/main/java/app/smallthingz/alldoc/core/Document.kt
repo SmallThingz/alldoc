@@ -82,9 +82,9 @@ data class Document(
     }
 }
 
-/** Display-only original picture, anchored between ordinary semantic blocks. */
+/** Display-only original picture, anchored to unchanged semantic block text (UTF-16). */
 class ReflowPicture internal constructor(val section: Int, val beforeBlock: Int, val displayWidth: Int,
-    val image: ReflowEncodedImage)
+    val image: ReflowEncodedImage, val offsetInBlock: Int = 0)
 
 enum class ReflowImageKind(internal val mime: String) { PNG("image/png"), JPEG("image/jpeg") }
 

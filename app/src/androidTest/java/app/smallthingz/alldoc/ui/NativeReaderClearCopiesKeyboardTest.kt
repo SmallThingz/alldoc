@@ -1,8 +1,10 @@
 package app.smallthingz.alldoc.ui
 
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.Display
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -14,6 +16,7 @@ import androidx.core.view.ViewCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.R
 import app.smallthingz.alldoc.ReaderTestActivity
 import app.smallthingz.alldoc.state.CopySettings
@@ -47,6 +50,8 @@ class NativeReaderClearCopiesKeyboardTest {
 
             launchReaderTestActivity(doubleFont = true).use { scenario ->
                 var mountedHost: NativeReaderHost? = null
+                var initialTouchMode: TouchModeSnapshot? = null
+                var testFailure: Throwable? = null
                 try {
                     val host = read(scenario) { activity ->
                         assertEquals(2f, activity.resources.configuration.fontScale, 0f)
@@ -68,7 +73,20 @@ class NativeReaderClearCopiesKeyboardTest {
                         } == true
                     }
                     read(scenario) { activity ->
-                        if (activity.window.decorView.isInTouchMode) press(activity.window, KeyEvent.KEYCODE_TAB)
+                        val decor = activity.window.decorView
+                        assertTrue(decor.isAttachedToWindow && decor.hasWindowFocus())
+                        val displayId = requireNotNull(decor.display).displayId
+                        val inTouchMode = decor.isInTouchMode
+                        if (inTouchMode) {
+                            val admittedDisplay = InstrumentationRegistry.getArguments()
+                                .getString("alldocClearCopiesTouchStartDisplay")
+                            check(admittedDisplay == "0" && displayId == Display.DEFAULT_DISPLAY) {
+                                "Clear Copies touch start requires host admission for physical display 0"
+                            }
+                            requireSingleFixtureDisplay(activity, displayId)
+                        }
+                        initialTouchMode = TouchModeSnapshot(decor, displayId, inTouchMode)
+                        if (inTouchMode) press(activity.window, KeyEvent.KEYCODE_TAB, mayLeaveTouchMode = true)
                     }
                     await(scenario, "Window-delivered Tab did not enter keyboard mode") { activity ->
                         !activity.window.decorView.isInTouchMode
@@ -178,11 +196,55 @@ class NativeReaderClearCopiesKeyboardTest {
                     assertTrue("Keyboard Cancel preserves the seeded copy", copy.isFile)
                     assertArrayEquals(body.toByteArray(), copy.readBytes())
                     assertEquals(uri.toString(), state.store.get(hash)?.metadata?.importUri)
+                } catch (failure: Throwable) {
+                    testFailure = failure
+                    throw failure
                 } finally {
-                    scenario.onActivity { mountedHost?.dispose() }
+                    var failure = testFailure
+                    try {
+                        initialTouchMode?.takeIf { it.inTouchMode }?.let { restoreTouchMode(scenario, it) }
+                    } catch (cleanup: Throwable) {
+                        if (failure == null) failure = cleanup else if (cleanup !== failure) failure.addSuppressed(cleanup)
+                    }
+                    try {
+                        scenario.onActivity { mountedHost?.dispose() }
+                    } catch (cleanup: Throwable) {
+                        if (failure == null) failure = cleanup else if (cleanup !== failure) failure.addSuppressed(cleanup)
+                    }
+                    if (testFailure == null) failure?.let { throw it }
                 }
             }
         }
+
+    private data class TouchModeSnapshot(val decor: View, val displayId: Int, val inTouchMode: Boolean)
+
+    private fun requireSingleFixtureDisplay(activity: ReaderTestActivity, displayId: Int) {
+        // This app-visible check supplements the host's complete display inventory.
+        val displays = activity.getSystemService(DisplayManager::class.java).displays
+        check(displays.singleOrNull()?.displayId == displayId) {
+            "Clear Copies touch-mode restoration requires the fixture to be on the only visible display"
+        }
+    }
+
+    private fun restoreTouchMode(scenario: ActivityScenario<ReaderTestActivity>, initial: TouchModeSnapshot) {
+        var requested = false
+        await(scenario, "Clear Copies could not verify touch-mode restoration in a focused fixture window") { activity ->
+            val decor = activity.window.decorView
+            if (decor !== initial.decor || !decor.isAttachedToWindow || decor.display?.displayId != initial.displayId) {
+                return@await false
+            }
+            val focused = if (decor.hasWindowFocus()) decor else activity.clearCopiesSheet()?.window?.peekDecorView()
+            if (focused == null || !focused.isAttachedToWindow || !focused.hasWindowFocus() ||
+                focused.display?.displayId != initial.displayId) return@await false
+            if (focused.isInTouchMode == initial.inTouchMode) return@await true
+            if (!requested) {
+                requireSingleFixtureDisplay(activity, initial.displayId)
+                InstrumentationRegistry.getInstrumentation().setInTouchMode(initial.inTouchMode)
+                requested = true
+            }
+            false
+        }
+    }
 
     private fun clearOpener(host: NativeReaderHost): NativeMaterialButtonView? =
         nativeTestViews(host).filterIsInstance<NativeMaterialButtonView>()
@@ -218,10 +280,11 @@ class NativeReaderClearCopiesKeyboardTest {
         fail("Normal Tab traversal never moved focus from another control to a viewport-clipped Cancel")
     }
 
-    private fun press(window: Window, keyCode: Int) {
+    private fun press(window: Window, keyCode: Int, mayLeaveTouchMode: Boolean = false) {
         val decor = window.decorView
         assertTrue("Key events belong only to the focused fixture window",
             decor.isAttachedToWindow && decor.hasWindowFocus())
+        assertTrue("Only the initial Tab may leave touch mode", mayLeaveTouchMode || !decor.isInTouchMode)
         val down = SystemClock.uptimeMillis()
         fun key(action: Int) = KeyEvent(down, SystemClock.uptimeMillis(), action, keyCode,
             0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)

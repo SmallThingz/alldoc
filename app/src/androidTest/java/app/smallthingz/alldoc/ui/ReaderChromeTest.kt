@@ -1,16 +1,22 @@
 package app.smallthingz.alldoc.ui
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.UiAutomation
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.RectF
+import android.view.Display
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.net.Uri
+import android.os.IBinder
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inspector.WindowInspector
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
@@ -29,7 +35,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.Description
 import org.junit.runner.RunWith
+import org.junit.runners.model.Statement
+import smallthingz.ui.components.NativeSurface
 
 @RunWith(AndroidJUnit4::class)
 class ReaderChromeTest {
@@ -241,62 +250,225 @@ class ReaderChromeTest {
     }
 
     @Test fun missingSavedPreviewShowsItsWarningWithoutInventingDocumentText() {
-        val file = File(instrumentation.targetContext.cacheDir, "reader-missing-preview-${UUID.randomUUID()}.key")
+        val persistence = ReaderActivityPersistenceRule()
+        val description = Description.createTestDescription(ReaderChromeTest::class.java,
+            "missingSavedPreviewShowsItsWarningWithoutInventingDocumentText")
+        persistence.apply(object : Statement() {
+            override fun evaluate() = verifyMissingSavedPreview(persistence)
+        }, description).evaluate()
+    }
+
+    private fun verifyMissingSavedPreview(persistence: ReaderActivityPersistenceRule) {
         val marker = "UndecodedIwaBody-${UUID.randomUUID()}"
         val warning = "This iWork package has no supported embedded preview. Export it as PDF or Office format."
-        java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
-            zip.putNextEntry(java.util.zip.ZipEntry("Index/Document.iwa"))
-            zip.write(marker.toByteArray(Charsets.UTF_8)); zip.closeEntry()
-        }
-        val sourceHash = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
-        try {
-            withReader(file) { scenario, frames, _ ->
-                phase(scenario, frames, "open-missing-saved-preview")
-                open(scenario, file)
-                var epoch = -1L
-                scenario.onActivity { activity ->
-                    activity.verifyTestDisplay()
-                    val reader = ViewModelProvider(activity)[ReaderModel::class.java]
-                    epoch = reader.documentId
-                    assertEquals("iwork", reader.info?.format)
-                    assertEquals("Absent preview metadata has one rendered page", 1, requireNotNull(reader.info).pageCount)
-                    assertEquals("EMBEDDED_PREVIEW_ONLY", reader.info?.fidelity)
-                    assertTrue(requireNotNull(reader.info).warnings.contains(warning))
-                    reader.requestPageText(0, explicit = true)
-                }
-                await {
-                    var ready = false
-                    scenario.onActivity { activity ->
-                        activity.verifyTestDisplay()
-                        val reader = ViewModelProvider(activity)[ReaderModel::class.java]
-                        check(reader.documentId == epoch && reader.source == Uri.fromFile(file) &&
-                            reader.currentTitle == file.name && reader.readerVisible && reader.error == null)
-                        val text = reader.pageText[0]
-                        val pages = nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderPages>()
-                            .singleOrNull { it.isShown && it.isAttachedToWindow }
-                        if (text != null && pages != null && !reader.loading) {
-                            assertFalse("The IWA body must not be fabricated as readable text", marker in text.text)
-                            assertTrue("The complete metadata page must be available", text.complete)
-                            assertEquals("Only the exact legitimate saved-preview metadata is readable", "Saved previews", text.text)
-                            val raw = StringWriter().also { pages.dumpPageFrame("", PrintWriter(it)) }.toString()
-                            ready = raw.startsWith("alldocPageFrame=") &&
-                                readerVisibleDrawsCompleted(JSONObject(raw.substringAfter('=')), epoch, listOf(0))
-                        }
-                    }
-                    ready
-                }
-                phase(scenario, frames, "missing-preview-file-info")
-                click(scenario, "File info")
-                await { bounds(scenario, warning) != null }
-                assertFalse("The undecoded body must not leak into the visible information panel", visit(scenario) { node, _ ->
-                    node.text?.contains(marker) == true || node.contentDescription?.contains(marker) == true
-                })
-                // Metadata may legitimately be selected and copied; no blanket no-Copy assertion.
+        lateinit var file: File
+        lateinit var sourceHash: ByteArray
+        persistence.runOrdinaryFullscreen { scenario ->
+            file = File(persistence.context.cacheDir, "reader-missing-preview-${UUID.randomUUID()}.key")
+            java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("Index/Document.iwa"))
+                zip.write(marker.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
             }
-            assertArrayEquals("Opening and inspecting the warning must preserve the original package", sourceHash,
-                MessageDigest.getInstance("SHA-256").digest(file.readBytes()))
-        } finally { file.delete() }
+            sourceHash = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+            val uri = Uri.fromFile(file)
+            var previous = -1L
+            withOrdinaryPreviewModel(scenario) { reader ->
+                previous = reader.documentId
+                reader.open(uri)
+            }
+            var epoch = -1L
+            await {
+                withOrdinaryPreviewModel(scenario) { reader ->
+                    assertNull(reader.error)
+                    val info = reader.info
+                    if (reader.documentId > previous && reader.source == uri &&
+                        reader.currentTitle == file.name && !reader.loading && !reader.textMode && info != null) {
+                        assertEquals("iwork", info.format)
+                        assertEquals("Absent preview metadata has one rendered page", 1, info.pageCount)
+                        assertEquals("EMBEDDED_PREVIEW_ONLY", info.fidelity)
+                        assertTrue(info.warnings.contains(warning))
+                        epoch = reader.documentId
+                        reader.requestPageText(0, explicit = true)
+                    }
+                }
+                epoch >= 0
+            }
+            await {
+                var ready = false
+                scenario.onActivity { activity ->
+                    OrdinaryMainActivityScope.verify(activity)
+                    val reader = ViewModelProvider(activity)[ReaderModel::class.java]
+                    check(reader.documentId == epoch && reader.source == uri &&
+                        reader.currentTitle == file.name && reader.readerVisible && reader.error == null)
+                    val text = reader.pageText[0]
+                    val pages = nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderPages>()
+                        .singleOrNull { it.isShown && it.isAttachedToWindow }
+                    if (text != null && pages != null && !reader.loading) {
+                        assertFalse("The IWA body must not be fabricated as readable text", marker in text.text)
+                        assertTrue("The complete metadata page must be available", text.complete)
+                        assertEquals("Only the exact legitimate saved-preview metadata is readable", "Saved previews", text.text)
+                        val raw = StringWriter().also { pages.dumpPageFrame("", PrintWriter(it)) }.toString()
+                        ready = raw.startsWith("alldocPageFrame=") &&
+                            readerVisibleDrawsCompleted(JSONObject(raw.substringAfter('=')), epoch, listOf(0))
+                    }
+                }
+                ready
+            }
+            withPreviewAccessibility { automation ->
+                val windows = MissingPreviewWindows(scenario, automation)
+                await { windows.readerMounted() }
+                await { windows.openFileInfo() }
+                await { windows.warningWithoutMarker(warning, marker) }
+            }
+            // Metadata may legitimately be selected and copied.
+        }
+        assertArrayEquals("Opening and inspecting the warning must preserve the original package", sourceHash,
+            MessageDigest.getInstance("SHA-256").digest(file.readBytes()))
     }
+
+    private fun withOrdinaryPreviewModel(scenario: ActivityScenario<MainActivity>, block: (ReaderModel) -> Unit) {
+        scenario.onActivity { activity ->
+            OrdinaryMainActivityScope.verify(activity)
+            block(ViewModelProvider(activity)[ReaderModel::class.java])
+        }
+    }
+
+    private fun withPreviewAccessibility(block: (UiAutomation) -> Unit) {
+        val automation = checkNotNull(instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES))
+        val original = automation.serviceInfo.flags
+        val scoped = original or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        var failure: Throwable? = null
+        try {
+            if (scoped != original) automation.serviceInfo = automation.serviceInfo.apply { flags = scoped }
+            block(automation)
+        } catch (caught: Throwable) {
+            failure = caught
+            throw caught
+        } finally {
+            if (scoped != original) {
+                try { automation.serviceInfo = automation.serviceInfo.apply { flags = original } }
+                catch (cleanup: Throwable) { failure?.addSuppressed(cleanup) ?: throw cleanup }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION") // Recycle node/window handles for all supported platform versions.
+    private inner class MissingPreviewWindows(
+        private val scenario: ActivityScenario<MainActivity>,
+        private val automation: UiAutomation,
+    ) {
+        fun readerMounted(): Boolean = activeRoot(fileInfo = false) { root, _ ->
+            scan(root) { node, _ -> matches(node, "Document pages") }.matched
+        } ?: false
+
+        fun openFileInfo(): Boolean = activeRoot(fileInfo = false) { root, witness ->
+            val action = scan(root) { node, ancestors ->
+                if (!matches(node, "File info")) false
+                else actionOwner(node, ancestors)?.let { owner ->
+                    focusedWindow(fileInfo = false) == witness && owner.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                } == true
+            }
+            if (!action.matched) scan(root) { node, _ ->
+                val reveal = node.actionList.firstOrNull { it.label == "Show reading controls" }
+                reveal != null && focusedWindow(fileInfo = false) == witness && node.performAction(reveal.id)
+            }
+            action.matched
+        } ?: false
+
+        fun warningWithoutMarker(warning: String, marker: String): Boolean =
+            activeRoot(fileInfo = true) { root, witness ->
+                var warningVisible = false
+                var markerVisible = false
+                val scan = scan(root) { node, _ ->
+                    if (matches(node, warning)) warningVisible = true
+                    if (node.text?.contains(marker) == true || node.contentDescription?.contains(marker) == true)
+                        markerVisible = true
+                    false // Search the whole visible dialog even after finding the warning.
+                }
+                if (!scan.complete || focusedWindow(fileInfo = true) != witness) false
+                else {
+                    assertFalse("The undecoded body must not leak into the visible information panel", markerVisible)
+                    warningVisible
+                }
+            } ?: false
+
+        @android.annotation.TargetApi(30) // The ordinary scope rejects earlier versions before launch.
+        private fun <T> activeRoot(fileInfo: Boolean, block: (AccessibilityNodeInfo, PreviewWindow) -> T): T? {
+            val witness = focusedWindow(fileInfo) ?: return null
+            val root = automation.rootInActiveWindow ?: return null
+            try {
+                if (root.windowId != witness.id ||
+                    root.packageName?.toString() != instrumentation.targetContext.packageName) return null
+                val window = root.window ?: return null
+                try {
+                    if (window.id != witness.id || window.displayId != Display.DEFAULT_DISPLAY ||
+                        window.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+                        !window.isActive || !window.isFocused || focusedWindow(fileInfo) != witness) return null
+                    return block(root, witness)
+                } finally { window.recycle() }
+            } finally { root.recycle() }
+        }
+
+        @android.annotation.TargetApi(29)
+        private fun focusedWindow(fileInfo: Boolean): PreviewWindow? {
+            var witness: PreviewWindow? = null
+            scenario.onActivity { activity ->
+                OrdinaryMainActivityScope.verify(activity)
+                val decor = activity.window.decorView
+                val target = if (!fileInfo) decor.takeIf(::focusedOnDefaultDisplay) else
+                    WindowInspector.getGlobalWindowViews().singleOrNull { candidate ->
+                        candidate !== decor && focusedOnDefaultDisplay(candidate) &&
+                            nativeTestViews(candidate).any { pane ->
+                                // NativeReaderPanels passes this Activity directly to its File info NativeSurface.
+                                pane is NativeSurface && pane.context === activity && pane.isAttachedToWindow &&
+                                    pane.isShown && pane.rootView === candidate &&
+                                    pane.windowToken == candidate.windowToken && pane.accessibilityPaneTitle == "File info"
+                            }
+                    }
+                if (target == null) return@onActivity
+                val token = target.windowToken ?: return@onActivity
+                val node = target.createAccessibilityNodeInfo()
+                try {
+                    if (node.windowId >= 0) witness = PreviewWindow(target, token, node.windowId)
+                } finally { node.recycle() }
+            }
+            return witness
+        }
+
+        private fun focusedOnDefaultDisplay(view: View): Boolean =
+            view.isAttachedToWindow && view.isShown && view.hasWindowFocus() &&
+                view.display?.displayId == Display.DEFAULT_DISPLAY
+
+        private fun scan(root: AccessibilityNodeInfo,
+            match: (AccessibilityNodeInfo, List<AccessibilityNodeInfo>) -> Boolean,
+        ): PreviewTreeScan {
+            var complete = root.isVisibleToUser
+            var visited = 0
+            fun walk(node: AccessibilityNodeInfo, ancestors: List<AccessibilityNodeInfo>): Boolean {
+                check(++visited <= 4096 && ancestors.size <= 24) { "Missing-preview accessibility tree exceeded its bound" }
+                if (node.isVisibleToUser && match(node, ancestors)) return true
+                val children = node.childCount
+                check(children <= 96) { "Missing-preview accessibility node exceeded its child bound" }
+                for (index in 0 until children) {
+                    val child = node.getChild(index)
+                    if (child == null) {
+                        complete = false
+                        continue
+                    }
+                    try {
+                        if (walk(child, ancestors + node)) return true
+                    } finally { child.recycle() }
+                }
+                return false
+            }
+            val matched = walk(root, emptyList())
+            return PreviewTreeScan(matched, complete && !matched)
+        }
+    }
+
+    private data class PreviewWindow(val root: View, val token: IBinder, val id: Int)
+    private data class PreviewTreeScan(val matched: Boolean, val complete: Boolean)
 
     private data class PreviewFrame(val bitmap: Bitmap, val generation: Int, val epoch: Long,
         val horizontal: Boolean, val pose: ViewportState, val geometry: NativePageGeometry,

@@ -48,6 +48,8 @@ import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.Closeable
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -84,11 +86,16 @@ class PhysicalWorksheetGestureTest {
     @Test(timeout = 55_000)
     fun populatedWorksheetCoastsAfterMovingReleaseAndRepeatedFlick() = runCase(retention = false, flick = true)
 
-    private fun runCase(retention: Boolean, flick: Boolean = false) {
+    @Test(timeout = 55_000)
+    fun populatedWorksheetRetainsVisiblePixelsDuringUngatedPinchAndReversePan() =
+        runCase(retention = false, ungatedReversePan = true)
+
+    private fun runCase(retention: Boolean, flick: Boolean = false, ungatedReversePan: Boolean = false) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
         val nonce = args.getString("alldocEvidenceNonce")
-        assumeTrue("Supply a fresh worksheet evidence nonce", nonce != null)
+        if (ungatedReversePan) requireNotNull(nonce) { "Supply a fresh worksheet evidence nonce" }
+        else assumeTrue("Supply a fresh worksheet evidence nonce", nonce != null)
         require(requireNotNull(nonce).matches(Regex("[a-f0-9]{32}")))
         require(!args.containsKey("listener") && !args.containsKey("alldocDisplayId") &&
             !args.containsKey("alldocHeadless"))
@@ -98,7 +105,12 @@ class PhysicalWorksheetGestureTest {
         val phases = JSONArray()
         val report = JSONObject().put("schema", 1).put("nonce", nonce)
             .put("workload", "generated-numeric-10001x12-landmarks")
-            .put("case", if (flick) "repeated-flick" else if (retention) "retention-control" else "ungated-timing")
+            .put("case", when {
+                ungatedReversePan -> "ungated-pinch-reverse-pan"
+                flick -> "repeated-flick"
+                retention -> "retention-control"
+                else -> "ungated-timing"
+            })
             .put("mode", "ORIGINAL").put("phases", phases).put("status", "failed")
             .put("observer", "owned hardware window frame commit and PixelCopy")
             .put("clock", "elapsedRealtimeNanos").put("presentationTimestampKnown", false)
@@ -109,6 +121,7 @@ class PhysicalWorksheetGestureTest {
         if (childTiming) require(!retention && !flick && app.smallthingz.alldoc.BuildConfig.DEBUG &&
             app.smallthingz.alldoc.BuildConfig.READER_TIMING) { "Child timing requires opted-in debug timing case" }
         val requestTimingEnabled = args.getString("alldocWorksheetRequestTiming") == "true"
+        if (ungatedReversePan) require(requestTimingEnabled) { "Ungated retention requires request timing" }
         if (requestTimingEnabled) require(!retention && !flick && app.smallthingz.alldoc.BuildConfig.DEBUG &&
             app.smallthingz.alldoc.BuildConfig.READER_TIMING) { "Request timing requires opted-in debug timing case" }
         val requestTiming = if (requestTimingEnabled) WorksheetRequestTiming(true) else null
@@ -125,7 +138,9 @@ class PhysicalWorksheetGestureTest {
                     .put("testsSha256", sha(File(instrumentation.context.applicationInfo.sourceDir)))
                     .put("sdk", android.os.Build.VERSION.SDK_INT)
                     .put("fingerprint", android.os.Build.FINGERPRINT)
-                if (flick) check(inputHash == "5a1c01ae817f130834ae50f26279897a3b5db001f64fd43789ff3282ac0121b3")
+                if (flick || ungatedReversePan) {
+                    check(inputHash == "5a1c01ae817f130834ae50f26279897a3b5db001f64fd43789ff3282ac0121b3")
+                }
                 fixture.store.saveCopySettings(CopySettings(enabled = false))
                 AppAppearanceStore(fixture.context).writeAppearance(AppAppearance(AppTheme.LIGHT, paper = false, tint = false))
                 fixture.launch(width = 0)
@@ -173,9 +188,22 @@ class PhysicalWorksheetGestureTest {
                         }
                         val window = WorksheetWindow(scenario, fixture.reader, checkNotNull(route).view, deadline, phases, bindTiming, requestTiming)
                         try {
-                            window.exercise(directory, gate, report, checkNotNull(gestureActivity), checkNotNull(gestureWindow), flick)
+                            window.exercise(directory, gate, report, checkNotNull(gestureActivity), checkNotNull(gestureWindow),
+                                flick, ungatedReversePan)
                         }
                         finally { window.finishFrameMetrics(report) }
+                        if (ungatedReversePan) {
+                            val movement = report.getJSONObject("frameMetrics").getJSONArray("phases")
+                            check(movement.length() == 2 && (0 until movement.length()).all {
+                                val phase = movement.getJSONObject(it)
+                                val hasDuration = (phase.optJSONObject("total")?.optInt("available", 0) ?: 0) > 0
+                                hasDuration && (android.os.Build.VERSION.SDK_INT < 31 ||
+                                    phase.optInt("deadlineAvailableFrames", 0) > 0)
+                            }) { "Missing owned-window frame timing for pinch or pan" }
+                            check(phases.length() == 4 && (0 until phases.length()).all {
+                                phases.getJSONObject(it).optJSONObject("requestTimingEndpoint")?.optString("status") == "joined"
+                            }) { "Missing raster publication-to-commit/copy join" }
+                        }
                     } finally {
                         gate?.release?.countDown()
                         scenario.onActivity {
@@ -494,6 +522,7 @@ class PhysicalWorksheetGestureTest {
         private val boundFrame = NativeWorksheetView::class.java.getDeclaredField("frame").apply { isAccessible = true }
         private var frameMetrics: OwnedWindowFrameMetrics? = null
         private var measuredPinch: Touch? = null
+        private var completedPinch: OwnedWindowFrameMetrics.MovementWindow? = null
         private var measuredPan: Touch? = null
 
         private fun startFrameMetrics(report: JSONObject, activity: ReaderTestActivity, window: Window) {
@@ -508,7 +537,8 @@ class PhysicalWorksheetGestureTest {
             val metrics = frameMetrics ?: return
             try {
                 report.put("frameMetrics", metrics.awaitWorksheetReport {
-                    listOfNotNull(measuredPinch?.movementWindow("pinch"), measuredPan?.movementWindow("pan"))
+                    listOfNotNull(completedPinch ?: measuredPinch?.movementWindow("pinch"),
+                        measuredPan?.movementWindow("pan"))
                 })
             } catch (failure: InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -518,7 +548,8 @@ class PhysicalWorksheetGestureTest {
             }
         }
 
-        fun exercise(directory: File, gate: RasterGate?, report: JSONObject, activity: ReaderTestActivity, window: Window, flick: Boolean) {
+        fun exercise(directory: File, gate: RasterGate?, report: JSONObject, activity: ReaderTestActivity,
+            window: Window, flick: Boolean, ungatedReversePan: Boolean) {
             observe("ready", SheetPosition(0), exact = true).use { initial ->
                 val start = initial.state
                 check(start.geometry.sheet.usedRows >= 10001 && start.geometry.sheet.usedColumns >= 12)
@@ -532,6 +563,11 @@ class PhysicalWorksheetGestureTest {
                     return
                 }
                 if (gate == null) startFrameMetrics(report, activity, window)
+                if (ungatedReversePan) {
+                    check(gate == null && frameMetrics != null) { "Ungated case requires the owned-window frame observer" }
+                    ungatedPinchAndReversePan(directory, initial)
+                    return
+                }
 
                 val pinch = newPhase("pinch")
                 val touch = Touch(start, pinch)
@@ -579,6 +615,82 @@ class PhysicalWorksheetGestureTest {
                     gate?.release?.countDown()
                     touch.cancelIfDown()
                 }
+            }
+        }
+
+        private fun ungatedPinchAndReversePan(directory: File, initial: Photo) {
+            val start = initial.state
+            val pinch = newPhase("pinch")
+            val touch = Touch(start, pinch)
+            fun pose(): SheetPosition {
+                var current = start.pose
+                scenario.onActivity { current = start.view.currentPosition }
+                return current
+            }
+            fun heldPhoto(label: String, target: SheetPosition, phase: JSONObject, pointerCount: Int): Photo {
+                val events = phase.getJSONArray("events")
+                val moveIndex = events.length() - 1
+                val move = events.getJSONObject(moveIndex)
+                check(move.getString("action") == MotionEvent.actionToString(MotionEvent.ACTION_MOVE) &&
+                    move.getJSONArray("pointers").length() == pointerCount)
+                phase.put("heldAfterMoveIndex", moveIndex).put("heldPointerCount", pointerCount)
+                    .put("heldAfterMoveNs", move.getLong("dispatchNs"))
+                return observe(label, target, null, initial, retainedWorld = start.world,
+                    phase = phase, fixedPose = true, warm = initial, heldDirectory = directory)
+            }
+
+            var middleCopyNs = 0L
+            var middleZoom = 0f
+            try {
+                touch.spread {
+                    val middle = pose()
+                    check(middle.zoom > start.pose.zoom + .2f) { "Pinch did not enlarge the worksheet before sampling" }
+                    heldPhoto("pinch-held", middle, pinch, pointerCount = 2).use {
+                        middleCopyNs = it.copyReturnNs
+                        middleZoom = it.state.pose.zoom
+                    }
+                }
+                val nextPinchMove = touch.events.getJSONObject(pinch.getInt("heldAfterMoveIndex") + 1)
+                check(nextPinchMove.getString("action") == MotionEvent.actionToString(MotionEvent.ACTION_MOVE) &&
+                    nextPinchMove.getJSONArray("pointers").length() == 2 &&
+                    middleCopyNs in 1L until nextPinchMove.getLong("dispatchNs")) {
+                    "Mid-pinch copy must finish before the remaining two-pointer moves"
+                }
+                val pinched = pose()
+                check(pinched.zoom in 1.95f..2.05f && pinched.zoom > middleZoom + .01f) {
+                    "Pinch did not continue to 2× after the held sample"
+                }
+                completedPinch = checkNotNull(touch.movementWindow("pinch"))
+                val pan = newPhase("pan")
+                touch.startMeasuredPhase(pan)
+                measuredPan = touch
+                val scale = worksheetScale(pinched.zoom, start.density)
+                var turn = pinched
+                touch.panThenReverse {
+                    turn = pose()
+                    check(turn.zoom == pinched.zoom && (turn.y - pinched.y) * scale > start.height * .15) {
+                        "Forward pan did not advance the worksheet: $pinched to $turn"
+                    }
+                    pan.put("turnPose", turn.toString()).put("turnMoveIndex", touch.events.length() - 1)
+                }
+                val reversed = pose()
+                check(reversed.zoom == pinched.zoom && (turn.y - reversed.y) * scale > start.height * .07 &&
+                    (reversed.y - pinched.y) * scale > start.height * .05) {
+                    "Reverse pan did not return through the warm viewport: $pinched to $turn to $reversed"
+                }
+                val up = heldPhoto("reverse-pan-held", reversed, pan, pointerCount = 1).use { held ->
+                    val released = touch.finishPan()
+                    check(middleCopyNs in 1L until released && held.copyReturnNs < released) {
+                        "Held captures must finish before final UP"
+                    }
+                    released
+                }
+                observe("refined", reversed, true, initial, inputNs = up, fixedPose = true).use {
+                    check(it.copyStartNs >= up) { "Refined capture must follow final UP" }
+                    save(it, directory, "refined")
+                }
+            } finally {
+                touch.cancelIfDown()
             }
         }
 
@@ -804,16 +916,17 @@ class PhysicalWorksheetGestureTest {
                 view.resources.displayMetrics.density.toDouble(), boundFrame.get(view) as? SheetFrame)
         }
 
-        private fun observe(label: String, target: SheetPosition, exact: Boolean, previous: Photo? = null,
+        private fun observe(label: String, target: SheetPosition, exact: Boolean?, previous: Photo? = null,
             retainedWorld: RectF? = null, phase: JSONObject = newPhase(label), inputNs: Long? = null,
-            exposedOutside: RectF? = null, fixedPose: Boolean = false): Photo {
+            exposedOutside: RectF? = null, fixedPose: Boolean = false, warm: Photo? = null,
+            heldDirectory: File? = null): Photo {
             phase.put("capture", label).put("targetPose", target.toString()).put("captureStatus", "unobserved")
             inputNs?.let { phase.put("finalUpNs", it) }
             val attempts = if (requestTiming != null) TimingAttempts() else null
             if (attempts != null) phase.put("requestTimingEndpoint", JSONObject().put("clock", "System.nanoTime")
                 .put("status", "unjoined").put("reason", "no accepted photo yet"))
             try {
-                val limit = minOf(deadline, SystemClock.uptimeMillis() + 8_000)
+                val limit = minOf(deadline, SystemClock.uptimeMillis() + (if (warm == null) 8_000L else 3_000L))
                 var best = 0
                 while (SystemClock.uptimeMillis() < limit) {
                     var state: SampleState? = null
@@ -822,42 +935,66 @@ class PhysicalWorksheetGestureTest {
                     if (fixedPose && candidate != null) check(candidate.pose == target && previous?.state?.sameWindow(candidate) == true) {
                         "Settled worksheet moved or changed owner before endpoint capture"
                     }
-                    if (candidate != null && candidate.at(target) && candidate.frame != null && candidate.exact == exact) {
+                    if (candidate != null && candidate.at(target) &&
+                        (exact == null || candidate.frame != null && candidate.exact == exact)) {
                         check(previous == null || previous.state.sameWindow(candidate)) { "Worksheet owner or body changed" }
+                        if (warm != null) check(warm.state.world.contains(candidate.world)) {
+                            "Held viewport is outside proven warm coverage: ${candidate.world}"
+                        }
                         val photo = copyCommittedWindow(candidate, limit, attempts)
                         if (photo != null) {
-                            val scores = landmarks(photo, previous, retainedWorld, exposedOutside)
-                            best = maxOf(best, scores.matched)
-                            phase.put("bestMatchedLandmarks", best).put("sampledLandmarks", scores.total)
-                            if (exposedOutside != null) phase.put("matchedOutsideInitialViewport", scores.exposed)
-                            if (scores.total >= 8 && scores.colors >= 3 && scores.matched * 10 >= scores.total * 9 &&
-                                (previous == null || scores.different >= 4) &&
-                                (exposedOutside == null || scores.exposed > 0)) {
-                                phase.put("captureStatus", "observed").put("pose", candidate.pose.toString())
-                                    .put("matchedLandmarks", scores.matched).put("differentFromPrior", scores.different)
-                                    .put("boundRasterScale", candidate.frame.viewport.scale).put("exactCoverage", exact)
-                                    .put("copyStartNs", photo.copyStartNs).put("copyReturnNs", photo.copyReturnNs)
-                                inputNs?.let { phase.put("correctWindowCopyUpperBoundMs", (photo.copyReturnNs - it) / 1_000_000.0) }
-                                attempts?.record(TimingAttemptReason.PIXELS_ACCEPTED)
-                                requestTiming?.let { timing ->
-                                    val contributors = timing.contributors(candidate.frame.regions.map { it.bitmap }, photo.commitMonoNs) {
-                                        it is Bitmap && !it.isRecycled
+                            var transferred = false
+                            try {
+                                val frame = candidate.frame
+                                var heldEndpoint: JSONObject? = null
+                                if (warm != null) {
+                                    phase.put("captureStatus", "held_copy_captured")
+                                        .put("pose", candidate.pose.toString())
+                                        .put("copyStartNs", photo.copyStartNs).put("copyReturnNs", photo.copyReturnNs)
+                                        .put("boundFramePresent", frame != null)
+                                        .put("boundRasterScale", frame?.viewport?.scale ?: JSONObject.NULL)
+                                    try {
+                                        heldEndpoint = requestEndpoint(photo)
+                                        heldEndpoint?.let { phase.put("heldCopyRequestEndpoint", it) }
+                                    } finally {
+                                        saveFirstHeld(photo, checkNotNull(heldDirectory), label)
+                                        phase.put("heldPngSaved", true)
                                     }
-                                    val joined = contributors.complete && photo.commitMonoNs <= photo.copyStartMonoNs &&
-                                        photo.copyStartMonoNs <= photo.copyReturnMonoNs
-                                    phase.put("requestTimingEndpoint", JSONObject().put("clock", "System.nanoTime")
-                                        .put("status", if (joined) "joined" else "unjoined")
-                                        .put("contributingRequestIds", JSONArray(contributors.ids))
-                                        .put("commitCallbackNs", photo.commitMonoNs).put("copyStartNs", photo.copyStartMonoNs)
-                                        .put("copyReturnNs", photo.copyReturnMonoNs)
-                                        .put("lastPublicationToCommitNs", if (joined) photo.commitMonoNs -
-                                            requireNotNull(contributors.lastPublicationNs) else JSONObject.NULL)
-                                        .put("commitToCopyReturnNs", if (joined) photo.copyReturnMonoNs - photo.commitMonoNs else JSONObject.NULL))
+                                    phase.put("exactCoverage", candidate.exact)
                                 }
-                                return photo
+                                val scores = landmarks(photo, previous, retainedWorld, exposedOutside, warm)
+                                best = maxOf(best, scores.matched)
+                                phase.put("bestMatchedLandmarks", best).put("sampledLandmarks", scores.total)
+                                if (exposedOutside != null) phase.put("matchedOutsideInitialViewport", scores.exposed)
+                                if (warm != null) {
+                                    phase.put("matchedLandmarks", scores.matched).put("differentFromPrior", scores.different)
+                                        .put("matchedColors", scores.colors)
+                                }
+                                val heldCopyAfterMove = warm == null || photo.copyStartNs >= phase.getLong("heldAfterMoveNs")
+                                if (frame != null && heldCopyAfterMove && scores.total >= 8 && scores.colors >= 3 &&
+                                    (if (warm == null) scores.matched * 10 >= scores.total * 9 else scores.matched == scores.total) &&
+                                    (previous == null || scores.different >= 4) &&
+                                    (exposedOutside == null || scores.exposed > 0)) {
+                                    phase.put("captureStatus", "observed").put("pose", candidate.pose.toString())
+                                        .put("matchedLandmarks", scores.matched).put("differentFromPrior", scores.different)
+                                        .put("boundRasterScale", frame.viewport.scale).put("exactCoverage", exact ?: candidate.exact)
+                                        .put("copyStartNs", photo.copyStartNs).put("copyReturnNs", photo.copyReturnNs)
+                                    inputNs?.let { phase.put("correctWindowCopyUpperBoundMs", (photo.copyReturnNs - it) / 1_000_000.0) }
+                                    attempts?.record(TimingAttemptReason.PIXELS_ACCEPTED)
+                                    val endpoint = if (warm == null) requestEndpoint(photo) else heldEndpoint
+                                    endpoint?.let { phase.put("requestTimingEndpoint", it) }
+                                    transferred = true
+                                    return photo
+                                }
+                                attempts?.record(TimingAttemptReason.PIXELS_REJECTED)
+                                if (warm != null) {
+                                    phase.put("captureStatus", "held_pixels_rejected")
+                                    error("First coherent $label copy: ${scores.matched}/${scores.total} warm landmarks, " +
+                                        "${scores.colors} colors, ${scores.different} moved, frame=${frame != null}, afterMove=$heldCopyAfterMove")
+                                }
+                            } finally {
+                                if (!transferred) photo.close()
                             }
-                            attempts?.record(TimingAttemptReason.PIXELS_REJECTED)
-                            photo.close()
                         }
                     } else attempts?.record(TimingAttemptReason.NO_READY_FRAME)
                     SystemClock.sleep(20)
@@ -865,6 +1002,23 @@ class PhysicalWorksheetGestureTest {
                 phase.put("captureStatus", "observation_budget_exhausted")
                 error("No correct worksheet window pixels for $label, best landmark count=$best")
             } finally { attempts?.let { phase.put("requestTimingAttempts", it.report()) } }
+        }
+
+        private fun requestEndpoint(photo: Photo): JSONObject? {
+            val timing = requestTiming ?: return null
+            val contributors = timing.contributors(photo.state.frame?.regions.orEmpty().map { it.bitmap }, photo.commitMonoNs) {
+                it is Bitmap && !it.isRecycled
+            }
+            val joined = contributors.complete && photo.commitMonoNs <= photo.copyStartMonoNs &&
+                photo.copyStartMonoNs <= photo.copyReturnMonoNs
+            return JSONObject().put("clock", "System.nanoTime")
+                .put("status", if (joined) "joined" else "unjoined")
+                .put("contributingRequestIds", JSONArray(contributors.ids))
+                .put("commitCallbackNs", photo.commitMonoNs).put("copyStartNs", photo.copyStartMonoNs)
+                .put("copyReturnNs", photo.copyReturnMonoNs)
+                .put("lastPublicationToCommitNs", if (joined) photo.commitMonoNs -
+                    requireNotNull(contributors.lastPublicationNs) else JSONObject.NULL)
+                .put("commitToCopyReturnNs", if (joined) photo.copyReturnMonoNs - photo.commitMonoNs else JSONObject.NULL)
         }
 
         private fun copyCommittedWindow(state: SampleState, limit: Long, attempts: TimingAttempts?): Photo? {
@@ -932,7 +1086,8 @@ class PhysicalWorksheetGestureTest {
 
         private data class LandmarkScores(val total: Int, val matched: Int, val different: Int, val colors: Int, val exposed: Int)
 
-        private fun landmarks(photo: Photo, previous: Photo?, retainedWorld: RectF?, exposedOutside: RectF?): LandmarkScores {
+        private fun landmarks(photo: Photo, previous: Photo?, retainedWorld: RectF?, exposedOutside: RectF?,
+            warm: Photo? = null): LandmarkScores {
             val sample = photo.state
             val world = sample.world
             val geometry = sample.geometry
@@ -962,6 +1117,7 @@ class PhysicalWorksheetGestureTest {
                 val py1 = floor((high - sample.pose.y) * sample.displayScale - offsetY).toInt()
                 if (px !in 3 until photo.bitmap.width - 3 || py0 < 3 || py1 >= photo.bitmap.height - 3) continue
                 val expected = populatedWorksheetLandmarkColor(r, c)
+                if (warm != null && !warmLandmark(warm, x, low, high, expected)) continue
                 total++
                 val lowMatches = matches(photo.bitmap, px, py0, expected)
                 val highMatches = matches(photo.bitmap, px, py1, expected)
@@ -977,10 +1133,28 @@ class PhysicalWorksheetGestureTest {
             return LandmarkScores(total, matched, different, colors.size, exposed)
         }
 
+        private fun warmLandmark(warm: Photo, x: Double, low: Double, high: Double, expected: Int): Boolean {
+            val state = warm.state
+            val scale = state.displayScale
+            val px = floor((x - state.pose.x) * scale - (ceil(state.headerX).toInt() - state.headerX)).toInt()
+            val offsetY = ceil(state.headerY).toInt() - state.headerY
+            val py0 = floor((low - state.pose.y) * scale - offsetY).toInt()
+            val py1 = floor((high - state.pose.y) * scale - offsetY).toInt()
+            return px in 3 until warm.bitmap.width - 3 && py0 >= 3 && py1 < warm.bitmap.height - 3 &&
+                (matches(warm.bitmap, px, py0, expected) || matches(warm.bitmap, px, py1, expected))
+        }
+
         private fun matches(bitmap: Bitmap, x: Int, y: Int, expected: Int): Boolean {
             val color = bitmap.getPixel(x, y)
             return abs(Color.red(color) - Color.red(expected)) <= 12 &&
                 abs(Color.green(color) - Color.green(expected)) <= 12 && abs(Color.blue(color) - Color.blue(expected)) <= 12
+        }
+
+        private fun saveFirstHeld(photo: Photo, directory: File, label: String) {
+            val path = File(directory, "$label.png").toPath()
+            Files.newOutputStream(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use {
+                check(photo.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
         }
 
         private fun save(photo: Photo, directory: File, label: String) {
@@ -1021,7 +1195,15 @@ class PhysicalWorksheetGestureTest {
                 return slop
             }
 
-            fun spread() {
+            fun startMeasuredPhase(phase: JSONObject) {
+                events = phase.getJSONArray("events")
+                firstMovingNs = 0L
+                lastMovingNs = 0L
+                firstMovingEvent = -1
+                lastMovingEvent = -1
+            }
+
+            fun spread(atMiddle: (() -> Unit)? = null) {
                 val center = basis.width * FOCUS_X
                 val y = basis.height * FOCUS_Y
                 val half = basis.width * .12f
@@ -1030,10 +1212,13 @@ class PhysicalWorksheetGestureTest {
                 fun fingers(span: Float) = listOf(Finger(0, center - span, y), Finger(1, center + span, y))
                 send(MotionEvent.ACTION_DOWN, fingers(half).take(1))
                 send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), fingers(half))
+                // Only the uninterrupted first segment belongs in the measured pinch window.
+                val measuredEnd = if (atMiddle == null) PINCH_MOVE_COUNT - 1 else PINCH_MOVE_COUNT / 2
                 repeat(PINCH_MOVE_COUNT) { step ->
                     SystemClock.sleep(16)
                     send(MotionEvent.ACTION_MOVE, fingers(half + slop + 3 + (half - slop - 3) * step / (PINCH_MOVE_COUNT - 1)),
-                        movementBoundary = step == 0 || step == PINCH_MOVE_COUNT - 1)
+                        movementBoundary = step == 0 || step == measuredEnd)
+                    if (step == measuredEnd) atMiddle?.invoke()
                 }
             }
 
@@ -1062,6 +1247,23 @@ class PhysicalWorksheetGestureTest {
                         y = finger.y + (end.y - finger.y) * progress)), movementBoundary = step == 0 || step == PAN_MOVE_COUNT - 1)
                 }
                 return if (hold) 0L else finishPan()
+            }
+
+            fun panThenReverse(atTurn: () -> Unit) {
+                liftOtherFinger()
+                val finger = held.single()
+                // Keep the viewport inside the original 1× body after a centered 2× pinch.
+                val forward = .21f * basis.height
+                val backward = .10f * basis.height
+                val turn = PAN_MOVE_COUNT / 2
+                for (step in 1..PAN_MOVE_COUNT) {
+                    val offset = if (step <= turn) forward * step / turn
+                        else forward - backward * (step - turn) / (PAN_MOVE_COUNT - turn)
+                    SystemClock.sleep(18)
+                    send(MotionEvent.ACTION_MOVE, listOf(finger.copy(y = finger.y - offset)),
+                        movementBoundary = step == 1 || step == PAN_MOVE_COUNT)
+                    if (step == turn) atTurn()
+                }
             }
 
             fun finishPan(): Long {

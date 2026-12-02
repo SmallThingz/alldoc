@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -142,11 +143,8 @@ class NativeNotesIntegrationTest {
             choosePageView(false); updateViewport(app.smallthingz.alldoc.state.ViewportState()); goToPage(0); setNotesVisible(false)
         } }
         var originalRequest = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        var originalConfiguration = Configuration.ORIENTATION_UNDEFINED
-        scenario.onActivity {
-            originalRequest = it.requestedOrientation
-            originalConfiguration = it.resources.configuration.orientation
-        }
+        if (evidence == null) scenario.onActivity { originalRequest = it.requestedOrientation }
+        var ordinaryEntry: NotesOrientation? = null
         var rotationFailure: Throwable? = null
         try { for (orientation in listOf(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)) {
             val landscape = orientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -154,8 +152,25 @@ class NativeNotesIntegrationTest {
             checkWorkTime()
             val rotationDeadline = workDeadline?.let { minOf(SystemClock.uptimeMillis() + 10_000, it) } ?: Long.MAX_VALUE
             scenario.onActivity {
-                if (evidence == null) it.requestedOrientation = orientation
-                else OrdinaryMainActivityScope.requestNotesOrientation(it, orientation, expected, rotationDeadline)
+                if (evidence == null) {
+                    it.requestedOrientation = orientation
+                } else {
+                    if (ordinaryEntry == null) {
+                        OrdinaryMainActivityScope.verify(it)
+                        val decor = it.window.decorView
+                        val focused = decor.hasWindowFocus()
+                        val entry = notesOrientation(it)
+                        val observation = entry.json().put("hasWindowFocus", focused)
+                        evidence.receipt.put("orientationEntry", observation)
+                        check(focused && entry.configuration == Configuration.ORIENTATION_PORTRAIT &&
+                            entry.displayRotation == Surface.ROTATION_0 &&
+                            entry.decorWidth > 0 && entry.decorHeight > entry.decorWidth) {
+                            "Ordinary Notes requires a focused portrait entry at display rotation 0: $observation"
+                        }
+                        ordinaryEntry = entry
+                    }
+                    OrdinaryMainActivityScope.requestNotesOrientation(it, orientation, expected, rotationDeadline)
+                }
             }
             await(limit = rotationDeadline, detail = { "requested Notes orientation $expected" }) {
                 var ready = false
@@ -209,28 +224,70 @@ class NativeNotesIntegrationTest {
         } finally {
             try {
                 if (evidence == null) scenario.onActivity { it.requestedOrientation = originalRequest }
-                else {
-                    OrdinaryMainActivityScope.retireNotesOrientation()
-                    val until = SystemClock.uptimeMillis() + 3_000
-                    try {
-                        scenario.onActivity {
-                            OrdinaryMainActivityScope.requestNotesOrientation(it, originalRequest, originalConfiguration, until)
-                        }
-                        var restored = false
-                        while (!restored && SystemClock.uptimeMillis() < until) {
-                            scenario.onActivity {
-                                restored = SystemClock.uptimeMillis() < until &&
-                                    OrdinaryMainActivityScope.notesOrientationReady(it, originalRequest, originalConfiguration)
-                            }
-                            if (!restored) SystemClock.sleep(40)
-                        }
-                        assertTrue("Original requested orientation did not settle", restored)
-                    } finally { OrdinaryMainActivityScope.retireNotesOrientation() }
-                }
+                else ordinaryEntry?.let { restoreOrdinaryNotesOrientation(scenario, it, evidence) }
             } catch (cleanup: Throwable) {
                 rotationFailure?.addSuppressed(cleanup) ?: throw cleanup
             }
         }
+    }
+
+    private data class NotesOrientation(
+        val requestedOrientation: Int, val configuration: Int, val displayRotation: Int,
+        val decorWidth: Int, val decorHeight: Int,
+    ) {
+        fun sameGeometryAs(other: NotesOrientation) = configuration == other.configuration &&
+            displayRotation == other.displayRotation && decorWidth == other.decorWidth && decorHeight == other.decorHeight
+
+        fun json() = JSONObject().put("requestedOrientation", requestedOrientation).put("configuration", configuration)
+            .put("displayRotation", displayRotation).put("decorWidth", decorWidth).put("decorHeight", decorHeight)
+    }
+
+    private fun notesOrientation(activity: MainActivity): NotesOrientation {
+        val decor = activity.window.decorView
+        val display = checkNotNull(decor.display) { "Owned Notes decor has no display" }
+        return NotesOrientation(activity.requestedOrientation, activity.resources.configuration.orientation,
+            display.rotation, decor.width, decor.height)
+    }
+
+    private fun restoreOrdinaryNotesOrientation(
+        scenario: ActivityScenario<MainActivity>, original: NotesOrientation, evidence: NotesEvidence,
+    ) {
+        // Releasing an UNSPECIFIED request can leave the display at the last forced angle.
+        // Hold the explicit portrait request on the owned Activity until its task closes.
+        val request = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        val restoration = JSONObject().put("baseline", original.json()).put("restoreRequest", request)
+            .put("status", "incomplete")
+        evidence.receipt.put("orientationRestore", restoration)
+        val until = SystemClock.uptimeMillis() + 3_000
+        var failure: Throwable? = null
+        try {
+            OrdinaryMainActivityScope.retireNotesOrientation()
+            scenario.onActivity {
+                OrdinaryMainActivityScope.requestNotesOrientation(it, request, original.configuration, until)
+            }
+            var stable = 0
+            while (stable < 2 && SystemClock.uptimeMillis() < until) {
+                scenario.onActivity {
+                    val observed = notesOrientation(it)
+                    val ready = OrdinaryMainActivityScope.notesOrientationReady(it, request, original.configuration)
+                    restoration.put("lastObserved", observed.json()).put("ownedActivityReady", ready)
+                    stable = if (SystemClock.uptimeMillis() < until && ready && observed.sameGeometryAs(original)) {
+                        stable + 1
+                    } else 0
+                }
+                if (stable < 2) SystemClock.sleep(40)
+            }
+            assertTrue("Original physical Notes orientation did not settle: $restoration", stable == 2)
+        } catch (caught: Throwable) {
+            failure = caught
+            throw caught
+        } finally {
+            try { OrdinaryMainActivityScope.retireNotesOrientation() }
+            catch (retirement: Throwable) {
+                failure?.addSuppressed(retirement) ?: throw retirement
+            }
+        }
+        restoration.put("status", "settled")
     }
 
     @SdkSuppress(minSdkVersion = 30)

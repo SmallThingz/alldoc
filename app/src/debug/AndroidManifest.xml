@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <queries>
         <intent>
             <action android:name="android.print.PRINT_DIALOG" />
@@ -6,6 +7,14 @@
         </intent>
     </queries>
     <application>
+        <!-- Owned debug fixtures must not schedule app-files profile writes at startup.
+             Release keeps the dependency's automatic profile installation unchanged. -->
+        <provider android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false" tools:node="merge">
+            <meta-data android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+                tools:node="remove" />
+        </provider>
         <activity android:name="app.smallthingz.alldoc.ReaderTestActivity"
             android:exported="false" android:taskAffinity="${applicationId}.reader.fixture" />
         <provider android:name="app.smallthingz.alldoc.ui.ReaderFixtures"

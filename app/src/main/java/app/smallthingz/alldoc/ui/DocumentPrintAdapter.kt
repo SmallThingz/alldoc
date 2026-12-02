@@ -79,10 +79,12 @@ internal class DocumentPrintAdapter(
             val next = Layout(newAttributes, count)
             next.paper()
             cancellationSignal.throwIfCanceled()
-            synchronized(lock) { layout = next }
             val info = PrintDocumentInfo.Builder(title.ifBlank { "Document" }).setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
                 .setPageCount(count).build()
-            ({ callback.onLayoutFinished(info, oldAttributes != newAttributes) })
+            ({
+                synchronized(lock) { layout = next }
+                callback.onLayoutFinished(info, oldAttributes != newAttributes)
+            })
         }
     }
 

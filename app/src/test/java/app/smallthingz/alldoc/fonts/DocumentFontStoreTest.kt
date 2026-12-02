@@ -1,7 +1,9 @@
 package app.smallthingz.alldoc.fonts
 
 import app.smallthingz.alldoc.engine.diagramFallbackFamilies
+import app.smallthingz.alldoc.engine.CopiedDiagramSystemFont
 import app.smallthingz.alldoc.engine.DiagramBackendIdentity
+import app.smallthingz.alldoc.engine.DiagramFontBaseline
 import app.smallthingz.alldoc.engine.DiagramFontOrigin
 import app.smallthingz.alldoc.engine.DiagramFontPlan
 import app.smallthingz.alldoc.engine.DiagramFontPolicy
@@ -10,16 +12,20 @@ import app.smallthingz.alldoc.engine.DiagramLayoutIdentity
 import app.smallthingz.alldoc.engine.DiagramSelectionMode
 import app.smallthingz.alldoc.engine.DiagramSvgCache
 import app.smallthingz.alldoc.engine.DiagramSvgPayload
+import app.smallthingz.alldoc.engine.DiagramSystemFontFace
 import app.smallthingz.alldoc.engine.DiagramSystemFontInstance
 import app.smallthingz.alldoc.engine.DiagramSystemFontSource
 import app.smallthingz.alldoc.engine.DiagramTextDescription
+import app.smallthingz.alldoc.engine.NativeDiagramFontPlan
 import app.smallthingz.alldoc.engine.ReusableDiagramSvg
 import app.smallthingz.alldoc.ui.PreviewFontDependency
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.security.MessageDigest
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -200,6 +206,37 @@ class DocumentFontStoreTest {
         newStore(root).acquire {}.use { assertTrue("A queued lease still protects its directory", directory.isDirectory) }
         cleanup.single().run()
         assertFalse(directory.exists())
+    }
+
+    @Test fun acquisitionContinuesWhenRetiredLeaseDisappearsDuringTheSweep() = inStore { root ->
+        val cleanup = ArrayList<Runnable>()
+        val store = DocumentFontStore(root, inspector(), java.util.concurrent.Executor { cleanup += it })
+        val installed = install(store)
+        val retired = store.acquire {}
+        retired.close()
+        assertTrue(retired.directory.isDirectory)
+        var checks = 0
+        newStore(root).acquire {
+            // The first check is before the sweep. The second is after it finds the retired directory.
+            if (++checks == 2) cleanup.single().run()
+        }.use { acquired ->
+            assertFalse(retired.directory.exists())
+            assertEquals(installed.generation, acquired.generation)
+            assertArrayEquals(font, acquired.faces.single().file.readBytes())
+        }
+    }
+
+    @Test fun acquisitionReportsMissingLeasePathWhenItsDirectoryStillExists() = inStore { root ->
+        val store = newStore(root)
+        install(store)
+        val directory = File(root, "leases/00000000-0000-0000-0000-000000000001")
+        assertTrue(directory.mkdir())
+        val marker = File(directory, ".lease").toPath()
+        Files.createSymbolicLink(marker, File(directory, "missing/lock").toPath())
+
+        assertThrows(NoSuchFileException::class.java) { store.acquire {}.close() }
+        assertTrue(directory.isDirectory)
+        assertTrue(Files.isSymbolicLink(marker))
     }
 
     @Test fun refusedCleanupReleasesItsLockWithoutDeletingFilesOnTheCaller() = inStore { root ->
@@ -694,6 +731,86 @@ class DocumentFontStoreTest {
             assertArrayEquals(font, managed.faces.single().file.readBytes())
             managed.retain().use { assertEquals(before.generation, it.generation) }
         }
+    }
+
+    @Test fun ordinaryDiagramPlanSkipsOverflowAndRetainsMandatoryBodiesAndFittingSystemInstances() = inStore { root ->
+        val store = diagramStore(root)
+        val installed = install(store)
+        val baseline = stagedDiagramBaseline(root)
+        val fittedBytes = byteArrayOf(8, 9)
+        val oversized = stagedSystemBody(root, "serif", byteArrayOf(1, 2, 3))
+        val fitted = stagedSystemBody(root, "sans-serif", fittedBytes)
+        val duplicate = stagedSystemBody(root, "monospace", fittedBytes, weight = 700)
+        val fittedMetadata = InspectedDocumentFont(DocumentFontFormat.TTF, listOf(face.copy(family = "Fitting System")))
+        val limit = font.size + baseline.bytes + fitted.bytes
+        store.acquire {}.use { managed ->
+            NativeDiagramFontPlan.capturePlan(store, managed, baseline, emptyMap(), DiagramSystemFontSource.ANDROID_FONT_CONFIG,
+                sequenceOf(oversized, fitted, duplicate), skipOversizedSystemBodies = true, snapshotByteLimit = limit, check = {},
+            ) { file, identity ->
+                assertEquals(fitted.file, file)
+                assertEquals(fitted.sha256, identity)
+                fittedMetadata
+            }.use { plan ->
+                assertEquals(installed.generation, plan.managedGeneration)
+                assertEquals(setOf(sha(font), baseline.sha256, fitted.sha256), plan.faces.map { it.sha256 }.toSet())
+                assertArrayEquals(font, plan.faces.single { DiagramFontOrigin.MANAGED in it.origins }.file.readBytes())
+                assertArrayEquals(diagramFont, plan.faces.single { DiagramFontOrigin.BUNDLED in it.origins }.file.readBytes())
+                assertEquals(listOf(400, 700), plan.faces.filter { it.sha256 == fitted.sha256 }.map { it.weight })
+                assertArrayEquals(fittedBytes, plan.faces.first { it.sha256 == fitted.sha256 }.file.readBytes())
+                val wire = File(root, "budgeted-plan.json").also(plan::writeTo).readText()
+                val payload = JSONObject(JSONObject(wire).getString("payload"))
+                val aliases = payload.getJSONArray("familyAliases")
+                val aliasTargets = (0 until aliases.length()).associate { index ->
+                    val alias = aliases.getJSONObject(index)
+                    val targets = alias.getJSONArray("targets")
+                    alias.getString("name") to List(targets.length()) { targets.getString(it) }
+                }
+                val expectedTargets = listOf(fittedMetadata.faces.single().family)
+                assertEquals(2, aliases.length())
+                assertEquals(mapOf("sans-serif" to expectedTargets, "monospace" to expectedTargets), aliasTargets)
+            }
+            assertFalse(oversized.file.exists())
+            assertFalse(duplicate.file.exists())
+            assertEquals(installed, store.inventory())
+            assertArrayEquals(font, managed.faces.single().file.readBytes())
+        }
+    }
+
+    @Test fun diagramPlanStillRejectsExplicitAndMandatoryBodyOverflow() = inStore { root ->
+        val store = diagramStore(root)
+        val installed = install(store)
+        val baseline = stagedDiagramBaseline(root)
+        val system = stagedSystemBody(root, "sans-serif", byteArrayOf(1))
+        val mandatoryBytes = font.size + baseline.bytes
+        store.acquire {}.use { managed ->
+            val existingLeases = managed.directory.parentFile.list().orEmpty().toSet()
+            assertThrows(IOException::class.java) {
+                NativeDiagramFontPlan.capturePlan(store, managed, baseline, emptyMap(), DiagramSystemFontSource.ANDROID_FONT_CONFIG,
+                    sequenceOf(system), skipOversizedSystemBodies = false, snapshotByteLimit = mandatoryBytes, check = {},
+                ) { _, _ -> error("Over-budget system font must not be inspected") }.close()
+            }
+            assertTrue(system.file.isFile)
+            assertThrows(IOException::class.java) {
+                NativeDiagramFontPlan.capturePlan(store, managed, baseline, emptyMap(), null, emptySequence(),
+                    skipOversizedSystemBodies = true, snapshotByteLimit = mandatoryBytes - 1, check = {},
+                ) { _, _ -> error("There are no system fonts to inspect") }.close()
+            }
+            assertEquals(existingLeases, managed.directory.parentFile.list().orEmpty().toSet())
+            assertEquals(installed, store.inventory())
+            assertArrayEquals(font, managed.faces.single().file.readBytes())
+            assertArrayEquals(diagramFont, baseline.file.readBytes())
+        }
+    }
+
+    private fun stagedDiagramBaseline(root: File): DiagramFontBaseline {
+        val file = File(root, "budget-baseline.ttf").apply { writeBytes(diagramFont) }
+        return DiagramFontBaseline(file, sha(diagramFont), file.length(), diagramMetadata)
+    }
+
+    private fun stagedSystemBody(root: File, alias: String, bytes: ByteArray, weight: Int = 400): CopiedDiagramSystemFont {
+        val file = File(root, "budget-$alias.ttf").apply { writeBytes(bytes) }
+        val instance = DiagramSystemFontFace(file, 0, weight, false, emptyList(), configuredFamilyName = alias)
+        return CopiedDiagramSystemFont(file, sha(bytes), file.length(), instance)
     }
 
     @Test fun diagramPlanUsesConfiguredSystemStyleAxesAndProvenanceInItsWireIdentity() = inStore { root ->

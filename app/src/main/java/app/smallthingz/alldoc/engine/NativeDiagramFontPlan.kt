@@ -7,6 +7,7 @@ import app.smallthingz.alldoc.fonts.DocumentFontSnapshot
 import app.smallthingz.alldoc.fonts.DocumentFontStore
 import app.smallthingz.alldoc.fonts.DocumentFontLimits
 import app.smallthingz.alldoc.fonts.DiagramFontBody
+import app.smallthingz.alldoc.fonts.InspectedDocumentFont
 import app.smallthingz.alldoc.render.DocRenderCore
 import java.io.File
 import java.io.IOException
@@ -23,14 +24,16 @@ internal object NativeDiagramFontPlan {
             ?: return acquire(context, store, managed, signal)
         return catalog.use {
             val selected = it.ordinaryFaces(signal::throwIfCanceled)
-            acquire(context, store, managed, signal, systemCatalog = it, selectedSystemFaces = selected)
+            acquire(context, store, managed, signal, systemCatalog = it, selectedSystemFaces = selected,
+                skipOversizedSystemBodies = true)
         }
     }
 
     fun acquire(context: Context, store: DocumentFontStore, managed: DocumentFontSnapshot,
         signal: CancellationSignal, familyAliases: Map<String, List<String>> = emptyMap(),
         systemCatalog: DiagramSystemFontCatalog? = null,
-        selectedSystemFaces: List<DiagramSystemFontFace> = emptyList()): DiagramFontPlan {
+        selectedSystemFaces: List<DiagramSystemFontFace> = emptyList(),
+        skipOversizedSystemBodies: Boolean = false): DiagramFontPlan {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Diagram font acquisition must run on a worker." }
         signal.throwIfCanceled()
         val selected = selectedSystemFaces.toList()
@@ -45,52 +48,16 @@ internal object NativeDiagramFontPlan {
         try {
             val parent = File(context.cacheDir, "diagram-font-baseline")
             if (!parent.isDirectory && !parent.mkdirs()) throw IOException("Diagram font staging is unavailable")
-            staging = Files.createTempDirectory(parent.toPath(), "request-").toFile()
-            val baseline = NativeDiagramBaseline.export(context, staging, signal)
-            val origins = input.faces.map { it.sha256 }.distinct().associateWith {
-                setOf(DiagramFontOrigin.MANAGED)
-            }.toMutableMap()
-            origins[baseline.sha256] = origins[baseline.sha256].orEmpty() + DiagramFontOrigin.BUNDLED
-            val extras = linkedMapOf(baseline.sha256 to DiagramFontBody(baseline.file, baseline.sha256, baseline.metadata))
-            val bodySizes = input.faces.distinctBy { it.sha256 }.associate { it.sha256 to it.file.length() }.toMutableMap()
-            bodySizes[baseline.sha256] = baseline.file.length()
-            var admittedBytes = bodySizes.values.sum()
-            if (admittedBytes > DocumentFontLimits.SNAPSHOT_BYTES) throw IOException("Diagram font snapshot exceeds 128 MiB")
-            val instances = ArrayList<DiagramSystemFontInstance>()
-            val systemFamilies = ArrayList<String>()
-            val configuredAliases = LinkedHashMap<String, MutableList<String>>()
-            val inspector = if (selected.isNotEmpty()) DocRenderCore.diagramSystemFontInspector(context) else null
-            for ((index, face) in selected.withIndex()) {
-                signal.throwIfCanceled()
-                val catalog = requireNotNull(systemCatalog)
-                val copied = catalog.copySelected(face, File(staging, "system-$index.font"), signal::throwIfCanceled)
-                if (copied.sha256 !in bodySizes) {
-                    if (copied.bytes > DocumentFontLimits.SNAPSHOT_BYTES - admittedBytes)
-                        throw IOException("Diagram font snapshot exceeds 128 MiB")
-                    admittedBytes += copied.bytes
-                    bodySizes[copied.sha256] = copied.bytes
-                }
-                val admitted = extras[copied.sha256] ?: DiagramFontBody(copied.file, copied.sha256,
-                    requireNotNull(inspector)(copied.file, copied.sha256, signal::throwIfCanceled)).also {
-                    extras[copied.sha256] = it
-                }
-                // Duplicate configured instances share one admitted body; the copied extra is still caller-owned.
-                if (admitted.file != copied.file) Files.delete(copied.file.toPath())
-                val metadata = admitted.metadata.faces.singleOrNull { it.collectionIndex == face.collectionIndex }
-                    ?: throw IOException("The selected system font collection face is unavailable")
-                origins[copied.sha256] = origins[copied.sha256].orEmpty() + DiagramFontOrigin.SYSTEM
-                systemFamilies += metadata.family
-                // The configured name is an observed mapping, not a family guessed from a file or Typeface.
-                face.configuredFamilyName?.let { configuredAliases.getOrPut(it) { ArrayList() }.add(metadata.family) }
-                instances += DiagramSystemFontInstance(copied.sha256, face.collectionIndex, face.weight,
-                    face.italic, face.axes, catalog.source)
+            val directory = Files.createTempDirectory(parent.toPath(), "request-").toFile()
+            staging = directory
+            val baseline = NativeDiagramBaseline.export(context, directory, signal)
+            val systemBodies = selected.asSequence().mapIndexed { index, face ->
+                requireNotNull(systemCatalog).copySelected(face, File(directory, "system-$index.font"), signal::throwIfCanceled)
             }
-            val baselineFamilies = baseline.metadata.faces.map { it.family }
-            val fallback = diagramFallbackFamilies(systemFamilies + baselineFamilies, input.faces)
-            val capturedAliases = configuredAliases.mapValues { it.value.distinct() } + aliases
-            val policy = DiagramFontPolicy(fallback, capturedAliases, preferBundledSans = true)
-            store.acquireDiagramSnapshot(input, extras.values.toList(), signal::throwIfCanceled).use { union ->
-                result = DiagramFontPlan.capture(union, policy, origins, instances)
+            val inspector = if (selected.isNotEmpty()) DocRenderCore.diagramSystemFontInspector(context) else null
+            result = capturePlan(store, input, baseline, aliases, systemCatalog?.source, systemBodies,
+                skipOversizedSystemBodies, check = signal::throwIfCanceled) { file, sha256 ->
+                requireNotNull(inspector)(file, sha256, signal::throwIfCanceled)
             }
             signal.throwIfCanceled()
             return requireNotNull(result)
@@ -117,6 +84,62 @@ internal object NativeDiagramFontPlan {
                 } catch (_: Throwable) { throw failure }
                 if (primary == null) throw failure
             }
+        }
+    }
+
+    /** Assembles a plan from a borrowed managed lease and one-shot copies in caller-owned staging. */
+    internal fun capturePlan(
+        store: DocumentFontStore, input: DocumentFontSnapshot, baseline: DiagramFontBaseline,
+        aliases: Map<String, List<String>>, systemSource: DiagramSystemFontSource?,
+        systemBodies: Sequence<CopiedDiagramSystemFont>, skipOversizedSystemBodies: Boolean,
+        snapshotByteLimit: Long = DocumentFontLimits.SNAPSHOT_BYTES, check: () -> Unit,
+        inspect: (File, String) -> InspectedDocumentFont,
+    ): DiagramFontPlan {
+        val origins = input.faces.map { it.sha256 }.distinct().associateWith {
+            setOf(DiagramFontOrigin.MANAGED)
+        }.toMutableMap()
+        origins[baseline.sha256] = origins[baseline.sha256].orEmpty() + DiagramFontOrigin.BUNDLED
+        val extras = linkedMapOf(baseline.sha256 to DiagramFontBody(baseline.file, baseline.sha256, baseline.metadata))
+        val bodySizes = input.faces.distinctBy { it.sha256 }.associate { it.sha256 to it.file.length() }.toMutableMap()
+        bodySizes[baseline.sha256] = baseline.bytes
+        var admittedBytes = bodySizes.values.sum()
+        if (admittedBytes > snapshotByteLimit) throw IOException("Diagram font snapshot exceeds 128 MiB")
+        val instances = ArrayList<DiagramSystemFontInstance>()
+        val systemFamilies = ArrayList<String>()
+        val configuredAliases = LinkedHashMap<String, MutableList<String>>()
+        for (copied in systemBodies) {
+            check()
+            if (copied.sha256 !in bodySizes) {
+                if (copied.bytes > snapshotByteLimit - admittedBytes) {
+                    if (!skipOversizedSystemBodies) throw IOException("Diagram font snapshot exceeds 128 MiB")
+                    // Keep the required bodies and consider the remaining optional instances.
+                    Files.delete(copied.file.toPath())
+                    continue
+                }
+                admittedBytes += copied.bytes
+                bodySizes[copied.sha256] = copied.bytes
+            }
+            val admitted = extras[copied.sha256] ?: DiagramFontBody(copied.file, copied.sha256,
+                inspect(copied.file, copied.sha256)).also { extras[copied.sha256] = it }
+            // Duplicate configured instances share one admitted body; the copied extra is still caller-owned.
+            if (admitted.file != copied.file) Files.delete(copied.file.toPath())
+            val face = copied.instance
+            val metadata = admitted.metadata.faces.singleOrNull { it.collectionIndex == face.collectionIndex }
+                ?: throw IOException("The selected system font collection face is unavailable")
+            origins[copied.sha256] = origins[copied.sha256].orEmpty() + DiagramFontOrigin.SYSTEM
+            systemFamilies += metadata.family
+            // The configured name is an observed mapping, not a family guessed from a file or Typeface.
+            face.configuredFamilyName?.let { configuredAliases.getOrPut(it) { ArrayList() }.add(metadata.family) }
+            instances += DiagramSystemFontInstance(copied.sha256, face.collectionIndex, face.weight,
+                face.italic, face.axes, requireNotNull(systemSource))
+        }
+        val baselineFamilies = baseline.metadata.faces.map { it.family }
+        val fallback = diagramFallbackFamilies(systemFamilies + baselineFamilies, input.faces)
+        val capturedAliases = configuredAliases.mapValues { it.value.distinct() } + aliases
+        val policy = DiagramFontPolicy(fallback, capturedAliases, preferBundledSans = true)
+        return store.acquireDiagramSnapshot(input, extras.values.toList(), check).use { union ->
+            // A successful capture already owns its retained handle when use closes the union.
+            DiagramFontPlan.capture(union, policy, origins, instances)
         }
     }
 }

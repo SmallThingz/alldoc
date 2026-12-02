@@ -481,6 +481,56 @@ class DocumentPrintAdapterTest {
         } finally { instrumentation.runOnMainSync { adapter.abort() }; file.delete() }
     }
 
+    @Test fun cancelledLayoutAlreadyQueuedForMainKeepsTheAcceptedLayout() {
+        val entered = CountDownLatch(1)
+        val drained = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        val outcomes = mutableListOf<String>()
+        val replacementSignal = CancellationSignal()
+        val session = object : StubSession() {
+            override fun printInfo(signal: CancellationSignal): DocumentInfo {
+                if (signal === replacementSignal) entered.countDown()
+                return super.printInfo(signal)
+            }
+        }
+        val adapter = DocumentPrintAdapter(session, "Queued layout", { released.countDown() })
+        val layoutField = DocumentPrintAdapter::class.java.getDeclaredField("layout").apply { isAccessible = true }
+        val workerField = DocumentPrintAdapter::class.java.getDeclaredField("worker").apply { isAccessible = true }
+        val worker = workerField.get(adapter) as ThreadPoolExecutor
+        val nextAttributes = PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.NA_LETTER)
+            .setColorMode(PrintAttributes.COLOR_MODE_MONOCHROME).build()
+        try {
+            layout(adapter)
+            val acceptedLayout = requireNotNull(layoutField.get(adapter))
+            instrumentation.runOnMainSync {
+                adapter.onLayout(attributes, nextAttributes, replacementSignal, object : AllDocLayoutResultCallback() {
+                    private fun complete(outcome: String) {
+                        outcomes.add(outcome)
+                        completed.countDown()
+                    }
+
+                    override fun onLayoutCancelled() = complete("cancelled")
+                    override fun onLayoutFinished(info: PrintDocumentInfo, changed: Boolean) = complete("finished")
+                    override fun onLayoutFailed(error: CharSequence?) = complete("failed")
+                }, null)
+                assertTrue("Replacement layout did not leave the worker queue", entered.await(5, TimeUnit.SECONDS))
+                // The single worker posts delivery before reaching this fence. Main is still blocked here.
+                worker.execute { drained.countDown() }
+                assertTrue(drained.await(5, TimeUnit.SECONDS))
+                replacementSignal.cancel()
+            }
+            assertTrue(completed.await(5, TimeUnit.SECONDS))
+            instrumentation.runOnMainSync {
+                assertEquals(listOf("cancelled"), outcomes)
+                assertSame(acceptedLayout, layoutField.get(adapter))
+            }
+        } finally {
+            instrumentation.runOnMainSync { adapter.abort() }
+            assertTrue(released.await(5, TimeUnit.SECONDS))
+        }
+    }
+
     @Test fun cancellationUnblocksAnUnreadOutputPipe() {
         val released = CountDownLatch(1)
         val callbacks = AtomicInteger()

@@ -11,6 +11,7 @@ import java.io.InputStream
 import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
@@ -327,7 +328,7 @@ internal class DocumentFontStore(
         if (installed.sumOf { it.bytes } > DocumentFontLimits.SNAPSHOT_BYTES)
             throw IOException("Document font snapshot exceeds 128 MiB")
         val manifestText = snapshotManifestText(installed)
-        removeAbandonedSnapshots()
+        removeAbandonedSnapshots(check)
         val directory = File(leases, UUID.randomUUID().toString())
         if (!directory.mkdir()) throw IOException("Font snapshot could not be created")
         val channel = FileChannel.open(File(directory, ".lease").toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
@@ -381,10 +382,18 @@ internal class DocumentFontStore(
         }
     }
 
-    private fun removeAbandonedSnapshots() {
+    private fun removeAbandonedSnapshots(check: () -> Unit) {
         for (directory in leases.listFiles().orEmpty()) {
             if (!directory.isDirectory || !LEASE_NAME.matches(directory.name)) continue
-            FileChannel.open(File(directory, ".lease").toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+            check()
+            val channel = try {
+                FileChannel.open(File(directory, ".lease").toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+            } catch (failure: NoSuchFileException) {
+                // The last owner's cleanup can delete the directory after the sweep finds it.
+                if (Files.notExists(directory.toPath())) continue
+                throw failure
+            }
+            channel.use {
                 val held = try { channel.tryLock() } catch (_: OverlappingFileLockException) { null }
                 if (held != null) {
                     try { directory.deleteRecursively() } finally { held.release() }

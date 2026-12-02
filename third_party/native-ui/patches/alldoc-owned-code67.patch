@@ -2997,7 +2997,7 @@ index 624b44d7fd4d49c983eb1af37000369a22c5d5a2..54d02761391b8c751ebb2f86fe040857
              android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
          <activity android:name="smallthingz.ui.components.dropdown.DropdownInteractionHostActivity"
 diff --git a/src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt b/src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt
-index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe82a9eae5 100644
+index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..336a0181f487569dcb5aa825cc3c8d8b16727718 100644
 --- a/src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt
 +++ b/src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt
 @@ -1,29 +1,57 @@
@@ -3058,7 +3058,7 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe
  import java.util.concurrent.CountDownLatch
  import java.util.concurrent.TimeUnit
  import kotlin.math.roundToInt
-@@ -210,6 +238,453 @@ class NativeButtonWindowRecipeIntegrationTest {
+@@ -210,6 +238,496 @@ class NativeButtonWindowRecipeIntegrationTest {
          }
      }
  
@@ -3104,9 +3104,11 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe
 +            else -> error("Unknown RTL fixture theme")
 +        }
 +        val buttons = mutableListOf<NativeMaterialButtonView>()
-+        // Four recording serials: container and glyph for noisy, then flat. The host writes
-+        // their values into the gap after drawing its children. Never paint on an oracle pixel.
++        // The host stamps the container and glyph recordings for noisy, then flat, in the gap.
++        // A child can rerecord independently of its parent, so bracket the exact Window copy.
 +        val serials = IntArray(4)
++        var baselineRequested = false
++        var stampedSerials: IntArray? = null
 +        val records = arrayOfNulls<JSONObject>(4)
 +        fun record(slot: Int, fields: JSONObject) {
 +            serials[slot]++
@@ -3199,7 +3201,34 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe
 +                val host = buttons.first().parent as View
 +                val buttonRects = main { buttons.map { Rect(it.left, it.top, it.right, it.bottom) } }
 +                val region = Rect(buttonRects.first()).apply { union(buttonRects.last()) }
-+                val hostImage = rasterDirectory?.let { copyRtlWindowButton(activity, host, region).also(images::add) }
++                var stampAtRequest: IntArray? = null
++                var serialsAtRequest: IntArray? = null
++                var serialsAtCopy: IntArray? = null
++                val hostImage = rasterDirectory?.let {
++                    // Give the diagnostic its own fresh host display list. Later RTL changes
++                    // still rely solely on the normal layout-direction invalidation.
++                    val committed = CountDownLatch(1)
++                    val commit = Runnable { committed.countDown() }
++                    val observer = main {
++                        host.viewTreeObserver.also {
++                            it.registerFrameCommitCallback(commit)
++                            baselineRequested = true
++                            host.invalidate()
++                        }
++                    }
++                    try {
++                        assertTrue("Diagnostic host stamp frame must commit", committed.await(5, TimeUnit.SECONDS))
++                    } finally {
++                        main { if (observer.isAlive) observer.unregisterFrameCommitCallback(commit) }
++                    }
++                    copyRtlWindowButton(activity, host, region, beforeCopy = {
++                        stampAtRequest = stampedSerials
++                        serialsAtRequest = serials.copyOf()
++                    }, afterCopy = {
++                        serialsAtCopy = serials.copyOf()
++                        recordBaseline = false
++                    }).also(images::add)
++                }
 +                val baseline = if (hostImage == null) capturePair() else buttonRects.map { r ->
 +                    Bitmap.createBitmap(hostImage, r.left - region.left, r.top - region.top, r.width(), r.height())
 +                        .also(images::add)
@@ -3224,13 +3253,21 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe
 +                        return value
 +                    }
 +                    val tags = List(4, ::decode)
++                    val stampMarker = source.getPixel(133, gapY)
 +                    val evidence = main {
-+                        recordBaseline = false
-+                        val joined = tags.indices.all { slot ->
-+                            tags[slot] == serials[slot] && serials[slot] in 1..65535 &&
++                        val joined = dark != light && stampMarker == light && tags.indices.all { slot ->
++                            val sampled = tags[slot]
++                            sampled != null && sampled in 1..65535 &&
++                                sampled == stampAtRequest?.get(slot) &&
++                                sampled == serialsAtRequest?.get(slot) && sampled == serialsAtCopy?.get(slot) &&
++                                records[slot]?.getInt("serial") == sampled &&
 +                                records[slot]?.getBoolean("hardware") == true
 +                        }
 +                        JSONObject().put("recordingsJoined", joined)
++                            .put("stampMarkerArgb", stampMarker)
++                            .put("stampAtRequest", stampAtRequest?.let { JSONArray(it.toList()) } ?: JSONObject.NULL)
++                            .put("serialsAtRequest", serialsAtRequest?.let { JSONArray(it.toList()) } ?: JSONObject.NULL)
++                            .put("serialsAtCopy", serialsAtCopy?.let { JSONArray(it.toList()) } ?: JSONObject.NULL)
 +                            .put("tagSamples", JSONArray(tags.map { it ?: JSONObject.NULL }))
 +                            .put("latestRecordings", JSONArray(records.map { it ?: JSONObject.NULL }))
 +                            .put("hostLocalCopy", rectJson(region))
@@ -3405,8 +3442,11 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe
 +                        }
 +                        cell(0, false)
 +                        cell(1, true)
-+                        for (slot in serials.indices) for (bit in 0 until 16)
-+                            cell(2 + 16 * slot + bit, serials[slot] and (1 shl bit) != 0)
++                        val stamp = serials.copyOf()
++                        if (baselineRequested && canvas.isHardwareAccelerated) stampedSerials = stamp
++                        for (slot in stamp.indices) for (bit in 0 until 16)
++                            cell(2 + 16 * slot + bit, stamp[slot] and (1 shl bit) != 0)
++                        cell(66, baselineRequested)
 +                    }
 +                }.apply {
 +                    isForceDarkAllowed = false
@@ -3451,7 +3491,8 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe
 +    }
 +
 +    /** Read only: unlike the pressed-window probe, this never invalidates the measured View. */
-+    private fun copyRtlWindowButton(activity: Activity, button: View, local: Rect? = null): Bitmap {
++    private fun copyRtlWindowButton(activity: Activity, button: View, local: Rect? = null,
++        beforeCopy: (() -> Unit)? = null, afterCopy: (() -> Unit)? = null): Bitmap {
 +        val instrumentation = InstrumentationRegistry.getInstrumentation()
 +        fun <T> main(block: () -> T): T {
 +            var result: Result<T>? = null
@@ -3479,8 +3520,10 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe
 +        var result = PixelCopy.ERROR_UNKNOWN
 +        try {
 +            main {
++                beforeCopy?.invoke()
 +                PixelCopy.request(activity.window, bounds, image, { status ->
 +                    synchronized(ownership) {
++                        if (!abandoned) afterCopy?.invoke()
 +                        result = status; completed = true
 +                        if (abandoned) image.recycle()
 +                    }
@@ -3512,7 +3555,7 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe
      private fun glyphColor(glyph: ColorDrawable): Int {
          val bounds = glyph.bounds
          val bitmap = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888)
-@@ -221,19 +696,114 @@ class NativeButtonWindowRecipeIntegrationTest {
+@@ -221,19 +739,114 @@ class NativeButtonWindowRecipeIntegrationTest {
          }
      }
  
@@ -3629,7 +3672,7 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe
                  val listener = object : ViewTreeObserver.OnPreDrawListener {
                      override fun onPreDraw(): Boolean {
                          if (mountedObserver.isAlive) mountedObserver.removeOnPreDrawListener(this)
-@@ -247,18 +817,66 @@ class NativeButtonWindowRecipeIntegrationTest {
+@@ -247,18 +860,66 @@ class NativeButtonWindowRecipeIntegrationTest {
              // Queue idleness alone can precede the mounted window's first layout traversal.
              assertTrue("Mounted controls must reach pre-draw", firstPreDraw.await(5, TimeUnit.SECONDS))
              instrumentation.waitForIdleSync()

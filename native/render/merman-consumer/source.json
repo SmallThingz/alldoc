@@ -91,9 +91,9 @@
       "sha256": "9e5cb76e83d4dbd7f8304a3842241660e8935762b54c87c9c4b7e28a8d195ed8"
     },
     {
-      "bytes": 16784,
+      "bytes": 16786,
       "path": "native/render/merman-consumer/src/reader_paint.rs",
-      "sha256": "83a3bef2486ccf5bf08849697de12f7e4896126697b2d5beecbd127685faabf8"
+      "sha256": "ad6643ff30581b3173de259da36564790426590ebab8bd5ce08b52b27a933808"
     },
     {
       "bytes": 16296,

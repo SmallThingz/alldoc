@@ -166,7 +166,7 @@ mod tests {
             assert_eq!(stock_axis(&format!("{stock}{suffix}"), &prepared(&format!("{stock}{suffix}"))), None, "{suffix}");
         }
         for config in [r#"{"theme":"default"}"#, r#"{"theme":"dark"}"#,
-            r#"{"themeVariables":{"primaryColor":"#ECECFF"}}"#,
+            r##"{"themeVariables":{"primaryColor":"#ECECFF"}}"##,
             r#"{"flowchart":{"htmlLabels":true}}"#] {
             let source = format!("%%{{init: {config}}}%%\n{stock}");
             assert_eq!(stock_axis(&source, &prepared(&source)), None, "{config}");

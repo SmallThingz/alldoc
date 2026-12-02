@@ -267,34 +267,73 @@ internal class DocumentPreviews(private val directory: () -> File,
             }
         }
     }
+    /** Off-main preparation owns its copy until one synchronous admission or close.
+     * The caller must serialize isCurrent and onAdmitted with its owner mutations (Main for
+     * ReaderModel). Both run inside the queue lock, with no suspension or image preparation between.
+     * Queue ownership survives a scheduling failure, as it does for ordinary savePage. */
+    internal class PreparedPage internal constructor(
+        enqueue: (() -> Boolean, () -> Unit) -> Boolean,
+        discard: () -> Unit
+    ) : Closeable {
+        private var enqueue: ((() -> Boolean, () -> Unit) -> Boolean)? = enqueue
+        private var discard: (() -> Unit)? = discard
+
+        @Synchronized fun admit(isCurrent: () -> Boolean, onAdmitted: () -> Unit = {}): Boolean {
+            val action = enqueue ?: return false
+            enqueue = null
+            discard = null // admitSave now owns cleanup, including a throwing predicate.
+            return action(isCurrent, onAdmitted)
+        }
+
+        @Synchronized override fun close() {
+            enqueue = null
+            val release = discard
+            discard = null
+            release?.invoke()
+        }
+    }
+
     /** Call off-main with a native thumbnail. The owned copy outlives the source bitmap. */
     fun savePage(hash: String, image: Bitmap, paper: Int, regions: List<RasterRegion>? = null, shadow: Bitmap? = null,
         fontDependency: PreviewFontDependency? = null) {
-        if (synchronized(lock) { closed || !validKey(hash) }) return
+        preparePage(hash, image, paper, regions, shadow, fontDependency)?.use { it.admit({ true }) }
+    }
+
+    /** Copy/snapshot only; this cannot replace pending work or schedule a cache write. */
+    internal fun preparePage(hash: String, image: Bitmap, paper: Int, regions: List<RasterRegion>? = null,
+        shadow: Bitmap? = null, fontDependency: PreviewFontDependency? = null): PreparedPage? {
+        if (synchronized(lock) { closed || !validKey(hash) }) return null
         require(image.width <= WIDTH && image.height <= HEIGHT)
         val snapshot = RasterRegion.snapshot(regions)
         val owned = page(image, paper)
         var mask: Bitmap? = null
-        val value = try {
+        return try {
             mask = copyShadow(shadow, image.width, image.height, owned.width, owned.height)
-            Save(hash, owned, null, snapshot, mask, fontDependency)
+            val value = Save(hash, owned, null, snapshot, mask, fontDependency)
+            PreparedPage({ isCurrent, onAdmitted -> admitSave(value, isCurrent, onAdmitted) }, value::recycle)
         } catch (failure: Throwable) { owned.recycle(); mask?.recycle(); throw failure }
-        // save() owns the pair before worker admission, including a retry after executor failure.
-        save(value)
     }
     fun saveText(hash: String, text: String, fontDependency: PreviewFontDependency? = null) =
         save(Save(hash, null, text.takeScalarSafe(768), fontDependency = fontDependency))
-    private fun save(value: Save) = synchronized(lock) {
-        if (!closed && validKey(value.hash) && value.fontDependency != null) {
+    private fun save(value: Save) { admitSave(value, { true }, {}) }
+
+    private fun admitSave(value: Save, isCurrent: () -> Boolean, onAdmitted: () -> Unit): Boolean = synchronized(lock) {
+        var transferred = false
+        try {
+            if (closed || !validKey(value.hash) || value.fontDependency == null || !isCurrent()) return@synchronized false
             value.displayRequested = value.fontDependency.matches(diagramFonts?.fingerprint) &&
                 PreviewCacheIdentity.fontGeneration(value.hash) == fontGeneration &&
                 (!visibilityKnown || value.hash in visible || value.hash in explicitDisplay)
-            pending?.recycle()
-            pending = value // One owned thumbnail; rapid page changes replace old work.
+            val previous = pending
+            pending = value // Linearization point: caller is still current; the queue owns the copy.
+            transferred = true
+            previous?.recycle()
+            onAdmitted() // Record acceptance even if scheduling subsequently throws; pending retains ownership.
             memory?.clear("recent:${value.hash}:")
             if (!scrolling) loads.remove(value.hash)
             schedule()
-        } else value.recycle()
+            true
+        } finally { if (!transferred) value.recycle() }
     }
     fun clear() {
         val cancelled = synchronized(lock) {

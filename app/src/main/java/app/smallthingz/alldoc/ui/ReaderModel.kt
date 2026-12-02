@@ -61,6 +61,7 @@ import app.smallthingz.alldoc.engine.NativeDiagramRenderSession
 import app.smallthingz.alldoc.engine.SheetRenderAdmission
 import app.smallthingz.alldoc.engine.SheetRenderSuperseded
 import app.smallthingz.alldoc.engine.WorksheetPatchPixels
+import app.smallthingz.alldoc.engine.SheetOriginalLifetime
 import app.smallthingz.alldoc.engine.PageText
 import app.smallthingz.alldoc.engine.PageTextSelection
 import app.smallthingz.alldoc.engine.SheetCellRange
@@ -409,6 +410,16 @@ class ReaderModel internal constructor(application: Application, private val sup
                 }
             }
         }
+    }
+
+    // Instance-local converter seam. Both call sites stay on Dispatchers.IO.
+    private var sheetCoverCapture: (Bitmap, List<RasterRegion>?, CancellationSignal) -> DocumentPreviews.Companion.Cached =
+        { original, regions, signal -> DocumentPreviews.sheetRasterCover(original, regions, signal) }
+
+    // Preparation may allocate/copy; admission below stays synchronous on the model's Main owner.
+    private var sheetCoverPrepare: (DocumentPreviews, String, DocumentPreviews.Companion.Cached,
+        PreviewFontDependency?) -> DocumentPreviews.PreparedPage? = { cache, key, cover, fonts ->
+        cache.preparePage(key, cover.image, android.graphics.Color.TRANSPARENT, cover.regions, fontDependency = fonts)
     }
 
     private val previews: DocumentPreviews by lazy {
@@ -4419,6 +4430,9 @@ class ReaderModel internal constructor(application: Application, private val sup
                     var rawTiles: WorksheetPatchPixels.RawTiles? = null
                     var tilePixels: List<Pair<WorksheetTile, Bitmap>>? = null
                     var cover: DocumentPreviews.Companion.Cached? = null
+                    var preparedCover: DocumentPreviews.PreparedPage? = null
+                    var deferredOriginal: Bitmap? = null // Alias only; image owns and releases it.
+                    var deferredRegions: List<RasterRegion>? = null
                     val coverHash = documentHash.takeIf { !previewSaved && native?.supportsOriginalSheetCapture(work.appearance) == true }
                     val admission = when {
                         native == null -> null
@@ -4438,10 +4452,17 @@ class ReaderModel internal constructor(application: Application, private val sup
                             try {
                                 if (native != null) {
                                     val admitted = worksheetTileCrops(work.viewport, work.tiles, signal)
-                                    val onOriginal: ((Bitmap, List<RasterRegion>?) -> Unit)? = if (coverHash == null) null
-                                        else { original, regions ->
-                                            try { cover = DocumentPreviews.sheetRasterCover(original, regions, signal) }
-                                            catch (_: OutOfMemoryError) { /* Visible pixels do not depend on an optional thumbnail. */ }
+                                    val onOriginal: ((Bitmap, List<RasterRegion>?, SheetOriginalLifetime) -> Unit)? =
+                                        if (coverHash == null) null else { original, regions, lifetime ->
+                                            try {
+                                                if (!work.optional && work.tiles.size > 1 && work.appearance.mode == ReadingMode.ORIGINAL &&
+                                                    lifetime == SheetOriginalLifetime.RETURNED_UNCHANGED) {
+                                                    // The bounded metadata copy happens while the callback borrow is valid.
+                                                    // Do not read these pixels later unless successful return owns this object.
+                                                    deferredRegions = RasterRegion.snapshot(regions)
+                                                    deferredOriginal = original
+                                                } else cover = sheetCoverCapture(original, regions, signal)
+                                            } catch (_: OutOfMemoryError) { /* Visible pixels do not depend on an optional thumbnail. */ }
                                             catch (failure: Exception) { if (cancelled(failure, signal)) throw failure }
                                         }
                                     fun renderPatch() {
@@ -4454,8 +4475,13 @@ class ReaderModel internal constructor(application: Application, private val sup
                                         when (result) {
                                             is WorksheetPatchPixels.Full -> image = result.bitmap
                                             is WorksheetPatchPixels.RawTiles -> rawTiles = result
-                                            null -> image = native.renderSheetWithOriginal(work.viewport, work.appearance, signal,
+                                            null -> image = native.renderSheetWithOriginalLifetime(work.viewport, work.appearance, signal,
                                                 admitted, onOriginal, admission)
+                                        }
+                                        // A transient/misidentified callback is never read after return.
+                                        if (deferredOriginal !== image) {
+                                            deferredOriginal = null
+                                            deferredRegions = null
                                         }
                                     }
                                     if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING) {
@@ -4496,17 +4522,41 @@ class ReaderModel internal constructor(application: Application, private val sup
                             timing?.publish(completed) { it.second }
                             timing?.finish(WorksheetOutcome.COMPLETE)
                             discoverMetadata()
-                            if (coverHash != null && documentHash == coverHash) {
-                                previewSaved = true
-                                val captured = cover
-                                if (captured != null) {
+                            fun coverOwnerIsCurrent(): Boolean = current === owner && version == documentId &&
+                                generation == sheetGeneration && sheetMode && foreground && readerVisible &&
+                                !exportBlocksReading && !preparingPrint && selected == sheetPosition.sheet &&
+                                workRevision == sheetSelectionRevision && work.appearance == effectiveSettings &&
+                                documentHash == coverHash
+                            if (coverHash != null && coverOwnerIsCurrent()) {
+                                // Multi-tile splits leave image owned by this iteration. If publication
+                                // transferred it instead, image is null and no borrowed frame is read here.
+                                val ownedOriginal = deferredOriginal?.takeIf { it === image }
+                                if (ownedOriginal != null) {
                                     try {
                                         withContext(Dispatchers.IO) {
                                             signal.throwIfCanceled()
-                                            previews.savePage(DocumentPreviews.key(coverHash, owner.session.info.mimeType, owner.fontGeneration),
-                                                captured.image, android.graphics.Color.TRANSPARENT, captured.regions,
-                                                fontDependency = PreviewFontDependency.from(owner.session))
+                                            // Assign inside IO so prompt cancellation cannot lose the owned copy.
+                                            cover = sheetCoverCapture(ownedOriginal, deferredRegions, signal)
                                         }
+                                    } catch (_: OutOfMemoryError) { /* The published worksheet remains usable. */ }
+                                    catch (failure: Exception) { if (cancelled(failure, signal)) throw failure }
+                                }
+                                // The early Main check avoids unnecessary copies; only admission commits.
+                                val captured = cover
+                                if (captured != null && coverOwnerIsCurrent()) {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            signal.throwIfCanceled()
+                                            // Assign before returning: prompt cancellation still reaches finally cleanup.
+                                            preparedCover = sheetCoverPrepare(previews,
+                                                DocumentPreviews.key(coverHash, owner.session.info.mimeType, owner.fontGeneration),
+                                                captured, PreviewFontDependency.from(owner.session))
+                                        }
+                                        // No suspension/copy after this point. Sheet switches need the revision
+                                        // check even when they deliberately keep the current worker signal alive.
+                                        preparedCover?.admit(
+                                            isCurrent = { !signal.isCanceled && coverOwnerIsCurrent() },
+                                            onAdmitted = { previewSaved = true })
                                     } catch (_: OutOfMemoryError) { /* The published worksheet remains usable. */ }
                                     catch (failure: Exception) { if (cancelled(failure, signal)) throw failure }
                                 }
@@ -4540,6 +4590,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                         if (optionalSheetAdmission === admission) optionalSheetAdmission = null
                         tilePixels?.forEach { (_, bitmap) -> if (bitmap !== image) bitmap.recycle() }
                         rawTiles?.close()
+                        preparedCover?.close()
                         image?.recycle(); cover?.recycle()
                     }
                 }

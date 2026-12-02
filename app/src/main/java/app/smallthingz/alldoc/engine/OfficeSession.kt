@@ -265,6 +265,13 @@ internal open class OfficeSession private constructor(protected val file: File, 
 
     @Synchronized override fun renderSheetWithOriginal(viewport: SheetViewport, settings: ThemeSettings,
         signal: CancellationSignal, admitted: List<Rect>?, onOriginal: ((Bitmap, List<RasterRegion>?) -> Unit)?,
+        admission: SheetRenderAdmission<*>?): Bitmap =
+        renderSheetWithOriginalLifetime(viewport, settings, signal, admitted,
+            onOriginal?.let { capture -> { bitmap, regions, _ -> capture(bitmap, regions) } }, admission)
+
+    @Synchronized override fun renderSheetWithOriginalLifetime(viewport: SheetViewport, settings: ThemeSettings,
+        signal: CancellationSignal, admitted: List<Rect>?,
+        onOriginal: ((Bitmap, List<RasterRegion>?, SheetOriginalLifetime) -> Unit)?,
         admission: SheetRenderAdmission<*>?): Bitmap {
         ready(signal); check(info.supportsSheets)
         sheetViewport = null; sheetRegions = null
@@ -278,7 +285,10 @@ internal open class OfficeSession private constructor(protected val file: File, 
         try {
             ready(signal)
             if (onOriginal != null) {
-                if (!image.semanticApplied) onOriginal(image.bitmap, image.regions)
+                if (!image.semanticApplied) {
+                    // No later branch mutates or replaces this image; successful return owns it.
+                    onOriginal(image.bitmap, image.regions, SheetOriginalLifetime.RETURNED_UNCHANGED)
+                }
                 else {
                     // Explicit borrowers still get genuine original pixels. ReaderModel avoids
                     // this extra pass and lets its existing deferred ORIGINAL cover path run.
@@ -286,7 +296,7 @@ internal open class OfficeSession private constructor(protected val file: File, 
                     try {
                         admission?.afterDecode(original) { it.bitmap.recycle() }
                         ready(signal)
-                        onOriginal(original.bitmap, original.regions)
+                        onOriginal(original.bitmap, original.regions, SheetOriginalLifetime.CALLBACK_ONLY)
                     } finally { if (!original.bitmap.isRecycled) original.bitmap.recycle() }
                 }
             }

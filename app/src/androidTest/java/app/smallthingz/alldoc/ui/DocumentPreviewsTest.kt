@@ -33,6 +33,71 @@ class DocumentPreviewsTest {
     private fun hash(index: Int) = index.toString(16).padStart(64, '0')
     private fun key(index: Int) = DocumentPreviews.key(hash(index), "application/pdf")
 
+    @Test fun preparedPageRefusalLeavesTheAcceptedPendingSaveUntouched() {
+        val folder = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "preview-admission-${UUID.randomUUID()}")
+        val tasks = java.util.ArrayDeque<Runnable>()
+        val source = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+        val pending = DocumentPreviews::class.java.getDeclaredField("pending").apply { isAccessible = true }
+        val accepted = java.util.concurrent.atomic.AtomicInteger()
+        val images = mutableListOf<Bitmap>()
+        DocumentPreviews({ folder }, java.util.concurrent.Executor(tasks::addLast)) { _, image, _ -> images += image }.use { cache ->
+            try {
+                cache.savePage(key(1), source, Color.TRANSPARENT, fontDependency = PreviewFontDependency.NONE)
+                val previous = requireNotNull(pending.get(cache))
+                val taskCount = tasks.size
+                val refused = requireNotNull(cache.preparePage(key(2), source, Color.TRANSPARENT, fontDependency = PreviewFontDependency.NONE))
+                assertSame("Preparation cannot replace pending", previous, pending.get(cache))
+                assertEquals(taskCount, tasks.size)
+                assertFalse(refused.admit({ false }) { accepted.incrementAndGet() })
+                refused.close()
+                assertFalse("Single-use refusal", refused.admit({ true }) { accepted.incrementAndGet() })
+                assertSame("Owner refusal leaves another accepted save intact", previous, pending.get(cache))
+                val missingFonts = requireNotNull(cache.preparePage(key(3), source, Color.TRANSPARENT))
+                assertFalse(missingFonts.admit({ true }) { accepted.incrementAndGet() })
+                missingFonts.close()
+                assertSame(previous, pending.get(cache))
+                val abandoned = requireNotNull(cache.preparePage(key(4), source, Color.TRANSPARENT, fontDependency = PreviewFontDependency.NONE))
+                abandoned.close()
+                assertFalse(abandoned.admit({ true }) { accepted.incrementAndGet() })
+                assertEquals(0, accepted.get())
+                tasks.removeFirst().run()
+                assertTrue(File(folder, "${key(1)}.png").isFile)
+                for (index in 2..4) assertFalse(File(folder, "${key(index)}.png").exists())
+                val afterClose = requireNotNull(cache.preparePage(key(5), source, Color.TRANSPARENT, fontDependency = PreviewFontDependency.NONE))
+                cache.close()
+                assertFalse(afterClose.admit({ true }) { accepted.incrementAndGet() })
+                afterClose.close()
+                assertEquals(0, accepted.get())
+                assertFalse(source.isRecycled)
+            } finally { source.recycle(); images.forEach { it.recycle() }; folder.deleteRecursively() }
+        }
+    }
+
+    @Test fun preparedPageRecordsAcceptedOwnershipBeforeSchedulingFailure() {
+        val folder = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "preview-admission-failure-${UUID.randomUUID()}")
+        val source = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val failure = java.util.concurrent.RejectedExecutionException("fixture executor")
+        val accepted = java.util.concurrent.atomic.AtomicInteger()
+        val pending = DocumentPreviews::class.java.getDeclaredField("pending").apply { isAccessible = true }
+        val cache = DocumentPreviews({ folder }, java.util.concurrent.Executor { throw failure }) { _, image, _ -> image.recycle() }
+        try {
+            val prepared = requireNotNull(cache.preparePage(key(1), source, Color.TRANSPARENT, fontDependency = PreviewFontDependency.NONE))
+            try {
+                prepared.admit({ true }) { accepted.incrementAndGet() }
+                fail("Scheduling failure must remain observable")
+            } catch (actual: java.util.concurrent.RejectedExecutionException) { assertSame(failure, actual) }
+            assertEquals("Queue accepted before executor failed", 1, accepted.get())
+            val value = requireNotNull(pending.get(cache))
+            val owned = value.javaClass.getDeclaredField("image").apply { isAccessible = true }.get(value) as Bitmap
+            prepared.close()
+            assertFalse("Prepared owner cannot recycle a queue-owned retry", owned.isRecycled)
+            assertFalse(prepared.admit({ true }) { accepted.incrementAndGet() })
+            cache.close()
+            assertTrue("Cache close owns the pending cleanup", owned.isRecycled)
+            assertFalse(source.isRecycled)
+        } finally { cache.close(); source.recycle(); folder.deleteRecursively() }
+    }
+
     @Test fun pagePreviewCompositesPaperAndReopensByHashWithoutChangingSource() {
         val folder = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "preview-test-${UUID.randomUUID()}")
         val ready = LinkedBlockingQueue<Result>()

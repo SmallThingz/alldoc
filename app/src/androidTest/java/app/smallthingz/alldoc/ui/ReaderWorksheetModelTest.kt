@@ -26,6 +26,7 @@ import app.smallthingz.alldoc.engine.SheetCellRange
 import app.smallthingz.alldoc.engine.SheetFrame
 import app.smallthingz.alldoc.engine.SheetGeometry
 import app.smallthingz.alldoc.engine.SheetInfo
+import app.smallthingz.alldoc.engine.SheetOriginalLifetime
 import app.smallthingz.alldoc.engine.SheetRaster
 import app.smallthingz.alldoc.engine.SheetRenderAdmission
 import app.smallthingz.alldoc.engine.SheetRenderSuperseded
@@ -407,6 +408,251 @@ class ReaderWorksheetModelTest {
             assertEquals(session.regions, cached.regions)
         } finally { cached.recycle() }
         assertEquals("Capturing the cover must not start a second sheet render", 1, session.calls.size)
+    }
+
+
+    @Test fun coldOriginalWorksheetPublishesWhileOwnedCoverConversionIsBlocked() = fixture().use { fixture ->
+        val session = CoverLifetimeWorkbook()
+        val file = fixture.file()
+        val sourceBytes = file.readBytes()
+        fixture.open(fixture.owned(session), file)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val conversions = AtomicInteger()
+        val request = SheetViewport(3, 0.0, 0.0, 1.0, 1024, 512)
+        try {
+            fixture.act { reader ->
+                reader.installCoverConverter { original, regions, signal ->
+                    assertNotEquals(Looper.getMainLooper(), Looper.myLooper())
+                    assertFalse(original.isRecycled)
+                    conversions.incrementAndGet()
+                    entered.countDown()
+                    awaitRelease(release, signal)
+                    DocumentPreviews.sheetRasterCover(original, regions, signal)
+                }
+                reader.setAppearance(ThemeSettings(mode = ReadingMode.ORIGINAL))
+                reader.requestSheetViewport(request)
+            }
+            assertTrue("Cover conversion entered", entered.await(5, TimeUnit.SECONDS))
+            fixture.act { reader ->
+                assertNull(reader.sheetsError)
+                assertTrue("Real model published the first complete frame before conversion finishes", covers(reader.sheetFrame, request))
+                val frame = requireNotNull(reader.sheetFrame)
+                assertEquals(2, frame.regions.size)
+                val original = requireNotNull(session.image)
+                assertFalse(original.isRecycled)
+                assertTrue(frame.regions.none { it.bitmap === original || it.bitmap.isRecycled })
+                val tiles = frame.regions.sortedBy { it.viewport.x }
+                assertEquals(Color.CYAN, tiles.first().bitmap.getPixel(32, 32))
+                assertEquals(Color.RED, tiles.last().bitmap.getPixel(32, 32))
+                assertTrue(reader.sheetWorkerRunning())
+                assertFalse(reader.coverWasSaved())
+            }
+        } finally { release.countDown() }
+        fixture.await { assertNull(it.sheetsError); covers(it.sheetFrame, request) && !it.sheetWorkerRunning() }
+        fixture.drainCoverWrites()
+        val cached = requireNotNull(DocumentPreviews.readCached(fixture.coverFile(file, session)))
+        try {
+            assertEquals(Color.CYAN, cached.image.getPixel(cached.image.width / 4, cached.image.height / 2))
+            assertEquals(Color.RED, cached.image.getPixel(cached.image.width * 3 / 4, cached.image.height / 2))
+            assertEquals("Snapshot survives callback metadata reuse", session.originalRegions, cached.regions)
+        } finally { cached.recycle() }
+        assertEquals(1, conversions.get())
+        assertEquals("No second Original raster", 1, session.renders.get())
+        assertEquals(0, session.genericCalls.get())
+        assertTrue("Private full patch released after cover", requireNotNull(session.image).isRecycled)
+        fixture.act { reader ->
+            assertTrue(reader.coverWasSaved())
+            assertTrue(requireNotNull(reader.sheetFrame).regions.none { it.bitmap.isRecycled })
+        }
+        assertArrayEquals(sourceBytes, file.readBytes())
+    }
+
+    @Test fun borrowedOriginalCoverStillCapturesBeforeItsPixelsAreReused() {
+      for (separate in listOf(false, true)) fixture().use { fixture ->
+        val session = CoverLifetimeWorkbook(callbackOnly = true, separateBorrow = separate)
+        val file = fixture.file()
+        fixture.open(fixture.owned(session), file)
+        val request = SheetViewport(3, 0.0, 0.0, 1.0, 1024, 512)
+        val conversions = AtomicInteger()
+        fixture.act { reader ->
+            reader.installCoverConverter { original, regions, signal ->
+                assertNotEquals(Looper.getMainLooper(), Looper.myLooper())
+                assertFalse("Borrow is still active", session.callbackReturned.get())
+                conversions.incrementAndGet()
+                DocumentPreviews.sheetRasterCover(original, regions, signal)
+            }
+            reader.setAppearance(ThemeSettings(mode = ReadingMode.ORIGINAL))
+            reader.requestSheetViewport(request)
+        }
+        fixture.await { assertNull(it.sheetsError); covers(it.sheetFrame, request) && !it.sheetWorkerRunning() }
+        fixture.drainCoverWrites()
+        val cached = requireNotNull(DocumentPreviews.readCached(fixture.coverFile(file, session)))
+        try {
+            assertEquals(Color.CYAN, cached.image.getPixel(cached.image.width / 4, cached.image.height / 2))
+            assertEquals(Color.RED, cached.image.getPixel(cached.image.width * 3 / 4, cached.image.height / 2))
+            assertEquals(session.originalRegions, cached.regions)
+        } finally { cached.recycle() }
+        fixture.act { reader ->
+            assertTrue(requireNotNull(reader.sheetFrame).regions.all { it.bitmap.getPixel(32, 32) == Color.GREEN })
+        }
+        assertEquals(1, conversions.get())
+        assertEquals(1, session.renders.get())
+        assertEquals(0, session.genericCalls.get())
+        if (separate) assertTrue("Transient callback bitmap was recycled before render returned", requireNotNull(session.image).isRecycled)
+      }
+    }
+
+    @Test fun cancelledOrReplacedOwnedCoverReleasesPrivatePixelsWithoutSavingStalePreview() {
+        for (replace in listOf(false, true)) fixture().use { fixture ->
+            val session = CoverLifetimeWorkbook()
+            val file = fixture.file()
+            val sourceBytes = file.readBytes()
+            fixture.open(fixture.owned(session), file)
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val allocated = CopyOnWriteArrayList<Bitmap>()
+            val conversionSignals = CopyOnWriteArrayList<CancellationSignal>()
+            val request = SheetViewport(3, 0.0, 0.0, 1.0, 1024, 512)
+            lateinit var published: SheetFrame
+            var oldIdentity = 0L
+            val replacement = if (replace) fixture.file("replacement.xlsx") else null
+            val replacementBytes = replacement?.readBytes()
+            try {
+                fixture.act { reader ->
+                    oldIdentity = reader.documentId
+                    reader.installCoverConverter { original, regions, signal ->
+                        assertNotEquals(Looper.getMainLooper(), Looper.myLooper())
+                        conversionSignals += signal
+                        entered.countDown()
+                        // Deliberately finish after cancellation: exercise prompt-resume cleanup
+                        // even when a converter does not cooperate until it returns its allocation.
+                        assertTrue("Test releases converter", release.await(5, TimeUnit.SECONDS))
+                        assertFalse("Ownership spans the outstanding conversion", original.isRecycled)
+                        DocumentPreviews.sheetRasterCover(original, regions, CancellationSignal()).also { allocated += it.image }
+                    }
+                    reader.setAppearance(ThemeSettings(mode = ReadingMode.ORIGINAL))
+                    reader.requestSheetViewport(request)
+                }
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                fixture.act { reader ->
+                    assertTrue(covers(reader.sheetFrame, request))
+                    published = requireNotNull(reader.sheetFrame)
+                    if (!replace) reader.setAppVisible(false)
+                }
+                if (replace) {
+                    val nextFile = requireNotNull(replacement)
+                    val nextHash = MessageDigest.getInstance("SHA-256").digest(requireNotNull(replacementBytes)).toHexString()
+                    val nextSession = FakeWorkbook()
+                    fixture.act { reader ->
+                        reader.openPreparedDocument(Uri.fromFile(nextFile)) { _, signal ->
+                            signal.throwIfCanceled()
+                            PreparedDocument(nextHash, nextFile.length(), nextFile.name, nextSession.info.mimeType,
+                                nextSession, Uri.fromFile(nextFile), null)
+                        }
+                        assertNotEquals(oldIdentity, reader.documentId)
+                    }
+                }
+                assertTrue("Normal owner path cancels the converter's signal", conversionSignals.single().isCanceled)
+                assertFalse("Cancellation cannot recycle an image still read by IO", requireNotNull(session.image).isRecycled)
+                assertFalse("Outstanding worker retains the old session", session.closed.get())
+            } finally { release.countDown() }
+            fixture.await { requireNotNull(session.image).isRecycled && allocated.size == 1 && allocated.single().isRecycled &&
+                (!replace || session.closed.get()) }
+            if (replace) fixture.await { !it.loading && it.sheetMode && it.sheetGeometry != null }
+            fixture.drainCoverWrites()
+            assertFalse("Old document cover was not queued after retirement", fixture.coverFile(file, session).exists())
+            assertTrue("Already published tiles were not recycled with the private source", published.regions.none { it.bitmap.isRecycled })
+            assertEquals(1, session.renders.get())
+            assertEquals(0, session.genericCalls.get())
+            assertArrayEquals(sourceBytes, file.readBytes())
+            if (replacement != null) assertArrayEquals(requireNotNull(replacementBytes), replacement.readBytes())
+        }
+    }
+
+    @Test fun retiredWorksheetCoverCannotAdmitAfterOffMainCachePreparation() {
+        for (retirement in listOf("sheet", "pause", "document", "closedCache")) fixture().use { fixture ->
+            val session = CoverLifetimeWorkbook()
+            val file = fixture.file()
+            val originalBytes = file.readBytes()
+            fixture.open(fixture.owned(session), file)
+            val prepared = CopyOnWriteArrayList<DocumentPreviews.PreparedPage>()
+            val converterSignals = CopyOnWriteArrayList<CancellationSignal>()
+            val converted = CopyOnWriteArrayList<Bitmap>()
+            val copied = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val request = SheetViewport(3, 0.0, 0.0, 1.0, 1024, 512)
+            var oldIdentity = 0L
+            lateinit var published: SheetFrame
+            val replacement = if (retirement == "document") fixture.file("admission-replacement.xlsx") else null
+            val replacementBytes = replacement?.readBytes()
+            try {
+                fixture.act { reader ->
+                    oldIdentity = reader.documentId
+                    reader.installCoverConverter { original, regions, signal ->
+                        converterSignals += signal
+                        DocumentPreviews.sheetRasterCover(original, regions, signal).also { converted += it.image }
+                    }
+                    reader.installCoverPreparation { cache, key, cover, fonts ->
+                        assertNotEquals(Looper.getMainLooper(), Looper.myLooper())
+                        val value = requireNotNull(cache.preparePage(key, cover.image, Color.TRANSPARENT,
+                            cover.regions, fontDependency = fonts))
+                        var returned = false
+                        try {
+                            prepared += value
+                            if (retirement == "closedCache") cache.close()
+                            copied.countDown() // Conversion AND the early Main owner check are already behind us.
+                            assertTrue("Release the final-admission race", release.await(5, TimeUnit.SECONDS))
+                            returned = true
+                            value
+                        } finally { if (!returned) value.close() }
+                    }
+                    reader.setAppearance(ThemeSettings(mode = ReadingMode.ORIGINAL))
+                    reader.requestSheetViewport(request)
+                }
+                assertTrue(copied.await(5, TimeUnit.SECONDS))
+                fixture.act { reader ->
+                    assertTrue("First frame is visible before cache admission", covers(reader.sheetFrame, request))
+                    published = requireNotNull(reader.sheetFrame)
+                    assertFalse("Preparation is not a successful save", reader.coverWasSaved())
+                    when (retirement) {
+                        "sheet" -> reader.selectSheet(1)
+                        "pause" -> reader.setAppVisible(false)
+                        "document" -> {
+                            val nextFile = requireNotNull(replacement)
+                            val nextHash = MessageDigest.getInstance("SHA-256").digest(requireNotNull(replacementBytes)).toHexString()
+                            val nextSession = FakeWorkbook()
+                            reader.openPreparedDocument(Uri.fromFile(nextFile)) { _, signal ->
+                                signal.throwIfCanceled()
+                                PreparedDocument(nextHash, nextFile.length(), nextFile.name, nextSession.info.mimeType,
+                                    nextSession, Uri.fromFile(nextFile), null)
+                            }
+                            assertNotEquals(oldIdentity, reader.documentId)
+                        }
+                    }
+                    assertFalse(reader.coverWasSaved())
+                }
+                if (retirement == "sheet") assertFalse("Sheet revision retires this owner without cancelling the signal",
+                    converterSignals.single().isCanceled)
+                if (retirement == "pause" || retirement == "document") assertTrue(converterSignals.single().isCanceled)
+                assertFalse("Private Original remains owned through preparation", requireNotNull(session.image).isRecycled)
+                assertFalse("Lease cannot close before preparation returns", session.closed.get())
+            } finally { release.countDown() }
+            fixture.await { requireNotNull(session.image).isRecycled && converted.single().isRecycled &&
+                (retirement != "document" || session.closed.get()) }
+            fixture.await { !it.sheetWorkerRunning() }
+            if (retirement == "sheet") fixture.await { it.sheetGeometry?.sheet?.index == 1 }
+            if (retirement == "document") fixture.await { !it.loading && it.sheetMode && it.sheetGeometry != null }
+            fixture.act { assertFalse("Refusal must not mark a cover saved", it.coverWasSaved()) }
+            fixture.drainCoverWrites()
+            assertFalse("Retired preparation never reached the preview writer", fixture.coverFile(file, session).exists())
+            assertFalse("Rejected/closed preparation cannot be reused", prepared.single().admit({ true }))
+            assertTrue(published.regions.none { it.bitmap.isRecycled })
+            assertEquals("No extra Original raster to repair the race", 1, session.renders.get())
+            assertEquals(0, session.genericCalls.get())
+            assertArrayEquals(originalBytes, file.readBytes())
+            if (replacement != null) assertArrayEquals(requireNotNull(replacementBytes), replacement.readBytes())
+        }
     }
 
     @Test fun coveredSemanticWorksheetMotionWakesAndReplansBeforeOriginalCover() = fixture().use { fixture ->
@@ -3102,6 +3348,91 @@ class ReaderWorksheetModelTest {
     private fun realSheetViewportJson(viewport: SheetViewport) = JSONObject()
         .put("sheet", viewport.sheet).put("x", viewport.x).put("y", viewport.y).put("scale", viewport.scale)
         .put("width", viewport.width).put("height", viewport.height)
+
+
+    private fun ReaderModel.installCoverConverter(
+        converter: (Bitmap, List<RasterRegion>?, CancellationSignal) -> DocumentPreviews.Companion.Cached
+    ) = ReaderModel::class.java.getDeclaredField("sheetCoverCapture").apply { isAccessible = true }.set(this, converter)
+
+    private fun ReaderModel.installCoverPreparation(
+        prepare: (DocumentPreviews, String, DocumentPreviews.Companion.Cached, PreviewFontDependency?) -> DocumentPreviews.PreparedPage?
+    ) = ReaderModel::class.java.getDeclaredField("sheetCoverPrepare").apply { isAccessible = true }.set(this, prepare)
+
+    private fun ReaderModel.coverWasSaved(): Boolean =
+        ReaderModel::class.java.getDeclaredField("previewSaved").apply { isAccessible = true }.getBoolean(this)
+
+    private fun ReaderPersistenceTest.Fixture.coverFile(file: File, session: DocumentSession): File {
+        val hash = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toHexString()
+        return File(File(context.cacheDir, DocumentPreviews.RECENT_CACHE_DIRECTORY),
+            "${DocumentPreviews.key(hash, session.info.mimeType)}.png")
+    }
+
+    private fun ReaderPersistenceTest.Fixture.drainCoverWrites() {
+        val completed = CountDownLatch(1)
+        DocumentPreviews({ File(context.cacheDir, "worksheet-preview-barrier") }) { _, image, _ ->
+            image.recycle(); completed.countDown()
+        }.use { barrier ->
+            barrier.saveText(DocumentPreviews.key("a".repeat(64), "text/plain"), "Worksheet preview barrier", fontDependency = PreviewFontDependency.NONE)
+            assertTrue("Preview writer drained", completed.await(5, TimeUnit.SECONDS))
+        }
+    }
+
+    /** Exercises unchanged ownership, in-place reuse, and a separate transient callback bitmap. */
+    private class CoverLifetimeWorkbook(private val callbackOnly: Boolean = false, private val separateBorrow: Boolean = false,
+        private val delegate: FakeWorkbook = FakeWorkbook()) :
+        DocumentSession by delegate, NativeSheetRasterSource, NativeSheetRaster {
+        override val nativeSheetRaster: NativeSheetRaster get() = this
+        val renders = AtomicInteger()
+        val genericCalls = AtomicInteger()
+        val callbackReturned = AtomicBoolean()
+        val closed = AtomicBoolean()
+        override fun close() { closed.set(true); delegate.close() }
+        val originalRegions = listOf(RasterRegion(.25f, .25f, .75f, .75f))
+        @Volatile var image: Bitmap? = null
+        override fun renderSheet(viewport: SheetViewport, settings: ThemeSettings, signal: CancellationSignal): Bitmap {
+            genericCalls.incrementAndGet()
+            return delegate.renderSheet(viewport, settings, signal)
+        }
+        override fun renderSheetWithOriginal(viewport: SheetViewport, settings: ThemeSettings, signal: CancellationSignal,
+            admitted: List<Rect>?, onOriginal: ((Bitmap, List<RasterRegion>?) -> Unit)?, admission: SheetRenderAdmission<*>?): Bitmap =
+            renderSheetWithOriginalLifetime(viewport, settings, signal, admitted,
+                onOriginal?.let { capture -> { bitmap, regions, _ -> capture(bitmap, regions) } }, admission)
+
+        override fun renderSheetWithOriginalLifetime(viewport: SheetViewport, settings: ThemeSettings, signal: CancellationSignal,
+            admitted: List<Rect>?, onOriginal: ((Bitmap, List<RasterRegion>?, SheetOriginalLifetime) -> Unit)?,
+            admission: SheetRenderAdmission<*>?): Bitmap {
+            signal.throwIfCanceled()
+            assertEquals(ReadingMode.ORIGINAL, settings.mode)
+            renders.incrementAndGet()
+            val original = Bitmap.createBitmap(viewport.width, viewport.height, Bitmap.Config.ARGB_8888)
+            image = original
+            try {
+                original.eraseColor(Color.CYAN)
+                Canvas(original).drawRect(viewport.width / 2f, 0f, viewport.width.toFloat(), viewport.height.toFloat(),
+                    android.graphics.Paint().apply { color = Color.RED })
+                admission?.afterDecode(original, Bitmap::recycle)
+                val borrowedRegions = originalRegions.toMutableList()
+                onOriginal?.invoke(original, borrowedRegions, if (callbackOnly) SheetOriginalLifetime.CALLBACK_ONLY
+                    else SheetOriginalLifetime.RETURNED_UNCHANGED)
+                callbackReturned.set(true)
+                borrowedRegions.clear() // Metadata's borrow ends even when returned pixels are owned.
+                signal.throwIfCanceled()
+                if (separateBorrow) {
+                    check(callbackOnly)
+                    val result = Bitmap.createBitmap(viewport.width, viewport.height, Bitmap.Config.ARGB_8888)
+                    try { result.eraseColor(Color.GREEN) }
+                    catch (failure: Throwable) { result.recycle(); throw failure }
+                    original.recycle()
+                    return result
+                }
+                if (callbackOnly) original.eraseColor(Color.GREEN)
+                return original
+            } catch (failure: Throwable) {
+                if (!original.isRecycled) original.recycle()
+                throw failure
+            }
+        }
+    }
 
     private class NativeWorkbook(val delegate: FakeWorkbook = FakeWorkbook(), private val available: Boolean = true,
         private val inlineOriginal: Boolean = true) :

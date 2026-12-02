@@ -358,6 +358,69 @@ class WorkbookWireTest {
         assertArrayEquals("Every fractional-boundary and authored-color pixel must match", expectedPixels, actualPixels)
     }
 
+    /** Row-major, top-left origin, explicit A,R,G,B bytes; no PNG or native-endian storage bytes. */
+    private fun nativePixelSha(image: Bitmap): String {
+        assertEquals(128, image.width); assertEquals(64, image.height)
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val pixels = IntArray(128)
+        val bytes = ByteArray(128 * 4)
+        for (y in 0 until 64) {
+            image.getPixels(pixels, 0, 128, 0, y, 128, 1)
+            for ((x, argb) in pixels.withIndex()) {
+                assertEquals("Native comparison raster must be opaque", 255, argb ushr 24)
+                for (channel in 0 until 4) bytes[x * 4 + channel] = (argb ushr (24 - channel * 8)).toByte()
+            }
+            digest.update(bytes)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Input catalog identity, not a claim about which faces actually shaped a glyph. */
+    private fun nativePlatformFontIdentity(): JSONObject {
+        // Same nonrecursive roots, entry/file bounds and canonical-parent filter as office-fonts.
+        val roots = listOf("/system/fonts", "/product/fonts", "/system_ext/fonts", "/vendor/fonts").mapNotNull {
+            try { File(android.system.Os.realpath(it)) } catch (_: android.system.ErrnoException) { null }
+        }
+        val files = sortedMapOf<String, File>()
+        var examined = 0
+        for (root in roots) {
+            val entries = try {
+                java.nio.file.Files.newDirectoryStream(root.toPath()).use { stream ->
+                    stream.asSequence().take(513 - examined).map { it.toFile() }.toList()
+                }
+            } catch (_: IOException) { continue }
+            if (entries.size > 512 - examined) break
+            examined += entries.size
+            for (entry in entries) {
+                val file = try { File(android.system.Os.realpath(entry.path)) }
+                    catch (_: android.system.ErrnoException) { continue }
+                if (file.parentFile !in roots || file.extension.lowercase(java.util.Locale.ROOT) !in
+                    listOf("ttf", "otf", "ttc", "otc")) continue
+                if (file.isFile && file.length() in 1..(32L * 1024 * 1024)) files[file.path] = file
+            }
+            if (examined == 512) break
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        var totalBytes = 0L
+        for ((path, file) in files) {
+            val size = file.length()
+            val sha = nativeEvidenceSha(file)
+            check(file.length() == size) { "Platform font length changed during evidence collection" }
+            // Length-delimited UTF-8 path, decimal length and lowercase content hash.
+            val pathBytes = path.toByteArray(Charsets.UTF_8)
+            digest.update("${pathBytes.size}:".toByteArray(Charsets.UTF_8))
+            digest.update(pathBytes)
+            digest.update(":$size:$sha\n".toByteArray(Charsets.UTF_8))
+            totalBytes += size
+        }
+        return JSONObject().put("schema", 1).put("policy", "office-fonts-system-catalog-v1")
+            .put("roots", JSONArray(roots.map { it.path })).put("examinedEntries", examined)
+            .put("fileCount", files.size).put("fileBytes", totalBytes)
+            .put("catalogSha256", digest.digest().joinToString("") { "%02x".format(it) })
+            .put("managedSnapshot", false).put("resolvedFacesObserved", false)
+            .put("observedAt", "after-both-workers-retired")
+    }
+
     @Test(timeout = 60_000)
     fun packagedNativeWorkerNegotiatesRawMatchesDefaultPngAndRenegotiatesAfterPause() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -392,6 +455,8 @@ class WorkbookWireTest {
                 check(children.size < 2) { "Unexpected native worker replacement" }
                 assertEquals(listOf(module.launcher.path, android.os.Process.myPid().toString(), module.executable.path,
                     "--sheets", input.absolutePath), builder.command())
+                for (name in listOf("ALLDOC_FONT_MANIFEST", "ALLDOC_FONT_GENERATION", "ALLDOC_FONT_REPORT",
+                    "ALLDOC_DIAGRAM_FONT_PLAN")) assertFalse("Unexpected font input: $name", builder.environment().containsKey(name))
                 val child = builder.start() // Ordinary production launcher, no shell or substituted output.
                 try { ObservedPackagedWorkbookChild(child, requireNotNull(builder.directory())).also(children::add) }
                 catch (failure: Throwable) { retireRenderChild(child, failure); throw failure }
@@ -428,7 +493,10 @@ class WorkbookWireTest {
                 assertEquals(2, children.size)
                 assertNotSame(children[0].actual, children[1].actual)
                 report.put("viewport", JSONObject().put("sheet", viewport.sheet).put("x", viewport.x).put("y", viewport.y)
-                    .put("scale", scale).put("width", viewport.width).put("height", viewport.height))
+                    .put("scale", scale).put("width", viewport.width).put("height", viewport.height)
+                    .put("xBits", java.lang.Long.toHexString(viewport.x.toRawBits()))
+                    .put("yBits", java.lang.Long.toHexString(viewport.y.toRawBits()))
+                    .put("scaleBits", java.lang.Long.toHexString(scale.toRawBits())))
             }
             assertEquals(3, targets.size)
             assertEquals(1, RenderProcess.SLOT.availablePermits())
@@ -467,13 +535,21 @@ class WorkbookWireTest {
                         assertArrayEquals(frame.png, pixels.array())
                     }
                     replies.put(JSONObject().put("request", command).put("responseId", frame.id)
-                        .put("encoding", frame.json.optString("rasterEncoding", "png")).put("payloadBytes", frame.png.size))
+                        .put("encoding", frame.json.optString("rasterEncoding", "png")).put("payloadBytes", frame.png.size)
+                        .put("argbSha256", nativePixelSha(images[if (index == 0) at else 2])))
                 }
                 workers.put(JSONObject().put("worker", index + 1).put("startupId", startup.id)
                     .put("rasterEncodings", startup.json.getJSONArray("rasterEncodings"))
                     .put("renderExchanges", replies).put("terminalWaited", true).put("scratchRemoved", true))
             }
             report.put("workers", workers).put("wholePixelParity", true).put("authoredBlueWhite", true)
+                .put("pixelIdentity", JSONObject().put("schema", 1).put("algorithm", "SHA-256")
+                    .put("bytes", "row-major-top-left-A-R-G-B-u8").put("colorSpace", "Bitmap.getPixels-sRGB")
+                    .put("width", 128).put("height", 64).put("hashedBytes", 128 * 64 * 4)
+                    .put("timingClaim", false))
+            report.put("fontIdentity", nativePlatformFontIdentity()
+                .put("bundledFontsBoundByRendererSha256", report.getString("rendererSha256")))
+                .put("sdk", android.os.Build.VERSION.SDK_INT).put("fingerprint", android.os.Build.FINGERPRINT)
             assertArrayEquals(baseline, input.readBytes())
             report.put("sourceUnchanged", true).put("status", "passed")
         } catch (failure: Throwable) {

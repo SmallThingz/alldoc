@@ -284,6 +284,7 @@ class ReaderMarkdownNormalRangeTest {
         requireWindow()
         val clipboard = requireNotNull(activity.getSystemService(ClipboardManager::class.java))
         val original = clipboard.primaryClip
+        check(original != null || !clipboard.hasPrimaryClip()) { "The original clipboard could not be read safely" }
         check(original == null || (0 until original.itemCount).all { plainItem(original, it) != null }) {
             "A restorable plain-text clipboard is required"
         }
@@ -304,12 +305,9 @@ class ReaderMarkdownNormalRangeTest {
         try {
             requireWindow()
             val prior = clipboard.primaryClip
-            val unchanged = if (original == null || prior == null) original === prior else
-                original.description.timestamp == prior.description.timestamp &&
-                    original.description.label?.toString() == prior.description.label?.toString() &&
-                    original.itemCount == prior.itemCount &&
-                    (0 until prior.itemCount).all { plainItem(original, it) == plainItem(prior, it) }
-            check(unchanged) { "Clipboard changed before the range test's first write" }
+            check(nativeTestSameRestorableClip(original, prior) &&
+                original?.description?.timestamp == prior?.description?.timestamp &&
+                (prior != null || !clipboard.hasPrimaryClip())) { "Clipboard changed before the range test's first write" }
             clipboard.setPrimaryClip(ClipData.newPlainText(sentinel, sentinel))
             wrote = true
             val marker = requireNotNull(clipboard.primaryClip)

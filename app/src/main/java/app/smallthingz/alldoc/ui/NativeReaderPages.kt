@@ -516,8 +516,18 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
 
     private val coast = object : Runnable {
         override fun run() {
+            if (!coasting) return
             val value = state
             if (disposed || value == null || !value.active || !callbacks.allowed(value.identity)) { stopCoast(); return }
+            if ((value.horizontal || pose.zoom != 1f) && hasPendingAdapterUpdates()) {
+                val focus = if (value.horizontal) width / 2f else cameraCenterY()
+                val row = gesturePageChild(focus)
+                if (row == null || getChildAdapterPosition(row) == RecyclerView.NO_POSITION) {
+                    // Keep the last applied position and defer even the final scroller step.
+                    postOnAnimation(this)
+                    return
+                }
+            }
             if (!scroller.computeScrollOffset()) { stopCoast(); finishMotion(); return }
             val x = scroller.currX; val y = scroller.currY
             val dx = x - coastX

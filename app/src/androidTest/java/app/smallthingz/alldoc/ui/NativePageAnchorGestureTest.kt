@@ -43,12 +43,14 @@ class NativePageAnchorGestureTest {
         const val STROKE_DURATION_MS = (MOVE_COUNT + 1) * SAMPLE_INTERVAL_MS
     }
 
-    private fun dispatchFitFlick(pages: NativeReaderPages, direction: Int, upTime: Long, label: String) {
+    private fun dispatchPageFlick(pages: NativeReaderPages, direction: Int, upTime: Long, label: String,
+        horizontal: Boolean = false) {
         // Dispatch on the UI thread with identical timestamped velocity samples.
         val downTime = upTime - STROKE_DURATION_MS
         fun send(action: Int, sample: Int, traveledSteps: Int) {
+            val distance = direction * traveledSteps * 18f
             val event = MotionEvent.obtain(downTime, downTime + sample * SAMPLE_INTERVAL_MS,
-                action, 120f, 160f + direction * traveledSteps * 18f, 0).apply {
+                action, if (horizontal) 120f + distance else 120f, if (horizontal) 160f else 160f + distance, 0).apply {
                 source = InputDevice.SOURCE_TOUCHSCREEN
             }
             try {
@@ -103,7 +105,7 @@ class NativePageAnchorGestureTest {
                             assertTrue("The fixture needs runway in both directions",
                                 pages.canScrollVertically(-1) && pages.canScrollVertically(1))
                             firstUp = SystemClock.uptimeMillis()
-                            dispatchFitFlick(pages, -1, firstUp, control.name)
+                            dispatchPageFlick(pages, -1, firstUp, control.name)
                             assertTrue("The reference stroke must start a coast", coasting() && scroller.finalY < 0)
                             standaloneSpeed = scroller.currVelocity
                             firstReleaseTop = pageTop()
@@ -126,7 +128,7 @@ class NativePageAnchorGestureTest {
                                         live && scroller.currY > scroller.finalY && residualSpeed > 120f)
                                 }
                                 val direction = if (control == SecondFlick.REVERSE_DIRECTION) 1 else -1
-                                dispatchFitFlick(pages, direction, now, control.name)
+                                dispatchPageFlick(pages, direction, now, control.name)
                                 assertTrue("$control must start its own coast", coasting())
                                 secondReleaseTop = pageTop()
                                 secondCoastDistance = scroller.finalY
@@ -323,7 +325,7 @@ class NativePageAnchorGestureTest {
                         retryBeforeStroke = retry.translationY
                         assertEquals(View.GONE, retry.visibility)
                         pages.addOnScrollListener(listener)
-                        dispatchFitFlick(pages, -1, SystemClock.uptimeMillis(), "recorded fit page")
+                        dispatchPageFlick(pages, -1, SystemClock.uptimeMillis(), "recorded fit page")
                         assertTrue("The touch stroke must start the real coast", coasting())
                         releaseTop = row.top
                         retryAtRelease = retry.translationY
@@ -571,6 +573,130 @@ class NativePageAnchorGestureTest {
         })
     }
 
+    @Test fun zoomedAndHorizontalCoastsDeferTheirFinalStepAcrossAnAspectBind() {
+        coastAcrossPendingAspectBind(horizontal = false, detach = false)
+        coastAcrossPendingAspectBind(horizontal = true, detach = false)
+    }
+
+    @Test fun detachingRetiresACoastWaitingForItsRow() {
+        coastAcrossPendingAspectBind(horizontal = false, detach = true)
+    }
+
+    private fun coastAcrossPendingAspectBind(horizontal: Boolean, detach: Boolean) {
+        val bitmap = Bitmap.createBitmap(24, if (horizontal) 24 else 768, Bitmap.Config.ARGB_8888)
+        try {
+            val pagesClass = NativeReaderPages::class.java
+            val scrollerField = pagesClass.getDeclaredField("scroller").apply { isAccessible = true }
+            val coastField = pagesClass.getDeclaredField("coast").apply { isAccessible = true }
+            val coastingField = pagesClass.getDeclaredField("coasting").apply { isAccessible = true }
+            launchReaderTestActivity().use { scenario ->
+                lateinit var pages: NativeReaderPages
+                lateinit var host: FrameLayout
+                lateinit var initial: NativeReaderPagesState
+                lateinit var coast: Runnable
+                lateinit var scroller: OverScroller
+                val motion = mutableListOf<Boolean>()
+                var settlements = 0
+                fun row() = requireNotNull(pages.findViewHolderForAdapterPosition(0)).itemView
+                fun origin(row: View) = if (horizontal) row.left else row.top
+                val stepX = if (horizontal) -48 else 0
+                val stepY = if (horizontal) 0 else -48
+
+                scenario.onActivity { activity ->
+                    val context = activity.createConfigurationContext(
+                        Configuration(activity.resources.configuration).apply { densityDpi = 160 })
+                    pages = NativeReaderPages(context, NativeReaderPagesCallbacks(
+                        allowed = { true }, visiblePages = { _, _ -> }, position = { _, _, _ -> },
+                        viewport = { _, _ -> }, gestureEnd = { settlements++ },
+                        zoomAnimation = { _, active -> motion.add(active) },
+                        currentPage = { _, _ -> }, navigationSettled = {}, scrollDirection = { _, _ -> },
+                        tap = {}, revealControls = { false }, retryPage = { _, _ -> }, readText = null,
+                        requestPageText = { _, _ -> }, selectPageText = null, visibleRegions = { _, _ -> }))
+                    pages.layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    host = FrameLayout(activity).apply { addView(pages, FrameLayout.LayoutParams(240, 320)) }
+                    activity.setContentView(host)
+                    initial = NativeReaderPagesState(1, 2, 0, 0f, ViewportState(zoom = if (horizontal) 1f else 2f), 0,
+                        mapOf(0 to ReaderPageImage(bitmap)), mapOf(0 to if (horizontal) 1f else 32f),
+                        emptyMap(), emptyMap(), emptySet(), null, horizontal, true, false, false,
+                        Color.WHITE, 0, 0, ReaderSelectionToolbarInsets())
+                    pages.bind(initial)
+                    scroller = scrollerField.get(pages) as OverScroller
+                    coast = coastField.get(pages) as Runnable
+                }
+                try {
+                    await {
+                        var ready = false
+                        scenario.onActivity {
+                            ready = !pages.isLayoutRequested && !pages.hasPendingAdapterUpdates() && pages.pageGeometry(0) != null
+                        }
+                        ready
+                    }
+                    scenario.onActivity {
+                        motion.clear()
+                        settlements = 0
+                        val start = origin(row())
+                        dispatchPageFlick(pages, -1, SystemClock.uptimeMillis(), "aspect bind", horizontal)
+                        assertTrue("The gesture must start a real coast", coastingField.getBoolean(pages))
+                        assertTrue("The gesture must move its placed row", origin(row()) < start)
+                        assertEquals(listOf(true), motion)
+                        pages.removeCallbacks(coast)
+
+                        // Give the real coast a deterministic terminal sample before traversal can run.
+                        scroller.startScroll(0, 0, stepX, stepY, 0)
+                        val oldRow = row()
+                        val before = origin(oldRow)
+                        pages.bind(initial.copy(aspects = initial.aspects + (1 to 2f)))
+                        assertTrue(pages.hasPendingAdapterUpdates())
+                        assertEquals(RecyclerView.NO_POSITION, pages.getChildAdapterPosition(oldRow))
+                        coast.run()
+                        assertEquals(0, scroller.currX)
+                        assertEquals(0, scroller.currY)
+                        assertFalse("Layout must not consume the terminal sample", scroller.isFinished)
+                        assertTrue(coastingField.getBoolean(pages))
+                        assertEquals(before, origin(oldRow))
+                        assertEquals(listOf(true), motion)
+                        assertEquals(0, settlements)
+
+                        if (detach) {
+                            host.removeView(pages)
+                            assertFalse(pages.isAttachedToWindow)
+                            assertFalse(coastingField.getBoolean(pages))
+                            assertEquals(listOf(true, false), motion)
+                            val afterDetach = settlements
+                            coast.run()
+                            assertEquals("A stale coast callback must not settle again", afterDetach, settlements)
+                            assertEquals(listOf(true, false), motion)
+                        } else pages.removeCallbacks(coast)
+                    }
+                    if (!detach) {
+                        await {
+                            var ready = false
+                            scenario.onActivity {
+                                ready = !pages.hasPendingAdapterUpdates() && pages.findViewHolderForAdapterPosition(0) != null
+                            }
+                            ready
+                        }
+                        scenario.onActivity {
+                            val before = origin(row())
+                            coast.run()
+                            assertEquals("The valid row must receive the entire deferred step",
+                                before + stepX + stepY, origin(row()))
+                            assertTrue(scroller.isFinished)
+                            assertFalse(coastingField.getBoolean(pages))
+                            assertEquals(listOf(true, false), motion)
+                        }
+                        // Fit presentation may finish with its existing asynchronous slot snap.
+                        await {
+                            var settled = false
+                            scenario.onActivity { settled = settlements == 1 }
+                            settled
+                        }
+                    }
+                } finally { scenario.onActivity { pages.dispose() } }
+            }
+        } finally { bitmap.recycle() }
+    }
+
     @Test fun fitVerticalDragConsumesMovementAcrossAnAspectBind() {
         val bitmap = Bitmap.createBitmap(24, 768, Bitmap.Config.ARGB_8888)
         try {
@@ -746,7 +872,7 @@ class NativePageAnchorGestureTest {
                         if (direction < 0) pages.scrollBy(0, 720)
                         pages.scrollBy(0, direction * 160)
                         assertEquals("The placed row must start 160 px from the intended boundary", 160, remainingRunway())
-                        dispatchFitFlick(pages, direction, SystemClock.uptimeMillis(), "edge $direction")
+                        dispatchPageFlick(pages, direction, SystemClock.uptimeMillis(), "edge $direction")
                         assertTrue("The stroke must start a coast", coasting())
                         val runway = remainingRunway()
                         assertTrue("The finger left runway for the coast", runway > 0)

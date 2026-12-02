@@ -274,7 +274,7 @@ internal class NativeReaderHomeRoute(
             folderEntries = folderRows?.documents.orEmpty(), folderPreviews = model.folderPreviews,
             folderRefresh = folderRows?.loadState(folderLoadStates?.refresh, LoadState.Loading) ?: LoadState.Loading,
             folderAppend = folderRows?.loadState(folderLoadStates?.append, empty) ?: empty,
-            folderPrepend = folderRows?.loadState(folderLoadStates?.prepend, empty) ?: empty, folderQuery = model.folderQuery, folderSort = model.folderSort,
+            folderPrepend = folderRows?.loadState(folderLoadStates?.prepend, empty) ?: empty, folderQuery = model.folderQuery, folderEditingQuery = model.folderEditingQuery, folderSort = model.folderSort,
             hiddenTypes = model.libraryHiddenTypes, librarySort = model.librarySort,
             libraryTypesEnabled = model.librarySettingsLoaded.value, colors = colors,
         ))

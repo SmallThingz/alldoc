@@ -1796,6 +1796,9 @@ class NativeReaderHomeTest {
                         enters++
                         show(state.copy(folderNavigationLoading = true))
                     }
+                    onFolderFilter = { text, _ ->
+                        show(state.copy(folderQuery = text.trim(), folderEditingQuery = text))
+                    }
                     onFolderNavigate = { path, ancestor, anchor ->
                         assertEquals(childPath, path)
                         assertEquals(0, ancestor)
@@ -1823,7 +1826,8 @@ class NativeReaderHomeTest {
                     assertEquals("folder-location-heading", expectedViewport.first)
                 }
                 data class ReturnCase(val openKey: Int? = KeyEvent.KEYCODE_ENTER, val returnKey: Int? = null,
-                    val newerFocus: Boolean = false, val moveOpenerOffscreen: Boolean = false)
+                    val newerFocus: Boolean = false, val moveOpenerOffscreen: Boolean = false,
+                    val rawWhitespace: Boolean = false)
                 val cases = listOf(
                     ReturnCase(returnKey = KeyEvent.KEYCODE_ENTER),
                     ReturnCase(),
@@ -1832,6 +1836,7 @@ class NativeReaderHomeTest {
                     ReturnCase(openKey = KeyEvent.KEYCODE_SPACE, returnKey = KeyEvent.KEYCODE_SPACE),
                     ReturnCase(newerFocus = true),
                     ReturnCase(openKey = null),
+                    ReturnCase(returnKey = KeyEvent.KEYCODE_ENTER, rawWhitespace = true),
                     ReturnCase(moveOpenerOffscreen = true),
                 )
                 cases.forEachIndexed { round, case ->
@@ -1855,20 +1860,28 @@ class NativeReaderHomeTest {
                             assertTrue(home.handleBack())
                         }
                         assertEquals(round + 1, returns)
+                        if (case.rawWhitespace) {
+                            // A route rebind can arrive while keyboard return still waits
+                            // for the parent page. Editing whitespace must keep that owner.
+                            requireNotNull(home.editText()).setText(" ")
+                            assertEquals("", state.folderQuery)
+                            assertEquals(" ", requireNotNull(home.editText()).text.toString())
+                        }
                     }
                     awaitView(scenario) { oldChildPublished }
                     scenario.onActivity { show(state.copy(folderNavigationLoading = true)) }
                     awaitMask(retainsChildBreadcrumb = true)
                     scenario.onActivity {
                         if (case.newerFocus) assertTrue(requireNotNull(home.button("Settings")).requestFocus())
-                        show(parentState.copy(folderChildren = emptyList()))
+                        show(parentState.copy(folderChildren = emptyList(), folderEditingQuery = state.folderEditingQuery))
                     }
                     awaitView(scenario) { settled() && pane().committedItems.any {
                         it.key == "folder-location-heading" && it.title == "Books"
                     } && pane().committedItems.none { it.folder || it.key == "folder-navigation-loading" } }
                     scenario.onActivity {
                         if (round == 0) host.holdHomeLayout = true
-                        show(if (case.moveOpenerOffscreen) parentState.copy(folderChildren = children - opener + opener) else parentState)
+                        val next = if (case.moveOpenerOffscreen) parentState.copy(folderChildren = children - opener + opener) else parentState
+                        show(next.copy(folderEditingQuery = state.folderEditingQuery))
                     }
                     if (round == 0) {
                         // Commit the delayed parent page before permitting its native layout.
@@ -1934,6 +1947,11 @@ class NativeReaderHomeTest {
                             finalLayoutListener?.let(pane()::removeOnLayoutChangeListener)
                             finalLayoutListener = null
                         }
+                    }
+                    if (case.rawWhitespace) scenario.onActivity {
+                        assertEquals(" ", requireNotNull(home.editText()).text.toString())
+                        assertEquals(expectedViewport, viewport())
+                        assertTrue(requireNotNull(openerRow()).hasFocus())
                     }
                     if (round == 0) {
                         scenario.onActivity {

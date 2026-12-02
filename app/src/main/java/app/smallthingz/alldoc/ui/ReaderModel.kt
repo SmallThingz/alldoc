@@ -343,6 +343,7 @@ class ReaderModel internal constructor(application: Application, private val sup
     val folderRootsError get() = library.folderRootsError
     val selectedFolderRoot get() = library.selectedFolderRoot
     val folderQuery get() = library.folderQuery
+    internal val folderEditingQuery get() = library.folderEditingQuery
     val folderSort get() = library.folderSort
     val libraryHiddenTypes get() = library.hiddenTypes
     val librarySort get() = library.sort

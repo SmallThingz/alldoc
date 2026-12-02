@@ -151,6 +151,9 @@ internal class ReaderLibrary(private val application: Application, parent: Corou
     val folderPagePrefix: String get() = folderFilter.value.prefix
     val folderChildPagePrefix: String? get() = folderChildScope.value?.prefix
     val folderQuery: String get() = folderFilter.value.query.text
+    // Editing text is separate from the normalized result/navigation query.
+    var folderEditingQuery: String = ""
+        private set
     val folderSort: LibrarySort get() = folderFilter.value.query.sort
     var folderRoots by Delegates.observable<List<LibraryRoot>>(emptyList()) { _, old, new -> if (old != new) onChange() }
         private set
@@ -245,7 +248,8 @@ internal class ReaderLibrary(private val application: Application, parent: Corou
     }
 
     fun setFolderFilter(text: String, category: LibraryCategory?) {
-        setFolderQuery(folderFilter.value.query.copy(text = text.takeScalarSafe(128).trim(), category = category))
+        folderEditingQuery = text.takeScalarSafe(LIBRARY_QUERY_LIMIT)
+        setFolderQuery(folderFilter.value.query.copy(text = folderEditingQuery.trim(), category = category))
         onChange()
     }
 

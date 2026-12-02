@@ -110,6 +110,7 @@ internal data class NativeReaderHomeState(
     val folderAppend: LoadState = LoadState.NotLoading(false),
     val folderPrepend: LoadState = LoadState.NotLoading(false),
     val folderQuery: String = "",
+    val folderEditingQuery: String? = null,
     val folderSort: LibrarySort = LibrarySort.MODIFIED_DESC,
     val folderPreviews: Map<Long, LibraryCover> = emptyMap(),
     val libraryScanError: String? = null,
@@ -771,10 +772,14 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
         headerSurface.child(header, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         upperChrome.child(headerSurface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         controls.onQueryChange = { value ->
-            if (tab == 2) { pendingFolderAnchor = null; retireFolderHeaderRestoration() }
             if (tab == 1) changeLibraryQuery(value)
             else if (tab == 2 && ::state.isInitialized && selectedFolder(state) != null) {
-                folderState.requestScrollToItem(0); onFolderFilter(value, null)
+                if (value.takeScalarSafe(LIBRARY_QUERY_LIMIT).trim() != state.folderQuery) {
+                    pendingFolderAnchor = null
+                    retireFolderHeaderRestoration()
+                    folderState.requestScrollToItem(0)
+                }
+                onFolderFilter(value, null)
             }
         }
         controls.onHiddenTypesChange = { hidden ->
@@ -2219,7 +2224,7 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
         val selection = if (changed && scope >= 0) querySelections[scope] else null
         controlsScope = scope
         if (changed && scope < 0) content.resetHeader()
-        controls.renderScope(if (scope == 2) value.folderQuery else query, value.hiddenTypes,
+        controls.renderScope(if (scope == 2) value.folderEditingQuery ?: value.folderQuery else query, value.hiddenTypes,
             (libraryActive || folderActive && scope == 2) && inputAllowed(), value.libraryTypesEnabled,
             if (scope == 2) value.folderSort else value.librarySort, selection)
     }

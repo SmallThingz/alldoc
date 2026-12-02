@@ -214,6 +214,7 @@ internal class NativeReaderDocumentRoute(
     private val openingLabel = NativeText(activity, nativeSystemControlPalette(activity),
         NativeTextStyle(sizeSp = 16f, lineHeightSp = 24f)).apply {
         text = "Opening document…"
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         gravity = Gravity.CENTER_HORIZONTAL
         setPadding(dp(16), 0, dp(16), 0)
     }
@@ -859,6 +860,9 @@ internal class NativeReaderDocumentRoute(
         val retainPausedText = active && !resumed && model.readerVisible && identity == id &&
             model.error == null && !model.loading && !model.textLoading && !searching &&
             transitionOld == null && destination === textContainer && chosen === textContainer
+        // The progress bar already names the loading state. The caption owns the empty state.
+        openingLabel.importantForAccessibility = if (model.loading) View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            else View.IMPORTANT_FOR_ACCESSIBILITY_YES
         openingLabel.text = if (model.loading) "Opening document…" else "No document open"
         openingProgress.setPresentationActive(active && resumed && model.loading && chosen === opening)
         openingProgress.visibility = if (model.loading) View.VISIBLE else View.GONE

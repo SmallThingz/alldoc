@@ -10,11 +10,13 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.ViewCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.smallthingz.alldoc.R
 import app.smallthingz.alldoc.ReaderTestActivity
 import app.smallthingz.alldoc.state.CopySettings
 import app.smallthingz.alldoc.state.DocumentState
@@ -49,12 +51,16 @@ class NativeReaderStorageControlsTest {
             lateinit var cancel: NativeMaterialButtonView
             ui.onMain {
                 first = ui.sheet()
-                clear = ui.action("Clear")
-                cancel = ui.action("Cancel")
+                clear = ui.action(R.string.clear_saved_copies_confirm)
+                cancel = ui.action(R.string.clear_saved_copies_cancel)
                 ui.host.showClearCopies()
                 assertSame("Repeated requests retain the displayed confirmation", first, ui.sheet())
+                val title = ui.host.context.getString(R.string.clear_saved_copies_title)
+                assertEquals(title, ViewCompat.getAccessibilityPaneTitle(first.contentView)?.toString())
+                val heading = ui.bodyNodes().filterIsInstance<NativeText>().single { it.text.toString() == title }
+                assertTrue(heading.isAccessibilityHeading)
                 assertTrue(ui.bodyNodes().filterIsInstance<NativeText>().any {
-                    it.text.toString() == "Some shared files may become unavailable. Original files are kept."
+                    it.text.toString() == ui.host.context.getString(R.string.clear_saved_copies_message)
                 })
                 assertTrue(clear.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
                 assertTrue("Clear starts one owned storage operation", state.reader.storageBusy)
@@ -92,7 +98,7 @@ class NativeReaderStorageControlsTest {
             state.stateBarrier()
             assertTrue("A new copy is not owned by the retired confirmation", laterFile.exists())
             assertEquals(later.second.toString(), state.store.get(later.first)?.metadata?.importUri)
-            ui.onMain { ui.action("Cancel").performClick() }
+            ui.onMain { ui.action(R.string.clear_saved_copies_cancel).performClick() }
             ui.await("Replacement Cancel completes") { ui.currentSheet() == null }
         }
     }
@@ -118,8 +124,8 @@ class NativeReaderStorageControlsTest {
             lateinit var retiredCancel: NativeMaterialButtonView
             ui.onMain {
                 retired = ui.sheet()
-                retiredClear = ui.action("Clear")
-                retiredCancel = ui.action("Cancel")
+                retiredClear = ui.action(R.string.clear_saved_copies_confirm)
+                retiredCancel = ui.action(R.string.clear_saved_copies_cancel)
                 retiredCancel.performClick()
                 assertFalse("Cancel synchronously retires Clear before its animation ends", retiredClear.isEnabled)
                 retiredClear.performClick()
@@ -139,8 +145,8 @@ class NativeReaderStorageControlsTest {
                 retiredClear.performClick()
                 retiredCancel.performClick()
                 assertSame(current, ui.sheet())
-                stoppedClear = ui.action("Clear")
-                stoppedCancel = ui.action("Cancel")
+                stoppedClear = ui.action(R.string.clear_saved_copies_confirm)
+                stoppedCancel = ui.action(R.string.clear_saved_copies_cancel)
                 // Only the host owner stops; the owned Activity never changes display or lifecycle.
                 ui.owner.registry.currentState = Lifecycle.State.CREATED
                 stoppedClear.performClick()
@@ -158,7 +164,7 @@ class NativeReaderStorageControlsTest {
                 stoppedCancel.performClick()
                 assertSame(replacement, ui.sheet())
                 assertFalse(state.reader.storageBusy)
-                val backClear = ui.action("Clear")
+                val backClear = ui.action(R.string.clear_saved_copies_confirm)
                 assertTrue("Back cancels the current confirmation", ui.host.pop())
                 backClear.performClick()
                 assertFalse(state.reader.storageBusy)
@@ -198,8 +204,8 @@ class NativeReaderStorageControlsTest {
                 val host = panel.parent as View
                 assertTrue("The confirmation leaves space outside its capped panel",
                     panel.height <= (host.height * .88f).roundToInt())
-                cancel = ui.action("Cancel")
-                clear = ui.action("Clear")
+                cancel = ui.action(R.string.clear_saved_copies_cancel)
+                clear = ui.action(R.string.clear_saved_copies_confirm)
                 actions = clear.parent as ViewGroup
                 assertSame(actions, cancel.parent)
                 assertEquals(2f, clear.resources.configuration.fontScale, 0f)
@@ -208,7 +214,7 @@ class NativeReaderStorageControlsTest {
                 assertTrue("Wrapped actions stay inside the existing scroll owner", isDescendant(scroll, actions))
                 assertEquals(1, descendants(requireNotNull(sheet.window).decorView).filterIsInstance<NativeVerticalViewport>().count())
                 val warning = ui.bodyNodes().filterIsInstance<NativeText>().single {
-                    it.text.toString() == "Some shared files may become unavailable. Original files are kept."
+                    it.text.toString() == ui.host.context.getString(R.string.clear_saved_copies_message)
                 }
                 val warningLayout = requireNotNull(warning.layout)
                 assertTrue((0 until warningLayout.lineCount).all { warningLayout.getEllipsisCount(it) == 0 })
@@ -229,7 +235,7 @@ class NativeReaderStorageControlsTest {
                 }
                 ui.onMain {
                     assertSame(sheet, ui.sheet())
-                    assertSame(cancel, ui.action("Cancel")); assertSame(clear, ui.action("Clear"))
+                    assertSame(cancel, ui.action(R.string.clear_saved_copies_cancel)); assertSame(clear, ui.action(R.string.clear_saved_copies_confirm))
                     assertTrue(clear.isEnabled)
                     assertTrue("Confirmation is above dismissal in the constrained stack", clear.bottom <= cancel.top)
                 }
@@ -279,7 +285,7 @@ class NativeReaderStorageControlsTest {
                 lateinit var busy: NativeCircularProgress
                 ui.onMain {
                     sheet = ui.sheet()
-                    clear = ui.action("Clear")
+                    clear = ui.action(R.string.clear_saved_copies_confirm)
                     progress = ui.usageProgress()
                     busy = ui.busyProgress()
                     assertFalse(state.reader.compoundSettingsReady)
@@ -349,7 +355,7 @@ class NativeReaderStorageControlsTest {
                         ui.hasSettingsText("${readerBytes(1024)} · 1 copy") && progress.visibility == View.VISIBLE
                 }
                 assertTrue(seed.copy.exists())
-                ui.onMain { ui.action("Cancel").performClick() }
+                ui.onMain { ui.action(R.string.clear_saved_copies_cancel).performClick() }
                 ui.await("Cancel retires the ready confirmation") { ui.currentSheet() == null }
             }
         } finally {
@@ -418,7 +424,7 @@ class NativeReaderStorageControlsTest {
                             override fun afterTextChanged(s: android.text.Editable?) = Unit
                         }
                         try {
-                            ui.onMain { warning.addTextChangedListener(watcher); ui.action("Cancel").performClick() }
+                            ui.onMain { warning.addTextChangedListener(watcher); ui.action(R.string.clear_saved_copies_cancel).performClick() }
                             ui.await("Returning to Settings restores the warning's live status") {
                                 ui.currentSheet() == null &&
                                     warning.accessibilityLiveRegion == View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -539,7 +545,8 @@ class NativeReaderStorageControlsTest {
         fun sheet() = requireNotNull(currentSheet())
         fun bodyNodes() = descendants(sheet().contentView)
         fun scrollOwner() = currentSheet()?.let { descendants(it.contentView).filterIsInstance<NativeVerticalViewport>().singleOrNull() }
-        fun action(label: String) = bodyNodes().filterIsInstance<NativeMaterialButtonView>().single { it.label.getText() == label }
+        fun action(label: Int) = bodyNodes().filterIsInstance<NativeMaterialButtonView>()
+            .single { it.label.getText() == host.context.getString(label) }
         fun opener() = descendants(settings().view).filterIsInstance<NativeMaterialButtonView>().single { it.contentDescription == "Clear copies" }
         fun usageProgress() = descendants(settings().view).filterIsInstance<NativeDeterminateLinearProgress>().single()
         fun usageProgressFraction(): Float? = usageProgress().createAccessibilityNodeInfo()?.let { node ->

@@ -478,16 +478,27 @@ class NativeReaderDocumentRouteTest {
                         val frame = requireNotNull(committed)
                         scenario.onActivity {
                             assertEquals(frame, stamp())
-                            val views = nativeTestViews(route.view).filter { it.isShown && it.isImportantForAccessibility }.toList()
-                            val label = views.filterIsInstance<TextView>().single { it.text.toString() == caption }
-                            val expectedScreen = Rect(frame.label)
+                            val visibleViews = nativeTestViews(route.view).filter { it.isShown }.toList()
+                            val label = visibleViews.filterIsInstance<TextView>().single { it.text.toString() == caption }
+                            assertEquals("The caption is an accessibility status only when the reader is empty",
+                                !opening, label.isImportantForAccessibility)
+                            val views = visibleViews.filter { it.isImportantForAccessibility }
+                            val status = if (opening) views.single { it.contentDescription?.toString() == "Opening document" }
+                                else label
+                            val expectedScreen = if (opening) bounds(status) else Rect(frame.label)
                             val screen = IntArray(2).also(root::getLocationOnScreen)
                             expectedScreen.offset(screen[0] - frame.window.left, screen[1] - frame.window.top)
-                            val node = requireNotNull(label.createAccessibilityNodeInfo()) {
-                                "$phase caption has no accessibility node"
+                            val node = requireNotNull(status.createAccessibilityNodeInfo()) {
+                                "$phase status has no accessibility node"
                             }
                             try {
-                                assertEquals(caption, node.text?.toString())
+                                if (opening) {
+                                    assertEquals("Opening document", node.contentDescription?.toString())
+                                    assertEquals("android.widget.ProgressBar", node.className?.toString())
+                                    assertNull("Opening progress is indeterminate", node.rangeInfo)
+                                } else {
+                                    assertEquals(caption, node.text?.toString())
+                                }
                                 assertTrue(node.isVisibleToUser)
                                 assertEquals(expectedScreen, Rect().also(node::getBoundsInScreen))
                             } finally { @Suppress("DEPRECATION") node.recycle() }
@@ -498,6 +509,7 @@ class NativeReaderDocumentRouteTest {
                                         info.text?.toString() == name) && (!actionable || info.isClickable && info.isEnabled)
                                 } finally { @Suppress("DEPRECATION") info.recycle() }
                             }
+                            assertEquals(if (opening) 0 else 1, controlCount(caption, false))
                             assertEquals(if (opening) 1 else 0, controlCount("Opening document", false))
                             assertEquals(if (opening) 1 else 0, controlCount("Cancel", true))
                         }

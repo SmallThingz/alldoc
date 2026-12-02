@@ -24,4 +24,8 @@
     <string name="reader_copying">Copying…</string>
     <string name="paper_roughness_title">Paper roughness</string>
     <string name="paper_roughness_value">Paper roughness: %1$s</string>
+    <string name="clear_saved_copies_title">Clear saved copies?</string>
+    <string name="clear_saved_copies_message">Some shared files may become unavailable. Original files are kept.</string>
+    <string name="clear_saved_copies_cancel">Cancel</string>
+    <string name="clear_saved_copies_confirm">Clear</string>
 </resources>

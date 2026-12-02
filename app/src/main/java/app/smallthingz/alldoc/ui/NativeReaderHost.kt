@@ -18,6 +18,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowCompat
 import androidx.core.graphics.Insets
+import app.smallthingz.alldoc.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -234,7 +235,7 @@ internal class NativeReaderHost(
         showCurrent()
         val palette = NativeReaderTheme.palette(context, model.appAppearance)
         val controls = NativeControlStyle(palette).palette
-        val title = "Clear saved copies?"
+        val title = context.getString(R.string.clear_saved_copies_title)
         var retiring = false
         lateinit var dialog: NativeActionSheet
         fun finish() {
@@ -249,11 +250,14 @@ internal class NativeReaderHost(
         fun owns() = !retiring && !disposed && clearDialog === dialog && dialog.isShowing &&
             owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         val body = NativeText(context, controls, NativeTextStyle(16f, 24f, letterSpacingSp = .5f)).apply {
-            text = "Some shared files may become unavailable. Original files are kept."
+            text = context.getString(R.string.clear_saved_copies_message)
         }
         val actions = NativeChoiceFlow(context, dialogActionPair = true)
-        val cancel = readerAction(context, "Cancel", controls.copy(content = controls.accent)) { if (owns()) finish() }
-        val clear = readerAction(context, "Clear", controls.copy(content = controls.accent)) {
+        val actionPalette = controls.copy(content = controls.accent)
+        val cancel = readerAction(context, context.getString(R.string.clear_saved_copies_cancel), actionPalette) {
+            if (owns()) finish()
+        }
+        val clear = readerAction(context, context.getString(R.string.clear_saved_copies_confirm), actionPalette) {
             if (owns() && model.compoundSettingsReady && !model.storageBusy) {
                 retiring = true
                 updateClearAction?.invoke()

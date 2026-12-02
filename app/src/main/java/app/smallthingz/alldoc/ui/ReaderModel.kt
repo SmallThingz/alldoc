@@ -4498,8 +4498,11 @@ class ReaderModel internal constructor(application: Application, private val sup
                     bytes -= sheetTileCharge(entry.value)
                     oldest.remove() // Published images remain borrowed and GC-owned.
                 }
-                require(next.entries.filter { it.key in protected || held?.containsKey(it.value.bitmap) == true }
-                    .sumOf { sheetTileCharge(it.value) } + fallback <= allowance) {
+                val protectedBytes = next.entries.sumOf { entry ->
+                    if (entry.key in protected || held?.containsKey(entry.value.bitmap) == true)
+                        sheetTileCharge(entry.value) else 0L
+                }
+                require(protectedBytes + fallback <= allowance) {
                     "Worksheet zoom exceeds the pixel memory budget"
                 }
                 val regions = visible.mapNotNull { tile -> next[tile.key]?.takeIf { it.viewport == tile.viewport } }

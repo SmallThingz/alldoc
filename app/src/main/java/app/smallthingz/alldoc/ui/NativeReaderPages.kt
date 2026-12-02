@@ -3463,6 +3463,14 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             val retryEnabled = !disposed && value != null && value.active &&
                 value.identity == retryIdentity && index == retryIndex &&
                 index in value.failedPages && callbacks.allowed(value.identity)
+            // The retiring button already owns keyboard focus. Return it to reading before
+            // disabling or hiding the button can look like a new keyboard entry into Pages.
+            if (retry.isFocused && !retry.isInTouchMode && retry.isShown && retry.isAttachedToWindow &&
+                value != null && value.active && value.identity == retryIdentity && index == retryIndex &&
+                index !in value.failedPages && parent === this@NativeReaderPages &&
+                pageLayout.findViewByPosition(index) === this) {
+                requestReadingFocus(value.identity)
+            }
             retry.bindReaderAction(pageControlPalette, "Retry page ${index + 1}",
                 enabled = retryEnabled, primary = true)
             invalidate()

@@ -345,7 +345,14 @@ class ReaderPageAdmissionRouteTest {
                         }
                     }
                     assertStableBinds(scenario, route, pages, fixture.reader, session.calls, 4)
-                    scenario.onActivity { assertHiddenRecovery?.invoke() }
+                    scenario.onActivity { activity ->
+                        assertHiddenRecovery?.invoke()
+                        if (focusedAccessibilityRetry) {
+                            assertSame("Retiring the focused Retry must return focus to the reading area",
+                                pages, activity.window.decorView.findFocus())
+                            assertFalse("Retry must preserve keyboard input mode", pages.isInTouchMode)
+                        }
+                    }
                 } finally {
                     scenario.onActivity {
                         stopBinding?.invoke()

@@ -901,7 +901,7 @@ internal class NativeReaderDocumentRoute(
         // The progress bar already names the loading state. The caption owns the empty state.
         openingLabel.importantForAccessibility = if (model.loading) View.IMPORTANT_FOR_ACCESSIBILITY_NO
             else View.IMPORTANT_FOR_ACCESSIBILITY_YES
-        openingLabel.text = if (model.loading) "Opening document…" else "No document open"
+        openingLabel.text = if (model.loading) activity.getString(R.string.reader_opening_document) else "No document open"
         openingProgress.setPresentationActive(active && resumed && model.loading && chosen === opening)
         openingProgress.visibility = if (model.loading) View.VISIBLE else View.GONE
         val cancelOwner = id.takeIf { model.loading && chosen === opening && allowed(it) }

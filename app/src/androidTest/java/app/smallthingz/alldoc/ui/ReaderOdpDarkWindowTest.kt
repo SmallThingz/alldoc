@@ -59,7 +59,8 @@ class ReaderOdpDarkWindowTest {
     private data class Probe(val name: String, val source: RectF, val originalInk: Int?)
     private data class Stamp(val epoch: Long, val publication: Long, val base: Bitmap, val baseGeneration: Int,
         val detail: Bitmap?, val detailGeneration: Int?, val detailRegion: String?, val pose: ViewportState,
-        val bounds: Rect, val rois: List<Rect>, val geometry: List<Float>, val selected: Boolean, val refinement: String)
+        val bounds: Rect, val rois: List<Rect>, val geometry: List<Float>, val selected: Boolean, val refinement: String,
+        val text: PageText)
 
     @Test fun positionedOdpKeepsContrastingInkAtDarkFitZoomAndVisibleCopy() {
         val nonce = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocEvidenceNonce"))
@@ -93,11 +94,12 @@ class ReaderOdpDarkWindowTest {
                         setAppearance(original); choosePageView(false); goToPage(page, fromPageControl = true); updateViewport(fit)
                         requestPageText(page, documentId)
                     } }
-                    await(scenario, "Original positioned publication") {
-                        model(it).pageText[page] != null && stamp(it, file, original, fit) != null
-                    }
-                    scenario.onActivity { activity ->
-                        reference = requireNotNull(model(activity).pageText[page])
+                    await(scenario, "Original positioned publication") { activity ->
+                        val m = model(activity)
+                        m.requestPageText(page, m.documentId)
+                        val publication = stamp(activity, file, original, fit) ?: return@await false
+                        // Consume the text and its displayed geometry in the same UI callback.
+                        reference = publication.text
                         assertEquals(expectedText, reference.text)
                         fun word(name: String, value: String, top: Float, bottom: Float, ink: Int): Probe {
                             val start = expectedText.indexOf(value)
@@ -113,6 +115,7 @@ class ReaderOdpDarkWindowTest {
                             Probe("paper", RectF(.06f, .33f, .16f, .35f), null))
                         report.put("sourceProbes", JSONArray(probes.map { p -> JSONObject().put("name", p.name)
                             .put("rect", JSONArray(listOf(p.source.left, p.source.top, p.source.right, p.source.bottom))) }))
+                        true
                     }
                     capture(scenario, file, original, fit, "original-fit")
                     scenario.onActivity { model(it).setAppearance(dark) }
@@ -181,6 +184,7 @@ class ReaderOdpDarkWindowTest {
             .singleOrNull { it.isShown && it.hasWindowFocus() } ?: return null
         if (p.hasPendingAdapterUpdates() || p.isLayoutRequested || p.isComputingLayout) return null
         val base = m.pageImages[page] ?: return null
+        val text = m.pageText[page] ?: return null
         val g = p.pageGeometry(page) ?: return null
         if (g.rotation != 0 || p.displayedPageBitmap(page) !== base.bitmap || p.displayedPagePose(page) != pose) return null
         assertEquals(9f / 16f, g.fullHeight, .001f)
@@ -219,27 +223,36 @@ class ReaderOdpDarkWindowTest {
         }
         return Stamp(m.documentId, frame.getLong("publicationEpoch"), base.bitmap, base.bitmap.generationId,
             detail?.bitmap, detail?.bitmap?.generationId, detail?.region?.toString(), pose, bounds, rois, geometry,
-            p.hasActiveSelection(m.documentId), if (pose.zoom == 1f) "fit" else if (detail != null) "drawn-detail" else "larger-base")
+            p.hasActiveSelection(m.documentId), if (pose.zoom == 1f) "fit" else if (detail != null) "drawn-detail" else "larger-base",
+            text)
     }
 
     private fun capture(scenario: ActivityScenario<MainActivity>, file: File, settings: ThemeSettings,
         pose: ViewportState, phase: String, checkPaint: Boolean = true) {
         report.put("phase", phase)
-        scenario.onActivity { model(it).requestPageText(page, model(it).documentId) }
-        await(scenario, phase) { model(it).pageText[page] != null && stamp(it, file, settings, pose) != null }
-        lateinit var root: View
-        lateinit var committed: Stamp
-        scenario.onActivity {
-            val current = requireNotNull(model(it).pageText[page])
+        fun ready(activity: MainActivity): Stamp? {
+            val m = model(activity)
+            // A font-session replacement or bounded-cache eviction can retire a prior observation.
+            // Re-request through the ordinary model; never reuse text from a stale publication.
+            m.requestPageText(page, m.documentId)
+            val publication = stamp(activity, file, settings, pose) ?: return null
+            val current = publication.text
             assertEquals(expectedText, current.text)
             assertEquals("Theme/zoom must preserve measured source word geometry", reference.boxes, current.boxes)
             assertEquals("Theme/zoom must preserve measured source glyph geometry", reference.glyphs, current.glyphs)
-            root = it.window.decorView
+            return publication
+        }
+        lateinit var root: View
+        lateinit var committed: Stamp
+        await(scenario, phase) { activity ->
+            if (ready(activity) == null) return@await false
+            root = activity.window.decorView
             assertTrue("Committed-window regression requires hardware acceleration", root.isHardwareAccelerated)
+            true
         }
         val bitmap = copyOwnedCommittedWindow(scenario, root, phase, { value: Stamp ->
             committed = value; Rect(value.bounds)
-        }, SystemClock.uptimeMillis() + 10_000, OrdinaryMainActivityScope::verify) { stamp(it, file, settings, pose) }
+        }, SystemClock.uptimeMillis() + 10_000, OrdinaryMainActivityScope::verify, stamp = ::ready)
         try {
             val output = File(directory, "$phase.png")
             check(output.createNewFile()); output.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }

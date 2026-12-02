@@ -291,6 +291,35 @@ class OrdinaryMainActivityFullscreenTest {
                     if (control(activity, "Home") == null) entry = startChromeTransition(activity, "Show reading controls")
                 }
                 val baseline = motionReady(scenario, deadline, probes = entry, shown = true)
+                // The setup sheet can leave keyboard focus in chrome. Establish the same
+                // owned reading-focus precondition that Hide uses, before sampling either endpoint.
+                val interactionPaint = JSONObject()
+                evidence.receipt.put("interactionPaint", interactionPaint)
+                lateinit var paintButtons: List<NativeMaterialButtonView>
+                fun paintState(activity: MainActivity): JSONArray {
+                    val current = nativeTestViews(mountedChrome(activity))
+                        .filterIsInstance<NativeMaterialButtonView>().filter { it.isShown }.toList()
+                    check(current == paintButtons) { "Shown chrome button ownership changed" }
+                    return JSONArray(paintButtons.map(::fullscreenButtonPaint))
+                }
+                scenario.onActivity { activity ->
+                    val chrome = mountedChrome(activity)
+                    paintButtons = nativeTestViews(chrome).filterIsInstance<NativeMaterialButtonView>()
+                        .filter { it.isShown }.toList()
+                    for (label in listOf("Home", "Reading appearance", "View and zoom")) {
+                        check(control(activity, label) in paintButtons) { "Missing actual chrome button: $label" }
+                    }
+                    interactionPaint.put("beforeReadingFocus", paintState(activity))
+                    val transfer = chrome.hasFocus()
+                    interactionPaint.put("readingFocusTransferred", transfer)
+                    if (transfer) {
+                        check(!chrome.isInTouchMode) { "Unexpected chrome focus in touch mode; no mode override" }
+                        val pages = checkNotNull(readingArea(activity))
+                        check(pages.requestReadingFocus(ViewModelProvider(activity)[ReaderModel::class.java].documentId))
+                        check(pages.isFocused && !chrome.hasFocus()) { "Owned reading focus did not transfer" }
+                    }
+                    interactionPaint.put("afterReadingFocus", paintState(activity))
+                }
                 assertEquals(hash, baseline.document)
                 assertEquals(0, baseline.page)
                 assertEquals(1f, baseline.displayedPose.zoom, 0f)
@@ -337,8 +366,23 @@ class OrdinaryMainActivityFullscreenTest {
                 }
                 fun endpoint(phase: String, shown: Boolean, probes: List<FadeProbe>) {
                     assertFramePreserved(phase, baseline, motionReady(scenario, deadline, probes = probes, shown = shown))
+                    if (shown) awaitActivity(scenario, "$phase button paint did not reach actual inactive rest",
+                        onTimeout = { interactionPaint.toString() }) { activity ->
+                        state(activity)
+                        val paint = paintState(activity)
+                        interactionPaint.put("$phase-lastObserved", paint)
+                        (0 until paint.length()).all { paint.getJSONObject(it).getBoolean("resting") }
+                    }
                     captureWindow(scenario, evidence, phase) { activity ->
                         val stamp = state(activity)
+                        if (shown) {
+                            val paint = paintState(activity)
+                            interactionPaint.put("$phase-lastObserved", paint)
+                            check((0 until paint.length()).all { paint.getJSONObject(it).getBoolean("resting") }) {
+                                "$phase button interaction changed during committed capture: $paint"
+                            }
+                            stamp.put("buttonPaint", paint)
+                        }
                         check(probes.all { it.sample(shown).settled })
                         check(chromeSurfaces(activity).all { it.visibility == if (shown) View.VISIBLE else View.GONE })
                         if (shown) check(safeControl(activity, "Home") && safeControl(activity, "View and zoom"))

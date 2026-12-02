@@ -52,16 +52,23 @@ class MountedReaderRetryTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
     @Test(timeout = 45_000)
-    fun openingErrorRetryRecoversTheSameUriInTheMountedReader() {
+    fun openingErrorRetryRecoversTheSameUriInTheMountedReader() = openingRetry(malformed = false)
+
+    @Test(timeout = 45_000)
+    fun malformedPdfRetryRecoversTheSameUriInTheMountedReader() = openingRetry(malformed = true)
+
+    private fun openingRetry(malformed: Boolean) {
         val args = InstrumentationRegistry.getArguments()
-        val evidence = args.getString("alldocEvidenceNonce")?.let { nonce ->
-            require(nonce.matches(Regex("[0-9a-f]{32}")))
+        val nonce = args.getString("alldocEvidenceNonce")
+        check(!malformed || nonce != null) { "The malformed PDF case requires owned-window evidence" }
+        val evidence = nonce?.let { ownedNonce ->
+            require(ownedNonce.matches(Regex("[0-9a-f]{32}")))
             check(args.getString("alldocDisplayId") == null)
-            RetryEvidence(nonce)
+            RetryEvidence(ownedNonce, malformed = malformed)
         }
         var primary: Throwable? = null
         try {
-            exerciseRetry(evidence)
+            exerciseRetry(evidence, malformed = malformed)
             evidence?.markComplete()
         } catch (failure: Throwable) {
             primary = failure
@@ -95,15 +102,22 @@ class MountedReaderRetryTest {
 
     private var workDeadline = Long.MAX_VALUE
 
-    private fun exerciseRetry(evidence: RetryEvidence?, landscapeDoubleFont: Boolean = false) {
+    private fun exerciseRetry(evidence: RetryEvidence?, landscapeDoubleFont: Boolean = false, malformed: Boolean = false) {
         val bytes = instrumentation.context.assets.open("pdf-reader/mixed.pdf").use { it.readBytes() }
         val expectedHash = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+        val malformedBytes = if (malformed) "%PDF-1.7\n".toByteArray(Charsets.US_ASCII) else null
         assertEquals("15f4faf3ae859672ad85d598d9a745a9ff8e06f123cd412f4305d8be172e9c95", expectedHash)
         evidence?.receipt?.put("fixtureSha256", expectedHash)
         ReaderPersistenceTest().Fixture().use { fixture ->
             fixture.store.saveCopySettings(CopySettings(enabled = false))
-            val source = File(fixture.context.filesDir, "retry-original.pdf")
+            val source = File(fixture.context.filesDir, if (malformed) "retry-malformed.pdf" else "retry-original.pdf")
             assertFalse(source.exists())
+            if (malformedBytes != null) {
+                check(source.createNewFile())
+                source.writeBytes(malformedBytes)
+                evidence?.receipt?.put("malformedSha256",
+                    MessageDigest.getInstance("SHA-256").digest(source.readBytes()).toHexString())
+            }
             val uri = Uri.fromFile(source)
             fixture.launch(width = 0)
             fixture.act {
@@ -152,7 +166,7 @@ class MountedReaderRetryTest {
                         lateinit var progress: View
                         lateinit var retry: NativeChip
                         var failedEpoch = -1L
-                        await(scenario, "visible Retry for the unavailable owned PDF") { activity ->
+                        await(scenario, "visible Retry for the failed owned PDF") { activity ->
                             val incident = reader.errorPresentation ?: return@await false
                             val current = route ?: return@await false
                             if (!reader.readerVisible || reader.loading) return@await false
@@ -164,7 +178,7 @@ class MountedReaderRetryTest {
                             // incident/attached action first, then reveal before demanding visibility.
                             if (landscapeDoubleFont) {
                                 if (!action.isAttachedToWindow || !action.isEnabled || !action.rootView.hasWindowFocus()) return@await false
-                            } else if (!visibleAction(action)) return@await false
+                            } else if (!visibleAction(action, namedRetry = malformed)) return@await false
                             assertEquals(uri, reader.source)
                             assertNull(reader.info)
                             assertNull(reader.documentHash)
@@ -179,9 +193,13 @@ class MountedReaderRetryTest {
                         }
                         if (landscapeDoubleFont) evidence?.largeErrorActions(scenario, reader, failure, retry)
                         if (!landscapeDoubleFont) evidence?.terminal(scenario, reader, uri, source, failure, failedEpoch, progress, retry)
-                        // Materialize the exact authored bytes only once. Retry must reuse the failed URI.
-                        check(source.createNewFile())
-                        source.outputStream().use { it.write(bytes) }
+                        // Repair only the fixture's working file. Retry must reuse the failed URI.
+                        if (malformedBytes == null) check(source.createNewFile())
+                        else {
+                            assertArrayEquals("Opening changed the malformed input", malformedBytes, source.readBytes())
+                            evidence?.receipt?.put("malformedBytesPreservedUntilRepair", true)
+                        }
+                        source.writeBytes(bytes)
                         materialized = true
                         scenario.onActivity { activity ->
                             activity.verifyTestDisplay()
@@ -189,10 +207,12 @@ class MountedReaderRetryTest {
                             assertEquals(uri, reader.source)
                             assertSame(failure, reader.errorPresentation)
                             assertSame(retry, retryAction(activity))
-                            assertTrue("Retry remains an enabled visible accessibility action", visibleAction(retry))
+                            assertTrue("Retry remains an enabled visible accessibility action",
+                                visibleAction(retry, namedRetry = malformed))
                             assertTrue("The real dialog Retry action must accept activation",
                                 retry.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
                         }
+                        if (malformed) evidence?.receipt?.put("retryAccessibilityClickAccepted", true)
                         await(scenario, "the same admitted PDF and drawn page after Retry") { activity ->
                             assertNull("Same-source Retry failed", reader.error)
                             val current = route ?: return@await false
@@ -308,13 +328,16 @@ class MountedReaderRetryTest {
         val qualificationStamp: String? = null,
     )
 
-    private inner class RetryEvidence(nonce: String, private val landscapeDoubleFont: Boolean = false) {
+    private inner class RetryEvidence(nonce: String, private val landscapeDoubleFont: Boolean = false,
+        private val malformed: Boolean = false) {
         private val directory = File(instrumentation.targetContext.cacheDir, "reader-retry-$nonce").also { check(it.mkdir()) }
         private val captures = JSONArray()
         val receipt = JSONObject().put("schema", 1)
-            .put("selector", "app.smallthingz.alldoc.ui.MountedReaderRetryTest#" +
-                if (landscapeDoubleFont) "landscapeDoubleFontErrorRetryKeepsActionsReadableAndRecoversSameUri"
-                else "openingErrorRetryRecoversTheSameUriInTheMountedReader")
+            .put("selector", "app.smallthingz.alldoc.ui.MountedReaderRetryTest#" + when {
+                landscapeDoubleFont -> "landscapeDoubleFontErrorRetryKeepsActionsReadableAndRecoversSameUri"
+                malformed -> "malformedPdfRetryRecoversTheSameUriInTheMountedReader"
+                else -> "openingErrorRetryRecoversTheSameUriInTheMountedReader"
+            })
             .put("nonce", nonce).put("captureStatus", "incomplete_or_failed").put("captures", captures)
         private lateinit var owner: RetryOwner
         private var encodedBytes = 0L
@@ -491,14 +514,19 @@ class MountedReaderRetryTest {
             }) { activity, root ->
                 val surface = sheet.contentView
                 if (!sheet.isShowing || !sheet.canAcceptSensitiveAction || root !in activity.testViewWindows(true) ||
-                    retry.rootView !== root || retryAction(activity) !== retry || !visibleAction(retry) ||
+                    retry.rootView !== root || retryAction(activity) !== retry || !visibleAction(retry, namedRetry = malformed) ||
                     reader.errorPresentation !== failure || reader.documentId != epoch || reader.source != uri ||
                     !reader.canRetryOpening || reader.passwordRequired || reader.loading || reader.info != null ||
-                    reader.documentHash != null || progress.visibility != View.GONE || source.exists())
+                    reader.documentHash != null || progress.visibility != View.GONE ||
+                    source.exists() != malformed || malformed && !source.isFile)
                     return@capture null
+                if (malformed && nativeTestViews(surface).filterIsInstance<TextView>().none {
+                        it.text.toString() == failure.message && exposed(it) != null
+                    }) return@capture null
                 val visible = exposed(surface) ?: return@capture null
                 RetryFrame(bounds(root), epoch, surface, bounds(surface), visible)
             }
+            if (malformed) receipt.put("visibleErrorAndAccessibleRetry", true)
         }
 
         fun recovered(scenario: ActivityScenario<ReaderTestActivity>, reader: ReaderModel, uri: Uri, hash: String,
@@ -588,6 +616,8 @@ class MountedReaderRetryTest {
 
         fun markComplete() {
             check(captures.length() == (if (landscapeDoubleFont) 5 else 2) && receipt.optBoolean("fixtureBytesPreserved"))
+            if (malformed) check(receipt.optBoolean("visibleErrorAndAccessibleRetry") &&
+                receipt.optBoolean("malformedBytesPreservedUntilRepair") && receipt.optBoolean("retryAccessibilityClickAccepted"))
             receipt.put("captureStatus", "captured")
         }
 
@@ -617,9 +647,13 @@ class MountedReaderRetryTest {
             .singleOrNull { it.text.toString() == "Retry" && it.isEnabled && it.isShown }
     }
 
-    private fun visibleAction(button: NativeChip): Boolean {
+    private fun visibleAction(button: NativeChip, namedRetry: Boolean = false): Boolean {
         val node = button.createAccessibilityNodeInfo()
-        return try { node.isEnabled && node.isVisibleToUser && node.isClickable }
+        return try {
+            node.isEnabled && node.isVisibleToUser && node.isClickable && (!namedRetry ||
+                (node.text?.toString() == "Retry" || node.contentDescription?.toString() == "Retry") &&
+                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+        }
         finally { @Suppress("DEPRECATION") node.recycle() }
     }
 

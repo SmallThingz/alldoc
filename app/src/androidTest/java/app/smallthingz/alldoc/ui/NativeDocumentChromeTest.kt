@@ -1377,6 +1377,10 @@ class NativeDocumentChromeTest {
                         val chrome = NativeDocumentChrome(context, callbacks({ true }, {}))
                         ownedChrome = chrome
                         chrome.layoutDirection = direction
+                        // Prime the fixed Material palette before attachment. This raster test varies only
+                        // chrome visibility; the retained surface otherwise starts a separate color motion.
+                        assertFalse(chrome.isAttachedToWindow)
+                        chrome.bind(state())
                         root.addView(chrome, FrameLayout.LayoutParams(-1, -1))
                         activity.setContentView(root)
                         // This fixture is opaque white with document Paper off; foreground grain remains on.
@@ -1487,6 +1491,21 @@ class NativeDocumentChromeTest {
                         }
                         fun assertFractionalTopPaint(bar: View, outgoing: Boolean) {
                             if (fontScale != 1f || direction != View.LAYOUT_DIRECTION_LTR) return
+                            assertEquals("Backing must paint the settled opaque fixture fill", expectedStyle.surface,
+                                gutterSurface.paintedFillColor)
+                            assertEquals("Backing must paint the expected grain range", expectedRange,
+                                gutterSurface.paintedTextSurface)
+                            val barRange = when (bar) {
+                                is NativeSurface -> {
+                                    assertEquals("Header must paint the settled opaque fixture fill", expectedStyle.surface,
+                                        bar.paintedFillColor)
+                                    bar.paintedTextSurface
+                                }
+                                is NativeReaderFindBar -> checkNotNull(
+                                    bar.background as? smallthingz.ui.graphics.NoiseDrawable).paintedTextSurface
+                                else -> error("Expected an owned header or Find bar")
+                            }
+                            assertEquals("The sampled bar must paint the expected opaque grain range", expectedRange, barRange)
                             val barBounds = bounds(bar)
                             val backingBounds = bounds(gutterSurface)
                             val sampleInsideBar = barBounds.left + dp(chrome, 1)
@@ -1584,7 +1603,6 @@ class NativeDocumentChromeTest {
                             layoutChrome()
                             assertEquals(originalBar, bounds(bar))
                         }
-                        chrome.bind(state())
                         layoutChrome()
                         val header = dockContaining(chrome, requireNotNull(find(chrome, "File info")))
                         assertBarGeometry(header, listOf("Home"))

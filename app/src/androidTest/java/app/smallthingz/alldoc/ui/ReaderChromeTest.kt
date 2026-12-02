@@ -599,30 +599,63 @@ class ReaderChromeTest {
 
     private data class PreviewFrame(val bitmap: Bitmap, val generation: Int, val epoch: Long,
         val horizontal: Boolean, val pose: ViewportState, val geometry: NativePageGeometry,
-        val publication: Long, val crop: Rect)
+        val publication: Long, val detail: ReaderPageDetail?, val detailGeneration: Int?, val crop: Rect)
 
-    /** Join a completed document draw to a small actual window sample, not just a decoded bitmap. */
-    private fun previewFrame(activity: MainActivity, file: File, epoch: Long, horizontal: Boolean): PreviewFrame? {
+    private fun previewDetailMatches(detail: ReaderPageDetail?, published: JSONObject?, drawn: JSONObject?): Boolean {
+        if (detail == null) return published == null && drawn == null
+        val bitmap = detail.bitmap
+        if (bitmap.isRecycled || published == null || drawn == null) return false
+        val region = detail.region
+        val coordinates = listOf("left" to region.left, "top" to region.top,
+            "right" to region.right, "bottom" to region.bottom)
+        return published.getJSONObject("region").let {
+            it.getInt("outputWidth") == region.width && it.getInt("outputHeight") == region.height
+        } && drawn.getInt("regionOutputWidth") == region.width &&
+            drawn.getInt("regionOutputHeight") == region.height && listOf(published, drawn).all { record ->
+                val pixels = record.getJSONObject("bitmap")
+                val area = record.getJSONObject("region")
+                record.getInt("wrapperTag") == System.identityHashCode(detail) &&
+                    !pixels.getBoolean("recycled") &&
+                    pixels.getInt("identityTag") == System.identityHashCode(bitmap) &&
+                    pixels.getInt("generationId") == bitmap.generationId &&
+                    pixels.getInt("width") == bitmap.width && pixels.getInt("height") == bitmap.height &&
+                    coordinates.all { (key, value) -> area.getJSONObject(key).getInt("rawBits") == value.toRawBits() }
+            }
+    }
+
+    /** Join the completed base and any detail draw to a small actual window sample. */
+    private fun previewFrame(activity: MainActivity, file: File, epoch: Long, horizontal: Boolean,
+        onRejected: ((String) -> Unit)? = null,
+    ): PreviewFrame? {
+        fun reject(reason: String): PreviewFrame? {
+            onRejected?.invoke(reason)
+            return null
+        }
         OrdinaryMainActivityScope.verify(activity)
         val decor = activity.window.decorView
-        if (!decor.isAttachedToWindow || !decor.isShown || !decor.hasWindowFocus()) return null
+        if (!decor.isAttachedToWindow || !decor.isShown || !decor.hasWindowFocus())
+            return reject("reader window detached, hidden or unfocused")
         val reader = ViewModelProvider(activity)[ReaderModel::class.java]
         if (reader.documentId != epoch || reader.currentTitle != file.name || reader.source != Uri.fromFile(file) ||
             reader.loading || reader.error != null || reader.textMode || reader.horizontalPages != horizontal ||
-            reader.info?.textAvailable != false || reader.viewport.rotation != 0) return null
-        val pages = nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderPages>()
-            .singleOrNull { it.isShown && it.isAttachedToWindow } ?: return null
-        val child = pages.layoutManager?.findViewByPosition(0) ?: return null
-        val image = reader.pageImages[0] ?: return null
-        val geometry = pages.pageGeometry(0) ?: return null
+            reader.info?.textAvailable != false || reader.viewport.rotation != 0)
+            return reject("document identity, readiness or mode changed")
+        val pages = nativeTestViews(decor).filterIsInstance<NativeReaderPages>()
+            .singleOrNull { it.isShown && it.isAttachedToWindow } ?: return reject("no unique mounted pages view")
+        val child = pages.layoutManager?.findViewByPosition(0) ?: return reject("preview row not placed")
+        val image = reader.pageImages[0] ?: return reject("preview base missing")
+        val geometry = pages.pageGeometry(0) ?: return reject("preview geometry missing")
         if (pages.isLayoutRequested || child.isLayoutRequested || pages.hasPendingAdapterUpdates() ||
-            pages.scrollState != androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE ||
-            image.bitmap.isRecycled || reader.pageDetails[0] != null ||
-            pages.displayedPageBitmap(0) !== image.bitmap || pages.displayedPagePose(0) != reader.viewport) return null
+            pages.scrollState != androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE)
+            return reject("preview layout, adapter or scroll not settled")
+        if (image.bitmap.isRecycled || pages.displayedPageBitmap(0) !== image.bitmap ||
+            pages.displayedPagePose(0) != reader.viewport) return reject("displayed base or pose differs from model")
         val raw = StringWriter().also { pages.dumpPageFrame("", PrintWriter(it)) }.toString()
-        if (!raw.startsWith("alldocPageFrame=")) return null
+        if (!raw.startsWith("alldocPageFrame=")) return reject("preview draw diagnostic missing")
         val frame = JSONObject(raw.substringAfter('='))
-        if (!readerVisibleDrawsCompleted(frame, epoch, listOf(0))) return null
+        val detail = reader.pageDetails[0]
+        if (!readerVisibleDrawsCompleted(frame, epoch, listOf(0)))
+            return reject("no current completed preview draw (model detail=${detail != null})")
         val rows = frame.getJSONArray("pages")
         val row = (0 until rows.length()).map(rows::getJSONObject).single { it.getInt("page") == 0 }
         val draw = row.getJSONObject("draw").getJSONObject("lastCompletedImageDraw")
@@ -631,13 +664,19 @@ class ReaderChromeTest {
         val placed = draw.getJSONObject("geometry")
         if (base.getInt("wrapperTag") != System.identityHashCode(image) ||
             bitmap.getInt("identityTag") != System.identityHashCode(image.bitmap) ||
-            bitmap.getInt("generationId") != image.bitmap.generationId || draw.optJSONObject("detail") != null ||
+            bitmap.getInt("generationId") != image.bitmap.generationId ||
             placed.getInt("rotation") != geometry.rotation || listOf(
                 "sourceLeft" to geometry.source.left, "sourceTop" to geometry.source.top,
                 "sourceRight" to geometry.source.right, "sourceBottom" to geometry.source.bottom,
                 "centerX" to geometry.centerX, "centerY" to geometry.centerY,
                 "scale" to geometry.scale, "fullHeight" to geometry.fullHeight,
-            ).any { (key, value) -> placed.getJSONObject(key).getInt("rawBits") != value.toRawBits() }) return null
+            ).any { (key, value) -> placed.getJSONObject(key).getInt("rawBits") != value.toRawBits() })
+            return reject("completed base or geometry differs from model")
+        val drawnDetail = draw.optJSONObject("detail")
+        val publishedDetail = row.optJSONObject("publishedDetail")
+        if (!previewDetailMatches(detail, publishedDetail, drawnDetail)) {
+            return reject("detail disagrees (model=${detail != null}, published=${publishedDetail != null}, drawn=${drawnDetail != null})")
+        }
         val at = IntArray(2).also(child::getLocationInWindow)
         val center = geometry.itemAt(.5f, .5f * geometry.fullHeight)
         val x = (at[0] + center.x).toInt(); val y = (at[1] + center.y).toInt()
@@ -649,9 +688,10 @@ class ReaderChromeTest {
             at[0] + imageBottom.x, at[1] + imageBottom.y)
         if (!interior.contains(RectF(crop)) || nativeTestBounds(child)?.contains(RectF(crop)) != true ||
             nativeTestBounds(pages)?.contains(RectF(crop)) != true ||
-            nativeTestBounds(activity.window.decorView)?.contains(RectF(crop)) != true) return null
+            nativeTestBounds(decor)?.contains(RectF(crop)) != true) return reject("sample no longer within visible JPEG")
         return PreviewFrame(image.bitmap, image.bitmap.generationId, epoch, horizontal, reader.viewport,
-            geometry.copy(source = RectF(geometry.source)), frame.getLong("publicationEpoch"), crop)
+            geometry.copy(source = RectF(geometry.source)), frame.getLong("publicationEpoch"),
+            detail, detail?.bitmap?.generationId, crop)
     }
 
     private fun verifyJpegPreview(scenario: ActivityScenario<MainActivity>, file: File, epoch: Long,
@@ -695,8 +735,12 @@ class ReaderChromeTest {
             try { assertTrue("Preview must receive touch $action", pages.dispatchTouchEvent(event)) }
             finally { event.recycle() }
         }
-        fun noDocumentSelection(activity: MainActivity) {
-            assertNotNull("The same preview must still be drawn", previewFrame(activity, file, epoch, horizontal))
+        fun noDocumentSelection(activity: MainActivity, phase: String) {
+            val mode = if (horizontal) "Present" else "Normal"
+            val frame = previewFrame(activity, file, epoch, horizontal) { reason ->
+                fail("The same preview must still be drawn ($mode, $phase). $reason")
+            }
+            assertNotNull("The same preview must still be drawn ($mode, $phase)", frame)
             assertSame("The long press must still own the current page view", pages,
                 nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderPages>()
                     .singleOrNull { it.isShown && it.isAttachedToWindow })
@@ -720,12 +764,12 @@ class ReaderChromeTest {
             }
             SystemClock.sleep(hold)
             scenario.onActivity { activity ->
-                noDocumentSelection(activity)
+                noDocumentSelection(activity, "held")
                 dispatch(activity, MotionEvent.ACTION_UP)
                 pressed = false
             }
             instrumentation.waitForIdleSync()
-            scenario.onActivity(::noDocumentSelection)
+            scenario.onActivity { noDocumentSelection(it, "released") }
         } catch (failure: Throwable) { primary = failure; throw failure }
         finally {
             if (pressed) try { scenario.onActivity { dispatch(it, MotionEvent.ACTION_CANCEL) } }

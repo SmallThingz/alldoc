@@ -4203,20 +4203,27 @@ class ReaderModel internal constructor(application: Application, private val sup
         if (!sheetMode || !foreground || !readerVisible || exportBlocksReading || preparingPrint || sheetsError != null) return
         // Reuse one visible plan for covered wakes that did not arrive through viewport admission.
         // Keep the incompatible-cache short circuit and all demand identity checks unchanged.
-        val visibleDemand = demand ?: if (currentSheetRegions(effectiveSettings)) snapshotSheetDemand() else null
-        (sheetVisibleRequest ?: sheetRequest)?.let { request ->
-            val work = SheetWork(request, effectiveSettings)
-            if (reusedFrame && demand?.visibleFor(request, work.appearance) != null) {
-                markSheetSatisfied(work)
-            } else if (sheetRegionsCover(work, visibleDemand)) {
-                satisfyCachedSheet(work, visibleDemand)
-            } else pendingSheet = work.takeIf { it != renderedSheet }
+        val visibleDemand = timeWorksheetStage("AllDoc.sheet.startCoverage") {
+            val visibleDemand = demand ?: if (currentSheetRegions(effectiveSettings)) snapshotSheetDemand() else null
+            (sheetVisibleRequest ?: sheetRequest)?.let { request ->
+                val work = SheetWork(request, effectiveSettings)
+                if (reusedFrame && demand?.visibleFor(request, work.appearance) != null) {
+                    markSheetSatisfied(work)
+                } else if (sheetRegionsCover(work, visibleDemand)) {
+                    satisfyCachedSheet(work, visibleDemand)
+                } else pendingSheet = work.takeIf { it != renderedSheet }
+            }
+            if (pendingSheet != null || sheetGeometry?.sheet?.index != sheetPosition.sheet) sheetCoverWake?.complete(Unit)
+            visibleDemand
         }
-        if (pendingSheet != null || sheetGeometry?.sheet?.index != sheetPosition.sheet) sheetCoverWake?.complete(Unit)
-        if (sheetRendering.running || deferSheetZoomRefinement(effectiveSettings)) return
+        if (sheetRendering.running || timeWorksheetStage("AllDoc.sheet.startZoomDeferral") {
+                deferSheetZoomRefinement(effectiveSettings)
+            }) return
         val tileWork = try {
             // The synchronous guard above already ruled out zoom deferral for this demand.
-            nextSheetWork(effectiveSettings, visibleDemand, checkZoomDeferral = false)
+            timeWorksheetStage("AllDoc.sheet.initialPlanning") {
+                nextSheetWork(effectiveSettings, visibleDemand, checkZoomDeferral = false)
+            }
         } catch (failure: IllegalArgumentException) {
             sheetsError = message(failure)
             sheetsLoading = false
@@ -4285,7 +4292,10 @@ class ReaderModel internal constructor(application: Application, private val sup
                     val firstDemand = preparedDemand
                     preparedRequired = null
                     preparedDemand = null
-                    val work = nextSheetWork(effectiveSettings, demand = firstDemand, preparedRequired = prepared)
+                    // The existing synchronous observer owns only this call; never carry it across await/IO.
+                    val work = timeWorksheetStage("AllDoc.sheet.coroutineReplanning") {
+                        nextSheetWork(effectiveSettings, demand = firstDemand, preparedRequired = prepared)
+                    }
                     if (work == null) {
                         if (deferSheetZoomRefinement(effectiveSettings)) break
                         // Native original passes already supply a cover. Semantic reader passes

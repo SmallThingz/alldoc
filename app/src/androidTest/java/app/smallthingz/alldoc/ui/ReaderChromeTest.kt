@@ -1,6 +1,7 @@
 package app.smallthingz.alldoc.ui
 
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ContextWrapper
 import android.app.UiAutomation
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -17,6 +18,7 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inspector.WindowInspector
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
@@ -38,6 +40,7 @@ import org.junit.Test
 import org.junit.runner.Description
 import org.junit.runner.RunWith
 import org.junit.runners.model.Statement
+import smallthingz.ui.components.NativeActionSheet
 import smallthingz.ui.components.NativeSurface
 
 @RunWith(AndroidJUnit4::class)
@@ -195,58 +198,94 @@ class ReaderChromeTest {
     }
 
     @Test fun savedVisualPreviewsTogglePageViewsWithoutAnExtraPanel() {
-        val context = instrumentation.targetContext
-        val file = File(context.cacheDir, "reader-preview-${UUID.randomUUID()}.key")
-        val preview = android.graphics.Bitmap.createBitmap(120, 80, android.graphics.Bitmap.Config.ARGB_8888)
-        try {
-            preview.eraseColor(android.graphics.Color.BLUE)
-            java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
-                zip.putNextEntry(java.util.zip.ZipEntry("QuickLook/Thumbnail.jpg"))
-                assertTrue(preview.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, zip)); zip.closeEntry()
-                zip.putNextEntry(java.util.zip.ZipEntry("qa/nonce.txt"))
-                zip.write(UUID.randomUUID().toString().toByteArray(Charsets.US_ASCII)); zip.closeEntry()
-            }
-        } finally { preview.recycle() }
-        try {
-            val sourceHash = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
-            withReader(file) { scenario, frames, _ ->
-            phase(scenario, frames, "open-saved-preview")
-            open(scenario, file)
-            scenario.onActivity { it.verifyTestDisplay(); ViewModelProvider(it)[ReaderModel::class.java].choosePageView(false) }
-            await { model(scenario) { it.info?.textAvailable == false && !it.horizontalPages } }
-            var epoch = -1L
-            scenario.onActivity { activity ->
-                activity.verifyTestDisplay()
-                val reader = ViewModelProvider(activity)[ReaderModel::class.java]
-                epoch = reader.documentId
-                assertEquals("key", reader.info?.format)
-                assertEquals("EMBEDDED_PREVIEW_ONLY", reader.info?.fidelity)
-                assertEquals(1, reader.info?.pageCount)
-                assertFalse(requireNotNull(reader.info).supportsPointSelection)
-            }
-            verifyJpegPreview(scenario, file, epoch, horizontal = false, longPress = true)
-            phase(scenario, frames, "preview-present")
-            click(scenario, "Reading view")
-            await { model(scenario) { it.horizontalPages } }
-            assertNull("Two views need no chooser", bounds(scenario, "Present"))
-            assertNull(bounds(scenario, "Text"))
-            verifyJpegPreview(scenario, file, epoch, horizontal = true, longPress = true)
-            phase(scenario, frames, "preview-normal")
-            click(scenario, "Reading view")
-            await { model(scenario) { !it.horizontalPages } }
-            verifyJpegPreview(scenario, file, epoch, horizontal = false, longPress = false)
-            assertArrayEquals("Preview interactions must preserve the original archive", sourceHash,
-                MessageDigest.getInstance("SHA-256").digest(file.readBytes()))
-            // File-info metadata is legitimately selectable; the negative Copy checks above
-            // apply only to the document image, while no information panel is open.
-            click(scenario, "File info")
-            await { bounds(scenario, "Embedded preview") != null }
-            assertTrue("Metadata selection remains available in its own File info window", visit(scenario) { node, _ ->
-                node.text?.toString() == "KEY" && node.actionList.any {
-                    it.id == AccessibilityNodeInfo.ACTION_SET_SELECTION
+        val persistence = ReaderActivityPersistenceRule()
+        val description = Description.createTestDescription(ReaderChromeTest::class.java,
+            "savedVisualPreviewsTogglePageViewsWithoutAnExtraPanel")
+        persistence.apply(object : Statement() {
+            override fun evaluate() = verifySavedVisualPreview(persistence)
+        }, description).evaluate()
+    }
+
+    private fun verifySavedVisualPreview(persistence: ReaderActivityPersistenceRule) {
+        lateinit var file: File
+        lateinit var sourceHash: ByteArray
+        persistence.runOrdinaryFullscreen { scenario ->
+            // Keep the generated archive and any history inside the method's private store.
+            file = File(persistence.context.cacheDir, "reader-preview-${UUID.randomUUID()}.key")
+            val preview = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+            try {
+                preview.eraseColor(Color.BLUE)
+                java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("QuickLook/Thumbnail.jpg"))
+                    assertTrue(preview.compress(Bitmap.CompressFormat.JPEG, 90, zip))
+                    zip.closeEntry()
+                    zip.putNextEntry(java.util.zip.ZipEntry("qa/nonce.txt"))
+                    zip.write(UUID.randomUUID().toString().toByteArray(Charsets.US_ASCII))
+                    zip.closeEntry()
                 }
-            })
-        } } finally { file.delete() }
+            } finally { preview.recycle() }
+            sourceHash = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+            val deadline = SystemClock.uptimeMillis() + 21_000
+            val uri = Uri.fromFile(file)
+            var previous = -1L
+            withOrdinaryPreviewModel(scenario) { reader ->
+                previous = reader.documentId
+                reader.open(uri)
+            }
+            var epoch = -1L
+            await(deadline, "JPEG preview did not open") {
+                withOrdinaryPreviewModel(scenario) { reader ->
+                    assertNull(reader.error)
+                    val info = reader.info
+                    if (reader.documentId > previous && reader.source == uri && reader.currentTitle == file.name &&
+                        reader.readerVisible && !reader.loading && !reader.textMode && info != null) {
+                        assertEquals("key", info.format)
+                        assertEquals("EMBEDDED_PREVIEW_ONLY", info.fidelity)
+                        assertEquals(1, info.pageCount)
+                        assertFalse(info.textAvailable)
+                        assertFalse(info.supportsPointSelection)
+                        epoch = reader.documentId
+                        reader.choosePageView(false)
+                    }
+                }
+                epoch >= 0
+            }
+            withPreviewAccessibility { automation ->
+                val windows = OrdinaryPreviewWindows(scenario, automation)
+                await(deadline, "JPEG reading window did not mount") { windows.readerMounted() }
+                verifyJpegPreview(scenario, file, epoch, deadline, horizontal = false, longPress = true)
+
+                await(deadline, "Could not open the JPEG view and zoom sheet") { windows.openViewAndZoom() }
+                await(deadline, "Could not select Present in the JPEG view and zoom sheet") {
+                    windows.selectViewMode("Present")
+                }
+                await(deadline, "JPEG Present did not settle after sheet dismissal") {
+                    var present = false
+                    withOrdinaryPreviewModel(scenario) { reader ->
+                        present = reader.documentId == epoch && reader.horizontalPages
+                    }
+                    present && windows.readerWithoutViewChooser()
+                }
+                verifyJpegPreview(scenario, file, epoch, deadline, horizontal = true, longPress = true)
+
+                await(deadline, "Could not reopen the JPEG view and zoom sheet") { windows.openViewAndZoom() }
+                await(deadline, "Could not select Normal in the JPEG view and zoom sheet") {
+                    windows.selectViewMode("Normal")
+                }
+                await(deadline, "JPEG view and zoom sheet remained open after choosing Normal") {
+                    windows.readerWithoutViewChooser()
+                }
+                verifyJpegPreview(scenario, file, epoch, deadline, horizontal = false, longPress = false)
+
+                // This is the File info dialog, separate from the preceding document selection checks.
+                await(deadline, "Could not open JPEG File info") { windows.openFileInfo() }
+                await(deadline, "Selectable KEY metadata did not mount in File info") {
+                    windows.hasSelectablePreviewMetadata()
+                }
+            }
+        }
+        assertArrayEquals("Preview interactions must preserve the original archive", sourceHash,
+            MessageDigest.getInstance("SHA-256").digest(file.readBytes()))
     }
 
     @Test fun missingSavedPreviewShowsItsWarningWithoutInventingDocumentText() {
@@ -316,7 +355,7 @@ class ReaderChromeTest {
                 ready
             }
             withPreviewAccessibility { automation ->
-                val windows = MissingPreviewWindows(scenario, automation)
+                val windows = OrdinaryPreviewWindows(scenario, automation)
                 await { windows.readerMounted() }
                 await { windows.openFileInfo() }
                 await { windows.warningWithoutMarker(warning, marker) }
@@ -354,30 +393,99 @@ class ReaderChromeTest {
     }
 
     @Suppress("DEPRECATION") // Recycle node/window handles for all supported platform versions.
-    private inner class MissingPreviewWindows(
+    private inner class OrdinaryPreviewWindows(
         private val scenario: ActivityScenario<MainActivity>,
         private val automation: UiAutomation,
     ) {
-        fun readerMounted(): Boolean = activeRoot(fileInfo = false) { root, _ ->
+        private var chooserAwaitingRetirement: View? = null
+
+        fun readerMounted(): Boolean = activeRoot(PreviewPane.READER) { root, _ ->
             scan(root) { node, _ -> matches(node, "Document pages") }.matched
         } ?: false
 
-        fun openFileInfo(): Boolean = activeRoot(fileInfo = false) { root, witness ->
+        fun openFileInfo(): Boolean = clickReaderAction("File info")
+
+        fun openViewAndZoom(): Boolean {
+            check(chooserAwaitingRetirement == null)
+            return clickReaderAction("View and zoom")
+        }
+
+        private fun clickReaderAction(label: String): Boolean = activeRoot(PreviewPane.READER) { root, witness ->
             val action = scan(root) { node, ancestors ->
-                if (!matches(node, "File info")) false
+                if (!matches(node, label)) false
                 else actionOwner(node, ancestors)?.let { owner ->
-                    focusedWindow(fileInfo = false) == witness && owner.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    focusedWindow(PreviewPane.READER) == witness && owner.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 } == true
             }
             if (!action.matched) scan(root) { node, _ ->
                 val reveal = node.actionList.firstOrNull { it.label == "Show reading controls" }
-                reveal != null && focusedWindow(fileInfo = false) == witness && node.performAction(reveal.id)
+                reveal != null && focusedWindow(PreviewPane.READER) == witness && node.performAction(reveal.id)
             }
             action.matched
         } ?: false
 
+        fun selectViewMode(mode: String): Boolean = activeRoot(PreviewPane.VIEW_AND_ZOOM) { root, witness ->
+            check(chooserAwaitingRetirement == null)
+            var normal = false
+            var present = false
+            var text = false
+            val choices = scan(root) { node, _ ->
+                normal = normal || matchesViewChoice(node, "Normal")
+                present = present || matchesViewChoice(node, "Present")
+                text = text || matchesViewChoice(node, "Text")
+                false
+            }
+            if (!choices.complete || !normal || !present || focusedWindow(PreviewPane.VIEW_AND_ZOOM) != witness) false
+            else {
+                assertFalse("A saved JPEG must not expose a Text view", text)
+                val accepted = scan(root) { node, ancestors ->
+                    if (!matchesViewChoice(node, mode)) false
+                    else actionOwner(node, ancestors)?.let { owner ->
+                        focusedWindow(PreviewPane.VIEW_AND_ZOOM) == witness &&
+                            owner.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    } == true
+                }.matched
+                if (accepted) chooserAwaitingRetirement = witness.root
+                accepted
+            }
+        } ?: false
+
+        private fun matchesViewChoice(node: AccessibilityNodeInfo, name: String): Boolean =
+            matches(node, name) || matches(node, "$name view")
+
+        @android.annotation.TargetApi(29)
+        fun readerWithoutViewChooser(): Boolean {
+            val previous = checkNotNull(chooserAwaitingRetirement)
+            val retired = activeRoot(PreviewPane.READER) { _, witness ->
+                var chooserRetired = false
+                scenario.onActivity { activity ->
+                    OrdinaryMainActivityScope.verify(activity)
+                    chooserRetired = !previous.isAttachedToWindow && WindowInspector.getGlobalWindowViews().none {
+                        it === previous || isOwnedViewChooser(activity, it)
+                    }
+                }
+                chooserRetired && focusedWindow(PreviewPane.READER) == witness
+            } ?: false
+            if (retired) chooserAwaitingRetirement = null
+            return retired
+        }
+
+        fun hasSelectablePreviewMetadata(): Boolean = activeRoot(PreviewPane.FILE_INFO) { root, witness ->
+            var preview = false
+            var selectableKind = false
+            val scan = scan(root) { node, _ ->
+                if (matches(node, "Embedded preview")) preview = true
+                if (visible(node) && node.text?.toString() == "KEY" &&
+                    node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_SELECTION }) {
+                    selectableKind = true
+                }
+                false
+            }
+            scan.complete && preview && selectableKind && focusedWindow(PreviewPane.FILE_INFO) == witness
+        } ?: false
+
         fun warningWithoutMarker(warning: String, marker: String): Boolean =
-            activeRoot(fileInfo = true) { root, witness ->
+            activeRoot(PreviewPane.FILE_INFO) { root, witness ->
                 var warningVisible = false
                 var markerVisible = false
                 val scan = scan(root) { node, _ ->
@@ -386,7 +494,7 @@ class ReaderChromeTest {
                         markerVisible = true
                     false // Search the whole visible dialog even after finding the warning.
                 }
-                if (!scan.complete || focusedWindow(fileInfo = true) != witness) false
+                if (!scan.complete || focusedWindow(PreviewPane.FILE_INFO) != witness) false
                 else {
                     assertFalse("The undecoded body must not leak into the visible information panel", markerVisible)
                     warningVisible
@@ -394,8 +502,8 @@ class ReaderChromeTest {
             } ?: false
 
         @android.annotation.TargetApi(30) // The ordinary scope rejects earlier versions before launch.
-        private fun <T> activeRoot(fileInfo: Boolean, block: (AccessibilityNodeInfo, PreviewWindow) -> T): T? {
-            val witness = focusedWindow(fileInfo) ?: return null
+        private fun <T> activeRoot(pane: PreviewPane, block: (AccessibilityNodeInfo, PreviewWindow) -> T): T? {
+            val witness = focusedWindow(pane) ?: return null
             val root = automation.rootInActiveWindow ?: return null
             try {
                 if (root.windowId != witness.id ||
@@ -404,27 +512,30 @@ class ReaderChromeTest {
                 try {
                     if (window.id != witness.id || window.displayId != Display.DEFAULT_DISPLAY ||
                         window.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
-                        !window.isActive || !window.isFocused || focusedWindow(fileInfo) != witness) return null
+                        !window.isActive || !window.isFocused || focusedWindow(pane) != witness) return null
                     return block(root, witness)
                 } finally { window.recycle() }
             } finally { root.recycle() }
         }
 
         @android.annotation.TargetApi(29)
-        private fun focusedWindow(fileInfo: Boolean): PreviewWindow? {
+        private fun focusedWindow(pane: PreviewPane): PreviewWindow? {
             var witness: PreviewWindow? = null
             scenario.onActivity { activity ->
                 OrdinaryMainActivityScope.verify(activity)
                 val decor = activity.window.decorView
-                val target = if (!fileInfo) decor.takeIf(::focusedOnDefaultDisplay) else
+                val target = if (pane == PreviewPane.READER) decor.takeIf(::focusedOnDefaultDisplay) else
                     WindowInspector.getGlobalWindowViews().singleOrNull { candidate ->
-                        candidate !== decor && focusedOnDefaultDisplay(candidate) &&
-                            nativeTestViews(candidate).any { pane ->
+                        candidate !== decor && focusedOnDefaultDisplay(candidate) && when (pane) {
+                            PreviewPane.FILE_INFO -> nativeTestViews(candidate).any { content ->
                                 // NativeReaderPanels passes this Activity directly to its File info NativeSurface.
-                                pane is NativeSurface && pane.context === activity && pane.isAttachedToWindow &&
-                                    pane.isShown && pane.rootView === candidate &&
-                                    pane.windowToken == candidate.windowToken && pane.accessibilityPaneTitle == "File info"
+                                content is NativeSurface && content.context === activity && content.isAttachedToWindow &&
+                                    content.isShown && content.rootView === candidate &&
+                                    content.windowToken == candidate.windowToken && content.accessibilityPaneTitle == "File info"
                             }
+                            PreviewPane.VIEW_AND_ZOOM -> isOwnedViewChooser(activity, candidate)
+                            PreviewPane.READER -> false
+                        }
                     }
                 if (target == null) return@onActivity
                 val token = target.windowToken ?: return@onActivity
@@ -434,6 +545,20 @@ class ReaderChromeTest {
                 } finally { node.recycle() }
             }
             return witness
+        }
+
+        private fun isOwnedViewChooser(activity: MainActivity, decor: View): Boolean {
+            val sheet = decor.findViewTreeOnBackPressedDispatcherOwner() as? NativeActionSheet ?: return false
+            val content = sheet.contentView
+            if (!sheet.isShowing || sheet.window?.decorView !== decor || !content.isAttachedToWindow ||
+                !content.isShown || content.rootView !== decor || content.windowToken != decor.windowToken ||
+                content.accessibilityPaneTitle?.toString() != "View and zoom") return false
+            var context = sheet.context
+            repeat(16) {
+                if (context === activity) return true
+                context = (context as? ContextWrapper)?.baseContext ?: return false
+            }
+            return false
         }
 
         private fun focusedOnDefaultDisplay(view: View): Boolean =
@@ -446,10 +571,10 @@ class ReaderChromeTest {
             var complete = root.isVisibleToUser
             var visited = 0
             fun walk(node: AccessibilityNodeInfo, ancestors: List<AccessibilityNodeInfo>): Boolean {
-                check(++visited <= 4096 && ancestors.size <= 24) { "Missing-preview accessibility tree exceeded its bound" }
+                check(++visited <= 4096 && ancestors.size <= 24) { "Preview accessibility tree exceeded its bound" }
                 if (node.isVisibleToUser && match(node, ancestors)) return true
                 val children = node.childCount
-                check(children <= 96) { "Missing-preview accessibility node exceeded its child bound" }
+                check(children <= 96) { "Preview accessibility node exceeded its child bound" }
                 for (index in 0 until children) {
                     val child = node.getChild(index)
                     if (child == null) {
@@ -467,6 +592,8 @@ class ReaderChromeTest {
         }
     }
 
+    private enum class PreviewPane { READER, FILE_INFO, VIEW_AND_ZOOM }
+
     private data class PreviewWindow(val root: View, val token: IBinder, val id: Int)
     private data class PreviewTreeScan(val matched: Boolean, val complete: Boolean)
 
@@ -476,7 +603,9 @@ class ReaderChromeTest {
 
     /** Join a completed document draw to a small actual window sample, not just a decoded bitmap. */
     private fun previewFrame(activity: MainActivity, file: File, epoch: Long, horizontal: Boolean): PreviewFrame? {
-        activity.verifyTestDisplay()
+        OrdinaryMainActivityScope.verify(activity)
+        val decor = activity.window.decorView
+        if (!decor.isAttachedToWindow || !decor.isShown || !decor.hasWindowFocus()) return null
         val reader = ViewModelProvider(activity)[ReaderModel::class.java]
         if (reader.documentId != epoch || reader.currentTitle != file.name || reader.source != Uri.fromFile(file) ||
             reader.loading || reader.error != null || reader.textMode || reader.horizontalPages != horizontal ||
@@ -526,9 +655,9 @@ class ReaderChromeTest {
     }
 
     private fun verifyJpegPreview(scenario: ActivityScenario<MainActivity>, file: File, epoch: Long,
-        horizontal: Boolean, longPress: Boolean) {
+        deadline: Long, horizontal: Boolean, longPress: Boolean) {
         lateinit var root: View
-        await {
+        await(deadline, "The JPEG preview did not reach a completed draw") {
             var ready = false
             scenario.onActivity { activity ->
                 root = activity.window.decorView
@@ -536,13 +665,14 @@ class ReaderChromeTest {
             }
             ready
         }
-        val deadline = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocDeadlineElapsedMs")).toLong()
-        val captureBudget = minOf(3_000L, deadline - SystemClock.elapsedRealtime())
-        check(captureBudget > 0) { "No case budget remains for JPEG capture" }
+        val captureDeadline = minOf(deadline, SystemClock.uptimeMillis() + 3_000)
+        check(captureDeadline > SystemClock.uptimeMillis()) { "No case budget remains for JPEG capture" }
         val capture = copyOwnedCommittedWindow(scenario, root, "jpeg-preview-$horizontal", { it.crop },
-            SystemClock.uptimeMillis() + captureBudget, { it.verifyTestDisplay() },
+            captureDeadline, OrdinaryMainActivityScope::verify, captureWindow = { it.window },
             stamp = { previewFrame(it, file, epoch, horizontal) })
         try {
+            assertEquals(16, capture.width)
+            assertEquals(16, capture.height)
             for (y in 0 until capture.height) for (x in 0 until capture.width) {
                 val color = capture.getPixel(x, y)
                 assertTrue("Authored blue JPEG pixel ($x,$y) was ${Integer.toHexString(color)}",
@@ -552,10 +682,14 @@ class ReaderChromeTest {
         } finally { capture.recycle() }
         if (!longPress) return
         val hold = ViewConfiguration.getLongPressTimeout().toLong() + 100
-        check(hold + 1_000 < deadline - SystemClock.elapsedRealtime()) { "Long press exceeds remaining case budget" }
+        check(hold + 1_000 < deadline - SystemClock.uptimeMillis()) { "Long press exceeds remaining case budget" }
         lateinit var pages: NativeReaderPages
+        lateinit var token: IBinder
         var down = 0L; var x = 0f; var y = 0f
-        fun dispatch(action: Int) {
+        fun dispatch(activity: MainActivity, action: Int) {
+            OrdinaryMainActivityScope.verify(activity)
+            check(activity.window.decorView === root && pages.rootView === root &&
+                pages.windowToken === token && pages.isAttachedToWindow)
             val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
             event.source = InputDevice.SOURCE_TOUCHSCREEN
             try { assertTrue("Preview must receive touch $action", pages.dispatchTouchEvent(event)) }
@@ -563,6 +697,9 @@ class ReaderChromeTest {
         }
         fun noDocumentSelection(activity: MainActivity) {
             assertNotNull("The same preview must still be drawn", previewFrame(activity, file, epoch, horizontal))
+            assertSame("The long press must still own the current page view", pages,
+                nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderPages>()
+                    .singleOrNull { it.isShown && it.isAttachedToWindow })
             assertFalse("A JPEG preview has no selectable document text", pages.hasActiveSelection(epoch))
             listOf("Copy selected text", "Clear text selection", "Select all text").forEach {
                 assertNull(it, nativeTestAction(pages, it))
@@ -575,18 +712,23 @@ class ReaderChromeTest {
             scenario.onActivity { activity ->
                 val frame = requireNotNull(previewFrame(activity, file, epoch, horizontal))
                 pages = nativeTestViews(root).filterIsInstance<NativeReaderPages>().single { it.isShown }
+                token = checkNotNull(pages.windowToken)
                 val at = IntArray(2).also(pages::getLocationInWindow)
                 x = frame.crop.exactCenterX() - at[0]; y = frame.crop.exactCenterY() - at[1]
                 down = SystemClock.uptimeMillis(); pressed = true
-                dispatch(MotionEvent.ACTION_DOWN)
+                dispatch(activity, MotionEvent.ACTION_DOWN)
             }
             SystemClock.sleep(hold)
-            scenario.onActivity { activity -> noDocumentSelection(activity); dispatch(MotionEvent.ACTION_UP); pressed = false }
+            scenario.onActivity { activity ->
+                noDocumentSelection(activity)
+                dispatch(activity, MotionEvent.ACTION_UP)
+                pressed = false
+            }
             instrumentation.waitForIdleSync()
             scenario.onActivity(::noDocumentSelection)
         } catch (failure: Throwable) { primary = failure; throw failure }
         finally {
-            if (pressed) try { scenario.onActivity { it.verifyTestDisplay(); dispatch(MotionEvent.ACTION_CANCEL) } }
+            if (pressed) try { scenario.onActivity { dispatch(it, MotionEvent.ACTION_CANCEL) } }
             catch (cleanup: Throwable) { if (primary != null) primary.addSuppressed(cleanup) else throw cleanup }
         }
     }
@@ -742,14 +884,15 @@ class ReaderChromeTest {
             (label == "File info" && node.text != null && node.className == "android.widget.Button" &&
                 node.contentDescription?.toString() == "${node.text}, File info"))
 
-    private fun await(check: () -> Boolean) {
-        val deadline = SystemClock.uptimeMillis() + 15_000
+    private fun await(deadline: Long = SystemClock.uptimeMillis() + 15_000,
+        failureMessage: String = "Reader chrome did not reach the expected state", check: () -> Boolean,
+    ) {
         while (SystemClock.uptimeMillis() < deadline) {
             instrumentation.waitForIdleSync()
             if (check()) return
             SystemClock.sleep(25)
         }
-        fail("Reader chrome did not reach the expected state")
+        fail(failureMessage)
     }
 
     private fun visit(scenario: ActivityScenario<MainActivity>, test: (AccessibilityNodeInfo, List<AccessibilityNodeInfo>) -> Boolean): Boolean {

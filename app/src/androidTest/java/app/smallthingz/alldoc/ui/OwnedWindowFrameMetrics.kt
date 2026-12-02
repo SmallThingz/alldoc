@@ -44,7 +44,10 @@ internal class OwnedWindowFrameMetrics private constructor(
         }
     }
     private val capacity = if (worksheet) 1024 else 4096
+    // Worksheet-only extension: keep PDF/ordinary observers and the legacy raw-row shape unchanged.
+    private val worksheetPipeline = worksheet && !pdfFling
     private val stride = when {
+        worksheetPipeline -> 19
         worksheet -> 15
         ordinaryTransition -> if (retainOrdinaryRows) 15 else 11
         else -> 9
@@ -122,6 +125,12 @@ internal class OwnedWindowFrameMetrics private constructor(
         .put("capacity", capacity).put("frameworkReportDrops", reportDrops).put("capacityDrops", capacityDrops)
         .put("invalidDropCounts", invalidDropCounts).put("foreignWindowReports", foreignWindowReports)
 
+    // Worker-owned admission, separated so full-buffer rejection can be tested without a live window callback.
+    internal fun hasSampleCapacity(): Boolean = if (count == capacity) {
+        capacityDrops++
+        false
+    } else true
+
     // The framework reuses FrameMetrics. Copy its scalar values during this callback;
     // never retain the object, sort, serialize, allocate a row, or write a file here.
     private val listener = Window.OnFrameMetricsAvailableListener { observedWindow, metrics, dropped ->
@@ -133,9 +142,7 @@ internal class OwnedWindowFrameMetrics private constructor(
         } else {
             if (dropped < 0) invalidDropCounts++ else reportDrops += dropped.toLong()
             if (remainingMs() <= 0) reportsAfterDeadline++
-            if (count == capacity) {
-                capacityDrops++
-            } else {
+            if (hasSampleCapacity()) {
                 val base = count * stride
                 samples[base] = metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
                 samples[base + 1] = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
@@ -150,6 +157,12 @@ internal class OwnedWindowFrameMetrics private constructor(
                     samples[base + 9] = metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP)
                     samples[base + 10] = dropped.toLong()
                 }
+                if (worksheetPipeline) {
+                    samples[base + 15] = metrics.getMetric(FrameMetrics.SYNC_DURATION)
+                    samples[base + 16] = metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION)
+                    samples[base + 17] = metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION)
+                    samples[base + 18] = gpuDuration(Build.VERSION.SDK_INT) { metrics.getMetric(FrameMetrics.GPU_DURATION) }
+                }
                 if (worksheet) {
                     samples[base + 11] = callbackStartNs
                     samples[base + 12] = callbackCpuStartNs
@@ -160,7 +173,7 @@ internal class OwnedWindowFrameMetrics private constructor(
                     samples[base + 11] = metrics.getMetric(FrameMetrics.SYNC_DURATION)
                     samples[base + 12] = metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION)
                     samples[base + 13] = metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION)
-                    samples[base + 14] = if (Build.VERSION.SDK_INT >= 31) metrics.getMetric(FrameMetrics.GPU_DURATION) else -1L
+                    samples[base + 14] = gpuDuration(Build.VERSION.SDK_INT) { metrics.getMetric(FrameMetrics.GPU_DURATION) }
                 }
                 count++
             }
@@ -372,9 +385,18 @@ internal class OwnedWindowFrameMetrics private constructor(
             "layoutMeasureNs", "drawNs", "animationNs", "uiDelayNs", "vsyncNs", "dropped")
         if (observerTimings) columns.addAll(listOf("observerStartNs", "observerCpuStartNs", "observerCpuEndNs", "observerEndNs"))
         if (retainOrdinaryRows) columns.addAll(listOf("syncNs", "commandIssueNs", "swapBuffersNs", "gpuNs"))
-        return report.put("rawColumns", JSONArray(columns)).put("rawRows", JSONArray().apply {
-            repeat(count) { index -> put(JSONArray().apply { repeat(stride) { put(samples[index * stride + it]) } }) }
+        report.put("rawColumns", JSONArray(columns)).put("rawRows", JSONArray().apply {
+            repeat(count) { index -> put(JSONArray().apply { repeat(columns.size) { put(samples[index * stride + it]) } }) }
         })
+        if (worksheetPipeline) report.put("pipelineTiming", JSONObject().put("schema", 1)
+            .put("join", "Same row index as rawRows; same retained FrameMetrics callback")
+            .put("units", "nanosecond durations; not timestamps; -1 means unavailable")
+            .put("scope", "Delivered rendering pipeline durations; may overlap, not additive or physical presentation times")
+            .put("columns", JSONArray(listOf("syncNs", "commandIssueNs", "swapBuffersNs", "gpuNs")))
+            .put("rows", JSONArray().apply {
+                repeat(count) { index -> put(JSONArray().apply { repeat(4) { put(samples[index * stride + 15 + it]) } }) }
+            }))
+        return report
     }
 
     private fun cadence(indices: List<Int>): JSONObject {
@@ -415,6 +437,10 @@ internal class OwnedWindowFrameMetrics private constructor(
     }
 
     companion object {
+        // Inline: the listener allocates no callback object and never queries GPU_DURATION below API31.
+        internal inline fun gpuDuration(apiLevel: Int, read: () -> Long): Long =
+            if (apiLevel >= 31) read() else -1L
+
         private const val WORKSHEET_HANDOFF_MS = 250L
         // Leave both original 8-second endpoint observation budgets and time to dispatch input.
         private const val ENDPOINT_RESERVE_MS = 18_000L

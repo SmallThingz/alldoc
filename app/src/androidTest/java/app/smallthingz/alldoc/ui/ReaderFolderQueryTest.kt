@@ -105,7 +105,7 @@ class ReaderFolderQueryTest {
             }
         }
 
-    @Test fun mountedFolderWhitespaceKeepsViewportEditorFocusAndRecoveryIdentity() =
+    @Test fun mountedFolderWhitespaceKeepsViewportEditorFocusAndRecoveryIdentity(): Unit =
         ReaderPersistenceTest().Fixture().use { fixture ->
             fixture.launch(width = 0)
             fixture.await { it.librarySettingsLoaded.value }

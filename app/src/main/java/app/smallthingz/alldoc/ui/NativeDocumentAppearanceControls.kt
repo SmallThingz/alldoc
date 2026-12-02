@@ -7,9 +7,12 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
+import app.smallthingz.alldoc.R
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ReadingModeSamples
 import app.smallthingz.alldoc.theme.ThemeSettings
+import java.text.NumberFormat
+import java.util.Locale
 import smallthingz.ui.alldoc.AllDocAppearance
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.components.NativeGroupLayout
@@ -81,7 +84,7 @@ internal class NativeDocumentAppearanceControls(
         NativeSliderValueMode.CONTINUOUS).apply {
         max = 100
         minimumHeight = dp(48)
-        contentDescription = "Paper roughness"
+        contentDescription = context.getString(R.string.paper_roughness_title)
     }
     private val paperContent = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -186,9 +189,16 @@ internal class NativeDocumentAppearanceControls(
         describeRoughness(roughness.continuousValue)
     }
 
+    private var roughnessFormat: Pair<Locale, NumberFormat>? = null
+
     private fun describeRoughness(value: Float) {
-        val amount = "${value.toInt()}%"
-        roughnessLabel.text = "Paper roughness: $amount"
+        val locale = view.resources.configuration.locales[0]
+        val cached = roughnessFormat
+        val percent = if (cached != null && cached.first == locale) cached.second
+            else NumberFormat.getPercentInstance(locale).apply { maximumFractionDigits = 0 }
+                .also { roughnessFormat = locale to it }
+        val amount = percent.format(value.toInt() / 100.0)
+        roughnessLabel.text = view.context.getString(R.string.paper_roughness_value, amount)
         ViewCompat.setStateDescription(roughness, amount)
     }
 

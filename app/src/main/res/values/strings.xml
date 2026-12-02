@@ -22,4 +22,6 @@
     <string name="reader_zoom_heading">Zoom</string>
     <string name="reader_view_action">View</string>
     <string name="reader_copying">Copying…</string>
+    <string name="paper_roughness_title">Paper roughness</string>
+    <string name="paper_roughness_value">Paper roughness: %1$s</string>
 </resources>

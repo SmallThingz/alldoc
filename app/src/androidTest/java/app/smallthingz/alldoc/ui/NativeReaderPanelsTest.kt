@@ -33,6 +33,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.text.NumberFormat
+import java.util.Locale
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -658,6 +660,33 @@ class NativeReaderPanelsTest {
                     }
                 }
                 assertArrayEquals(bytes, file.readBytes())
+            }
+        }
+    }
+
+    @Test fun paperRoughnessReadoutUsesTheViewLocale() = launchReaderTestActivity().use { scenario ->
+        scenario.onActivity { activity ->
+            for (locale in listOf(Locale.US, Locale.forLanguageTag("ar-EG-u-nu-arab"))) {
+                val configuration = Configuration(activity.resources.configuration).apply { setLocale(locale) }
+                val localized = activity.createConfigurationContext(configuration)
+                val context = object : ContextWrapper(activity) {
+                    override fun getResources(): Resources = localized.resources
+                }
+                val appearance = ThemeSettings(paper = true, paperRoughness = 37)
+                val palette = NativeReaderTheme.palette(context, AppTheme.SYSTEM)
+                NativeDocumentAppearanceControls(context, palette, { appearance }, { true },
+                    onAppearanceChanged = { fail("A bound readout must not commit a model change") }).use { controls ->
+                    controls.bind(appearance, palette, enabled = true)
+                    val amount = NumberFormat.getPercentInstance(locale).format(0.37)
+                    if (locale == Locale.US) assertEquals("37%", amount)
+                    else assertTrue("Arabic configuration must exercise localized digits", amount.contains("٣٧"))
+                    val slider = descendants(controls.view).filterIsInstance<NativeSlider>()
+                        .single { it.contentDescription == "Paper roughness" }
+                    assertEquals(37f, slider.continuousValue, 0f)
+                    assertEquals(amount, ViewCompat.getStateDescription(slider)?.toString())
+                    val readout = descendants(slider.parent as View).filterIsInstance<TextView>().single()
+                    assertEquals("Paper roughness: $amount", readout.text.toString())
+                }
             }
         }
     }

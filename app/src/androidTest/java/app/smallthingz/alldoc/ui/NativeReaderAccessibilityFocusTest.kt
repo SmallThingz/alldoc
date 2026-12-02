@@ -1,5 +1,6 @@
 package app.smallthingz.alldoc.ui
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.res.Configuration
 import android.graphics.Color
@@ -9,6 +10,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.FrameLayout
@@ -100,7 +102,13 @@ class NativeReaderAccessibilityFocusTest {
             val focus = ServiceFocus(automation, onMain(scenario) { target(inline) })
             val items = onMain(scenario) { recent.committedItems.map { it.key } }
             val adapter = onMain(scenario) { recent.adapter }
-            focus.acquire(onMain(scenario) { target(inline) })
+            val (initialTarget, beforeAcquire) = onMain(scenario) {
+                target(inline) to focusAdmission(inline)
+            }
+            focus.acquire(initialTarget) {
+                val afterAcquire = onMain(scenario) { focusAdmission(inline) }
+                "appBefore=$beforeAcquire appAfter=$afterAcquire"
+            }
             // One more layout is requested after the handoff is posted. The same Drafts
             // owner must survive that geometry-only deferral, with no Settings detour.
             var requestedAnotherLayout = false
@@ -358,6 +366,19 @@ class NativeReaderAccessibilityFocusTest {
     private data class Target(val window: Int, val pkg: String, val bounds: Rect,
         val description: String, val text: String, val role: String, val progress: Float?)
 
+    private data class FocusAdmission(val accessibilityEnabled: Boolean?, val touchExplorationEnabled: Boolean?,
+        val displayId: Int?, val windowFocused: Boolean, val attached: Boolean, val shown: Boolean,
+        val enabled: Boolean, val accessibilityFocused: Boolean, val visibleBounds: Rect?)
+
+    private fun focusAdmission(view: View): FocusAdmission {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val manager = view.context.getSystemService(AccessibilityManager::class.java)
+        val bounds = Rect()
+        return FocusAdmission(manager?.isEnabled, manager?.isTouchExplorationEnabled, view.display?.displayId,
+            view.hasWindowFocus(), view.isAttachedToWindow, view.isShown, view.isEnabled, view.isAccessibilityFocused,
+            bounds.takeIf { view.getGlobalVisibleRect(it) })
+    }
+
     // View data identifies a current visible control, never supplies the focus assertion.
     private fun target(view: View): Target {
         check(Looper.myLooper() == Looper.getMainLooper())
@@ -451,8 +472,24 @@ class NativeReaderAccessibilityFocusTest {
                 })
             } finally { found?.recycle(); while (pending.isNotEmpty()) pending.removeFirst().recycle() }
         }
-        fun acquire(target: Target) {
-            expectFocusEvent(target) { node(target) { check(it.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)) } }
+        fun acquire(target: Target, describeLocalFailure: (() -> String)? = null) {
+            expectFocusEvent(target) {
+                node(target) { candidate ->
+                    check(candidate.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)) {
+                        val actionAdvertised = candidate.actionList.any { it.id == AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS }
+                        val automationRequestsExploration = runCatching {
+                            automation.serviceInfo?.let { it.flags and AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE != 0 }
+                        }.getOrNull()
+                        val local = describeLocalFailure?.let { describe ->
+                            runCatching(describe).getOrElse { "appSnapshotUnavailable=${it.javaClass.simpleName}" }
+                        }.orEmpty()
+                        "Service accessibility focus action returned false; target=$target; " +
+                            "nodeVisible=${candidate.isVisibleToUser} nodeEnabled=${candidate.isEnabled} " +
+                            "nodeWasAccessibilityFocused=${candidate.isAccessibilityFocused} " +
+                            "focusActionAdvertised=$actionAdvertised automationRequestsExploration=$automationRequestsExploration $local"
+                    }
+                }
+            }
             assertFocused(target)
         }
         fun expectFocusEvent(target: Target, command: () -> Unit) {

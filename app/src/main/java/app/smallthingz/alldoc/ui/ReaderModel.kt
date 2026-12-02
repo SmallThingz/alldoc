@@ -1038,6 +1038,7 @@ class ReaderModel internal constructor(application: Application, private val sup
     private var sheetPrefetchBlocked = false
     private var sheetZooming = false
     private var optionalSheetAdmission: SheetRenderAdmission<WorksheetTileKey>? = null
+    private val sheetVisibleTiles = WorksheetVisibleTileMemo()
     private var sheetTiles = java.util.LinkedHashMap<WorksheetTileKey, SheetRaster>(16, .75f, true)
     private var sheetVisibleSize = WorksheetSize.Zero
     private var sheetDensity = 0f
@@ -3896,6 +3897,7 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     private fun clearSheetRegions() {
         sheetZooming = false
+        sheetVisibleTiles.clear()
         sheetTiles.clear()
         sheetMotionX = 0.0; sheetMotionY = 0.0
         sheetPrefetchBlocked = false
@@ -3957,8 +3959,14 @@ class ReaderModel internal constructor(application: Application, private val sup
         val request = sheetVisibleRequest ?: sheetRequest ?: return null
         val geometry = sheetGeometry?.takeIf { it.sheet.index == request.sheet } ?: return null
         val appearance = effectiveSettings
+        val visible = if (usesFrozenTilePlan(geometry, request)) {
+            sheetVisibleTiles.clear()
+            sheetPlan(request)?.visible ?: return null
+        } else {
+            sheetVisibleTiles.plan(request, geometry.sheet.width, geometry.sheet.height, sheetMotionX, sheetMotionY)
+        }
         return SheetDemandPlan(request, geometry, documentId, sheetSelectionRevision,
-            sheetGeneration, appearance, showFrozenPanes, sheetSafePaneHeight, sheetPlan(request)?.visible ?: return null)
+            sheetGeneration, appearance, showFrozenPanes, sheetSafePaneHeight, visible)
     }
 
     private fun SheetDemandPlan.visibleFor(request: SheetViewport, appearance: ThemeSettings): List<WorksheetTile>? =
@@ -4484,6 +4492,7 @@ class ReaderModel internal constructor(application: Application, private val sup
     private fun pauseSheets(retireZoom: Boolean = true) {
         if (retireZoom) sheetZooming = false
         sheetGeneration++
+        sheetVisibleTiles.clear()
         trimSheetRegions()
         sheetRendering.cancel()
         printLayout.cancel()

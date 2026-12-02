@@ -7,6 +7,89 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorksheetTilePlanTest {
+    @Test fun memoReusesOrderedRasterDescriptorsWithinTheSameBounds() {
+        val memo = WorksheetVisibleTileMemo()
+        val request = SheetViewport(3, 32.25, 40.125, 1.0, 832, 720)
+        val moved = request.copy(x = 120.5, y = 115.75, width = 848, height = 736)
+        val first = memo.plan(request, 5000.0, 5000.0, 1.0, 0.0)
+        assertEquals(listOf(0L to 0L, 1L to 0L, 0L to 1L, 1L to 1L),
+            first.map { it.key.gridX to it.key.gridY })
+        assertSame(first, memo.plan(moved, 5000.0, 5000.0, -1.0, 2.0))
+        assertEquals(planWorksheetTiles(moved, 5000.0, 5000.0).visible, first)
+    }
+
+    @Test fun memoMissesAtExactRasterEdgesAndKeepsOnlyTheMostRecentGrid() {
+        val memo = WorksheetVisibleTileMemo()
+        val scale = 73.0 / 997.0
+        val origin = WORKSHEET_TILE_EDGE / scale
+        val request = SheetViewport(0, origin, origin, scale, WORKSHEET_TILE_EDGE, WORKSHEET_TILE_EDGE)
+        fun plan(view: SheetViewport) = memo.plan(view, 100000.0, 100000.0, 0.0, 0.0)
+
+        val aligned = plan(request)
+        assertEquals(listOf(WorksheetTileKey(0, scale, 1, 1)), aligned.map { it.key })
+        val justBefore = plan(request.copy(x = Math.nextDown(origin)))
+        assertEquals(listOf(WorksheetTileKey(0, scale, 0, 1), WorksheetTileKey(0, scale, 1, 1)),
+            justBefore.map { it.key })
+        val returned = plan(request)
+        assertEquals(aligned, returned)
+        assertNotSame(aligned, returned)
+
+        // The right boundary crosses exactly 1024 raster pixels while the left tile is unchanged.
+        val wider = plan(request.copy(width = request.width + 1))
+        assertEquals(listOf(WorksheetTileKey(0, scale, 1, 1), WorksheetTileKey(0, scale, 2, 1)),
+            wider.map { it.key })
+    }
+
+    @Test fun memoRejectsChangedClippingSheetAndExactScaleEvenInsideOneTile() {
+        val memo = WorksheetVisibleTileMemo()
+        val request = SheetViewport(0, 650.0, 550.0, 1.0, 128, 128)
+        fun plan(view: SheetViewport = request, width: Double = 700.25, height: Double = 600.5) =
+            memo.plan(view, width, height, 0.0, 0.0)
+
+        val corner = plan()
+        assertEquals(SheetViewport(0, 512.0, 512.0, 1.0, 189, 89), corner.single().viewport)
+        assertSame(corner, plan(width = 700.5, height = 600.75))
+        val expanded = plan(width = 701.25, height = 601.5)
+        assertEquals(corner.single().key, expanded.single().key)
+        assertEquals(corner.single().viewport.copy(width = 190, height = 90), expanded.single().viewport)
+        assertNotSame(corner, expanded)
+        val otherSheet = plan(request.copy(sheet = 1), 701.25, 601.5)
+        assertEquals(expanded.single().key.copy(sheet = 1), otherSheet.single().key)
+        assertNotSame(expanded, otherSheet)
+        val nextScale = Math.nextUp(1.0)
+        val zoomed = request.copy(sheet = 1, scale = nextScale)
+        val otherScale = plan(zoomed, 701.25, 601.5)
+        assertEquals(otherSheet.single().key.copy(scale = nextScale), otherScale.single().key)
+        assertEquals(planWorksheetTiles(zoomed, 701.25, 601.5).visible, otherScale)
+        assertNotSame(otherSheet, otherScale)
+    }
+
+    @Test fun memoRevalidatesHitsAndClearsAfterEmptyDemandOrOwnerReset() {
+        val memo = WorksheetVisibleTileMemo()
+        val request = SheetViewport(0, 0.0, 0.0, 1.0, 256, 256)
+        fun plan(view: SheetViewport = request) = memo.plan(view, 2048.0, 2048.0, 0.0, 0.0)
+
+        val initial = plan()
+        assertThrows(IllegalArgumentException::class.java) {
+            memo.plan(request, 2048.0, 2048.0, Double.NaN, 0.0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            plan(request.copy(width = 0))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            memo.plan(request, 2048.0, Double.POSITIVE_INFINITY, 0.0, 0.0)
+        }
+        assertSame(initial, plan())
+        assertTrue(plan(request.copy(x = 2048.0)).isEmpty())
+        val afterEmpty = plan()
+        assertEquals(initial, afterEmpty)
+        assertNotSame(initial, afterEmpty)
+        memo.clear()
+        val afterReset = plan()
+        assertEquals(afterEmpty, afterReset)
+        assertNotSame(afterEmpty, afterReset)
+    }
+
     @Test fun fringeOnlyKeepsAlignedRingOrderAndChargesOnlyUncachedSlots() {
         val geometry = SheetGeometry(SheetInfo(0, "Sheet", 100, 100, 100, 100, 4096.0, 4096.0))
         val request = SheetViewport(0, 512.0, 512.0, 1.0, 1024, 1024)

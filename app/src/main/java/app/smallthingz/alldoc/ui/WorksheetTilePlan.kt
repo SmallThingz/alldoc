@@ -85,11 +85,49 @@ internal fun planWorksheetTiles(
     return WorksheetTilePlan(visible, fringe)
 }
 
-private fun worksheetRing(request: SheetViewport, sheetWidth: Double, sheetHeight: Double,
-    dx: Double, dy: Double, fringeByteAllowance: Long, cachedKeys: Set<WorksheetTileKey>,
-    visible: MutableList<WorksheetTile>?): List<WorksheetTile> {
-    validateWorksheetTilePlan(request, sheetWidth, sheetHeight, dx, dy, fringeByteAllowance)
-    if (visible == null && fringeByteAllowance < WORKSHEET_TILE_BYTES) return emptyList()
+/** A single visible grid for unfrozen demand. Stores raster descriptors only. */
+internal class WorksheetVisibleTileMemo {
+    private data class Entry(val grid: WorksheetTileGrid, val tiles: List<WorksheetTile>)
+    private var entry: Entry? = null
+
+    fun plan(request: SheetViewport, sheetWidth: Double, sheetHeight: Double,
+        dx: Double, dy: Double): List<WorksheetTile> {
+        validateWorksheetTilePlan(request, sheetWidth, sheetHeight, dx, dy, fringeByteAllowance = 0L)
+        val grid = worksheetTileGrid(request, sheetWidth, sheetHeight)
+        if (grid == null) {
+            clear()
+            return emptyList()
+        }
+        val previous = entry
+        if (previous != null && previous.grid == grid) return previous.tiles
+        val tiles = buildList { grid.appendVisibleTo(this) }
+        entry = Entry(grid, tiles)
+        return tiles
+    }
+
+    fun clear() { entry = null }
+}
+
+private data class WorksheetTileGrid(
+    val sheet: Int, val scale: Double, val sheetRight: Long, val sheetBottom: Long,
+    val firstX: Long, val firstY: Long, val lastX: Long, val lastY: Long,
+) {
+    fun key(x: Long, y: Long) = WorksheetTileKey(sheet, scale, x, y)
+
+    fun tile(key: WorksheetTileKey): WorksheetTile {
+        val px = key.gridX * WORKSHEET_TILE_EDGE
+        val py = key.gridY * WORKSHEET_TILE_EDGE
+        val width = minOf(WORKSHEET_TILE_EDGE.toLong(), sheetRight - px).toInt()
+        val height = minOf(WORKSHEET_TILE_EDGE.toLong(), sheetBottom - py).toInt()
+        return WorksheetTile(key, px, py, SheetViewport(sheet, px / scale, py / scale, scale, width, height).checked())
+    }
+
+    fun appendVisibleTo(visible: MutableList<WorksheetTile>) {
+        for (y in firstY..lastY) for (x in firstX..lastX) visible.add(tile(key(x, y)))
+    }
+}
+
+private fun worksheetTileGrid(request: SheetViewport, sheetWidth: Double, sheetHeight: Double): WorksheetTileGrid? {
     val scale = request.scale
     val sheetRight = ceil(sheetWidth * scale).toLong()
     val sheetBottom = ceil(sheetHeight * scale).toLong()
@@ -97,29 +135,27 @@ private fun worksheetRing(request: SheetViewport, sheetWidth: Double, sheetHeigh
     val top = worksheetAlignedPixel(request.y, scale) ?: request.y * scale
     val right = minOf(left + request.width, sheetWidth * scale)
     val bottom = minOf(top + request.height, sheetHeight * scale)
-    if (left >= right || top >= bottom) return emptyList()
+    if (left >= right || top >= bottom) return null
 
-    val firstX = floor(left / WORKSHEET_TILE_EDGE).toLong()
-    val firstY = floor(top / WORKSHEET_TILE_EDGE).toLong()
-    val lastX = ceil(right / WORKSHEET_TILE_EDGE).toLong() - 1
-    val lastY = ceil(bottom / WORKSHEET_TILE_EDGE).toLong() - 1
-    val maxX = (sheetRight - 1) / WORKSHEET_TILE_EDGE
-    val maxY = (sheetBottom - 1) / WORKSHEET_TILE_EDGE
+    return WorksheetTileGrid(request.sheet, scale, sheetRight, sheetBottom,
+        floor(left / WORKSHEET_TILE_EDGE).toLong(), floor(top / WORKSHEET_TILE_EDGE).toLong(),
+        ceil(right / WORKSHEET_TILE_EDGE).toLong() - 1, ceil(bottom / WORKSHEET_TILE_EDGE).toLong() - 1)
+}
 
-    fun key(x: Long, y: Long) = WorksheetTileKey(request.sheet, scale, x, y)
+private fun worksheetRing(request: SheetViewport, sheetWidth: Double, sheetHeight: Double,
+    dx: Double, dy: Double, fringeByteAllowance: Long, cachedKeys: Set<WorksheetTileKey>,
+    visible: MutableList<WorksheetTile>?): List<WorksheetTile> {
+    validateWorksheetTilePlan(request, sheetWidth, sheetHeight, dx, dy, fringeByteAllowance)
+    if (visible == null && fringeByteAllowance < WORKSHEET_TILE_BYTES) return emptyList()
+    val grid = worksheetTileGrid(request, sheetWidth, sheetHeight) ?: return emptyList()
+    val firstX = grid.firstX
+    val firstY = grid.firstY
+    val lastX = grid.lastX
+    val lastY = grid.lastY
+    val maxX = (grid.sheetRight - 1) / WORKSHEET_TILE_EDGE
+    val maxY = (grid.sheetBottom - 1) / WORKSHEET_TILE_EDGE
 
-    fun tile(key: WorksheetTileKey): WorksheetTile {
-        val px = key.gridX * WORKSHEET_TILE_EDGE
-        val py = key.gridY * WORKSHEET_TILE_EDGE
-        val width = minOf(WORKSHEET_TILE_EDGE.toLong(), sheetRight - px).toInt()
-        val height = minOf(WORKSHEET_TILE_EDGE.toLong(), sheetBottom - py).toInt()
-        return WorksheetTile(key, px, py,
-            SheetViewport(request.sheet, px / scale, py / scale, scale, width, height).checked())
-    }
-
-    if (visible != null) {
-        for (y in firstY..lastY) for (x in firstX..lastX) visible.add(tile(key(x, y)))
-    }
+    if (visible != null) grid.appendVisibleTo(visible)
     if (fringeByteAllowance < WORKSHEET_TILE_BYTES) return emptyList()
 
     val candidates = ArrayList<Pair<Long, Long>>()
@@ -143,9 +179,9 @@ private fun worksheetRing(request: SheetViewport, sheetWidth: Double, sheetHeigh
     var remaining = fringeByteAllowance
     for ((x, y) in candidates) {
         if (remaining < WORKSHEET_TILE_BYTES) break
-        val candidate = key(x, y)
+        val candidate = grid.key(x, y)
         if (candidate in cachedKeys) continue
-        fringe.add(tile(candidate))
+        fringe.add(grid.tile(candidate))
         remaining -= WORKSHEET_TILE_BYTES
     }
     return fringe

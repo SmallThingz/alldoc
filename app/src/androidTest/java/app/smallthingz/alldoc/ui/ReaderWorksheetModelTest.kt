@@ -188,6 +188,96 @@ class ReaderWorksheetModelTest {
         }
     }
 
+    @Test fun sameGridPanReusesOnlyDescriptorsAndKeepsOrderedCacheTouches() = fixture().use { fixture ->
+        val session = FakeWorkbook()
+        fixture.open(session, fixture.file())
+        val first = SheetViewport(3, 32.0, 0.0, 1.0, 768, 512)
+        val moved = first.copy(x = 80.0)
+        val snapshot = ReaderModel::class.java.getDeclaredMethod("snapshotSheetDemand").apply { isAccessible = true }
+        fixture.act { reader ->
+            reader.setAppearance(ThemeSettings(mode = ReadingMode.ADAPTIVE))
+            ReaderModel::class.java.getDeclaredField("previewSaved").apply { isAccessible = true; setBoolean(reader, true) }
+            reader.requestSheetViewport(first)
+        }
+        fixture.await { assertNull(it.sheetsError); covers(it.sheetFrame, first) && !it.sheetWorkerRunning() }
+        fixture.act { reader ->
+            val oldDemand = requireNotNull(snapshot.invoke(reader))
+            val request = oldDemand.javaClass.getDeclaredField("request").apply { isAccessible = true }
+            val visible = oldDemand.javaClass.getDeclaredField("visible").apply { isAccessible = true }
+            val visibleFor = ReaderModel::class.java.getDeclaredMethod("visibleFor", oldDemand.javaClass,
+                SheetViewport::class.java, ThemeSettings::class.java).apply { isAccessible = true }
+            val appearance = oldDemand.javaClass.getDeclaredField("appearance").apply { isAccessible = true }.get(oldDemand)
+            val frame = requireNotNull(reader.sheetFrame)
+            val calls = session.requests.toList()
+            val cache = reader.sheetCache()
+            val reads = mutableListOf<WorksheetTileKey>()
+            val counted = object : java.util.LinkedHashMap<WorksheetTileKey, SheetRaster>(16, .75f, true) {
+                override fun get(key: WorksheetTileKey): SheetRaster? {
+                    reads.add(key)
+                    return super.get(key)
+                }
+            }
+            cache.entries.reversed().forEach { (key, raster) -> counted[key] = raster }
+            val keys = listOf(WorksheetTileKey(3, 1.0, 0L, 0L), WorksheetTileKey(3, 1.0, 1L, 0L))
+            val cacheField = ReaderModel::class.java.getDeclaredField("sheetTiles").apply { isAccessible = true }
+            cacheField.set(reader, counted)
+            try {
+                assertSame(frame, reader.requestSheetViewport(moved))
+                assertEquals("Frame refresh, missing check and satisfied frame refresh still read every tile",
+                    List(3) { keys }.flatten(), reads)
+                assertEquals(keys, counted.keys.toList())
+                val newDemand = requireNotNull(snapshot.invoke(reader))
+                assertNotSame(oldDemand, newDemand)
+                assertEquals(first, request.get(oldDemand))
+                assertEquals(moved, request.get(newDemand))
+                assertSame(visible.get(oldDemand), visible.get(newDemand))
+                assertNull(visibleFor.invoke(reader, oldDemand, moved, appearance))
+                assertNull("The old demand fails even when checked against its own exact viewport",
+                    visibleFor.invoke(reader, oldDemand, first, appearance))
+                assertSame(visible.get(newDemand), visibleFor.invoke(reader, newDemand, moved, appearance))
+                assertEquals(calls, session.requests.toList())
+                assertFalse(reader.sheetsLoading)
+                assertFalse(reader.sheetWorkerRunning())
+                assertTrue(frame.regions.none { it.bitmap.isRecycled })
+            } finally { cacheField.set(reader, cache) }
+        }
+    }
+
+    @Test fun frozenSnapshotBypassesAndRetiresTheUnfrozenVisibleMemo() = fixture().use { fixture ->
+        fixture.open(FakeWorkbook(frozenRows = 2, frozenColumns = 1), fixture.file())
+        val request = SheetViewport(3, 512.0, 976.0, 1.0, 512, 512)
+        val snapshot = ReaderModel::class.java.getDeclaredMethod("snapshotSheetDemand").apply { isAccessible = true }
+        fun ReaderModel.visibleTiles(): Any {
+            val demand = requireNotNull(snapshot.invoke(this))
+            return requireNotNull(demand.javaClass.getDeclaredField("visible")
+                .apply { isAccessible = true }.get(demand))
+        }
+
+        fixture.act { reader ->
+            reader.toggleFrozenPanes()
+            reader.requestSheetViewport(request, safePaneHeight = 80.0)
+        }
+        fixture.await { assertNull(it.sheetsError); covers(it.sheetFrame, request) && !it.sheetWorkerRunning() }
+        fixture.act { reader ->
+            val ordinary = reader.visibleTiles()
+            val geometry = requireNotNull(reader.sheetGeometry)
+            reader.toggleFrozenPanes()
+            val frozen = reader.visibleTiles()
+            val capped = planFrozenWorksheetTiles(geometry, request, safePaneHeight = 80.0).visible
+            val uncapped = planFrozenWorksheetTiles(geometry, request, safePaneHeight = null).visible
+            assertNotEquals("The safe seam must change this fixture's tile descriptors", uncapped, capped)
+            assertEquals(capped, frozen)
+            assertNotEquals(ordinary, frozen)
+            assertNotSame(frozen, reader.visibleTiles())
+
+            reader.toggleFrozenPanes()
+            val restored = reader.visibleTiles()
+            assertEquals(ordinary, restored)
+            assertNotSame(ordinary, restored)
+            assertSame(restored, reader.visibleTiles())
+        }
+    }
+
     @Test fun frozenFringeRejectsARealSnapshotFromThePreviousZoom() = fixture().use { fixture ->
         val session = FakeWorkbook(frozenRows = 2, frozenColumns = 1)
         fixture.open(session, fixture.file())

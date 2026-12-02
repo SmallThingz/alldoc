@@ -105,13 +105,13 @@ class BoundInputsTests(unittest.TestCase):
     def test_checkout_pair_binds_exact_current_ui_and_replaced_block(self):
         pin, patches = b.load_bound_inputs(self.pin, self.patch)
         path = 'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'
-        self.assertEqual('5c6bcbe09479d49df263f0304d5d2612df97a5ad', pin['base_commit'])
+        self.assertEqual('a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35', pin['base_commit'])
         self.assertEqual('c337da027e385bfa3d42523c822d0a35b3f414a0', pin['upstream_commit'])
-        self.assertEqual(['8a7e887169bda775d6dd4a4765dd69a6b2f7484a'], pin['source_overlay']['actualParents'])
+        self.assertEqual(['5c6bcbe09479d49df263f0304d5d2612df97a5ad'], pin['source_overlay']['actualParents'])
         self.assertEqual(b.BASE_TREE, pin['latest_shared_ui_observation']['tree'])
         self.assertIs(type(b.BUILD_INPUT_COUNT), int)
         self.assertEqual(b.BUILD_INPUT_COUNT, len(pin['files']))
-        self.assertEqual('0d3273359002ddf0f6e85618762f59809b59a3fa', pin['source_tree'])
+        self.assertEqual('99c6b85b4ea3ce394ef4ab63fd46c21aa2560377', pin['source_tree'])
         self.assertEqual('35975569c9482da048695684193076d1c69ec43ac56c1645759af3339e010bae', pin['files'][path])
         self.assertEqual('c337da027e385bfa3d42523c822d0a35b3f414a0', b.BASE)
         self.assertEqual('6dd2072a3d377653e17bdce279c3c39417a46169', b.BASE_TREE)
@@ -134,6 +134,29 @@ class BoundInputsTests(unittest.TestCase):
         self.assertEqual(('6779f0772f6157d03119aaf96519ab4f38ff253d',
                           '3752ca3d9d554f622d607cbda9e1dbd21c83ecae', '100644'),
                          (replacement['old'], replacement['new'], replacement['mode']))
+
+    def test_native_dark_diagnostic_keeps_the_two_reviewed_test_postimages(self):
+        pin, patches = b.load_bound_inputs(self.pin, self.patch)
+        expected = {
+            'src/androidTest/AndroidManifest.xml': (
+                '54d02761391b8c751ebb2f86fe040857cd352847',
+                '77eba24f8ff5fafbfe8f0e4784e1800f6711230ccd700da7d81ae180fddc8506',
+            ),
+            'src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt': (
+                'c1e46f26a9d89e0fd72543aabefeaefe82a9eae5',
+                '3e3ece52f2ca7bc8842f8a64cf67af5850fc951f1515e0a1154e22869b9594d7',
+            ),
+        }
+        by_path = {entry['path']: entry for entry in patches}
+        diagnostic = pin['source_overlay']['uiqaButtonNativeDark']
+        self.assertEqual(set(expected), set(diagnostic['files']))
+        for name, (blob, digest) in expected.items():
+            self.assertEqual(blob, by_path[name]['new'])
+            self.assertEqual(digest, pin['files'][name])
+            self.assertEqual(digest, diagnostic['files'][name]['postimageSha256'])
+        self.assertEqual('local-public-source-patch', pin['bootstrap']['mode'])
+        self.assertEqual(b.PATCH_SHA, pin['bootstrap']['patch_sha256'])
+        self.assertFalse(diagnostic['originalNativeLight']['junitPass'])
 
     def test_equivalent_but_unreviewed_manifest_bytes_are_rejected_first(self):
         with tempfile.TemporaryDirectory(prefix='ui-bootstrap-pin-test-', dir='/dev/shm') as directory:

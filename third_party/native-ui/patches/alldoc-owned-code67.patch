@@ -2982,20 +2982,22 @@ index f01f653c25c2b25bb25d845abd4d0ab78e325006..beef6a3c8536963accee24e19fa577b1
 +    writeInt(crc.value.toInt())
 +}
 diff --git a/src/androidTest/AndroidManifest.xml b/src/androidTest/AndroidManifest.xml
-index 624b44d7fd4d49c983eb1af37000369a22c5d5a2..423fcb845ceac709afbc03634b826eb667ce7f94 100644
+index 624b44d7fd4d49c983eb1af37000369a22c5d5a2..54d02761391b8c751ebb2f86fe040857cd352847 100644
 --- a/src/androidTest/AndroidManifest.xml
 +++ b/src/androidTest/AndroidManifest.xml
-@@ -2,6 +2,8 @@
+@@ -2,6 +2,10 @@
      <application android:supportsRtl="true">
          <activity android:name="smallthingz.ui.components.NativeLargeFontPermissionActivity"
              android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
 +        <activity android:name="smallthingz.ui.components.NativeButtonLightDiagnosticActivity"
 +            android:exported="false" android:theme="@style/NativeDefaultLightHostTheme" />
++        <activity android:name="smallthingz.ui.components.NativeButtonDarkDiagnosticActivity"
++            android:exported="false" android:theme="@style/NativeDefaultAmoledHostTheme" />
          <activity android:name="smallthingz.ui.components.NativeMenuAccessibilityTestActivity"
              android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
          <activity android:name="smallthingz.ui.components.dropdown.DropdownInteractionHostActivity"
 diff --git a/src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt b/src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt
-index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d6b0f3cfb 100644
+index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..c1e46f26a9d89e0fd72543aabefeaefe82a9eae5 100644
 --- a/src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt
 +++ b/src/androidTest/java/smallthingz/ui/components/NativeButtonWindowRecipeIntegrationTest.kt
 @@ -1,29 +1,57 @@
@@ -3056,7 +3058,7 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d
  import java.util.concurrent.CountDownLatch
  import java.util.concurrent.TimeUnit
  import kotlin.math.roundToInt
-@@ -210,6 +238,440 @@ class NativeButtonWindowRecipeIntegrationTest {
+@@ -210,6 +238,453 @@ class NativeButtonWindowRecipeIntegrationTest {
          }
      }
  
@@ -3089,9 +3091,16 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d
 +                if (NoiseTexture.shader(NoiseDrawable.SEED_BACKGROUND) != null) shaderReady.countDown()
 +            }
 +        }
-+        val controlledTheme = when (InstrumentationRegistry.getArguments().getString("button_rtl_theme")) {
-+            null -> false
-+            "native-light" -> { require(rasterDirectory != null); true }
++        val activityClass = when (InstrumentationRegistry.getArguments().getString("button_rtl_theme")) {
++            null -> NativeMenuAccessibilityTestActivity::class.java
++            "native-light" -> {
++                require(rasterDirectory != null)
++                NativeButtonLightDiagnosticActivity::class.java
++            }
++            "native-dark" -> {
++                require(rasterDirectory != null)
++                NativeButtonDarkDiagnosticActivity::class.java
++            }
 +            else -> error("Unknown RTL fixture theme")
 +        }
 +        val buttons = mutableListOf<NativeMaterialButtonView>()
@@ -3171,8 +3180,6 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d
 +        }
 +        try {
 +            assertTrue("Shared foreground shader must finish before the baseline", shaderReady.await(5, TimeUnit.SECONDS))
-+            val activityClass = if (controlledTheme) NativeButtonLightDiagnosticActivity::class.java
-+                else NativeMenuAccessibilityTestActivity::class.java
 +            withWindow(retireFreshTask = true, activityClass = activityClass, afterFirstCommit = { activity ->
 +                fun capturePair(): List<Bitmap> = buttons.map { button ->
 +                    copyRtlWindowButton(activity, button).also(images::add)
@@ -3302,6 +3309,14 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d
 +                        file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
 +                    }
 +                    File(directory, "baseline.json").also { check(it.createNewFile()) }.writeText(metadata.toString(2))
++                    if (activityClass == NativeButtonDarkDiagnosticActivity::class.java) {
++                        assertEquals("The diagnostic must use the native dark Window theme",
++                            0, metadata.getJSONObject("themeIsLight").getInt("data"))
++                        assertEquals("Owned Window must preserve the black probe", Color.BLACK, evidence.getInt("tagBlackArgb"))
++                        assertEquals("Owned Window must preserve the white probe", Color.WHITE, evidence.getInt("tagWhiteArgb"))
++                        assertEquals("Owned Window must preserve uncovered host magenta",
++                            Color.MAGENTA, evidence.getInt("hostReferenceArgb"))
++                    }
 +                    evidence
 +                }
 +                baseline.zip(stable).forEach { (first, second) ->
@@ -3497,7 +3512,7 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d
      private fun glyphColor(glyph: ColorDrawable): Int {
          val bounds = glyph.bounds
          val bitmap = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888)
-@@ -221,19 +683,114 @@ class NativeButtonWindowRecipeIntegrationTest {
+@@ -221,19 +696,114 @@ class NativeButtonWindowRecipeIntegrationTest {
          }
      }
  
@@ -3614,7 +3629,7 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d
                  val listener = object : ViewTreeObserver.OnPreDrawListener {
                      override fun onPreDraw(): Boolean {
                          if (mountedObserver.isAlive) mountedObserver.removeOnPreDrawListener(this)
-@@ -247,18 +804,63 @@ class NativeButtonWindowRecipeIntegrationTest {
+@@ -247,18 +817,66 @@ class NativeButtonWindowRecipeIntegrationTest {
              // Queue idleness alone can precede the mounted window's first layout traversal.
              assertTrue("Mounted controls must reach pre-draw", firstPreDraw.await(5, TimeUnit.SECONDS))
              instrumentation.waitForIdleSync()
@@ -3681,6 +3696,9 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d
 +
 +/** Fresh controlled window for this selector only; its theme is set before decor creation. */
 +class NativeButtonLightDiagnosticActivity : Activity()
++
++/** Isolated dark host for the same physical button diagnostic. */
++class NativeButtonDarkDiagnosticActivity : Activity()
 diff --git a/src/androidTest/java/smallthingz/ui/components/NativeCompactFieldIntegrationTest.kt b/src/androidTest/java/smallthingz/ui/components/NativeCompactFieldIntegrationTest.kt
 index b73e67f9198c210a68c7fe4fb77007b05692c1bc..1d7da3f3a9ba6cfcef879dc91a5f6865ddd61d09 100644
 --- a/src/androidTest/java/smallthingz/ui/components/NativeCompactFieldIntegrationTest.kt

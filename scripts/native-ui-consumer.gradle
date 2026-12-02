@@ -49,7 +49,7 @@ library.pluginManager.withPlugin('com.android.library') {
         }
         // Reviewed file-level closure for the unchanged pinned UI source snapshot.
         // Keep whole files: aliases, overloads and top-level functions stay together.
-        if (gradle.ext.alldocNativeUiBaseCommit != '5c6bcbe09479d49df263f0304d5d2612df97a5ad') {
+        if (gradle.ext.alldocNativeUiBaseCommit != 'a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35') {
             throw new GradleException('Review the Reverb source closure for this UI snapshot.')
         }
         def reverbRoot = library.file('applications/reverb/src/main/kotlin').canonicalFile

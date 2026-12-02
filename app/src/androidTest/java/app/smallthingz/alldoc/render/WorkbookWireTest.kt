@@ -379,7 +379,7 @@ class WorkbookWireTest {
     private fun nativePlatformFontIdentity(): JSONObject {
         // Same nonrecursive roots, entry/file bounds and canonical-parent filter as office-fonts.
         val roots = listOf("/system/fonts", "/product/fonts", "/system_ext/fonts", "/vendor/fonts").mapNotNull {
-            try { File(android.system.Os.realpath(it)) } catch (_: android.system.ErrnoException) { null }
+            try { File(it).toPath().toRealPath().toFile() } catch (_: IOException) { null }
         }
         val files = sortedMapOf<String, File>()
         var examined = 0
@@ -392,8 +392,8 @@ class WorkbookWireTest {
             if (entries.size > 512 - examined) break
             examined += entries.size
             for (entry in entries) {
-                val file = try { File(android.system.Os.realpath(entry.path)) }
-                    catch (_: android.system.ErrnoException) { continue }
+                val file = try { entry.toPath().toRealPath().toFile() }
+                    catch (_: IOException) { continue }
                 if (file.parentFile !in roots || file.extension.lowercase(java.util.Locale.ROOT) !in
                     listOf("ttf", "otf", "ttc", "otc")) continue
                 if (file.isFile && file.length() in 1..(32L * 1024 * 1024)) files[file.path] = file

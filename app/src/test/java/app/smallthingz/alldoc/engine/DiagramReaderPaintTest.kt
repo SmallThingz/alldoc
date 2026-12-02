@@ -142,6 +142,38 @@ class DiagramReaderPaintTest {
         assertTrue(painted.contains("flood-color=\"#000000\"")) // Accounted inert definitions remain untouched.
     }
 
+    @Test fun mermaidCapturedSvgMayRepeatOnlyTheInheritedNamespace() {
+        val original = flow()
+        val nested = "<svg xmlns=\"http://www.w3.org/2000/svg\""
+        assertEquals("Pinned captured labels contain three nested SVG viewports", 3,
+            Regex(Regex.escape(nested)).findAll(original).count())
+        val input = bytes(original); val before = input.copyOf()
+        val result = requireNotNull(DiagramReaderPaint.apply(input, plan(original, "mermaid"), request, "mermaid") {})
+        val painted = result.bytes.toString(Charsets.UTF_8)
+        assertEquals(3, Regex(Regex.escape(nested)).findAll(painted).count())
+        assertArrayEquals("Namespace acceptance never edits the original SVG", before, input)
+        assertNotEquals("Positive case must apply actual paint", original, painted)
+    }
+
+    @Test fun mermaidChangedOrAdditionalNestedNamespacesStillDeclineWholeResult() {
+        val original = flow()
+        val nested = "<svg xmlns=\"http://www.w3.org/2000/svg\""
+        for (replacement in listOf(
+            "<svg xmlns=\"\"",
+            "<svg xmlns=\"urn:authored:other\"",
+            "<svg xmlns=\"https://www.w3.org/2000/svg\"",
+            "<svg xmlns:paint=\"http://www.w3.org/2000/svg\"",
+            "$nested xmlns:xlink=\"http://www.w3.org/1999/xlink\"")) {
+            val changed = original.replaceFirst(nested, replacement)
+            assertNotEquals(original, changed)
+            // Fresh matching plan hash: rejection must be namespace-specific, not a stale digest.
+            assertNull(apply(changed, plan(changed, "mermaid"), "mermaid"))
+        }
+        val nonSvg = original.replaceFirst("<g class=\"root\"", "<g xmlns=\"http://www.w3.org/2000/svg\" class=\"root\"")
+        assertNotEquals(original, nonSvg)
+        assertNull(apply(nonSvg, plan(nonSvg, "mermaid"), "mermaid"))
+    }
+
     @Test fun mermaidUnknownCssImagesMathAndUnaccountedPaintCannotPartiallyApply() {
         val original = flow()
         for (changed in listOf(original.replace("<style>", "<style>/* changed */"),

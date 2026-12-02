@@ -158,9 +158,11 @@ internal object DiagramReaderPaint {
             if (!empty) stack += nodes.lastIndex
         }
         need(stack.isEmpty() && nodes.isNotEmpty() && nodes[0].name == "svg" && nodes[0].attr("xmlns") == SVG_NS)
-        // Namespace rebinding would change the vocabulary interpreted below.
+        // Captured Mermaid labels nest SVG viewports that repeat the inherited SVG namespace.
+        // That exact declaration changes no vocabulary; other rebinding remains unsupported.
         for ((i, node) in nodes.withIndex()) for ((key, value) in node.attrs) if (key.startsWith("xmlns")) {
-            need(i == 0 && (key == "xmlns" && value.value == SVG_NS || key == "xmlns:xlink" && value.value == "http://www.w3.org/1999/xlink"))
+            need(key == "xmlns" && node.name == "svg" && value.value == SVG_NS ||
+                i == 0 && key == "xmlns:xlink" && value.value == "http://www.w3.org/1999/xlink")
         }
         return nodes
     }

@@ -59,14 +59,9 @@ class ReaderWholeTextFindTest {
                 ui.awaitReady()
                 ui.openFind()
                 ui.setQuery("wholefindNeedle")
-                ui.await("Complete Find did not count all three separated occurrences") { ui.count("1 / 3") }
-                ui.assertBoundedPages()
+                ui.assertBoundedPages(count = "1 / 3")
                 ui.click("Previous match")
-                ui.await("Previous did not wrap to the original file's final match") {
-                    ui.count("3 / 3") && ui.accessiblePageText().any { "TAIL_END" in it }
-                }
-                fixture.act { assertTrue("Tail Find must move beyond the first page", it.page > 0) }
-                ui.assertBoundedPages()
+                ui.assertBoundedPages(count = "3 / 3", marker = "TAIL_END", pastFirstPage = true)
                 assertTrue(ui.highlighted())
                 ui.click("Close search")
                 ui.await("Closing tail Find did not retain the page reader") { !ui.hasQueryField() }
@@ -80,15 +75,10 @@ class ReaderWholeTextFindTest {
                 ui.setQuery("wholefindNeedle")
                 ui.await("Reopened Find did not restore all three matches") { ui.count("1 / 3") }
                 ui.click("Previous match")
-                ui.await("Reopened Find did not return to the original tail") {
-                    ui.count("3 / 3") && ui.accessiblePageText().any { "TAIL_END" in it }
-                }
+                ui.assertBoundedPages(count = "3 / 3", marker = "TAIL_END", pastFirstPage = true)
                 assertTrue(ui.highlighted())
                 ui.click("Next match")
-                ui.await("Next did not wrap back to the first occurrence") {
-                    ui.count("1 / 3") && ui.accessiblePageText().any { "HEAD wholefindNeedle" in it }
-                }
-                ui.assertBoundedPages()
+                ui.assertBoundedPages(count = "1 / 3", marker = "HEAD wholefindNeedle")
                 ui.click("Close search")
                 ui.await("Closing Find did not retain the page reader") { !ui.hasQueryField() }
                 fixture.act {
@@ -269,11 +259,6 @@ class ReaderWholeTextFindTest {
             val field = visible(route.view).filterIsInstance<EditText>().first { it.contentDescription == fieldLabel }
             field.setText(value)
         }
-        fun accessiblePageText(): List<String> = inspect { views -> views.mapNotNull { view ->
-            val description = view.contentDescription?.toString() ?: return@mapNotNull null
-            if (!description.startsWith("Page ") || '\n' !in description) return@mapNotNull null
-            description.substringAfter('\n').takeUnless { it == "Page text unavailable" }
-        } }
         fun copyTailRange(source: File, sourceHash: String, sourceBytes: Long, expected: String) {
             val reader = fixture.reader
             lateinit var pages: NativeReaderPages
@@ -491,22 +476,57 @@ class ReaderWholeTextFindTest {
                 throw failure
             }
         }
-        fun assertBoundedPages() {
-            await("Visible source page did not publish accessibility text") { accessiblePageText().isNotEmpty() }
-            fixture.act {
-                assertTrue(it.info?.windowedText == true)
-                assertFalse(it.textMode)
-                assertNull("Reader must not receive a whole-file paragraph", it.text)
-                assertTrue("Page selection/accessibility cache must remain bounded", it.pageText.size <= 3)
-                assertTrue(it.pageText.values.all { page -> page.text.length <= 2_048 })
+        fun assertBoundedPages(count: String? = null, marker: String? = null, pastFirstPage: Boolean = false) {
+            val find = if (count == null) "" else " at $count" + (marker?.let { " containing $it" } ?: "")
+            await("Visible source page did not publish accessibility text$find") {
+                inspect { views ->
+                    if (count != null && views.none { it is TextView && it.text.toString() == count }) return@inspect false
+                    val reader = fixture.reader
+                    val pages = views.filterIsInstance<NativeReaderPages>().singleOrNull() ?: return@inspect false
+                    if (nativeTestBounds(pages) == null || pages.hasPendingAdapterUpdates() || pages.isLayoutRequested) {
+                        return@inspect false
+                    }
+                    var hasCurrentExcerpt = false
+                    val accessible = (0 until pages.childCount).mapNotNull { child ->
+                        val row = pages.getChildAt(child)
+                        val index = pages.getChildAdapterPosition(row)
+                        if (index == RecyclerView.NO_POSITION || row !in views || nativeTestBounds(row) == null) {
+                            return@mapNotNull null
+                        }
+                        val prefix = "Page ${index + 1}\n"
+                        val description = nativeTestDescription(row) ?: return@mapNotNull null
+                        if (!description.startsWith(prefix)) return@mapNotNull null
+                        val body = description.removePrefix(prefix)
+                        if (body == "Page text unavailable") return@mapNotNull null
+                        val cache = reader.pageText[index]
+                        val bitmap = reader.pageImages[index]?.bitmap
+                        if (cache?.complete == true && bitmap != null && !bitmap.isRecycled &&
+                            pages.displayedPageBitmap(index) === bitmap &&
+                            body.substringAfter('\n', "").isNotBlank() &&
+                            (marker == null || (marker in body && marker in cache.text))) {
+                            hasCurrentExcerpt = true
+                        }
+                        // Keep the qualification line in the original 2,048-character cap.
+                        body
+                    }
+                    if (!hasCurrentExcerpt) return@inspect false
+
+                    // Read the visible node, its reader and the Find state in one main-thread turn.
+                    if (pastFirstPage) assertTrue("Tail Find must move beyond the first page", reader.page > 0)
+                    assertTrue(reader.info?.windowedText == true)
+                    assertFalse(reader.textMode)
+                    assertNull("Reader must not receive a whole-file paragraph", reader.text)
+                    assertTrue("Page selection/accessibility cache must remain bounded", reader.pageText.size <= 3)
+                    assertTrue(reader.pageText.values.all { page -> page.text.length <= 2_048 })
+                    assertEquals("Document pages", nativeTestDescription(pages))
+                    assertTrue("Rendered source pages need readable accessibility text", accessible.isNotEmpty())
+                    assertTrue("A page accessibility node cannot contain the entire source", accessible.all { it.length <= 2_048 })
+                    assertFalse(views.any {
+                        it.contentDescription == "Find in text" || it is TextView && it.text.toString() == "Find in text"
+                    })
+                    true
+                }
             }
-            var pagesLabel = false
-            scenario.onActivity { pagesLabel = visible(route.view).any { it.createAccessibilityNodeInfo().contentDescription == "Document pages" } }
-            assertTrue(pagesLabel)
-            val accessible = accessiblePageText()
-            assertTrue("Rendered source pages need readable accessibility text", accessible.isNotEmpty())
-            assertTrue("A page accessibility node cannot contain the entire source", accessible.all { it.length <= 2_048 })
-            assertFalse(hasLabel("Find in text"))
         }
         fun await(message: String, condition: () -> Boolean) {
             val deadline = SystemClock.uptimeMillis() + 10_000

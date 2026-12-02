@@ -251,8 +251,8 @@ internal fun nativePageEndpointOffset(source: PageText, from: Int, until: Int,
     var untilKnown = false
     var next = if (earlier) -1 else Int.MAX_VALUE
     var covered = current
-    var firstRemaining = Int.MAX_VALUE
-    var lastRemaining = Int.MIN_VALUE
+    var firstMeasured = source.text.length
+    var lastMeasured = 0
     fun consider(edge: Int) {
         if (source.graphemes.floor(edge) != edge || source.graphemes.ceiling(edge) != edge) return
         if (edge == from) fromKnown = true
@@ -260,11 +260,11 @@ internal fun nativePageEndpointOffset(source: PageText, from: Int, until: Int,
         if (earlier && edge < current && edge > next ||
             !earlier && edge > current && edge < next) next = edge
     }
-    // One pass in producer order, independent of visual/RTL order; no edge list or sorting.
-    for (box in source.selectionBoxes) {
-        if (box.start < until) lastRemaining = maxOf(lastRemaining, box.end)
-        if (box.end > from) firstRemaining = minOf(firstRemaining, box.start)
+    // Scan measured spans in logical offsets, independent of their visual/RTL order.
+    for (box in source.measuredSelectionBoxes) {
         if (box.approximateCaret) continue
+        firstMeasured = minOf(firstMeasured, box.start)
+        lastMeasured = maxOf(lastMeasured, box.end)
         consider(box.start)
         consider(box.end)
         if (box.start <= current && box.end >= current) {
@@ -272,17 +272,19 @@ internal fun nativePageEndpointOffset(source: PageText, from: Int, until: Int,
         }
     }
     if (next == -1 || next == Int.MAX_VALUE) return null
-    val boundary = next
-    if (!fromKnown || !untilKnown) return null
-    if (handle == NativeReaderSelectionHandle.Start) {
-        if (boundary >= until || lastRemaining <= boundary) return null
-    } else if (boundary <= from || firstRemaining >= boundary) return null
+    // Select All can retain unpainted whitespace at either exact page edge.
+    if (!fromKnown && (from != 0 || (from until firstMeasured).any { !source.text[it].isWhitespace() })) return null
+    if (!untilKnown && (until != source.text.length ||
+            (lastMeasured until until).any { !source.text[it].isWhitespace() })) return null
+    val nextFrom = if (handle == NativeReaderSelectionHandle.Start) next else from
+    val nextUntil = if (handle == NativeReaderSelectionHandle.End) next else until
+    if (nextFrom >= nextUntil || source.selectionBoxes.none { it.start < nextUntil && it.end > nextFrom }) return null
     // Consecutive measured edges can have unpainted whitespace between them. Never cross
     // unmeasured non-whitespace (including excluded approximate-only ligature geometry).
-    val gapFrom = if (earlier) boundary else minOf(covered, boundary)
-    val gapUntil = if (earlier) maxOf(covered, boundary) else boundary
+    val gapFrom = if (earlier) next else minOf(covered, next)
+    val gapUntil = if (earlier) maxOf(covered, next) else next
     for (index in gapFrom until gapUntil) if (!source.text[index].isWhitespace()) return null
-    return boundary
+    return next
 }
 
 /** Reuse the existing text/math copy and highlight path, retaining the opposite endpoint exactly. */
@@ -292,9 +294,9 @@ internal fun nativePageEndpointSelection(selected: NativeReaderPageSelection,
     val source = selected.cachedPage ?: return null
     val next = nativePageEndpointOffset(source, selected.startOffset, selected.endOffset, handle, earlier) ?: return null
     val movingStart = handle == NativeReaderSelectionHandle.Start
-    val edge = source.selectionBoxes.firstOrNull { !it.approximateCaret &&
+    val edge = source.measuredSelectionBoxes.firstOrNull { !it.approximateCaret &&
         (if (movingStart) it.start == next else it.end == next) }
-        ?: source.selectionBoxes.firstOrNull { !it.approximateCaret && (it.start == next || it.end == next) }
+        ?: source.measuredSelectionBoxes.firstOrNull { !it.approximateCaret && (it.start == next || it.end == next) }
         ?: return null
     val rtl = source.isRtl(edge)
     val anchor = PointF(if ((edge.start == next) != rtl) edge.left else edge.right, edge.bottom)
@@ -302,10 +304,12 @@ internal fun nativePageEndpointSelection(selected: NativeReaderPageSelection,
     // Retain that actual boundary anchor rather than borrowing the first highlighted box.
     return if (movingStart) {
         nativeCachedSelection(selected.page, source, next, selected.endOffset)?.copy(
-            start = anchor, startRtl = rtl, end = selected.end, endRtl = selected.endRtl)
+            start = anchor, startRtl = rtl, startQueryY = anchor.y,
+            end = selected.end, endRtl = selected.endRtl, endQueryY = selected.endQueryY)
     } else {
         nativeCachedSelection(selected.page, source, selected.startOffset, next)?.copy(
-            start = selected.start, startRtl = selected.startRtl, end = anchor, endRtl = rtl)
+            start = selected.start, startRtl = selected.startRtl, startQueryY = selected.startQueryY,
+            end = anchor, endRtl = rtl, endQueryY = anchor.y)
     }?.takeIf { it.text.isNotEmpty() }
 }
 

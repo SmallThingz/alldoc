@@ -116,7 +116,14 @@ data class PageText(val text: String, val boxes: List<TextBox>, val complete: Bo
     internal val graphemes = TextGraphemes(text)
 
     /** Fine handles/highlights use whole extended graphemes; unsupported fine spans stay coarse. */
-    internal val selectionBoxes: List<TextBox> = if (glyphs.isEmpty()) boxes else run {
+    internal val selectionBoxes: List<TextBox> get() = selectionGeometry.display
+
+    /** Measured edges are available for endpoint actions, including a ligature's outer edges. */
+    internal val measuredSelectionBoxes: List<TextBox> get() = selectionGeometry.measured
+
+    private data class SelectionGeometry(val display: List<TextBox>, val measured: List<TextBox>)
+
+    private val selectionGeometry = if (glyphs.isEmpty()) SelectionGeometry(boxes, boxes) else run {
         val merged = LinkedHashMap<Pair<Int, Int>, TextBox>()
         for (glyph in glyphs) {
             val start = graphemes.floor(glyph.start)
@@ -127,8 +134,10 @@ data class PageText(val text: String, val boxes: List<TextBox>, val complete: Bo
             else previous.copy(left = minOf(previous.left, glyph.left), top = minOf(previous.top, glyph.top),
                 right = maxOf(previous.right, glyph.right), bottom = maxOf(previous.bottom, glyph.bottom))
         }
-        val measured = merged.values.sortedWith(compareBy<TextBox>({ it.start }, { it.end }))
+        val logicalOrder = compareBy<TextBox>({ it.start }, { it.end })
+        val measured = merged.values.sortedWith(logicalOrder)
         val fine = ArrayList<TextBox>(measured.size)
+        val ligatures = ArrayList<TextBox>()
         var cluster = 0
         while (cluster < measured.size) {
             val first = measured[cluster]
@@ -140,6 +149,9 @@ data class PageText(val text: String, val boxes: List<TextBox>, val complete: Bo
                 end++
             }
             val count = end - cluster
+            if (count > 1 && (cluster until end).none { measured[it].approximateCaret }) {
+                ligatures.add(first.copy(end = measured[end - 1].end))
+            }
             for (index in cluster until end) {
                 val part = measured[index]
                 if (count == 1) fine.add(part) else {
@@ -169,14 +181,18 @@ data class PageText(val text: String, val boxes: List<TextBox>, val complete: Bo
         }
         // A bounded producer may stop inside a word. Keep that whole word coarse, without
         // publishing a misleading partial fine range. Fine spaces retain their measured advances.
-        var coarse = 0
-        val result = ArrayList<TextBox>(fine.size + fallback.size)
-        for (part in fine) {
-            while (coarse < fallback.size && fallback[coarse].end <= part.start) coarse++
-            if (coarse == fallback.size || fallback[coarse].start >= part.end) result.add(part)
+        fun outsideFallback(parts: List<TextBox>): List<TextBox> {
+            if (fallback.isEmpty()) return parts
+            var coarse = 0
+            return parts.filter { part ->
+                while (coarse < fallback.size && fallback[coarse].end <= part.start) coarse++
+                coarse == fallback.size || fallback[coarse].start >= part.end
+            }
         }
-        result.addAll(fallback)
-        result.sortedWith(compareBy<TextBox>({ it.start }, { it.end }))
+        val display = (outsideFallback(fine) + fallback).sortedWith(logicalOrder)
+        val endpoints = if (ligatures.isEmpty()) display else
+            (display.filterNot { it.approximateCaret } + outsideFallback(ligatures)).sortedWith(logicalOrder)
+        SelectionGeometry(display, endpoints)
     }
 
     companion object {

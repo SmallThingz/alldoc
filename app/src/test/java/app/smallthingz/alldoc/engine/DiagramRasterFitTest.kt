@@ -58,6 +58,35 @@ class DiagramRasterFitTest {
     @Test fun unstableRoundedRootExtentsDoNotCreateSelectionFit() {
         assertNull(DiagramRasterFit.exactViewBox(100000000f, 25f, 15f, 100f))
         assertEquals(root, DiagramRasterFit.exactViewBox(-40f, 25f, 200f, 100f))
+
+        // Widths 15 and 16 share this endpoint, but the renderer would paint different fits.
+        val ambiguous = DiagramTextViewBox(100000000f, 25f, 16f, 100f)
+        assertNull(DiagramRasterFit.forViewBox(ambiguous, 100000016f, 125f, 100, 100, DiagramAspectFit.MEET))
+    }
+
+    @Test fun fractionalRootUsesTheMeasuredExtentWhenEndpointRoundingIsSubpixel() {
+        val box = DiagramTextViewBox(4f, 4f, 61.2f, 60f)
+        val right = box.minX + box.width
+        assertTrue(right - box.minX != box.width)
+        val fit = requireNotNull(DiagramRasterFit.forViewBox(box, right, 64f, 400, 200, DiagramAspectFit.MEET,
+            alignX = 0f))
+        val fittedWidth = box.width * (200f / box.height) / 400f
+        val whole = requireNotNull(fit.imageBounds(DiagramRect(0f, 0f, 1f, 1f)))
+        assertEquals(fittedWidth, whole.right, 0f)
+        assertEquals(1f, whole.bottom, 0.000001f)
+        assertTrue(fit.conservativeVectorScale(1f) < 1.0)
+        assertNull(DiagramRasterFit.forViewBox(box, Math.nextUp(right), 64f, 400, 200, DiagramAspectFit.MEET))
+    }
+
+    @Test fun endAlignmentRejectsCombinedDisplacementFromTwoRoundedExtents() {
+        val box = DiagramTextViewBox(131072f, 131072f, 127.9921875f, 128.0078125f)
+        val sharedEnd = 131200f
+        assertEquals(sharedEnd, box.minX + box.width, 0f)
+        assertEquals(sharedEnd, box.minY + box.height, 0f)
+        assertEquals(sharedEnd, box.minX + box.height, 0f)
+        assertEquals(sharedEnd, box.minY + box.width, 0f)
+        assertNull(DiagramRasterFit.forViewBox(box, sharedEnd, sharedEnd, 1000, 999,
+            DiagramAspectFit.MEET, alignX = 1f))
     }
 
     @Test fun fullyOutsideAndDegenerateRangesHaveNoHit() {

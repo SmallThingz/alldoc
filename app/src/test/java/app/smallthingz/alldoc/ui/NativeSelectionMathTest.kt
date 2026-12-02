@@ -101,10 +101,12 @@ class NativeSelectionMathTest {
     }
 
     @Test fun copyAcrossBothHeadingsRequiresTheCompleteA1InventoryAndNeverConsultsB() {
-        val input = requireNotNull(javaClass.getResourceAsStream("/mermaid-selection/reader-diagram-aba.md"))
-            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val flow = "```mermaid\nflowchart LR\n    Start --> Review\n    Review --> Done\n```"
+        val input = "## A1 - Flowchart\n\n$flow\n\n## B - Sequence\n\n" +
+            "```mermaid\nsequenceDiagram\n    Alice->>John: Message\n```\n\n## A2 - Repeated flowchart\n\n$flow"
         val markdown = MarkdownDocument.parse(input)
         val diagrams = markdown.diagrams()
+        assertEquals(3, diagrams.size)
         val oldWire = requireNotNull(javaClass.getResourceAsStream("/mermaid-selection/flow-a1-partial.json"))
             .bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()).getJSONObject("textGeometry") }
         val oldPage = requireNotNull(DiagramTextGeometry.read(oldWire).pageText)

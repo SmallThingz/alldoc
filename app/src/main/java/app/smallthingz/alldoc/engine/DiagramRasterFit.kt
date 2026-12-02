@@ -14,17 +14,20 @@ internal data class DiagramRect(val left: Float, val top: Float, val right: Floa
 internal enum class DiagramAspectFit { MEET, SLICE, STRETCH }
 
 internal class DiagramRasterFit private constructor(
-    private val root: DiagramRect,
+    private val root: DiagramTextViewBox,
     private val scaleX: Float,
     private val scaleY: Float,
     private val offsetX: Float,
     private val offsetY: Float,
+    private val relativeExtentUncertainty: Double = 0.0,
 ) {
     /** Map an actual (unnormalized) SVG root coordinate to the raster. Clipping happens at presentation. */
     fun imagePoint(point: DiagramPoint) = DiagramPoint(
-        ((point.x - root.left) / root.width) * scaleX + offsetX,
-        ((point.y - root.top) / root.height) * scaleY + offsetY,
+        ((point.x - root.minX) / root.width) * scaleX + offsetX,
+        ((point.y - root.minY) / root.height) * scaleY + offsetY,
     )
+
+    fun conservativeVectorScale(scale: Float): Double = scale / (1.0 + relativeExtentUncertainty)
 
     /** Map a display hit to the native sidecar's normalized root. Empty letterbox and outside hits miss. */
     fun hit(point: DiagramPoint, image: DiagramRect): DiagramPoint? {
@@ -49,6 +52,27 @@ internal class DiagramRasterFit private constructor(
     }
 
     companion object {
+        /** Keep the measured extents when SVG endpoint rounding has a bounded effect on the fit. */
+        fun forViewBox(root: DiagramTextViewBox, right: Float, bottom: Float, pixelWidth: Int, pixelHeight: Int,
+            fit: DiagramAspectFit, alignX: Float = .5f, alignY: Float = .5f): DiagramRasterFit? {
+            if (fit == DiagramAspectFit.SLICE || !right.isFinite() || !bottom.isFinite() ||
+                right <= root.minX || bottom <= root.minY ||
+                right != root.minX + root.width || bottom != root.minY + root.height) return null
+            val uncertainty = maxOf(endpointUncertainty(root.minX, root.width, right),
+                endpointUncertainty(root.minY, root.height, bottom))
+            // Extent and meet scale can move in the same direction. With relative extent
+            // uncertainty u, the combined displacement is bounded by 2u/(1-u) raster lengths.
+            // Compare the bound with one eighth of a pixel without dividing by 1-u.
+            if (uncertainty * (16.0 * maxOf(pixelWidth, pixelHeight) + 1.0) > 1.0) return null
+            return create(root, pixelWidth, pixelHeight, fit, alignX, alignY, uncertainty)
+        }
+
+        private fun endpointUncertainty(origin: Float, extent: Float, end: Float): Double {
+            if (origin + Math.nextDown(extent) != end && origin + Math.nextUp(extent) != end) return 0.0
+            // Two extents that round to the same endpoint can differ by at most one endpoint ULP.
+            return Math.ulp(end).toDouble() / extent
+        }
+
         /** A rounded endpoint cannot recover an SVG extent which the painter used directly. */
         fun exactViewBox(minX: Float, minY: Float, width: Float, height: Float): DiagramRect? {
             val right = minX + width
@@ -67,13 +91,18 @@ internal class DiagramRasterFit private constructor(
             val x = (fit.scaleX * (measuredWidth / paintedWidth)).toFloat()
             val y = (fit.scaleY * (measuredHeight / paintedHeight)).toFloat()
             if (!x.isFinite() || !y.isFinite() || x <= 0f || y <= 0f) return null
-            return DiagramRasterFit(measured, x, y, fit.offsetX, fit.offsetY)
+            return DiagramRasterFit(DiagramTextViewBox(measured.left, measured.top, measured.width, measured.height),
+                x, y, fit.offsetX, fit.offsetY)
         }
 
         fun create(root: DiagramRect, pixelWidth: Int, pixelHeight: Int,
-            fit: DiagramAspectFit, alignX: Float = .5f, alignY: Float = .5f): DiagramRasterFit {
+            fit: DiagramAspectFit, alignX: Float = .5f, alignY: Float = .5f): DiagramRasterFit =
+            create(DiagramTextViewBox(root.left, root.top, root.width, root.height), pixelWidth, pixelHeight, fit, alignX, alignY)
+
+        private fun create(root: DiagramTextViewBox, pixelWidth: Int, pixelHeight: Int,
+            fit: DiagramAspectFit, alignX: Float, alignY: Float, uncertainty: Double = 0.0): DiagramRasterFit {
             require(pixelWidth > 0 && pixelHeight > 0 && alignX in 0f..1f && alignY in 0f..1f)
-            if (fit == DiagramAspectFit.STRETCH) return DiagramRasterFit(root, 1f, 1f, 0f, 0f)
+            if (fit == DiagramAspectFit.STRETCH) return DiagramRasterFit(root, 1f, 1f, 0f, 0f, uncertainty)
             val x = pixelWidth / root.width
             val y = pixelHeight / root.height
             val scale = if (fit == DiagramAspectFit.SLICE) maxOf(x, y) else minOf(x, y)
@@ -82,7 +111,7 @@ internal class DiagramRasterFit private constructor(
             val offsetX = (1f - scaleX) * alignX
             val offsetY = (1f - scaleY) * alignY
             require(scaleX.isFinite() && scaleX > 0f && scaleY.isFinite() && scaleY > 0f)
-            return DiagramRasterFit(root, scaleX, scaleY, offsetX, offsetY)
+            return DiagramRasterFit(root, scaleX, scaleY, offsetX, offsetY, uncertainty)
         }
     }
 }

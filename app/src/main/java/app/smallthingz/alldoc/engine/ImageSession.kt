@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Canvas
+import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -122,7 +123,8 @@ internal class ImageSession(private val file: File, name: String, mime: String, 
             ready(signal)
             require(decoded.width <= PageRegion.MAX_EDGE && decoded.height <= PageRegion.MAX_EDGE &&
                 decoded.width.toLong() * decoded.height <= PageRegion.MAX_PIXELS) { "Decoded preview exceeds viewport limits" }
-            val bitmap = Bitmap.createBitmap(region.width, region.height, Bitmap.Config.ARGB_8888)
+            val colorSpace = decoded.colorSpace ?: ColorSpace.get(ColorSpace.Named.SRGB)
+            val bitmap = Bitmap.createBitmap(region.width, region.height, Bitmap.Config.ARGB_8888, true, colorSpace)
             output = bitmap
             val matrix = Matrix().apply {
                 setRectToRect(RectF(0f, 0f, decoded.width.toFloat(), decoded.height.toFloat()), RectF(crop), Matrix.ScaleToFit.FILL)

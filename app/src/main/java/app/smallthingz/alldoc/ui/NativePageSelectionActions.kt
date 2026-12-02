@@ -316,7 +316,7 @@ internal class NativePageSelectionActions(
         }
         if (event.isShiftPressed) return false
         val action = when {
-            command && event.keyCode == KeyEvent.KEYCODE_C -> onCopy
+            event.isNativeSelectionCopyChord() -> onCopy
             command && event.keyCode == KeyEvent.KEYCODE_A && canSelectAll -> onSelectAll
             !command && event.keyCode == KeyEvent.KEYCODE_ESCAPE -> { { hide(clear = true) } }
             else -> return false

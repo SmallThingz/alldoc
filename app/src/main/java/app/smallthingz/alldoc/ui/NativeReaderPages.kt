@@ -1575,7 +1575,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         if (!event.isAltPressed && !event.isShiftPressed && selection?.selection != null) {
             val command = event.isCtrlPressed || event.isMetaPressed
             when {
-                command && keyCode == KeyEvent.KEYCODE_C -> return copySelection()
+                event.isNativeSelectionCopyChord() -> return event.repeatCount > 0 || copySelection()
                 command && keyCode == KeyEvent.KEYCODE_A -> return selection?.selectAll() == true
                 !command && keyCode == KeyEvent.KEYCODE_ESCAPE -> { selection?.clear(); return true }
             }

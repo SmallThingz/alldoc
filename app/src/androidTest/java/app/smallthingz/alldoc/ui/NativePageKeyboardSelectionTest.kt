@@ -28,10 +28,10 @@ class NativePageKeyboardSelectionTest {
 
     private fun exercise(horizontal: Boolean) {
         val nonce = UUID.randomUUID().toString().take(8)
-        val first = "FIRST$nonce"
-        val all = "$first SECOND$nonce"
+        val first = "FIRSTe\u0301$nonce"
+        val all = "$first  SECOND$nonce\r\n"
         val text = PageText(all, listOf(TextBox(0, first.length, .1f, .4f, .48f, .6f),
-            TextBox(first.length + 1, all.length, .55f, .4f, .95f, .6f)))
+            TextBox(first.length + 2, all.length - 2, .55f, .4f, .95f, .6f)))
         val bitmap = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
         try {
             launchReaderTestActivity().use { scenario ->
@@ -120,6 +120,29 @@ class NativePageKeyboardSelectionTest {
                         await(scenario) { action("Copy selected text") == null }
                     }
                     select()
+                    focusCopy()
+                    for ((code, modifiers) in listOf(KeyEvent.KEYCODE_COPY to 0,
+                            KeyEvent.KEYCODE_INSERT to KeyEvent.META_CTRL_ON)) {
+                        scenario.onActivity { clipboard.setPrimaryClip(ClipData.newPlainText("test", sentinel)) }
+                        key(code, modifiers or KeyEvent.META_SHIFT_ON)
+                        assertEquals(sentinel, clip())
+                        assertTrue("Toolbar must handle the Copy chord", key(code, modifiers))
+                        assertEquals(first, clip())
+                        val downTime = SystemClock.uptimeMillis()
+                        scenario.onActivity {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("test", sentinel))
+                            val event = KeyEvent(downTime, downTime, KeyEvent.ACTION_DOWN, code, 0, modifiers)
+                            assertTrue("Reader fallback must handle the Copy chord", pages.onKeyDown(code, event))
+                        }
+                        assertEquals(first, clip())
+                        scenario.onActivity {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("test", sentinel))
+                            val repeat = KeyEvent(downTime, SystemClock.uptimeMillis(), KeyEvent.ACTION_DOWN,
+                                code, 1, modifiers)
+                            assertTrue("Reader fallback must consume the repeat", pages.onKeyDown(code, repeat))
+                        }
+                        assertEquals("Repeat must preserve the replacement clipboard", sentinel, clip())
+                    }
                     scenario.onActivity {
                         clipboard.setPrimaryClip(ClipData.newPlainText("test", sentinel))
                         val copyAction = requireNotNull(action("Copy selected text"))

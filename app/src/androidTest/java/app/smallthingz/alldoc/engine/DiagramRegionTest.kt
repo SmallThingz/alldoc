@@ -1831,6 +1831,61 @@ class DiagramRegionTest {
         assertEquals(3, wholeCluster.endOffset)
     }
 
+    @Test fun splitEnclosingMarkAndFollowingWordHaveIndependentHits() {
+        val text = "!\u20DDNext"
+        val rows = JSONArray()
+            .put(diagramCluster(0, 1, .10, .15, .24, .25))
+            .put(diagramCluster(1, 2, .06, .10, .27, .30))
+            .put(diagramCluster(2, 6, .45, .12, .75, .28))
+        val page = requireNotNull(DiagramTextGeometry.read(diagramGeometryWire(text, rows)).pageText)
+        assertEquals(listOf(0 to 2, 2 to 6), page.glyphs.map { it.start to it.end })
+        for (point in listOf(PointF(.15f, .20f), PointF(.08f, .20f))) {
+            val symbol = requireNotNull(nativePageWordSelection(0, page, point))
+            assertEquals("!\u20DD", symbol.text)
+            assertEquals(0, symbol.startOffset)
+            assertEquals(2, symbol.endOffset)
+        }
+        assertEquals("Next", nativePageWordSelection(0, page, PointF(.60f, .20f))?.text)
+        assertNull(nativePageWordSelection(0, page, PointF(.35f, .20f)))
+    }
+
+    @Test fun prependSignAndAllDigitsRemainOneWordFromEitherHit() {
+        val text = "\u0600123"
+        val rows = JSONArray()
+            .put(diagramCluster(0, 1, .10, .10, .17, .30))
+            .put(diagramCluster(1, 2, .17, .10, .25, .30))
+            .put(diagramCluster(2, 4, .25, .10, .50, .30))
+        val page = requireNotNull(DiagramTextGeometry.read(diagramGeometryWire(text, rows)).pageText)
+        assertEquals(listOf(0 to 2, 2 to 4), page.glyphs.map { it.start to it.end })
+        for (x in listOf(.14f, .21f, .40f)) {
+            val selected = requireNotNull(nativePageWordSelection(0, page, PointF(x, .20f)))
+            assertEquals(text, selected.text)
+            assertEquals(0, selected.startOffset)
+            assertEquals(text.length, selected.endOffset)
+        }
+    }
+
+    @Test fun fractionalViewBoxPublishesHitsOnThePaintedRaster() {
+        val wire = diagramGeometryWire("A", JSONArray().put(diagramCluster(0, 1, .25, .25, .50, .75)))
+            .put("viewBox", JSONArray(listOf(4, 4, 61.2, 60)))
+        val geometry = DiagramTextGeometry.read(wire)
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="4 4 61.2 60"><rect x="19.3" y="19" width="15.3" height="30"/></svg>"""
+        val signal = CancellationSignal()
+        DiagramGraphic(svg, 61.2f, 60f, textGeometry = geometry).use { graphic ->
+            val raster = graphic.rasterWithLabels(300, signal)
+            try {
+                val labels = requireNotNull(raster.labels)
+                val ink = PointF(.375f, .50f)
+                val blank = PointF(.125f, .50f)
+                assertEquals(graphic.labelsForViewport(300, signal), labels)
+                assertEquals(Color.BLACK, raster.bitmap.getPixel(112, 147))
+                assertEquals(Color.WHITE, raster.bitmap.getPixel(37, 147))
+                assertEquals("A", nativePageWordSelection(0, labels, ink)?.text)
+                assertNull(nativePageWordSelection(0, labels, blank))
+            } finally { raster.bitmap.recycle() }
+        }
+    }
+
     @Test fun viewportLabelsMatchRastersWithoutReportingARasterPublication() {
         val wire = diagramGeometryWire().put("status", "partial").put("reasons", JSONArray().put("coverage_unverified"))
         val geometry = DiagramTextGeometry.read(wire)

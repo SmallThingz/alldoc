@@ -399,19 +399,24 @@ internal class DiagramTextGeometry private constructor(
             val math = if (order == Order.MATH_ORDER) MathSelectionStructure.read(value.optJSONArray("mathGroups") ?: invalid(), value.optJSONArray("mathBreaks") ?: invalid(), text, clusters, value.optJSONArray("mathRows"))
                 else if (order == Order.FLOW_MATH_ORDER) MathSelectionStructure.readSpans(value.optJSONArray("mathSpans") ?: invalid(), text, clusters)
                 else null
-            val mixed = order == Order.FLOW_MATH_ORDER
-            val plain = if (mixed) coalesce(clusters.filterNot { requireNotNull(math).containsAtom(it.start) }) else if (math == null) coalesce(clusters) else emptyList()
-            val formula = if (mixed) clusters.filter { requireNotNull(math).containsAtom(it.start) } else emptyList()
-            val measured = if (math == null) plain else clusters
-            val glyphs = when {
-                math == null -> coalesce(graphemeClusters(text, plain))
-                mixed -> (coalesce(graphemeClusters(text, plain)) + formula).sortedBy { it.start }
-                else -> clusters
-            }
-            val words = when {
-                math == null -> wordHitRegions(text, measured)
-                order == Order.FLOW_MATH_ORDER -> (wordHitRegions(text, plain) + formula).sortedBy { it.start }
-                else -> measured
+            val glyphs: List<TextBox>
+            val words: List<TextBox>
+            if (order == Order.MATH_ORDER) {
+                glyphs = clusters
+                words = clusters
+            } else {
+                val graphemes = TextGraphemes(text)
+                val plain = if (math == null) clusters else clusters.filterNot { math.containsAtom(it.start) }
+                val plainGlyphs = coalesce(graphemeClusters(graphemes, coalesce(plain)))
+                val plainWords = wordHitRegions(text, plainGlyphs, graphemes)
+                if (math == null) {
+                    glyphs = plainGlyphs
+                    words = plainWords
+                } else {
+                    val formula = clusters.filter { math.containsAtom(it.start) }
+                    glyphs = (plainGlyphs + formula).sortedBy { it.start }
+                    words = (plainWords + formula).sortedBy { it.start }
+                }
             }
             val page = try {
                 PageText(text, Collections.unmodifiableList(words), complete = status == Status.AVAILABLE,
@@ -439,8 +444,7 @@ internal class DiagramTextGeometry private constructor(
         private fun splitsSurrogate(text: String, at: Int): Boolean = at in 1 until text.length &&
             text[at - 1].isHighSurrogate() && text[at].isLowSurrogate()
 
-        private fun graphemeClusters(text: String, source: List<TextBox>): List<TextBox> {
-            val graphemes = TextGraphemes(text)
+        private fun graphemeClusters(graphemes: TextGraphemes, source: List<TextBox>): List<TextBox> {
             val result = ArrayList<TextBox>(source.size)
             for (box in source) {
                 val next = box.copy(start = graphemes.floor(box.start), end = graphemes.ceiling(box.end))
@@ -472,11 +476,11 @@ internal class DiagramTextGeometry private constructor(
             return result
         }
 
-        private fun wordHitRegions(text: String, clusters: List<TextBox>): ArrayList<TextBox> {
+        private fun wordHitRegions(text: String, clusters: List<TextBox>, graphemes: TextGraphemes): ArrayList<TextBox> {
             val result = ArrayList<TextBox>(clusters.size)
             var first = 0
             while (first < clusters.size) {
-                val word = requireNotNull(textWordRange(text, clusters[first].start))
+                val word = graphemeWordRange(text, graphemes, clusters[first].start)
                 val start = word.first
                 var end = word.last + 1
                 var until = first
@@ -485,7 +489,9 @@ internal class DiagramTextGeometry private constructor(
                     val cluster = clusters[until]
                     if (cluster.start > covered) break
                     covered = maxOf(covered, cluster.end)
-                    if (cluster.end > end) end = requireNotNull(textWordRange(text, cluster.end - 1)).last + 1
+                    if (cluster.end > end) {
+                        end = graphemeWordRange(text, graphemes, cluster.end - 1).last + 1
+                    }
                     until++
                 }
                 if (clusters[first].start == start && covered >= end) {
@@ -497,6 +503,31 @@ internal class DiagramTextGeometry private constructor(
                 first = maxOf(first + 1, until)
             }
             return result
+        }
+
+        private fun graphemeWordRange(text: String, graphemes: TextGraphemes, offset: Int): IntRange {
+            val graphemeStart = graphemes.floor(offset)
+            val graphemeEnd = graphemes.ceiling(graphemeStart + 1)
+            // A prepend character can share its grapheme with the first digit of a number.
+            val anchor = firstWordCore(text, graphemeStart, graphemeEnd) ?: graphemeStart
+            val word = requireNotNull(textWordRange(text, anchor))
+            val wordStart = graphemes.floor(word.first)
+            val start = if (wordStart == word.first) wordStart else {
+                val wordStartEnd = graphemes.ceiling(word.first)
+                // Marks attached to preceding punctuation do not start the following word.
+                if (firstWordCore(text, word.first, wordStartEnd) == null) wordStartEnd else wordStart
+            }
+            return start until graphemes.ceiling(word.last + 1)
+        }
+
+        private fun firstWordCore(text: String, start: Int, end: Int): Int? {
+            var offset = start
+            while (offset < end) {
+                val codePoint = text.codePointAt(offset)
+                if (Character.isLetterOrDigit(codePoint) || codePoint == '_'.code) return offset
+                offset += Character.charCount(codePoint)
+            }
+            return null
         }
     }
 }

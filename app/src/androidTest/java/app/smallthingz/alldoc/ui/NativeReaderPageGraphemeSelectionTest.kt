@@ -187,6 +187,44 @@ class NativeReaderPageGraphemeSelectionTest {
         assertFalse(combining.selectionBoxes.single().approximateCaret)
     }
 
+    @Test fun endpointStepsPreserveExactCopyAndStationaryPageEdge() {
+        val source = PageText("e\u0301B\r\n", listOf(TextBox(0, 3, .1f, .1f, .3f, .2f, false)),
+            glyphs = listOf(TextBox(0, 2, .1f, .1f, .2f, .2f, false),
+                TextBox(2, 3, .2f, .1f, .3f, .2f, false)))
+        val all = requireNotNull(nativePageAllSelection(0, source)).copy(endQueryY = .15f)
+        assertEquals(source.text, all.text)
+        val moved = requireNotNull(nativePageEndpointSelection(all, NativeReaderSelectionHandle.Start, earlier = false))
+        assertEquals("B\r\n", moved.text)
+        assertEquals(2, moved.startOffset)
+        assertEquals(all.endOffset, moved.endOffset)
+        assertEquals(all.end, moved.end)
+        assertEquals(all.endQueryY, moved.endQueryY, 0f)
+        val endMoved = requireNotNull(nativePageEndpointSelection(all, NativeReaderSelectionHandle.End, earlier = true))
+        assertEquals("e\u0301B", endMoved.text)
+        assertEquals(3, endMoved.endOffset)
+    }
+
+    @Test fun endpointStepsAcrossLigaturesUseMeasuredOuterAnchorsAndExactCopy() {
+        for ((text, rtl) in listOf("ffiZ" to false, "لاز" to true)) {
+            val ligatureEnd = text.lastIndex
+            val common = TextBox(0, 1, .3f, .1f, .7f, .2f, rtl)
+            val neighbor = common.copy(start = ligatureEnd, end = text.length,
+                left = if (rtl) .1f else .7f, right = if (rtl) .3f else .9f)
+            val source = PageText(text, listOf(common.copy(end = text.length)), glyphs =
+                (0 until ligatureEnd).map { common.copy(start = it, end = it + 1) } + neighbor)
+            val all = requireNotNull(nativePageAllSelection(0, source))
+            val step = requireNotNull(nativePageEndpointSelection(all, NativeReaderSelectionHandle.Start, earlier = false))
+            assertEquals(text.substring(ligatureEnd), step.text)
+            assertEquals(ligatureEnd, step.startOffset)
+            assertEquals(PointF(if (rtl) neighbor.right else neighbor.left, neighbor.bottom), step.start)
+            val reversed = requireNotNull(
+                nativePageEndpointSelection(step, NativeReaderSelectionHandle.Start, earlier = true))
+            assertEquals(text, reversed.text)
+            assertEquals(PointF(if (rtl) common.right else common.left, common.bottom), reversed.start)
+            assertEquals(rtl, reversed.startRtl)
+        }
+    }
+
     @Test fun optionalDetailLimitDoesNotClaimAPartialWordOrTruncateCopy() {
         val full = latin()
         val bounded = full.copy(glyphs = full.glyphs.take(1))

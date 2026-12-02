@@ -2,6 +2,14 @@ package app.smallthingz.alldoc.ui
 
 import android.view.KeyEvent
 
+internal fun KeyEvent.isNativeSelectionCopyChord(): Boolean =
+    !isAltPressed && !isShiftPressed && when (keyCode) {
+        KeyEvent.KEYCODE_C -> isCtrlPressed || isMetaPressed
+        KeyEvent.KEYCODE_INSERT -> isCtrlPressed && !isMetaPressed
+        KeyEvent.KEYCODE_COPY -> !isCtrlPressed && !isMetaPressed
+        else -> false
+    }
+
 /** Tracks each accepted physical press so repeats and unmatched releases cannot trigger actions. */
 internal class NativeTextSelectionKeys {
     private data class Key(val device: Int, val code: Int)
@@ -28,9 +36,7 @@ internal class NativeTextSelectionKeys {
         val command = event.isCtrlPressed || event.isMetaPressed
         val action = when {
             event.keyCode == KeyEvent.KEYCODE_A && command -> selectAll
-            event.keyCode == KeyEvent.KEYCODE_C && command -> copy
-            event.keyCode == KeyEvent.KEYCODE_INSERT && event.isCtrlPressed && !event.isMetaPressed -> copy
-            event.keyCode == KeyEvent.KEYCODE_COPY && !event.isCtrlPressed && !event.isMetaPressed -> copy
+            event.isNativeSelectionCopyChord() -> copy
             else -> null
         } ?: return false
         pressed[key] = event.downTime

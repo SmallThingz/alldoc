@@ -66,6 +66,37 @@ class NativePageSelectionEndpointTest {
         assertNull(step(page, 0, 3, end, true))
     }
 
+    @Test fun ligatureOuterEdgesRemainMeasuredInBothDirections() {
+        for ((text, rtl) in listOf("ffiZ" to false, "لاز" to true)) {
+            val ligatureEnd = text.lastIndex
+            val sharedX = if (rtl) .5f else .1f
+            val nextX = if (rtl) .4f else .2f
+            val glyphs = (0 until ligatureEnd).map { box(it, it + 1, sharedX, rtl) } +
+                box(ligatureEnd, text.length, nextX, rtl)
+            val page = PageText(text, listOf(box(0, text.length, rtl = rtl)), glyphs = glyphs)
+            assertEquals(glyphs.first().copy(end = ligatureEnd), page.measuredSelectionBoxes.first())
+            assertTrue(page.selectionBoxes.take(ligatureEnd).all { it.approximateCaret })
+            assertEquals(ligatureEnd, step(page, 0, text.length, start, false))
+            assertEquals(0, step(page, ligatureEnd, text.length, start, true))
+            assertEquals(ligatureEnd, step(page, 0, text.length, end, true))
+            assertEquals(text.length, step(page, 0, ligatureEnd, end, false))
+            assertNull(step(page, 1, text.length, start, true))
+        }
+    }
+
+    @Test fun pageEdgeWhitespaceDoesNotBlockMeasuredSteps() {
+        val trailing = PageText("AB\r\n", listOf(box(0, 1), box(1, 2, .2f)))
+        assertEquals(1, step(trailing, 0, 4, start, false))
+        assertEquals(2, step(trailing, 0, 4, end, true))
+        assertNull(step(trailing, 0, 3, start, false))
+        val leading = PageText("\r\nAB", listOf(box(2, 3), box(3, 4, .2f)))
+        assertEquals(2, step(leading, 0, 4, start, false))
+        assertEquals(3, step(leading, 0, 4, end, true))
+        assertNull(step(leading, 1, 4, end, true))
+        val missingInk = PageText("AB?", trailing.boxes)
+        assertNull(step(missingInk, 0, 3, start, false))
+    }
+
     @Test fun partialMissingOrInvalidCoverageNeverAdvertisesMovement() {
         val page = PageText("A B", listOf(box(0, 1), box(2, 3, .5f)))
         assertNull(step(page.copy(complete = false), 0, 3, start, false))

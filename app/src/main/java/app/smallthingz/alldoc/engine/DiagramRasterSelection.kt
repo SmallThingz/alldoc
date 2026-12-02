@@ -39,7 +39,7 @@ internal fun diagramLabelsForRaster(document: SVG, geometry: DiagramTextGeometry
 private fun DiagramRasterFit.clearsVectorGap(box: DiagramTextViewBox, width: Int, height: Int, gap: Double): Boolean {
     val whole = imageBounds(DiagramRect(0f, 0f, 1f, 1f)) ?: return false
     val factor = minOf(whole.width * width / box.width, whole.height * height / box.height)
-    val pixels = factor * gap
+    val pixels = conservativeVectorScale(factor) * gap
     return pixels.isFinite() && pixels > 2.0
 }
 
@@ -70,9 +70,7 @@ private fun rasterFit(document: SVG, geometry: DiagramTextGeometry, width: Int, 
     val box = geometry.viewBox ?: return null
     val actual = document.documentViewBox ?: return null
     if (measured != null) return measured.forGeometry(document, geometry, width, height)
-    if (actual.left != box.minX || actual.top != box.minY ||
-        actual.right != box.minX + box.width || actual.bottom != box.minY + box.height) return null
-    val root = DiagramRasterFit.exactViewBox(box.minX, box.minY, box.width, box.height) ?: return null
+    if (actual.left != box.minX || actual.top != box.minY) return null
     val positioning = document.documentPreserveAspectRatio ?: PreserveAspectRatio.LETTERBOX
     val alignment = positioning.alignment ?: return null
     val fit = when {
@@ -94,8 +92,7 @@ private fun rasterFit(document: SVG, geometry: DiagramTextGeometry, width: Int, 
         PreserveAspectRatio.Alignment.xMaxYMax -> 1f
         else -> .5f
     }
-    if (fit == DiagramAspectFit.SLICE) return null
-    return DiagramRasterFit.create(root, width, height, fit, x, y)
+    return DiagramRasterFit.forViewBox(box, actual.right, actual.bottom, width, height, fit, x, y)
 }
 
 /** Consumed only by the fresh selected software bitmap which reported these hard viewport clips. */

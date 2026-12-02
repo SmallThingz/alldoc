@@ -341,11 +341,49 @@ class NativeReaderAccessibilityFocusTest {
             pending.add(AccessibilityNodeInfo.obtain(root))
             var found: AccessibilityNodeInfo? = null
             var visited = 0
+            var ownedNodes = 0
+            var foreignNodes = 0
+            var labelMatches = 0
+            var boundsMatches = 0
+            // Diagnostics only: retain no service nodes and never use a near match for an action.
+            val nearest = ArrayList<Pair<Int, String>>()
+            fun quoted(value: String): String = "\"" + value.take(120)
+                .replace("\\", "\\\\").replace("\"", "\\\"")
+                .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") +
+                (if (value.length > 120) "…(length=${value.length})" else "") + "\""
             try {
                 while (pending.isNotEmpty()) {
                     val current = pending.removeFirst()
                     try {
                         check(++visited <= 2048 && pending.size <= 2048) { "Owned tree exceeded finite fixture bound" }
+                        if (current.windowId == owner.window && current.packageName?.toString() == owner.pkg) {
+                            ownedNodes++
+                            val bounds = Rect().also(current::getBoundsInScreen)
+                            val description = current.contentDescription?.toString().orEmpty()
+                            val text = current.text?.toString().orEmpty()
+                            val role = current.className.toString()
+                            val progress = current.rangeInfo?.current
+                            val differences = ArrayList<String>()
+                            if (description != target.description) differences += "description"
+                            if (text != target.text) differences += "text"
+                            if (role != target.role) differences += "role"
+                            if (progress != target.progress) differences += "progress"
+                            if (bounds != target.bounds) differences += "bounds" else boundsMatches++
+                            if (sameLabel(current, target)) labelMatches++
+                            if (!current.isVisibleToUser) differences += "visibleToUser"
+                            val score = (if (description.isNotEmpty() && description == target.description) 8 else 0) +
+                                (if (text.isNotEmpty() && text == target.text) 8 else 0) +
+                                (if (progress != null && progress == target.progress) 8 else 0) +
+                                (if (bounds == target.bounds) 4 else 0) + (if (role == target.role) 2 else 0)
+                            val detail = "mismatch=$differences window=${current.windowId} pkg=${owner.pkg} " +
+                                "bounds=$bounds role=${quoted(role)} description=${quoted(description)} " +
+                                "text=${quoted(text)} progress=$progress visible=${current.isVisibleToUser} " +
+                                "enabled=${current.isEnabled} clickable=${current.isClickable} " +
+                                "serviceFocused=${current.isAccessibilityFocused} children=${current.childCount}"
+                            nearest += score to detail
+                            nearest.sortByDescending { it.first }
+                            if (nearest.size > 8) nearest.removeAt(nearest.lastIndex)
+                        } else foreignNodes++ // Never serialize a foreign node's text or description.
                         if (matches(current, target) && current.isVisibleToUser) {
                             check(found == null) { "Ambiguous target node" }
                             found = AccessibilityNodeInfo.obtain(current)
@@ -354,7 +392,12 @@ class NativeReaderAccessibilityFocusTest {
                         for (index in 0 until current.childCount) current.getChild(index)?.let(pending::add)
                     } finally { current.recycle() }
                 }
-                block(requireNotNull(found) { "Current visible target absent from service tree" })
+                block(requireNotNull(found) {
+                    "Current visible target absent from service tree; expected=$target; " +
+                        "visited=$visited owned=$ownedNodes foreign=$foreignNodes " +
+                        "sameLabel=$labelMatches sameBounds=$boundsMatches; " +
+                        "nearestOwned=${nearest.joinToString(separator = "; ") { it.second }}"
+                })
             } finally { found?.recycle(); while (pending.isNotEmpty()) pending.removeFirst().recycle() }
         }
         fun acquire(target: Target) {

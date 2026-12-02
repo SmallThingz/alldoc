@@ -129,6 +129,35 @@ class NativeDocumentChromeTest {
         checkNotNull(outcome).getOrThrow()
     }
 
+    @Test fun worksheetExposureUsesTheDeliveredChromeFrameAcrossReversalAndZeroScale() {
+        launchReaderTestActivity().use { scenario ->
+            scenario.onActivity {
+                val out = Transformation()
+                val hide = ReaderChromeFadeAnimation(1f, false) { 1f }
+                hide.alphaForRetarget(100L)
+                val mid = hide.alphaForRetarget(165L)
+                assertTrue(mid > 0f && mid < 1f)
+                assertNull("Projection samples are not delivered draws", hide.lastDraw)
+                assertTrue(hide.getTransformation(165L, out))
+                assertEquals(mid, out.alpha, 0f)
+                val show = ReaderChromeFadeAnimation(mid, true) { 1f }
+                assertEquals(mid, show.alphaForRetarget(165L), 0f)
+                assertTrue(show.getTransformation(165L, out))
+                assertEquals(mid, out.alpha, 0f)
+                assertTrue(show.alphaForRetarget(210L) > mid)
+                assertFalse(show.getTransformation(500L, out))
+                assertEquals(1f, out.alpha, 0f)
+                for (visible in listOf(false, true)) {
+                    val immediate = ReaderChromeFadeAnimation(if (visible) 0f else 1f, visible) { 0f }
+                    val endpoint = if (visible) 1f else 0f
+                    assertEquals(endpoint, immediate.alphaForRetarget(550L), 0f)
+                    assertFalse(immediate.getTransformation(550L, out))
+                    assertEquals(endpoint, out.alpha, 0f)
+                }
+            }
+        }
+    }
+
     @Test fun graphicZoomUsesReadingViewSheetAndDispatchesOnlyAfterOwnedDismissal() {
         launchReaderTestActivity().use { scenario ->
             lateinit var chrome: NativeDocumentChrome

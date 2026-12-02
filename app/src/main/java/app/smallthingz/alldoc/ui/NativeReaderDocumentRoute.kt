@@ -6,6 +6,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.net.Uri
+import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.Bundle
 import android.view.Gravity
@@ -83,6 +84,16 @@ internal class NativeReaderDocumentRoute(
         override fun onRtlPropertiesChanged(layoutDirection: Int) {
             super.onRtlPropertiesChanged(layoutDirection)
             post { syncReadingDirection() }
+        }
+        override fun dispatchDraw(canvas: Canvas) {
+            if (currentSurface === worksheet && transitionOld == null && allowed(identity)) {
+                val upper = chrome.worksheetUpperFrame(drawingTime)
+                worksheet.applyUpperChromeFrame(this, upper.exposure, upper.running, upper.coveredBottom, safeTop)
+                // Re-record both siblings on the existing fade's frames. There is no
+                // separate motion clock or callback that outlives the chrome animation.
+                if (upper.running) postInvalidateOnAnimation()
+            }
+            super.dispatchDraw(canvas)
         }
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             val handled = transitionOld != null || super.dispatchTouchEvent(event)
@@ -308,6 +319,9 @@ internal class NativeReaderDocumentRoute(
     private val pages: NativeReaderPages = NativeReaderPages(activity, NativeReaderPagesCallbacks(
         allowed = ::allowed,
         visiblePages = { id, range -> if (allowed(id)) model.requestVisiblePages(range, id) },
+        measuredPageDemand = { id, range, page, displayed ->
+            if (allowed(id)) model.requestMeasuredPageDemand(range, page, displayed, id)
+        },
         position = { id, page, fraction -> if (id == model.documentId) model.updatePagePosition(page, fraction, id) },
         viewport = { id, value -> if (id == model.documentId) model.updateViewport(value, id) },
         gestureEnd = { id -> if (id == model.documentId) model.flushDocumentState() },
@@ -470,6 +484,7 @@ internal class NativeReaderDocumentRoute(
         })
         chrome.onOccupiedHeightChanged = { _, _ ->
             updatePresentationBandVisibility(dockLayoutChanged = true)
+            if (currentSurface === worksheet) root.invalidate()
             val observer = if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
                 ReaderUiObservation.activeFullscreenTransition() else null
             if (observer == null) root.post { render() }

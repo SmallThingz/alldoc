@@ -5,6 +5,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -12,10 +15,15 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import android.view.ViewTreeObserver
 import android.widget.Button
+import android.widget.FrameLayout
+import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.OwnedReaderActivityInvoker
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -30,26 +38,45 @@ import app.smallthingz.alldoc.engine.DocumentEngine
 import app.smallthingz.alldoc.engine.DocumentInfo
 import app.smallthingz.alldoc.engine.DocumentSession
 import app.smallthingz.alldoc.engine.SheetCellRange
+import app.smallthingz.alldoc.engine.SheetFrame
 import app.smallthingz.alldoc.engine.SheetGeometry
 import app.smallthingz.alldoc.engine.SheetInfo
 import app.smallthingz.alldoc.engine.SheetViewport
 import app.smallthingz.alldoc.engine.WorkbookInfo
 import app.smallthingz.alldoc.engine.nativeSheetRaster
 import app.smallthingz.alldoc.sources.PreparedDocument
+import app.smallthingz.alldoc.state.AppAppearance
+import app.smallthingz.alldoc.state.AppAppearanceStore
+import app.smallthingz.alldoc.state.AppTheme
 import app.smallthingz.alldoc.state.CopySettings
+import app.smallthingz.alldoc.state.SheetPosition
+import app.smallthingz.alldoc.theme.DocumentColors
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -84,6 +111,23 @@ class NativeWorksheetCopyUiTest {
         copyBundledGrid(BundledGrid.XLS)
     }
 
+    @SdkSuppress(minSdkVersion = 29)
+    @Test(timeout = 55_000)
+    fun bundledOdsAdaptiveDarkKeepsPopulatedInkAndCopiesExactTsv() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val args = InstrumentationRegistry.getArguments()
+        require(listOf("listener", "alldocDisplayId", "alldocHeadless").none(args::containsKey))
+        val nonce = args.getString("alldocEvidenceNonce") ?: UUID.randomUUID().toString().replace("-", "")
+        require(nonce.matches(Regex("[a-f0-9]{32}")))
+        val directory = File(instrumentation.targetContext.cacheDir, "ods-populated-dark-$nonce")
+        check(directory.mkdir()) { "ODS evidence nonce was already used" }
+        val evidence = OdsWindowEvidence(directory, nonce)
+        evidence.run {
+            val grid = BundledGrid.ODS
+            copyBundledGrid("ods", grid.mime, grid.sourceSha256, "ODS", evidence)
+        }
+    }
+
     private fun copyBundledGrid(grid: BundledGrid) = copyBundledGrid(
         grid.name.lowercase(), grid.mime, grid.sourceSha256, if (grid == BundledGrid.FODS) "ODS" else grid.name)
 
@@ -107,31 +151,34 @@ class NativeWorksheetCopyUiTest {
         copyBundledGrid(extension, mime, sha256, "ODS")
     }
 
-    private fun copyBundledGrid(extension: String, mime: String, sha256: String, expectedFormat: String) {
+    private fun copyBundledGrid(extension: String, mime: String, sha256: String, expectedFormat: String,
+        evidence: OdsWindowEvidence? = null) {
         val deadline = SystemClock.elapsedRealtime() + 30_000
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val verifyFrame = expectedFormat == "XLSX" || extension == "ots"
+        val verifyFrame = expectedFormat == "XLSX" || extension == "ots" || evidence != null
         val fileName = "office-guide.$extension"
         val bytes = instrumentation.targetContext.assets.open("examples/office/$fileName").use { it.readBytes() }
         val hash = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
         assertEquals(sha256, hash)
-        val appearance = ThemeSettings(ReadingMode.ORIGINAL, paper = false, tint = false)
+        var appearance = evidence?.light ?: ThemeSettings(ReadingMode.ORIGINAL, paper = false, tint = false)
+        evidence?.recordSourceBefore(hash, bytes.size)
         ReaderPersistenceTest().Fixture().use { fixture ->
             fixture.store.saveCopySettings(CopySettings(enabled = false))
             val source = File(fixture.context.filesDir, fileName).apply { writeBytes(bytes) }
             val uri = Uri.fromFile(source)
-            fixture.launch(width = 0)
-            fixture.act { it.setAppearance(appearance) }
-            fixture.stateBarrier()
-            var epoch = -1L
-            fixture.act { reader ->
-                reader.open(uri, mimeHint = mime)
-                epoch = reader.documentId
-            }
             // The saved fixture tables contain these exact four cells. Each row ends in LF.
             val expected = "AllDoc reading plan\tMinutes\nField guide\t15\n"
             var failure: Throwable? = null
             try {
+                if (evidence != null) AppAppearanceStore(fixture.context).writeAppearance(evidence.appAppearance)
+                fixture.launch(width = 0)
+                fixture.act { it.setAppearance(appearance) }
+                fixture.stateBarrier()
+                var epoch = -1L
+                fixture.act { reader ->
+                    reader.open(uri, mimeHint = mime)
+                    epoch = reader.documentId
+                }
                 awaitNativeCopy(deadline, "admit the authored $extension workbook") {
                     var ready = false
                     fixture.act { reader ->
@@ -143,6 +190,7 @@ class NativeWorksheetCopyUiTest {
                 checkBundledGridWindowAdmission()
                 launchReaderTestActivity().use { scenario ->
                     var host: NativeWorksheetHost? = null
+                    var binding: Job? = null
                     var mountedFailure: Throwable? = null
                     var fonts: String? = null
                     lateinit var geometry: SheetGeometry
@@ -156,10 +204,13 @@ class NativeWorksheetCopyUiTest {
                             host = mounted
                             activity.setContentView(mounted, ViewGroup.LayoutParams(-1, -1))
                             mounted.bind(reader, true)
+                            if (evidence != null) binding = activity.lifecycleScope.launch {
+                                reader.changes.collect { mounted.bind(reader, true) }
+                            }
                         }
                         val mounted = requireNotNull(host)
                         val view = mounted.worksheet
-                        var rangePose: app.smallthingz.alldoc.state.SheetPosition? = null
+                        var rangePose: SheetPosition? = null
                         fun owner(activity: ReaderTestActivity) {
                             activity.verifyTestDisplay()
                             assertTrue(view.isAttachedToWindow && view.isShown && view.hasWindowFocus())
@@ -214,9 +265,39 @@ class NativeWorksheetCopyUiTest {
                             pointer(scenario, view, start.x / density, start.y / density,
                                 end.x / density, end.y / density, duration)
                         }
+                        val darkCapture = evidence?.let { window ->
+                            val pose = SheetPosition(geometry.sheet.index)
+                            val range = SheetCellRange(pose.sheet, 0, 0, 1, 1)
+                            var revision = -1L
+                            scenario.onActivity { activity ->
+                                owner(activity)
+                                revision = reader.sheetSelectionRevision
+                                assertEquals("Reading plan", geometry.sheet.name)
+                                assertEquals("TEXT_STRUCTURE", reader.info?.fidelity)
+                                assertEquals(mime, reader.info?.mimeType)
+                                assertTrue(geometry.merges.isEmpty() && geometry.sheet.freezeRows == 0 && geometry.sheet.freezeColumns == 0)
+                                assertEquals(pose, reader.sheetPosition)
+                                assertEquals(pose, view.currentPosition)
+                            }
+                            val authored = runBlocking {
+                                withTimeout(5_000) {
+                                    withContext(Dispatchers.Main) { reader.sheetSelectionText(range, epoch, revision) }
+                                }
+                            }
+                            assertEquals("The populated cells must come from the admitted ODS", expected, authored)
+                            window.recordAuthoredCells(expected)
+                            val light = window.capture(scenario, mounted, reader, geometry, pose, revision, appearance,
+                                selected = null, phase = "light", deadline = deadline, owner = ::owner)
+                            appearance = window.dark
+                            fixture.act { it.setAppearance(appearance, epoch) }
+                            val dark = window.capture(scenario, mounted, reader, geometry, pose, revision, appearance,
+                                selected = null, phase = "dark", deadline = deadline, owner = ::owner)
+                            window.assertSamePopulatedInk(light, dark)
+                            dark
+                        }
                         lateinit var first: WorksheetPoint
                         scenario.onActivity { activity ->
-                            if (verifyFrame) rangePose = view.currentPosition
+                            if (verifyFrame) rangePose = darkCapture?.pose ?: view.currentPosition
                             owner(activity)
                             if (extension == "xls") assertEquals("application/vnd.ms-excel", reader.info?.mimeType)
                             assertEquals(0, reader.info?.pageCount)
@@ -232,14 +313,29 @@ class NativeWorksheetCopyUiTest {
                         awaitNativeCopy(deadline, "select measured $extension cell A1") {
                             onMain(scenario) { state(mounted).endsWith(", selected A1") }
                         }
+                        val settled = evidence?.awaitSelectionLayout(scenario, mounted,
+                            SheetCellRange(geometry.sheet.index, 0, 0), deadline)
                         lateinit var handle: WorksheetPoint
                         lateinit var last: WorksheetPoint
                         scenario.onActivity { activity ->
+                            if (evidence != null) {
+                                val pose = requireNotNull(rangePose)
+                                val range = SheetCellRange(pose.sheet, 0, 0, 1, 1)
+                                val area = worksheetSelectionBounds(geometry, pose, view.headerSize, range,
+                                    view.resources.displayMetrics.density.toDouble())
+                                evidence.exposedRange(view, area, "A1 handle drag after the measured selection toolbar")
+                                assertEquals(pose, reader.sheetPosition)
+                            }
                             owner(activity)
                             handle = bounds(0, 0).bottomRight
                             last = bounds(1, 1).center
-                            checkVisible(handle)
-                            checkVisible(last)
+                            if (evidence != null) {
+                                val firstCell = SheetCellRange(geometry.sheet.index, 0, 0)
+                                evidence.verifyDragEndpoints(mounted, firstCell, requireNotNull(settled), handle, last)
+                            } else {
+                                checkVisible(handle)
+                                checkVisible(last)
+                            }
                         }
                         drag(handle, last, 180)
                         awaitNativeCopy(deadline, "drag the real handle across A1:B2") {
@@ -248,16 +344,24 @@ class NativeWorksheetCopyUiTest {
                                     actionOrNull(mounted, "Copy selected cells") != null
                             }
                         }
+                        if (evidence != null) {
+                            val dark = requireNotNull(darkCapture)
+                            val selected = SheetCellRange(geometry.sheet.index, 0, 0, 1, 1)
+                            val capture = evidence.capture(scenario, mounted, reader, geometry, requireNotNull(rangePose),
+                                dark.revision, appearance, selected, "dark-selected", deadline, ::owner)
+                            evidence.assertSelectedInk(dark, capture)
+                        }
                         copyBundledGridRange(scenario, mounted, deadline, expected, ::owner) {
                             reader.documentId == epoch && reader.source == uri && reader.documentHash == hash &&
                                 (!verifyFrame || reader.documentFontGeneration == fonts &&
                                     reader.sheetGeometry === geometry && reader.effectiveSettings == appearance)
                         }
+                        evidence?.recordCopy()
                     } catch (error: Throwable) {
                         mountedFailure = error
                         throw error
                     } finally {
-                        try { scenario.onActivity { host?.dispose() } }
+                        try { scenario.onActivity { binding?.cancel(); host?.dispose() } }
                         catch (cleanup: Throwable) { mountedFailure?.addSuppressed(cleanup) ?: throw cleanup }
                     }
                 }
@@ -266,7 +370,9 @@ class NativeWorksheetCopyUiTest {
                 throw error
             } finally {
                 try {
-                    assertArrayEquals("Worksheet gestures and Copy changed the owned source", bytes, source.readBytes())
+                    val after = source.readBytes()
+                    evidence?.recordSourceAfter(after)
+                    assertArrayEquals("Worksheet gestures and Copy changed the owned source", bytes, after)
                     assertFalse(fixture.store.copySettings().enabled)
                 } catch (verification: Throwable) { failure?.addSuppressed(verification) ?: throw verification }
             }
@@ -279,8 +385,634 @@ class NativeWorksheetCopyUiTest {
         }
     }
 
+    private class OdsWindowEvidence(private val directory: File, nonce: String) {
+        val appAppearance = AppAppearance(AppTheme.LIGHT, paper = false, tint = false)
+        val light = ThemeSettings(ReadingMode.ADAPTIVE_LIGHT, paper = false, tint = false)
+        val dark = light.copy(mode = ReadingMode.ADAPTIVE)
+        private val phases = JSONArray()
+        private val report = JSONObject().put("schema", 1).put("nonce", nonce).put("status", "failed").put("phases", phases)
+        private val boundFrame = NativeWorksheetView::class.java.getDeclaredField("frame").apply { isAccessible = true }
+        private val boundSelection = NativeWorksheetView::class.java.getDeclaredField("selection").apply { isAccessible = true }
+        private val publishedAppearance = ReaderModel::class.java.getDeclaredField("sheetFrameAppearance").apply { isAccessible = true }
+
+        data class SelectionLayout(val toolbar: Rect, val worksheet: Rect, val header: WorksheetPoint,
+            val body: WorksheetSize)
+        data class CellMapping(val localRoi: Rect, val localEdges: WorksheetRect)
+        data class CellProbe(val bitmapRoi: Rect, val mapping: CellMapping)
+        // The strict committed-window helper compares this stamp at pre-draw and both PixelCopy boundaries.
+        private data class Stamp(val window: Rect, val cells: List<CellProbe>, val scale: Double, val frame: SheetFrame,
+            val tileGenerations: List<Int>, val revision: Long, val appearance: ThemeSettings,
+            val selection: SheetCellRange?, val selectionLayout: SelectionLayout?)
+        data class Capture(val window: Rect, val cells: List<CellProbe>, val scale: Double, val pose: SheetPosition,
+            val revision: Long, val pixels: List<IntArray>, val phase: JSONObject)
+        private data class Ink(val ink: BooleanArray, val inkCount: Int)
+
+        fun run(block: () -> Unit) {
+            var failure: Throwable? = null
+            try {
+                block()
+                report.put("status", "passed")
+            } catch (error: Throwable) {
+                failure = error
+                report.put("error", error.toString())
+                throw error
+            } finally {
+                try {
+                    val partial = File(directory, "report.json.part")
+                    check(partial.createNewFile())
+                    partial.writeText(report.toString(2))
+                    check(partial.renameTo(File(directory, "report.json")))
+                } catch (cleanup: Throwable) { failure?.addSuppressed(cleanup) ?: throw cleanup }
+            }
+        }
+
+        fun recordSourceBefore(sha: String, size: Int) {
+            report.put("sourceSha256Before", sha).put("sourceBytesBefore", size)
+        }
+        fun recordSourceAfter(bytes: ByteArray) {
+            report.put("sourceSha256After", MessageDigest.getInstance("SHA-256").digest(bytes).toHexString())
+                .put("sourceBytesAfter", bytes.size)
+            report.put("sourceUnchanged", report.getString("sourceSha256Before") == report.getString("sourceSha256After") &&
+                report.getInt("sourceBytesBefore") == bytes.size)
+        }
+        fun recordAuthoredCells(expected: String) { report.put("authoredA1B2", expected) }
+        fun recordCopy() { report.put("exactTsvCopied", true).put("clipboardRestored", true) }
+
+        private fun windowRect(view: View): Rect {
+            val offset = IntArray(2).also(view::getLocationInWindow)
+            return Rect(offset[0], offset[1], offset[0] + view.width, offset[1] + view.height)
+        }
+
+        private fun selectionLayout(host: NativeWorksheetHost, expected: SheetCellRange): SelectionLayout? {
+            val view = host.worksheet
+            if (boundSelection.get(view) != expected) return null
+            val column = view.parent as ViewGroup
+            // The mounted host puts the measured selection row immediately before its weighted worksheet.
+            val toolbar = requireNotNull(column.getChildAt(column.indexOfChild(view) - 1))
+            if (listOf(host, column, toolbar, view).any { !it.isLaidOut || it.isLayoutRequested } ||
+                !toolbar.isShown || toolbar.height <= 0 || view.height <= 0 ||
+                toolbar.height != toolbar.measuredHeight || view.height != view.measuredHeight ||
+                toolbar.bottom != view.top) return null
+            return SelectionLayout(windowRect(toolbar), windowRect(view), view.headerSize, view.bodySize)
+        }
+
+        fun awaitSelectionLayout(scenario: ActivityScenario<ReaderTestActivity>, host: NativeWorksheetHost,
+            selection: SheetCellRange, deadline: Long): SelectionLayout {
+            val view = host.worksheet
+            val result = CompletableFuture<SelectionLayout>()
+            lateinit var observer: ViewTreeObserver
+            lateinit var listener: ViewTreeObserver.OnPreDrawListener
+            scenario.onActivity { activity ->
+                observer = view.viewTreeObserver
+                var previous: SelectionLayout? = null
+                listener = ViewTreeObserver.OnPreDrawListener {
+                    if (!result.isDone) {
+                        try {
+                            activity.verifyTestDisplay()
+                            assertSame(activity.window.decorView, view.rootView)
+                            assertTrue(view.isAttachedToWindow && view.isShown && view.hasWindowFocus())
+                            val current = selectionLayout(host, selection)
+                            if (current != null && current == previous) result.complete(current)
+                            previous = current
+                            if (!result.isDone) view.postInvalidateOnAnimation()
+                        } catch (failure: Throwable) { result.completeExceptionally(failure) }
+                    }
+                    true
+                }
+                observer.addOnPreDrawListener(listener)
+                view.postInvalidateOnAnimation()
+            }
+            try {
+                val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1)
+                return result.get(minOf(3_000L, remaining), TimeUnit.MILLISECONDS)
+            } catch (failure: java.util.concurrent.TimeoutException) {
+                throw AssertionError("A1 selection toolbar and worksheet did not settle across two pre-draws", failure)
+            } finally {
+                scenario.onActivity { if (observer.isAlive) observer.removeOnPreDrawListener(listener) }
+            }
+        }
+
+        fun exposedRange(view: NativeWorksheetView, area: WorksheetRect, phase: String): Rect {
+            val header = view.headerSize
+            val body = view.bodySize
+            val crop = Rect(floor(area.left).toInt(), floor(area.top).toInt(),
+                ceil(area.right).toInt(), ceil(area.bottom).toInt())
+            val exposed = Rect()
+            val visible = view.getLocalVisibleRect(exposed)
+            assertTrue("$phase requires all of A1:B2 at the ordinary 1× pose. " +
+                "Cell bounds=$area, header=$header, body=$body, visible worksheet=$exposed",
+                area.left >= header.x && area.top >= header.y && area.right <= header.x + body.width &&
+                    area.bottom <= header.y + body.height && visible && exposed.contains(crop))
+            return crop
+        }
+
+        fun verifyDragEndpoints(host: NativeWorksheetHost, selection: SheetCellRange, settled: SelectionLayout,
+            handle: WorksheetPoint, target: WorksheetPoint) {
+            val view = host.worksheet
+            assertEquals("A1 toolbar layout changed before the handle drag", settled, selectionLayout(host, selection))
+            val exposed = Rect()
+            val header = settled.header
+            val body = settled.body
+            val pane = WorksheetRect(header.x, header.y, header.x + body.width, header.y + body.height)
+            assertTrue("A1 END handle $handle and B2 target $target must be exposed at 1× in $pane",
+                view.getLocalVisibleRect(exposed) &&
+                    worksheetSelectionCornerVisible(handle, pane, WorksheetSelectionHandle.END) &&
+                    exposed.contains(floor(handle.x).toInt(), floor(handle.y).toInt()) &&
+                    exposed.contains(floor(target.x).toInt(), floor(target.y).toInt()) &&
+                    target.x > pane.left && target.x < pane.right && target.y > pane.top && target.y < pane.bottom)
+            report.put("a1DragLayout", JSONObject().put("toolbarWindow", settled.toolbar.flattenToString())
+                .put("worksheetWindow", settled.worksheet.flattenToString())
+                .put("handle", handle.toString()).put("target", target.toString()))
+        }
+
+        fun capture(scenario: ActivityScenario<ReaderTestActivity>, host: NativeWorksheetHost, reader: ReaderModel,
+            geometry: SheetGeometry, pose: SheetPosition, revision: Long, settings: ThemeSettings,
+            selected: SheetCellRange?, phase: String, deadline: Long, owner: (ReaderTestActivity) -> Unit): Capture {
+            val view = host.worksheet
+            val evidence = JSONObject().put("phase", phase).put("mode", settings.mode.name).put("pose", pose.toString())
+                .put("paper", settings.paper).put("tint", settings.tint)
+                .put("selection", selected?.let(::worksheetSelectionLabel) ?: JSONObject.NULL)
+            phases.put(evidence)
+            lateinit var observed: Stamp
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            check(remaining > 0) { "$phase window deadline" }
+            val image = copyOwnedCommittedReaderWindow(scenario, view, phase, { it.window },
+                deadline = SystemClock.uptimeMillis() + minOf(9_000L, remaining)) { activity ->
+                assertNull(reader.error)
+                assertNull(reader.sheetsError)
+                if (view.rootView !== activity.window.decorView || !view.isAttachedToWindow || !view.isShown ||
+                    !view.hasWindowFocus() || !view.isHardwareAccelerated || host.isLayoutRequested ||
+                    view.isLayoutRequested || reader.sheetsLoading ||
+                    reader.effectiveSettings != settings || publishedAppearance.get(reader) != settings ||
+                    boundSelection.get(view) != selected) return@copyOwnedCommittedReaderWindow null
+                val toolbar = selected?.let {
+                    selectionLayout(host, it) ?: return@copyOwnedCommittedReaderWindow null
+                }
+                owner(activity)
+                assertEquals(appAppearance, reader.appAppearance)
+                assertSame(geometry, reader.sheetGeometry)
+                assertEquals(revision, reader.sheetSelectionRevision)
+                assertEquals(pose, reader.sheetPosition)
+                assertEquals(pose, view.currentPosition)
+                val frame = reader.sheetFrame ?: return@copyOwnedCommittedReaderWindow null
+                if (boundFrame.get(view) !== frame) return@copyOwnedCommittedReaderWindow null
+                val density = view.resources.displayMetrics.density.toDouble()
+                val scale = worksheetScale(pose.zoom, density)
+                val range = SheetCellRange(geometry.sheet.index, 0, 0, 1, 1)
+                fun bounds(cells: SheetCellRange) = worksheetSelectionBounds(geometry, pose, view.headerSize, cells, density)
+                val window = exposedRange(view, bounds(range), phase)
+                val raster = SheetViewport(geometry.sheet.index, 0.0, 0.0, scale,
+                    ceil(geometry.columnEdge(2) * scale).toInt(), ceil(geometry.rowEdge(2) * scale).toInt()).checked()
+                val tiles = frame.regions
+                if (tiles.any { it.bitmap.isRecycled || it.bitmap.width != it.viewport.width || it.bitmap.height != it.viewport.height } ||
+                    !worksheetRegionsCover(raster, tiles.size) { tiles[it].viewport }) return@copyOwnedCommittedReaderWindow null
+                val cells = (0..1).flatMap { row -> (0..1).map { column ->
+                    val cell = bounds(SheetCellRange(geometry.sheet.index, row, column))
+                    // Remove grid lines on all sides. The glyph baseline is 19 sheet units down.
+                    val roi = Rect(ceil(cell.left + 2 * scale).toInt(), ceil(cell.top + 3 * scale).toInt(),
+                        floor(cell.right - 3 * scale).toInt(), floor(cell.bottom - 3 * scale).toInt())
+                    // The integer cell origin identifies the same samples after window translation.
+                    // Keep fractional edges so a changed raster phase or cell size cannot pass as a translation.
+                    val x = floor(cell.left).toInt()
+                    val y = floor(cell.top).toInt()
+                    val localRoi = Rect(roi).apply { offset(-x, -y) }
+                    val localEdges = WorksheetRect(cell.left - x, cell.top - y, cell.right - x, cell.bottom - y)
+                    roi.offset(-window.left, -window.top)
+                    CellProbe(roi, CellMapping(localRoi, localEdges))
+                } }
+                val offset = IntArray(2).also(view::getLocationInWindow)
+                window.offset(offset[0], offset[1])
+                Stamp(window, cells, scale, frame, tiles.map { it.bitmap.generationId }, revision, settings, selected, toolbar)
+                    .also { observed = it }
+            }
+            try {
+                val png = File(directory, "$phase.png")
+                check(png.createNewFile())
+                png.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                val hash = png.inputStream().use { MessageDigest.getInstance("SHA-256").digest(it.readBytes()).toHexString() }
+                evidence.put("png", png.name).put("sha256", hash).put("bytes", png.length())
+                    .put("window", observed.window.flattenToString()).put("rasterScale", observed.scale)
+                    .put("cellRois", JSONArray(observed.cells.map { it.bitmapRoi.flattenToString() }))
+                    .put("cellLocalMapping", JSONArray(observed.cells.map {
+                        JSONObject().put("roi", it.mapping.localRoi.flattenToString())
+                            .put("edges", it.mapping.localEdges.toString())
+                    }))
+                observed.selectionLayout?.let { evidence.put("selectionToolbarWindow", it.toolbar.flattenToString()) }
+                val pixels = observed.cells.map { probe ->
+                    val cell = probe.bitmapRoi
+                    check(!cell.isEmpty && Rect(0, 0, image.width, image.height).contains(cell))
+                    IntArray(cell.width() * cell.height()).also {
+                        image.getPixels(it, 0, cell.width(), cell.left, cell.top, cell.width(), cell.height())
+                    }
+                }
+                return Capture(observed.window, observed.cells, observed.scale, pose, observed.revision, pixels, evidence)
+            } finally { image.recycle() }
+        }
+
+        private fun assertSameCellMapping(before: Capture, after: Capture) {
+            assertEquals("A1:B2 must keep the ordinary camera pose", before.pose, after.pose)
+            assertEquals("A1:B2 must keep the same source revision", before.revision, after.revision)
+            assertEquals(before.scale, after.scale, 0.0)
+            for (i in CELL_NAMES.indices) assertEquals(
+                "${CELL_NAMES[i]} cell-local sample bounds or fractional raster mapping changed",
+                before.cells[i].mapping, after.cells[i].mapping)
+        }
+
+        private fun score(capture: Capture, settings: ThemeSettings): List<Ink> {
+            // Independent expected semantic palette for Paper/tint off. Score cell interiors only.
+            val paper = if (settings.mode == ReadingMode.ADAPTIVE_LIGHT) Color.WHITE else Color.BLACK
+            val ink = if (settings.mode == ReadingMode.ADAPTIVE_LIGHT) 0xff202020.toInt() else 0xffeeeeee.toInt()
+            val metrics = JSONArray().also { capture.phase.put("cellPixels", it) }
+            val minimumInk = maxOf(8, ceil(3 * capture.scale * capture.scale).toInt())
+            return capture.pixels.mapIndexed { i, pixels ->
+                val coverages = IntArray(pixels.size) { index ->
+                    val pixel = pixels[index]
+                    if (Color.alpha(pixel) == 255) DocumentColors.inkCoverage(pixel, paper, ink) else -1
+                }
+                val paperMask = BooleanArray(pixels.size) { coverages[it] in 0..2 }
+                val inkMask = BooleanArray(pixels.size) { coverages[it] >= 160 }
+                val paperCount = paperMask.count { it }
+                val inkCount = inkMask.count { it }
+                metrics.put(JSONObject().put("cell", CELL_NAMES[i]).put("paper", paperCount)
+                    .put("highCoverageInk", inkCount).put("minimumInk", minimumInk).put("samples", pixels.size))
+                assertTrue("${CELL_NAMES[i]} lacks expected flat cell paper", paperCount >= pixels.size * .55)
+                assertTrue("${CELL_NAMES[i]} lacks visible authored ink", inkCount >= minimumInk)
+                Ink(inkMask, inkCount)
+            }
+        }
+
+        fun assertSamePopulatedInk(light: Capture, dark: Capture) {
+            assertEquals("Unselected A1:B2 must stay in the same window rectangle", light.window, dark.window)
+            assertEquals(light.cells.map(CellProbe::bitmapRoi), dark.cells.map(CellProbe::bitmapRoi))
+            assertSameCellMapping(light, dark)
+            val first = score(light, this.light)
+            val second = score(dark, this.dark)
+            val overlap = JSONArray().also { dark.phase.put("lightDarkInkOverlap", it) }
+            for (i in CELL_NAMES.indices) {
+                val same = first[i].ink.indices.count { first[i].ink[it] && second[i].ink[it] }
+                overlap.put(same)
+                assertTrue("${CELL_NAMES[i]} glyphs moved or were replaced in Adaptive Dark",
+                    same >= .65 * maxOf(first[i].inkCount, second[i].inkCount))
+            }
+        }
+
+        fun assertSelectedInk(dark: Capture, selected: Capture) {
+            selected.phase.put("windowTranslationFromDark", JSONObject()
+                .put("dx", selected.window.left - dark.window.left).put("dy", selected.window.top - dark.window.top))
+            assertSameCellMapping(dark, selected)
+            val link = DocumentColors.palette(this.dark).link
+            val fill = ColorUtils.compositeColors((link and 0x00ffffff) or 0x29000000, Color.BLACK)
+            val counts = JSONArray().also { selected.phase.put("selectedCellPixels", it) }
+            for (i in CELL_NAMES.indices) {
+                val before = dark.pixels[i]
+                val after = selected.pixels[i]
+                var paper = 0; var highlighted = 0; var ink = 0; var legible = 0
+                for (index in before.indices) {
+                    val amount = DocumentColors.inkCoverage(before[index], Color.BLACK, 0xffeeeeee.toInt())
+                    val pixel = after[index]
+                    if (amount in 0..2) {
+                        paper++
+                        if (Color.alpha(pixel) == 255 && abs(Color.red(pixel) - Color.red(fill)) <= 12 &&
+                            abs(Color.green(pixel) - Color.green(fill)) <= 12 &&
+                            abs(Color.blue(pixel) - Color.blue(fill)) <= 12) highlighted++
+                    }
+                    if (amount >= 160) {
+                        ink++
+                        if (Color.alpha(pixel) == 255 && Color.red(pixel) > Color.red(fill) &&
+                            DocumentColors.contrast(pixel, fill) >= 4.5) legible++
+                    }
+                }
+                counts.put(JSONObject().put("cell", CELL_NAMES[i]).put("highlightedPaper", highlighted)
+                    .put("beforePaper", paper).put("legibleInk", legible).put("beforeInk", ink))
+                assertTrue("${CELL_NAMES[i]} has no selection fill over its dark paper", paper > 0 && highlighted >= paper * .5)
+                assertTrue("${CELL_NAMES[i]} lost its glyphs under the selection", ink > 0 && legible >= ink * .6)
+            }
+        }
+
+        private companion object { val CELL_NAMES = listOf("A1", "B1", "A2", "B2") }
+    }
+
+    private enum class SeamCopyTurn { RETRY, BEFORE_DRAW, AFTER_DRAW, RELOCATED }
+
+    @Test(timeout = 65_000)
+    fun heldFrozenSeamPressAcrossStationaryRetryCopiesTheSameAuthoredCell() =
+        copyAtArmedSeam(SeamCopyTurn.RETRY)
+
+    @Test(timeout = 65_000)
+    fun coveredPanBeforeDrawStillSelectsAndCopiesTheActuallyDrawnColumn() =
+        copyAtArmedSeam(SeamCopyTurn.BEFORE_DRAW)
+
+    @Test(timeout = 65_000)
+    fun coveredPanAfterDrawSelectsAndCopiesTheNewDrawnColumnAtTheSamePoint() =
+        copyAtArmedSeam(SeamCopyTurn.AFTER_DRAW)
+
+    @Test(timeout = 65_000)
+    fun heldPressDoesNotSelectAfterSameSizeRelocationAndFreshPressCopiesThePaintedCell() =
+        copyAtArmedSeam(SeamCopyTurn.RELOCATED)
+
+    private fun copyAtArmedSeam(turn: SeamCopyTurn) {
+        val sheet = SheetInfo(0, "Frozen Copy seam", 1000, 1000, 1000, 1000,
+            120000.0, 28000.0, showHeadings = false, freezeRows = 5)
+        val geometry = SheetGeometry(sheet)
+        val reads = CopyOnWriteArrayList<SheetCellRange>()
+        val allowCopy = AtomicBoolean()
+        val blockRetry = AtomicBoolean()
+        val retryEntered = CountDownLatch(1)
+        val retryRelease = CountDownLatch(1)
+        val contentToken = UUID.randomUUID().toString()
+        fun tsv(range: SheetCellRange): String = "$contentToken ${worksheetSelectionLabel(range)}\n"
+        val session = object : DocumentSession by NativeWorksheetRouteTest.Workbook() {
+            override fun workbook(signal: CancellationSignal) = WorkbookInfo(listOf(sheet), 0)
+            override fun sheetGeometry(index: Int, signal: CancellationSignal) = geometry.also { assertEquals(0, index) }
+            override fun sheetText(range: SheetCellRange, signal: CancellationSignal): String {
+                signal.throwIfCanceled()
+                reads += range
+                check(allowCopy.get()) { "Copy entered the session without a painted selection" }
+                return tsv(range)
+            }
+            override fun renderSheet(viewport: SheetViewport, settings: ThemeSettings, signal: CancellationSignal): Bitmap {
+                if (blockRetry.getAndSet(false)) {
+                    retryEntered.countDown()
+                    while (!retryRelease.await(10, TimeUnit.MILLISECONDS)) signal.throwIfCanceled()
+                }
+                val row = IntArray(viewport.width)
+                val pixels = Bitmap.createBitmap(viewport.width, viewport.height, Bitmap.Config.ARGB_8888)
+                try {
+                    for (y in 0 until viewport.height) {
+                        signal.throwIfCanceled()
+                        val gridY = ((viewport.y * viewport.scale + y + .5) / WORKSHEET_TILE_EDGE).toInt()
+                        row.fill(when (gridY) { 0 -> Color.CYAN; 1 -> Color.MAGENTA; else -> Color.GREEN })
+                        if (gridY == 1 && turn != SeamCopyTurn.RETRY) {
+                            for (x in row.indices) {
+                                val worldX = viewport.x + (x + .5) / viewport.scale
+                                if (geometry.columnAt(worldX) > 0) row[x] = Color.BLUE
+                            }
+                        }
+                        pixels.setPixels(row, 0, viewport.width, 0, y, viewport.width, 1)
+                    }
+                    return pixels
+                } catch (failure: Throwable) {
+                    pixels.recycle()
+                    throw failure
+                }
+            }
+        }
+        val deadline = SystemClock.elapsedRealtime() + 40_000
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            fixture.store.saveCopySettings(CopySettings(enabled = false))
+            fixture.launch(width = 0)
+            NativeWorksheetRouteTest().open(fixture, session)
+            fixture.await { it.sheetGeometry === geometry && it.readerVisible && it.sheetMode }
+            val reader = fixture.reader
+            val source = requireNotNull(reader.source)
+            val epoch = reader.documentId
+            val revision = reader.sheetSelectionRevision
+            val hash = requireNotNull(reader.documentHash)
+            fun sameSource() = reader.source == source && reader.documentId == epoch &&
+                reader.documentHash == hash && reader.sheetSelectionRevision == revision && reader.sheetGeometry === geometry
+            val file = File(requireNotNull(source.path))
+            val sourceBytes = file.readBytes()
+            checkBundledGridWindowAdmission()
+            launchReaderTestActivity().use { scenario ->
+                val width = 480
+                val runway = 100
+                val probe = WorksheetPoint(60.5f, 152.5f)
+                lateinit var root: FrameLayout
+                lateinit var host: NativeWorksheetHost
+                lateinit var camera: SheetPosition
+                lateinit var expected: SheetCellRange
+                lateinit var rootProbe: WorksheetPoint
+                val beforeDraw = ViewTreeObserver.OnPreDrawListener { false }
+                var preDrawObserver: ViewTreeObserver? = null
+                var failure: Throwable? = null
+                var mounted = false
+                fun owner(activity: ReaderTestActivity) {
+                    activity.verifyTestDisplay()
+                    assertTrue(sameSource())
+                    assertSame(activity.window.decorView, root.rootView)
+                    assertSame(root.rootView, host.worksheet.rootView)
+                    assertTrue(host.worksheet.isAttachedToWindow && host.worksheet.isShown && host.worksheet.hasWindowFocus())
+                }
+                fun pixel(point: WorksheetPoint = probe): Int {
+                    val sample = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                    return try {
+                        host.worksheet.draw(Canvas(sample).apply {
+                            translate(-point.x.toInt().toFloat(), -point.y.toInt().toFloat())
+                        })
+                        sample.getPixel(0, 0)
+                    } finally { sample.recycle() }
+                }
+                fun rootPoint(): WorksheetPoint {
+                    val origin = IntArray(2).also(host.worksheet::getLocationInWindow)
+                    val offset = IntArray(2).also(root::getLocationInWindow)
+                    return WorksheetPoint(probe.x + origin[0] - offset[0], probe.y + origin[1] - offset[1])
+                }
+                fun longPress(point: WorksheetPoint = probe, afterDown: () -> Unit = {}, whileHeld: () -> Unit) {
+                    var down = 0L
+                    var dispatched = false
+                    fun event(action: Int, activity: ReaderTestActivity) {
+                        owner(activity)
+                        if (action == MotionEvent.ACTION_DOWN) {
+                            val offset = point - probe
+                            assertEquals(offset, rootProbe - rootPoint())
+                            assertEquals(camera, host.worksheet.currentPosition)
+                        }
+                        val touch = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, rootProbe.x, rootProbe.y, 0)
+                        try {
+                            val handled = root.dispatchTouchEvent(touch)
+                            if (action == MotionEvent.ACTION_DOWN) assertTrue("The mounted grid owns the pointer", handled)
+                        } finally { touch.recycle() }
+                    }
+                    try {
+                        scenario.onActivity {
+                            down = SystemClock.uptimeMillis()
+                            event(MotionEvent.ACTION_DOWN, it)
+                            dispatched = true
+                            afterDown()
+                        }
+                        whileHeld()
+                        SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 100)
+                    }
+                    finally { if (dispatched) scenario.onActivity { event(MotionEvent.ACTION_UP, it) } }
+                }
+                try {
+                    scenario.onActivity { activity ->
+                        host = NativeWorksheetHost(activity).apply {
+                            acceptsUpperRunway = { true }
+                            setContentRunway(0, 0, 0, 0, controlsTop = runway)
+                        }
+                        root = FrameLayout(activity).apply { addView(host, FrameLayout.LayoutParams(width, 650)) }
+                        activity.setContentView(root)
+                        mounted = true
+                        val density = host.resources.displayMetrics.density.toDouble()
+                        camera = SheetPosition(0, 0.0, 884.001, (1.00001 / density).toFloat())
+                        reader.updateSheetPosition(camera)
+                        host.bind(reader, true)
+                    }
+                    awaitNativeCopy(deadline, "measure the mounted frozen worksheet") {
+                        onMain(scenario) { host.worksheet.height > 0 && !host.isLayoutRequested }
+                    }
+                    scenario.onActivity {
+                        val targetHeight = host.height + 520 - host.worksheet.height
+                        host.layoutParams = host.layoutParams.apply { height = targetHeight }
+                    }
+                    awaitNativeCopy(deadline, "publish ordinary rows and their optional seam") {
+                        onMain(scenario) {
+                            host.bind(reader, true)
+                            val view = host.worksheet
+                            view.height == 520 && !view.isLayoutRequested && view.currentPosition == camera &&
+                                view.fullUpperProjectionCovered() && reader.worksheetUpperRegions().size == 1
+                        }
+                    }
+                    scenario.onActivity { activity ->
+                        owner(activity)
+                        val view = host.worksheet
+                        val density = view.resources.displayMetrics.density.toDouble()
+                        val scale = worksheetScale(camera.zoom, density)
+                        assertEquals(WorksheetPoint(0f, runway.toFloat()), view.headerSize)
+                        assertEquals(WorksheetSize(width.toFloat(), 420f), view.bodySize)
+                        val projection = worksheetPaintProjection(camera, view.headerSize, view.bodySize,
+                            runway.toDouble(), 1f, scale)
+                        rootProbe = rootPoint()
+                        val projectedRow = geometry.rowAt(projection.pose.y + (probe.y - projection.origin.y) / scale)
+                        val ordinaryRow = geometry.rowAt((probe.y - runway) / scale)
+                        assertNotEquals("The probe must distinguish a lifted scroll cell from the old frozen row", ordinaryRow, projectedRow)
+                        expected = geometry.cellRange(projectedRow, geometry.columnAt(probe.x / scale))
+                        assertEquals("A34", worksheetSelectionLabel(expected))
+                        assertEquals("The ordinary frozen band covers the probe before exposure", Color.CYAN, pixel())
+                        host.applyUpperChromeFrame(root, .01f, true, 0, 0)
+                        host.applyUpperChromeFrame(root, 1f, false, 0, 0)
+                        assertEquals("The lifted scroll cell is painted at the exact same probe", Color.MAGENTA, pixel())
+                        val time = SystemClock.uptimeMillis()
+                        assertTrue(view.requestFocus())
+                        assertSame(view, root.findFocus())
+                        assertNull(actionOrNull(host, "Copy selected cells"))
+                        fun copyKey(action: Int) = KeyEvent(time, time, action, KeyEvent.KEYCODE_C, 0, KeyEvent.META_CTRL_ON)
+                        assertFalse(root.dispatchKeyEvent(copyKey(KeyEvent.ACTION_DOWN)))
+                        root.dispatchKeyEvent(copyKey(KeyEvent.ACTION_UP))
+                    }
+                    if (turn == SeamCopyTurn.RETRY) {
+                        longPress {
+                            scenario.onActivity {
+                                val ordinary = reader.sheetFrame
+                                blockRetry.set(true)
+                                reader.retrySheet()
+                                host.bind(reader, true)
+                                assertSame(ordinary, reader.sheetFrame)
+                                assertTrue(reader.worksheetUpperRegions(allowOutgoing = false).isEmpty())
+                                assertEquals("A held DOWN still sees the exact authored seam during Retry", Color.MAGENTA, pixel())
+                            }
+                            assertTrue("Retry must start without moving the camera", retryEntered.await(5, TimeUnit.SECONDS))
+                        }
+                        retryRelease.countDown()
+                    } else if (turn == SeamCopyTurn.RELOCATED) {
+                        val shift = geometry.columnEdge(1).toInt()
+                        val relocatedPoint = WorksheetPoint(probe.x + shift, probe.y)
+                        longPress(afterDown = {
+                            val view = host.worksheet
+                            val size = view.width to view.height
+                            val viewport = view.bodySize
+                            val ordinary = reader.sheetFrame
+                            val position = rootPoint()
+                            preDrawObserver = root.viewTreeObserver.also { it.addOnPreDrawListener(beforeDraw) }
+                            // Move the parent under the held finger without changing
+                            // the viewport or delivering another MOVE or DOWN.
+                            host.translationX = -shift.toFloat()
+                            assertEquals(WorksheetPoint(position.x - shift, position.y), rootPoint())
+                            assertEquals(size, view.width to view.height)
+                            assertEquals(viewport, view.bodySize)
+                            assertEquals(camera, view.currentPosition)
+                            assertSame(ordinary, reader.sheetFrame)
+                            assertEquals("The old local point still paints A34", Color.MAGENTA, pixel())
+                            assertEquals("After the replacement draw the held window point paints B34",
+                                Color.BLUE, pixel(relocatedPoint))
+                        }) {}
+                        scenario.onActivity { activity ->
+                            owner(activity)
+                            assertFalse("The original stationary sequence must leave selection empty",
+                                state(host).split(", ").any { it.startsWith("selected ") })
+                            assertNull(actionOrNull(host, "Copy selected cells"))
+                            assertTrue(reads.isEmpty())
+                            expected = geometry.cellRange(expected.firstRow, 1)
+                            assertEquals("B34", worksheetSelectionLabel(expected))
+                        }
+                        // A new sequence at the same window point, outside double-tap recognition.
+                        SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong() + 1L)
+                        longPress(point = relocatedPoint) {}
+                    } else {
+                        scenario.onActivity { activity ->
+                            owner(activity)
+                            // Freeze automatic traversal after the explicit old draw above.
+                            // Bind and accessibility can complete before the next Canvas frame.
+                            preDrawObserver = root.viewTreeObserver.also { it.addOnPreDrawListener(beforeDraw) }
+                            assertTrue(state(host).split(", ").contains("column A"))
+                            camera = camera.copy(x = geometry.columnEdge(1))
+                            reader.updateSheetPosition(camera)
+                            host.bind(reader, true)
+                        }
+                        awaitNativeCopy(deadline, "prepare complete upper coverage for the panned column before drawing") {
+                            onMain(scenario) {
+                                host.bind(reader, true)
+                                host.worksheet.currentPosition == camera &&
+                                    reader.worksheetUpperRegions(allowOutgoing = false).size == 2 &&
+                                    host.worksheet.fullUpperProjectionCovered()
+                            }
+                        }
+                        scenario.onActivity { activity ->
+                            owner(activity)
+                            assertTrue("Accessibility must still identify the last drawn column",
+                                state(host).split(", ").contains("column A"))
+                            assertEquals(rootProbe, rootPoint())
+                            if (turn == SeamCopyTurn.AFTER_DRAW) {
+                                assertEquals("Actual replacement Canvas frame paints a distinct cell color",
+                                    Color.BLUE, pixel())
+                                assertTrue(state(host).split(", ").contains("column B"))
+                                expected = geometry.cellRange(expected.firstRow, 1)
+                            }
+                        }
+                        longPress {}
+                    }
+                    val label = worksheetSelectionLabel(expected)
+                    scenario.onActivity { activity ->
+                        owner(activity)
+                        // Join selection while the traversal fence is still in place.
+                        assertTrue("selected $label" in state(host).split(", "))
+                        assertTrue(reads.isEmpty())
+                        preDrawObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(beforeDraw)
+                        preDrawObserver = null
+                        host.worksheet.invalidate()
+                    }
+                    awaitNativeCopy(deadline, "lay out the action row for the same logical range") {
+                        onMain(scenario) {
+                            assertTrue("selected $label" in state(host).split(", "))
+                            actionOrNull(host, "Copy selected cells") != null
+                        }
+                    }
+                    allowCopy.set(true)
+                    copyBundledGridRange(scenario, host, deadline, tsv(expected), ::owner,
+                        expectedSelection = label, sameSource = ::sameSource)
+                    assertEquals("The exact authored range must reach the real worksheet session once", listOf(expected), reads.toList())
+                } catch (error: Throwable) {
+                    failure = error
+                    throw error
+                } finally {
+                    retryRelease.countDown()
+                    try {
+                        scenario.onActivity {
+                            preDrawObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(beforeDraw)
+                            if (mounted) host.dispose()
+                        }
+                        assertArrayEquals(sourceBytes, file.readBytes())
+                        assertFalse(fixture.store.copySettings().enabled)
+                    } catch (cleanup: Throwable) { failure?.addSuppressed(cleanup) ?: throw cleanup }
+                }
+            }
+        }
+    }
+
     private fun copyBundledGridRange(scenario: ActivityScenario<ReaderTestActivity>, host: NativeWorksheetHost,
-        deadline: Long, expected: String, owner: (ReaderTestActivity) -> Unit, sameSource: () -> Boolean) {
+        deadline: Long, expected: String, owner: (ReaderTestActivity) -> Unit,
+        expectedSelection: String = "A1:B2", sameSource: () -> Boolean) {
         val token = "worksheet-copy-${UUID.randomUUID()}"
         lateinit var clipboard: ClipboardManager
         lateinit var decor: View
@@ -322,7 +1054,7 @@ class NativeWorksheetCopyUiTest {
             scenario.onActivity { activity ->
                 owner(activity)
                 decor = activity.window.decorView
-                assertTrue("selected A1:B2" in state(host).split(", "))
+                assertTrue("selected $expectedSelection" in state(host).split(", "))
                 val copyAction = actionOnMain(host, "Copy selected cells")
                 clipboard = requireNotNull(activity.getSystemService(ClipboardManager::class.java))
                 val original = clipboard.primaryClip
@@ -354,7 +1086,7 @@ class NativeWorksheetCopyUiTest {
                         host.dispose()
                         throw AssertionError("Clipboard ownership changed while Copy was pending; current content preserved")
                     }
-                    assertTrue("selected A1:B2" in state(host).split(", "))
+                    assertTrue("selected $expectedSelection" in state(host).split(", "))
                 }
                 copied
             }

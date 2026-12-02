@@ -13,6 +13,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.core.view.isGone
@@ -58,6 +59,7 @@ internal class NativeWorksheetHost(context: Context) : FrameLayout(context) {
     private var controlsTopInset = 0
     private val paintOrigin = Point()
     private val paintVisible = Rect()
+    private val upperProjectionOrigin = Rect()
     private val paintObstruction = Rect()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var model: ReaderModel? = null
@@ -217,6 +219,14 @@ internal class NativeWorksheetHost(context: Context) : FrameLayout(context) {
         return !visibleDockBounds(paintObstruction) || !paintObstruction.contains(globalX, globalY)
     }
 
+    fun applyUpperChromeFrame(root: ViewGroup, exposure: Float, running: Boolean, coveredBottom: Int, safeTop: Int) {
+        // Host and chrome are siblings within the reader root. Convert from that
+        // root's obstruction edge into the actual worksheet child's local space.
+        upperProjectionOrigin.setEmpty()
+        root.offsetDescendantRectToMyCoords(worksheet, upperProjectionOrigin)
+        worksheet.applyUpperChromeFrame(exposure, running, maxOf(coveredBottom, safeTop) - upperProjectionOrigin.top)
+    }
+
     fun setContentRunway(left: Int, top: Int, right: Int, bottom: Int, paintBottom: Int? = null,
         controlsTop: Int = top) {
         val next = ReaderSelectionToolbarInsets(left.coerceAtLeast(0), top.coerceAtLeast(0),
@@ -369,7 +379,13 @@ internal class NativeWorksheetHost(context: Context) : FrameLayout(context) {
                 requestExtended = { padded, visible, dx, dy, safeHeight ->
                     if (allowed()) current.requestSheetViewport(padded, identity, sheetRevision, visible, dx, dy,
                         safePaneHeight = safeHeight) else null
-                }, zooming = { moving ->
+                }, requestWithUpper = { padded, visible, dx, dy, safe, upper ->
+                    if (allowed()) current.requestSheetViewport(padded, identity, sheetRevision, visible, dx, dy,
+                        safePaneHeight = safe, upperViewport = upper?.visible, upperSafeHeight = upper?.safeHeight) else null
+                }, upperRegions = { if (allowed()) current.worksheetUpperRegions() else emptyList() },
+                preparedUpperRegions = { if (allowed()) current.worksheetUpperRegions(allowOutgoing = false) else emptyList() },
+                canCommitUpper = { allowed() && current.canArmWorksheetUpper() },
+                zooming = { moving ->
                     val admitted = allowed()
                     if (!moving || admitted) current.setSheetZooming(moving, zoomIdentity, zoomRevision, resume = admitted)
                 })

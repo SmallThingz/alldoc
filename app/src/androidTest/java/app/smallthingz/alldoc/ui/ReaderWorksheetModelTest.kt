@@ -12,8 +12,10 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.smallthingz.alldoc.ReaderTestActivity
 import app.smallthingz.alldoc.engine.DocumentEngine
 import app.smallthingz.alldoc.engine.DocumentFontRefreshableSession
 import app.smallthingz.alldoc.engine.DocumentInfo
@@ -32,6 +34,7 @@ import app.smallthingz.alldoc.engine.SheetRenderAdmission
 import app.smallthingz.alldoc.engine.SheetRenderSuperseded
 import app.smallthingz.alldoc.engine.SheetViewport
 import app.smallthingz.alldoc.engine.WorkbookInfo
+import app.smallthingz.alldoc.engine.WorksheetPatchPixels
 import app.smallthingz.alldoc.engine.withDocumentNotes
 import app.smallthingz.alldoc.engine.nativeSheetRaster
 import app.smallthingz.alldoc.fonts.DocumentFontSnapshot
@@ -55,6 +58,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -101,6 +105,698 @@ class ReaderWorksheetModelTest {
     private fun ReaderPersistenceTest.Fixture.owned(session: DocumentSession): DocumentSession {
         val snapshot = file("owned-sheet-snapshot.xlsx")
         return OwnedSession(withDocumentNotes(session, snapshot), snapshot)
+    }
+
+    @Test fun upperWorkFollowsOrdinaryPublicationAndNeverJoinsTheTransitionFallback() = fixture().use { fixture ->
+        val session = FakeWorkbook()
+        fixture.open(session, fixture.file())
+        val ordinary = SheetViewport(3, 0.0, 1024.0, 1.0, 512, 512)
+        val upper = SheetViewport(3, 0.0, 960.0, 1.0, 512, 576)
+        val ordinaryStarted = CountDownLatch(1)
+        val releaseOrdinary = CountDownLatch(1)
+        val upperStarted = CountDownLatch(1)
+        val releaseUpper = CountDownLatch(1)
+        session.before = { viewport, signal ->
+            if (viewport.scale == 1.0 && viewport.y == 1024.0) {
+                ordinaryStarted.countDown()
+                awaitRelease(releaseOrdinary, signal)
+            } else if (viewport.scale == 1.0 && viewport.y == 512.0) {
+                upperStarted.countDown()
+                awaitRelease(releaseUpper, signal)
+            }
+        }
+        try {
+            fixture.act { it.requestSheetViewport(ordinary, upperViewport = upper, upperSafeHeight = 512.0) }
+            assertTrue("The cold worker must start the ordinary tile", ordinaryStarted.await(5, TimeUnit.SECONDS))
+            assertEquals("The upper tile must wait", 1L, upperStarted.count)
+            releaseOrdinary.countDown()
+            assertTrue("The upper tile may run after ordinary publication", upperStarted.await(5, TimeUnit.SECONDS))
+            lateinit var body: SheetFrame
+            fixture.act { reader ->
+                body = requireNotNull(reader.sheetFrame)
+                assertTrue(covers(body, ordinary))
+                assertNull(reader.sheetsError)
+                assertTrue(reader.worksheetUpperRegions().isEmpty())
+            }
+            releaseUpper.countDown()
+            fixture.await { it.worksheetUpperRegions().isNotEmpty() }
+            fixture.act { reader ->
+                assertSame("The ready upper tile is not part of the published fallback", body, reader.sheetFrame)
+                val extra = reader.worksheetUpperRegions().single()
+                assertEquals("Retain only the requested seam plus its sampling margin", 959.0, extra.viewport.y, 0.0)
+                assertEquals(65, extra.bitmap.height)
+                assertTrue(body.regions.none { it.bitmap === extra.bitmap })
+            }
+            val zoom = ordinary.copy(scale = 1.05)
+            val nextUpper = upper.copy(scale = 1.05)
+            val nextEntered = CountDownLatch(1)
+            val nextRelease = CountDownLatch(1)
+            try {
+                session.before = { _, signal -> nextEntered.countDown(); awaitRelease(nextRelease, signal) }
+                fixture.act { it.requestSheetViewport(zoom, upperViewport = nextUpper, upperSafeHeight = 512.0 / 1.05) }
+                assertTrue(nextEntered.await(5, TimeUnit.SECONDS))
+                fixture.act { reader ->
+                    assertSame(body, reader.sheetFrame)
+                    assertTrue(reader.worksheetUpperRegions().isEmpty())
+                    assertTrue(reader.sheetCache().keys.none { it.scale == 1.0 && it.gridY == 1L })
+                    assertNull(reader.sheetsError)
+                }
+            } finally { nextRelease.countDown() }
+            fixture.await { covers(it.sheetFrame, zoom) && it.worksheetUpperRegions().isNotEmpty() }
+            val newAppearanceStarted = CountDownLatch(1)
+            val releaseAppearance = CountDownLatch(1)
+            lateinit var zoomFrame: SheetFrame
+            try {
+                session.before = { _, signal -> newAppearanceStarted.countDown(); awaitRelease(releaseAppearance, signal) }
+                fixture.act { reader ->
+                    zoomFrame = requireNotNull(reader.sheetFrame)
+                    reader.setAppearance(ThemeSettings(mode = ReadingMode.SEPIA))
+                }
+                assertTrue(newAppearanceStarted.await(5, TimeUnit.SECONDS))
+                fixture.act { reader ->
+                    assertSame(zoomFrame, reader.sheetFrame)
+                    assertTrue(reader.worksheetUpperRegions().isEmpty())
+                    assertNull(reader.sheetsError)
+                }
+            } finally { releaseAppearance.countDown() }
+            fixture.await { assertNull(it.sheetsError); it.sheetFrame !== zoomFrame && covers(it.sheetFrame, zoom) && !it.sheetsLoading }
+        } finally {
+            releaseOrdinary.countDown()
+            releaseUpper.countDown()
+        }
+    }
+
+    @Test(timeout = 75_000)
+    fun frozenSeamRetainsItsPaintAcrossPinchAndAppearanceAndRetryRewarmsAtRest() = fixture().use { fixture ->
+        val workbook = FakeWorkbook(frozenRows = 5, showHeadings = false)
+        val theme = ThemeSettings(mode = ReadingMode.SEPIA)
+        val nextTheme = ThemeSettings(mode = ReadingMode.ADAPTIVE_LIGHT)
+        val width = 280
+        val runway = 100
+        val height = 520
+        val body = height - runway
+        fixture.open(workbook, fixture.file())
+        fixture.act { it.setAppearance(theme) }
+        val reader = fixture.reader
+        val geometry = requireNotNull(reader.sheetGeometry)
+        launchReaderTestActivity().use { scenario ->
+            lateinit var view: NativeWorksheetView
+            lateinit var pose: SheetPosition
+            scenario.onActivity { activity ->
+                view = NativeWorksheetView(activity).apply { acceptsUpperRunway = { true }; isFocusable = false }
+                activity.setContentView(view, ViewGroup.LayoutParams(width, height))
+                val density = view.resources.displayMetrics.density.toDouble()
+                pose = SheetPosition(3, 0.0, 884.001, (1.00001 / density).toFloat())
+                view.setLeadingRunway(runway)
+                view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, width, height)
+            }
+            val density = view.resources.displayMetrics.density.toDouble()
+            fun request(model: ReaderModel) {
+                val scale = worksheetScale(pose.zoom, density)
+                val visible = SheetViewport(3, pose.x, pose.y, scale, width, body)
+                val upper = visible.copy(y = pose.y - runway / scale, height = height)
+                val required = planFrozenWorksheetTiles(geometry, visible, null).visible
+                val optional = planFrozenWorksheetTiles(geometry, upper, body / scale).visible - required.toSet()
+                assertEquals(setOf(0L, 2L), required.map { it.key.gridY }.toSet())
+                assertEquals(setOf(1L), optional.map { it.key.gridY }.toSet())
+                model.requestSheetViewport(visible, upperViewport = upper, upperSafeHeight = body / scale)
+            }
+            val style = NativeWorksheetView.Style(Color.WHITE, Color.WHITE, Color.BLACK, Color.GRAY, Color.BLUE, 12f, 500)
+            val actions = NativeWorksheetView.Actions(allowed = { true }, position = {}, request = { _, _, _, _ -> null },
+                viewport = { _, _ -> }, settled = {}, direction = {}, tap = {}, reveal = { false },
+                select = { _, _, _ -> }, selection = { null }, selectionAnchor = { null }, selectionFocus = { null },
+                textOpen = { false }, copy = { false }, focus = {}, layout = { _, _ -> },
+                upperRegions = { reader.worksheetUpperRegions() },
+                preparedUpperRegions = { reader.worksheetUpperRegions(allowOutgoing = false) })
+            fun bind() = view.bind(reader.documentId, geometry, pose, reader.sheetFrame, null, null, null,
+                true, false, null, false, style, actions, showFrozenPanes = true)
+            fun assertSeam(color: Int) = scenario.onActivity {
+                bind()
+                val sample = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                try {
+                    view.draw(Canvas(sample).apply { translate(-60f, -152f) })
+                    assertEquals("The armed projection must keep the authored seam at y=152", color, sample.getPixel(0, 0))
+                } finally { sample.recycle() }
+            }
+            fun isUpper(viewport: SheetViewport) =
+                viewport.y * viewport.scale >= WORKSHEET_TILE_EDGE && viewport.y * viewport.scale < 2.0 * WORKSHEET_TILE_EDGE
+            var seam = Color.MAGENTA
+            workbook.color = { if (isUpper(it)) seam else Color.GREEN }
+            try {
+                fixture.act(::request)
+                fixture.await { it.worksheetUpperRegions().size == 1 && !it.sheetsLoading }
+                lateinit var initial: SheetRaster
+                fixture.act { initial = it.worksheetUpperRegions().single() }
+                scenario.onActivity {
+                    bind()
+                    assertTrue(view.fullUpperProjectionCovered())
+                    view.applyUpperChromeFrame(.01f, true, 0)
+                    view.applyUpperChromeFrame(1f, false, 0)
+                }
+                assertSeam(Color.MAGENTA)
+
+                val oldPose = pose
+                val nextZoom = oldPose.zoom * 1.01f
+                val oldScale = worksheetScale(oldPose.zoom, density)
+                val newScale = worksheetScale(nextZoom, density)
+                pose = oldPose.copy(y = oldPose.y + 200.0 / oldScale - 200.0 / newScale, zoom = nextZoom)
+                fixture.act { model ->
+                    model.setSheetZooming(true)
+                    request(model)
+                    assertSame(initial, model.worksheetUpperRegions().single())
+                    assertEquals(oldScale, model.sheetFrame?.viewport?.scale ?: 0.0, 0.0)
+                    assertNull(model.sheetsError)
+                }
+                assertSeam(Color.MAGENTA)
+                fixture.act { it.setSheetZooming(false) }
+                fixture.await { it.sheetFrame?.viewport?.scale == newScale &&
+                    it.worksheetUpperRegions().singleOrNull()?.viewport?.scale == newScale }
+                assertSeam(Color.MAGENTA)
+
+                val enteredBody = CountDownLatch(1)
+                val releaseBody = CountDownLatch(1)
+                val enteredUpper = CountDownLatch(1)
+                val releaseUpper = CountDownLatch(1)
+                lateinit var oldUpper: SheetRaster
+                lateinit var oldBody: SheetFrame
+                try {
+                    fixture.act {
+                        oldUpper = it.worksheetUpperRegions().single()
+                        oldBody = requireNotNull(it.sheetFrame)
+                        workbook.before = { viewport, signal ->
+                            if (isUpper(viewport)) {
+                                enteredUpper.countDown()
+                                awaitRelease(releaseUpper, signal)
+                            } else {
+                                enteredBody.countDown()
+                                awaitRelease(releaseBody, signal)
+                            }
+                        }
+                        seam = Color.BLUE
+                        it.setAppearance(nextTheme)
+                    }
+                    assertTrue(enteredBody.await(5, TimeUnit.SECONDS))
+                    fixture.act {
+                        assertSame(oldUpper, it.worksheetUpperRegions().single())
+                        assertTrue(it.worksheetUpperRegions(allowOutgoing = false).isEmpty())
+                        assertSame(oldBody, it.sheetFrame)
+                    }
+                    assertSeam(Color.MAGENTA)
+                    releaseBody.countDown()
+                    assertTrue(enteredUpper.await(5, TimeUnit.SECONDS))
+                    fixture.act { assertNotSame(oldBody, it.sheetFrame); assertSame(oldUpper, it.worksheetUpperRegions().single()) }
+                    assertSeam(Color.MAGENTA)
+                } finally {
+                    releaseBody.countDown()
+                    releaseUpper.countDown()
+                }
+                fixture.await { it.worksheetUpperRegions().singleOrNull()?.bitmap !== oldUpper.bitmap &&
+                    it.worksheetUpperRegions().size == 1 }
+                assertSeam(Color.BLUE)
+
+                workbook.before = { viewport, _ -> if (!isUpper(viewport)) throw IOException("owned body failure") }
+                fixture.act { it.setAppearance(theme) }
+                fixture.await { it.sheetsError != null }
+                workbook.before = { _, _ -> }
+                workbook.requests.clear()
+                fixture.act { it.retrySheet() } // Exact callback used by the mounted worksheet's Retry control.
+                fixture.await { assertNull(it.sheetsError); it.worksheetUpperRegions().size == 1 && !it.sheetsLoading }
+                val retry = workbook.requests.toList()
+                assertTrue(retry.isNotEmpty() && !isUpper(retry.first()) && retry.any(::isUpper))
+                assertSeam(Color.BLUE)
+            } finally { scenario.onActivity { view.release() } }
+        }
+    }
+
+    @Test(timeout = 70_000)
+    fun armedZoomReplacesItsUpperBorrowWithoutEvictingHistoryWhenTheActualBatchFits() =
+        checkFrozenZoomRecovery(480, 420, 100, 64L * 1024 * 1024 / 6, 152, 2, 1, 2)
+
+    @Test(timeout = 80_000)
+    fun wideArmedZoomKeepsThePreviouslyPaintedSeamAndUsesCompactReplacement() =
+        checkFrozenZoomRecovery(3450, 980, 160, 96L * 1024 * 1024, 200, 21, 7, 21)
+
+    @Test(timeout = 80_000)
+    fun wideArmedZoomCanReplaceWithoutSpendingItsOutgoingBorrowOrHistory() =
+        checkFrozenZoomRecovery(3400, 900, 160, 96L * 1024 * 1024, 200, 21, 7, 21)
+
+    private fun checkFrozenZoomRecovery(width: Int, body: Int, runway: Int, budget: Long, probeY: Int,
+        ordinaryCount: Int, extraCount: Int, remainingOldKeys: Int) =
+        withMountedSeam(width, body, runway, budget, cameraX = 0.0) { seam ->
+            val old = seam.warmAndArm(ordinaryCount, extraCount)
+            val oldScale = seam.scale()
+            val before = seam.camera()
+            val enteredRequired = CountDownLatch(1)
+            val releaseRequired = CountDownLatch(1)
+            val enteredUpper = CountDownLatch(1)
+            val releaseUpper = CountDownLatch(1)
+            try {
+                seam.workbook.before = { port, signal ->
+                    if (port.scale != oldScale) {
+                        if (isSeamPatch(port)) {
+                            enteredUpper.countDown()
+                            awaitRelease(releaseUpper, signal)
+                        } else {
+                            enteredRequired.countDown()
+                            awaitRelease(releaseRequired, signal)
+                        }
+                    }
+                }
+                seam.zoomBy(if (ordinaryCount == 2) 1.01f else 1.05f)
+                seam.submit()
+                assertTrue(enteredRequired.await(7, TimeUnit.SECONDS))
+                seam.fixture.act {
+                    assertSame(old, it.sheetFrame)
+                    assertEquals(extraCount, it.worksheetUpperRegions().size)
+                    assertTrue(it.worksheetUpperRegions(allowOutgoing = false).isEmpty())
+                }
+                seam.assertProbe(probeY, Color.MAGENTA, lifted = true, alternate = before)
+                releaseRequired.countDown()
+                assertTrue("The replacement must dispatch without another viewport change",
+                    enteredUpper.await(7, TimeUnit.SECONDS))
+                seam.fixture.act { reader ->
+                    assertNotSame(old, reader.sheetFrame)
+                    val frame = requireNotNull(reader.sheetFrame)
+                    assertEquals(ordinaryCount, frame.regions.size)
+                    val residents = reader.sheetCache()
+                    assertEquals(remainingOldKeys, residents.keys.count { it.scale == oldScale })
+                    assertTrue(frame.regions.all { raster -> residents.values.any { it.bitmap === raster.bitmap } })
+                    assertTrue(old.regions.none { it.bitmap.isRecycled })
+                    assertEquals(extraCount, reader.worksheetUpperRegions().size)
+                    assertNull(reader.sheetsError)
+                }
+                seam.assertProbe(probeY, Color.MAGENTA, lifted = true, alternate = before)
+                releaseUpper.countDown()
+                seam.awaitPrepared(extraCount)
+                seam.assertProbe(probeY, Color.MAGENTA, lifted = true)
+                seam.restartFade()
+                seam.assertProbe(probeY, Color.MAGENTA, lifted = true)
+            } finally {
+                releaseRequired.countDown()
+                releaseUpper.countDown()
+            }
+        }
+
+    @Test(timeout = 65_000)
+    fun onePixelPanKeepsTheCachedPartOfTheArmedSeamThroughOrdinaryFirstRefinement() =
+        withMountedSeam(280, 420, 100, 32L * 1024 * 1024, cameraX = 231.5) { seam ->
+            seam.warmAndArm(2, 1)
+            val ordinaryEntered = CountDownLatch(1)
+            val releaseOrdinary = CountDownLatch(1)
+            val upperEntered = CountDownLatch(1)
+            val releaseUpper = CountDownLatch(1)
+            try {
+                seam.workbook.before = { port, signal ->
+                    if (port.x * port.scale >= 511.5) {
+                        if (isSeamPatch(port)) {
+                            upperEntered.countDown()
+                            awaitRelease(releaseUpper, signal)
+                        } else {
+                            ordinaryEntered.countDown()
+                            awaitRelease(releaseOrdinary, signal)
+                        }
+                    }
+                }
+                seam.panBy(1.0)
+                seam.submit()
+                assertTrue(ordinaryEntered.await(7, TimeUnit.SECONDS))
+                assertEquals(1L, upperEntered.count)
+                seam.assertProbe(152, Color.MAGENTA, lifted = true)
+                releaseOrdinary.countDown()
+                assertTrue(upperEntered.await(7, TimeUnit.SECONDS))
+                seam.assertProbe(152, Color.MAGENTA, lifted = true)
+                releaseUpper.countDown()
+                seam.awaitPrepared(2)
+                seam.assertProbe(152, Color.MAGENTA, lifted = true)
+            } finally {
+                releaseOrdinary.countDown()
+                releaseUpper.countDown()
+            }
+        }
+
+    @Test(timeout = 75_000)
+    fun budgetLimitedOnePixelAndHundredPixelPansPaintAndHitTheNewRightSeam() {
+        for (delta in listOf(1.0, 100.0)) {
+            withMountedSeam(3800, 1130, 160, 96L * WORKSHEET_TILE_BYTES, cameraX = 295.5) { seam ->
+                seam.warmAndArm(24, 8)
+                val oldCamera = seam.camera()
+                val entered = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                try {
+                    seam.workbook.before = { port, signal ->
+                        if (isSeamPatch(port) && port.x * port.scale > 4095.5) {
+                            entered.countDown()
+                            awaitRelease(release, signal)
+                        }
+                    }
+                    seam.panBy(delta)
+                    seam.submit()
+                    assertTrue("The new upper column must enter at the stationary commanded pan",
+                        entered.await(7, TimeUnit.SECONDS))
+                    val probe = if (delta == 1.0) 3799 else 3750
+                    seam.assertProbe(200, Color.MAGENTA, lifted = true, x = probe, expectedPresented = oldCamera)
+                    release.countDown()
+                    seam.awaitPrepared(9)
+                    seam.fixture.act { reader ->
+                        assertEquals(27, requireNotNull(reader.sheetFrame).regions.size)
+                        val edge = reader.worksheetUpperRegions(false).maxBy { it.viewport.x }
+                        assertTrue(edge.bitmap.allocationByteCount <= 634_048)
+                        assertTrue(edge.viewport.width < WORKSHEET_TILE_EDGE)
+                    }
+                    seam.assertProbe(200, Color.MAGENTA, lifted = true, x = probe)
+                } finally { release.countDown() }
+            }
+        }
+    }
+
+    @Test(timeout = 65_000)
+    fun alreadyArmedTightDemandKeepsTheSamePaintAndHitWithoutDispatchingOverCap() =
+        withMountedSeam(280, 420, 100, 8L * WORKSHEET_TILE_BYTES, cameraX = 0.0,
+            usePaddedRequest = false) { seam ->
+            val old = seam.warmAndArm(2, 1)
+            seam.assertProbe(152, Color.MAGENTA, lifted = true)
+            seam.fixture.await { !it.sheetWorkerRunning() }
+            seam.workbook.requests.clear()
+            seam.fixture.act { reader ->
+                setWorksheetBudget(reader, 7L * WORKSHEET_TILE_BYTES)
+                reader.setAppearance(ThemeSettings(mode = ReadingMode.ADAPTIVE_LIGHT))
+            }
+            seam.fixture.await { !it.sheetWorkerRunning() }
+            seam.fixture.act {
+                assertSame(old, it.sheetFrame)
+                assertNull(it.sheetsError)
+                assertTrue(it.worksheetUpperRegions(false).isEmpty())
+            }
+            assertTrue("The smallest mandatory batch plus the live seam exceeds seven slots",
+                seam.workbook.requests.isEmpty())
+            seam.assertProbe(152, Color.MAGENTA, lifted = true)
+        }
+
+    @Test(timeout = 60_000)
+    fun detachedPublishedBorrowNarrowsMandatoryBatchAfterUpperWithdrawal() = fixture().use { fixture ->
+        val workbook = FakeWorkbook()
+        val old = SheetViewport(3, 0.0, 0.0, 1.0, 1024, 1024)
+        val next = SheetViewport(3, 0.0, 0.0, 2.0, 1536, 1024)
+        fixture.open(workbook, fixture.file())
+        fixture.act {
+            setWorksheetBudget(it, 24L * WORKSHEET_TILE_BYTES)
+            it.setAppearance(ThemeSettings(mode = ReadingMode.SEPIA))
+            it.requestSheetViewport(old, upperViewport = old, upperSafeHeight = 1024.0)
+        }
+        fixture.await { it.sheetFrame?.regions?.size == 4 && !it.sheetsLoading }
+        val detached = Bitmap.createBitmap(1536, 1024, Bitmap.Config.ARGB_8888)
+        val raster = SheetRaster(detached, old.copy(width = detached.width, height = detached.height))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        lateinit var original: SheetFrame
+        try {
+            workbook.requests.clear()
+            workbook.before = { port, signal ->
+                if (port.scale == 2.0) { entered.countDown(); awaitRelease(release, signal) }
+            }
+            fixture.act { reader ->
+                original = requireNotNull(reader.sheetFrame)
+                val field = ReaderModel::class.java.getDeclaredField("sheetPaintBorrows").apply { isAccessible = true }
+                val ledger = field.get(reader) as WorksheetPublishedBorrowLedger
+                ledger.publish(listOf(raster, raster)) { it.bitmap.allocationByteCount.toLong() }
+                assertEquals(6L * WORKSHEET_TILE_BYTES, ledger.outsideBytes(original.regions))
+                assertEquals(0L, ledger.outsideBytes(original.regions + raster))
+                reader.requestSheetViewport(next)
+            }
+            assertTrue(entered.await(7, TimeUnit.SECONDS))
+            val batch = workbook.requests.first { it.scale == 2.0 }
+            assertEquals(1024, batch.width)
+            assertEquals(512, batch.height)
+            assertTrue(worksheetRequiredPatchReserve(batch) +
+                (4 + 6 + 6) * WORKSHEET_TILE_BYTES <= 24L * WORKSHEET_TILE_BYTES)
+            fixture.act { assertSame(original, it.sheetFrame); assertFalse(detached.isRecycled) }
+            release.countDown()
+            fixture.await { it.sheetFrame?.viewport?.scale == 2.0 && it.sheetFrame?.regions?.size == 6 }
+            assertFalse(detached.isRecycled)
+        } finally {
+            release.countDown()
+            // Synthetic published identity is never handed to the View or renderer.
+            detached.recycle()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun freshSheetFirstBatchChargesTheStillBorrowedPreviousSheet() = fixture().use { fixture ->
+        val workbook = FakeWorkbook()
+        val old = SheetViewport(3, 0.0, 0.0, 1.0, 1536, 1024)
+        val fresh = old.copy(sheet = 1)
+        fixture.open(workbook, fixture.file())
+        fixture.act {
+            setWorksheetBudget(it, 24L * WORKSHEET_TILE_BYTES)
+            it.setAppearance(ThemeSettings(mode = ReadingMode.SEPIA))
+            it.requestSheetViewport(old, upperViewport = old, upperSafeHeight = 1024.0)
+        }
+        fixture.await { it.sheetFrame?.regions?.size == 6 && !it.sheetsLoading }
+        lateinit var borrowed: SheetFrame
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            fixture.act {
+                borrowed = requireNotNull(it.sheetFrame)
+                it.selectSheet(1)
+                assertNull(it.sheetFrame)
+            }
+            fixture.await { it.sheetGeometry?.sheet?.index == 1 }
+            workbook.before = { port, signal ->
+                if (port.sheet == 1) {
+                    entered.countDown()
+                    awaitRelease(release, signal)
+                }
+            }
+            fixture.act {
+                assertNull(it.sheetFrame)
+                assertEquals(6L * WORKSHEET_TILE_BYTES, it.publishedSheetLedger().outsideBytes(emptyList()))
+                it.requestSheetViewport(fresh)
+            }
+            assertTrue(entered.await(7, TimeUnit.SECONDS))
+            val first = workbook.requests.first { it.sheet == 1 }
+            assertEquals(1536, first.width)
+            assertEquals(512, first.height)
+            val standing = 12L * WORKSHEET_TILE_BYTES
+            assertTrue(standing + worksheetRequiredPatchReserve(first) <= 24L * WORKSHEET_TILE_BYTES)
+            assertTrue(standing + worksheetRequiredPatchReserve(fresh) > 24L * WORKSHEET_TILE_BYTES)
+            fixture.act { assertNull(it.sheetFrame) }
+            release.countDown()
+            fixture.await { it.sheetFrame?.viewport?.sheet == 1 && it.sheetFrame?.regions?.size == 6 }
+            assertTrue(borrowed.regions.none { it.bitmap.isRecycled })
+        } finally { release.countDown() }
+    }
+
+    @Test(timeout = 60_000)
+    fun retryWaitsForCancelledPrivateSplitPixelsAfterTheSessionHasPaused() = fixture().use { fixture ->
+        val workbook = FakeWorkbook()
+        val splitEntered = CountDownLatch(1)
+        val releaseSplit = CountDownLatch(1)
+        val pauseReturned = CountDownLatch(1)
+        val successorEntered = CountDownLatch(1)
+        val splitClosed = AtomicBoolean()
+        val patchCount = AtomicInteger()
+        val firstPrivate = AtomicReference<Bitmap>()
+        val session = object : DocumentSession by workbook, NativeSheetRasterSource, NativeSheetRaster {
+            override val nativeSheetRaster: NativeSheetRaster get() = this
+            override fun supportsOriginalSheetCapture(settings: ThemeSettings) = false
+            override fun pauseSheets() {
+                workbook.pauseSheets()
+                pauseReturned.countDown()
+            }
+            override fun renderSheetWithOriginal(viewport: SheetViewport, settings: ThemeSettings,
+                signal: CancellationSignal, admitted: List<Rect>?, onOriginal: ((Bitmap, List<RasterRegion>?) -> Unit)?,
+                admission: SheetRenderAdmission<*>?): Bitmap = error("Expected multi-tile patch")
+
+            override fun renderSheetPatch(viewport: SheetViewport, settings: ThemeSettings, signal: CancellationSignal,
+                crops: List<Rect>, admission: SheetRenderAdmission<*>?): WorksheetPatchPixels {
+                if (patchCount.incrementAndGet() != 1) {
+                    successorEntered.countDown()
+                    assertTrue("The cancelled raw reply must be closed before successor allocation", splitClosed.get())
+                    assertTrue("The cancelled split's private output must be recycled", firstPrivate.get().isRecycled)
+                    return WorksheetPatchPixels.Full(Bitmap.createBitmap(viewport.width, viewport.height, Bitmap.Config.ARGB_8888))
+                }
+                return object : WorksheetPatchPixels.RawTiles {
+                    override fun <T> copyTiles(consume: (List<Bitmap>) -> T): T {
+                        val owned = crops.map { Bitmap.createBitmap(it.width(), it.height(), Bitmap.Config.ARGB_8888) }
+                        firstPrivate.set(owned.first())
+                        splitEntered.countDown()
+                        try {
+                            // Emulate the interval after a real split checked the
+                            // cancellation signal and already allocated an output.
+                            check(releaseSplit.await(8, TimeUnit.SECONDS))
+                            return consume(owned)
+                        } catch (failure: Throwable) {
+                            owned.forEach { it.recycle() }
+                            throw failure
+                        }
+                    }
+                    override fun close() { splitClosed.set(true) }
+                }
+            }
+        }
+        fixture.open(session, fixture.file())
+        val request = SheetViewport(3, 0.0, 0.0, 1.0, 1024, 512)
+        try {
+            fixture.act { it.requestSheetViewport(request) }
+            assertTrue(splitEntered.await(6, TimeUnit.SECONDS))
+            fixture.act { it.retrySheet() }
+            assertTrue("The native session pause can return while split owns its pixels",
+                pauseReturned.await(6, TimeUnit.SECONDS))
+            fixture.act { assertNull(it.sheetFrame); assertTrue(it.sheetWorkerRunning()) }
+            assertFalse(firstPrivate.get().isRecycled)
+            assertFalse(splitClosed.get())
+            assertFalse("No successor raster while the cancelled split still owns scratch",
+                successorEntered.await(350, TimeUnit.MILLISECONDS))
+            releaseSplit.countDown()
+            assertTrue(successorEntered.await(6, TimeUnit.SECONDS))
+            fixture.await { assertNull(it.sheetsError); it.sheetFrame?.regions?.size == 2 }
+        } finally { releaseSplit.countDown() }
+    }
+
+    private fun ReaderModel.publishedSheetLedger(): WorksheetPublishedBorrowLedger =
+        ReaderModel::class.java.getDeclaredField("sheetPaintBorrows").apply { isAccessible = true }
+            .get(this) as WorksheetPublishedBorrowLedger
+
+    private fun setWorksheetBudget(reader: ReaderModel, budget: Long) {
+        val field = ReaderModel::class.java.getDeclaredField("sheetRegionBudget\$delegate")
+        field.isAccessible = true
+        field.set(reader, lazyOf(budget))
+    }
+
+    private fun isSeamPatch(port: SheetViewport): Boolean =
+        kotlin.math.round(port.y * port.scale).toLong() in WORKSHEET_TILE_EDGE.toLong() until 2L * WORKSHEET_TILE_EDGE
+
+    private fun withMountedSeam(width: Int, body: Int, runway: Int, budget: Long, cameraX: Double,
+        usePaddedRequest: Boolean = true, test: (MountedSeam) -> Unit) = fixture().use { fixture ->
+        val workbook = FakeWorkbook(frozenRows = 5, showHeadings = false)
+        workbook.color = { port ->
+            when {
+                isSeamPatch(port) -> Color.MAGENTA
+                port.y == 0.0 -> Color.CYAN
+                else -> Color.GREEN
+            }
+        }
+        fixture.open(workbook, fixture.file())
+        fixture.act { model ->
+            model.setAppearance(ThemeSettings(mode = ReadingMode.SEPIA))
+            setWorksheetBudget(model, budget)
+        }
+        launchReaderTestActivity().use { scenario ->
+            lateinit var view: NativeWorksheetView
+            scenario.onActivity { activity ->
+                activity.verifyTestDisplay()
+                view = NativeWorksheetView(activity).apply { acceptsUpperRunway = { true }; isFocusable = false }
+                activity.setContentView(view, ViewGroup.LayoutParams(width, body + runway))
+                view.setLeadingRunway(runway)
+            }
+            try { test(MountedSeam(fixture, workbook, scenario, view, width, body, runway, cameraX, usePaddedRequest)) }
+            finally { scenario.onActivity { view.release() } }
+        }
+    }
+
+    private class MountedSeam(val fixture: ReaderPersistenceTest.Fixture, val workbook: FakeWorkbook,
+        private val scenario: ActivityScenario<ReaderTestActivity>, private val view: NativeWorksheetView,
+        private val width: Int, private val body: Int, private val runway: Int, cameraX: Double,
+        private val usePaddedRequest: Boolean) {
+        private val model = fixture.reader
+        private val geometry = requireNotNull(model.sheetGeometry)
+        private val density = view.resources.displayMetrics.density.toDouble()
+        private var pose = SheetPosition(3, cameraX, 884.001, (1.00001 / density).toFloat())
+        private val style = NativeWorksheetView.Style(Color.WHITE, Color.WHITE, Color.BLACK, Color.GRAY, Color.BLUE, 12f, 500)
+        private val hit = NativeWorksheetView::class.java.getDeclaredMethod("cellAt",
+            Float::class.javaPrimitiveType, Float::class.javaPrimitiveType).apply { isAccessible = true }
+        private val presentation = NativeWorksheetView::class.java.getDeclaredMethod("presentedWorksheet")
+            .apply { isAccessible = true }
+        private val actions = NativeWorksheetView.Actions(allowed = { true }, position = {}, request = { _, _, _, _ -> null },
+            viewport = { _, _ -> }, settled = {}, direction = {}, tap = {}, reveal = { false },
+            select = { _, _, _ -> }, selection = { null }, selectionAnchor = { null }, selectionFocus = { null },
+            textOpen = { false }, copy = { false }, focus = {}, layout = { _, _ -> },
+            upperRegions = { model.worksheetUpperRegions() },
+            preparedUpperRegions = { model.worksheetUpperRegions(allowOutgoing = false) },
+            canCommitUpper = { model.canArmWorksheetUpper() })
+
+        fun camera() = pose
+        fun scale() = worksheetScale(pose.zoom, density)
+        fun panBy(dx: Double) { pose = pose.copy(x = pose.x + dx) }
+        fun zoomBy(factor: Float) {
+            val next = pose.zoom * factor
+            val focus = body / 2.0
+            pose = pose.copy(zoom = next, y = pose.y + focus / scale() - focus / worksheetScale(next, density))
+        }
+
+        fun submit() = fixture.act { reader ->
+            val scale = scale()
+            val visible = SheetViewport(3, pose.x, pose.y, scale, width, body)
+            val context = if (usePaddedRequest) WorksheetRasterSize(width.toDouble(), body.toDouble()).request(pose, scale)
+                else visible
+            reader.updateSheetPosition(pose)
+            reader.requestSheetViewport(context, visible = visible,
+                upperViewport = visible.copy(y = pose.y - runway / scale, height = body + runway),
+                upperSafeHeight = body / scale)
+        }
+
+        fun warmAndArm(ordinaryCount: Int, upperCount: Int): SheetFrame {
+            submit()
+            awaitPrepared(upperCount)
+            lateinit var frame: SheetFrame
+            fixture.act {
+                frame = requireNotNull(it.sheetFrame)
+                assertEquals(ordinaryCount, frame.regions.size)
+            }
+            restartFade()
+            return frame
+        }
+
+        fun awaitPrepared(count: Int) = fixture.await {
+            assertNull(it.sheetsError)
+            it.worksheetUpperRegions(allowOutgoing = false).let { prepared ->
+                prepared.size == count && prepared.all { raster -> raster.viewport.scale == scale() }
+            }
+        }
+
+        fun restartFade() = scenario.onActivity {
+            bind()
+            assertTrue(view.fullUpperProjectionCovered())
+            view.applyUpperChromeFrame(0f, false, 0)
+            view.applyUpperChromeFrame(.01f, true, 0)
+            view.applyUpperChromeFrame(1f, false, 0)
+        }
+
+        private fun bind() {
+            view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(body + runway, View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, width, body + runway)
+            view.bind(model.documentId, geometry, pose, model.sheetFrame, null, null, null,
+                true, false, null, false, style, actions, showFrozenPanes = true)
+            assertEquals(pose, view.currentPosition)
+        }
+
+        // Invoke the view's exact hit path used by touch at the sampled pixel.
+        // The routed long-press/Copy fixture separately owns gesture delivery.
+        fun assertProbe(y: Int, color: Int, lifted: Boolean, x: Int = 60, alternate: SheetPosition? = null,
+            expectedPresented: SheetPosition? = null) = scenario.onActivity {
+            bind()
+            val sample = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            try {
+                view.draw(Canvas(sample).apply { translate(-x.toFloat(), -y.toFloat()) })
+                assertEquals("The painted seam probe ($x,$y)", color, sample.getPixel(0, 0))
+                fun range(camera: SheetPosition): SheetCellRange {
+                    val scale = worksheetScale(camera.zoom, density)
+                    val rowY = (y + .5 - runway) / scale + if (lifted) camera.y else 0.0
+                    return geometry.cellRange(geometry.rowAt(rowY), geometry.columnAt(camera.x + (x + .5) / scale))
+                }
+                val paint = presentation.invoke(view)
+                val shown = paint.javaClass.getDeclaredMethod("getCamera").apply { isAccessible = true }
+                    .invoke(paint) as SheetPosition
+                if (alternate == null) assertEquals(expectedPresented ?: pose, shown)
+                else assertTrue("Only the previous or commanded camera may appear", shown == alternate || shown == pose)
+                assertEquals("The hit must match the actual painted camera", range(shown),
+                    hit.invoke(view, x + .5f, y + .5f))
+            } finally { sample.recycle() }
+        }
     }
 
     private fun ReaderModel.sheetRenderTask(): Any =
@@ -3473,12 +4169,12 @@ class ReaderWorksheetModelTest {
         }
     }
 
-    private class FakeWorkbook(frozenRows: Int = 0, frozenColumns: Int = 0) : DocumentSession {
+    private class FakeWorkbook(frozenRows: Int = 0, frozenColumns: Int = 0, showHeadings: Boolean = true) : DocumentSession {
         override val info = DocumentInfo("Workbook", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "xlsx", 0, true, "STRUCTURED", supportsSheets = true)
         private val sheets = listOf(1, 3).map { index ->
             SheetInfo(index, "Sheet $index", 1_048_576, 16_384, 10, 4, 1_966_080.0, 29_360_128.0,
-                freezeRows = frozenRows, freezeColumns = frozenColumns)
+                showHeadings = showHeadings, freezeRows = frozenRows, freezeColumns = frozenColumns)
         }
         private val geometry = sheets.associate { it.index to SheetGeometry(it) }
         val requests = CopyOnWriteArrayList<SheetViewport>()

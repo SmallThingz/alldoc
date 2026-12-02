@@ -146,27 +146,32 @@ internal fun worksheetSelectionFocusStep(geometry: SheetGeometry, focus: SheetCe
 }
 
 private fun worksheetSelectionRevealAxis(origin: Double, viewport: Double, start: Double,
-    end: Double, direction: Int, extent: Double): Double {
+    end: Double, direction: Int, extent: Double, pinned: Double): Double {
     val limit = max(0.0, extent - viewport)
-    val current = origin.coerceIn(0.0, limit)
-    if (start >= current && end <= current + viewport) return current
-    val span = end - start
+    val camera = origin.coerceIn(0.0, limit)
+    if (pinned > 0.0 && end <= pinned) return camera
+    val current = camera + pinned
+    val available = viewport - pinned
+    val targetStart = maxOf(start, pinned)
+    if (targetStart >= current && end <= current + available) return camera
+    val span = end - targetStart
     val requested = when {
-        span <= viewport && start < current -> start
-        span <= viewport -> end - viewport
-        direction < 0 -> start
-        direction > 0 -> end - viewport
-        end <= current -> end - viewport
-        start >= current + viewport -> start
+        span <= available && targetStart < current -> targetStart
+        span <= available -> end - available
+        direction < 0 -> targetStart
+        direction > 0 -> end - available
+        end <= current -> end - available
+        targetStart >= current + available -> targetStart
         else -> current // An oversized orthogonal merge already intersects the viewport.
     }
-    return requested.coerceIn(0.0, limit)
+    return (requested - pinned).coerceIn(0.0, limit)
 }
 
 /** Keep the keyboard-reached focus visible without panning on a blocked/hidden-edge step. */
 internal fun worksheetSelectionRevealPosition(geometry: SheetGeometry, position: SheetPosition,
     previousFocus: SheetCellRange, reachedFocus: SheetCellRange, viewport: WorksheetSize, density: Double,
-    rowDelta: Int, columnDelta: Int, revealSameFocus: Boolean = false): SheetPosition {
+    rowDelta: Int, columnDelta: Int, revealSameFocus: Boolean = false,
+    pinnedWidth: Double = 0.0, pinnedHeight: Double = 0.0): SheetPosition {
     val previous = previousFocus.normalized()
     val reached = reachedFocus.normalized()
     fun valid(range: SheetCellRange) = range.sheet == geometry.sheet.index && range.firstRow >= 0 &&
@@ -181,10 +186,10 @@ internal fun worksheetSelectionRevealPosition(geometry: SheetGeometry, position:
     return position.copy(
         x = worksheetSelectionRevealAxis(position.x, visibleWidth,
             geometry.columnEdge(reached.firstColumn), geometry.columnEdge(reached.lastColumn + 1),
-            columnDelta, geometry.sheet.width),
+            columnDelta, geometry.sheet.width, pinnedWidth),
         y = worksheetSelectionRevealAxis(position.y, visibleHeight,
             geometry.rowEdge(reached.firstRow), geometry.rowEdge(reached.lastRow + 1),
-            rowDelta, geometry.sheet.height),
+            rowDelta, geometry.sheet.height, pinnedHeight),
     )
 }
 

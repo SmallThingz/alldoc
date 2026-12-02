@@ -139,4 +139,5 @@ internal data class NativeReaderPagesCallbacks(
     val visibleDockBounds: (android.graphics.Rect) -> Boolean = { false },
     val requestPageTextWithFailure: ((Long, Int, () -> Unit) -> Unit)? = null,
     val slideGeometryRevision: (Int) -> Long = { 0L },
+    val measuredPageDemand: ((Long, IntRange, Int, Boolean) -> Unit)? = null,
 )

@@ -11,6 +11,118 @@ class WorksheetFrozenPanesTest {
     private val geometry = SheetGeometry(SheetInfo(0, "Sheet", 1000, 100, 1000, 100,
         12000.0, 28000.0, freezeRows = 2, freezeColumns = 1))
 
+    @Test fun fullscreenProjectionKeepsOrdinaryRowsAndClampsFrozenSeams() {
+        val oversized = SheetGeometry(geometry.sheet.copy(freezeRows = 40, freezeColumns = 20))
+        val origin = WorksheetPoint(45f, 269f)
+        val size = WorksheetSize(640f, 510f)
+        val safeHeight = 300f
+        for (scale in listOf(1.375, 2.63125)) for (y in listOf(0.0, 18.125, 900.75)) {
+            val camera = SheetPosition(0, 400.0, y, 1.375f)
+            for (sheet in listOf(geometry, oversized)) for (frozen in listOf(false, true)) {
+                val ordinary = worksheetPaintProjection(camera, origin, size, 219.0, 0f, scale)
+                for (progress in listOf(0f, .375f, 1f, .625f, .375f, 0f)) {
+                    val frame = worksheetPaintProjection(camera, origin, size, 219.0, progress, scale)
+                    assertEquals(origin.x, frame.origin.x, 0f)
+                    assertEquals(camera.x, frame.pose.x, 0.0)
+                    assertEquals(camera.zoom, frame.pose.zoom, 0f)
+                    assertEquals(origin.y + size.height, frame.origin.y + frame.size.height, .0001f)
+                    assertTrue(frame.pose.y >= 0.0)
+                    assertEquals(minOf(219.0, y * scale) * progress, frame.liftedPixels, .0001)
+                    val panes = frame.panes(sheet, frozen, safeHeight)
+                    val scrolling = panes.single { !it.frozenX && !it.frozenY }
+                    val old = ordinary.panes(sheet, frozen, safeHeight).single { !it.frozenX && !it.frozenY }
+                    val landmark = old.y + old.top + 4.0
+                    val pointY = origin.y + (landmark - old.y) * scale
+                    assertEquals(pointY, frame.origin.y + (landmark - scrolling.y) * scale, .0001)
+                    assertEquals(old.top, scrolling.top, 0.0)
+                    assertEquals(old.left, scrolling.left, 0.0)
+                    assertEquals(old.y + old.bottom, scrolling.y + scrolling.bottom, .0001)
+                    val px = frame.origin.x + ((scrolling.left + 2) * scale).toFloat()
+                    assertEquals(scrolling, frame.paneAt(panes, WorksheetPoint(px, pointY.toFloat())))
+                    if (frozen) {
+                        val pinned = panes.single { !it.frozenX && it.frozenY }
+                        assertTrue(pinned.y + pinned.bottom <= scrolling.y + scrolling.top)
+                        assertEquals(0.0, pinned.y, 0.0)
+                        assertTrue(pinned.bottom * scale <= safeHeight / 2 + .0001)
+                        val pinnedColumn = panes.single { it.frozenX && !it.frozenY }
+                        assertEquals(old.y + old.bottom, pinnedColumn.y + pinnedColumn.bottom, .0001)
+                        assertEquals(0.0, pinnedColumn.x, 0.0)
+                        val seam = frame.origin.y + (scrolling.top * scale).toFloat()
+                        assertEquals(pinned, frame.paneAt(panes, WorksheetPoint(px, seam - .01f)))
+                        assertEquals(scrolling, frame.paneAt(panes, WorksheetPoint(px, seam + .01f)))
+                    } else assertEquals(1, panes.size)
+                    if (y == 0.0 || progress == 0f) assertEquals(ordinary, frame)
+                }
+            }
+        }
+    }
+
+    @Test fun toolbarRevealUsesTheScrollingIntervalAndKeepsTheOrdinaryClamp() {
+        val sheet = SheetGeometry(geometry.sheet.copy(freezeRows = 1, freezeColumns = 1))
+        val cell = sheet.cellRange(31, 4)
+        val body = WorksheetSize(550f, 400f)
+        val pose = SheetPosition(0, 600.0, 1024.0)
+        val pinnedX = sheet.columnEdge(1)
+        val pinnedY = sheet.rowEdge(1)
+        val old = worksheetSelectionRevealPosition(sheet, pose, cell, cell, body, 1.0, 0, 0, revealSameFocus = true)
+        assertEquals("The old reveal puts the complete row behind the pinned band", sheet.rowEdge(32), old.y + pinnedY, 0.0)
+        fun reveal(focus: app.smallthingz.alldoc.engine.SheetCellRange) = worksheetSelectionRevealPosition(sheet,
+            pose, focus, focus, body, 1.0, 0, 0, revealSameFocus = true, pinnedWidth = pinnedX, pinnedHeight = pinnedY)
+        val next = reveal(cell)
+        assertEquals(sheet.rowEdge(31), next.y + pinnedY, 0.0)
+        assertEquals(sheet.columnEdge(4), next.x + pinnedX, 0.0)
+        assertEquals(pose, reveal(sheet.cellRange(0, 0)))
+        val terminal = reveal(sheet.cellRange(sheet.sheet.rowCount - 1, sheet.sheet.columnCount - 1))
+        assertEquals(sheet.sheet.height - body.height, terminal.y, 0.0)
+        assertEquals(sheet.sheet.width - body.width, terminal.x, 0.0)
+    }
+
+    @Test fun upperLiftFitsAtTheOrdinaryScaleAcrossTheLargeRasterCap() {
+        val pose = SheetPosition(0, 0.0, 1024.0)
+        val request = WorksheetRasterSize(3840.0, 2000.0).request(pose, 1.0)
+        assertEquals(1.0, request.scale, 0.0)
+        assertTrue(WorksheetRasterSize(3840.0, 2160.0).request(pose, 1.0).scale < request.scale)
+        val lift = worksheetUpperLiftLimit(160, 2000f, 3840, request.scale)
+        assertEquals(83.0, lift, 0.0)
+        val origin = WorksheetPoint(0f, 160f)
+        val body = WorksheetSize(3840f, 2000f)
+        val hidden = worksheetPaintProjection(pose, origin, body, lift, 1f, request.scale)
+        val reversal = worksheetPaintProjection(pose, origin, body, lift, .25f, request.scale)
+        val visible = SheetViewport(0, 0.0, hidden.pose.y, request.scale, 3840, hidden.size.height.toInt()).checked()
+        assertEquals(2083, visible.height)
+        assertTrue(reversal.pose.y >= visible.y)
+        assertEquals(pose.y + body.height, visible.y + visible.height / visible.scale, 0.0)
+        assertEquals(2160f, hidden.origin.y + hidden.size.height, 0f)
+        val ordinaryVisible = SheetViewport(0, pose.x, pose.y, request.scale, 3840, 2000)
+        fun tiles(port: SheetViewport) = planWorksheetTiles(port, geometry.sheet.width, geometry.sheet.height).visible
+        val retained = tiles(ordinaryVisible)
+        val union = tiles(visible)
+        assertEquals(32, retained.size)
+        assertEquals(40, union.size)
+        assertTrue(union.containsAll(retained))
+        val missing = union - retained.toSet()
+        assertEquals(8, missing.size)
+        val patches = worksheetRequiredTilePatches(missing, request)
+        assertEquals(missing, patches.flatMap { it.tiles })
+        assertTrue(patches.all { it.viewport.scale == request.scale &&
+            it.viewport.width.toLong() * it.viewport.height <= request.width.toLong() * request.height })
+        assertEquals(0.0, worksheetUpperLiftLimit(160, 2000f, 4000, 1.0), 0.0)
+    }
+
+    @Test fun optionalUpperCannotRaiseTheOrdinaryResidentFloorOrTheFallbackCharge() {
+        val release = 24L * 1024 * 1024
+        val reserve = 3L * 1592 * 922 * 4
+        val ordinary = 6 * WORKSHEET_TILE_BYTES
+        val capacity = maxOf(ordinary, release - reserve)
+        assertEquals(7_551_936L, capacity)
+        assertTrue(worksheetUpperTilesFit(1, capacity - ordinary))
+        assertFalse(worksheetUpperTilesFit(3, capacity - ordinary))
+        val transition = 96L * 1024 * 1024 - 3L * 3092 * 1542 * 4
+        assertEquals(43_448_928L, transition)
+        assertTrue(36 * WORKSHEET_TILE_BYTES <= transition)
+        assertTrue(42 * WORKSHEET_TILE_BYTES > transition)
+    }
+
     @Test fun fringeOnlyFiltersPinnedSeamsAfterBudgetAndUsesTheRequestedZoom() {
         val request = SheetViewport(0, 512.0, 512.0, 1.0, 512, 512)
         val safeHeight = 80.0

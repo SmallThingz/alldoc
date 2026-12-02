@@ -7,10 +7,12 @@ import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Build
 import android.os.CancellationSignal
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -939,6 +941,248 @@ class NativeWorksheetRouteTest {
     private fun clickVisibleButton(view: View, text: String): Boolean = button(view, text)?.performClick() == true
     private fun button(view: View, text: String): View? =
         nativeTestTextAction(view, text)?.takeIf { it.isClickable }
+
+    @Test fun fullscreenUpperRowsAreAuthoredAndSelectableThroughTheReaderRoute() {
+        fun ink(row: Int): Int = Color.rgb((row * 17 + 113) % 256, (row * 73 + 31) % 256, (row * 103 + 59) % 256)
+        val source = Workbook(frozen = true)
+        val session = object : DocumentSession by source {
+            override fun renderSheet(viewport: SheetViewport, settings: ThemeSettings, signal: CancellationSignal): Bitmap {
+                signal.throwIfCanceled()
+                val geometry = source.sheetGeometry(viewport.sheet, signal)
+                val image = Bitmap.createBitmap(viewport.width, viewport.height, Bitmap.Config.ARGB_8888)
+                try {
+                    val line = IntArray(viewport.width)
+                    for (y in 0 until viewport.height) {
+                        line.fill(ink(geometry.rowAt(viewport.y + (y + .5) / viewport.scale)))
+                        image.setPixels(line, 0, line.size, 0, y, line.size, 1)
+                    }
+                    return image
+                } catch (failure: Throwable) { image.recycle(); throw failure }
+            }
+        }
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            open(fixture, session)
+            launchReaderTestActivity().use { scenario ->
+                lateinit var route: NativeReaderDocumentRoute
+                lateinit var chrome: NativeDocumentChrome
+                scenario.onActivity { activity ->
+                    route = NativeReaderDocumentRoute(activity, fixture.reader, {}, {}, {})
+                    activity.setContentView(route.view)
+                    route.bind(true)
+                    chrome = nativeTestViews(route.view).filterIsInstance<NativeDocumentChrome>().single()
+                }
+                try {
+                    val worksheet = awaitWorksheet(scenario, route)
+                    fun insets(shown: Boolean) {
+                        val top = Insets.of(0, worksheet.context.readerDp(80), 0, 0)
+                        val status = WindowInsetsCompat.Type.statusBars()
+                        ViewCompat.dispatchApplyWindowInsets(route.view, WindowInsetsCompat.Builder()
+                            .setInsets(status, if (shown) top else Insets.NONE)
+                            .setInsetsIgnoringVisibility(status, top).setVisible(status, shown).build())
+                    }
+                    scenario.onActivity { insets(true) }
+                    awaitUi(scenario, "the measured worksheet heading and simulated status bar") {
+                        route.bind(true)
+                        !worksheet.isLayoutRequested && worksheet.headingHeight > 0f &&
+                            worksheet.headerSize.y - worksheet.headingHeight >= worksheet.context.readerDp(132)
+                    }
+                    lateinit var camera: SheetPosition
+                    var upperY = 0
+                    var fixedY = 0
+                    var localX = 0
+                    var upperRow = 0
+                    var fixedRow = 0
+                    var worldX = 0.0
+                    var upperWorldY = 0.0
+                    var fixedWorldY = 0.0
+                    lateinit var cellLabel: String
+                    lateinit var stableBounds: Rect
+                    var stableHeight = 0f
+                    scenario.onActivity {
+                        val geometry = requireNotNull(fixture.reader.sheetGeometry)
+                        val scale = worksheetScale(1f, worksheet.resources.displayMetrics.density.toDouble())
+                        val origin = worksheet.headerSize
+                        val leading = origin.y - worksheet.headingHeight
+                        val frozenHeight = geometry.rowEdge(1) * scale
+                        val firstScrollableY = worksheet.headingHeight + frozenHeight
+                        assertTrue("Fixture must have an authored scrolling interval in the top strip",
+                            leading - firstScrollableY > worksheet.context.readerDp(16))
+                        upperY = ((firstScrollableY + leading) / 2).toInt()
+                        localX = (origin.x + minOf(worksheet.bodySize.width / 4f, 20f * scale.toFloat())).toInt()
+                        worldX = (localX + .5 - origin.x) / scale
+                        upperRow = 31
+                        upperWorldY = (geometry.rowEdge(upperRow) + geometry.rowEdge(upperRow + 1)) / 2
+                        camera = SheetPosition(0, 0.0, upperWorldY + (origin.y - upperY - .5) / scale, 1f)
+                        val belowFrozen = origin.y + frozenHeight + 12.0
+                        val nextRow = geometry.rowAt(camera.y + (belowFrozen - origin.y) / scale) + 1
+                        fixedWorldY = (geometry.rowEdge(nextRow) + geometry.rowEdge(nextRow + 1)) / 2
+                        fixedRow = nextRow
+                        fixedY = (origin.y + (fixedWorldY - camera.y) * scale).toInt()
+                        assertTrue(fixedY < origin.y + worksheet.bodySize.height)
+                        cellLabel = "Selected cells " + worksheetSelectionLabel(geometry.cellRange(upperRow, geometry.columnAt(worldX)))
+                        stableBounds = bounds(worksheet)
+                        stableHeight = worksheet.bodySize.height
+                    }
+                    fixture.act { it.updateSheetPosition(camera) }
+                    fun hasPixel(x: Double, y: Double): Boolean = (fixture.reader.sheetFrame?.regions.orEmpty() +
+                        fixture.reader.worksheetUpperRegions()).any { region ->
+                        val port = region.viewport
+                        !region.bitmap.isRecycled && port.sheet == camera.sheet && x >= port.x &&
+                            x < port.x + region.bitmap.width / port.scale && y >= port.y &&
+                            y < port.y + region.bitmap.height / port.scale
+                    }
+                    fun capture(label: String, hidden: Boolean): Pair<Int, Int> {
+                        awaitUi(scenario, "$label source pixels and exact mounted viewport") {
+                            worksheet.currentPosition == camera && !worksheet.isLayoutRequested &&
+                                hasPixel(worldX, fixedWorldY) && (!hidden || hasPixel(worldX, upperWorldY))
+                        }
+                        if (Build.VERSION.SDK_INT >= 29) {
+                            val shot = copyOwnedSettledReaderWindow(scenario, route.view, label, { rect: Rect -> rect }) {
+                                if (worksheet.isLayoutRequested || worksheet.currentPosition != camera) null else {
+                                    val at = IntArray(2).also(worksheet::getLocationInWindow)
+                                    Rect(at[0] + localX, at[1] + upperY, at[0] + localX + 1, at[1] + fixedY + 1)
+                                }
+                            }
+                            return try { shot.bitmap.getPixel(0, 0) to shot.bitmap.getPixel(0, fixedY - upperY) }
+                            finally { shot.bitmap.recycle() }
+                        }
+                        var result: Pair<Int, Int>? = null
+                        scenario.onActivity {
+                            val pixels = Bitmap.createBitmap(route.view.width, route.view.height, Bitmap.Config.ARGB_8888)
+                            try {
+                                route.view.draw(Canvas(pixels))
+                                val root = bounds(route.view)
+                                val grid = bounds(worksheet)
+                                val x = localX + grid.left - root.left
+                                result = pixels.getPixel(x, upperY + grid.top - root.top) to
+                                    pixels.getPixel(x, fixedY + grid.top - root.top)
+                            } finally { pixels.recycle() }
+                        }
+                        return requireNotNull(result)
+                    }
+                    fun toggle(shown: Boolean) {
+                        if (!shown) awaitUi(scenario, "optional upper paint is warm before the frozen fade") {
+                            hasPixel(worldX, upperWorldY) && worksheet.fullUpperProjectionCovered()
+                        }
+                        scenario.onActivity {
+                            chrome.toggleFromDocumentTap(fixture.reader.documentId)
+                            insets(shown)
+                        }
+                        awaitUi(scenario, "header fade endpoint shown=$shown") {
+                            val top = (0 until chrome.childCount).map(chrome::getChildAt).filter {
+                                val gravity = (it.layoutParams as FrameLayout.LayoutParams).gravity
+                                gravity and Gravity.VERTICAL_GRAVITY_MASK == Gravity.TOP &&
+                                    chrome.lastVisibilityTransition(it)?.shown == shown
+                            }
+                            top.isNotEmpty() && (chrome.visibleOccupiedHeaderHeight > 0) == shown &&
+                                top.all { it.animation == null }
+                        }
+                    }
+                    val (covered, body) = capture("Worksheet upper strip with shown chrome", false)
+                    assertEquals(ink(fixedRow), body)
+                    assertNotEquals("The shown chrome covers the probe", ink(upperRow), covered)
+                    toggle(false)
+                    assertEquals(ink(upperRow) to body, capture("Worksheet authored upper strip", true))
+                    toggle(true)
+                    val (coveredAgain, bodyAgain) = capture("Worksheet revealed chrome", false)
+                    assertNotEquals(ink(upperRow), coveredAgain)
+                    assertEquals(body, bodyAgain)
+                    toggle(false)
+                    assertEquals(ink(upperRow) to body, capture("Worksheet authored upper strip before touch", true))
+                    var down = 0L
+                    fun touch(action: Int): Boolean {
+                        val root = bounds(route.view)
+                        val grid = bounds(worksheet)
+                        if (action == MotionEvent.ACTION_DOWN) down = SystemClock.uptimeMillis()
+                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                            (grid.left - root.left + localX).toFloat(), (grid.top - root.top + upperY).toFloat(), 0)
+                        event.source = InputDevice.SOURCE_TOUCHSCREEN
+                        return try { route.view.dispatchTouchEvent(event) } finally { event.recycle() }
+                    }
+                    scenario.onActivity {
+                        assertEquals(stableBounds, bounds(worksheet))
+                        assertEquals(stableHeight, worksheet.bodySize.height, 0f)
+                        assertEquals(camera, fixture.reader.sheetPosition)
+                        assertTrue(touch(MotionEvent.ACTION_DOWN))
+                    }
+                    try {
+                        awaitUi(scenario, "the row painted in the upper strip is selected by long press") {
+                            nativeTestViews(route.view).any { it.isShown && it.contentDescription == cellLabel }
+                        }
+                    } finally { scenario.onActivity { touch(MotionEvent.ACTION_UP) } }
+                    fun assertPaintedSelection(row: Int, label: String, frozen: Boolean) {
+                        awaitUi(scenario, "$label settles with the selected row actually drawn") {
+                            val clear = button(route.view, "Clear") ?: return@awaitUi false
+                            if (worksheet.isLayoutRequested || clear.isLayoutRequested ||
+                                nativeTestViews(route.view).none { it.isShown && it.contentDescription == label })
+                                return@awaitUi false
+                            val sheet = requireNotNull(fixture.reader.sheetGeometry)
+                            val pose = worksheet.currentPosition
+                            val scale = worksheetScale(pose.zoom, worksheet.resources.displayMetrics.density.toDouble())
+                            val origin = worksheet.headerSize
+                            val body = worksheet.bodySize
+                            val seam = if (frozen) minOf(sheet.rowEdge(1) * scale, body.height / 2.0) else 0.0
+                            val top = origin.y + (sheet.rowEdge(row) - pose.y) * scale
+                            val bottom = origin.y + (sheet.rowEdge(row + 1) - pose.y) * scale
+                            if (top + .001 < origin.y + seam || bottom > origin.y + body.height + .001)
+                                return@awaitUi false
+                            // Read the selected world row in the adjacent column, away
+                            // from the selected cell's outline and handle color.
+                            val x = (origin.x + body.width * .86f).toInt()
+                            val y = ((top + bottom) / 2).toInt()
+                            val adjacentWorld = pose.x + (x - origin.x) / scale
+                            if (sheet.columnAt(adjacentWorld) == 0) return@awaitUi false
+                            val sample = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                            try {
+                                worksheet.draw(Canvas(sample).apply { translate(-x.toFloat(), -y.toFloat()) })
+                                sample.getPixel(0, 0) == ink(row) && worksheet.isSelectionFocusVisible()
+                            } finally { sample.recycle() }
+                        }
+                    }
+                    assertPaintedSelection(upperRow, cellLabel, frozen = true)
+                    scenario.onActivity {
+                        assertTrue(clickVisibleButton(route.view, "Clear"))
+                        assertTrue(clickVisibleButton(route.view, "Hide frozen panes"))
+                    }
+                    // Both a11y and physical-key handlers go through the mounted host.
+                    // Choose a deeper camera and an upper-only row before each activation.
+                    for (key in listOf(null, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE)) {
+                        fixture.act { it.updateSheetPosition(camera) }
+                        var firstRow = -1
+                        lateinit var firstLabel: String
+                        awaitUi(scenario, "painted upper-only entry for key=$key") {
+                            if (worksheet.isLayoutRequested || worksheet.currentPosition != camera ||
+                                fixture.reader.showFrozenPanes || hasVisibleButton(route.view, "Clear"))
+                                return@awaitUi false
+                            val sheet = requireNotNull(fixture.reader.sheetGeometry)
+                            val scale = worksheetScale(camera.zoom, worksheet.resources.displayMetrics.density.toDouble())
+                            val lift = worksheet.headerSize.y - worksheet.headingHeight
+                            val sourceY = camera.y - lift / scale
+                            firstRow = sheet.rowAt(sourceY)
+                            if (sheet.rowEdge(firstRow + 1) >= camera.y) return@awaitUi false
+                            firstLabel = "Selected cells " + worksheetSelectionLabel(sheet.cellRange(firstRow, 0))
+                            hasPixel(.5, sourceY + .001)
+                        }
+                        scenario.onActivity {
+                            if (key == null) {
+                                val node = worksheet.createAccessibilityNodeInfo()
+                                try {
+                                    val select = node.actionList.single { it.label == "Select first visible cell" }
+                                    assertTrue(worksheet.performAccessibilityAction(select.id, null))
+                                } finally { @Suppress("DEPRECATION") node.recycle() }
+                            } else {
+                                assertTrue(worksheet.requestFocus())
+                                assertTrue(route.view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)))
+                                route.view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+                            }
+                        }
+                        assertPaintedSelection(firstRow, firstLabel, frozen = false)
+                        scenario.onActivity { assertTrue(clickVisibleButton(route.view, "Clear")) }
+                    }
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
 
     internal class Workbook(frozen: Boolean = false, private val ink: Int = Color.WHITE) : DocumentSession {
         val failRender = AtomicBoolean()

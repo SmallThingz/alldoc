@@ -157,11 +157,18 @@ internal class ReaderChromeFadeAnimation(
     val lastDraw: DrawFrame?
         get() = if (hasDrawnFrame) DrawFrame(lastDrawTimeMillis, lastDrawAlpha, lastDrawRunning) else null
 
-    // A reversal samples the outgoing alpha for continuity without publishing a draw.
+    private var sampledFrameTime = Long.MIN_VALUE
+    internal val running: Boolean get() = fade.running
+
+    // Root projection and Android's eventual child transformation consume the same
+    // sample. Sampling for reversal still does not publish a diagnostic draw.
     fun alphaForRetarget(timeMillis: Long): Float {
-        val scale = durationScale()
-        if (timingOwner != null) sampledScale = scale
-        fade.frame(timeMillis * 1_000_000L, scale)
+        if (sampledFrameTime != timeMillis) {
+            sampledFrameTime = timeMillis
+            val scale = durationScale()
+            if (timingOwner != null) sampledScale = scale
+            fade.frame(timeMillis * 1_000_000L, scale)
+        }
         return fade.alpha
     }
 
@@ -603,6 +610,22 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
         finishSearchFocusReturn(value)
     }
     internal fun lastVisibilityTransition(bar: View): ReaderChromeVisibilityTransition? = visibilityTransitions[bar]
+
+    internal data class WorksheetUpperFrame(val exposure: Float, val running: Boolean, val coveredBottom: Int)
+
+    /** The reader root samples with the same drawingTime used for these children. */
+    internal fun worksheetUpperFrame(timeMillis: Long): WorksheetUpperFrame {
+        if (disposed || state?.active != true) return WorksheetUpperFrame(0f, false, 0)
+        if (state?.searching == true) return WorksheetUpperFrame(0f, false, maxOf(findBar.bottom, topSafeSurface.bottom))
+        val headerFade = headerSurface.animation as? ReaderChromeFadeAnimation
+        val backingFade = topSafeSurface.animation as? ReaderChromeFadeAnimation
+        val headerAlpha = headerFade?.alphaForRetarget(timeMillis) ?: if (headerSurface.isShown) 1f else 0f
+        val backingAlpha = backingFade?.alphaForRetarget(timeMillis) ?: if (topSafeSurface.isShown) 1f else 0f
+        val obstruction = maxOf(if (headerAlpha > 0f) headerSurface.bottom else 0,
+            if (backingAlpha > 0f) topSafeSurface.bottom else 0)
+        return WorksheetUpperFrame((1f - headerAlpha).coerceIn(0f, 1f),
+            headerFade?.running == true || backingFade?.running == true, obstruction)
+    }
 
     // Legacy View animations let a GONE child finish drawing while its layout runway
     // and accessibility descendants are retired immediately.

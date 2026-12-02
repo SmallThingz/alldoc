@@ -988,6 +988,7 @@ class ReaderModel internal constructor(application: Application, private val sup
     private var zoomAnimationStart: ViewportState? = null
     private var foreground = true
     private var visiblePages = 0..0
+    private var pageDemandRevision = 0L
     private var renderGeneration = 0L
     private var textGeneration = 0L
     private val renderLock = Mutex()
@@ -1024,6 +1025,9 @@ class ReaderModel internal constructor(application: Application, private val sup
     private var selectionPage: Int? = null
     private val selectionFailures = HashSet<Int>()
     private val saving = Task { }
+    // Distinct from the session pause, which cannot see private split/output pixels.
+    // A cancelled coroutine owns this until its raster finally has released them.
+    private val sheetRasterScratch = Mutex()
     private val sheetRendering = Task(reportMemoryFailure = { showError(WorksheetMemoryFailure()) }) {
         trimSheetRegions()
         sheetsLoading = false
@@ -1032,10 +1036,13 @@ class ReaderModel internal constructor(application: Application, private val sup
     private val printLayout = Task { sheetsLoading = false }
     private data class SheetWork(val viewport: SheetViewport, val appearance: ThemeSettings,
         val tiles: List<WorksheetTile> = emptyList(), val optional: Boolean = false,
-        val requested: SheetViewport = viewport,
-        val boundedTransition: SheetBoundedTransition? = null)
+        val requested: SheetViewport = viewport, val upper: SheetViewport? = null,
+        val boundedTransition: SheetBoundedTransition? = null,
+        val upperCrops: List<WorksheetUpperCrop> = emptyList(),
+        val upperCacheTrim: List<WorksheetTileKey> = emptyList(), val upperSafeHeight: Double? = null,
+        val upperFrozen: Boolean = false)
     private data class SheetBoundedTransition(val demand: SheetDemandPlan, val ordinary: SheetViewport?,
-        val retained: SheetFrame, val protectedBytes: Long)
+        val retained: SheetFrame?, val protectedBytes: Long, val outsideBytes: Long = 0L)
     /** Borrowed by one synchronous viewport request and its undispatched startup pass. */
     private data class SheetDemandPlan(val request: SheetViewport, val geometry: SheetGeometry,
         val document: Long, val selection: Long, val generation: Long,
@@ -1045,6 +1052,19 @@ class ReaderModel internal constructor(application: Application, private val sup
     // Native required replies read this immutable demand on the raster thread.
     @Volatile private var sheetVisibleRequest: SheetViewport? = null
     private var sheetSafePaneHeight: Double? = null
+    private var sheetUpperRequest: SheetViewport? = null
+    private var sheetUpperSafeHeight: Double? = null
+    private var sheetUpperTiles = LinkedHashMap<WorksheetTileKey, SheetRaster>()
+    private var sheetUpperAppearance: ThemeSettings? = null
+    private val sheetPaintBorrows = WorksheetPublishedBorrowLedger()
+    private var sheetUpperAccounting = false
+
+    private data class SheetUpperReady(val frame: SheetFrame, val ordinary: SheetViewport,
+        val ordinarySafeHeight: Double?, val upper: SheetViewport, val upperSafeHeight: Double?,
+        val frozen: Boolean, val generation: Long, val appearance: ThemeSettings, val rasters: List<SheetRaster>)
+
+    private var sheetUpperReady by mutableStateOf<SheetUpperReady?>(null)
+    private var sheetUpperOutgoing by mutableStateOf<List<SheetRaster>>(emptyList())
     var showFrozenPanes by mutableStateOf(true)
         private set
     private var sheetMotionX = 0.0
@@ -2333,15 +2353,26 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     fun updateCurrentPage(index: Int, identity: Long = documentId, displayed: Boolean = true) {
         if (identity != documentId || index !in 0 until (info?.pageCount ?: 0)) return
+        if (page == index && (!displayed || textMode || visibleReadingPage == index)) return
+        val demand = ++pageDemandRevision
+        recordDisplayedPage(index, displayed)
+        if (identity != documentId || demand != pageDemandRevision || !updateReadingPage(index)) return
+        syncPage()
+        startPageRender()
+    }
+
+    private fun recordDisplayedPage(index: Int, displayed: Boolean) {
         if (displayed && !textMode && visibleReadingPage != index) {
             visibleReadingPage = index
             requestDocumentFontUsage()
         }
-        if (page == index) return
+    }
+
+    private fun updateReadingPage(index: Int): Boolean {
+        if (page == index) return false
         page = index
         attemptedPages.clear()
-        syncPage()
-        startPageRender()
+        return true
     }
 
     fun setHorizontalPages(value: Boolean, identity: Long = documentId) {
@@ -2712,19 +2743,36 @@ class ReaderModel internal constructor(application: Application, private val sup
         startPageRender()
     }
 
-    fun requestVisiblePages(range: IntRange = visiblePages, identity: Long = documentId) {
+    fun requestVisiblePages(range: IntRange = visiblePages, identity: Long = documentId) =
+        applyPageDemand(range, identity)
+
+    internal fun requestMeasuredPageDemand(range: IntRange, readingPage: Int, displayed: Boolean, identity: Long) =
+        applyPageDemand(range, identity, readingPage, displayed)
+
+    private fun applyPageDemand(range: IntRange, identity: Long, readingPage: Int? = null, displayed: Boolean = false) {
         if (identity != documentId) return
         val count = info?.pageCount ?: return
         if (range.isEmpty() || count == 0) return
         val first = range.first.coerceIn(0, count - 1)
         val next = first..range.last.coerceIn(first, minOf(count - 1, first + 253))
-        if (visiblePages != next) {
-            // Losing a neighbor can leave the same PDF refinement and fully sized visible bases.
-            val keepPdfDetail = detailing.running && next.first in visiblePages && next.last in visiblePages &&
-                detailRequests.isNotEmpty() && detailRequests.keys.all { it in next && pageImages[it]?.pdfSource != null } &&
-                pageBudget(next).let { budget -> !needsPage(page, budget) && next.none { needsPage(it, budget) } }
-            if (!keepPdfDetail) pausePageDetails()
-            visiblePages = next
+        val demand = ++pageDemandRevision
+        fun isCurrent() = identity == documentId && demand == pageDemandRevision
+        val previous = visiblePages
+        val anchor = readingPage?.takeIf { it in 0 until count }
+        val demandPage = anchor ?: page
+        // Losing a neighbor can leave the same PDF refinement and fully sized visible bases.
+        val keepPdfDetail = previous != next && detailing.running && next.first in previous && next.last in previous &&
+            detailRequests.isNotEmpty() && detailRequests.keys.all { it in next && pageImages[it]?.pdfSource != null } &&
+            pageBudget(next, demandPage).let { budget -> !needsPage(demandPage, budget) && next.none { needsPage(it, budget) } }
+        if (previous != next && !keepPdfDetail) {
+            // Cancellation can synchronously submit a successor. It sees the last complete
+            // demand, and the older call must then leave the successor's bookkeeping alone.
+            pausePageDetails()
+            if (!isCurrent()) return
+        }
+        visiblePages = next
+        if (anchor != null) updateReadingPage(anchor)
+        if (previous != next) {
             slideRecovery.keys.removeAll { it !in next }
             detailRequests = detailRequests.filterKeys { it in next }
             failedDetails = failedDetails.filterKeys { it in next }
@@ -2733,8 +2781,12 @@ class ReaderModel internal constructor(application: Application, private val sup
             attemptedPages.clear()
             failedBasePages = failedBasePages.intersect(pageOrder().toSet())
         }
+        if (anchor != null) recordDisplayedPage(anchor, displayed)
+        if (!isCurrent()) return
         startPageRender()
-        pageOrder().take(2).filter { it in pageImages }.forEach { requestPageText(it, identity, explicit = false) }
+        if (isCurrent()) pageOrder().take(2).filter { it in pageImages }.forEach {
+            requestPageText(it, identity, explicit = false)
+        }
     }
 
     private fun pendingVisiblePixels(): Boolean {
@@ -3254,9 +3306,9 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     private val pageCacheBudget = 48L * 1024 * 1024
 
-    private fun pageBudget(range: IntRange = visiblePages): Long {
+    private fun pageBudget(range: IntRange = visiblePages, readingPage: Int = page): Long {
         // Reserve the same adjacent capacity at both ends of a document.
-        val visibleCount = range.count() + if (page in range) 0 else 1
+        val visibleCount = range.count() + if (readingPage in range) 0 else 1
         val slots = visibleCount + if (viewport.zoom <= 1f) 2 else 0
         return pageCacheBudget / slots.coerceAtMost(info?.pageCount ?: slots).coerceAtLeast(1)
     }
@@ -3334,9 +3386,20 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     private fun missingVisiblePage(index: Int) = index !in pageImages && index !in failedBasePages
 
-    private fun nextPage(order: List<Int>, budget: Long): Int? =
+    private fun nextPage(order: List<Int>, budget: Long): Int? {
         order.firstOrNull { (it == page || it in visiblePages) && missingVisiblePage(it) && it !in attemptedPages }
-            ?: order.firstOrNull { it !in attemptedPages && needsPage(it, budget) }
+            ?.let { return it }
+        val pending = order.firstOrNull { it !in attemptedPages && needsPage(it, budget) } ?: return null
+        if (pending == page || pending in visiblePages || pending in pageImages || viewport.zoom != 1f ||
+            current?.session?.pdfReaderDisplay == null) return pending
+
+        // A wider visible window lowers the per-page budget. Resize an already
+        // drawable adjacent PDF base before a new neighbor can evict it.
+        return order.firstOrNull { index ->
+            index != page && index !in visiblePages && index !in attemptedPages && index !in failedBasePages &&
+                pageImages[index]?.let { it.bitmap.allocationByteCount > budget } == true
+        } ?: pending
+    }
 
     // Half-step tiers avoid restarting native work for every pinch delta.
     private fun renderScale(pose: ViewportState) = kotlin.math.ceil(pose.zoom.coerceAtLeast(1f) * 2f) / 2f
@@ -3709,12 +3772,18 @@ class ReaderModel internal constructor(application: Application, private val sup
                             val retained = retainPageImages(candidates, publicationOrder)
                             // A fit PDF neighbour is optional. Keep one recent drawable page
                             // outside the current window and its lookahead for a reverse visit.
-                            val recentOutsideOrder = if (pdf != null && viewport.zoom == 1f &&
-                                index != page && index !in visiblePages) {
+                            val optionalFitPdf = pdf != null && viewport.zoom == 1f && index != page && index !in visiblePages
+                            val recentOutsideOrder = if (optionalFitPdf)
                                 pageImageRecency.firstOrNull { it !in publicationOrder && it in pageImages }
-                            } else null
+                            else null
+                            // The range can widen while lookahead is in flight. Keep the
+                            // other drawable neighbor until its budgeted replacement is ready.
+                            val losesCachedNeighbor = optionalFitPdf && publicationOrder.any { neighbor ->
+                                neighbor != index && neighbor != page && neighbor !in visiblePages &&
+                                    neighbor !in retained && pageImages[neighbor]?.bitmap?.isRecycled == false
+                            }
                             if (index !in retained || recentOutsideOrder != null && recentOutsideOrder !in retained ||
-                                previousImage != null && pageImages.keys.any {
+                                losesCachedNeighbor || previousImage != null && pageImages.keys.any {
                                     (it == page || it in visiblePages) && it !in retained
                                 }) {
                                 // Admission backoff must not leave a blank visible page looking busy.
@@ -3858,13 +3927,20 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     fun requestSheetViewport(value: SheetViewport, identity: Long = documentId,
         revision: Long = sheetSelectionRevision, visible: SheetViewport = value,
-        motionX: Double = 0.0, motionY: Double = 0.0, safePaneHeight: Double? = null): SheetFrame? {
+        motionX: Double = 0.0, motionY: Double = 0.0, safePaneHeight: Double? = null,
+        upperViewport: SheetViewport? = null, upperSafeHeight: Double? = null): SheetFrame? {
         traceReaderStage("AllDoc.sheet.panDemand") {
             if (identity != documentId || !sheetMode || revision != sheetSelectionRevision ||
                 value.sheet != sheetPosition.sheet) return null
             val request = value.checked()
             val checkedVisible = visible.checked().also { require(it.sheet == request.sheet && it.scale == request.scale) }
             require(safePaneHeight == null || safePaneHeight.isFinite() && safePaneHeight > 0.0)
+            val admittedUpper = upperViewport?.checked()?.also {
+                require(it.sheet == request.sheet && it.scale == request.scale && it.x == checkedVisible.x &&
+                    it.width == checkedVisible.width && it.y <= checkedVisible.y && upperSafeHeight != null &&
+                    upperSafeHeight.isFinite() && upperSafeHeight > 0.0)
+            }
+            val upperChanged = admittedUpper != sheetUpperRequest || upperSafeHeight != sheetUpperSafeHeight
             val seamChanged = safePaneHeight != sheetSafePaneHeight
             val nextMotionX = motionX.takeIf { it.isFinite() } ?: 0.0
             val nextMotionY = motionY.takeIf { it.isFinite() } ?: 0.0
@@ -3874,15 +3950,24 @@ class ReaderModel internal constructor(application: Application, private val sup
             // Identical failing demand must not retry, and geometry failures still need Retry.
             if ((request != sheetRequest || checkedVisible != sheetVisibleRequest || seamChanged) &&
                 sheetGeometry?.sheet?.index == request.sheet) sheetsError = null
-            if (request != sheetRequest || seamChanged) sheetPrefetchBlocked = false
+            if (request != sheetRequest || seamChanged || upperChanged) sheetPrefetchBlocked = false
             if (seamChanged) renderedSheet = null
             sheetRequest = request
             sheetVisibleRequest = checkedVisible
             sheetSafePaneHeight = safePaneHeight
+            sheetUpperRequest = admittedUpper
+            sheetUpperSafeHeight = upperSafeHeight
+            if (admittedUpper != null) sheetUpperAccounting = true
+            if (admittedUpper == null) {
+                sheetUpperReady = null
+                sheetUpperOutgoing = emptyList()
+                sheetUpperTiles.clear()
+                sheetUpperAppearance = null
+            }
             sheetMotionX = nextMotionX
             sheetMotionY = nextMotionY
             // Covered motion can make a missing directional fringe eligible without pendingSheet.
-            if (coverDemandChanged) sheetCoverWake?.complete(Unit)
+            if (coverDemandChanged || upperChanged) sheetCoverWake?.complete(Unit)
             // Retire optional pixels without ending the gesture that owns the new demand.
             if (sheetCovering) pauseSheets(retireZoom = false)
             val demand = timeWorksheetStage("AllDoc.sheet.snapshotDemand") { snapshotSheetDemand() }
@@ -3896,6 +3981,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                 admission.updateMissingVisible(missing)
             }
             val reusedFrame = timeWorksheetStage("AllDoc.sheet.refreshFrame") { refreshSheetFrame(demand) }
+            if (coverDemandChanged || upperChanged) refreshSheetUpper(demand)
             timeWorksheetStage("AllDoc.sheet.startRender") { startSheetRender(demand, reusedFrame) }
             return sheetFrame
         }
@@ -3904,16 +3990,27 @@ class ReaderModel internal constructor(application: Application, private val sup
     fun retrySheet(identity: Long = documentId) {
         if (identity != documentId || !sheetMode) return
         pauseSheets()
-        clearSheetRegions()
+        clearSheetRegions(keepUpperDemand = true)
         sheetsError = null
         renderedSheet = null
         startSheetRender()
     }
 
-    private fun clearSheetRegions() {
+    private fun clearSheetRegions(keepUpperDemand: Boolean = false) {
         sheetZooming = false
         sheetVisibleTiles.clear()
         sheetTiles.clear()
+        if (!keepUpperDemand) {
+            sheetUpperRequest = null
+            sheetUpperSafeHeight = null
+        }
+        // Retry keeps the currently presented upper paint alive while it repopulates
+        // both caches. It cannot advertise that outgoing paint as a new ready set.
+        if (keepUpperDemand) sheetUpperOutgoing = worksheetUpperRegions()
+        else sheetUpperOutgoing = emptyList()
+        sheetUpperReady = null
+        sheetUpperTiles.clear()
+        sheetUpperAppearance = null
         sheetHasBoundedTransitionHistory = false
         sheetMotionX = 0.0; sheetMotionY = 0.0
         sheetPrefetchBlocked = false
@@ -3967,7 +4064,8 @@ class ReaderModel internal constructor(application: Application, private val sup
             // Geometry failures still require Retry.
             if (sheetGeometry?.sheet?.index == sheetPosition.sheet) sheetsError = null
             requestSheetViewport(request, identity, sheetSelectionRevision, sheetVisibleRequest ?: request,
-                safePaneHeight = sheetSafePaneHeight)
+                safePaneHeight = sheetSafePaneHeight, upperViewport = sheetUpperRequest, upperSafeHeight = sheetUpperSafeHeight)
+            if (sheetUpperRequest != null) refreshSheetUpper()
         }
     }
 
@@ -3990,6 +4088,136 @@ class ReaderModel internal constructor(application: Application, private val sup
             document == documentId && selection == sheetSelectionRevision && generation == sheetGeneration &&
             this.appearance == appearance && frozenPanes == showFrozenPanes && safePaneHeight == sheetSafePaneHeight &&
             request == (sheetVisibleRequest ?: sheetRequest) && sheetMode }
+
+    private fun sheetUpperCrops(ordinary: List<WorksheetTile>): List<WorksheetUpperCrop> {
+        val upper = sheetUpperRequest ?: return emptyList()
+        val geometry = sheetGeometry?.takeIf { it.sheet.index == upper.sheet } ?: return emptyList()
+        return worksheetUpperCrops(geometry, upper, sheetUpperSafeHeight,
+            ordinary.mapTo(HashSet()) { it.key }, showFrozenPanes)
+    }
+
+    private fun cachedSheetUpper(crop: WorksheetUpperCrop): SheetRaster? =
+        sheetUpperTiles[crop.tile.key]?.takeIf { sheetUpperAppearance == effectiveSettings && crop.accepts(it) }
+
+    private fun refreshSheetUpper(demand: SheetDemandPlan? = null) {
+        val request = sheetVisibleRequest
+        val upper = sheetUpperRequest
+        val frame = sheetFrame
+        val appearance = effectiveSettings
+        val previous = sheetUpperReady?.rasters.orEmpty().ifEmpty { sheetUpperOutgoing }
+        if (request == null || upper == null || frame == null || !foreground || !readerVisible || !sheetMode) {
+            sheetUpperReady = null
+            return
+        }
+        val ordinary = demand?.visibleFor(request, appearance) ?: sheetPlan(request)?.visible.orEmpty()
+        val crops = sheetUpperCrops(ordinary)
+        val keys = crops.mapTo(HashSet()) { it.tile.key }
+        sheetUpperTiles.keys.retainAll(keys)
+        val prepared = crops.mapNotNull(::cachedSheetUpper)
+        val ready = currentSheetRegions(appearance) && sheetFrameAppearance == appearance &&
+            frame.viewport.scale == request.scale && ordinary.isNotEmpty() &&
+            ordinary.all { cachedSheetTile(it) != null } && prepared.size == crops.size
+        if (ready) {
+            sheetUpperReady = SheetUpperReady(frame, request, sheetSafePaneHeight, upper,
+                sheetUpperSafeHeight, showFrozenPanes, sheetGeneration, appearance, prepared)
+            sheetUpperOutgoing = emptyList()
+        } else {
+            // The last complete paint may still back an armed view while ordinary
+            // or upper work catches up. Never use it to arm a different reveal.
+            sheetUpperOutgoing = previous
+            sheetUpperReady = null
+        }
+    }
+
+    internal fun worksheetUpperRegions(allowOutgoing: Boolean = true): List<SheetRaster> {
+        val ready = sheetUpperReady
+        if (ready != null && ready.frame === sheetFrame && ready.ordinary == sheetVisibleRequest &&
+            ready.ordinarySafeHeight == sheetSafePaneHeight && ready.upper == sheetUpperRequest &&
+            ready.upperSafeHeight == sheetUpperSafeHeight && ready.frozen == showFrozenPanes &&
+            ready.generation == sheetGeneration && ready.appearance == effectiveSettings) return ready.rasters
+        return if (allowOutgoing) ready?.rasters.orEmpty().ifEmpty { sheetUpperOutgoing } else emptyList()
+    }
+
+    internal fun canArmWorksheetUpper(): Boolean {
+        val frame = sheetFrame ?: return false
+        val request = sheetVisibleRequest ?: return false
+        val ordinary = sheetPlan(request)?.visible ?: return false
+        val held = frame.regions
+        // Once armed, a normal complete replacement at this pose must be able
+        // to coexist with the committed picture and at least one native tile.
+        val body = held.sumOf(::sheetTileCharge) + ordinary.size * WORKSHEET_TILE_BYTES
+        return body + sheetPaintBorrows.outsideBytes(held) +
+            3L * WORKSHEET_TILE_BYTES <= sheetRegionBudget
+    }
+
+    private fun upperRasterCharge(raster: SheetRaster): Long = raster.bitmap.allocationByteCount.toLong()
+
+    // A cached or outgoing upper fragment may be live even when a previous
+    // frame's cache key was removed. Retain the full identity union.
+    private fun outsideOrdinaryPaintBytes(guarded: Collection<SheetRaster>): Long =
+        if (!sheetUpperAccounting) 0L else sheetPaintBorrows.outsideBytes(guarded)
+
+    private fun upperWork(appearance: ThemeSettings, request: SheetViewport, visible: List<WorksheetTile>): SheetWork? {
+        val upper = sheetUpperRequest ?: return null
+        val context = sheetRequest ?: return null
+        val wanted = sheetUpperCrops(visible)
+        val missing = wanted.filter { cachedSheetUpper(it) == null }
+        if (missing.isEmpty()) return null
+        val bright = wanted.mapNotNull(::cachedSheetUpper)
+        val finalCrops = bright.sumOf(::upperRasterCharge) + missing.sumOf { it.bytes }
+        val required = visible.mapTo(HashSet()) { it.key }
+        val frame = sheetFrame ?: return null
+        val borrowed = frame.regions
+        val reserve = sheetRegionAllowanceForVisibleTiles(request, visible)
+        var ordinaryBytes = sheetTiles.values.sumOf(::sheetTileCharge)
+        val release = ArrayList<WorksheetTileKey>()
+        // Only differently scaled, unborrowed cache history may give up a
+        // resident slot for this seam. A published Java identity stays charged.
+        if (ordinaryBytes + finalCrops > reserve && sheetUpperOutgoing.isNotEmpty()) {
+            for ((key, raster) in sheetTiles) {
+                if (key.scale == request.scale || key in required || borrowed.any { it.bitmap === raster.bitmap }) continue
+                ordinaryBytes -= sheetTileCharge(raster)
+                release.add(key)
+                if (ordinaryBytes + finalCrops <= reserve) break
+            }
+        }
+        if (ordinaryBytes + finalCrops > reserve) return null
+        val kept = if (release.isEmpty()) sheetTiles.values else {
+            val removed = release.toHashSet()
+            sheetTiles.filterKeys { it !in removed }.values
+        }
+        val protectedBytes = ordinaryBytes + outsideOrdinaryPaintBytes(kept) + missing.sumOf { it.bytes }
+        val limit = worksheetRetainedTransitionPixelLimit(sheetRegionBudget, protectedBytes)
+        if (missing.any { it.tile.viewport.width.toLong() * it.tile.viewport.height > limit }) return null
+        val patch = worksheetPrepareRequiredTilePatch(missing.map { it.tile }, context, limit).patch
+        val keys = patch.tiles.mapTo(HashSet()) { it.key }
+        return SheetWork(patch.viewport, appearance, patch.tiles, true, request, upper,
+            upperCrops = missing.filter { it.tile.key in keys }, upperCacheTrim = release,
+            upperSafeHeight = sheetUpperSafeHeight, upperFrozen = showFrozenPanes)
+    }
+
+    private fun upperSheetWorkStillOwned(work: SheetWork): Boolean =
+        work.upper == null || work.upper == sheetUpperRequest && work.requested == sheetVisibleRequest &&
+            work.upperSafeHeight == sheetUpperSafeHeight && work.upperFrozen == showFrozenPanes
+
+    private fun publishSheetUpper(work: SheetWork, pixels: List<Pair<WorksheetTileKey, SheetRaster>>) {
+        var transferred = false
+        try {
+            val request = requireNotNull(sheetVisibleRequest)
+            val visible = sheetPlan(request)?.visible.orEmpty()
+            val wanted = sheetUpperCrops(visible).mapTo(HashSet()) { it.tile.key }
+            val next = LinkedHashMap<WorksheetTileKey, SheetRaster>()
+            if (sheetUpperAppearance == work.appearance) next.putAll(sheetUpperTiles.filterKeys { it in wanted })
+            for ((key, raster) in pixels) next[key] = raster
+            sheetPaintBorrows.publish(pixels.map { it.second }, ::upperRasterCharge)
+            transferred = true
+            sheetUpperTiles = next
+            sheetUpperAppearance = work.appearance
+            refreshSheetUpper()
+        } finally {
+            if (!transferred) pixels.forEach { (_, raster) -> raster.bitmap.recycle() }
+        }
+    }
 
     private fun sheetRegionsCover(work: SheetWork, demand: SheetDemandPlan? = null): Boolean =
         currentSheetRegions(work.appearance) &&
@@ -4022,7 +4250,10 @@ class ReaderModel internal constructor(application: Application, private val sup
         sheetRegions = sources
         // Publish frame metadata before the notifying setter can resume a collector.
         sheetFrameAppearance = appearance
-        if (frame != old) sheetFrame = frame
+        if (frame != old) {
+            sheetPaintBorrows.publish(frame.regions, ::sheetTileCharge)
+            sheetFrame = frame
+        }
         return false
     }
 
@@ -4070,6 +4301,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         if (request != null && sheetRegionsCover(SheetWork(request, effectiveSettings))) refreshSheetFrame()
         sheetRegions = sheetFrame?.regions.orEmpty()
         renderedSheet = request?.let { SheetWork(it, effectiveSettings) }?.takeIf { sheetRegionsCover(it) }
+        if (sheetUpperRequest != null) refreshSheetUpper()
     }
 
     private fun fallbackCharge(cache: Map<WorksheetTileKey, SheetRaster>, request: SheetViewport,
@@ -4105,7 +4337,14 @@ class ReaderModel internal constructor(application: Application, private val sup
             fallbackCharge(sheetTiles, work.requested, work.appearance)
         val history = (sheetRegionAllowanceForVisibleTiles(work.requested, visible) - committed).coerceAtLeast(0L)
         trimSheetTileHistory(sheetTiles, history, keep)
+        if (sheetUpperRequest != null) refreshSheetUpper()
         sheetHasBoundedTransitionHistory = false
+    }
+
+    private fun boundedSheetWorkStillOwned(work: SheetWork): Boolean {
+        val transition = work.boundedTransition ?: return true
+        return sheetFrame === transition.retained && sheetRequest == transition.ordinary &&
+            transition.demand.visibleFor(work.requested, effectiveSettings) != null
     }
 
     private fun prepareSheetTransitionRaster(work: SheetWork, transition: SheetBoundedTransition) {
@@ -4162,7 +4401,8 @@ class ReaderModel internal constructor(application: Application, private val sup
             for (tile in visible) {
                 val cached = cachedSheetTile(tile)
                 if (cached != null) {
-                    if (retained != null) targetBytes += sheetTileCharge(cached) - WORKSHEET_TILE_BYTES
+                    if (retained != null || sheetUpperAccounting)
+                        targetBytes += sheetTileCharge(cached) - WORKSHEET_TILE_BYTES
                     continue
                 }
                 val batch = required ?: ArrayList<WorksheetTile>().also { required = it }
@@ -4174,18 +4414,34 @@ class ReaderModel internal constructor(application: Application, private val sup
             if (checkZoomDeferral && deferSheetZoomRefinement(appearance)) return null
             var transition: SheetBoundedTransition? = null
             var pixelLimit = Long.MAX_VALUE
-            if (retained != null) {
+            val protectedFrame = retained ?: sheetFrame?.takeIf { sheetUpperAccounting }
+            if (protectedFrame != null || sheetUpperAccounting) {
+                // A sheet switch retires the old ordinary frame before the new
+                // geometry arrives. It does not retire detached painted pixels.
+                val held = protectedFrame?.regions.orEmpty()
+                val guarded = ArrayList<SheetRaster>(visible.size + held.size)
+                if (compatible) for (tile in visible) cachedSheetTile(tile)?.let(guarded::add)
                 val seen = java.util.IdentityHashMap<Bitmap, Boolean>()
-                val retainedBytes = retained.regions.sumOf { if (seen.put(it.bitmap, true) == null) sheetTileCharge(it) else 0L }
-                val protectedBytes = retainedBytes + targetBytes
-                if (protectedBytes > sheetRegionAllowanceForVisibleTiles(request, visible)) {
+                guarded.forEach { seen[it.bitmap] = true }
+                val retainedBytes = held.sumOf {
+                    if (seen.put(it.bitmap, true) == null) sheetTileCharge(it) else 0L
+                }
+                guarded.addAll(held)
+                val outside = outsideOrdinaryPaintBytes(guarded)
+                val protectedBytes = retainedBytes + targetBytes + outside
+                if (outside > 0 || (protectedFrame != null &&
+                        protectedBytes > sheetRegionAllowanceForVisibleTiles(request, visible))) {
                     pixelLimit = worksheetRetainedTransitionPixelLimit(sheetRegionBudget, protectedBytes)
-                    require(missing.all { it.viewport.width.toLong() * it.viewport.height <= pixelLimit }) {
-                        "Worksheet transition exceeds the pixel memory budget"
+                    if (missing.any { it.viewport.width.toLong() * it.viewport.height > pixelLimit }) {
+                        // An armed picture remains committed. A cap that cannot
+                        // fit even the smallest admitted ordinary tile cannot
+                        // safely advance demand or move the painted frozen band.
+                        if (outside > 0 && sheetUpperRequest != null) return null
+                        throw IllegalArgumentException("Worksheet transition exceeds the pixel memory budget")
                     }
                     val transitionDemand = SheetDemandPlan(request, requireNotNull(sheetGeometry), documentId,
                         sheetSelectionRevision, sheetGeneration, appearance, showFrozenPanes, sheetSafePaneHeight, visible)
-                    transition = SheetBoundedTransition(transitionDemand, sheetRequest, retained, protectedBytes)
+                    transition = SheetBoundedTransition(transitionDemand, sheetRequest, protectedFrame, protectedBytes, outside)
                 }
             }
             val required = worksheetPrepareRequiredTilePatch(missing, sheetRequest ?: request, pixelLimit, preparedRequired)
@@ -4194,12 +4450,12 @@ class ReaderModel internal constructor(application: Application, private val sup
                 boundedTransition = transition)
         }
         satisfyCachedSheet(SheetWork(request, appearance), demand)
-        if (sheetPrefetchBlocked || selectionPreemptsPrefetch() || sheetMotionX == 0.0 && sheetMotionY == 0.0) return null
-        val resident = sheetTiles.values.sumOf(::sheetTileCharge)
-        // Optional preparation spends genuinely free slots; it never evicts already rendered
-        // history just to populate the next fringe. Visible demand alone may replace history.
+        if (sheetPrefetchBlocked || selectionPreemptsPrefetch()) return null
+        if (!sheetZooming) upperWork(appearance, request, visible)?.let { return it }
+        val resident = sheetTiles.values.sumOf(::sheetTileCharge) + outsideOrdinaryPaintBytes(sheetTiles.values)
         val spare = (sheetRegionAllowance(request, demand) - resident).coerceAtLeast(0L)
-        if (spare < WORKSHEET_TILE_BYTES) return null
+        if (spare < WORKSHEET_TILE_BYTES || sheetUpperOutgoing.isNotEmpty()) return null
+        if (sheetMotionX == 0.0 && sheetMotionY == 0.0) return null
         val fringe = sheetFringe(request, spare, demand)
         if (fringe.isEmpty()) return null
         return patchWork(fringe, request, appearance, optional = true)
@@ -4223,7 +4479,8 @@ class ReaderModel internal constructor(application: Application, private val sup
                 val protected = visible.mapTo(HashSet()) { it.key }
                 val steadyAllowance = sheetRegionAllowanceForVisibleTiles(request, plannedVisible)
                 val allowance = if (work.boundedTransition == null) steadyAllowance
-                    else sheetRegionBudget - worksheetRequiredPatchReserve(work.viewport)
+                    else sheetRegionBudget - worksheetRequiredPatchReserve(work.viewport) -
+                        work.boundedTransition.outsideBytes
                 val fallback = fallbackCharge(next, request, work.appearance)
                 var bytes = next.values.sumOf(::sheetTileCharge) + fallback
                 val old = sheetFrame
@@ -4269,9 +4526,11 @@ class ReaderModel internal constructor(application: Application, private val sup
                 // Retained old pixels keep their old appearance; new pixels publish both
                 // identities coherently before sheetFrame notifies immediate observers.
                 if (frame === ready) sheetFrameAppearance = work.appearance
+                if (frame != null) sheetPaintBorrows.publish(frame.regions, ::sheetTileCharge)
                 sheetFrame = frame
                 renderedSheet = rendered
                 if (covered) { pendingSheet = null; sheetsLoading = false }
+                if (sheetUpperRequest != null) refreshSheetUpper()
             } finally {
                 if (!transferred) pixels.forEach { (_, bitmap) -> bitmap.recycle() }
             }
@@ -4300,7 +4559,10 @@ class ReaderModel internal constructor(application: Application, private val sup
                 deferSheetZoomRefinement(effectiveSettings)
             }) return
         var preparedRequired: WorksheetPreparedRequiredPatch? = null
-        val tileWork = try {
+        val awaitingScratch = sheetRasterScratch.isLocked
+        // An older split can be cancelled but still own pixels. Defer pricing
+        // and all allocation until its cleanup has completed on the worker.
+        val tileWork = if (awaitingScratch) null else try {
             // The synchronous guard above already ruled out zoom deferral for this demand.
             timeWorksheetStage("AllDoc.sheet.initialPlanning") {
                 nextSheetWork(effectiveSettings, visibleDemand, checkZoomDeferral = false) { preparedRequired = it }
@@ -4310,8 +4572,9 @@ class ReaderModel internal constructor(application: Application, private val sup
             sheetsLoading = false
             return
         }
-        if (workbook != null && sheetGeometry?.sheet?.index == sheetPosition.sheet && tileWork == null &&
-            pendingSheet == null && (previewSaved || documentHash == null || sheetFrame == null || selectionPreemptsPrefetch())) return
+        if (!awaitingScratch && workbook != null && sheetGeometry?.sheet?.index == sheetPosition.sheet &&
+            tileWork == null && pendingSheet == null &&
+            (previewSaved || documentHash == null || sheetFrame == null || selectionPreemptsPrefetch())) return
         var preparedDemand = visibleDemand
         val owner = current?.borrow() ?: return
         val version = documentId
@@ -4319,14 +4582,18 @@ class ReaderModel internal constructor(application: Application, private val sup
         sheetResident = true
         sheetsLoading = pendingSheet != null || workbook == null || sheetGeometry?.sheet?.index != sheetPosition.sheet
         sheetRendering.start { signal ->
+            var ownsScratch = false
             try {
                 val pause = sheetPause
                 // Only the undispatched first pass can reuse geometry from synchronous admission.
-                if (pause?.isCompleted == false) {
+                if (pause?.isCompleted == false || sheetRasterScratch.isLocked) {
                     preparedRequired = null
                     preparedDemand = null
                 }
                 pause?.await()
+                sheetRasterScratch.lock()
+                ownsScratch = true
+                signal.throwIfCanceled()
                 val native = owner.session.nativeSheetRaster
                 while (version == documentId && generation == sheetGeneration && sheetMode && foreground && readerVisible && !exportBlocksReading && !preparingPrint) {
                     if (workbook == null) {
@@ -4375,7 +4642,8 @@ class ReaderModel internal constructor(application: Application, private val sup
                         nextSheetWork(effectiveSettings, demand = firstDemand, preparedRequired = prepared)
                     }
                     if (work == null) {
-                        if (deferSheetZoomRefinement(effectiveSettings)) break
+                        if (deferSheetZoomRefinement(effectiveSettings) || pendingSheet != null ||
+                            sheetUpperOutgoing.isNotEmpty()) break
                         // Native original passes already supply a cover. Semantic reader passes
                         // defer a genuine ORIGINAL cover until visible and adjacent work is ready.
                         if (native?.supportsOriginalSheetCapture(effectiveSettings) == true) break
@@ -4394,7 +4662,8 @@ class ReaderModel internal constructor(application: Application, private val sup
                                 if (sheetCoverWake === wake) sheetCoverWake = null
                             }
                             if (pendingSheet != null || selected != sheetPosition.sheet) continue
-                            if (selectionPreemptsPrefetch() || deferSheetZoomRefinement(effectiveSettings)) break
+                            if (selectionPreemptsPrefetch() || deferSheetZoomRefinement(effectiveSettings) ||
+                                sheetUpperOutgoing.isNotEmpty()) break
                             // Suspension may admit covered motion without missing visible pixels.
                             // Reuse the real bounded planner before admitting optional ORIGINAL work.
                             if (nextSheetWork(effectiveSettings) != null) continue
@@ -4417,23 +4686,40 @@ class ReaderModel internal constructor(application: Application, private val sup
                     val workRevision = sheetSelectionRevision
                     pendingSheet = null
                     sheetsLoading = !work.optional
-                    if (sheetRegionsCover(work) || work.viewport.sheet != selected) continue
+                    if (version != documentId || generation != sheetGeneration) break
+                    if (workRevision != sheetSelectionRevision || selected != sheetPosition.sheet ||
+                        work.viewport.sheet != selected || work.appearance != effectiveSettings ||
+                        work.requested != (sheetVisibleRequest ?: sheetRequest) ||
+                        (work.upper == null && sheetRegionsCover(work)) ||
+                        !upperSheetWorkStillOwned(work) || (work.upper != null && sheetZooming)) continue
                     val transition = work.boundedTransition
                     if (transition == null) returnSheetTransitionHistoryToSteadyAllowance(work)
                     else {
                         // The loading notification can synchronously redirect the pending viewport.
-                        if (sheetFrame !== transition.retained || sheetRequest != transition.ordinary ||
-                            transition.demand.visibleFor(work.requested, effectiveSettings) == null) continue
+                        if (!boundedSheetWorkStillOwned(work)) continue
                         prepareSheetTransitionRaster(work, transition)
                     }
+                    if (work.upper != null) {
+                        // Trim may have changed the resident and live identity sets.
+                        // Reprice against the same selected patch before committing.
+                        val current = sheetPlan(work.requested)?.visible ?: continue
+                        val repriced = upperWork(work.appearance, work.requested, current) ?: continue
+                        if (repriced != work) continue
+                        for (key in work.upperCacheTrim) sheetTiles.remove(key)
+                    }
+                    if (version != documentId || generation != sheetGeneration || workRevision != sheetSelectionRevision ||
+                        work.appearance != effectiveSettings || work.requested != (sheetVisibleRequest ?: sheetRequest)) continue
                     var image: Bitmap? = null
+                    var upperPixels: List<Pair<WorksheetTileKey, SheetRaster>>? = null
                     var rawTiles: WorksheetPatchPixels.RawTiles? = null
                     var tilePixels: List<Pair<WorksheetTile, Bitmap>>? = null
                     var cover: DocumentPreviews.Companion.Cached? = null
                     var preparedCover: DocumentPreviews.PreparedPage? = null
                     var deferredOriginal: Bitmap? = null // Alias only; image owns and releases it.
                     var deferredRegions: List<RasterRegion>? = null
-                    val coverHash = documentHash.takeIf { !previewSaved && native?.supportsOriginalSheetCapture(work.appearance) == true }
+                    val coverHash = documentHash.takeIf {
+                        work.upper == null && !previewSaved && native?.supportsOriginalSheetCapture(work.appearance) == true
+                    }
                     val admission = when {
                         native == null -> null
                         work.optional -> SheetRenderAdmission(work.tiles.mapTo(HashSet()) { it.key })
@@ -4469,7 +4755,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                                         val tile = admitted.singleOrNull()
                                         val whole = tile != null && tile.left == 0 && tile.top == 0 &&
                                             tile.right == work.viewport.width && tile.bottom == work.viewport.height
-                                        val result = if (onOriginal == null && !whole)
+                                        val result = if (work.upper == null && onOriginal == null && !whole)
                                             native.renderSheetPatch(work.viewport, work.appearance, signal, admitted, admission)
                                             else null
                                         when (result) {
@@ -4497,21 +4783,35 @@ class ReaderModel internal constructor(application: Application, private val sup
                         // cannot publish this patch; release it and replan the newest demand.
                         if (version != documentId || generation != sheetGeneration || !sheetMode || !foreground || !readerVisible ||
                             selected != sheetPosition.sheet || workRevision != sheetSelectionRevision || work.appearance != effectiveSettings ||
-                            work.viewport.scale != (sheetVisibleRequest ?: sheetRequest)?.scale) continue
+                            work.viewport.scale != (sheetVisibleRequest ?: sheetRequest)?.scale ||
+                            !boundedSheetWorkStillOwned(work) || !upperSheetWorkStillOwned(work)) continue
                         timing?.mark(WorksheetStage.SPLIT_QUEUED)
                         withContext(Dispatchers.IO) {
                             timing?.mark(WorksheetStage.SPLIT_ENTER)
                             try {
                                 val packet = rawTiles
-                                tilePixels = if (packet == null) splitWorksheetPatch(requireNotNull(image), work.viewport, work.tiles, signal)
+                                if (work.upper != null) {
+                                    upperPixels = splitWorksheetUpper(requireNotNull(image), work.viewport, work.upperCrops, signal)
+                                } else {
+                                    tilePixels = if (packet == null)
+                                        splitWorksheetPatch(requireNotNull(image), work.viewport, work.tiles, signal)
                                     else packet.copyTiles { work.tiles.zip(it) }
+                                }
                             } finally { timing?.mark(WorksheetStage.SPLIT_END) }
                         }
                         timing?.mark(WorksheetStage.SPLIT_RESUME)
                         signal.throwIfCanceled()
                         if (version == documentId && generation == sheetGeneration && sheetMode && foreground && readerVisible &&
                             selected == sheetPosition.sheet && workRevision == sheetSelectionRevision && work.appearance == effectiveSettings &&
-                            work.viewport.scale == (sheetVisibleRequest ?: sheetRequest)?.scale) {
+                            work.viewport.scale == (sheetVisibleRequest ?: sheetRequest)?.scale &&
+                            boundedSheetWorkStillOwned(work) && upperSheetWorkStillOwned(work)) {
+                            if (work.upper != null) {
+                                val completedUpper = requireNotNull(upperPixels)
+                                upperPixels = null
+                                publishSheetUpper(work, completedUpper)
+                                timing?.finish(WorksheetOutcome.COMPLETE)
+                                continue
+                            }
                             val completed = requireNotNull(tilePixels)
                             // Publication accepts ownership even if building its replacement fails.
                             if (completed.any { it.second === image }) image = null
@@ -4588,10 +4888,16 @@ class ReaderModel internal constructor(application: Application, private val sup
                     } finally {
                         timing?.finish(WorksheetOutcome.STALE)
                         if (optionalSheetAdmission === admission) optionalSheetAdmission = null
-                        tilePixels?.forEach { (_, bitmap) -> if (bitmap !== image) bitmap.recycle() }
-                        rawTiles?.close()
-                        preparedCover?.close()
-                        image?.recycle(); cover?.recycle()
+                        try {
+                            tilePixels?.forEach { (_, bitmap) -> if (bitmap !== image) bitmap.recycle() }
+                            upperPixels?.forEach { (_, raster) -> raster.bitmap.recycle() }
+                        } finally {
+                            try { rawTiles?.close() } finally {
+                                try { preparedCover?.close() } finally {
+                                    try { image?.recycle() } finally { cover?.recycle() }
+                                }
+                            }
+                        }
                     }
                 }
             } catch (failure: Exception) {
@@ -4600,8 +4906,13 @@ class ReaderModel internal constructor(application: Application, private val sup
                     sheetsError = message(failure)
                 }
             } finally {
-                if (version == documentId && generation == sheetGeneration) sheetsLoading = false
-                owner.release()
+                try {
+                    if (version == documentId && generation == sheetGeneration) sheetsLoading = false
+                } finally {
+                    try { owner.release() } finally {
+                        if (ownsScratch) sheetRasterScratch.unlock()
+                    }
+                }
             }
         }
     }
@@ -4609,6 +4920,12 @@ class ReaderModel internal constructor(application: Application, private val sup
     /** Cancellation is immediate; child shutdown and session monitors are worker-only. */
     private fun pauseSheets(retireZoom: Boolean = true) {
         if (retireZoom) sheetZooming = false
+        if (!foreground || !readerVisible || !sheetMode) {
+            sheetUpperReady = null
+            sheetUpperOutgoing = emptyList()
+            sheetUpperTiles.clear()
+            sheetUpperAppearance = null
+        }
         sheetGeneration++
         sheetVisibleTiles.clear()
         trimSheetRegions()

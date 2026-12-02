@@ -25,6 +25,7 @@ import android.view.animation.LinearInterpolator
 import app.smallthingz.alldoc.engine.SheetCellRange
 import app.smallthingz.alldoc.engine.SheetFrame
 import app.smallthingz.alldoc.engine.SheetGeometry
+import app.smallthingz.alldoc.engine.SheetRaster
 import app.smallthingz.alldoc.engine.SheetViewport
 import app.smallthingz.alldoc.state.SheetPosition
 import app.smallthingz.alldoc.state.ViewportState
@@ -72,7 +73,13 @@ internal class NativeWorksheetView(
         val canvasMotion: () -> Unit = {},
         val requestExtended: ((SheetViewport, SheetViewport, Double, Double, Double) -> SheetFrame?)? = null,
         val zooming: (Boolean) -> Unit = {},
+        val requestWithUpper: ((SheetViewport, SheetViewport, Double, Double, Double?, UpperDemand?) -> SheetFrame?)? = null,
+        val upperRegions: () -> List<SheetRaster> = { emptyList() },
+        val preparedUpperRegions: (() -> List<SheetRaster>)? = null,
+        val canCommitUpper: (() -> Boolean)? = null,
     )
+
+    internal data class UpperDemand(val visible: SheetViewport, val safeHeight: Double)
 
     private var actions: Actions? = null
     private var documentKey = Long.MIN_VALUE
@@ -117,6 +124,8 @@ internal class NativeWorksheetView(
     private var plannedHeight = -1f
     private var plannedDensity = -1f
     private var plannedSafePaneHeight: Double? = null
+    private var lastRequestedCamera: SheetPosition? = null
+    private var lastUpperDemand: UpperDemand? = null
     private var notifiedViewport = WorksheetSize.Zero
     private var notifiedDensity = 0f
     private val density get() = resources.displayMetrics.density
@@ -143,7 +152,8 @@ internal class NativeWorksheetView(
     }
     private data class AccessibilityState(val owner: Long, val sheet: Int?, val row: Int?, val column: Int?,
         val zoom: Int, val active: Boolean, val loading: Boolean, val error: String?,
-        val selection: SheetCellRange?, val selectionFocus: SheetCellRange?, val textOpen: Boolean, val copyable: Boolean)
+        val selection: SheetCellRange?, val selectionFocus: SheetCellRange?, val textOpen: Boolean, val copyable: Boolean,
+        val upperProjected: Boolean, val firstUpperCell: SheetCellRange?)
     private var accessibilityState: AccessibilityState? = null
     private var accessibilityPending = false
     private var retiringAccessibilityOwner = false
@@ -157,6 +167,40 @@ internal class NativeWorksheetView(
         private set
     private var leadingRunway = 0
     private var laidOutLeadingRunway = 0
+    private var upperExposure = 0f
+    private var upperLiftLimit = 0.0
+    private var upperFadeStarted = false
+    private var frozenLiftReady = false
+    private data class PresentedWorksheet(val camera: SheetPosition, val projection: WorksheetPaintProjection,
+        val rasters: List<SheetRaster>, val baseOrigin: WorksheetPoint, val baseSize: WorksheetSize,
+        val safeHeight: Float)
+
+    private var heldUpperPaint: PresentedWorksheet? = null
+    private var consideredUpper: PresentedWorksheet? = null
+
+    private data class DrawnWorksheet(val paint: PresentedWorksheet, val owner: Long,
+        val geometry: SheetGeometry, val frozen: Boolean, val obstruction: Int,
+        val windowX: Int, val windowY: Int)
+    private val drawnLocation = IntArray(2)
+    private var drawnWorksheet: DrawnWorksheet? = null
+    private var requiresDrawnProjection = false
+    private data class PressedMapping(val projection: WorksheetPaintProjection,
+        val geometry: SheetGeometry, val frozen: Boolean, val windowX: Int?, val windowY: Int?)
+    private var pressedMapping: PressedMapping? = null
+    private var pressedCell: SheetCellRange? = null
+    private var pressedProjectionInvalid = false
+
+    private fun clearHeldUpperPaint() {
+        heldUpperPaint = null
+        consideredUpper = null
+    }
+    private var upperObstruction = 0
+    private val updateUpperDemand = Runnable {
+        if (admitted()) {
+            notifyAccessibilityState()
+            invalidate()
+        }
+    }
     private val headerHeight get() = leadingRunway + headingHeight
     private var labelHeight = 0f
     private var baselineOffset = 0f
@@ -285,6 +329,16 @@ internal class NativeWorksheetView(
                 lastRequest = null
                 lastVisibleRequest = null
                 plannedPose = null
+                lastRequestedCamera = null
+                upperExposure = 0f
+                upperLiftLimit = 0.0
+                upperFadeStarted = false
+                frozenLiftReady = false
+                clearHeldUpperPaint()
+                drawnWorksheet = null
+                lastUpperDemand = null
+                upperObstruction = 0
+                removeCallbacks(updateUpperDemand)
                 notifiedViewport = WorksheetSize.Zero
                 notifiedDensity = 0f
                 frame = null
@@ -293,7 +347,11 @@ internal class NativeWorksheetView(
             }
             actions = callbacks
             val activeChanged = isEnabled != active
-            if (!active && isEnabled) cancelMotion(cancelTaps = true)
+            if (!active && isEnabled) {
+                cancelMotion(cancelTaps = true)
+                clearHeldUpperPaint()
+                drawnWorksheet = null
+            }
             if (activeChanged && active) {
                 // Retirement can clear deferral without scheduling while hidden.
                 // Re-admit the latest pose once, even if its raster inputs did not change.
@@ -305,6 +363,9 @@ internal class NativeWorksheetView(
             val geometryChanged = geometry !== sheet
             geometry = sheet?.takeIf { it.sheet.index == position.sheet }
             if (this.showFrozenPanes != showFrozenPanes) {
+                upperFadeStarted = false
+                frozenLiftReady = false
+                clearHeldUpperPaint()
                 catchableFling = null
                 interruptedFling = null
             }
@@ -330,6 +391,10 @@ internal class NativeWorksheetView(
             }
             textPaint.color = style.label
             if (geometryChanged || typographyChanged) {
+                if (geometryChanged) {
+                    clearHeldUpperPaint()
+                    drawnWorksheet = null
+                }
                 cancelMotion(cancelTaps = true)
                 geometry?.let { current ->
                     val bounded = requestedPose.normalized().let { it.copy(
@@ -346,11 +411,16 @@ internal class NativeWorksheetView(
 
     private fun notifyAccessibilityState() {
         if (!isAttachedToWindow || released || retiringAccessibilityOwner) return
-        val pose = displayPose()
+        val visible = presentedWorksheet()
+        val pose = visible?.camera
+        val upper = visible != null && leadingRunway > 0 && visible.projection.liftedPixels > 0 &&
+            selection == null
         val current = AccessibilityState(ownerRevision, geometry?.sheet?.index,
-            geometry?.rowAt(pose.y), geometry?.columnAt(pose.x), (pose.zoom * 100).toInt(),
+            pose?.let { geometry?.rowAt(it.y) }, pose?.let { geometry?.columnAt(it.x) },
+            pose?.let { (it.zoom * 100).toInt() } ?: 0,
             admitted(), loading && frame == null, error, selection, selectionFocus, selectionTextOpen,
-            selection?.let { geometry?.canCopySelection(it) } == true)
+            selection?.let { geometry?.canCopySelection(it) } == true,
+            upper, if (upper) firstVisibleCell()?.range else null)
         val previous = accessibilityState
         if (previous != current) accessibilityPending = true
         if (accessibilityPending && !acceptedTouch && animation == null) {
@@ -430,16 +500,163 @@ internal class NativeWorksheetView(
     }
 
     internal fun setLeadingRunway(pixels: Int): Boolean {
+        // Once this view has an upper runway, keep the draw fence through
+        // subsequent ordinary layout, including when the selection bar mounts.
+        if (pixels > 0) requiresDrawnProjection = true
         if (leadingRunway == pixels) return false
         leadingRunway = pixels
         forceLayout()
         return true
     }
 
-    private fun acceptsCanvasPoint(x: Float, y: Float): Boolean = when {
-        y < leadingRunway && leadingRunway > 0 -> y >= 0f && acceptsUpperRunway(y)
+    internal fun applyUpperChromeFrame(exposure: Float, running: Boolean, obstructedBottom: Int) {
+        val obstruction = obstructedBottom.coerceAtLeast(0)
+        val oldReady = frozenLiftReady
+        if (exposure == 0f && !running) {
+            upperFadeStarted = false
+            frozenLiftReady = false
+            clearHeldUpperPaint()
+        } else if (!upperFadeStarted && leadingRunway > 0) {
+            upperFadeStarted = true
+            // A cold frozen seam keeps its already-painted body. The decision is
+            // latched for this visibility cycle, including reversal and raster
+            // refinements; a worker publication cannot move the band by itself.
+            frozenLiftReady = hasFrozenRows() && (actions?.canCommitUpper?.invoke() != false) &&
+                fullUpperProjectionCovered()
+            if (frozenLiftReady && actions?.canCommitUpper != null) {
+                val camera = displayPose()
+                // Seed from the already qualified raster set, including if the
+                // next request changes before Canvas records the first fade.
+                val projection = paintProjection(camera, exposure = exposure)
+                heldUpperPaint = PresentedWorksheet(camera, projection, paintRasters(allowOutgoing = false),
+                    origin, WorksheetSize(bodyWidth, paintBodyHeight), bodyHeight)
+            }
+        }
+        if (upperExposure == exposure && upperObstruction == obstruction && oldReady == frozenLiftReady) return
+        upperExposure = exposure
+        upperObstruction = obstruction
+        if (leadingRunway <= 0) return
+        invalidate()
+        if (!running) {
+            removeCallbacks(updateUpperDemand)
+            post(updateUpperDemand)
+        }
+    }
+
+    private fun hasFrozenRows(): Boolean = showFrozenPanes && (geometry?.sheet?.freezeRows ?: 0) > 0
+
+    private fun paintRasters(allowOutgoing: Boolean = true): List<SheetRaster> {
+        val ordinary = frame?.regions.orEmpty()
+        val upper = actions?.let {
+            if (allowOutgoing) it.upperRegions() else (it.preparedUpperRegions ?: it.upperRegions)()
+        }.orEmpty()
+        // An outgoing seam tile can overlap newly published ordinary pixels at the
+        // new scale. Paint it underneath the current frame, using only its exposed area.
+        return if (upper.isEmpty()) ordinary else upper + ordinary
+    }
+
+    private fun rastersForProjection(projection: WorksheetPaintProjection): List<SheetRaster> =
+        if (projection.liftedPixels > 0.0) paintRasters() else frame?.regions.orEmpty()
+
+    internal fun fullUpperProjectionCovered(): Boolean {
+        val sheet = geometry ?: return false
+        return coversProjection(sheet, paintProjection(exposure = 1f), paintRasters(allowOutgoing = false))
+    }
+
+    private fun coversProjection(sheet: SheetGeometry, projection: WorksheetPaintProjection,
+        ready: List<SheetRaster>): Boolean {
+        if (ready.isEmpty()) return false
+        val bounds = RectF()
+        val rasters = ArrayList<RectF>(ready.size)
+        return projection.panes(sheet, showFrozenPanes, bodyHeight).all { pane ->
+            paneCanvasBounds(projection, pane, bounds)
+            val x = projection.origin.x + ((sheet.sheet.width - pane.x) * projection.scale).toFloat()
+            val y = projection.origin.y + ((sheet.sheet.height - pane.y) * projection.scale).toFloat()
+            bounds.right = minOf(bounds.right, x)
+            bounds.bottom = minOf(bounds.bottom, y)
+            rasters.clear()
+            for (raster in ready) {
+                if (rasterCanvasBounds(raster, pane, projection, target) && RectF.intersects(bounds, target))
+                    rasters.add(RectF(target))
+            }
+            worksheetDrawnRegionsCover(bounds, rasters)
+        }
+    }
+
+    private fun worksheetPaintCandidate(): PresentedWorksheet {
+        val camera = displayPose()
+        val projection = paintProjection(camera)
+        return PresentedWorksheet(camera, projection, rastersForProjection(projection), origin,
+            WorksheetSize(bodyWidth, paintBodyHeight), bodyHeight)
+    }
+
+    /** Input observes only what onDraw recorded. Incompatible layout/owner
+     * state declines positional input until that layout actually draws. */
+    private fun presentedWorksheet(): PresentedWorksheet? {
+        if (!requiresDrawnProjection) return worksheetPaintCandidate()
+        val last = drawnWorksheet ?: return null
+        if (last.owner != ownerRevision || last.geometry !== geometry || last.frozen != showFrozenPanes) return null
+        getLocationInWindow(drawnLocation)
+        if (last.windowX != drawnLocation[0] || last.windowY != drawnLocation[1]) return null
+        val paint = last.paint
+        return paint.takeIf {
+            it.baseOrigin == origin && it.baseSize == WorksheetSize(bodyWidth, paintBodyHeight) &&
+                it.safeHeight == bodyHeight
+        }
+    }
+
+    private fun paintWorksheetForDraw(): PresentedWorksheet {
+        val candidate = worksheetPaintCandidate()
+        val camera = candidate.camera
+        val projection = candidate.projection
+        val sheet = geometry ?: return candidate
+        if (projection.liftedPixels <= 0 || !hasFrozenRows() || actions?.canCommitUpper == null) return candidate
+        val held = heldUpperPaint
+        if (held != null && acceptedTouch && !moving && held.baseOrigin == candidate.baseOrigin &&
+            held.baseSize == candidate.baseSize && held.safeHeight == candidate.safeHeight &&
+            held.projection != projection && paintProjection(held.camera) == held.projection) return held
+        if (candidate != consideredUpper) {
+            consideredUpper = candidate
+            if (coversProjection(sheet, projection, candidate.rasters)) {
+                heldUpperPaint = candidate
+                return candidate
+            }
+        }
+        val current = heldUpperPaint ?: return candidate
+        if (current === candidate || current == candidate) return current
+        // A true relayout owns the new viewport. Within unchanged bounds a
+        // worker may swap pixels, but never jump the hidden pane to a new mapping.
+        if (current.baseOrigin != candidate.baseOrigin || current.baseSize != candidate.baseSize ||
+            current.safeHeight != candidate.safeHeight) {
+            clearHeldUpperPaint()
+            return candidate
+        }
+        if (current.camera == camera && current.projection == projection) return current
+        val priorProjection = paintProjection(current.camera)
+        if (priorProjection == current.projection) return current
+        val redrawn = current.copy(projection = priorProjection)
+        if (coversProjection(sheet, priorProjection, current.rasters)) {
+            heldUpperPaint = redrawn
+            return redrawn
+        }
+        // Only chrome motion can vary the lift of a held camera. Do not
+        // substitute the pending camera's incomplete raster set.
+        return held ?: current
+    }
+
+    private fun inputObstruction(): Int = maxOf(upperObstruction,
+        if (requiresDrawnProjection) drawnWorksheet?.obstruction ?: 0 else 0)
+
+    private fun acceptsCanvasPoint(x: Float, y: Float, obstruction: Int = upperObstruction): Boolean = when {
+        leadingRunway > 0 && y < maxOf(obstruction, leadingRunway) ->
+            y >= obstruction && (y >= leadingRunway || acceptsUpperRunway(y))
         else -> paintExtension == 0 || y < safeHeight || acceptsExtendedPoint(x, y)
     }
+
+    private fun paintProjection(camera: SheetPosition = displayPose(), height: Float = paintBodyHeight,
+        exposure: Float = if (!hasFrozenRows() || frozenLiftReady) upperExposure else 0f): WorksheetPaintProjection = worksheetPaintProjection(camera,
+        origin, WorksheetSize(bodyWidth, height), minOf(leadingRunway.toDouble(), upperLiftLimit), exposure,
+        worksheetScale(camera.zoom, density.toDouble()))
 
     private fun requestSelectionLayout() {
         if (selectionGutter != (selection != null)) requestLayout()
@@ -473,41 +690,65 @@ internal class NativeWorksheetView(
             // the stale size between selecting a cell and laying out its action row.
             if (selectionGutter != (selection != null)) return
             if (!admitted() || geometry == null || bodyWidth < 1f || bodyHeight < 1f) return
-            val pose = displayPose()
-            val width = bodyWidth; val height = paintBodyHeight; val pixels = density
-            val scale = worksheetScale(pose.zoom, pixels.toDouble())
+            val camera = displayPose()
+            val width = bodyWidth
+            val baseHeight = paintBodyHeight
+            val pixels = density
+            val scale = worksheetScale(camera.zoom, pixels.toDouble())
+            // Keep the ordinary raster scale and native patch envelope even when the
+            // visible request includes earlier source rows. Required tiles can batch
+            // independently of this padded context.
+            val previousSize = rasterSize
+            val size = previousSize?.takeIf { it.width == width.toDouble() && it.height == baseHeight.toDouble() }
+                ?: WorksheetRasterSize(width.toDouble(), baseHeight.toDouble()).also { rasterSize = it }
+            val request = lastRequest?.takeIf {
+                size === previousSize && lastRequestedCamera == camera && plannedDensity == pixels
+            } ?: size.request(camera, scale)
+            val ratio = request.scale / scale
+            val visibleWidth = ceil(width * ratio).toInt().coerceIn(1, request.width)
+            val lift = if (leadingRunway > 0) worksheetUpperLiftLimit(leadingRunway, baseHeight, visibleWidth, ratio) else 0.0
+            if (upperLiftLimit != lift) {
+                upperLiftLimit = lift
+                invalidate()
+            }
             val safePaneHeight = if (paintExtension > 0) bodyHeight / scale else null
             val seamChanged = plannedSafePaneHeight != safePaneHeight
-            // Raster publications/layout can rebind identical inputs. Avoid replanning those
-            // inputs, but retain the output comparison below for quantized render demand.
-            if (lastRequest != null && lastVisibleRequest != null && plannedPose == pose &&
-                plannedWidth == width && plannedHeight == height && plannedDensity == pixels && !seamChanged) return
-            val paintWidth = width.toDouble(); val paintHeight = height.toDouble()
-            val size = rasterSize?.takeIf { it.width == paintWidth && it.height == paintHeight }
-                ?: WorksheetRasterSize(paintWidth, paintHeight).also { rasterSize = it }
-            val request = size.request(pose, scale)
-            val ratio = request.scale / scale
-            val visible = SheetViewport(pose.sheet, pose.x, pose.y, request.scale,
-                ceil(width * ratio).toInt().coerceIn(1, request.width),
-                ceil(height * ratio).toInt().coerceIn(1, request.height)).checked()
+            val prepared = paintProjection(camera, exposure = 1f)
+            // Prewarm after ordinary demand even with chrome shown. A genuine
+            // viewport move may retire it without ever changing the body frame.
+            val upper = if (actions?.requestWithUpper != null && prepared.liftedPixels > 0.0) UpperDemand(
+                SheetViewport(camera.sheet, camera.x, prepared.pose.y, request.scale, visibleWidth,
+                    ceil(prepared.size.height * ratio).toInt()).checked(), bodyHeight / scale) else null
+            if (lastRequest == request && lastVisibleRequest != null && lastUpperDemand == upper && plannedPose == camera &&
+                plannedWidth == width && plannedHeight == baseHeight && plannedDensity == pixels && !seamChanged) return
+            val visible = SheetViewport(camera.sheet, camera.x, camera.y, request.scale, visibleWidth,
+                ceil(baseHeight * ratio).toInt().coerceIn(1, request.height)).checked()
             // Commit only validated inputs, before a request callback can synchronously rebind.
-            plannedPose = pose
-            plannedWidth = width; plannedHeight = height; plannedDensity = pixels
+            plannedPose = camera
+            plannedWidth = width; plannedHeight = baseHeight; plannedDensity = pixels
             plannedSafePaneHeight = safePaneHeight
-            if (request != lastRequest || visible != lastVisibleRequest || seamChanged) {
-                val previous = lastVisibleRequest?.takeIf { it.sheet == visible.sheet && it.scale == visible.scale }
+            if (request != lastRequest || visible != lastVisibleRequest || upper != lastUpperDemand || seamChanged) {
+                val previous = lastRequestedCamera?.takeIf {
+                    it.sheet == camera.sheet && it.zoom == camera.zoom && lastVisibleRequest?.scale == visible.scale
+                }
                 lastRequest = request
                 lastVisibleRequest = visible
+                lastUpperDemand = upper
+                lastRequestedCamera = camera
                 val revision = ownerRevision
                 val bindRevision = frameBindRevision
-                val dx = previous?.let { visible.x - it.x } ?: 0.0
-                val dy = previous?.let { visible.y - it.y } ?: 0.0
+                val dx = previous?.let { camera.x - it.x } ?: 0.0
+                val dy = previous?.let { camera.y - it.y } ?: 0.0
                 val extended = actions?.requestExtended
-                val accepted = if (safePaneHeight != null && extended != null) extended(request, visible, dx, dy, safePaneHeight)
-                    else actions?.request?.invoke(request, visible, dx, dy)
+                val withUpper = actions?.requestWithUpper
+                val accepted = when {
+                    withUpper != null -> withUpper(request, visible, dx, dy, safePaneHeight, upper)
+                    safePaneHeight != null && extended != null -> extended(request, visible, dx, dy, safePaneHeight)
+                    else -> actions?.request?.invoke(request, visible, dx, dy)
+                }
                 if (accepted != null && ownerRevision == revision && frameBindRevision == bindRevision &&
-                    lastRequest == request && lastVisibleRequest == visible && plannedSafePaneHeight == safePaneHeight &&
-                    accepted.viewport.sheet == pose.sheet) frame = accepted
+                    lastRequest == request && lastVisibleRequest == visible && lastUpperDemand == upper &&
+                    plannedSafePaneHeight == safePaneHeight && accepted.viewport.sheet == camera.sheet) frame = accepted
             }
         }
     }
@@ -595,8 +836,11 @@ internal class NativeWorksheetView(
     }
 
     internal fun release() {
+        clearHeldUpperPaint()
+        drawnWorksheet = null
         if (released) return
         released = true
+        removeCallbacks(updateUpperDemand)
         cancelRetiringOwnerMotion()
         pointerSequenceOwned = false
         ownerRevision++
@@ -618,6 +862,16 @@ internal class NativeWorksheetView(
     }
 
     override fun onDetachedFromWindow() {
+        clearHeldUpperPaint()
+        drawnWorksheet = null
+        removeCallbacks(updateUpperDemand)
+        lastRequestedCamera = null
+        upperExposure = 0f
+        upperLiftLimit = 0.0
+        upperFadeStarted = false
+        frozenLiftReady = false
+        lastUpperDemand = null
+        upperObstruction = 0
         cancelMotion()
         invalidateSelectionNavigation()
         super.onDetachedFromWindow()
@@ -668,34 +922,78 @@ internal class NativeWorksheetView(
         selectionTextOpen = textOpen
     }
 
-    private fun panes(includePaintExtension: Boolean = false): List<WorksheetPane> {
-        val sheet = geometry ?: return emptyList()
-        val pose = displayPose()
-        val scale = worksheetScale(pose.zoom, density.toDouble())
-        // Extend the scrolling panes without moving the split when a frozen row is clamped.
-        val height = if (includePaintExtension) paintBodyHeight else bodyHeight
-        return worksheetPanes(sheet, pose.x, pose.y, bodyWidth / scale, height / scale, showFrozenPanes,
-            safeHeight = bodyHeight / scale)
+    private data class PaintedCell(val range: SheetCellRange, val point: WorksheetPoint)
+
+    private fun cellAt(x: Float, y: Float): SheetCellRange? {
+        val sheet = geometry ?: return null
+        val paint = presentedWorksheet() ?: return null
+        val projection = paint.projection
+        return paintedCellAt(sheet, projection, projection.panes(sheet, showFrozenPanes, paint.safeHeight),
+            WorksheetPoint(x, y), paint.rasters)?.range
     }
 
-    private fun cellAt(x: Float, y: Float): SheetCellRange? = geometry?.let {
-        if (!acceptsCanvasPoint(x, y)) return@let null
-        val pose = displayPose()
-        val scale = worksheetScale(pose.zoom, density.toDouble())
-        val px = (x - headerWidth) / scale; val py = (y - headerHeight) / scale
-        val pane = panes(includePaintExtension = true).paneAt(px, py)
-            ?: return@let null
-        worksheetCellAt(it, pose.copy(x = pane.x, y = pane.y), origin,
-            WorksheetSize(bodyWidth, paintBodyHeight), WorksheetPoint(x, y), density.toDouble())
+    private fun paintedCellAt(sheet: SheetGeometry, projection: WorksheetPaintProjection,
+        panes: List<WorksheetPane>, point: WorksheetPoint, rasters: List<SheetRaster>): PaintedCell? {
+        if (!acceptsCanvasPoint(point.x, point.y, inputObstruction())) return null
+        val pane = projection.paneAt(panes, point) ?: return null
+        // A shifted frozen seam can expose new source below the old body origin as
+        // well as above it. Qualify every mapped point while the lift is active.
+        if (projection.liftedPixels > 0.0) {
+            val covered = rasters.any { region ->
+                rasterCanvasBounds(region, pane, projection, target) && target.contains(point.x, point.y)
+            }
+            if (!covered) return null
+        }
+        val range = worksheetCellAt(sheet, projection.pose.copy(x = pane.x, y = pane.y), projection.origin,
+            projection.size, point, density.toDouble()) ?: return null
+        return PaintedCell(range, point)
+    }
+
+    private fun firstVisibleCell(): PaintedCell? {
+        val sheet = geometry ?: return null
+        val paint = presentedWorksheet() ?: return null
+        val projection = paint.projection
+        val origin = projection.origin
+        val top = if (leadingRunway > 0) maxOf(origin.y, inputObstruction().toFloat()) else origin.y
+        val panes = projection.panes(sheet, showFrozenPanes, paint.safeHeight)
+        val regions = paint.rasters
+        paintedCellAt(sheet, projection, panes, WorksheetPoint(origin.x, top), regions)?.let { return it }
+        if (projection.liftedPixels == 0.0) return null
+        // Find the first actual drawable pixel in each pane/tile intersection.
+        // A missing upper tile must not remove entry to the retained body.
+        val clip = RectF()
+        var first: PaintedCell? = null
+        for (pane in panes) {
+            paneCanvasBounds(projection, pane, clip)
+            for (region in regions) {
+                if (!rasterCanvasBounds(region, pane, projection, target) || !target.intersect(clip)) continue
+                val x = ceil(target.left - .5f) + .5f
+                val firstY = ceil(maxOf(top, target.top) - .5f) + .5f
+                // Continue in the same tile after any obstructed part of the runway.
+                val y = if (firstY < leadingRunway && !acceptsUpperRunway(firstY)) leadingRunway + .5f else firstY
+                if (!target.contains(x, y)) continue
+                val previous = first?.point
+                if (previous != null && (y > previous.y || y == previous.y && x >= previous.x)) continue
+                first = paintedCellAt(sheet, projection, panes, WorksheetPoint(x, y), regions) ?: first
+            }
+        }
+        return first
+    }
+
+    private fun selectPaintedCell(range: SheetCellRange, y: Float) {
+        val sheet = geometry ?: return
+        if ((paintExtension > 0 && y >= safeHeight) ||
+            (upperExposure > 0f && leadingRunway > 0 &&
+                !rangeVisible(sheet, range, paintProjection(height = bodyHeight, exposure = 0f)))) {
+            extendedSelectionToReveal = range
+        }
+        select(range)
     }
 
     private fun selectFirstVisible(): Boolean {
         if (!admitted()) return false
-        val sheet = geometry ?: return false
-        val firstPane = panes().paneAt(0.0, 0.0) ?: return false
-        val position = displayPose().copy(x = firstPane.x, y = firstPane.y)
-        val cell = worksheetFirstVisibleCell(sheet, position, bodySize) ?: return false
-        select(cell)
+        val cell = firstVisibleCell() ?: return false
+        selectPaintedCell(cell.range, cell.point.y)
         return true
     }
 
@@ -735,14 +1033,22 @@ internal class NativeWorksheetView(
         val sheet = geometry ?: return false
         val selected = selection ?: return false
         val focus = selectionFocus ?: sheet.cellRange(selected.lastRow, selected.lastColumn)
-        val pose = displayPose()
-        val scale = worksheetScale(pose.zoom, density.toDouble()).toFloat()
+        return rangeVisible(sheet, focus, paintProjection(height = bodyHeight))
+    }
+
+    private fun rangeVisible(sheet: SheetGeometry, focus: SheetCellRange, projection: WorksheetPaintProjection): Boolean {
+        val origin = projection.origin
+        val scale = projection.scale.toFloat()
         // Frozen panes already show their cells independently of the scrolling origin.
-        // Match the current drawing projection, including each pane's clipping rectangle.
-        return panes().any { pane ->
-            val bounds = worksheetSelectionBounds(sheet, pose.copy(x = pane.x, y = pane.y), origin, focus, density.toDouble())
-            bounds.left >= headerWidth + (pane.left * scale).toFloat() && bounds.top >= headerHeight + (pane.top * scale).toFloat() &&
-                bounds.right <= headerWidth + (pane.right * scale).toFloat() && bounds.bottom <= headerHeight + (pane.bottom * scale).toFloat()
+        // Match the current drawing projection, including the obscured upper edge.
+        return projection.panes(sheet, showFrozenPanes, bodyHeight).any { pane ->
+            val bounds = worksheetSelectionBounds(sheet, projection.pose.copy(x = pane.x, y = pane.y),
+                origin, focus, density.toDouble())
+            val top = origin.y + (pane.top * scale).toFloat()
+            bounds.left >= origin.x + (pane.left * scale).toFloat() &&
+                bounds.top >= (if (leadingRunway > 0) maxOf(top, upperObstruction.toFloat()) else top) &&
+                bounds.right <= origin.x + (pane.right * scale).toFloat() &&
+                bounds.bottom <= origin.y + (pane.bottom * scale).toFloat()
         }
     }
 
@@ -753,8 +1059,10 @@ internal class NativeWorksheetView(
         val selected = selection ?: return
         val focus = selectionFocus ?: sheet.cellRange(selected.lastRow, selected.lastColumn)
         val pose = displayPose()
+        val scrolling = paintProjection(pose, height = bodyHeight, exposure = 0f)
+            .panes(sheet, showFrozenPanes, bodyHeight).firstOrNull { !it.frozenX && !it.frozenY } ?: return
         val next = worksheetSelectionRevealPosition(sheet, pose, focus, focus, bodySize,
-            density.toDouble(), 0, 0, revealSameFocus = true)
+            density.toDouble(), 0, 0, revealSameFocus = true, pinnedWidth = scrolling.left, pinnedHeight = scrolling.top)
         if (next == pose) return
         cancelMotion()
         publishPose(next)
@@ -886,18 +1194,22 @@ internal class NativeWorksheetView(
             synchronizeSelection()
             if (!admitted() || tapOwner != ownerRevision || suppressTap || multiple) return false
             if (tapRevealed) { tapRevealed = false; return performClick() }
-            if (selection == null) actions?.tap?.invoke() else select(cellAt(event.x, event.y))
+            if (selection == null) actions?.tap?.invoke()
+            else if (pressedProjectionMatches()) {
+                val cell = cellAt(event.x, event.y)
+                if (cell == pressedCell) select(cell)
+            }
             return performClick()
         }
         override fun onLongPress(event: MotionEvent) {
             synchronizeSelection()
             if (!admitted() || tapOwner != ownerRevision || suppressTap || multiple) return
-            cellAt(event.x, event.y)?.let {
+            if (!pressedProjectionMatches()) return
+            cellAt(event.x, event.y)?.takeIf { it == pressedCell }?.let {
                 suppressTap = true
                 longPressed = true
                 requestFocus()
-                if (paintExtension > 0 && event.y >= safeHeight) extendedSelectionToReveal = it
-                select(it)
+                selectPaintedCell(it, event.y)
             }
         }
         override fun onDoubleTap(event: MotionEvent): Boolean {
@@ -929,6 +1241,25 @@ internal class NativeWorksheetView(
         consume(x, y, span / count)
     }
 
+    private fun inputMapping(): PressedMapping? {
+        val sheet = geometry ?: return null
+        val presentation = presentedWorksheet() ?: return null
+        // The detector retains DOWN in the worksheet's then-local coordinates.
+        // Even a same-size ancestor translation can move those coordinates in the window.
+        val record = if (requiresDrawnProjection) drawnWorksheet else null
+        return PressedMapping(presentation.projection, sheet, showFrozenPanes, record?.windowX, record?.windowY)
+    }
+
+    private fun pressedProjectionMatches(): Boolean {
+        val pressed = pressedMapping
+        val current = inputMapping()
+        if (pressed == null || current == null || pressed.geometry !== current.geometry ||
+            pressed.frozen != current.frozen || pressed.projection != current.projection ||
+            pressed.windowX != current.windowX || pressed.windowY != current.windowY)
+            pressedProjectionInvalid = true
+        return !pressedProjectionInvalid
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         synchronizeSelection()
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
@@ -954,6 +1285,9 @@ internal class NativeWorksheetView(
             suppressTap = false
             doubleTap = false
             tapOwner = ownerRevision
+            pressedProjectionInvalid = false
+            pressedMapping = inputMapping()
+            pressedCell = cellAt(event.x, event.y)
             multiple = false
             accumulatedX = 0f; accumulatedY = 0f; accumulatedScale = 1f
             touchStartX = event.x; touchStartY = event.y
@@ -961,23 +1295,24 @@ internal class NativeWorksheetView(
             velocityPointer = event.getPointerId(0)
             velocitySamples = 1
             velocity = VelocityTracker.obtain().also { it.addMovement(event) }
-            selection?.let { selected -> geometry?.let { sheet ->
-                val pose = displayPose()
-                val pixelScale = worksheetScale(pose.zoom, density.toDouble()).toFloat()
+            selection?.let { selected -> geometry?.let geometryScope@ { sheet ->
+                val projection = pressedMapping?.projection ?: return@geometryScope
+                val origin = projection.origin
+                val pixelScale = projection.scale.toFloat()
                 val point = WorksheetPoint(event.x, event.y)
                 var nearest = Float.POSITIVE_INFINITY
                 // A visible endpoint's hit area can extend into the handle gutter
                 // or an adjacent frozen pane; choose from the same corners we draw.
-                for (pane in panes(includePaintExtension = true)) {
-                    val bounds = worksheetSelectionBounds(sheet, pose.copy(x = pane.x, y = pane.y),
+                for (pane in projection.panes(sheet, showFrozenPanes, bodyHeight)) {
+                    val bounds = worksheetSelectionBounds(sheet, projection.pose.copy(x = pane.x, y = pane.y),
                         origin, selected, density.toDouble())
-                    val clip = WorksheetRect(headerWidth + (pane.left * pixelScale).toFloat(),
-                        headerHeight + (pane.top * pixelScale).toFloat(),
-                        headerWidth + (pane.right * pixelScale).toFloat(),
-                        headerHeight + (pane.bottom * pixelScale).toFloat())
+                    val clip = WorksheetRect(origin.x + (pane.left * pixelScale).toFloat(),
+                        origin.y + (pane.top * pixelScale).toFloat(),
+                        origin.x + (pane.right * pixelScale).toFloat(),
+                        origin.y + (pane.bottom * pixelScale).toFloat())
                     val candidate = worksheetSelectionHandle(bounds, point, 24f * density, clip) ?: continue
                     val corner = if (candidate == WorksheetSelectionHandle.START) bounds.topLeft else bounds.bottomRight
-                    if (!acceptsCanvasPoint(corner.x, corner.y)) continue
+                    if (!acceptsCanvasPoint(corner.x, corner.y, inputObstruction())) continue
                     val distance = (point - corner).getDistanceSquared()
                     if (distance < nearest) {
                         nearest = distance; handle = candidate
@@ -989,7 +1324,7 @@ internal class NativeWorksheetView(
                     handleFixed = worksheetSelectionFixedCell(sheet, selected, it)
                     handleAnchor = selectionAnchor
                     handleFocus = selectionFocus
-                    handleScale = worksheetScale(displayPose().zoom, density.toDouble())
+                    handleScale = projection.scale
                     suppressTap = true
                 }
             } }
@@ -1035,20 +1370,27 @@ internal class NativeWorksheetView(
             val corner = handle
             val sheet = geometry
             if (corner != null && selected != null && fixed != null && sheet != null && event.pointerCount == 1) {
-                val displacement = WorksheetPoint(event.x - touchStartX, event.y - touchStartY)
-                if (displacement == WorksheetPoint.Zero) select(selected, handleAnchor, handleFocus)
-                else {
-                    val x = event.x + handleGrabOffset.x
-                    val y = event.y + handleGrabOffset.y
-                    // END denotes the exclusive edge, including at a pane or obstruction boundary.
-                    val hitX = if (corner == WorksheetSelectionHandle.END) Math.nextDown(x) else x
-                    val hitY = if (corner == WorksheetSelectionHandle.END) Math.nextDown(y) else y
-                    val hit = when {
-                        !acceptsCanvasPoint(hitX, hitY) -> null
-                        panes().size > 1 -> cellAt(hitX, hitY)
-                        else -> worksheetSelectionDragCell(sheet, selected, corner, displacement, handleScale)
+                if (!pressedProjectionMatches()) {
+                    // Leave the original selection and still retire the sequence on UP.
+                    suppressTap = true
+                } else {
+                    val displacement = WorksheetPoint(event.x - touchStartX, event.y - touchStartY)
+                    if (displacement == WorksheetPoint.Zero) select(selected, handleAnchor, handleFocus)
+                    else {
+                        val x = event.x + handleGrabOffset.x
+                        val y = event.y + handleGrabOffset.y
+                        // END denotes the exclusive edge, including at a pane or obstruction boundary.
+                        val hitX = if (corner == WorksheetSelectionHandle.END) Math.nextDown(x) else x
+                        val hitY = if (corner == WorksheetSelectionHandle.END) Math.nextDown(y) else y
+                        val hit = when {
+                            !acceptsCanvasPoint(hitX, hitY, inputObstruction()) -> null
+                            upperExposure > 0f && leadingRunway > 0 ||
+                                showFrozenPanes && (pressedMapping?.projection?.panes(sheet, true, bodyHeight)?.size ?: 0) > 1 ->
+                                cellAt(hitX, hitY)
+                            else -> worksheetSelectionDragCell(sheet, selected, corner, displacement, handleScale)
+                        }
+                        hit?.let { select(fixed.bounds(it), fixed, it) }
                     }
-                    hit?.let { select(fixed.bounds(it), fixed, it) }
                 }
             } else if (event.actionMasked == MotionEvent.ACTION_MOVE) {
                 withCentroid(event) { x, y, span ->
@@ -1158,8 +1500,10 @@ internal class NativeWorksheetView(
         super.onInitializeAccessibilityNodeInfo(info)
         info.className = "android.widget.ScrollView"
         info.isScrollable = false
-        val pose = displayPose()
-        val location = geometry?.let { "${it.sheet.name}, row ${it.rowAt(pose.y) + 1}, column ${worksheetColumn(it.columnAt(pose.x))}, ${(pose.zoom * 100).toInt()}%" }
+        val pose = presentedWorksheet()?.camera
+        val location = pose?.let { shown ->
+            geometry?.let { "${it.sheet.name}, row ${it.rowAt(shown.y) + 1}, column ${worksheetColumn(it.columnAt(shown.x))}, ${(shown.zoom * 100).toInt()}%" }
+        }
         val status = when { error != null -> "Unavailable"; loading && frame == null -> "Loading"; else -> null }
         var state = listOfNotNull(status, location).joinToString(", ").ifEmpty { "Loading" }
         selection?.let { range ->
@@ -1168,7 +1512,7 @@ internal class NativeWorksheetView(
         }
         if (Build.VERSION.SDK_INT >= 30) info.stateDescription = state else info.text = state
         val sheet = geometry ?: return
-        if (!admitted()) return
+        if (!admitted() || pose == null) return
         // Advertise only directions the same clamped viewport used by step() can reach.
         val hasViewport = bodyWidth > 0f && bodyHeight > 0f
         val scale = worksheetScale(pose.zoom, density.toDouble())
@@ -1202,7 +1546,10 @@ internal class NativeWorksheetView(
         if (pose.zoom > .25f)
             info.addAction(AccessibilityNodeInfo.AccessibilityAction(actionId(Action.ZOOM_OUT), Action.ZOOM_OUT.title))
         val range = selection
-        if (range == null) info.addAction(AccessibilityNodeInfo.AccessibilityAction(actionId(Action.SELECT), "Select first visible cell"))
+        if (range == null) {
+            if (firstVisibleCell() != null)
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction(actionId(Action.SELECT), "Select first visible cell"))
+        }
         else {
             if (!selectionTextOpen) {
                 if (range.cellCount <= SheetCellRange.MAX_CELLS && sheet.canCopySelection(range))
@@ -1250,21 +1597,34 @@ internal class NativeWorksheetView(
         }
     }
 
-    private fun drawRasterRegions(canvas: Canvas, pixels: SheetFrame, pane: WorksheetPane,
-        sheet: Int, scale: Double) {
-        val regions = pixels.regions
+    private fun paneCanvasBounds(projection: WorksheetPaintProjection, pane: WorksheetPane, out: RectF) {
+        val (x, y) = projection.origin
+        val s = projection.scale
+        out.set(x + (pane.left * s).toFloat(), y + (pane.top * s).toFloat(),
+            x + (pane.right * s).toFloat(), y + (pane.bottom * s).toFloat())
+    }
+
+    private fun rasterCanvasBounds(region: SheetRaster, pane: WorksheetPane,
+        projection: WorksheetPaintProjection, out: RectF): Boolean {
+        val (bitmap, viewport) = region
+        if (viewport.sheet != projection.pose.sheet || bitmap.isRecycled) return false
+        val scale = projection.scale
+        val ratio = scale / viewport.scale
+        val x = projection.origin.x + (viewport.x - pane.x) * scale
+        val y = projection.origin.y + (viewport.y - pane.y) * scale
+        out.set(x.toFloat(), y.toFloat(), (x + bitmap.width * ratio).toFloat(),
+            (y + bitmap.height * ratio).toFloat())
+        return !out.isEmpty
+    }
+
+    private val paneClip = RectF()
+
+    private fun drawRasterRegions(canvas: Canvas, regions: List<SheetRaster>, pane: WorksheetPane,
+        projection: WorksheetPaintProjection) {
         for (index in regions.indices) {
             val region = regions[index]
-            val viewport = region.viewport
-            val bitmap = region.bitmap
-            if (viewport.sheet != sheet || bitmap.isRecycled) continue
-            val ratio = scale / viewport.scale
-            val x = headerWidth + (viewport.x - pane.x) * scale
-            val y = headerHeight + (viewport.y - pane.y) * scale
-            target.set(x.toFloat(), y.toFloat(), (x + bitmap.width * ratio).toFloat(),
-                (y + bitmap.height * ratio).toFloat())
-            if (target.isEmpty || canvas.quickReject(target, Canvas.EdgeType.AA)) continue
-            canvas.drawBitmap(bitmap, null, target, bitmapPaint)
+            if (rasterCanvasBounds(region, pane, projection, target) && !canvas.quickReject(target, Canvas.EdgeType.AA))
+                canvas.drawBitmap(region.bitmap, null, target, bitmapPaint)
         }
     }
 
@@ -1272,22 +1632,26 @@ internal class NativeWorksheetView(
         traceReaderStage("AllDoc.sheet.draw") {
             super.onDraw(canvas)
             canvas.drawColor(style.paper)
-            val pose = displayPose()
-            val scale = worksheetScale(pose.zoom, density.toDouble())
+            val paintFrame = paintWorksheetForDraw()
+            val projection = paintFrame.projection
+            val pose = projection.pose
+            val origin = projection.origin
+            val bodyTop = origin.y
+            val bodyBottom = bodyTop + projection.size.height
+            val scale = projection.scale
             val pixelScale = scale.toFloat()
             val sheet = geometry
-            val current = frame
-            val drawPanes = if (sheet != null && (current != null ||
-                (headerWidth > 0f && headingHeight > 0f) || selection?.sheet == sheet.sheet.index)) panes(includePaintExtension = true)
+            val regions = paintFrame.rasters
+            val drawPanes = if (sheet != null && (regions.isNotEmpty() ||
+                (headerWidth > 0f && headingHeight > 0f) || selection?.sheet == sheet.sheet.index))
+                projection.panes(sheet, showFrozenPanes, paintFrame.safeHeight)
                 else emptyList()
             traceReaderStage("AllDoc.sheet.drawBody") {
-                if (current != null) for (pane in drawPanes) {
+                if (regions.isNotEmpty()) for (pane in drawPanes) {
                     val paneSave = canvas.save()
-                    if (canvas.clipRect(headerWidth + (pane.left * scale).toFloat(),
-                            headerHeight + (pane.top * scale).toFloat(),
-                            headerWidth + (pane.right * scale).toFloat(),
-                            headerHeight + (pane.bottom * scale).toFloat())) {
-                        drawRasterRegions(canvas, current, pane, pose.sheet, scale)
+                    paneCanvasBounds(projection, pane, paneClip)
+                    if (canvas.clipRect(paneClip)) {
+                        drawRasterRegions(canvas, regions, pane, projection)
                     }
                     canvas.restoreToCount(paneSave)
                 }
@@ -1295,10 +1659,10 @@ internal class NativeWorksheetView(
             if (sheet == null) return
             traceReaderStage("AllDoc.sheet.drawHeaders") {
                 if (headerWidth > 0f && headingHeight > 0f) {
-                    val headingTop = leadingRunway.toFloat()
+                    val headingTop = bodyTop - headingHeight
                     paint.color = style.header
-                    canvas.drawRect(0f, headingTop, headerWidth + bodyWidth, headerHeight, paint)
-                    canvas.drawRect(0f, headingTop, headerWidth, headerHeight + paintBodyHeight, paint)
+                    canvas.drawRect(0f, headingTop, headerWidth + bodyWidth, bodyTop, paint)
+                    canvas.drawRect(0f, headingTop, headerWidth, bodyBottom, paint)
                     paint.color = style.outline
                     paint.strokeWidth = 1f
                     // Keep the first projected header without draw-time sets or boxed keys.
@@ -1313,7 +1677,7 @@ internal class NativeWorksheetView(
                         val columnClip = canvas.save()
                         val clipLeft = headerWidth + (pane.left * pixelScale).toFloat()
                         val clipRight = headerWidth + (pane.right * pixelScale).toFloat()
-                        canvas.clipRect(clipLeft, headingTop, clipRight, headerHeight)
+                        canvas.clipRect(clipLeft, headingTop, clipRight, bodyTop)
                         var column = sheet.columnAt(pane.x + pane.left)
                         while (column < sheet.sheet.columnCount) {
                             val start = sheet.columnEdge(column); val end = sheet.columnEdge(column + 1)
@@ -1325,7 +1689,7 @@ internal class NativeWorksheetView(
                                 if (right - x >= textWidth(label) + 6f * density)
                                     canvas.drawText(label, (x + right) / 2f, headingTop + headingHeight / 2f + baselineOffset, textPaint)
                             }
-                            canvas.drawLine(right, headingTop, right, headerHeight, paint)
+                            canvas.drawLine(right, headingTop, right, bodyTop, paint)
                             column = worksheetHeaderNext(column, start, end, 12f * density / pixelScale.toDouble(), sheet::columnAt)
                         }
                         canvas.restoreToCount(columnClip)
@@ -1339,17 +1703,17 @@ internal class NativeWorksheetView(
                                 continue@rowPanes
                         }
                         val rowClip = canvas.save()
-                        val clipTop = headerHeight + (pane.top * pixelScale).toFloat()
-                        val clipBottom = headerHeight + (pane.bottom * pixelScale).toFloat()
+                        val clipTop = bodyTop + (pane.top * pixelScale).toFloat()
+                        val clipBottom = bodyTop + (pane.bottom * pixelScale).toFloat()
                         canvas.clipRect(0f, clipTop, headerWidth, clipBottom)
                         var row = sheet.rowAt(pane.y + pane.top)
                         val labelGap = labelHeight + 2f * density
                         var lastLabelCenter = Float.NEGATIVE_INFINITY
                         while (row < sheet.sheet.rowCount) {
                             val start = sheet.rowEdge(row); val end = sheet.rowEdge(row + 1)
-                            val y = headerHeight + ((start - pane.y) * pixelScale).toFloat()
+                            val y = bodyTop + ((start - pane.y) * pixelScale).toFloat()
                             if (y >= clipBottom) break
-                            val bottom = headerHeight + ((end - pane.y) * pixelScale).toFloat()
+                            val bottom = bodyTop + ((end - pane.y) * pixelScale).toFloat()
                             val center = (y + bottom) / 2f
                             // Keep row orientation at low zoom: sample labels at their true cell centers,
                             // even when individual rows are shorter than text, without overlapping labels.
@@ -1363,26 +1727,26 @@ internal class NativeWorksheetView(
                         }
                         canvas.restoreToCount(rowClip)
                     }
-                    canvas.drawLine(headerWidth, headingTop, headerWidth, headerHeight + paintBodyHeight, paint)
-                    canvas.drawLine(0f, headerHeight, headerWidth + bodyWidth, headerHeight, paint)
+                    canvas.drawLine(headerWidth, headingTop, headerWidth, bodyBottom, paint)
+                    canvas.drawLine(0f, bodyTop, headerWidth + bodyWidth, bodyTop, paint)
                     // Apply the app grain once to the complete headers, including ink and rules.
                     // The strips meet at the bottom of the shared corner.
-                    foregroundBounds.set(0f, headingTop, headerWidth + bodyWidth, headerHeight)
+                    foregroundBounds.set(0f, headingTop, headerWidth + bodyWidth, bodyTop)
                     foregroundGrain.draw(canvas, this, foregroundBounds, 0f, style.header)
-                    foregroundBounds.set(0f, headerHeight, headerWidth, headerHeight + paintBodyHeight)
+                    foregroundBounds.set(0f, bodyTop, headerWidth, bodyBottom)
                     foregroundGrain.draw(canvas, this, foregroundBounds, 0f, style.header)
                 }
             }
-            drawScrollIndicators(canvas, pose, sheet, pixelScale)
+            drawScrollIndicators(canvas, paintFrame.camera, sheet, pixelScale)
             selection?.takeIf { it.sheet == sheet.sheet.index }?.let { selected ->
                 for (pane in drawPanes) {
                     val bounds = worksheetSelectionBounds(sheet, pose.copy(x = pane.x, y = pane.y), origin, selected, density.toDouble())
                     target.set(bounds.left, bounds.top, bounds.right, bounds.bottom)
                     val selectedClip = canvas.save()
                     val left = headerWidth + (pane.left * pixelScale).toFloat()
-                    val top = headerHeight + (pane.top * pixelScale).toFloat()
+                    val top = bodyTop + (pane.top * pixelScale).toFloat()
                     val right = headerWidth + (pane.right * pixelScale).toFloat()
-                    val bottom = headerHeight + (pane.bottom * pixelScale).toFloat()
+                    val bottom = bodyTop + (pane.bottom * pixelScale).toFloat()
                     canvas.clipRect(left, top, right, bottom)
                     handlePainter.drawRangeSelection(canvas, this@NativeWorksheetView,
                         target, density, style.paper, style.selection)
@@ -1394,6 +1758,19 @@ internal class NativeWorksheetView(
                     }
                     handle(bounds.left, bounds.top, WorksheetSelectionHandle.START)
                     handle(bounds.right, bounds.bottom, WorksheetSelectionHandle.END)
+                }
+            }
+            if (requiresDrawnProjection) {
+                val previous = drawnWorksheet
+                getLocationInWindow(drawnLocation)
+                val drawn = DrawnWorksheet(paintFrame, ownerRevision, sheet, showFrozenPanes, upperObstruction,
+                    drawnLocation[0], drawnLocation[1])
+                drawnWorksheet = drawn
+                if (previous != drawn) {
+                    // Announce the recorded mapping after Canvas work. This
+                    // callback reads the record and cannot promote pending work.
+                    removeCallbacks(updateUpperDemand)
+                    post(updateUpperDemand)
                 }
             }
         }

@@ -2074,10 +2074,13 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         val first = pageLayout.findFirstVisibleItemPosition()
         val last = pageLayout.findLastVisibleItemPosition()
         if (first < 0 || last < first) return
-        callbacks.visiblePages(value.identity, first..last)
+        val measuredDemand = callbacks.measuredPageDemand
+        if (measuredDemand == null) callbacks.visiblePages(value.identity, first..last)
         val current = currentReadingPage()
-        if (value.active && isShown && isAttachedToWindow && width > 0 && height > 0 &&
-            pendingPlacement == null && !hasPendingAdapterUpdates()) callbacks.currentPage(value.identity, current)
+        val displayed = value.active && isShown && isAttachedToWindow && width > 0 && height > 0 &&
+            pendingPlacement == null && !hasPendingAdapterUpdates()
+        if (measuredDemand != null) measuredDemand(value.identity, first..last, current, displayed)
+        else if (displayed) callbacks.currentPage(value.identity, current)
         else callbacks.pendingCurrentPage(value.identity, current)
         if (state === value) captureSettledJump(value)
         projectAccessibleText(value, first..last)

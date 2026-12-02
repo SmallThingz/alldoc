@@ -886,6 +886,180 @@ class ReaderPdfSourceStateTest {
         }
     }
 
+    @Test(timeout = 20_000)
+    fun widerFitWindowResizesTheDrawableReverseNeighborBeforeRenderingNewLookahead() {
+        val session = object : Session(rasterAspect = 297f / 210f) {
+            override val info = super.info.copy(pageCount = 5)
+        }
+        val budget = 48L * 1024
+        Harness(session, zoom = 1f).use { h ->
+            h.act { reader ->
+                // Exercise the production slot ratio with tiny fixture bitmaps.
+                val field = ReaderModel::class.java.getDeclaredField("pageCacheBudget").apply { isAccessible = true }
+                field.setLong(reader, budget)
+                assertEquals(budget, field.getLong(reader))
+                reader.goToPage(2)
+                reader.setRenderWidth(720)
+            }
+            h.await { it.pageImages.keys == setOf(1, 2, 3) && idle(it) }
+            val original = session.bases.single { it.page == 1 }
+            val originalBytes = original.image.allocationByteCount.toLong()
+            assertEquals(listOf(2, 3, 1), session.bases.map { it.page })
+            assertTrue(originalBytes > budget / 4)
+
+            val firstAdjacent = h.gate()
+            val secondAdjacent = h.gate()
+            session.afterBase = { call ->
+                if (call.ordinal == 6) firstAdjacent.block()
+                if (call.ordinal == 7) secondAdjacent.block()
+            }
+            h.act { it.requestVisiblePages(2..3) }
+            firstAdjacent.awaitEntered()
+            val resized = session.bases.last()
+            assertEquals("Visible resizes lead, then the oversized cached reverse neighbor",
+                listOf(2, 3, 1, 2, 3, 1), session.bases.map { it.page })
+            h.act { reader ->
+                assertSame("Keep the existing pixels while the neighbor resizes", original.image, reader.pageImages[1]?.bitmap)
+                assertSame(original.source, reader.pageImages[1]?.pdfSource)
+                assertFalse(original.image.isRecycled)
+                assertNull(reader.pageImages[4])
+            }
+
+            firstAdjacent.open()
+            secondAdjacent.awaitEntered()
+            val lookahead = session.bases.last()
+            val expandedBytes = session.bases.drop(3).sumOf { it.image.allocationByteCount.toLong() }
+            val resizedBytes = resized.image.allocationByteCount.toLong()
+            assertEquals(4, lookahead.page)
+            assertTrue("The new window fits only after the original reverse neighbor shrinks",
+                expandedBytes <= budget && expandedBytes - resizedBytes + originalBytes > budget)
+            h.act { reader ->
+                assertSame(resized.image, reader.pageImages[1]?.bitmap)
+                assertSame(resized.source, reader.pageImages[1]?.pdfSource)
+            }
+            secondAdjacent.open()
+            h.await { it.pageImages.keys == setOf(1, 2, 3, 4) && idle(it) }
+            h.act { reader ->
+                reader.setZoomAnimation(true)
+                reader.requestMeasuredPageDemand(1..2, 1, true, reader.documentId)
+                assertSame("A reverse visit must already have drawable pixels", resized.image, reader.bitmap)
+                assertSame(resized.source, reader.pageImages[1]?.pdfSource)
+                assertFalse(reader.pageLoading)
+                assertEquals(listOf(2, 3, 1, 2, 3, 1, 4), session.bases.map { it.page })
+                assertTrue(reader.pageImages.values.sumOf { it.retainedBytes } <= budget)
+                assertTrue(reader.failedPages.isEmpty())
+                reader.setZoomAnimation(false)
+            }
+            h.await { idle(it) }
+            assertEquals(2, session.bases.count { it.page == 1 })
+        }
+    }
+
+    @Test(timeout = 20_000)
+    fun inFlightFitLookaheadCannotEvictTheReverseNeighborOfTheLatestWindow() {
+        val session = object : Session(rasterAspects = mapOf(
+            0 to 275f / 210f, 1 to 180f / 210f, 2 to 192f / 210f, 3 to 192f / 210f, 4 to 297f / 210f,
+        )) {
+            override val info = super.info.copy(pageCount = 5)
+        }
+        val budget = 48L * 1024 * 1024
+        Harness(session, zoom = 1f).use { h ->
+            h.act { it.setRenderWidth(1600) }
+            h.await { it.pageImages.keys == setOf(0, 1) && idle(it) }
+            val original = session.bases.first()
+            val lookahead = h.gate()
+            val reverseResize = h.gate()
+            session.afterBase = { call ->
+                if (call.ordinal == 5) lookahead.block()
+                if (call.ordinal == 6) reverseResize.block()
+            }
+            h.act { it.requestMeasuredPageDemand(2..3, 2, true, it.documentId) }
+            lookahead.awaitEntered()
+            val staleLookahead = session.bases.last()
+            assertEquals(listOf(0, 1, 2, 3, 4), session.bases.map { it.page })
+            h.act { reader ->
+                val sizes = (0..3).map { reader.pageImages.getValue(it).retainedBytes }
+                assertEquals(listOf(13_408_000L, 8_774_400L, 9_356_800L, 9_356_800L), sizes)
+                assertEquals(12_572_112L, staleLookahead.image.allocationByteCount.toLong())
+                assertEquals(53_468_112L, sizes.sum() + staleLookahead.image.allocationByteCount)
+                reader.requestMeasuredPageDemand(1..3, 2, true, reader.documentId)
+                assertFalse("The old lookahead is still wanted and reaches publication", staleLookahead.signal.isCanceled)
+                assertSame(original.image, reader.pageImages[0]?.bitmap)
+            }
+            lookahead.open()
+            reverseResize.awaitEntered()
+            val replacement = session.bases.last()
+            assertEquals(0, replacement.page)
+            h.act { reader ->
+                assertSame("Page 0 stayed drawable when the in-flight result arrived", original.image, reader.pageImages[0]?.bitmap)
+                assertSame(original.source, reader.pageImages[0]?.pdfSource)
+                assertFalse(original.image.isRecycled)
+                assertTrue("The now-unaffordable optional bitmap was never published", staleLookahead.image.isRecycled)
+                assertNull(reader.pageImages[4])
+                assertTrue(reader.pageImages.values.sumOf { it.retainedBytes } <= budget)
+            }
+
+            reverseResize.open()
+            h.await { it.pageImages.keys == setOf(0, 1, 2, 3, 4) && idle(it) }
+            h.act { reader ->
+                assertEquals(listOf(0, 1, 2, 3, 4, 0, 4), session.bases.map { it.page })
+                assertTrue(reader.pageImages.values.sumOf { it.retainedBytes } <= budget)
+                reader.setZoomAnimation(true)
+                reader.requestMeasuredPageDemand(0..1, 0, true, reader.documentId)
+                assertSame(replacement.image, reader.bitmap)
+                assertSame(replacement.source, reader.pageImages[0]?.pdfSource)
+                assertFalse(reader.pageLoading)
+                assertTrue(reader.failedPages.isEmpty())
+                reader.setZoomAnimation(false)
+            }
+            h.await { idle(it) }
+        }
+    }
+
+    @Test fun detailCancellationCannotOverwriteTheSuccessorMeasuredPair() {
+        val session = object : Session() {
+            override val info = super.info.copy(pageCount = 3)
+        }
+        Harness(session).use { h ->
+            h.act { it.goToPage(2) }
+            h.start(2..2)
+            val firstDetail = h.gate()
+            session.afterDetail = { if (it.ordinal == 1) firstDetail.block() }
+            h.act { it.requestVisibleRegions(mapOf(2 to near)) }
+            firstDetail.awaitEntered()
+            val stale = session.details.single()
+            lateinit var successor: Job
+            var callbacks = 0
+            h.act { reader ->
+                stale.signal.setOnCancelListener {
+                    callbacks++
+                    reader.requestMeasuredPageDemand(2..2, 2, true, reader.documentId)
+                    successor = requireNotNull(taskJob(reader, "detailing"))
+                }
+                try {
+                    reader.requestMeasuredPageDemand(0..0, 0, true, reader.documentId)
+                    assertEquals(1, callbacks)
+                    assertEquals(2, reader.page)
+                    assertEquals(2, reader.visibleReadingPage)
+                    assertSame(successor, taskJob(reader, "detailing"))
+                    val requests = ReaderModel::class.java.getDeclaredField("detailRequests").apply { isAccessible = true }
+                    assertEquals(mapOf(2 to near), requests.get(reader))
+                    assertEquals(listOf(2), session.bases.map { it.page })
+                } finally { stale.signal.setOnCancelListener(null) }
+            }
+            firstDetail.open()
+            h.await { it.pageDetails[2] != null && idle(it) }
+            h.act { reader ->
+                assertEquals(2, session.details.size)
+                assertTrue(requireNotNull(stale.image).isRecycled)
+                assertSame(session.details.last().image, reader.pageDetails[2]?.bitmap)
+                assertSame(session.bases.single().source, session.details.last().source)
+                assertEquals(2, reader.visibleReadingPage)
+                assertEquals(setOf(2), reader.pageDetails.keys)
+            }
+        }
+    }
+
     @Test fun paperRoughnessOnlyKeepsPdfBaseAndInFlightDetailUntilPaletteChanges() {
         val initial = ThemeSettings(ReadingMode.ADAPTIVE, paper = true, paperRoughness = 0)
         val rougher = initial.copy(paperRoughness = 9)
@@ -1573,7 +1747,7 @@ class ReaderPdfSourceStateTest {
     }
 
     private open class Session(private val authored: Boolean = false, private val rasterAspect: Float = .5f,
-        private val continuityPixels: Boolean = false) :
+        private val continuityPixels: Boolean = false, private val rasterAspects: Map<Int, Float> = emptyMap()) :
         DocumentSession, PdfReaderDisplayOwner, PdfReaderDisplay {
         override val info = DocumentInfo("pdf-source-state.pdf", "application/pdf", "pdf", 2, false, "ORIGINAL_LAYOUT")
         override val pdfReaderDisplay: PdfReaderDisplay get() = this
@@ -1589,16 +1763,18 @@ class ReaderPdfSourceStateTest {
         @Volatile var afterAuthored: () -> Unit = {}
         @Volatile var afterBase: (BaseCall) -> Unit = {}
         @Volatile var afterDetail: (DetailCall) -> Unit = {}
+        private fun rasterAspect(index: Int) = rasterAspects[index] ?: rasterAspect
+
         override fun pageAspect(index: Int, signal: CancellationSignal): Float {
             signal.throwIfCanceled()
             aspectCalls.incrementAndGet()
-            return rasterAspect
+            return rasterAspect(index)
         }
         override fun renderAuthoredPage(index: Int, signal: CancellationSignal, widthForAspect: (Float) -> Int): Bitmap? {
             if (!authored) return null
             signal.throwIfCanceled()
-            val width = widthForAspect(rasterAspect)
-            val bitmap = Bitmap.createBitmap(width, (width * rasterAspect).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val width = widthForAspect(rasterAspect(index))
+            val bitmap = Bitmap.createBitmap(width, (width * rasterAspect(index)).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
             try {
                 bitmap.eraseColor(Color.CYAN)
                 authoredRenders += bitmap
@@ -1619,7 +1795,7 @@ class ReaderPdfSourceStateTest {
             val applied = ordinal !in fallbackBaseOrdinals
             val source = PdfReaderSource(this, index, if (applied) Any() else null, paper, ink,
                 if (applied) roughness else 0, immutableSnapshot = true)
-            val image = Bitmap.createBitmap(width, (width * rasterAspect).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val image = Bitmap.createBitmap(width, (width * rasterAspect(index)).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
             val color = if (!applied) Color.WHITE else if (continuityPixels) paper or (0xff shl 24)
                 else Color.rgb(ordinal * 40, index * 80, 90)
             val call = BaseCall(ordinal, index, source, image, color, signal)

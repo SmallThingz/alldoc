@@ -3,7 +3,11 @@ package app.smallthingz.alldoc.ui
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.CancellationSignal
+import android.os.SystemClock
+import android.widget.FrameLayout
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import app.smallthingz.alldoc.engine.DocumentInfo
 import app.smallthingz.alldoc.engine.DocumentSession
 import app.smallthingz.alldoc.sources.PreparedDocument
@@ -258,6 +262,157 @@ class ReaderVisiblePagePriorityTest {
         assertEquals(1, session.closes.get())
     }
 
+    @Test fun measuredReverseWindowStartsItsReadingPageBeforeAnotherBlankRow() {
+        val session = Session(pageCount = 6)
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val firstDispatchAnchor = AtomicInteger(-1)
+            try {
+                open(fixture, session)
+                fixture.act { reader -> reader.goToPage(4); reader.setRenderWidth(720) }
+                fixture.await { it.pageImages.keys == setOf(4) && renderJob(it)?.isActive != true }
+                val signal = AtomicReference<CancellationSignal>()
+                session.afterRaster = { index, _, _, cancellation ->
+                    if (index == 2) {
+                        signal.set(cancellation)
+                        entered.countDown()
+                        check(release.await(15, TimeUnit.SECONDS))
+                    }
+                }
+                fixture.act { reader ->
+                    val previous = renderTask(reader).let { task ->
+                        task.javaClass.getDeclaredField("signal").apply { isAccessible = true }.get(task) as CancellationSignal
+                    }
+                    // Task startup retires the prior signal before entering the new render body.
+                    // Observe the committed anchor even if discarded work never reaches IO.
+                    previous.setOnCancelListener { firstDispatchAnchor.compareAndSet(-1, reader.page) }
+                    try {
+                        val displayed = reader.visibleReadingPage
+                        reader.setZoomAnimation(true)
+                        reader.requestMeasuredPageDemand(1..2, 2, false, reader.documentId - 1)
+                        assertEquals(4, reader.page)
+                        assertFalse(previous.isCanceled)
+                        reader.requestMeasuredPageDemand(1..2, 2, false, reader.documentId)
+                        assertEquals(2, firstDispatchAnchor.get())
+                        assertEquals(2, reader.page)
+                        assertEquals(displayed, reader.visibleReadingPage)
+                        assertTrue(reader.pageLoading)
+                    } finally { previous.setOnCancelListener(null) }
+                }
+                assertTrue("The new reading page must enter raster first during stable motion", entered.await(5, TimeUnit.SECONDS))
+                fixture.act { reader ->
+                    val active = renderJob(reader)
+                    repeat(5) { reader.requestMeasuredPageDemand(1..2, 2, true, reader.documentId) }
+                    assertSame(active, renderJob(reader))
+                    assertFalse(signal.get().isCanceled)
+                    assertEquals(2, reader.visibleReadingPage)
+                    assertEquals(listOf(4, 2), session.pages())
+                }
+                release.countDown()
+                fixture.await { it.pageImages.keys.containsAll(setOf(1, 2)) && renderJob(it)?.isActive != true }
+                fixture.act { reader ->
+                    assertEquals("The other blank row follows without a discarded first raster", listOf(4, 2, 1), session.pages())
+                    assertSame(reader.pageImages[2]?.bitmap, reader.bitmap)
+                    assertTrue(reader.failedPages.isEmpty())
+                    reader.setZoomAnimation(false)
+                }
+            } finally { release.countDown() }
+        }
+        assertEquals(1, session.closes.get())
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test(timeout = 30_000)
+    fun mountedRouteDispatchesTheMeasuredRangeAndReadingPageTogether() {
+        val session = Session(pageCount = 6)
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            open(fixture, session)
+            fixture.act { it.requestVisiblePages(0..5); it.setRenderWidth(720) }
+            fixture.await { it.pageImages.size == 6 && renderJob(it)?.isActive != true }
+            ReaderFixtureIsolation.admit().use({}) { scenario ->
+                lateinit var route: NativeReaderDocumentRoute
+                lateinit var pages: NativeReaderPages
+                lateinit var layout: LinearLayoutManager
+                var mounted: NativeReaderDocumentRoute? = null
+                fun awaitView(condition: () -> Boolean) {
+                    val deadline = SystemClock.elapsedRealtime() + 5_000
+                    while (true) {
+                        var ready = false
+                        scenario.onActivity { ready = condition() }
+                        if (ready) return
+                        assertTrue("The mounted page geometry must settle", SystemClock.elapsedRealtime() < deadline)
+                        SystemClock.sleep(16)
+                    }
+                }
+                try {
+                    scenario.onActivity { activity ->
+                        val reader = fixture.reader
+                        route = NativeReaderDocumentRoute(activity, reader, {}, {}, {}).also { mounted = it }
+                        activity.setContentView(FrameLayout(activity).apply {
+                            addView(route.view, FrameLayout.LayoutParams(240, 520))
+                        })
+                        route.bind(true)
+                        pages = nativeTestViews(route.view).filterIsInstance<NativeReaderPages>().single()
+                    }
+                    awaitView { pages.isShown && !pages.isLayoutRequested && pages.pageGeometry(0) != null }
+                    scenario.onActivity {
+                        layout = pages.layoutManager as LinearLayoutManager
+                        layout.scrollToPositionWithOffset(1, 0)
+                    }
+                    awaitView {
+                        !pages.isLayoutRequested && layout.findFirstVisibleItemPosition() == 1 &&
+                            layout.findViewByPosition(2) != null
+                    }
+                    scenario.onActivity {
+                        val first = requireNotNull(layout.findViewByPosition(1))
+                        val second = requireNotNull(layout.findViewByPosition(2))
+                        val probe = pages.paddingTop + (pages.height - pages.paddingTop - pages.paddingBottom) / 3
+                        val gap = (second.top - first.bottom).coerceAtLeast(0)
+                        assertTrue(probe - pages.paddingTop > gap + 8)
+                        pages.scrollBy(0, second.top - probe + 8)
+                    }
+                    awaitView {
+                        !pages.isLayoutRequested && !pages.hasPendingAdapterUpdates() &&
+                            layout.findFirstVisibleItemPosition() == 1 && fixture.reader.visibleReadingPage == 2 &&
+                            renderJob(fixture.reader)?.isActive != true
+                    }
+                    scenario.onActivity {
+                        val reader = fixture.reader
+                        val measured = layout.findFirstVisibleItemPosition()..layout.findLastVisibleItemPosition()
+                        assertEquals(1, measured.first)
+                        assertTrue(2 in measured && 5 !in measured)
+                        reader.setZoomAnimation(true)
+                        reader.updateCurrentPage(5, displayed = false)
+                        reader.requestVisiblePages(5..5)
+                        assertTrue(renderJob(reader)?.isActive != true)
+                        val task = renderTask(reader)
+                        val signal = task.javaClass.getDeclaredField("signal").apply { isAccessible = true }.get(task) as CancellationSignal
+                        var firstDispatch = -1
+                        signal.setOnCancelListener { if (firstDispatch < 0) firstDispatch = reader.page }
+                        try {
+                            // Evict the fixture's visible bases from the model without rebinding
+                            // their already mounted rows. The real RecyclerView scroll reports demand.
+                            ReaderModel::class.java.getDeclaredMethod("replacePageImages", Map::class.java)
+                                .apply { isAccessible = true }.invoke(reader, reader.pageImages.filterKeys { it !in measured })
+                            pages.scrollBy(0, 1)
+                            assertEquals("The route must start raster with the measured anchor already installed", 2, firstDispatch)
+                            assertEquals(1, layout.findFirstVisibleItemPosition())
+                            assertEquals(2, reader.page)
+                            assertEquals(2, reader.visibleReadingPage)
+                            assertTrue(reader.pageLoading)
+                        } finally {
+                            signal.setOnCancelListener(null)
+                            reader.setZoomAnimation(false)
+                        }
+                    }
+                    fixture.await { it.pageImages[2] != null && renderJob(it)?.isActive != true }
+                } finally { scenario.onActivity { mounted?.dispose() } }
+            }
+        }
+        assertEquals(1, session.closes.get())
+    }
+
     @Test fun failedFitMotionBaseWaitsForExplicitRetryWithoutRepeatedAllocations() {
         val session = Session(pageCount = 5)
         ReaderPersistenceTest().Fixture().use { fixture ->
@@ -462,8 +617,11 @@ class ReaderVisiblePagePriorityTest {
         }
     }
 
+    private fun renderTask(reader: ReaderModel): Any =
+        ReaderModel::class.java.getDeclaredField("rendering").apply { isAccessible = true }.get(reader)
+
     private fun renderJob(reader: ReaderModel): Job? {
-        val task = ReaderModel::class.java.getDeclaredField("rendering").apply { isAccessible = true }.get(reader)
+        val task = renderTask(reader)
         return task.javaClass.getDeclaredField("job").apply { isAccessible = true }.get(task) as Job?
     }
 

@@ -105,7 +105,12 @@ class BoundInputsTests(unittest.TestCase):
     def test_checkout_pair_binds_exact_current_ui_and_replaced_block(self):
         pin, patches = b.load_bound_inputs(self.pin, self.patch)
         path = 'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'
-        self.assertEqual('a812eab42ad58035c4a5c321937a394e4045d39b', pin['base_commit'])
+        self.assertEqual('b6320a24b117922edf992293c37207d23f2371d1', pin['base_commit'])
+        self.assertEqual('f0f463c2ed98af227903dc6cebc957d05af8f90a', pin['upstream_commit'])
+        self.assertEqual(['a812eab42ad58035c4a5c321937a394e4045d39b',
+                          'f0f463c2ed98af227903dc6cebc957d05af8f90a'], pin['source_overlay']['actualParents'])
+        self.assertEqual(b.BASE_TREE, pin['latest_shared_ui_observation']['tree'])
+        self.assertEqual(1370, len(pin['files']))
         self.assertEqual('a81f94bac73db65f2a5532356b8eb9b69e6b0161', pin['source_tree'])
         self.assertEqual('35975569c9482da048695684193076d1c69ec43ac56c1645759af3339e010bae', pin['files'][path])
         self.assertEqual('454d46bc8bdc406dd4eafbcae6f0025f21d812f6', b.BASE)

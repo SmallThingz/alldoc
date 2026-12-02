@@ -2,9 +2,9 @@ smallthingz.ui 0.1.0
 Apache License 2.0; retained Reverb domain artwork GPL-3.0 (see provenance)
 
 https://github.com/SmallThingz/kotlin-ui.git
-Base revision: a812eab42ad58035c4a5c321937a394e4045d39b
+Base revision: b6320a24b117922edf992293c37207d23f2371d1
 Reverb revision: cf588df4429851d2c8a67d9f57e233022d81d629
-Source manifest SHA-256: 483a5aab489c851877b0389d73ff34a7c7e916e814e2b0bf1748c86a8255a14c
+Source manifest SHA-256: 6a5d46faf90e95f181a1cf9e2174c9d365243ddd06b9fca130c0320ff5c30661
 
 Native Android UI primitives, derived in part from AndroidX and the Android Open Source Project.
 The original extraction/provenance records below retain their original paths and validation notes.

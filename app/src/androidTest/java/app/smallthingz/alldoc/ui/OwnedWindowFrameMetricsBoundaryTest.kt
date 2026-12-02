@@ -107,6 +107,46 @@ class OwnedWindowFrameMetricsBoundaryTest {
         assertEquals("Admission alone does not commit a sample", 0, value.count)
     }
 
+    @Test fun noCallbacksProduceAnUnavailableRealWorksheetReportWithEmptyAlignedTables() = fixture { value ->
+        assertEquals(0, value.count)
+        // Synthetic phase boundaries only, in the report's monotonic domain; no input is dispatched.
+        val end = System.nanoTime()
+        check(end > 4L)
+        val windows = listOf(
+            OwnedWindowFrameMetrics.MovementWindow("pinch", end - 4L, end - 3L, 0, 1, 1L, 1L),
+            OwnedWindowFrameMetrics.MovementWindow("pan", end - 2L, end - 1L, 0, 1, 1L, 1L),
+        )
+        // Exercise public detach -> worker closure -> aggregation, not the private raw-row helper.
+        val report = value.observer.awaitWorksheetReport { windows }
+        assertEquals("owned-worksheet-window-frame-metrics", report.getString("measurement"))
+        assertEquals("unavailable", report.getString("status"))
+        assertTrue(report.getBoolean("workerClosed"))
+        assertTrue(report.getBoolean("accountingAvailable"))
+        assertFalse(report.getBoolean("presentationTimestampKnown"))
+        for (name in listOf("callbacksReceived", "samplesRetained", "deliveredFrames", "unattributedFrames",
+            "capacityDrops", "frameworkReportDrops", "invalidDropCounts", "foreignWindowReports", "reportsAfterDeadline")) {
+            assertEquals(name, 0L, report.getLong(name))
+        }
+        val phases = report.getJSONArray("phases")
+        assertEquals(2, phases.length())
+        for ((index, name) in listOf("pinch", "pan").withIndex()) {
+            val phase = phases.getJSONObject(index)
+            assertEquals(name, phase.getString("phase"))
+            assertEquals("unavailable", phase.getString("status"))
+            assertEquals("unavailable", phase.getString("deadlineStatus"))
+            assertEquals(0, phase.getInt("ordinaryFrames"))
+            assertEquals(0, phase.getInt("deadlineAvailableFrames"))
+            assertTrue("Missing reports must not become zero deadline misses", phase.isNull("deadlineMisses"))
+            val total = phase.getJSONObject("total")
+            assertEquals(0, total.getInt("available"))
+            assertFalse(total.has("p50Ns"))
+            assertFalse(total.has("p95Ns"))
+        }
+        assertWorksheetRows(report, 0)
+        assertEquals(0, value.count)
+        assertArrayEquals(LongArray(value.samples.size), value.samples)
+    }
+
     @Test fun everyRetainedRowIncludingLastCapacitySlotKeepsItsSidecarAligned() = fixture { value ->
         repeat(1024) { row ->
             assertTrue("slot $row must be admitted", value.observer.hasSampleCapacity())

@@ -1485,6 +1485,71 @@ class NativeDocumentChromeTest {
                                 }
                             } finally { bitmap.recycle() }
                         }
+                        fun assertFractionalTopPaint(bar: View, outgoing: Boolean) {
+                            if (fontScale != 1f || direction != View.LAYOUT_DIRECTION_LTR) return
+                            val barBounds = bounds(bar)
+                            val backingBounds = bounds(gutterSurface)
+                            val sampleInsideBar = barBounds.left + dp(chrome, 1)
+                            val barY = barBounds.centerY()
+                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                            // Each fresh fade delivers its initial half-alpha on the same draw.
+                            // The separate endpoint check below still observes its own natural hide.
+                            val barFade = ReaderChromeFadeAnimation(.5f, false) { 1f }
+                            val backingFade = ReaderChromeFadeAnimation(.5f, false) { 1f }
+                            try {
+                                assertNull(bar.animation)
+                                assertNull(gutterSurface.animation)
+                                bar.startAnimation(barFade)
+                                gutterSurface.startAnimation(backingFade)
+                                if (outgoing) {
+                                    bar.visibility = View.GONE
+                                    gutterSurface.visibility = View.GONE
+                                    layoutChrome()
+                                    assertEquals(0, chrome.visibleOccupiedHeaderHeight)
+                                    assertEquals(barBounds, bounds(bar))
+                                    assertEquals(backingBounds, bounds(gutterSurface))
+                                }
+                                root.draw(Canvas(bitmap))
+                                val barDraw = checkNotNull(barFade.lastDraw)
+                                val backingDraw = checkNotNull(backingFade.lastDraw)
+                                assertEquals(barDraw.timeMillis, backingDraw.timeMillis)
+                                assertTrue(barDraw.running && backingDraw.running)
+                                assertEquals(.5f, barDraw.alpha, .0001f)
+                                assertEquals(.5f, backingDraw.alpha, .0001f)
+                                val samples = mapOf(
+                                    "bar fill" to (sampleInsideBar to barY),
+                                    "left gutter" to (barBounds.left / 2 to barY),
+                                    "right gutter" to ((barBounds.right + width) / 2 to barY),
+                                    "status strip" to (sampleInsideBar to barBounds.top / 2),
+                                )
+                                for ((label, point) in samples) {
+                                    val (x, y) = point
+                                    val pixel = bitmap.getPixel(x, y)
+                                    assertEquals("$label over the document is opaque", 255, Color.alpha(pixel))
+                                    for (shift in listOf(16, 8, 0)) {
+                                        val backdrop = (documentColor ushr shift) and 255
+                                        val dark = (darkest ushr shift) and 255
+                                        val light = (lightest ushr shift) and 255
+                                        // Allow integer blending roundoff around one 50% grain-bounded fill.
+                                        val low = (backdrop + dark) / 2 - 2
+                                        val high = (backdrop + light + 1) / 2 + 2
+                                        val channel = (pixel ushr shift) and 255
+                                        assertTrue("$label channel $shift with outgoing=$outgoing: $channel outside $low..$high",
+                                            channel in low..high)
+                                    }
+                                }
+                                assertEquals(documentColor, bitmap.getPixel(sampleInsideBar, barBounds.bottom + dp(chrome, 4)))
+                            } finally {
+                                bitmap.recycle()
+                                bar.clearAnimation()
+                                gutterSurface.clearAnimation()
+                                if (outgoing) {
+                                    bar.visibility = View.VISIBLE
+                                    gutterSurface.visibility = View.VISIBLE
+                                    layoutChrome()
+                                }
+                            }
+                        }
                         fun assertDeliveredTopTransitions(bar: View, labels: List<String>) {
                             if (fontScale != 1f || direction != View.LAYOUT_DIRECTION_LTR) return
                             val originalSafe = safe
@@ -1570,6 +1635,7 @@ class NativeDocumentChromeTest {
                         if (fontScale == 2f) assertTrue("The narrow large-text Find bar exercises its taller layout", findBar.height > originalHeader.height())
                         assertPaint(findBar.bottom, visible = true)
                         assertDeliveredTopTransitions(findBar, listOf("Previous match", "Next match", "Close search"))
+                        assertFractionalTopPaint(findBar, outgoing = false)
                         if (fontScale == 2f) {
                             val naturalHeight = findBar.height
                             val editor = requireNotNull(find(chrome, "Find in document"))
@@ -1597,6 +1663,7 @@ class NativeDocumentChromeTest {
                         assertEquals(originalHeader, bounds(header))
                         assertEquals(originalHome, bounds(requireNotNull(find(chrome, "Home"))))
                         assertPaint(header.bottom, visible = true)
+                        assertFractionalTopPaint(header, outgoing = true)
                         chrome.toggleFromDocumentTap(1)
                         // Retain the actual transition objects; elapsed time or GONE alone is not a painted endpoint.
                         val hideTransitions = listOf(gutterSurface, header, shownDock).map { bar ->

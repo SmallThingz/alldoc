@@ -11,6 +11,7 @@ import smallthingz.ui.reverb.ReverbDesign
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.drawable.RippleDrawable
 import smallthingz.ui.controls.ControlStyle
 import android.graphics.Color
@@ -623,6 +624,24 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
         } else null
         visibilityTransitions[bar] = ReaderChromeVisibilityTransition(visible, animation)
         bar.visibility = target
+    }
+
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        if (child !== topSafeSurface) return super.drawChild(canvas, child, drawingTime)
+        // The backing paints the status strip and side gutters. The bar paints its own fill.
+        // A disappearing bar still draws at its laid-out bounds after it becomes GONE.
+        val bar = when {
+            findBar.visibility == View.VISIBLE || findBar.animation != null -> findBar
+            headerSurface.visibility == View.VISIBLE || headerSurface.animation != null -> headerSurface
+            else -> return super.drawChild(canvas, child, drawingTime)
+        }
+        val save = canvas.save()
+        try {
+            canvas.clipOutRect(bar.left.toFloat(), bar.top.toFloat(), bar.right.toFloat(), bar.bottom.toFloat())
+            return super.drawChild(canvas, child, drawingTime)
+        } finally {
+            canvas.restoreToCount(save)
+        }
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {

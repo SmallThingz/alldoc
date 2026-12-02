@@ -1,8 +1,8 @@
 {
-  "base_commit": "db402b45899a3401ae5add8ed35ca7fdff9a44a8",
+  "base_commit": "6861d7e9b5dfbfb0548fa8f27f080eb1eb61a1ca",
   "bootstrap": {
-    "bundle": "alldoc-db402b45899a3401ae5add8ed35ca7fdff9a44a8.bundle",
-    "bundle_sha256": "752c9edbbbd97c556685fd4b2b9d56aeca821129ce243c625e8196cdb5a0ce12"
+    "bundle": "alldoc-6861d7e9b5dfbfb0548fa8f27f080eb1eb61a1ca.bundle",
+    "bundle_sha256": "38a5fa6a7ab1880dcaa50eb769acf9e055bda9f788c10a9d2454df458f934932"
   },
   "files": {
     "build.gradle": "1422d78e1d8fa33c6b41fddfa8107e35343b8638710bea219104d5198560ff1b",
@@ -53,7 +53,7 @@
     "src/androidTest/java/smallthingz/ui/components/NativeDialogConstructorCompatibilityFixture.kt": "5cccaa090e990de142c25e610d0be302992b6389735112e6cdfef69802316fe8",
     "src/androidTest/java/smallthingz/ui/components/NativeDropdownFeedbackIntegrationTest.kt": "1e8bce7520323c313b80938b805443cc4db9c66ebc87e6b47bc00ae4d0d4fae1",
     "src/androidTest/java/smallthingz/ui/components/NativeDurationWheelMotionIntegrationTest.kt": "3e050a4b678bde1bdc25d7a1e5246732ad67ae59dd8aa5acdb9ae663b2fa8718",
-    "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt": "e51eb59770a29684ff631e1d9e36aef4101eb4a749aea9a9afe1b073295f3748",
+    "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt": "da3a0b70b1846e10abc50414ce9a80e39625ed6e747ffdd41cc7e04bb570ab83",
     "src/androidTest/java/smallthingz/ui/components/NativeGroupOutlineGrainIntegrationTest.kt": "05eb0aec880978b90ee02f17bb70d49d4190b9a9e5b3d9b22516e7b3bda5a7f6",
     "src/androidTest/java/smallthingz/ui/components/NativeImmediateGroupBindingIntegrationTest.kt": "37be75b0d5022cbb80ad063d82582a0d7ff1475038a26ba2e669ea621591ba55",
     "src/androidTest/java/smallthingz/ui/components/NativeJoinedApplicationGridIntegrationTest.kt": "6c3aae501386e21c96d871bf0c7825050378133db29fc2da046333c7dc340a75",
@@ -2794,7 +2794,7 @@
     "active_selection_control_content_commit": "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c",
     "authored_base": "ef1324052e6996aaa3dfb0072918d991c9cc9295",
     "authored_commit": "f4a58e28124032eb2cbd504e8cdd3ceba9ae39c2",
-    "commit": "db402b45899a3401ae5add8ed35ca7fdff9a44a8",
+    "commit": "6861d7e9b5dfbfb0548fa8f27f080eb1eb61a1ca",
     "common_components": [
       "NativeForeground",
       "NativeForegroundGrain",
@@ -2812,16 +2812,16 @@
     "latest_shared_merge_commit": "41fddd99c754fc3820a2241a96257c42dd528a69",
     "library_settling_focus_commit": "0340a1c8f30d6b787c74c9e90e4cb9f3ad695fa5",
     "local_delta": true,
-    "local_overlay_commit": "db402b45899a3401ae5add8ed35ca7fdff9a44a8",
+    "local_overlay_commit": "6861d7e9b5dfbfb0548fa8f27f080eb1eb61a1ca",
     "merge_commit": "50fd5d79d6887e3f1f347b13a5e37f93b6d9a346",
     "mode": "local-source-overlay",
     "mounted_settings_android_test_commit": "6a5bf5a05494ce5276567e6d9ec89fb208ded0e5",
     "namespace": "smallthingz.ui.alldoc",
-    "previous_pin": "2e19a8ecf049f361ef991e35797caeea10d8fc1a",
+    "previous_pin": "db402b45899a3401ae5add8ed35ca7fdff9a44a8",
     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
     "production_base_commit": "2e19a8ecf049f361ef991e35797caeea10d8fc1a",
     "published_upstream": "dcf301658262091dd76a5fea3118204e42e3d838",
-    "purpose": "Adopt the reviewed, contrast-valid AllDoc password grain pixel fixtures as a test-only child. Build and physical qualification are pending.",
+    "purpose": "Add failure diagnostics to the three AllDoc password grain instrumentation selectors while preserving the assertions and production sources. Build and physical qualification are pending.",
     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
@@ -3033,7 +3033,7 @@
       "runtimeCredit": false
     },
     "actualParents": [
-      "2e19a8ecf049f361ef991e35797caeea10d8fc1a"
+      "db402b45899a3401ae5add8ed35ca7fdff9a44a8"
     ],
     "before91fdPublishedIdentityHistorical": {
       "canonicalSourceCommit": "8e7f23b041d178aba784029291996cf1a43ea614",
@@ -3473,8 +3473,8 @@
       }
     },
     "latestUpstreamSourceHandoffStillPending": false,
-    "localCommit": "db402b45899a3401ae5add8ed35ca7fdff9a44a8",
-    "localTree": "95561444712b0e24305c3b1b70ec022f7abee6a5",
+    "localCommit": "6861d7e9b5dfbfb0548fa8f27f080eb1eb61a1ca",
+    "localTree": "17278864322394289d01f5b94ae9344981348109",
     "mode": "local-source-overlay",
     "mountedRtlRegression": {
       "commit": "a10b5540422ad6221016b8a2c3fe2ae0832aac8c",
@@ -3836,6 +3836,17 @@
       "published": false,
       "review": "Parent and independent source review",
       "runtimeQualified": false
+    },
+    "passwordGrainDiagnostics145": {
+      "commit": "6861d7e9b5dfbfb0548fa8f27f080eb1eb61a1ca",
+      "parent": "db402b45899a3401ae5add8ed35ca7fdff9a44a8",
+      "patchSha256": "6d4a5824a8ec48a43e1b99781af4bb1405b87cd4f3a8cb7598baf481c4c4fab4",
+      "postimageSha256": "da3a0b70b1846e10abc50414ce9a80e39625ed6e747ffdd41cc7e04bb570ab83",
+      "preimageSha256": "e51eb59770a29684ff631e1d9e36aef4101eb4a749aea9a9afe1b073295f3748",
+      "remotePublished": false,
+      "runtimeCredit": false,
+      "state": "source-only",
+      "testPath": "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt"
     },
     "passwordPixelOracle145": {
       "changedUiInput": "src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt",
@@ -4313,6 +4324,6 @@
       }
     }
   },
-  "source_tree": "95561444712b0e24305c3b1b70ec022f7abee6a5",
+  "source_tree": "17278864322394289d01f5b94ae9344981348109",
   "upstream_commit": "dcf301658262091dd76a5fea3118204e42e3d838"
 }

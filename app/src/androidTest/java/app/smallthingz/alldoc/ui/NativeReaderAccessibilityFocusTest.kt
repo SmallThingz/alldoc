@@ -13,6 +13,9 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnNextLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.test.core.app.ActivityScenario
@@ -60,21 +63,32 @@ class NativeReaderAccessibilityFocusTest {
         var failure: Throwable? = null
         try {
             scenario.onActivity { activity ->
-                // Same local-density mounted fixture as the existing heading-reflow regression.
-                // No global display/font setting; insufficient own-window geometry fails qualification.
+                // Preserve the local 900x340px Home content fixture inside the owned window's
+                // safe area, as the production host does for Home. Never hide system chrome.
                 val context = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply {
                     densityDpi = 160; fontScale = 1f
                 })
                 val decor = activity.window.decorView
                 val width = decor.width.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels
                 val height = decor.height.takeIf { it > 0 } ?: activity.resources.displayMetrics.heightPixels
-                check(width >= 900 && height >= 340) { "Requires a complete 900x340px owned fixture window" }
+                val insets = requireNotNull(ViewCompat.getRootWindowInsets(decor)) {
+                    "Requires the attached fixture window's real insets"
+                }
+                val bars = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
+                val safe = Insets.max(Insets.max(bars,
+                    insets.getInsets(WindowInsetsCompat.Type.displayCutout())),
+                    insets.getInsets(WindowInsetsCompat.Type.ime()))
+                check(width - safe.left - safe.right >= 900 && height - safe.top - safe.bottom >= 340) {
+                    "Requires a complete 900x340px owned fixture inside the safe window area; " +
+                        "window=${width}x$height safe=$safe"
+                }
                 home = NativeReaderHome(context); created = true
                 home.onMarkdownDrafts = { calls++ }
                 home.onRecent = { calls++ }; home.onResume = { calls++ }
                 home.onSettings = { calls++ }; home.onAbout = { calls++ }
                 home.render(state)
                 activity.setContentView(FrameLayout(activity).apply {
+                    setPadding(safe.left, safe.top, safe.right, safe.bottom)
                     addView(home, FrameLayout.LayoutParams(900, 340))
                 })
                 recent = home.nativeHomeSection(0)

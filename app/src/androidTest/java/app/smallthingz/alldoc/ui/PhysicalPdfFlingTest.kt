@@ -509,8 +509,14 @@ class PhysicalPdfFlingTest {
                     to = top + height * (if (direction > 0) .27f else .77f)
                     if (capture != null) {
                         val first = requireNotNull(pages.layoutManager?.findViewByPosition(0))
-                        val runway = windowBounds(first).bottom - (top + height)
+                        // Use the same physical exposure edge as requireAbsent, including
+                        // rows drawn in padding (NativeReaderPages.clipToPadding is false).
+                        val pane = windowBounds(pages).apply { check(intersect(windowBounds(window.decorView))) }
+                        val firstBounds = windowBounds(first)
+                        val runway = firstBounds.bottom - pane.bottom
                         to = from - minOf(height * .50f, runway * .85f)
+                        capture.recordStrokePlan(pane, firstBounds, from, to, slop)
+                        check(runway > 0) { "No positive physical runway before the coast target" }
                         capture.requireAbsent("down")
                     }
                     check(abs(from - to) > slop * 4)
@@ -584,13 +590,21 @@ class PhysicalPdfFlingTest {
 
             init { phases.put(row) }
 
+            fun recordStrokePlan(pane: Rect, first: Rect, from: Float, to: Float, slop: Int) {
+                row.put("strokePane", JSONArray(listOf(pane.left, pane.top, pane.right, pane.bottom)))
+                    .put("strokeFirstBounds", JSONArray(listOf(first.left, first.top, first.right, first.bottom)))
+                    .put("strokePaddingTop", pages.paddingTop).put("strokePaddingBottom", pages.paddingBottom)
+                    .put("strokeFromY", from.toDouble()).put("strokeToY", to.toDouble()).put("strokeSlop", slop)
+            }
+
             fun requireAbsent(stage: String) {
                 owner(activity)
                 val pane = windowBounds(pages).apply { check(intersect(windowBounds(window.decorView))) }
-                val exposed = readerExposedPageIndexes(pane, (0 until pages.childCount).map {
+                val children = (0 until pages.childCount).map {
                     val child = pages.getChildAt(it)
                     pages.getChildAdapterPosition(child) to windowBounds(child)
-                }).filter { it >= 0 }
+                }
+                val exposed = readerExposedPageIndexes(pane, children).filter { it >= 0 }
                 val demand = ReaderModel::class.java.getDeclaredField("visiblePages").apply { isAccessible = true }
                     .get(reader) as IntRange
                 // Retain the exact inputs even when this pre-release premise fails.
@@ -599,6 +613,10 @@ class PhysicalPdfFlingTest {
                 val currentPage = reader.page
                 val renderRunning = baseRenderRunning()
                 row.put("requireAbsentStage", stage)
+                    .put(stage + "Pane", JSONArray(listOf(pane.left, pane.top, pane.right, pane.bottom)))
+                    .put(stage + "ChildBounds", JSONArray(children.map { (index, bounds) ->
+                        listOf(index, bounds.left, bounds.top, bounds.right, bounds.bottom)
+                    }))
                     .put(stage + "Resident", JSONArray(resident))
                     .put(stage + "Visible", JSONArray(exposed))
                     .put(stage + "Demand", JSONArray(demand.toList()))

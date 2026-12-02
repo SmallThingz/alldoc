@@ -4,10 +4,12 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ContextWrapper
 import android.app.UiAutomation
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.RectF
 import android.view.Display
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
@@ -30,7 +32,11 @@ import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import org.json.JSONObject
+import app.smallthingz.alldoc.state.AppAppearance
+import app.smallthingz.alldoc.state.AppTheme
 import app.smallthingz.alldoc.state.ViewportState
+import app.smallthingz.alldoc.theme.ReadingMode
+import app.smallthingz.alldoc.theme.ThemeSettings
 import java.util.UUID
 import java.security.MessageDigest
 import kotlinx.coroutines.runBlocking
@@ -286,6 +292,236 @@ class ReaderChromeTest {
         }
         assertArrayEquals("Preview interactions must preserve the original archive", sourceHash,
             MessageDigest.getInstance("SHA-256").digest(file.readBytes()))
+    }
+
+    @Test fun savedJpegPreviewKeepsAuthoredColorsInDarkFitAndZoom() {
+        val persistence = ReaderActivityPersistenceRule()
+        val description = Description.createTestDescription(ReaderChromeTest::class.java,
+            "savedJpegPreviewKeepsAuthoredColorsInDarkFitAndZoom")
+        persistence.apply(object : Statement() {
+            override fun evaluate() = verifyDarkJpegZoom(persistence)
+        }, description).evaluate()
+    }
+
+    private data class DarkJpegFrame(val preview: PreviewFrame, val left: Rect, val right: Rect,
+        val capture: Rect)
+
+    private fun verifyDarkJpegZoom(persistence: ReaderActivityPersistenceRule) {
+        val appearance = AppAppearance(AppTheme.DARK, paper = false, tint = false)
+        val settings = ThemeSettings(ReadingMode.ADAPTIVE, paper = false, tint = false)
+        val fractions = listOf(.42f, .58f)
+        fun digest(file: File) = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+        fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+        persistence.runOrdinaryFullscreen { scenario ->
+            val file = File(persistence.context.cacheDir, "reader-dark-jpeg-${UUID.randomUUID()}.key")
+            val jpeg = java.io.ByteArrayOutputStream()
+            val original = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888)
+            try {
+                original.eraseColor(Color.rgb(20, 60, 234))
+                android.graphics.Canvas(original).drawRect(600f, 0f, 1200f, 800f,
+                    android.graphics.Paint().apply { color = Color.rgb(234, 150, 22) })
+                assertTrue(original.compress(Bitmap.CompressFormat.JPEG, 94, jpeg))
+            } finally { original.recycle() }
+            val encoded = jpeg.toByteArray()
+            java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("QuickLook/Thumbnail.jpg"))
+                zip.write(encoded)
+                zip.closeEntry()
+                zip.putNextEntry(java.util.zip.ZipEntry("qa/nonce.txt"))
+                zip.write(UUID.randomUUID().toString().toByteArray(Charsets.US_ASCII))
+                zip.closeEntry()
+            }
+            val archiveHash = digest(file)
+            var bodyFailure: Throwable? = null
+            try {
+                val nonce = UUID.randomUUID().toString().replace("-", "")
+                val evidence = File(instrumentation.targetContext.cacheDir, "reader-jpeg-dark-$nonce")
+                check(evidence.mkdir()) { "JPEG evidence directory must be fresh" }
+                val authored = requireNotNull(BitmapFactory.decodeByteArray(encoded, 0, encoded.size))
+                val expected = try {
+                    fractions.map { authored.getPixel((authored.width * it).toInt(), authored.height / 2) }
+                } finally { authored.recycle() }
+                assertTrue(Color.blue(expected[0]) > 200 && Color.red(expected[1]) > 200)
+
+                val uri = Uri.fromFile(file)
+                val deadline = SystemClock.uptimeMillis() + 25_000
+                var previous = -1L
+                var epoch = -1L
+                lateinit var root: View
+                lateinit var reader: ReaderModel
+                withOrdinaryPreviewModel(scenario) {
+                    reader = it
+                    previous = reader.documentId
+                    reader.updateAppAppearance(appearance)
+                    reader.open(uri)
+                }
+                await(deadline, "Saved JPEG did not open") {
+                    var ready = false
+                    withOrdinaryPreviewModel(scenario) {
+                        assertSame(reader, it)
+                        assertNull(reader.error)
+                        val info = reader.info
+                        ready = reader.documentId > previous && reader.source == uri && reader.readerVisible &&
+                            !reader.loading && info != null
+                    }
+                    ready
+                }
+                scenario.onActivity { activity ->
+                    OrdinaryMainActivityScope.verify(activity)
+                    root = activity.window.decorView
+                    epoch = reader.documentId
+                    val info = requireNotNull(reader.info)
+                    assertEquals("key", info.format)
+                    assertEquals("EMBEDDED_PREVIEW_ONLY", info.fidelity)
+                    assertEquals(1, info.pageCount)
+                    assertFalse(info.textAvailable || info.supportsPointSelection)
+                    reader.choosePageView(false)
+                    reader.setAppearance(settings, epoch)
+                }
+
+                fun stamp(activity: MainActivity, zoom: Float): DarkJpegFrame? {
+                    val preview = previewFrame(activity, file, epoch, horizontal = false) ?: return null
+                    if (activity.window.decorView !== root || ViewModelProvider(activity)[ReaderModel::class.java] !== reader ||
+                        reader.appAppearance != appearance || reader.appearanceForControls != settings || preview.pose.zoom != zoom) {
+                        return null
+                    }
+                    val motion = readerRenderDemandSnapshot(reader)
+                    if (!motion.has("zoomAnimationStart") || !motion.isNull("zoomAnimationStart") ||
+                        motion.getJSONObject("fieldErrors").has("zoomAnimationStart")) return null
+                    val views = nativeTestViews(root)
+                    val pages = views.filterIsInstance<NativeReaderPages>().single { it.isShown }
+                    val row = pages.layoutManager?.findViewByPosition(0) ?: return null
+                    val chrome = views.filterIsInstance<NativeDocumentChrome>().singleOrNull { it.isShown } ?: return null
+                    val header = readerChromeBar(chrome, Gravity.TOP)
+                    val dock = readerChromeBar(chrome, Gravity.BOTTOM)
+                    val at = IntArray(2).also(row::getLocationInWindow)
+                    val samples = fractions.map { fraction ->
+                        val mapped = preview.geometry.itemAt(fraction, .5f * preview.geometry.fullHeight)
+                        val x = (at[0] + mapped.x).toInt()
+                        val y = (at[1] + mapped.y).toInt()
+                        Rect(x - 8, y - 8, x + 8, y + 8)
+                    }
+                    val capture = Rect(samples[0]).apply { union(samples[1]) }
+                    if (listOf(row, pages, root).any { nativeTestBounds(it)?.contains(RectF(capture)) != true } ||
+                        listOfNotNull(nativeTestBounds(header), nativeTestBounds(dock)).any {
+                            RectF.intersects(it, RectF(capture))
+                        }) return null
+                    return DarkJpegFrame(preview, samples[0], samples[1], capture)
+                }
+
+                fun retainFrame(phase: String, frame: DarkJpegFrame, pixels: Bitmap) {
+                    val png = File(evidence, "$phase.png")
+                    check(png.createNewFile())
+                    png.outputStream().use { check(pixels.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                    val pose = frame.preview.pose
+                    val record = JSONObject().put("schema", 1).put("nonce", nonce).put("phase", phase)
+                        .put("status", "captured").put("sourceSha256", hex(archiveHash))
+                        .put("documentEpoch", frame.preview.epoch).put("publicationEpoch", frame.preview.publication)
+                        .put("mode", settings.mode.name).put("appTheme", appearance.theme.name)
+                        .put("pose", JSONObject().put("zoom", pose.zoom.toDouble())
+                            .put("centerX", pose.centerX.toDouble()).put("centerY", pose.centerY.toDouble())
+                            .put("rotation", pose.rotation))
+                        .put("captureBoundsInWindow", frame.capture.toShortString())
+                        .put("leftProbeInWindow", frame.left.toShortString()).put("rightProbeInWindow", frame.right.toShortString())
+                        .put("png", JSONObject().put("path", "cache/${evidence.name}/${png.name}")
+                            .put("width", pixels.width).put("height", pixels.height)
+                            .put("bytes", png.length()).put("sha256", hex(digest(png))))
+                    val receipt = File(evidence, "$phase.json")
+                    check(receipt.createNewFile())
+                    receipt.writeText(record.toString(2))
+                    instrumentation.sendStatus(2, android.os.Bundle().apply {
+                        putString("stream", "ALLDOC_IWORK_JPEG_DARK_FRAME $record\n")
+                    })
+                }
+
+                fun checkPixels(phase: String, zoom: Float): DarkJpegFrame {
+                    await(deadline, "No exposed, settled Adaptive Dark JPEG frame at zoom $zoom") {
+                        var ready = false
+                        scenario.onActivity { ready = stamp(it, zoom) != null }
+                        ready
+                    }
+                    check(SystemClock.uptimeMillis() < deadline)
+                    var accepted: DarkJpegFrame? = null
+                    val pixels = copyOwnedCommittedWindow(scenario, root, "iWork-jpeg-dark-$zoom",
+                        { frame -> accepted = frame; frame.capture },
+                        minOf(deadline, SystemClock.uptimeMillis() + 3_000), OrdinaryMainActivityScope::verify,
+                        captureWindow = { it.window }, stamp = { stamp(it, zoom) })
+                    val frame = requireNotNull(accepted)
+                    try {
+                        // Preserve this accepted copy before comparing any pixels. A failed fit
+                        // retains its own evidence, and a failed zoom cannot overwrite fit.
+                        retainFrame(phase, frame, pixels)
+                        for ((index, area) in listOf(frame.left, frame.right).withIndex()) {
+                            val reference = expected[index]
+                            for (y in area.top until area.bottom) for (x in area.left until area.right) {
+                                val actual = pixels.getPixel(x - frame.capture.left, y - frame.capture.top)
+                                val error = maxOf(kotlin.math.abs(Color.red(actual) - Color.red(reference)),
+                                    kotlin.math.abs(Color.green(actual) - Color.green(reference)),
+                                    kotlin.math.abs(Color.blue(actual) - Color.blue(reference)))
+                                assertTrue("JPEG zoom $zoom sample $index changed decoded color: expected=$reference actual=$actual",
+                                    Color.alpha(actual) == 255 && error <= 3)
+                            }
+                        }
+                    } finally { pixels.recycle() }
+                    return frame
+                }
+
+                val fit = checkPixels("fit", 1f)
+                lateinit var pages: NativeReaderPages
+                lateinit var token: IBinder
+                var firstTap = -1L
+                fun tap(activity: MainActivity, first: Boolean) {
+                    OrdinaryMainActivityScope.verify(activity)
+                    assertSame(root, activity.window.decorView)
+                    assertTrue(root.hasWindowFocus())
+                    assertEquals(epoch, reader.documentId)
+                    val stillFit = requireNotNull(stamp(activity, 1f))
+                    assertEquals(fit.preview.pose, stillFit.preview.pose)
+                    assertEquals(fit.preview.geometry, stillFit.preview.geometry)
+                    assertEquals(fit.preview.crop, stillFit.preview.crop)
+                    val current = nativeTestViews(root).filterIsInstance<NativeReaderPages>().single { it.isShown }
+                    if (first) {
+                        pages = current
+                        token = checkNotNull(pages.windowToken)
+                    }
+                    assertSame(pages, current)
+                    assertSame(token, pages.windowToken)
+                    val at = IntArray(2).also(pages::getLocationInWindow)
+                    val x = fit.preview.crop.exactCenterX() - at[0]
+                    val y = fit.preview.crop.exactCenterY() - at[1]
+                    val down = SystemClock.uptimeMillis()
+                    check(down < deadline)
+                    if (first) firstTap = down
+                    else check(down - firstTap < ViewConfiguration.getDoubleTapTimeout())
+                    fun event(action: Int) {
+                        val touch = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+                        touch.source = InputDevice.SOURCE_TOUCHSCREEN
+                        try { assertTrue("Saved JPEG zoom touch $action was not accepted", pages.dispatchTouchEvent(touch)) }
+                        finally { touch.recycle() }
+                    }
+                    try { event(MotionEvent.ACTION_DOWN); event(MotionEvent.ACTION_UP) }
+                    catch (failure: Throwable) {
+                        try { event(MotionEvent.ACTION_CANCEL) } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+                        throw failure
+                    }
+                }
+                scenario.onActivity { tap(it, first = true) }
+                SystemClock.sleep(80)
+                scenario.onActivity { tap(it, first = false) }
+                val zoomed = checkPixels("zoom", 2f)
+                assertTrue("2× must change the painted document geometry", zoomed.preview.geometry.scale > fit.preview.geometry.scale)
+            } catch (failure: Throwable) {
+                bodyFailure = failure
+                throw failure
+            } finally {
+                // This runs inside the ordinary fixture, before the Activity or private store retires.
+                try {
+                    assertArrayEquals("Dark zoom must preserve the original preview archive", archiveHash, digest(file))
+                } catch (hashFailure: Throwable) {
+                    bodyFailure?.addSuppressed(hashFailure) ?: throw hashFailure
+                }
+            }
+        }
     }
 
     @Test fun missingSavedPreviewShowsItsWarningWithoutInventingDocumentText() {

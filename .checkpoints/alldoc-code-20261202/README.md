@@ -1,12 +1,7 @@
-# Reviewed source proposals
+# Reviewed regression source
 
-These three test-only patches are checkpoints of reviewed candidates, not applied app source, compiled tests or runtime qualification. Their base is 760f0b31fc418e705eabd2d9a346045463256183.
+The three retained test patches are now applied to app test source in this checkpoint. They add PowerPoint Adaptive Dark fit/zoom and exact Copy coverage, authored JPEG color preservation through Dark zoom, and service accessibility focus transfer before first layout. The original patch files remain as review history.
 
-- PowerPoint: joins admitted semantic Dark fit/zoom pixels to exact Copy, using consistent paper probes.
-- iWork JPEG: checks authored colors at Dark fit/zoom; retains accepted captures before assertions and checks fixture bytes during failure cleanup.
+The base app/UI source 760f0b31fc418e705eabd2d9a346045463256183 / 8a7e887169bda775d6dd4a4765dd69a6b2f7484a compiled and produced the physically installed qualification pair. The newly adopted tests have not yet been compiled or run. Their results must not be inferred from that older pair.
 
-Both passed source review and git apply --check. Physical validation remains pending. Existing passed JPEG Normal/Present/Normal coverage is unchanged.
-
-The app/UI source at the base commit has passed current Kotlin UI and app compilation. Its AndroidTest compile stopped at the memory-growth guard; no production-readiness or new APK claim is made. These patches do not modify that frozen source set.
-
-- Accessibility progress replacement: observes the actual accepted focus event before the replacement child's first layout, retaining the real service-event and settled-focus assertions. Source review only; not adopted or run.
+Current review also found fullscreen worksheet/Notes geometry and reader overlay-grain defects; corrections are still in progress. A new build and physical qualification are required. No production-readiness, fivefold performance or under-10MB claim is made. No APKs, raw runtime evidence, credentials or reference images are included in this checkpoint.

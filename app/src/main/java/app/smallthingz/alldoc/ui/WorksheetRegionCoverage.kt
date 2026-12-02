@@ -29,6 +29,8 @@ private inline fun worksheetRegionUnionCovers(request: SheetViewport, count: Int
             val region = viewportAt(index)
             if (!region.canCover(request, exactScale)) continue
             val edge = worksheetRegionEnd(region.x, region.width, region.scale, exactScale)
+            if (!exactScale && (!edge.isFinite() ||
+                    !worksheetRegionEnd(region.y, region.height, region.scale, align = false).isFinite())) continue
             if (region.x > left && region.x < next) next = region.x
             if (edge > left && edge < next) next = edge
         }
@@ -37,9 +39,13 @@ private inline fun worksheetRegionUnionCovers(request: SheetViewport, count: Int
             var reached = top
             for (index in 0 until count) {
                 val region = viewportAt(index)
-                if (!region.canCover(request, exactScale) || region.x > left || region.y > top ||
-                    worksheetRegionEnd(region.x, region.width, region.scale, exactScale) < next) continue
-                reached = maxOf(reached, worksheetRegionEnd(region.y, region.height, region.scale, exactScale))
+                if (region.x > left || region.y > top || !region.canCover(request, exactScale)) continue
+                val regionRight = worksheetRegionEnd(region.x, region.width, region.scale, exactScale)
+                if (regionRight < next || (!exactScale && !regionRight.isFinite())) continue
+                val regionBottom = worksheetRegionEnd(region.y, region.height, region.scale, exactScale)
+                if (!exactScale && !regionBottom.isFinite()) continue
+                reached = maxOf(reached, regionBottom)
+                if (reached >= bottom) break
             }
             if (reached <= top) return false
             top = reached
@@ -51,8 +57,7 @@ private inline fun worksheetRegionUnionCovers(request: SheetViewport, count: Int
 
 private fun SheetViewport.canCover(request: SheetViewport, exactScale: Boolean): Boolean =
     sheet == request.sheet && (!exactScale || scale == request.scale) &&
-        scale.isFinite() && scale > 0.0 && x.isFinite() && y.isFinite() && width > 0 && height > 0 &&
-        (exactScale || (x + width / scale).isFinite() && (y + height / scale).isFinite())
+        scale.isFinite() && scale > 0.0 && x.isFinite() && y.isFinite() && width > 0 && height > 0
 
 /** Compute aligned ends the same way the next raster origin is computed. */
 private fun worksheetRegionEnd(origin: Double, length: Int, scale: Double, align: Boolean): Double {

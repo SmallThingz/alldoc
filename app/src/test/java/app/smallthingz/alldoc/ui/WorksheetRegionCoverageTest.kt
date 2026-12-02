@@ -31,6 +31,28 @@ class WorksheetRegionCoverageTest {
             assertFalse(worksheetRetainedRegionsCover(request, 1) { bad })
     }
 
+    @Test fun retainedMixedScaleSlabsRejectAOneUlpVerticalGap() {
+        val request = region(0.0, 0.0, 8, 8)
+        val topLeft = region(0.0, 0.0, 4, 4, scale = 2.0)
+        val bottomLeft = region(0.0, 2.0, 2, 6)
+        val right = region(2.0, 0.0, 3, 4, scale = .5)
+        val parts = listOf(right, bottomLeft, topLeft)
+        assertTrue(worksheetRetainedRegionsCover(request, parts.size) { parts[it] })
+        val gap = listOf(right, bottomLeft.copy(y = Math.nextUp(2.0)), topLeft)
+        assertFalse(worksheetRetainedRegionsCover(request, gap.size) { gap[it] })
+    }
+
+    @Test fun retainedCoverageRejectsOverflowOfEitherRegionEdge() {
+        val request = region(0.0, 0.0, 2, 2)
+        val left = region(0.0, 0.0, 1, 2)
+        for ((width, height) in listOf(1 to 2, 2 to 1)) {
+            // At this scale a one-pixel extent stays finite; a two-pixel extent overflows.
+            val invalidRight = region(1.0, 0.0, width, height, scale = 1e-308)
+            val parts = listOf(left, invalidRight)
+            assertFalse(worksheetRetainedRegionsCover(request, parts.size) { parts[it] })
+        }
+    }
+
     @Test fun retainedCoverageMustIncludeFrozenPanesAndExtendedPaint() {
         val sheet = app.smallthingz.alldoc.engine.SheetGeometry(
             app.smallthingz.alldoc.engine.SheetInfo(0, "Frozen", 100, 100, 10, 10, 12000.0, 2800.0,

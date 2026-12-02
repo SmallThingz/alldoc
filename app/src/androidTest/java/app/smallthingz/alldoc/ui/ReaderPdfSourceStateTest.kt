@@ -886,6 +886,176 @@ class ReaderPdfSourceStateTest {
         }
     }
 
+    @Test
+    fun equivalentReverseFitWindowsSkipRejectedOptionalPdfRasterUnderPressure() =
+        checkEquivalentReverseFitWindows(width = 1600, underPressure = true)
+
+    @Test
+    fun equivalentReverseFitWindowsReuseAdmittedOptionalPdfRasterAtSmallWidth() =
+        checkEquivalentReverseFitWindows(width = 720, underPressure = false)
+
+    @Test
+    fun changedRetainedFitPdfImagesReadmitThePreviouslyRejectedOptionalPage() =
+        checkEquivalentReverseFitWindows(width = 1600, underPressure = true, replaceHistory = true)
+
+    private fun checkEquivalentReverseFitWindows(width: Int, underPressure: Boolean, replaceHistory: Boolean = false) {
+        val session = object : Session(rasterAspect = 297f / 210f) {
+            override val info = super.info.copy(pageCount = 6)
+            override fun matchesCachedAuthoredRaster(index: Int, bitmap: Bitmap, widthForAspect: (Float) -> Int): Boolean {
+                val aspect = 297f / 210f
+                val expected = widthForAspect(aspect)
+                return bitmap.width == expected && bitmap.height == (expected * aspect).toInt()
+            }
+        }
+        val budget = 48L * 1024 * 1024
+        val optionalBytes = CopyOnWriteArrayList<Long>()
+        session.afterBase = { if (it.page == 3) optionalBytes += it.image.allocationByteCount.toLong() }
+        Harness(session, zoom = 1f).use { h ->
+            h.act { reader ->
+                reader.requestMeasuredPageDemand(1..1, 1, true, reader.documentId)
+                reader.setRenderWidth(width)
+            }
+            h.await { it.pageImages.keys == setOf(0, 1, 2) && idle(it) }
+            val recent = session.bases.first()
+            assertEquals(listOf(1, 2, 0), session.bases.map { it.page })
+
+            // Page 5 can remain the reading anchor even when the measured range is 4..4.
+            // At the document end both ranges have wanted order [5, 4, 3], visible
+            // priority [5, 4], and four budget slots. Page 3 stays optional.
+            h.act { reader -> reader.requestMeasuredPageDemand(4..5, 5, true, reader.documentId) }
+            h.await { idle(it) }
+            assertEquals(listOf(1, 2, 0, 5, 4, 3), session.bases.map { it.page })
+            val firstOptional = session.bases.last()
+            val landingBytes = session.bases.filter { it.page in 4..5 }
+                .sumOf { it.image.allocationByteCount.toLong() }
+            val neighborBytes = optionalBytes.single()
+            assertEquals(landingBytes, 2 * neighborBytes)
+            val returnBytes = recent.image.allocationByteCount.toLong()
+            assertTrue("The hypothetical neighbor itself must fit after both visible bases",
+                landingBytes + neighborBytes <= budget)
+            assertEquals("Only the pressure case would lose the recent outside page",
+                underPressure, landingBytes + neighborBytes + returnBytes > budget)
+
+            lateinit var retained: Map<Int, ReaderPageImage>
+            var document = -1L
+            var generation = -1L
+            val generationField = ReaderModel::class.java.getDeclaredField("renderGeneration")
+                .apply { isAccessible = true }
+            h.act { reader ->
+                retained = reader.pageImages
+                document = reader.documentId
+                generation = generationField.getLong(reader)
+                assertEquals(if (underPressure) listOf(5, 4, 1) else listOf(5, 4, 1, 2, 0, 3),
+                    retained.keys.toList())
+                assertSame(recent.image, retained[1]?.bitmap)
+                assertTrue(firstOptional.returned)
+                assertFalse("Check the landing signal before another task can start", firstOptional.signal.isCanceled)
+                assertEquals(underPressure, firstOptional.image.isRecycled)
+            }
+
+            for (range in listOf(4..4, 4..5, 4..4, 4..5)) {
+                h.act { reader -> reader.requestMeasuredPageDemand(range, 5, true, document) }
+                h.await { idle(it) }
+                h.act { reader ->
+                    assertEquals(document, reader.documentId)
+                    assertEquals(generation, generationField.getLong(reader))
+                    assertEquals(5, reader.page)
+                    assertEquals(retained.keys.toList(), reader.pageImages.keys.toList())
+                    for ((index, image) in retained) assertSame(image, reader.pageImages[index])
+                    val optional = session.bases.filter { it.page == 3 }
+                    assertEquals("No additional page-3 draw after equivalent range $range", 1, optional.size)
+                    assertEquals(6, session.bases.size)
+                    assertEquals(listOf(neighborBytes), optionalBytes.toList())
+                    assertTrue(optional.all { it.returned })
+                    assertTrue(optional.all { it.image.isRecycled == underPressure })
+                    assertFalse(reader.pageLoading)
+                    assertTrue(reader.failedPages.isEmpty())
+                }
+            }
+
+            if (replaceHistory) {
+                // Change only the retained competitors by visiting page 0 and returning.
+                // Stable motion defers optional work until the original demand is restored.
+                h.act { reader ->
+                    reader.setZoomAnimation(true, document)
+                    reader.requestMeasuredPageDemand(0..0, 5, true, document)
+                }
+                h.await { it.pageImages[0] != null && idle(it) }
+                h.act { it.requestMeasuredPageDemand(4..5, 5, true, document) }
+                h.await { it.pageImages[4] != null && idle(it) }
+                h.act { reader ->
+                    assertEquals(generation, generationField.getLong(reader))
+                    assertEquals(listOf(5, 4, 0), reader.pageImages.keys.toList())
+                    assertSame(retained[5], reader.pageImages[5])
+                    assertEquals(1, optionalBytes.size)
+                    reader.setZoomAnimation(false, document)
+                }
+                h.await { it.pageImages[3] != null && idle(it) }
+                h.act { reader ->
+                    val admitted = session.bases.last()
+                    assertEquals(listOf(1, 2, 0, 5, 4, 3, 0, 4, 3), session.bases.map { it.page })
+                    assertEquals(listOf(neighborBytes, neighborBytes), optionalBytes.toList())
+                    assertEquals(setOf(5, 4, 0, 3), reader.pageImages.keys)
+                    assertSame(admitted.image, reader.pageImages[3]?.bitmap)
+                    assertSame(admitted.source, reader.pageImages[3]?.pdfSource)
+                    assertTrue(admitted.returned)
+                    assertFalse(admitted.signal.isCanceled)
+                    assertFalse(admitted.image.isRecycled)
+                    assertTrue(reader.pageImages.values.sumOf { it.retainedBytes } <= budget)
+                    assertTrue(reader.failedPages.isEmpty())
+                }
+                return@use
+            }
+
+            if (underPressure) {
+                // This width change invalidates the render generation. Both widths cap to
+                // the same requested raster here, and the retained competitors stay put.
+                h.act { it.setRenderWidth(1599) }
+                h.await { idle(it) }
+                h.act { reader ->
+                    assertEquals(generation + 1, generationField.getLong(reader))
+                    assertEquals(document, reader.documentId)
+                    for ((index, image) in retained) assertSame(image, reader.pageImages[index])
+                    val retried = session.bases.last()
+                    assertEquals(3, retried.page)
+                    assertEquals(7, session.bases.size)
+                    assertEquals(listOf(neighborBytes, neighborBytes), optionalBytes.toList())
+                    assertTrue(retried.returned && !retried.signal.isCanceled && retried.image.isRecycled)
+                }
+                h.act { it.requestMeasuredPageDemand(4..4, 5, true, document) }
+                h.await { idle(it) }
+                assertEquals("The new generation can memoize its own rejection", 7, session.bases.size)
+            }
+
+            // Promote page 3 at the same base budget. Stable motion leaves optional lookahead
+            // deferred, so the only possible new render in this phase is the missing visible base.
+            h.act { reader ->
+                reader.setZoomAnimation(true, document)
+                reader.requestMeasuredPageDemand(3..4, 3, true, document)
+            }
+            h.await { it.bitmap != null && idle(it) }
+            h.act { reader ->
+                val promoted = session.bases.last()
+                val page3 = session.bases.filter { it.page == 3 }
+                val published = requireNotNull(reader.pageImages[3])
+                assertEquals(3, promoted.page)
+                assertEquals(if (underPressure) 3 else 1, page3.size)
+                assertEquals(if (underPressure) 8 else 6, session.bases.size)
+                assertEquals(List(page3.size) { neighborBytes }, optionalBytes.toList())
+                assertSame(promoted.image, reader.bitmap)
+                assertSame(promoted.source, published.pdfSource)
+                assertEquals(promoted.color, promoted.image.getPixel(0, 0))
+                assertTrue(promoted.returned)
+                if (underPressure) assertFalse(promoted.signal.isCanceled)
+                assertFalse(promoted.image.isRecycled)
+                assertTrue(reader.pageImages.values.sumOf { it.retainedBytes } <= budget)
+                assertFalse(reader.pageLoading)
+                assertTrue(reader.failedPages.isEmpty())
+                assertTrue(session.details.isEmpty())
+            }
+        }
+    }
+
     @Test(timeout = 20_000)
     fun widerFitWindowResizesTheDrawableReverseNeighborBeforeRenderingNewLookahead() {
         val session = object : Session(rasterAspect = 297f / 210f) {

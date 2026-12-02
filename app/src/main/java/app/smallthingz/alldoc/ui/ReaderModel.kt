@@ -1002,6 +1002,11 @@ class ReaderModel internal constructor(application: Application, private val sup
         val recency: List<Int>, val document: Long, val page: Int, val visible: IntRange,
         val order: List<Int>, val details: Map<Int, PageRegion>)
     private var pageRetentionDecision: PageRetentionDecision? = null
+    private class RejectedPdfPrefetch(val index: Int, val document: Long, val generation: Long,
+        val owner: WeakReference<Lease>, val appearance: ThemeSettings, val budget: Long, val width: Int,
+        val order: List<Int>, val visible: List<Int>, val recency: List<Int>,
+        val details: Map<Int, PageRegion>, val images: WeakReference<Map<Int, ReaderPageImage>>)
+    private var rejectedPdfPrefetch: RejectedPdfPrefetch? = null
     private var failedBasePages by mutableStateOf<Set<Int>>(emptySet())
     private var failedDetails by mutableStateOf<Map<Int, PageRegion>>(emptyMap())
     val failedPages get() = if (failedDetails.isEmpty()) failedBasePages else failedBasePages + failedDetails.keys
@@ -3279,6 +3284,7 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     fun retryPage(index: Int, identity: Long = documentId) {
         if (identity != documentId || index !in failedPages) return
+        if (rejectedPdfPrefetch?.index == index) rejectedPdfPrefetch = null
         val retained = pageImages[index]
         if (index in failedBasePages && retained?.pdfAuthoredSource != null) {
             // Authorize one explicit recovery, never an automatic zoom/viewport retry.
@@ -3387,6 +3393,19 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     private fun missingVisiblePage(index: Int) = index !in pageImages && index !in failedBasePages
 
+    private fun repeatsRejectedPdfPrefetch(index: Int, order: List<Int>, budget: Long): Boolean {
+        val rejected = rejectedPdfPrefetch ?: return false
+        if (index != rejected.index || index == page || index in visiblePages || index in pageImages ||
+            viewport.zoom != 1f || hideMargins || rejected.document != documentId ||
+            rejected.generation != renderGeneration || rejected.owner.get() !== current ||
+            rejected.budget != budget ||
+            rejected.images.get() !== pageImages || rejected.recency !== pageImageRecency ||
+            rejected.details != detailRequests || rejected.order != order ||
+            rejected.appearance != effectiveSettings) return false
+        return rejected.visible == order.filter { it == page || it in visiblePages } &&
+            pageAspects[index]?.let { renderWidth(it, budget) } == rejected.width
+    }
+
     private fun nextPage(order: List<Int>, budget: Long): Int? {
         order.firstOrNull { (it == page || it in visiblePages) && missingVisiblePage(it) && it !in attemptedPages }
             ?.let { return it }
@@ -3396,10 +3415,12 @@ class ReaderModel internal constructor(application: Application, private val sup
 
         // A wider visible window lowers the per-page budget. Resize an already
         // drawable adjacent PDF base before a new neighbor can evict it.
-        return order.firstOrNull { index ->
+        order.firstOrNull { index ->
             index != page && index !in visiblePages && index !in attemptedPages && index !in failedBasePages &&
                 pageImages[index]?.let { it.bitmap.allocationByteCount > budget } == true
-        } ?: pending
+        }?.let { return it }
+        if (!repeatsRejectedPdfPrefetch(pending, order, budget)) return pending
+        return order.firstOrNull { it != pending && it !in attemptedPages && needsPage(it, budget) }
     }
 
     // Half-step tiers avoid restarting native work for every pinch delta.
@@ -3453,6 +3474,10 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     private fun startPageRender() {
+        rejectedPdfPrefetch?.let {
+            if (it.document != documentId || it.generation != renderGeneration || it.owner.get() !== current ||
+                it.index == page || it.index in visiblePages) rejectedPdfPrefetch = null
+        }
         if (pendingVisiblePixels()) prioritizeVisiblePixels()
         if (info?.supportsSheets == true && info?.pageCount == 0 && horizontalPages && !textMode) {
             if (foreground && readerVisible) choosePageView(true)
@@ -3787,6 +3812,23 @@ class ReaderModel internal constructor(application: Application, private val sup
                                 losesCachedNeighbor || previousImage != null && pageImages.keys.any {
                                     (it == page || it in visiblePages) && it !in retained
                                 }) {
+                                // Remember only an exact, unsampled immutable raster rejected for
+                                // the return page. An authored fallback has the same dimensions.
+                                if (index in retained && recentOutsideOrder != null && recentOutsideOrder !in retained &&
+                                    !losesCachedNeighbor && previousImage == null && index !in pageImages &&
+                                    !cropMargins && !hideMargins && !rasterResampled && themeContext == null &&
+                                    pose.zoom == 1f && replacementPdf?.applied == true && replacementPdf.immutableSnapshot &&
+                                    !signal.isCanceled && version == documentId && generation == renderGeneration &&
+                                    current === owner && appearance == effectiveSettings && budget == pageBudget() &&
+                                    pageAspects[index]?.let { renderWidth(it, budget) } == requestedWidth &&
+                                    image.config == Bitmap.Config.ARGB_8888 &&
+                                    image.allocationByteCount.toLong() == image.width.toLong() * image.height * 4L &&
+                                    pdfDisplay?.matchesCachedAuthoredRaster(index, image) { requestedWidth } == true) {
+                                    rejectedPdfPrefetch = RejectedPdfPrefetch(index, version, generation, WeakReference(owner),
+                                        appearance, budget, requestedWidth, publicationOrder,
+                                        publicationOrder.filter { it == page || it in visiblePages },
+                                        pageImageRecency, detailRequests, WeakReference(pageImages))
+                                }
                                 // Admission backoff must not leave a blank visible page looking busy.
                                 // Keep the attempt guard; the existing per-page Retry owns another try.
                                 if (index !in pageImages && (index == page || index in visiblePages)) {

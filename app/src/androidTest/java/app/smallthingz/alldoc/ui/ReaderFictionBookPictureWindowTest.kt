@@ -28,6 +28,10 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -35,7 +39,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** One real MainActivity/committed-window/visible-Copy regression, not a session raster test. */
+/** Shared real MainActivity/committed-window/visible-Copy checks for reflow pictures. */
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 30)
 class ReaderFictionBookPictureWindowTest {
@@ -52,31 +56,43 @@ class ReaderFictionBookPictureWindowTest {
         val detail: Bitmap?, val detailGeneration: Int?, val pose: ViewportState,
         val bounds: Rect, val points: List<Pair<Int, Int>>, val geometry: List<Float>, val selected: Boolean)
 
-    @Test fun ordinaryFictionBookImageKeepsAuthoredColorsAfterDarkZoomAndVisibleCopy() {
+    @Test fun ordinaryFictionBookImageKeepsAuthoredColorsAfterDarkZoomAndVisibleCopy() =
+        verifyPictureWindow(epub = false)
+
+    @Test fun ordinaryEpubImageKeepsAuthoredColorsAfterDarkZoomAndVisibleCopy() =
+        verifyPictureWindow(epub = true)
+
+    private fun verifyPictureWindow(epub: Boolean) {
+        val extension = if (epub) "epub" else "fb2"
+        val selector = if (epub) "ordinaryEpubImageKeepsAuthoredColorsAfterDarkZoomAndVisibleCopy"
+            else "ordinaryFictionBookImageKeepsAuthoredColorsAfterDarkZoomAndVisibleCopy"
+        val expectedText = if (epub) "Chapter 1\n$text" else text
+        val copyWords = if (epub) listOf("Before", "After") else listOf("After")
         val nonce = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocEvidenceNonce"))
         require(nonce.matches(Regex("[a-f0-9]{32}")))
         OrdinaryMainActivityScope.checkAdmission()
-        directory = File(instrumentation.targetContext.cacheDir, "fb2-picture-window-$nonce")
+        directory = File(instrumentation.targetContext.cacheDir, "$extension-picture-window-$nonce")
         check(directory.mkdir())
         report = JSONObject().put("schema", 1).put("nonce", nonce).put("status", "incomplete")
-            .put("selector", "ReaderFictionBookPictureWindowTest#ordinaryFictionBookImageKeepsAuthoredColorsAfterDarkZoomAndVisibleCopy")
+            .put("selector", "ReaderFictionBookPictureWindowTest#$selector")
             .put("captures", JSONArray()).put("copiedText", JSONObject.NULL)
             .put("zoomDriver", "ReaderModel.updateViewport").put("embeddedFormat", "PNG")
+            .put("documentFormat", extension).put("expectedText", expectedText).put("copiedWords", JSONArray())
         var failure: Throwable? = null
         try {
             persistence.runOrdinaryFullscreen { scenario ->
-                val file = File(persistence.context.cacheDir, "authored-picture-$nonce.fb2")
+                val file = File(persistence.context.cacheDir, "authored-picture-$nonce.$extension")
                 check(file.createNewFile())
-                file.writeBytes(fixture())
+                file.writeBytes(if (epub) epubFixture() else fixture())
                 val before = file.readBytes()
                 report.put("sourceSha256", sha(before)).put("sourceBytes", before.size)
                 // Keep exact procedural fixture with evidence; the private source remains worker-owned.
-                val keeper = File(directory, "fixture.fb2")
+                val keeper = File(directory, "fixture.$extension")
                 check(keeper.createNewFile()); keeper.writeBytes(before)
                 var bodyFailure: Throwable? = null
                 try {
-                    scenario.onActivity { model(it).open(Uri.fromFile(file), mimeHint = "application/x-fictionbook+xml") }
-                    await(scenario, "FB2 admission") { model(it).let { m ->
+                    scenario.onActivity { model(it).open(Uri.fromFile(file), mimeHint = if (epub) "application/epub+zip" else "application/x-fictionbook+xml") }
+                    await(scenario, "$extension admission") { model(it).let { m ->
                         !m.loading && m.documentHash == sha(before) && m.info?.pageCount == 1 && m.info?.supportsPageText == true
                     } }
                     scenario.onActivity { model(it).apply {
@@ -91,15 +107,18 @@ class ReaderFictionBookPictureWindowTest {
                     capture(scenario, file, dark, 1f, "dark-fit")
                     scenario.onActivity { model(it).updateViewport(ViewportState(zoom = 1.5f, centerX = 1f / 3f)) }
                     capture(scenario, file, dark, 1.5f, "dark-zoom")
-                    selectAfter(scenario, file)
-                    // Preserve the actual selected window and visible button before clipboard assertions.
-                    capture(scenario, file, dark, 1.5f, "selected-before-copy", checkPaint = false)
-                    scenario.onActivity { activity ->
-                        copyVisible(pages(activity), activity.window.decorView) {
-                            OrdinaryMainActivityScope.verify(activity)
-                            requireNotNull(stamp(activity, file, dark, 1.5f))
+                    for (word in copyWords) {
+                        selectWord(scenario, file, expectedText, word)
+                        // Keep the selected window before each real visible-toolbar Copy assertion.
+                        val phase = if (epub) "selected-before-copy-${word.lowercase()}" else "selected-before-copy"
+                        capture(scenario, file, dark, 1.5f, phase, checkPaint = false)
+                        scenario.onActivity { activity ->
+                            copyVisible(pages(activity), activity.window.decorView, word) {
+                                OrdinaryMainActivityScope.verify(activity)
+                                requireNotNull(stamp(activity, file, dark, 1.5f))
+                            }
+                            assertTrue(requireNotNull(nativeTestAction(pages(activity), "Clear text selection"))())
                         }
-                        assertTrue(requireNotNull(nativeTestAction(pages(activity), "Clear text selection"))())
                     }
                     capture(scenario, file, dark, 1.5f, "dark-zoom-after-copy")
                     scenario.onActivity { model(it).updateViewport(ViewportState()) }
@@ -107,14 +126,17 @@ class ReaderFictionBookPictureWindowTest {
                 } catch (caught: Throwable) { bodyFailure = caught; throw caught }
                 finally {
                     try {
-                        assertArrayEquals("FB2 source must remain byte-exact", before, file.readBytes())
+                        assertArrayEquals("$extension source must remain byte-exact", before, file.readBytes())
                         assertArrayEquals(before, keeper.readBytes())
                         report.put("fixtureBytesPreserved", true)
                         // Rule closes reader workers before retiring the private fixture directory.
                     } catch (cleanup: Throwable) { bodyFailure?.addSuppressed(cleanup) ?: throw cleanup }
                 }
             }
-            assertEquals(6, report.getJSONArray("captures").length())
+            assertEquals(5 + copyWords.size, report.getJSONArray("captures").length())
+            assertEquals(copyWords, (0 until report.getJSONArray("copiedWords").length()).map {
+                report.getJSONArray("copiedWords").getString(it)
+            })
             report.put("status", "pass")
         } catch (caught: Throwable) {
             failure = caught; report.put("failure", "${caught.javaClass.name}: ${caught.message}"); throw caught
@@ -123,14 +145,14 @@ class ReaderFictionBookPictureWindowTest {
                 val output = File(directory, "receipt.json")
                 check(output.createNewFile()); output.writeText(report.toString(2))
                 instrumentation.addResults(Bundle().apply {
-                    putString("alldoc.fb2.picture.captures", "cache/${directory.name}")
-                    putString("alldoc.fb2.picture.receipt", "cache/${directory.name}/receipt.json")
+                    putString("alldoc.$extension.picture.captures", "cache/${directory.name}")
+                    putString("alldoc.$extension.picture.receipt", "cache/${directory.name}/receipt.json")
                 })
             } catch (cleanup: Throwable) { failure?.addSuppressed(cleanup) ?: throw cleanup }
         }
     }
 
-    private fun fixture(): ByteArray {
+    private fun picturePng(): ByteArray {
         val image = Bitmap.createBitmap(240, 96, Bitmap.Config.ARGB_8888)
         val encoded = try {
             for (y in 0 until image.height) for (x in 0 until image.width) image.setPixel(x, y,
@@ -139,10 +161,53 @@ class ReaderFictionBookPictureWindowTest {
             ByteArrayOutputStream().also { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
         } finally { image.recycle() }
         report.put("embeddedPngSha256", sha(encoded))
+        return encoded
+    }
+
+    private fun fixture(): ByteArray {
+        val encoded = picturePng()
         return ("<FictionBook xmlns:l='http://www.w3.org/1999/xlink'><body><section>" +
             "<p>Before😀</p><image l:href='#photo'/><p>After coastal picture</p></section></body>" +
             "<binary id='photo' content-type='image/png'>${Base64.getEncoder().encodeToString(encoded)}</binary></FictionBook>").toByteArray(Charsets.UTF_8)
     }
+    /** Reuse the existing EPUB package; only the chapter and authored picture are replaced. */
+    private fun epubFixture(): ByteArray {
+        val asset = "reflow-picture/office-guide.epub"
+        val template = instrumentation.context.assets.open(asset).use { it.readBytes() }
+        assertEquals("Existing EPUB fixture changed", "9647e99b4c117d8eba5b8256ced2df9367e0390c37f82dc5d61d4b09243bf424", sha(template))
+        report.put("templateAsset", asset).put("templateSha256", sha(template))
+        val entries = linkedMapOf<String, ByteArray>()
+        ZipInputStream(template.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                check(!entry.isDirectory && !entries.containsKey(entry.name))
+                entries[entry.name] = zip.readBytes()
+                zip.closeEntry()
+            }
+        }
+        assertEquals(setOf("mimetype", "META-INF/container.xml", "EPUB/book.opf", "EPUB/nav.xhtml",
+            "EPUB/chapter.xhtml", "EPUB/adaptive-fixture.png"), entries.keys)
+        entries["EPUB/adaptive-fixture.png"] = picturePng()
+        entries["EPUB/chapter.xhtml"] = ("<html xmlns='http://www.w3.org/1999/xhtml'><head><title>AllDoc field guide</title></head>" +
+            "<body><p>Before😀</p><p><img src='adaptive-fixture.png' width='240' height='96' alt=''/></p>" +
+            "<p>After coastal picture</p></body></html>").toByteArray(Charsets.UTF_8)
+        val output = ByteArrayOutputStream()
+        ZipOutputStream(output).use { zip ->
+            for ((name, bytes) in entries) {
+                val entry = ZipEntry(name).apply {
+                    time = 1_577_836_800_000L // DOS-era timestamp: no extended extra on mimetype.
+                    if (name == "mimetype") {
+                        method = ZipEntry.STORED
+                        size = bytes.size.toLong()
+                        crc = CRC32().apply { update(bytes) }.value
+                    }
+                }
+                zip.putNextEntry(entry); zip.write(bytes); zip.closeEntry()
+            }
+        }
+        return output.toByteArray()
+    }
+
     private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
     private fun model(activity: MainActivity) = ViewModelProvider(activity)[ReaderModel::class.java]
     private fun pages(activity: MainActivity) = nativeTestViews(activity.window.decorView)
@@ -249,9 +314,9 @@ class ReaderFictionBookPictureWindowTest {
         } finally { bitmap.recycle() }
     }
 
-    private fun selectAfter(scenario: ActivityScenario<MainActivity>, file: File) {
+    private fun selectWord(scenario: ActivityScenario<MainActivity>, file: File, expectedText: String, word: String) {
         scenario.onActivity { model(it).requestPageText(0, model(it).documentId) }
-        await(scenario, "measured real FB2 text") { model(it).pageText[0] != null }
+        await(scenario, "measured real reflow text") { model(it).pageText[0] != null }
         var held: PointF? = null
         var down = 0L
         lateinit var p: NativeReaderPages
@@ -266,9 +331,10 @@ class ReaderFictionBookPictureWindowTest {
                 requireNotNull(stamp(activity, file, dark, 1.5f)); p = pages(activity)
                 assertNull(nativeTestAction(p, "Copy selected text"))
                 val layout = requireNotNull(model(activity).pageText[0])
-                assertEquals("Image display slots must not alter logical text/UTF-16 offsets", text, layout.text)
-                val start = text.indexOf("After")
-                val boxes = layout.selectionBoxes.filter { it.end > start && it.start < start + 5 }
+                assertEquals("Image display slots must not alter logical text/UTF-16 offsets", expectedText, layout.text)
+                val start = expectedText.indexOf(word)
+                assertTrue(start >= 0)
+                val boxes = layout.selectionBoxes.filter { it.end > start && it.start < start + word.length }
                 assertTrue(boxes.isNotEmpty())
                 val g = requireNotNull(p.pageGeometry(0))
                 val row = requireNotNull(p.layoutManager?.findViewByPosition(0))
@@ -293,7 +359,7 @@ class ReaderFictionBookPictureWindowTest {
 
     // Local adaptation of nativeTestCopyCrossElement: same clipboard ownership/restoration,
     // but activates the shown production toolbar button rather than an accessibility action.
-    private fun copyVisible(pages: NativeReaderPages, root: View, assertOwner: () -> Unit) {
+    private fun copyVisible(pages: NativeReaderPages, root: View, expected: String, assertOwner: () -> Unit) {
         assertOwner()
         val clipboard = requireNotNull(pages.context.getSystemService(ClipboardManager::class.java))
         val original = clipboard.primaryClip
@@ -305,7 +371,6 @@ class ReaderFictionBookPictureWindowTest {
         val button = requireNotNull(nativeTestTextAction(root, "Copy"))
         check(button.isEnabled && button.isClickable && nativeTestBounds(button) != null)
         val action = { button.performClick() }
-        val expected = "After"
         val sentinel = "alldoc-cross-element-${UUID.randomUUID()}"
         val sentinelMarker = UUID.randomUUID().toString()
         val copyMarker = UUID.randomUUID().toString()
@@ -348,6 +413,7 @@ class ReaderFictionBookPictureWindowTest {
                 fail("Copy must produce the exact authored range in a new plain-text clip: " +
                     nativeTestRangeCopyReadback(copied, result, sentinel, writtenAt, expected))
             report.put("visibleCopyVerified", true).put("copiedText", expected)
+            report.getJSONArray("copiedWords").put(expected)
         } catch (failure: Throwable) {
             primaryFailure = failure
             throw failure

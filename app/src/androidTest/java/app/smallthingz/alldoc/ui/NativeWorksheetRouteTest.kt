@@ -5,13 +5,16 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.RectF
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -211,6 +214,32 @@ class NativeWorksheetRouteTest {
                     val worksheet = awaitWorksheet(scenario, route)
                     val safe = Insets.of(11, 20, 17, 40)
                     fun frozenControl() = requireNotNull(button(route.view, "Hide frozen panes"))
+                    fun headerBottom(): Int = (0 until chrome.childCount).map(chrome::getChildAt).filter {
+                        it.isShown && it.height > 0 &&
+                            (it.layoutParams as FrameLayout.LayoutParams).gravity and Gravity.VERTICAL_GRAVITY_MASK == Gravity.TOP
+                    }.maxOf { bounds(it).bottom }
+                    fun frozenCellBounds(): RectF {
+                        val grid = bounds(worksheet)
+                        val geometry = requireNotNull(fixture.reader.sheetGeometry)
+                        val scale = worksheetScale(worksheet.currentPosition.zoom, worksheet.resources.displayMetrics.density.toDouble())
+                        val width = minOf((geometry.columnEdge(1) * scale).toFloat(), worksheet.bodySize.width / 2)
+                        val height = (geometry.rowEdge(1) * scale).toFloat()
+                        assertTrue("Fixture must fit the full frozen row", height <= worksheet.bodySize.height / 2)
+                        assertTrue(width > 3f && height > 3f)
+                        val left = grid.left + worksheet.headerSize.x
+                        val top = grid.top + worksheet.headerSize.y
+                        return RectF(left, top, left + width, top + height)
+                    }
+                    var down = 0L
+                    fun touch(target: View, screen: Point, action: Int): Boolean {
+                        val location = bounds(target)
+                        val now = SystemClock.uptimeMillis()
+                        if (action == MotionEvent.ACTION_DOWN) down = now
+                        val event = MotionEvent.obtain(down, now, action,
+                            (screen.x - location.left).toFloat(), (screen.y - location.top).toFloat(), 0)
+                        event.source = InputDevice.SOURCE_TOUCHSCREEN
+                        return try { target.dispatchTouchEvent(event) } finally { event.recycle() }
+                    }
                     fun dockBounds() = Rect().also { dock ->
                         check(chrome.visibleDockBounds(dock))
                         val origin = IntArray(2).also(route.view.rootView::getLocationOnScreen)
@@ -225,9 +254,7 @@ class NativeWorksheetRouteTest {
                         assertTrue(point.y - 1 >= dock.bottom && point.y - 1 >= bounds(frozenControl()).bottom)
                         return point
                     }
-                    fun paintedGap(): Boolean {
-                        route.bind(true)
-                        val point = gapPoint()
+                    fun authoredInkAt(point: Point): Boolean {
                         val grid = bounds(worksheet)
                         val sample = Bitmap.createBitmap(3, 3, Bitmap.Config.ARGB_8888)
                         return try {
@@ -237,24 +264,82 @@ class NativeWorksheetRouteTest {
                             (0..2).all { y -> (0..2).all { x -> sample.getPixel(x, y) == worksheetGapInk } }
                         } finally { sample.recycle() }
                     }
+                    fun paintedGap(): Boolean {
+                        route.bind(true)
+                        return authoredInkAt(gapPoint())
+                    }
+                    fun frozenCellCenter(): Point = frozenCellBounds().let { Point(it.centerX().toInt(), it.centerY().toInt()) }
                     scenario.onActivity {
                         chrome = nativeTestViews(route.view).filterIsInstance<NativeDocumentChrome>().single()
                         sheet = requireNotNull(fixture.reader.sheetGeometry).sheet
+                        val status = Insets.of(0, safe.top, 0, 0)
+                        val navigation = Insets.of(safe.left, 0, safe.right, safe.bottom)
                         ViewCompat.dispatchApplyWindowInsets(route.view, WindowInsetsCompat.Builder()
-                            .setInsets(WindowInsetsCompat.Type.systemBars(), safe)
-                            .setInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars(), safe)
-                            .setVisible(WindowInsetsCompat.Type.systemBars(), true).build())
+                            .setInsets(WindowInsetsCompat.Type.statusBars(), status)
+                            .setInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars(), status)
+                            .setVisible(WindowInsetsCompat.Type.statusBars(), true)
+                            .setInsets(WindowInsetsCompat.Type.navigationBars(), navigation)
+                            .setInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars(), navigation)
+                            .setVisible(WindowInsetsCompat.Type.navigationBars(), true).build())
                     }
                     awaitUi(scenario, "worksheet paint beyond the dock with frozen controls still in the safe runway") {
                         route.bind(true)
                         val outer = bounds(route.view)
                         val grid = bounds(worksheet)
-                        grid.top == outer.top + safe.top + maxOf(worksheet.context.readerDp(64), chrome.occupiedHeaderHeight + worksheet.context.readerDp(8)) &&
-                            grid.bottom == outer.bottom - safe.bottom &&
+                        grid.top == outer.top &&
+                            grid.bottom == outer.bottom &&
                             bounds(frozenControl()).bottom == outer.bottom - safe.bottom -
                                 maxOf(worksheet.context.readerDp(72), chrome.occupiedDockHeight + worksheet.context.readerDp(8)) &&
                             grid.left == outer.left + safe.left && grid.right == outer.right - safe.right &&
                             worksheet.height > worksheet.headerSize.y && hasVisibleButton(route.view, "Hide frozen panes")
+                    }
+                    val start = SheetPosition(0, 0.0, 0.0, 1f)
+                    fixture.act { it.updateSheetPosition(start) }
+                    awaitUi(scenario, "the first frozen cells at the origin with shown chrome") {
+                        route.bind(true)
+                        worksheet.currentPosition == start && !worksheet.isLayoutRequested &&
+                            chrome.visibleOccupiedHeaderHeight > 0 && chrome.visibleOccupiedDockHeight > 0 &&
+                            authoredInkAt(frozenCellCenter())
+                    }
+                    lateinit var frozenAtStart: RectF
+                    lateinit var frozenTouch: Point
+                    lateinit var upperTouch: Point
+                    scenario.onActivity {
+                        frozenAtStart = frozenCellBounds()
+                        assertTrue(RectF(bounds(worksheet)).contains(frozenAtStart))
+                        assertTrue("The first frozen cell must clear the shown header", frozenAtStart.top >= headerBottom())
+                        frozenTouch = frozenCellCenter()
+                        val grid = bounds(worksheet)
+                        upperTouch = Point(grid.centerX(), (grid.top + headerBottom()) / 2)
+                        assertTrue("Fixture needs a real upper strip", upperTouch.y > grid.top)
+                        assertFalse("A shown header must prevent direct grid input in the upper strip",
+                            touch(worksheet, upperTouch, MotionEvent.ACTION_DOWN))
+                    }
+                    scenario.onActivity { assertTrue(touch(route.view, frozenTouch, MotionEvent.ACTION_DOWN)) }
+                    try {
+                        awaitUi(scenario, "shown chrome leaves A1 reachable by an ordinary long press") {
+                            nativeTestViews(route.view).any { it.isShown && it.contentDescription?.toString() == "Selected cells A1" }
+                        }
+                    } finally { scenario.onActivity { touch(route.view, frozenTouch, MotionEvent.ACTION_UP) } }
+                    scenario.onActivity { assertTrue(clickVisibleButton(route.view, "Clear")) }
+                    awaitUi(scenario, "clearing the selection restores the frozen cell's exact projection") {
+                        !worksheet.isLayoutRequested && frozenCellBounds() == frozenAtStart
+                    }
+                    scenario.onActivity { chrome.toggleFromDocumentTap(fixture.reader.documentId) }
+                    awaitUi(scenario, "the first frozen cells with the upper strip exposed") {
+                        route.bind(true)
+                        !worksheet.isLayoutRequested && chrome.visibleOccupiedHeaderHeight == 0 &&
+                            chrome.visibleOccupiedDockHeight == 0 && authoredInkAt(frozenCellCenter())
+                    }
+                    scenario.onActivity {
+                        assertEquals("The first cell is at the same window position in fullscreen", frozenAtStart, frozenCellBounds())
+                        assertEquals(start, worksheet.currentPosition)
+                        assertTrue("The freed upper strip must reach the live worksheet through the route",
+                            touch(route.view, upperTouch, MotionEvent.ACTION_DOWN))
+                        touch(route.view, upperTouch, MotionEvent.ACTION_UP)
+                    }
+                    awaitUi(scenario, "a real tap in the upper strip reveals the chrome") {
+                        chrome.visibleOccupiedHeaderHeight > 0 && chrome.visibleOccupiedDockHeight > 0
                     }
                     val poses = listOf(SheetPosition(0, 300.0, 400.0, 1.5f),
                         SheetPosition(0, 300.0, sheet.height, 1.5f))
@@ -270,8 +355,36 @@ class NativeWorksheetRouteTest {
                                 (if (atEnd) worksheet.currentPosition.y < pose.y else worksheet.currentPosition == pose)
                         }
                         if (!atEnd) awaitUi(scenario, "authored cells below the shown dock", ::paintedGap)
+                        awaitUi(scenario, "unselected canvas layout before chrome transition") {
+                            !worksheet.isLayoutRequested && !(worksheet.parent as View).isLayoutRequested
+                        }
+                        lateinit var canvasBounds: Rect
+                        lateinit var canvasPose: SheetPosition
+                        var canvasHeight = 0f
+                        scenario.onActivity {
+                            canvasBounds = bounds(worksheet)
+                            canvasPose = worksheet.currentPosition
+                            canvasHeight = worksheet.bodySize.height
+                        }
+                        for (shown in listOf(false, true)) {
+                            scenario.onActivity { chrome.toggleFromDocumentTap(fixture.reader.documentId) }
+                            awaitUi(scenario, "unselected stable canvas chrome=$shown") {
+                                route.bind(true)
+                                !worksheet.isLayoutRequested &&
+                                    (chrome.visibleOccupiedHeaderHeight > 0) == shown &&
+                                    (chrome.visibleOccupiedDockHeight > 0) == shown
+                            }
+                            scenario.onActivity {
+                                assertEquals("Chrome must not resize or translate the canvas", canvasBounds, bounds(worksheet))
+                                assertEquals("Chrome must not move terminal/interior rows", canvasPose, worksheet.currentPosition)
+                                assertEquals("Chrome must not change the logical viewport", canvasHeight, worksheet.bodySize.height, 0f)
+                                assertEquals(pose, fixture.reader.sheetPosition)
+                            }
+                        }
                         lateinit var shownGrid: Rect
                         lateinit var shownColumn: Rect
+                        lateinit var shownSelection: Rect
+                        lateinit var shownClear: Rect
                         lateinit var shownPose: SheetPosition
                         var shownSafeBodyHeight = 0f
                         lateinit var selected: View
@@ -300,6 +413,10 @@ class NativeWorksheetRouteTest {
                         scenario.onActivity {
                             shownGrid = bounds(worksheet)
                             shownColumn = bounds(worksheet.parent as View)
+                            shownSelection = bounds(selected)
+                            shownClear = bounds(requireNotNull(button(route.view, "Clear")))
+                            assertTrue("The selected row and its Clear control must clear the actual header",
+                                shownSelection.top >= headerBottom() && shownClear.top >= headerBottom())
                             shownPose = worksheet.currentPosition
                             shownSafeBodyHeight = worksheet.bodySize.height
                         }
@@ -307,11 +424,8 @@ class NativeWorksheetRouteTest {
                             scenario.onActivity { chrome.toggleFromDocumentTap(fixture.reader.documentId) }
                             awaitUi(scenario, "chrome visibility $shown and corresponding worksheet bounds") {
                                 route.bind(true)
-                                val outer = bounds(route.view)
                                 val column = bounds(worksheet.parent as View)
-                                val expected = if (shown) column == shownColumn && bounds(worksheet) == shownGrid
-                                    else column == Rect(outer.left + safe.left, outer.top,
-                                        outer.right - safe.right, outer.bottom)
+                                val expected = column == shownColumn && bounds(worksheet) == shownGrid
                                 (chrome.visibleOccupiedHeaderHeight > 0) == shown &&
                                     (chrome.visibleOccupiedDockHeight > 0) == shown && expected
                             }
@@ -321,14 +435,13 @@ class NativeWorksheetRouteTest {
                                 val drawn = worksheet.currentPosition
                                 assertEquals("Chrome must preserve zoom", pose.zoom, drawn.zoom, 0f)
                                 if (!atEnd) assertEquals("An interior pose fits both viewports", pose, drawn)
-                                else if (shown) assertEquals("Restoring chrome restores the previous display clamp", shownPose, drawn)
-                                else assertTrue("A taller viewport must clamp drawing above the sheet end", drawn.y < shownPose.y)
+                                else assertEquals("Chrome must not reclamp terminal rows", shownPose, drawn)
                                 val scale = worksheetScale(drawn.zoom, worksheet.resources.displayMetrics.density.toDouble())
                                 assertTrue("The drawn viewport must stay within the sheet horizontally", drawn.x >= 0.0 &&
                                     drawn.x + worksheet.bodySize.width / scale <= sheet.width + 1e-6)
                                 assertTrue("The drawn viewport must stay within the sheet vertically", drawn.y >= 0.0 &&
                                     drawn.y + worksheet.bodySize.height / scale <= sheet.height + 1e-6)
-                                if (shown) assertEquals(shownSafeBodyHeight, worksheet.bodySize.height, 0f)
+                                assertEquals("Chrome must retain the safe camera height", shownSafeBodyHeight, worksheet.bodySize.height, 0f)
                                 if (shown && atEnd) {
                                     val lastRowBottom = bounds(worksheet).top + worksheet.headerSize.y +
                                         (sheet.height - drawn.y) * scale
@@ -336,6 +449,13 @@ class NativeWorksheetRouteTest {
                                         lastRowBottom <= bounds(frozenControl()).top + 1.0)
                                 }
                                 assertTrue("The selected cell owner must stay visible", selected.isShown)
+                                val clear = requireNotNull(button(route.view, "Clear"))
+                                val local = Rect()
+                                assertTrue(clear.getLocalVisibleRect(local))
+                                assertEquals("The Clear hit target must stay fully visible", Rect(0, 0, clear.width, clear.height), local)
+                                assertEquals("Chrome must not move the selection row", shownSelection, bounds(selected))
+                                assertEquals("Chrome must not move the Clear hit target", shownClear, bounds(clear))
+                                if (shown) assertTrue(bounds(clear).top >= headerBottom())
                                 assertEquals(selectionLabel, selected.contentDescription.toString())
                                 assertTrue(hasVisibleButton(route.view, "Clear"))
                                 assertTrue("The frozen-pane preference must survive chrome changes", fixture.reader.showFrozenPanes)
@@ -351,16 +471,6 @@ class NativeWorksheetRouteTest {
                     }
                     lateinit var point: Point
                     lateinit var expectedLabel: String
-                    var down = 0L
-                    fun touch(target: View, screen: Point, action: Int): Boolean {
-                        val location = bounds(target)
-                        val now = SystemClock.uptimeMillis()
-                        if (action == MotionEvent.ACTION_DOWN) down = now
-                        val event = MotionEvent.obtain(down, now, action,
-                            (screen.x - location.left).toFloat(), (screen.y - location.top).toFloat(), 0)
-                        event.source = InputDevice.SOURCE_TOUCHSCREEN
-                        return try { target.dispatchTouchEvent(event) } finally { event.recycle() }
-                    }
                     scenario.onActivity {
                         val dock = dockBounds()
                         val freeze = bounds(frozenControl())

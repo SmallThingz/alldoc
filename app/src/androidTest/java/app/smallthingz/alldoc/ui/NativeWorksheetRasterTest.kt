@@ -3,6 +3,7 @@ package app.smallthingz.alldoc.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.view.View
 import android.view.ViewGroup
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.smallthingz.alldoc.engine.SheetFrame
@@ -15,11 +16,107 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class NativeWorksheetRasterTest {
+    @Test fun leadingRunwayRequestsAndPaintsTheEntireWorksheetBody() {
+        val sheet = SheetGeometry(SheetInfo(0, "Runway", 1000, 1000, 1000, 1000,
+            120000.0, 28000.0, showHeadings = false))
+        val style = NativeWorksheetView.Style(Color.WHITE, Color.WHITE, Color.BLACK, Color.GRAY, Color.BLUE, 12f, 500)
+        launchReaderTestActivity().use { scenario ->
+            val width = 240
+            val tall = 480
+            val leading = 224 // Greater than the allocator's entire 192 px padding allowance.
+            val delta = 56
+            lateinit var view: NativeWorksheetView
+            scenario.onActivity { activity ->
+                view = NativeWorksheetView(activity).apply { isFocusable = false }
+                activity.setContentView(view, ViewGroup.LayoutParams(width, tall))
+            }
+            scenario.onActivity { activity ->
+                activity.verifyTestDisplay()
+                assertTrue("The request must originate in an attached worksheet", view.isAttachedToWindow)
+                data class Demand(val padded: SheetViewport, val visible: SheetViewport, val ink: Int)
+                val demands = mutableListOf<Demand>()
+                val rasters = mutableListOf<Bitmap>()
+                val actions = NativeWorksheetView.Actions(
+                    allowed = { true }, position = {}, request = { padded, visible, _, _ ->
+                        val ink = if (demands.size % 2 == 0) Color.CYAN else Color.MAGENTA
+                        val raster = Bitmap.createBitmap(visible.width, visible.height, Bitmap.Config.ARGB_8888).apply {
+                            eraseColor(ink)
+                        }
+                        demands += Demand(padded, visible, ink)
+                        rasters += raster
+                        SheetFrame(raster, visible)
+                    }, viewport = { _, _ -> }, settled = {}, direction = {}, tap = {}, reveal = { false },
+                    select = { _, _, _ -> }, selection = { null }, selectionAnchor = { null }, selectionFocus = { null },
+                    textOpen = { false }, copy = { false }, focus = {}, layout = { _, _ -> })
+                fun size(viewHeight: Int, runway: Int) {
+                    view.setLeadingRunway(runway)
+                    view.layoutParams = view.layoutParams.apply { height = viewHeight }
+                    view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(viewHeight, View.MeasureSpec.EXACTLY))
+                    view.layout(0, 0, width, viewHeight)
+                }
+                fun bind(pose: SheetPosition) {
+                    view.bind(1L, sheet, pose, null, null, null, null, true, false, null, false, style, actions,
+                        showFrozenPanes = false)
+                    assertEquals(pose, view.currentPosition)
+                }
+                fun assertCoverage(label: String, runway: Int) {
+                    assertEquals("$label reserves the upper strip only once", runway.toFloat(), view.headerSize.y, 0f)
+                    assertEquals("$label measured body", (view.height - runway).toFloat(), view.bodySize.height, 0f)
+                    val pose = view.currentPosition
+                    val scale = worksheetScale(pose.zoom, view.resources.displayMetrics.density.toDouble())
+                    val required = SheetViewport(pose.sheet, pose.x, pose.y, scale, width, view.height - runway).checked()
+                    val demand = demands.last()
+                    assertEquals("$label must advertise the entire drawable body", required, demand.visible)
+                    assertTrue("$label padded raster must cover the entire drawable body",
+                        worksheetRetainedRegionsCover(required, 1) { demand.padded })
+                    val image = Bitmap.createBitmap(width, view.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        view.draw(Canvas(image))
+                        assertEquals("$label keeps sheet paper in the upper strip", Color.WHITE,
+                            image.getPixel(width / 2, runway - 1))
+                        assertEquals("$label paints the first body pixel", demand.ink, image.getPixel(width / 2, runway))
+                        assertEquals("$label paints the last visible row from that request", demand.ink,
+                            image.getPixel(width / 2, view.height - 1))
+                    } finally { image.recycle() }
+                }
+                try {
+                    size(tall, leading)
+                    bind(SheetPosition(0))
+                    assertEquals(1, demands.size)
+                    assertCoverage("Origin", leading)
+
+                    val density = view.resources.displayMetrics.density.toDouble()
+                    bind(SheetPosition(0, x = 144.0 / density, y = 208.0 / density))
+                    assertEquals(2, demands.size)
+                    assertCoverage("Scrolled", leading)
+
+                    size(tall, leading + delta)
+                    assertEquals("Changing the body height must issue a new request", 3, demands.size)
+                    assertNotEquals(demands[1].visible, demands[2].visible)
+                    assertCoverage("Same view size with a larger inset", leading + delta)
+
+                    size(tall + delta, leading + 2 * delta)
+                    assertEquals("A compensated resize must reuse identical body demand", 3, demands.size)
+                    assertCoverage("Compensated resize", leading + 2 * delta)
+
+                    size(leading + 2 * delta + 28, leading + 2 * delta)
+                    assertEquals("The shorter view must request its new drawable height", 4, demands.size)
+                    assertCoverage("Short viewport", leading + 2 * delta)
+                } finally {
+                    view.release()
+                    rasters.forEach { it.recycle() }
+                }
+            }
+        }
+    }
+
     @Test fun frozenCornerUsesOriginalPixelsAndToggleRestoresScrolledPixels() {
         val info = SheetInfo(0, "Frozen", 1000, 1000, 1000, 1000, 100000.0, 100000.0,
             showHeadings = false, freezeRows = 1, freezeColumns = 1)

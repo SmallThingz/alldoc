@@ -79,9 +79,11 @@ internal class NativeReaderNotesPane(context: Context) : NativeSurface(context,
                 outRect.bottom = if (position != RecyclerView.NO_POSITION && position < adapter.itemCount - 1) dp(12) else 0
             }
         })
-        content.child(list, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        // Under an exact route height, the scroll viewport owns all available space.
+        // desiredHeight still measures with AT_MOST and retains intrinsic short Notes.
+        content.child(list, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         content.child(filter, LinearLayout.LayoutParams(dp(48), dp(48)))
-        child(content, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        child(content, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     private fun toggleFilter() {

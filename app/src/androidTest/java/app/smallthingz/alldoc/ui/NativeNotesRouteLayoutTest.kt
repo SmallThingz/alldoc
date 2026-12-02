@@ -3,10 +3,15 @@ package app.smallthingz.alldoc.ui
 import android.net.Uri
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.os.Build
 import android.os.SystemClock
+import android.graphics.Bitmap
+import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.InputDevice
 import android.view.ViewGroup
 import android.view.View
 import android.widget.FrameLayout
@@ -158,6 +163,47 @@ class NativeNotesRouteLayoutTest {
                                 SystemClock.sleep(20)
                             }
                         }
+                        data class NotesFrame(val point: PointF, val crop: Rect, val drawn: Bitmap)
+                        fun notesLandmark(index: Int, phase: String): Pair<PointF, List<Int>> {
+                            fun sample(): NotesFrame? {
+                                val page = nativeTestViews(route.view).filterIsInstance<NativeReaderPages>().single()
+                                val row = page.layoutManager?.findViewByPosition(index) ?: return null
+                                if (!page.hasWindowFocus() || page.isLayoutRequested || row.isLayoutRequested ||
+                                    page.isComputingLayout || page.hasPendingAdapterUpdates() ||
+                                    page.getChildAdapterPosition(row) != index || fixture.reader.page != index) return null
+                                val bitmap = fixture.reader.pageImages[index]?.bitmap ?: return null
+                                if (bitmap.isRecycled || page.displayedPageBitmap(index) !== bitmap ||
+                                    page.displayedPagePose(index) != fixture.reader.viewport) return null
+                                val geometry = page.pageGeometry(index) ?: return null
+                                val point = geometry.itemAt(.5f, geometry.fullHeight * .5f)
+                                val rowBounds = fullBounds(row)
+                                point.offset(rowBounds.left, rowBounds.top)
+                                val x = point.x.toInt()
+                                val y = point.y.toInt()
+                                val crop = Rect(x - 1, y - 1, x + 2, y + 2)
+                                val visible = nativeTestBounds(row) ?: return null
+                                if (!visible.contains(RectF(crop))) return null
+                                return NotesFrame(point, crop, bitmap)
+                            }
+                            if (Build.VERSION.SDK_INT >= 29) {
+                                val captured = copyOwnedSettledReaderWindow(scenario, route.view, phase, NotesFrame::crop) { sample() }
+                                return try {
+                                    val pixels = IntArray(9)
+                                    captured.bitmap.getPixels(pixels, 0, 3, 0, 0, 3, 3)
+                                    captured.frame.point to pixels.toList()
+                                } finally { captured.bitmap.recycle() }
+                            }
+                            // API 28 has no frame-commit callback. Keep the same mounted, drawn
+                            // projection assertion using the bitmap already published by page draw.
+                            val deadline = SystemClock.uptimeMillis() + 3_000
+                            while (true) {
+                                var frame: NotesFrame? = null
+                                scenario.onActivity { it.verifyTestDisplay(); frame = sample() }
+                                frame?.let { return it.point to emptyList() }
+                                assertTrue("No drawn document landmark for $phase", SystemClock.uptimeMillis() < deadline)
+                                SystemClock.sleep(20)
+                            }
+                        }
                         try {
                             scenario.onActivity { activity ->
                                 route = NativeReaderDocumentRoute(activity, fixture.reader, {}, {}, {})
@@ -203,6 +249,97 @@ class NativeNotesRouteLayoutTest {
                             // Establish the attached Activity geometry before injecting local test insets.
                             applyInsets(safe)
                             assertNotesClearance(safe)
+                            fun assertPortraitChromeExposure(imeBottom: Int, transitions: List<Boolean>) {
+                                lateinit var readerBefore: RectF
+                                lateinit var notesBefore: RectF
+                                lateinit var list: RecyclerView
+                                lateinit var chrome: NativeDocumentChrome
+                                var oldBottomPadding = 0
+                                var listBeforeHeight = 0
+                                var index = -1
+                                scenario.onActivity {
+                                    val page = nativeTestViews(route.view).filterIsInstance<NativeReaderPages>().single()
+                                    val pane = nativeTestViews(route.view).filterIsInstance<NativeReaderNotesPane>().single()
+                                    chrome = nativeTestViews(route.view).filterIsInstance<NativeDocumentChrome>().single()
+                                    list = nativeTestViews(pane).filterIsInstance<RecyclerView>().single()
+                                    index = fixture.reader.page
+                                    readerBefore = fullBounds(page)
+                                    notesBefore = fullBounds(pane)
+                                    listBeforeHeight = list.height
+                                    oldBottomPadding = ((route.view as ViewGroup).getChildAt(0)).paddingBottom
+                                    assertTrue("Fixture must reserve a real shown dock strip", oldBottomPadding > imeBottom)
+                                }
+                                val released = oldBottomPadding - imeBottom
+                                val before = notesLandmark(index, "Notes shown IME=$imeBottom")
+                                for (shown in transitions) {
+                                    scenario.onActivity { chrome.toggleFromDocumentTap(fixture.reader.documentId) }
+                                    val end = SystemClock.uptimeMillis() + 10_000
+                                    while (true) {
+                                        var settled = false
+                                        scenario.onActivity {
+                                            route.bind(true)
+                                            val page = nativeTestViews(route.view).filterIsInstance<NativeReaderPages>().single()
+                                            val pane = nativeTestViews(route.view).filterIsInstance<NativeReaderNotesPane>().single()
+                                            val column = (route.view as ViewGroup).getChildAt(0)
+                                            settled = (chrome.visibleOccupiedHeaderHeight > 0) == shown &&
+                                                (chrome.visibleOccupiedDockHeight > 0) == shown &&
+                                                listOf(route.view, column, page, pane, list).none { it.isLayoutRequested } &&
+                                                column.paddingBottom == if (shown) oldBottomPadding else imeBottom
+                                            if (!settled) return@onActivity
+                                            assertEquals("Hide/reveal must retain the reader pane", readerBefore, fullBounds(page))
+                                            val now = fullBounds(pane)
+                                            assertEquals("Notes must not move the reader split", notesBefore.top, now.top, 0f)
+                                            assertEquals("Notes, not the reader, receives the released strip",
+                                                notesBefore.height() + if (shown) 0f else released.toFloat(), now.height(), 0f)
+                                            assertEquals("Released space belongs to the actual scroll viewport",
+                                                listBeforeHeight + if (shown) 0 else released, list.height)
+                                            if (!shown) assertEquals("Hidden Notes end at the actual IME obstruction",
+                                                fullBounds(route.view).bottom - imeBottom, now.bottom, 0f)
+                                        }
+                                        if (settled) break
+                                        assertTrue("Chrome/Notes geometry did not settle", SystemClock.uptimeMillis() < end)
+                                        SystemClock.sleep(20)
+                                    }
+                                    assertEquals("Chrome must retain the committed document landmark with IME=$imeBottom",
+                                        before, notesLandmark(index, "Notes chrome=$shown IME=$imeBottom"))
+                                    if (!shown) scenario.onActivity {
+                                        it.verifyTestDisplay()
+                                        // Dispatch through the route at a point in the newly reclaimed
+                                        // strip. The real Notes RecyclerView must receive it; a hidden
+                                        // dock must not swallow input. CANCEL leaves note selection alone.
+                                        var received = false
+                                        val listener = object : RecyclerView.SimpleOnItemTouchListener() {
+                                            override fun onInterceptTouchEvent(rv: RecyclerView, event: MotionEvent): Boolean {
+                                                if (event.actionMasked == MotionEvent.ACTION_DOWN) received = true
+                                                return false
+                                            }
+                                        }
+                                        val rootBounds = fullBounds(route.view)
+                                        val listBounds = fullBounds(list)
+                                        val y = listBounds.bottom - minOf(released / 2f, listBounds.height() / 2f)
+                                        assertTrue("Probe must be in the released strip", y > notesBefore.bottom)
+                                        val down = SystemClock.uptimeMillis()
+                                        fun send(action: Int) {
+                                            val event = MotionEvent.obtain(down, down, action,
+                                                listBounds.centerX() - rootBounds.left, y - rootBounds.top, 0)
+                                            event.source = InputDevice.SOURCE_TOUCHSCREEN
+                                            try { route.view.dispatchTouchEvent(event) } finally { event.recycle() }
+                                        }
+                                        list.addOnItemTouchListener(listener)
+                                        try {
+                                            send(MotionEvent.ACTION_DOWN)
+                                            assertTrue("The hidden dock must not intercept reclaimed Notes input", received)
+                                        } finally {
+                                            try { send(MotionEvent.ACTION_CANCEL) }
+                                            finally { list.removeOnItemTouchListener(listener) }
+                                        }
+                                    }
+                                }
+                            }
+                            if (orientation == Configuration.ORIENTATION_PORTRAIT) {
+                                assertPortraitChromeExposure(0, listOf(false, true, false, true))
+                                assertNotesClearance(safe)
+                            }
                             scenario.onActivity { documentBounds = nativeTestBounds(requireNotNull(document)) }
                             fixture.act { it.setNotesVisible(false) }
                             val closedDeadline = SystemClock.uptimeMillis() + 10_000
@@ -270,6 +407,10 @@ class NativeNotesRouteLayoutTest {
                             }
                             applyInsets(safe, imeBottom)
                             assertNotesClearance(safe, imeBottom = imeBottom)
+                            if (orientation == Configuration.ORIENTATION_PORTRAIT) {
+                                assertPortraitChromeExposure(imeBottom, listOf(false, true))
+                                assertNotesClearance(safe, imeBottom = imeBottom)
+                            }
                             scenario.onActivity {
                                 existingFocus?.let { assertSame("IME insets retain the existing focus owner", it, route.view.findFocus()) }
                             }

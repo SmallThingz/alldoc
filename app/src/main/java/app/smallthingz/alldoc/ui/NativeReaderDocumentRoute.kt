@@ -286,6 +286,7 @@ internal class NativeReaderDocumentRoute(
     private var notesShown = false
     private var notesLeadingClearance = 0
     private var notesTrailingClearance = 0
+    private var notesExposedBottom = 0
     private var tabWorkbook: WorkbookInfo? = null
     private var sheetTabs: List<NativeDocumentSheet> = emptyList()
     private var notesMeasureKey: Any? = null
@@ -299,7 +300,6 @@ internal class NativeReaderDocumentRoute(
     private var safeRight = 0
     private var safeBottom = 0
     private var systemBottom = 0
-    private var visibleSystemBottom = 0
     private var imeBottom = 0
     private var hiddenReadingTop = 0
     private var cutoutBottom = 0
@@ -372,6 +372,10 @@ internal class NativeReaderDocumentRoute(
     )).apply { setSelectionDockBounds { bounds -> chrome.visibleDockBounds(bounds) } }
     private val worksheet = NativeWorksheetHost(activity).apply {
         visibleDockBounds = { bounds -> chrome.visibleDockBounds(bounds) }
+        acceptsUpperRunway = { localY ->
+            !searching && chrome.visibleOccupiedHeaderHeight == 0 && chrome.visibleOccupiedDockHeight == 0 &&
+                localY >= (safeTop - hiddenReadingTop).coerceAtLeast(0)
+        }
         onTap = { chrome.toggleFromDocumentTap(identity) }
         onScrollDirection = { }
         onCanvasMotion = { }
@@ -485,7 +489,8 @@ internal class NativeReaderDocumentRoute(
                 }
                 val landscape = activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
                 val orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-                val size = if (landscape) (width * .4f).toInt() else notesFloor.coerceAtLeast(dp(48)).coerceAtMost(notesHeightLimit(height))
+                val size = if (landscape) (width * .4f).toInt() else
+                    notesFloor.coerceAtLeast(dp(48)).coerceAtMost(notesHeightLimit(height)) + notesExposedBottom
                 val current = notes.layoutParams as LinearLayout.LayoutParams
                 if (content.orientation != orientation || (if (landscape) current.width else current.height) != size) {
                     content.orientation = orientation
@@ -504,13 +509,12 @@ internal class NativeReaderDocumentRoute(
             val stableTop = insets.getInsetsIgnoringVisibility(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()).top
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val visibleBottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
             val bottom = maxOf(safe.bottom, ime)
             if (safeLeft != safe.left || safeTop != safe.top || safeRight != safe.right || safeBottom != bottom ||
                 systemBottom != safe.bottom || imeBottom != ime || hiddenReadingTop != hiddenTop ||
-                cutoutBottom != cutout.bottom || presentationSafeTop != stableTop || visibleSystemBottom != visibleBottom) {
+                cutoutBottom != cutout.bottom || presentationSafeTop != stableTop) {
                 safeLeft = safe.left; safeTop = safe.top; safeRight = safe.right; safeBottom = bottom
-                systemBottom = safe.bottom; imeBottom = ime; visibleSystemBottom = visibleBottom
+                systemBottom = safe.bottom; imeBottom = ime
                 hiddenReadingTop = hiddenTop; cutoutBottom = cutout.bottom; presentationSafeTop = stableTop
                 root.post { render() }
             }
@@ -662,23 +666,38 @@ internal class NativeReaderDocumentRoute(
         return maxOf(dp(48), (available * .35f).toInt()).coerceAtMost(available)
     }
 
-    private fun updateNotesRunway(showNotes: Boolean, landscape: Boolean, topClearance: Int, bottomClearance: Int) {
-        // Portrait Notes owns the bottom of the reading column, above the overlaid dock/IME.
-        // A landscape sidebar keeps the full column height and reserves its own chrome edges.
-        val columnBottom = if (showNotes && !landscape) bottomClearance else 0
+    private fun updateNotesRunway(showNotes: Boolean, landscape: Boolean, topClearance: Int,
+        bottomClearance: Int, exposedBottomClearance: Int) {
+        // The stable Notes body and reader split do not depend on chrome visibility.
+        // Reclaim the hidden dock strip into Notes, compensating its height in the same
+        // traversal as column padding. Never redistribute this strip to the weighted reader.
+        val exposure = readerNotesExposure(showNotes && !landscape, bottomClearance, exposedBottomClearance)
+        val columnBottom = exposure.columnBottom
+        val oldExposure = notesExposedBottom
+        notesExposedBottom = exposure.extraHeight
+        if (oldExposure != notesExposedBottom && !landscape) {
+            val params = notes.layoutParams as LinearLayout.LayoutParams
+            if (params.height >= 0) {
+                params.height = (params.height - oldExposure).coerceAtLeast(0) + notesExposedBottom
+                notes.layoutParams = params
+            }
+        }
         val left = if (showNotes && !landscape) safeLeft else 0
         val top = if (showNotes && landscape) topClearance else 0
         val right = if (showNotes) safeRight else 0
         val bottom = if (showNotes && landscape) bottomClearance else 0
-        if (notesLeadingClearance != topClearance || notesTrailingClearance != bottomClearance ||
-            content.paddingBottom != columnBottom || notes.paddingLeft != left || notes.paddingTop != top ||
-            notes.paddingRight != right || notes.paddingBottom != bottom) {
+        val fitChanged = notesLeadingClearance != topClearance || notesTrailingClearance != bottomClearance ||
+            notes.paddingLeft != left || notes.paddingTop != top ||
+            notes.paddingRight != right || notes.paddingBottom != bottom
+        if (fitChanged || content.paddingBottom != columnBottom) {
             notesLeadingClearance = topClearance
             notesTrailingClearance = bottomClearance
             content.setPadding(0, 0, 0, columnBottom)
             notes.setPadding(left, top, right, bottom)
-            notesFloor = 0
-            notesMeasureKey = null
+            if (fitChanged) {
+                notesFloor = 0
+                notesMeasureKey = null
+            }
         }
     }
 
@@ -692,7 +711,7 @@ internal class NativeReaderDocumentRoute(
         val measured = notes.desiredHeight(width, maxHeight).coerceIn(0, maxHeight)
         notesFloor = maxOf(notesFloor, measured)
         val params = notes.layoutParams as LinearLayout.LayoutParams
-        val target = notesFloor.coerceAtLeast(dp(48)).coerceAtMost(maxHeight)
+        val target = notesFloor.coerceAtLeast(dp(48)).coerceAtMost(maxHeight) + notesExposedBottom
         if (params.height != target) { params.height = target; notes.layoutParams = params }
     }
 
@@ -877,12 +896,20 @@ internal class NativeReaderDocumentRoute(
         val landscape = activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         if (showNotes != notesShown) { notesShown = showNotes; notesFloor = 0; notesMeasureKey = null }
         notes.visibility = if (showNotes) View.VISIBLE else View.GONE
-        val notesSafeTop = if (chosen === pages && model.horizontalPages) presentationSafeTop else safeTop
-        updateNotesRunway(showNotes, landscape, notesSafeTop + leading, safeBottom + normalTrailing)
-        // The portrait reader ends above Notes, whose column already clears the dock and IME.
         val chromeHidden = !searching && chrome.visibleOccupiedHeaderHeight == 0 && chrome.visibleOccupiedDockHeight == 0
+        // Stable fitting clearances survive status-bar visibility changes. Actual physical
+        // obstructions still bound the newly exposed Notes pixels and worksheet paint.
+        val physicalBottom = maxOf(cutoutBottom, imeBottom)
+        updateNotesRunway(showNotes, landscape, presentationSafeTop + leading, safeBottom + normalTrailing,
+            if (chromeHidden) physicalBottom else safeBottom + normalTrailing)
+        // The portrait reader ends above Notes, which owns the reclaimed bottom strip.
         // Transient status bars can overlay reading content. A visible window caption still occupies its strip.
-        val readingTop = if (chromeHidden) hiddenReadingTop else safeTop + leading
+        val readingTop = when {
+            showNotes && !landscape && chosen === pages && !model.horizontalPages && !searching ->
+                presentationSafeTop + leading
+            chromeHidden -> hiddenReadingTop
+            else -> safeTop + leading
+        }
         val documentBottomInset = when {
             showNotes && !landscape -> 0
             chromeHidden -> maxOf(cutoutBottom, imeBottom)
@@ -919,12 +946,14 @@ internal class NativeReaderDocumentRoute(
                 (it.leadingInset != readingTop || it.trailingInset != pageBottomInset) } == true) {
             pages.preserveTerminalPageForNotesResize(id)
         }
-        // The grid can draw behind transient system bars. Its selection controls
-        // still use the safe overlay rectangle below.
-        worksheet.setContentRunway(documentOverlayInsets.left, if (chromeHidden) readingTop else documentOverlayInsets.top,
-            documentOverlayInsets.right, if (chromeHidden) documentBottomInset else documentOverlayInsets.bottom,
-            paintBottom = if (chosen === worksheet && !searching && !(showNotes && !landscape) &&
-                chrome.visibleOccupiedDockHeight > 0) maxOf(visibleSystemBottom, cutoutBottom, imeBottom) else null)
+        // The upper strip exposes live sheet paper and canvas gestures. Keep headings,
+        // first/frozen cells and the safe camera below the header in both states.
+        // The lower paint extension retains the terminal rows above the frozen control.
+        // The measured selection row takes the same stable top clearance.
+        val worksheetBottom = if (showNotes && !landscape) 0 else safeBottom + normalTrailing
+        worksheet.setContentRunway(safeLeft, hiddenReadingTop, safeRight, worksheetBottom,
+            paintBottom = if (showNotes && !landscape) null else physicalBottom,
+            controlsTop = presentationSafeTop + leading)
         val chromePalette = traceReaderUi("AllDoc.route.palette") {
             NativeReaderTheme.palette(activity, model.appAppearance)
         }

@@ -153,7 +153,11 @@ internal class NativeWorksheetView(
     private val rowLabels = Array(rowLabelNumbers.size) { "" }
     private val target = RectF()
     private var headerWidth = 0f
-    private var headerHeight = 0f
+    internal var headingHeight = 0f
+        private set
+    private var leadingRunway = 0
+    private var laidOutLeadingRunway = 0
+    private val headerHeight get() = leadingRunway + headingHeight
     private var labelHeight = 0f
     private var baselineOffset = 0f
     private var selectionGutter = false
@@ -161,6 +165,7 @@ internal class NativeWorksheetView(
     private var laidOutPaintExtension = 0
     private var extendedSelectionToReveal: SheetCellRange? = null
     internal var acceptsExtendedPoint: (Float, Float) -> Boolean = { _, _ -> false }
+    internal var acceptsUpperRunway: (Float) -> Boolean = { false }
     private val handleRadius get() = 7f * density
     private fun bodyExtent(size: Int, heading: Float): Float {
         val available = (size - heading).coerceAtLeast(0f)
@@ -398,7 +403,7 @@ internal class NativeWorksheetView(
         baselineOffset = -(metrics.ascent + metrics.descent) / 2f
         val headings = geometry?.sheet?.showHeadings != false
         headerWidth = if (!headings) 0f else max(44f * density, textWidth((geometry?.sheet?.rowCount ?: 999).toString()) + 16f * density)
-        headerHeight = if (!headings) 0f else max(28f * density, labelHeight + 8f * density)
+        headingHeight = if (!headings) 0f else max(28f * density, labelHeight + 8f * density)
         actions?.layout?.invoke(headerWidth, headerHeight)
         val next = bodySize
         val callback = actions?.viewport
@@ -412,6 +417,7 @@ internal class NativeWorksheetView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         laidOutPaintExtension = paintExtension
+        laidOutLeadingRunway = leadingRunway
         cancelMotion(cancelTaps = true)
         updateMetrics()
         requestRaster()
@@ -423,8 +429,17 @@ internal class NativeWorksheetView(
         forceLayout()
     }
 
-    private fun acceptsCanvasPoint(x: Float, y: Float): Boolean =
-        paintExtension == 0 || y < safeHeight || acceptsExtendedPoint(x, y)
+    internal fun setLeadingRunway(pixels: Int): Boolean {
+        if (leadingRunway == pixels) return false
+        leadingRunway = pixels
+        forceLayout()
+        return true
+    }
+
+    private fun acceptsCanvasPoint(x: Float, y: Float): Boolean = when {
+        y < leadingRunway && leadingRunway > 0 -> y >= 0f && acceptsUpperRunway(y)
+        else -> paintExtension == 0 || y < safeHeight || acceptsExtendedPoint(x, y)
+    }
 
     private fun requestSelectionLayout() {
         if (selectionGutter != (selection != null)) requestLayout()
@@ -432,8 +447,9 @@ internal class NativeWorksheetView(
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        if (laidOutPaintExtension != paintExtension) {
+        if (laidOutPaintExtension != paintExtension || laidOutLeadingRunway != leadingRunway) {
             laidOutPaintExtension = paintExtension
+            laidOutLeadingRunway = leadingRunway
             cancelMotion(cancelTaps = true)
             updateMetrics()
             invalidate()
@@ -1262,7 +1278,7 @@ internal class NativeWorksheetView(
             val sheet = geometry
             val current = frame
             val drawPanes = if (sheet != null && (current != null ||
-                (headerWidth > 0f && headerHeight > 0f) || selection?.sheet == sheet.sheet.index)) panes(includePaintExtension = true)
+                (headerWidth > 0f && headingHeight > 0f) || selection?.sheet == sheet.sheet.index)) panes(includePaintExtension = true)
                 else emptyList()
             traceReaderStage("AllDoc.sheet.drawBody") {
                 if (current != null) for (pane in drawPanes) {
@@ -1278,10 +1294,11 @@ internal class NativeWorksheetView(
             }
             if (sheet == null) return
             traceReaderStage("AllDoc.sheet.drawHeaders") {
-                if (headerWidth > 0f && headerHeight > 0f) {
+                if (headerWidth > 0f && headingHeight > 0f) {
+                    val headingTop = leadingRunway.toFloat()
                     paint.color = style.header
-                    canvas.drawRect(0f, 0f, headerWidth + bodyWidth, headerHeight, paint)
-                    canvas.drawRect(0f, 0f, headerWidth, headerHeight + paintBodyHeight, paint)
+                    canvas.drawRect(0f, headingTop, headerWidth + bodyWidth, headerHeight, paint)
+                    canvas.drawRect(0f, headingTop, headerWidth, headerHeight + paintBodyHeight, paint)
                     paint.color = style.outline
                     paint.strokeWidth = 1f
                     // Keep the first projected header without draw-time sets or boxed keys.
@@ -1296,7 +1313,7 @@ internal class NativeWorksheetView(
                         val columnClip = canvas.save()
                         val clipLeft = headerWidth + (pane.left * pixelScale).toFloat()
                         val clipRight = headerWidth + (pane.right * pixelScale).toFloat()
-                        canvas.clipRect(clipLeft, 0f, clipRight, headerHeight)
+                        canvas.clipRect(clipLeft, headingTop, clipRight, headerHeight)
                         var column = sheet.columnAt(pane.x + pane.left)
                         while (column < sheet.sheet.columnCount) {
                             val start = sheet.columnEdge(column); val end = sheet.columnEdge(column + 1)
@@ -1306,9 +1323,9 @@ internal class NativeWorksheetView(
                             if (right - x >= 12f * density) {
                                 val label = worksheetColumn(column)
                                 if (right - x >= textWidth(label) + 6f * density)
-                                    canvas.drawText(label, (x + right) / 2f, headerHeight / 2f + baselineOffset, textPaint)
+                                    canvas.drawText(label, (x + right) / 2f, headingTop + headingHeight / 2f + baselineOffset, textPaint)
                             }
-                            canvas.drawLine(right, 0f, right, headerHeight, paint)
+                            canvas.drawLine(right, headingTop, right, headerHeight, paint)
                             column = worksheetHeaderNext(column, start, end, 12f * density / pixelScale.toDouble(), sheet::columnAt)
                         }
                         canvas.restoreToCount(columnClip)
@@ -1346,11 +1363,11 @@ internal class NativeWorksheetView(
                         }
                         canvas.restoreToCount(rowClip)
                     }
-                    canvas.drawLine(headerWidth, 0f, headerWidth, headerHeight + paintBodyHeight, paint)
+                    canvas.drawLine(headerWidth, headingTop, headerWidth, headerHeight + paintBodyHeight, paint)
                     canvas.drawLine(0f, headerHeight, headerWidth + bodyWidth, headerHeight, paint)
                     // Apply the app grain once to the complete headers, including ink and rules.
                     // The strips meet at the bottom of the shared corner.
-                    foregroundBounds.set(0f, 0f, headerWidth + bodyWidth, headerHeight)
+                    foregroundBounds.set(0f, headingTop, headerWidth + bodyWidth, headerHeight)
                     foregroundGrain.draw(canvas, this, foregroundBounds, 0f, style.header)
                     foregroundBounds.set(0f, headerHeight, headerWidth, headerHeight + paintBodyHeight)
                     foregroundGrain.draw(canvas, this, foregroundBounds, 0f, style.header)

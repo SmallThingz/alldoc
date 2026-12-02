@@ -50,10 +50,12 @@ internal class NativeWorksheetHost(context: Context) : FrameLayout(context) {
     var onRevealControls: () -> Boolean = { false }
     var onCanvasMotion: () -> Unit = {}
     var visibleDockBounds: (Rect) -> Boolean = { false }
+    var acceptsUpperRunway: (Float) -> Boolean = { false }
     var selectionInsets = ReaderSelectionToolbarInsets()
         set(value) { field = value; updateInsets() }
     private var contentRunway = ReaderSelectionToolbarInsets()
     private var paintBottomInset: Int? = null
+    private var controlsTopInset = 0
     private val paintOrigin = Point()
     private val paintVisible = Rect()
     private val paintObstruction = Rect()
@@ -193,6 +195,7 @@ internal class NativeWorksheetHost(context: Context) : FrameLayout(context) {
         column.addView(freeze, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT))
         addView(column, LayoutParams(-1, -1))
         worksheet.acceptsExtendedPoint = ::acceptsExtendedPoint
+        worksheet.acceptsUpperRunway = { y -> acceptsUpperRunway(y) }
         controls.addView(label); controls.addView(copy); controls.addView(text); controls.addView(clear)
         selectionOverlay.addView(controls, LinearLayout.LayoutParams(-1, -2))
         selectionOverlay.addView(selectedTextScroll, LinearLayout.LayoutParams(-1, -2))
@@ -214,12 +217,15 @@ internal class NativeWorksheetHost(context: Context) : FrameLayout(context) {
         return !visibleDockBounds(paintObstruction) || !paintObstruction.contains(globalX, globalY)
     }
 
-    fun setContentRunway(left: Int, top: Int, right: Int, bottom: Int, paintBottom: Int? = null) {
+    fun setContentRunway(left: Int, top: Int, right: Int, bottom: Int, paintBottom: Int? = null,
+        controlsTop: Int = top) {
         val next = ReaderSelectionToolbarInsets(left.coerceAtLeast(0), top.coerceAtLeast(0),
             right.coerceAtLeast(0), bottom.coerceAtLeast(0))
-        if (contentRunway == next && paintBottomInset == paintBottom) return
+        val nextControlsTop = controlsTop.coerceAtLeast(next.top)
+        if (contentRunway == next && paintBottomInset == paintBottom && controlsTopInset == nextControlsTop) return
         contentRunway = next
         paintBottomInset = paintBottom
+        controlsTopInset = nextControlsTop
         requestLayout()
     }
 
@@ -241,10 +247,20 @@ internal class NativeWorksheetHost(context: Context) : FrameLayout(context) {
             freeze.measure(width, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
             freeze.measuredHeight
         }
-        val minimumHeight = ceil(worksheet.headerSize.y.toDouble()).toInt() + 1 + freezeHeight
+        val heading = ceil(worksheet.headingHeight.toDouble()).toInt()
+        val minimumHeight = heading + 1 + freezeHeight
         val vertical = budget(heightMeasureSpec, paddingTop + paddingBottom, minimumHeight)
         val top = contentRunway.top.coerceAtMost(vertical)
-        val bottom = contentRunway.bottom.coerceAtMost(vertical - top)
+        val physicalBottom = (paintBottomInset ?: 0).coerceIn(0, vertical - top)
+        val leading = (controlsTopInset - top).coerceIn(0, vertical - top - physicalBottom)
+        val bottom = contentRunway.bottom.coerceAtMost(vertical - top - leading)
+        // Keep the camera below the header in both states. When there are no selection
+        // controls, the exposed sheet paper above the camera belongs to the live grid.
+        val controlsLeading = if (overlayScroll.isGone) 0 else leading
+        if (worksheet.setLeadingRunway(leading - controlsLeading)) column.forceLayout()
+        (overlayScroll.layoutParams as LinearLayout.LayoutParams).apply {
+            if (topMargin != controlsLeading) { topMargin = controlsLeading; column.forceLayout() }
+        }
         val paintExtension = paintBottomInset?.let { (bottom - it).coerceAtLeast(0) } ?: 0
         val overlap = if (paintExtension > 0) paintExtension + freezeHeight else 0
         worksheet.setPaintExtension(overlap)
@@ -259,7 +275,7 @@ internal class NativeWorksheetHost(context: Context) : FrameLayout(context) {
         }
         selectionHeightLimit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) Int.MAX_VALUE else {
             val bodyBudget = (MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom - top - bottom -
-                ceil(worksheet.headerSize.y.toDouble()).toInt() - freezeHeight).coerceAtLeast(0)
+                leading - heading - freezeHeight).coerceAtLeast(0)
             // Keep a useful body when possible. In a smaller viewport retain positive body
             // space and scroll the same full-size native controls instead of shrinking them.
             val toolbarMinimum = dp(48) + selectionOverlay.paddingTop + selectionOverlay.paddingBottom

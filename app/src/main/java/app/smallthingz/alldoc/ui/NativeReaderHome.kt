@@ -1568,13 +1568,24 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
 
     private fun finishRecentDraftsAccessibilityFocus() {
         val window = recentDraftsAccessibilityWindow ?: return
-        recentDraftsAccessibilityWindow = null
+        // Descendant events cancel a pending move; the root check also covers focus outside Home.
         if (!allowed() || !isAttachedToWindow || !hasWindowFocus() || windowToken != window ||
             tab != 0 || tabMotion != null || inlineRecentHeading || !state.hasMarkdownDrafts ||
-            isLayoutRequested || recentView.isLayoutRequested || recentView.hasPendingAdapterUpdates()) return
-        val action = visibleRecentDraftsAction(listDraftsAction()) ?: return
-        // Descendant events cancel a pending move; the root check also covers focus outside Home.
-        if (action.windowToken != window || action.isLayoutRequested || rootView.hasHomeAccessibilityFocus(includeVirtual = true)) return
+            rootView.hasHomeAccessibilityFocus(includeVirtual = true)) {
+            cancelRecentDraftsAccessibilityFocus()
+            return
+        }
+        // A publication can request another layout after this handoff was posted.
+        // Keep the original owner until that layout completes; never poll or scroll.
+        if (isLayoutRequested || recentView.isLayoutRequested || recentView.isComputingLayout ||
+            recentView.hasPendingAdapterUpdates()) return
+        val action = listDraftsAction()
+        if (action?.isLayoutRequested == true) return
+        if (action == null || action.windowToken != window || visibleRecentDraftsAction(action) == null) {
+            cancelRecentDraftsAccessibilityFocus()
+            return
+        }
+        recentDraftsAccessibilityWindow = null
         action.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
     }
 

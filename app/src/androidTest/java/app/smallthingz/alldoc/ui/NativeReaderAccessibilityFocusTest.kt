@@ -4,6 +4,7 @@ import android.app.UiAutomation
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
@@ -86,10 +87,70 @@ class NativeReaderAccessibilityFocusTest {
             val items = onMain(scenario) { recent.committedItems.map { it.key } }
             val adapter = onMain(scenario) { recent.adapter }
             focus.acquire(onMain(scenario) { target(inline) })
-            // The same Drafts action moves directly to its list node, with no Settings detour.
-            focus.expectOnlyFocusEvent(onMain(scenario) { target(inline) }) {
-                scenario.onActivity { resize(360) }
-                awaitMain(scenario) { settled(360) && !inline.isShown && listAction().isShown && listAction().isEnabled }
+            // One more layout is requested after the handoff is posted. The same Drafts
+            // owner must survive that geometry-only deferral, with no Settings detour.
+            var requestedAnotherLayout = false
+            var completedLayouts = 0
+            var publicationLayout = -1
+            var observationLayout = -1
+            var observedQueueBoundary = false
+            var pendingAtObservation = false
+            var listFocusedAtObservation = false
+            var listMountedAtObservation = false
+            var observationPosted = false
+            var publicationPosted = false
+            val mainQueue = Handler(Looper.getMainLooper())
+            // Queue this behind Home.onLayout's handoff, BEFORE the publication
+            // requests a traversal. A traversal that overtakes it invalidates the test.
+            val handoffObservation = Runnable {
+                observationLayout = completedLayouts
+                pendingAtObservation = home.isLayoutRequested
+                val action = manager.findViewByPosition(0)?.findViewWithTag<View>("document-primary-action")
+                listMountedAtObservation = action != null
+                listFocusedAtObservation = action?.isAccessibilityFocused == true
+                observedQueueBoundary = true
+            }
+            val geometryPublication = Runnable {
+                publicationLayout = completedLayouts
+                home.requestLayout()
+                requestedAnotherLayout = true
+            }
+            val geometryLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                completedLayouts++
+                if (!requestedAnotherLayout) {
+                    // A same-traversal second pass reposts Home's handoff too.
+                    // Keep this observation behind the latest handoff, not its removed predecessor.
+                    mainQueue.removeCallbacks(handoffObservation)
+                    mainQueue.removeCallbacks(geometryPublication)
+                    observationPosted = mainQueue.post(handoffObservation)
+                    publicationPosted = mainQueue.postAtFrontOfQueue(geometryPublication)
+                }
+            }
+            try {
+                focus.expectOnlyFocusEvent(onMain(scenario) { target(inline) }) {
+                    scenario.onActivity {
+                        home.addOnLayoutChangeListener(geometryLayoutListener)
+                        resize(360)
+                    }
+                    awaitMain(scenario) { observedQueueBoundary }
+                    onMain(scenario) {
+                        assertTrue("Both owned queue observations must be posted", observationPosted && publicationPosted)
+                        assertTrue("Geometry publication must precede the handoff observation", requestedAnotherLayout)
+                        assertEquals("A traversal overtook the handoff; transient deferral was not exercised",
+                            publicationLayout, observationLayout)
+                        assertTrue("The queued handoff must encounter pending geometry", pendingAtObservation)
+                        assertTrue("The replacement Drafts action must be mounted", listMountedAtObservation)
+                        assertFalse("Drafts must not take focus before geometry settles", listFocusedAtObservation)
+                    }
+                    awaitMain(scenario) { settled(360) && !inline.isShown && listAction().isShown && listAction().isEnabled }
+                }
+            } finally {
+                scenario.onActivity {
+                    // Retire the producer before its callbacks, including failure before first layout.
+                    home.removeOnLayoutChangeListener(geometryLayoutListener)
+                    mainQueue.removeCallbacks(geometryPublication)
+                    mainQueue.removeCallbacks(handoffObservation)
+                }
             }
             focus.assertFocused(onMain(scenario) { target(listAction()) })
             onMain(scenario) {

@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.text.Layout
 import android.os.Bundle
+import android.os.IBinder
 import android.os.Parcel
 import android.os.Parcelable
 import android.text.format.DateUtils
@@ -17,6 +18,7 @@ import android.view.ViewGroup
 import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -118,11 +120,15 @@ internal data class NativeReaderHomeState(
     val colors: NativeHomeColors,
 )
 
-private fun View.hasHomeAccessibilityFocus(): Boolean {
+private fun View.hasHomeAccessibilityFocus(includeVirtual: Boolean = false): Boolean {
     if (isAccessibilityFocused) return true
+    if (includeVirtual) accessibilityNodeProvider?.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)?.let {
+        it.recycle()
+        return true
+    }
     if (this is ViewGroup) {
         for (index in 0 until childCount) {
-            if (getChildAt(index).hasHomeAccessibilityFocus()) return true
+            if (getChildAt(index).hasHomeAccessibilityFocus(includeVirtual)) return true
         }
     }
     return false
@@ -453,7 +459,10 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
     private var stackedHeader = false
     private var shortHeight = false
     private var inlineRecentHeading = false
-    private var recentHeadingFocusRestore = 0
+    private var restoreRecentHeadingKeyboardFocus = false
+    private val recentHeadingVisibleBounds = Rect()
+    private var recentDraftsAccessibilityWindow: IBinder? = null
+    private val restoreRecentDraftsAccessibilityFocus = Runnable { finishRecentDraftsAccessibilityFocus() }
     private var recentHeadingReflowPending = false
     private var recentHeadingReflowPosted = false
     private val recentHeadingReflow = Runnable {
@@ -863,6 +872,8 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
     }
 
     override fun requestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED)
+            cancelRecentDraftsAccessibilityFocus()
         val cleared = event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED
         val sent = super.requestSendAccessibilityEvent(child, event)
         if (cleared) {
@@ -1142,6 +1153,7 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
     }
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         if (!hasWindowFocus) {
+            cancelRecentDraftsAccessibilityFocus()
             upperChromeViewport.retireInput()
             retireAutomaticFolderAnchor()
             clearRefreshKey()
@@ -1174,6 +1186,7 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
     }
 
     private fun animateTab(next: Int) {
+        cancelRecentDraftsAccessibilityFocus()
         motionGeneration++
         tabMotion?.cancel()
         tabMotion = null
@@ -1270,7 +1283,9 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
 
     fun render(value: NativeReaderHomeState) {
         if (retired) return
-        if (!value.active || !inputAllowed()) upperChromeViewport.retireInput()
+        val admitsInput = value.active && inputAllowed()
+        if (!admitsInput || !value.hasMarkdownDrafts) cancelRecentDraftsAccessibilityFocus()
+        if (!admitsInput) upperChromeViewport.retireInput()
         // Cover and count publications can arrive together in one route bind. A local
         // render of the same state still applies pending presentation changes.
         if (::state.isInitialized && value !== state && tabMotion == null && pendingFolderAnchor == null &&
@@ -1506,6 +1521,7 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
         reconciliationPending = false
         removeCallbacks(recentHeadingReflow)
         recentHeadingReflowPosted = false
+        cancelRecentDraftsAccessibilityFocus()
     }
 
     private fun compactHomeHeader(): Boolean =
@@ -1537,6 +1553,30 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
 
     private fun listDraftsAction(): View? = recentView.findViewHolderForAdapterPosition(0)?.itemView
         ?.takeIf { it.tag == "markdown-drafts" }?.findViewWithTag("document-primary-action")
+
+    private fun visibleRecentDraftsAction(action: View?): View? = action?.takeIf {
+        it.isShown && it.isEnabled && it.width > 0 && it.height > 0 &&
+            it.getGlobalVisibleRect(recentHeadingVisibleBounds) &&
+            recentHeadingVisibleBounds.width() >= it.width && recentHeadingVisibleBounds.height() >= it.height
+    }
+
+    private fun cancelRecentDraftsAccessibilityFocus() {
+        if (recentDraftsAccessibilityWindow == null) return
+        recentDraftsAccessibilityWindow = null
+        removeCallbacks(restoreRecentDraftsAccessibilityFocus)
+    }
+
+    private fun finishRecentDraftsAccessibilityFocus() {
+        val window = recentDraftsAccessibilityWindow ?: return
+        recentDraftsAccessibilityWindow = null
+        if (!allowed() || !isAttachedToWindow || !hasWindowFocus() || windowToken != window ||
+            tab != 0 || tabMotion != null || inlineRecentHeading || !state.hasMarkdownDrafts ||
+            isLayoutRequested || recentView.isLayoutRequested || recentView.hasPendingAdapterUpdates()) return
+        val action = visibleRecentDraftsAction(listDraftsAction()) ?: return
+        // Descendant events cancel a pending move; the root check also covers focus outside Home.
+        if (action.windowToken != window || action.isLayoutRequested || rootView.hasHomeAccessibilityFocus(includeVirtual = true)) return
+        action.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+    }
 
     private fun bindInlineRecentDrafts(enabled: Boolean) {
         val palette = controlStyle?.palette ?: initialPalette
@@ -1580,13 +1620,14 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
         inlineRecentDrafts.cancelInput()
         val outgoing = if (inlineRecentHeading) inlineRecentDrafts else listDraftsAction()
         val keyboardFocus = outgoing?.hasFocus() == true
-        val accessibilityFocus = outgoing?.isAccessibilityFocused == true
-        // Park only focus owned by the changing action; other focus stays untouched.
+        cancelRecentDraftsAccessibilityFocus()
+        // List focus already defers a move into the header. Only a disappearing
+        // inline action can hand service focus directly to the same Drafts row.
+        if (inlineRecentHeading && !combined && drafts && tab == 0 && tabMotion == null &&
+            allowed() && hasWindowFocus() && inlineRecentDrafts.isAccessibilityFocused)
+            recentDraftsAccessibilityWindow = windowToken
+        // Keep keyboard focus on a visible control while its original target moves.
         if (keyboardFocus) settings.requestFocus()
-        if (accessibilityFocus) {
-            outgoing?.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS, null)
-            settings.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
-        }
         val committed = recentView.committedItems
         val sameMembers = committed.size == displayedRecent.size &&
             committed.indices.all { committed[it].key == displayedRecent[it].key }
@@ -1595,8 +1636,7 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
         inlineRecentTitle.visibility = if (combined) View.VISIBLE else View.GONE
         inlineRecentDrafts.visibility = if (showDrafts) View.VISIBLE else View.GONE
         bindInlineRecentDrafts(showDrafts && allowed() && tab == 0 && tabMotion == null)
-        if (keyboardFocus || accessibilityFocus)
-            recentHeadingFocusRestore = (if (keyboardFocus) 1 else 0) or (if (accessibilityFocus) 2 else 0)
+        if (keyboardFocus) restoreRecentHeadingKeyboardFocus = true
         return true
     }
 
@@ -1625,20 +1665,16 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
             // Recheck the current owner and idle gates outside that completing layout.
             recentHeadingReflowPosted = post(recentHeadingReflow)
         }
-        val restore = recentHeadingFocusRestore
-        recentHeadingFocusRestore = 0
-        if (restore == 0 || !allowed() || !hasWindowFocus() || tab != 0 || tabMotion != null) return
-        val action = if (inlineRecentHeading) inlineRecentDrafts else listDraftsAction()
-        val visible = android.graphics.Rect()
-        val target = action?.takeIf { it.isShown && it.isEnabled && it.width > 0 && it.height > 0 &&
-            it.getGlobalVisibleRect(visible) && visible.width() >= it.width && visible.height() >= it.height } ?: settings
-        // Settings is the logical successor in either direction. An offscreen list action
-        // keeps that visible fallback rather than scrolling away from the document anchor.
-        if ((restore and 1) != 0 && settings.hasFocus()) target.requestFocus()
-        if ((restore and 2) != 0 && settings.isAccessibilityFocused && target !== settings) {
-            settings.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS, null)
-            target.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+        if (recentDraftsAccessibilityWindow != null) {
+            removeCallbacks(restoreRecentDraftsAccessibilityFocus)
+            if (!post(restoreRecentDraftsAccessibilityFocus)) recentDraftsAccessibilityWindow = null
         }
+        val restoreKeyboard = restoreRecentHeadingKeyboardFocus
+        restoreRecentHeadingKeyboardFocus = false
+        if (!restoreKeyboard || !allowed() || !hasWindowFocus() || tab != 0 || tabMotion != null || !settings.hasFocus()) return
+        val action = if (inlineRecentHeading) inlineRecentDrafts else listDraftsAction()
+        // An offscreen action keeps the keyboard fallback without moving the list anchor.
+        (visibleRecentDraftsAction(action) ?: settings).requestFocus()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -2908,6 +2944,7 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
     }
 
     fun restoreHomeState(saved: Bundle) {
+        cancelRecentDraftsAccessibilityFocus()
         retireLibraryBrowse()
         clearFolderKeyboardFocus()
         clearRefreshKey()

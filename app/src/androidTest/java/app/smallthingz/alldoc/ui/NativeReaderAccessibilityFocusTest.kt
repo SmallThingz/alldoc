@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.core.view.doOnNextLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -85,8 +86,8 @@ class NativeReaderAccessibilityFocusTest {
             val items = onMain(scenario) { recent.committedItems.map { it.key } }
             val adapter = onMain(scenario) { recent.adapter }
             focus.acquire(onMain(scenario) { target(inline) })
-            // The same Drafts action moves out of the header; the service must observe its new node.
-            focus.expectFocusEvent(onMain(scenario) { target(inline) }) {
+            // The same Drafts action moves directly to its list node, with no Settings detour.
+            focus.expectOnlyFocusEvent(onMain(scenario) { target(inline) }) {
                 scenario.onActivity { resize(360) }
                 awaitMain(scenario) { settled(360) && !inline.isShown && listAction().isShown && listAction().isEnabled }
             }
@@ -111,6 +112,21 @@ class NativeReaderAccessibilityFocusTest {
             // A later outgoing action that does NOT own accessibility focus cannot park/restore it.
             focus.expectNoFocusEvent {
                 scenario.onActivity { resize(360) }
+                awaitMain(scenario) { settled(360) && !inline.isShown && listAction().isShown }
+            }
+            focus.assertFocused(onMain(scenario) { target(settings) })
+            scenario.onActivity { resize(900) }
+            awaitMain(scenario) { settled(900) && inline.isShown && inline.isEnabled }
+            focus.acquire(onMain(scenario) { target(inline) })
+            focus.expectOnlyFocusEvent(onMain(scenario) { target(settings) }) {
+                scenario.onActivity {
+                    // Claim a new focus owner after layout and before the posted Drafts handoff.
+                    home.doOnNextLayout {
+                        if (!settings.isAccessibilityFocused)
+                            check(settings.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null))
+                    }
+                    resize(360)
+                }
                 awaitMain(scenario) { settled(360) && !inline.isShown && listAction().isShown }
             }
             focus.assertFocused(onMain(scenario) { target(settings) })
@@ -292,6 +308,22 @@ class NativeReaderAccessibilityFocusTest {
             }, 5_000)
             try { assertEquals(owner.window, event.windowId); assertEquals(owner.pkg, event.packageName.toString()) }
             finally { event.recycle() }
+        }
+        fun expectOnlyFocusEvent(target: Target, command: () -> Unit) {
+            val matches = mutableListOf<Boolean>()
+            try {
+                automation.executeAndWaitForEvent(Runnable { command() }, { event ->
+                    if (event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED &&
+                        event.windowId == owner.window && event.packageName?.toString() == owner.pkg) {
+                        val matchesTarget = event.source?.let { source ->
+                            try { sameLabel(source, target) } finally { source.recycle() }
+                        } == true
+                        matches += matchesTarget
+                    }
+                    false // Observe the entire interval so an intermediate or later focus event fails.
+                }, 400).recycle()
+            } catch (_: TimeoutException) { /* The filter consumes the full observation interval. */ }
+            assertEquals("Expected one focus event for the intended target and no other focus events", listOf(true), matches)
         }
         fun expectNoFocusEvent(command: () -> Unit) {
             try {

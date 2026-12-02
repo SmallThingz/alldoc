@@ -493,25 +493,61 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
     private val accessibilityManager = context.getSystemService(AccessibilityManager::class.java)
     private var coastX = 0
     private var coastY = 0
+    private data class CoastAxes(
+        val owner: Long, val revision: Long, val horizontal: Boolean,
+        val zoom: Float, val rotation: Int, val device: Int, val cross: OverScroller?,
+    ) { var carryEligible = true }
+    private var coastAxes: CoastAxes? = null
+    private var coastRetirement = 0L
     private data class InterruptedFling(
-        val owner: Long,
-        val revision: Long,
-        val horizontal: Boolean,
-        val rotation: Int,
-        val carry: AllDocFlingCarry,
+        val owner: Long, val revision: Long, val horizontal: Boolean,
+        val zoom: Float, val rotation: Int, val device: Int,
+        val x: AllDocFlingCarry?, val y: AllDocFlingCarry?,
     )
     private var interruptedFling: InterruptedFling? = null
 
+    private fun hasAxisRunway(value: NativeReaderPagesState, horizontal: Boolean, velocity: Float): Boolean {
+        if (!velocity.isFinite() || velocity == 0f) return false
+        val direction = if (velocity > 0f) 1 else -1
+        if (horizontal == value.horizontal && !(horizontal && pose.zoom > 1f))
+            return if (horizontal) canScrollHorizontally(-direction) else canScrollVertically(-direction)
+        val row = gesturePageChild(if (value.horizontal) width / 2f else cameraCenterY()) ?: return false
+        val index = getChildAdapterPosition(row)
+        if (index == RecyclerView.NO_POSITION) return false
+        if (horizontal == value.horizontal) {
+            // A zoomed presentation pans inside its current page, not into the next slot.
+            return if (direction > 0) row.left < 0 else row.right > width
+        }
+        // Use exactly the cross-axis clamp applied by transform; do not move the view to probe it.
+        val axis = if (value.horizontal) fitHeight(height).toFloat() else width.toFloat()
+        val ratio = value.aspects[index]?.takeIf { it.isFinite() && it > 0f } ?: 1.4142135f
+        val rotated = if (pose.rotation % 2 == 0) ratio else 1f / ratio
+        val baseCross = if (value.horizontal)
+            min((axis - 32f * resources.displayMetrics.density).coerceAtLeast(1f), width * rotated) else axis
+        return nativePagePan(pose, axis, axis / 2f, direction.toFloat(), pose.zoom,
+            value.horizontal, baseCross) != pose
+    }
+
     private fun captureInterruptedFling(value: NativeReaderPagesState, event: MotionEvent): InterruptedFling? {
-        // At fit zoom the scroller's speed is entirely along the reading axis.
-        if (!coasting || scroller.isFinished || pose.zoom != 1f) return null
-        val remaining = if (value.horizontal) scroller.finalX - scroller.currX else scroller.finalY - scroller.currY
-        if (remaining == 0) return null
-        val direction = if (remaining > 0) 1 else -1
-        val canContinue = if (value.horizontal) canScrollHorizontally(-direction) else canScrollVertically(-direction)
-        if (!canContinue) return null
-        return InterruptedFling(value.identity, value.positionRevision, value.horizontal, pose.rotation,
-            AllDocFlingCarry(event.downTime, direction * scroller.currVelocity))
+        val axes = coastAxes ?: return null
+        if (!coasting || !axes.carryEligible || event.pointerCount != 1 || selection?.selection != null ||
+            axes.owner != value.identity || axes.revision != value.positionRevision ||
+            axes.horizontal != value.horizontal || axes.zoom != pose.zoom || axes.rotation != pose.rotation ||
+            axes.device != event.deviceId) return null
+        fun carry(horizontal: Boolean): AllDocFlingCarry? {
+            val axis = if (horizontal == axes.horizontal) scroller else axes.cross ?: return null
+            if (axis.isFinished) return null
+            val remaining = if (horizontal) axis.finalX - axis.currX else axis.finalY - axis.currY
+            if (remaining == 0) return null
+            // Each actual trajectory has exactly one nonzero axis, so currVelocity is that axis's speed.
+            val velocity = (if (remaining > 0) 1 else -1) * axis.currVelocity
+            return if (hasAxisRunway(value, horizontal, velocity)) AllDocFlingCarry(event.downTime, velocity) else null
+        }
+        val x = carry(true)
+        val y = carry(false)
+        if (x == null && y == null) return null
+        return InterruptedFling(value.identity, value.positionRevision, value.horizontal,
+            pose.zoom, pose.rotation, event.deviceId, x, y)
     }
 
     private val coast = object : Runnable {
@@ -528,8 +564,12 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                     return
                 }
             }
-            if (!scroller.computeScrollOffset()) { stopCoast(); finishMotion(); return }
-            val x = scroller.currX; val y = scroller.currY
+            val cross = coastAxes?.cross
+            val readingAdvanced = scroller.computeScrollOffset()
+            val crossAdvanced = cross?.computeScrollOffset() == true
+            if (!readingAdvanced && !crossAdvanced) { stopCoast(); finishMotion(); return }
+            val x = scroller.currX + (cross?.currX ?: 0)
+            val y = scroller.currY + (cross?.currY ?: 0)
             val dx = x - coastX
             val dy = y - coastY
             coastX = x; coastY = y
@@ -539,7 +579,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                 transform(width / 2f, cameraCenterY(), dx.toFloat(), dy.toFloat(), 1f)
             }
             if (!coasting) return
-            if (scroller.isFinished || reachedFitVerticalCoastEdge(dy)) {
+            if ((scroller.isFinished && cross?.isFinished != false) || reachedFitVerticalCoastEdge(dy)) {
                 stopCoast()
                 finishMotion()
             } else postOnAnimation(this)
@@ -564,6 +604,9 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
     }
 
     private fun stopCoast() {
+        coastRetirement++
+        coastAxes?.cross?.abortAnimation()
+        coastAxes = null
         interruptedFling = null
         removeCallbacks(coast)
         scroller.abortAnimation()
@@ -1097,6 +1140,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                 old?.trailingInset != next.trailingInset || retry.index !in next.failedPages)) cancelRetryTouch()
         if (changedOwner || !next.active || orientationChanged || old?.positionRevision != next.positionRevision ||
             old?.viewport?.rotation != next.viewport.rotation || old?.viewport?.zoom != next.viewport.zoom) {
+            coastAxes?.carryEligible = false
             interruptedFling = null
         }
         val geometryChanged = old != null && (orientationChanged || old.aspects != next.aspects ||
@@ -2486,10 +2530,16 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             cancelZoom()
             val interrupted = captureInterruptedFling(value, event)
+            val caughtPose = pose
+            val retirement = coastRetirement + 1
             stopCoast()
-            interruptedFling = interrupted
             requestFocus()
             cancelKeyboardReveal() // Pointer focus must not trigger keyboard-only chrome reveal.
+            interruptedFling = interrupted?.takeIf {
+                coastRetirement == retirement && !coasting && zoomAnimator == null && pose == caughtPose &&
+                    state?.let { current -> current.active && current.identity == it.owner &&
+                        current.positionRevision == it.revision && current.horizontal == it.horizontal } == true
+            }
             lastX = event.x; lastY = event.y
             gestureAxisPage = RecyclerView.NO_POSITION
             navigationPage = currentReadingPage()
@@ -2676,18 +2726,32 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                     .takeIf { kotlin.math.abs(it) >= minimumVelocity && (!value.horizontal || pose.zoom > 1f) } ?: 0f
                 resetVelocity()
                 if (!selecting && wasGesture && event.actionMasked == MotionEvent.ACTION_UP && (vx != 0f || vy != 0f)) {
-                    val axisVelocity = if (value.horizontal) vx else vy
                     val maxVelocity = viewConfiguration.scaledMaximumFlingVelocity.toFloat()
-                    val launch = interrupted?.takeIf {
+                    val carried = interrupted?.takeIf {
                         it.owner == value.identity && it.revision == value.positionRevision &&
-                            it.horizontal == value.horizontal && it.rotation == pose.rotation && pose.zoom == 1f
-                    }?.carry?.launchVelocity(axisVelocity, event.downTime, event.eventTime, maxVelocity)
-                        ?: axisVelocity.coerceIn(-maxVelocity, maxVelocity)
-                    val flingX = if (value.horizontal) launch else vx
-                    val flingY = if (value.horizontal) vy else launch
+                            it.horizontal == value.horizontal && it.rotation == pose.rotation &&
+                            it.zoom == pose.zoom && it.device == event.deviceId && selection?.selection == null
+                    }
+                    fun launch(velocity: Float, horizontal: Boolean, carry: AllDocFlingCarry?): Float =
+                        if (velocity != 0f && hasAxisRunway(value, horizontal, velocity))
+                            carry?.launchVelocity(velocity, event.downTime, event.eventTime, maxVelocity)
+                                ?: velocity.coerceIn(-maxVelocity, maxVelocity)
+                        else velocity.coerceIn(-maxVelocity, maxVelocity)
+                    val flingX = launch(vx, true, carried?.x).roundToInt()
+                    val flingY = launch(vy, false, carried?.y).roundToInt()
+                    // Keep the existing reading-axis trajectory and its fit-only tests unchanged.
+                    // The optional cross scroller drives real motion too; it is not a velocity estimator.
+                    val crossVelocity = if (value.horizontal) flingY else flingX
+                    val cross = if (crossVelocity == 0) null else OverScroller(context).apply {
+                        fling(0, 0, if (value.horizontal) 0 else flingX, if (value.horizontal) flingY else 0,
+                            -1000000, 1000000, -1000000, 1000000)
+                    }
+                    coastAxes = CoastAxes(value.identity, value.positionRevision, value.horizontal,
+                        pose.zoom, pose.rotation, event.deviceId, cross)
                     coasting = true
                     coastX = 0; coastY = 0
-                    scroller.fling(0, 0, flingX.roundToInt(), flingY.roundToInt(), -1000000, 1000000, -1000000, 1000000)
+                    scroller.fling(0, 0, if (value.horizontal) flingX else 0, if (value.horizontal) 0 else flingY,
+                        -1000000, 1000000, -1000000, 1000000)
                     postOnAnimation(coast)
                 } else {
                     refreshSettledDrawDiagnostic()

@@ -2106,6 +2106,13 @@ class MarkdownEditModelTest {
                 val published = MarkdownDraftStore(directory).load(draft.id)
                 assertEquals(edited, published.text)
                 assertEquals(draft.revision + 1, published.revision)
+                runBlocking {
+                    withContext(Dispatchers.Main) {
+                        assertFalse(fixture.model.canRetryStoppedCheckpoint)
+                        fixture.model.retryCheckpoint()
+                    }
+                }
+                assertEquals(published, MarkdownDraftStore(directory).load(draft.id))
                 assertEquals(1, syncFailures.get())
                 assertTrue(recoverySyncs.get() >= 1)
                 assertEquals(1, publications.get())
@@ -2191,6 +2198,111 @@ class MarkdownEditModelTest {
                     } finally { scenario.onActivity { route?.dispose() } }
                 }
             } finally { release.countDown() }
+        }
+    }
+
+    @Test fun explicitRetryAfterUnpublishedLifecycleCheckpointSerializesLatestTextAndAcceptedTail() {
+        Fixture().use { fixture ->
+            val original = "# Original\n"
+            val bytes = original.toByteArray()
+            val failedText = "# First edit\n"
+            val retryText = "# Latest at Retry\n"
+            val tail = "# Edit during Retry\n"
+            main { fixture.model.begin { MarkdownEditSource(bytes, "retry.md", MarkdownSourceCodec.hash(bytes)) } }
+            fixture.await { it.draft != null && !it.loading && it.writesReady && !it.recoveryChecking }
+            val directory = File(fixture.root, "markdown-drafts")
+            val draft = requireNotNull(fixture.model.state.value.draft)
+            val retryEntered = CountDownLatch(1)
+            val releaseRetry = CountDownLatch(1)
+            val attempts = java.util.concurrent.atomic.AtomicInteger()
+            val injected = MarkdownDraftStore(directory, replace = { from, to ->
+                when (attempts.incrementAndGet()) {
+                    1 -> throw java.io.IOException("Fixture failed before the first move")
+                    2 -> {
+                        retryEntered.countDown()
+                        check(releaseRetry.await(20, TimeUnit.SECONDS))
+                    }
+                }
+                Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            })
+            try {
+                main {
+                    MarkdownEditModel::class.java.getDeclaredField("store").apply { isAccessible = true }.set(fixture.model, injected)
+                    fixture.model.updateText(failedText)
+                    fixture.model.requestCheckpoint()
+                }
+                fixture.await { it.writesReady && !it.recoveryChecking && !it.checkpointing && it.error != null }
+                assertEquals(draft, MarkdownDraftStore(directory).load(draft.id))
+                runBlocking {
+                    withContext(Dispatchers.Main) {
+                        assertTrue(fixture.model.canRetryStoppedCheckpoint)
+                        fixture.model.updateText(retryText)
+                        assertFalse(fixture.model.flushForLeave())
+                        assertEquals(1, attempts.get())
+                        fixture.model.retryCheckpoint()
+                    }
+                }
+                assertTrue(retryEntered.await(20, TimeUnit.SECONDS))
+                runBlocking {
+                    withContext(Dispatchers.Main) {
+                        fixture.model.retryCheckpoint()
+                        assertEquals(2, attempts.get())
+                        fixture.model.updateText(tail)
+                        fixture.model.requestCheckpoint()
+                    }
+                }
+                releaseRetry.countDown()
+                fixture.await { !it.dirty && !it.checkpointing && it.draft?.revision == draft.revision + 2 }
+                fixture.flush()
+                val stored = MarkdownDraftStore(directory).load(draft.id)
+                assertEquals(tail, stored.text)
+                assertEquals(draft.revision + 2, stored.revision)
+                assertEquals(draft.source, stored.source)
+                assertEquals(3, attempts.get())
+                assertNull(fixture.model.state.value.error)
+                main { assertFalse(fixture.model.canRetryStoppedCheckpoint) }
+            } finally {
+                releaseRetry.countDown()
+            }
+        }
+    }
+
+    @Test fun explicitRetryPreservesIndependentRevisionEvenWhenItMatchesTheFailedText() {
+        Fixture().use { fixture ->
+            val bytes = "# Original\n".toByteArray()
+            val failedText = "# Same bytes from another writer\n"
+            val localText = "# Keep my newer unsaved text\n"
+            main { fixture.model.begin { MarkdownEditSource(bytes, "retry-conflict.md", MarkdownSourceCodec.hash(bytes)) } }
+            fixture.await { it.draft != null && !it.loading && it.writesReady && !it.recoveryChecking }
+            val draft = requireNotNull(fixture.model.state.value.draft)
+            val directory = File(fixture.root, "markdown-drafts")
+            val attempts = java.util.concurrent.atomic.AtomicInteger()
+            val injected = MarkdownDraftStore(directory, replace = { _, _ ->
+                attempts.incrementAndGet()
+                throw java.io.IOException("Fixture failed before the move")
+            })
+            main {
+                MarkdownEditModel::class.java.getDeclaredField("store").apply { isAccessible = true }.set(fixture.model, injected)
+                fixture.model.updateText(failedText)
+                fixture.model.requestCheckpoint()
+            }
+            fixture.await { it.writesReady && !it.recoveryChecking && !it.checkpointing && it.error != null }
+            val independentStore = MarkdownDraftStore(directory)
+            val independent = independentStore.checkpoint(draft.id, draft.revision, failedText)
+            val retry = runBlocking {
+                withContext(Dispatchers.Main) {
+                    assertTrue(fixture.model.canRetryStoppedCheckpoint)
+                    fixture.model.updateText(localText)
+                    fixture.model.retryCheckpoint()
+                    requireNotNull(checkpointOwner(fixture.model))
+                }
+            }
+            runBlocking { withTimeout(20_000) { retry.join() } }
+            assertEquals(independent, independentStore.load(draft.id))
+            assertEquals(localText, fixture.model.state.value.text)
+            assertTrue(fixture.model.state.value.dirty)
+            assertEquals(1, attempts.get())
+            main { assertFalse(fixture.model.canRetryStoppedCheckpoint) }
         }
     }
 

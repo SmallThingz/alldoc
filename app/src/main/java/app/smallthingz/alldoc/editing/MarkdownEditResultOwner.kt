@@ -66,6 +66,7 @@ internal class MarkdownEditResultOwner internal constructor(
     private var bindingBytes: ByteArray? = null
     private var attachment: Any? = null
     private var admittedAttachment: Any? = null
+    private var backPendingAdmission = false
     private var operation: Deferred<Unit>? = null
     private var closing: Job? = null
     private val inputSignal = CancellationSignal()
@@ -80,12 +81,17 @@ internal class MarkdownEditResultOwner internal constructor(
     fun attach(): Any {
         main()
         check(!shutdown && !delivered)
+        backPendingAdmission = false
         return Any().also { attachment = it; admittedAttachment = null }
     }
 
     fun detach(token: Any) {
         main()
-        if (attachment === token) { attachment = null; admittedAttachment = null }
+        if (attachment === token) {
+            attachment = null
+            admittedAttachment = null
+            backPendingAdmission = false
+        }
     }
 
     fun isAdmitted(token: Any): Boolean = attachment === token && admittedAttachment === token && !shutdown
@@ -96,8 +102,10 @@ internal class MarkdownEditResultOwner internal constructor(
         val encoded = withContext(Dispatchers.IO) { MarkdownEditTransferRecords.encodeBinding(incoming) }
         if (attachment !== token || shutdown || delivered) return false
         val existing = bindingBytes
-        if (existing != null && !existing.contentEquals(encoded))
+        if (existing != null && !existing.contentEquals(encoded)) {
+            backPendingAdmission = false
             throw IOException("The recreated editor belongs to a different request or caller.")
+        }
         admittedAttachment = token
         if (existing == null) {
             binding = incoming
@@ -138,6 +146,10 @@ internal class MarkdownEditResultOwner internal constructor(
                     if (!shutdown && closing == null) mutable.value = Phase.Failed(failure)
                 }
             }
+        }
+        if (backPendingAdmission) {
+            backPendingAdmission = false
+            cancel(token)
         }
         return true
     }
@@ -202,7 +214,20 @@ internal class MarkdownEditResultOwner internal constructor(
         return result
     }
 
-    /** Header Back already retired input and flushed; this also covers pre-editor cancellation. */
+    /** Back during recreation waits for re-admission. False means there is no retained request yet. */
+    fun handleBack(token: Any): Boolean {
+        main()
+        if (attachment !== token || shutdown || delivered) return true
+        if (isAdmitted(token)) {
+            cancel(token)
+        } else {
+            if (binding == null) return false
+            backPendingAdmission = true
+        }
+        return true
+    }
+
+    /** Header Back already retired input and flushed. */
     fun cancel(token: Any) {
         main()
         if (!isAdmitted(token) || delivered || closing != null) return

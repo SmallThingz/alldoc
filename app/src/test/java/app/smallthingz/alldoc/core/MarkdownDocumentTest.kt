@@ -151,6 +151,29 @@ class MarkdownDocumentTest {
         assertOffsets(input)
     }
 
+    @Test fun tableOmissionsPreserveExcerptDisclosureAndACompleteFinalDiagram() {
+        val tables = listOf(
+            "<table><tr>" + "<td>cell</td>".repeat(33) + "</tr></table>",
+            "| Heading |\n| --- |\n| " + "x".repeat(MarkdownDocument.MAX_BLOCK_TEXT + 1) + " |",
+        )
+        val payload = "flowchart LR\n  A --> B"
+        for (table in tables) {
+            val input = "$table\n\n```mermaid\n$payload\n```"
+            val document = MarkdownDocument.parse(input)
+            val diagram = document.diagrams().single()
+            assertTrue(document.truncated)
+            assertTrue(document.warnings.any { it.contains("excerpt") })
+            assertTrue(document.exportText().startsWith("[Document excerpt: remaining content omitted.]\n\n"))
+            assertEquals(document.plainText.length, diagram.end)
+            assertEquals(payload, diagram.source)
+            assertTrue(diagram.complete)
+            assertOffsets(document)
+
+            val tailExcerpt = MarkdownDocument.parse(input, truncated = true)
+            assertFalse(tailExcerpt.diagrams().single().complete)
+        }
+    }
+
     @Test fun looseListParagraphsKeepTheirRoleAndDepthAfterNestedItems() {
         for ((first, second, markers) in listOf(
             Triple("1.", "2.", listOf("1.", "", "•", "", "2.")),

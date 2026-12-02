@@ -4,15 +4,22 @@ import android.graphics.PointF
 import android.graphics.Typeface
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.text.Layout
 import android.text.Spanned
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.core.Block
+import app.smallthingz.alldoc.core.BlockDirection
+import app.smallthingz.alldoc.core.DirectionRun
 import app.smallthingz.alldoc.core.Document
+import app.smallthingz.alldoc.core.InlineDirection
 import app.smallthingz.alldoc.core.InlineTextStyle
 import app.smallthingz.alldoc.core.NativeDocuments
+import app.smallthingz.alldoc.core.ParagraphDirection
 import app.smallthingz.alldoc.core.Section
 import app.smallthingz.alldoc.ui.nativePageAllSelection
 import app.smallthingz.alldoc.ui.nativePageWordSelection
@@ -157,6 +164,52 @@ class EpubReadingSessionTest {
                 assertTrue(selected.startRtl && selected.endRtl && selected.start.x > selected.end.x)
             }
         } finally { book.delete() }
+    }
+
+    @Test fun undirectedPreformattedLinesKeepExplicitRtlWithinTheDirectionBudget() {
+        val rtl = "Alpha 17."
+        val canonical = rtl + "\n" + "x\n".repeat(128 * 1024)
+        val direction = EpubParagraphDirection(0, rtl.length, BlockDirection(ParagraphDirection.RTL, emptyList()))
+        val projection = requireNotNull(EpubDirectionLayout.build(canonical, listOf(direction), CancellationSignal()))
+
+        assertEquals(canonical.length + 1, projection.text.length)
+        assertEquals(canonical, projection.text.subSequence(1, projection.text.length).toString())
+        assertEquals(0, projection.sourceOffset(projection.displayStart(0)))
+        assertEquals(canonical.length, projection.sourceOffset(projection.text.length))
+        val layout = StaticLayout.Builder.obtain(projection.text, 0, projection.displayEnd(rtl.length),
+            TextPaint().apply { textSize = 20f }, 200)
+            .setTextDirection(EpubDirectionLayout.heuristic).build()
+        assertEquals(Layout.DIR_RIGHT_TO_LEFT, layout.getParagraphDirection(0))
+    }
+
+    @Test fun authoredRtlMarkerKeepsFirstStrongOnAnUndirectedLine() {
+        val ordinary = "\u2063Latin"
+        val canonical = "$ordinary\nExplicit RTL"
+        val direction = EpubParagraphDirection(ordinary.length + 1, canonical.length,
+            BlockDirection(ParagraphDirection.RTL, emptyList()))
+        val projection = requireNotNull(EpubDirectionLayout.build(canonical, listOf(direction), CancellationSignal()))
+
+        assertTrue(projection.isSynthetic(0))
+        assertEquals(ordinary, projection.text.subSequence(projection.displayStart(0),
+            projection.displayEnd(ordinary.length)).toString())
+        val layout = StaticLayout.Builder.obtain(projection.text, 0, projection.text.length,
+            TextPaint().apply { textSize = 20f }, 200)
+            .setTextDirection(EpubDirectionLayout.heuristic).build()
+        assertEquals(Layout.DIR_LEFT_TO_RIGHT, layout.getParagraphDirection(0))
+        assertEquals(Layout.DIR_RIGHT_TO_LEFT, layout.getParagraphDirection(1))
+    }
+
+    @Test fun inlineDirectionControlsStillEnforceTheirBudgetAcrossForcedBreaks() {
+        val signal = CancellationSignal()
+        val limit = 128 * 1024
+        val atLimit = "x\n".repeat(limit / 2)
+        val overLimit = atLimit + "x\n"
+        fun direction(text: String) = EpubParagraphDirection(0, text.length,
+            BlockDirection(ParagraphDirection.DEFAULT, listOf(DirectionRun(0, text.length, InlineDirection.RTL))))
+
+        val projection = requireNotNull(EpubDirectionLayout.build(atLimit, listOf(direction(atLimit)), signal))
+        assertEquals(limit, projection.text.length - atLimit.length)
+        assertNull(EpubDirectionLayout.build(overLimit, listOf(direction(overLimit)), signal))
     }
 
     @Test fun epubHeadingSpansKeepAllLevelsAndExactChapterSeparators() {

@@ -782,31 +782,59 @@ internal class MarkdownEditModel private constructor(application: Application,
         checkpoint = viewModelScope.launch { delay(300); persistCurrent() }
     }
 
-    fun requestCheckpoint() {
+    val canRetryStoppedCheckpoint: Boolean
+        get() {
+            val failure = failedCheckpoint ?: return false
+            val current = mutable.value
+            val draft = current.draft ?: return false
+            return checkpointStopped && failure.observedFailure is MarkdownDraftStore.CheckpointNotPublishedException &&
+                draft.id == failure.id && draft.revision == failure.revision &&
+                current.writesReady && !current.readOnly && !current.recoveryListing && !current.loading
+        }
+
+    suspend fun retryCheckpoint() {
+        if (!canRetryStoppedCheckpoint) {
+            flushForLeave()
+        } else if (checkpointOwner == null) {
+            requestCheckpoint(requireNotNull(failedCheckpoint))
+        }
+    }
+
+    fun requestCheckpoint() = requestCheckpoint(retry = null)
+
+    private fun requestCheckpoint(retry: PendingCheckpoint?) {
         checkpoint?.cancel(); checkpoint = null
         if (checkpointClosed) return
         val current = mutable.value
         val draft = current.draft ?: return
-        if (current.readOnly || current.recoveryListing || !current.dirty && !current.checkpointing) return
-        acceptedCheckpoint = AcceptedCheckpoint(draft.id, draft.revision, current.text,
+        if (current.readOnly || current.recoveryListing ||
+            retry == null && !current.dirty && !current.checkpointing) return
+        val requested = AcceptedCheckpoint(draft.id, draft.revision, current.text,
             current.editorAdmission, authorityEpoch, editVersion)
-        if (checkpointOwner != null || checkpointStopped) return
+        acceptedCheckpoint = requested
+        if (checkpointOwner != null || checkpointStopped && retry == null) return
         // One finite owner accepts before the UI callback returns. It owns no idle scope.
         val owner = SupervisorJob()
         checkpointOwner = owner
         CoroutineScope(owner + Dispatchers.Main.immediate).launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             try {
-                while (acceptedCheckpoint != null && !checkpointStopped) {
+                var explicitRetry = retry
+                while (acceptedCheckpoint != null && (!checkpointStopped || explicitRetry != null)) {
                     val settled = checkpointMutex.withLock {
                         // Select after queue admission so later accepted edits coalesce behind an older write.
                         val accepted = acceptedCheckpoint ?: return@withLock true
                         acceptedCheckpoint = null
                         try {
-                            persistCheckpoint(accepted).also { success ->
+                            val ownsRetry = explicitRetry == null ||
+                                accepted.authority == requested.authority && accepted.admission == requested.admission
+                            val saved = ownsRetry && persistCheckpoint(accepted, explicitRetry)
+                            saved.also { success ->
                                 if (!success) {
                                     if (acceptedCheckpoint == null) acceptedCheckpoint = accepted
                                     checkpointStopped = true
                                     reportUnsavedCheckpoint()
+                                } else if (explicitRetry != null && acceptedCheckpoint == null && mutable.value.dirty) {
+                                    scheduleCheckpoint()
                                 }
                             }
                         } catch (cancelled: CancellationException) {
@@ -816,6 +844,7 @@ internal class MarkdownEditModel private constructor(application: Application,
                             throw cancelled
                         }
                     }
+                    explicitRetry = null
                     if (!settled) break
                 }
             } finally {
@@ -860,8 +889,9 @@ internal class MarkdownEditModel private constructor(application: Application,
     private suspend fun persistCurrent(): Boolean = checkpointMutex.withLock { persistCheckpoint() }
 
     /** Called only with checkpointMutex held. Accepted tickets never acquire fresh authority. */
-    private suspend fun persistCheckpoint(accepted: AcceptedCheckpoint? = null): Boolean {
+    private suspend fun persistCheckpoint(accepted: AcceptedCheckpoint? = null, retry: PendingCheckpoint? = null): Boolean {
         val before = mutable.value
+        if (retry != null && (failedCheckpoint !== retry || !canRetryStoppedCheckpoint)) return false
         if (accepted != null && (before.draft?.id != accepted.id || before.editorAdmission != accepted.admission)) return true
         if (!before.writesReady) return !before.dirty
         val epoch = accepted?.authority ?: authorityEpoch
@@ -874,14 +904,15 @@ internal class MarkdownEditModel private constructor(application: Application,
         val text = accepted?.text ?: before.text
         val admission = accepted?.admission ?: before.editorAdmission
         val version = accepted?.editVersion ?: editVersion
-        if (text == draft.text && revision == draft.revision) return true
+        if (retry == null && text == draft.text && revision == draft.revision) return true
         mutable.value = before.copy(checkpointing = true)
         return try {
             fun commit(): MarkdownDraft {
                 if (accepted != null && (!mutable.value.writesReady || mutable.value.readOnly || mutable.value.recoveryListing ||
                     epoch != authorityEpoch || mutable.value.draft?.id != draft.id || mutable.value.editorAdmission != admission))
                     throw RecoveryRequired()
-                val uncertain = failedCheckpoint?.takeIf { it.id == draft.id && it.revision == revision }
+                // A definite unpublished retry still needs a successful compare against the original revision.
+                val uncertain = failedCheckpoint?.takeIf { retry == null && it.id == draft.id && it.revision == revision }
                 val recovered = uncertain?.let {
                     // Reconcile an uncertain publication only when its exact submitted bytes are present.
                     // A different independent edit never authorizes overwriting our stale live text.
@@ -915,6 +946,11 @@ internal class MarkdownEditModel private constructor(application: Application,
             if (accepted != null) pauseAcceptedCheckpoint()
             throw cancelled
         } catch (failure: Exception) {
+            if (retry != null && failure is RecoveryRequired) {
+                if (mutable.value.draft?.id == draft.id && mutable.value.editorAdmission == admission)
+                    mutable.value = mutable.value.copy(checkpointing = false)
+                return false
+            }
             failedCheckpoint = PendingCheckpoint(draft.id, revision, text, failure)
             if (mutable.value.draft?.id == draft.id && mutable.value.editorAdmission == admission) {
                 mutable.value = mutable.value.copy(checkpointing = false, canReloadSavedDraft = true)

@@ -249,7 +249,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
             !state.writesReady || state.draftsUnavailable -> model.retryRecovery()
             state.previewVisible -> model.showPreview(true)
             state.draft == null -> model.showDrafts()
-            state.dirty -> scope.launch { model.flushForLeave() }
+            state.dirty || model.canRetryStoppedCheckpoint -> scope.launch { model.retryCheckpoint() }
         }
     }
     private val cancelButton = button("Cancel saving") { model.state.value.pendingCopy?.requestId?.let(model::cancelCopy) }
@@ -1024,7 +1024,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
     private fun allowed() = active && started && !disposed
     private fun retryNeeded(state: MarkdownEditState) = !state.writesReady ||
         state.error != null && !state.writingCopy && state.pendingCopy == null &&
-            (state.previewVisible || state.draft == null || state.dirty)
+            (state.previewVisible || state.draft == null || state.dirty || model.canRetryStoppedCheckpoint)
     private fun retryAvailable(state: MarkdownEditState): Boolean {
         if (state.loading || state.recoveryChecking || !retryNeeded(state)) return false
         // Recovery owns the first branch; a running preview only blocks its own retry.

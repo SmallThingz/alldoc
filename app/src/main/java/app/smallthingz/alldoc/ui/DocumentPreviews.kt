@@ -81,7 +81,8 @@ internal class DocumentPreviews(private val directory: () -> File,
     private var displayLoad: DisplayLoad? = null
     private var scheduled = false
     private var scrolling = false
-    private var clearing = false
+    private enum class CacheClear { NONE, QUEUED, RUNNING, FAILED }
+    private var clearState = CacheClear.NONE
     private var closed = false
     private var revision = 0L
     private var cacheRevision = 0L // Appearance changes cannot discard an original cover save.
@@ -197,7 +198,8 @@ internal class DocumentPreviews(private val directory: () -> File,
     }
 
     fun cached(hash: String): Bitmap? = synchronized(lock) {
-        if (closed || !validKey(hash) || PreviewCacheIdentity.fontGeneration(hash) != fontGeneration) null
+        if (closed || clearState != CacheClear.NONE || !validKey(hash) ||
+            PreviewCacheIdentity.fontGeneration(hash) != fontGeneration) null
         else memory?.get(memoryKey(hash, appearance)) { it?.matches(diagramFonts?.fingerprint) == true }?.takeIf { image ->
             image.width >= (visible[hash]?.let { minimumCoverWidth(it.title, it.metadata.mimeType, WIDTH) } ?: 1)
         }
@@ -213,13 +215,13 @@ internal class DocumentPreviews(private val directory: () -> File,
                     if (!continuation.isActive) return@execute
                     val result = runCatching {
                         signal.throwIfCanceled()
-                        if (synchronized(lock) { closed || clearing || cacheRevision != generation || !validKey(hash) }) false
+                        if (synchronized(lock) { closed || clearState != CacheClear.NONE || cacheRevision != generation || !validKey(hash) }) false
                         else {
                             val cover = readCached(File(prepareFolder(), "$hash.png"), minimumWidth = minimumWidth, signal = signal,
                                 acceptsFonts = { fontDependency != null && it == fontDependency })
                             try {
                                 signal.throwIfCanceled()
-                                cover != null && synchronized(lock) { !closed && !clearing && cacheRevision == generation }
+                                cover != null && synchronized(lock) { !closed && clearState == CacheClear.NONE && cacheRevision == generation }
                             } finally { cover?.recycle() }
                         }
                     }
@@ -302,7 +304,10 @@ internal class DocumentPreviews(private val directory: () -> File,
     /** Copy/snapshot only; this cannot replace pending work or schedule a cache write. */
     internal fun preparePage(hash: String, image: Bitmap, paper: Int, regions: List<RasterRegion>? = null,
         shadow: Bitmap? = null, fontDependency: PreviewFontDependency? = null): PreparedPage? {
-        if (synchronized(lock) { closed || !validKey(hash) }) return null
+        val generation = synchronized(lock) {
+            if (closed || !validKey(hash)) return null
+            cacheRevision
+        }
         require(image.width <= WIDTH && image.height <= HEIGHT)
         val snapshot = RasterRegion.snapshot(regions)
         val owned = page(image, paper)
@@ -310,17 +315,21 @@ internal class DocumentPreviews(private val directory: () -> File,
         return try {
             mask = copyShadow(shadow, image.width, image.height, owned.width, owned.height)
             val value = Save(hash, owned, null, snapshot, mask, fontDependency)
-            PreparedPage({ isCurrent, onAdmitted -> admitSave(value, isCurrent, onAdmitted) }, value::recycle)
+            PreparedPage({ isCurrent, onAdmitted -> admitSave(value, isCurrent, onAdmitted, generation) }, value::recycle)
         } catch (failure: Throwable) { owned.recycle(); mask?.recycle(); throw failure }
     }
     fun saveText(hash: String, text: String, fontDependency: PreviewFontDependency? = null) =
         save(Save(hash, null, text.takeScalarSafe(768), fontDependency = fontDependency))
     private fun save(value: Save) { admitSave(value, { true }, {}) }
 
-    private fun admitSave(value: Save, isCurrent: () -> Boolean, onAdmitted: () -> Unit): Boolean = synchronized(lock) {
+    private fun admitSave(value: Save, isCurrent: () -> Boolean, onAdmitted: () -> Unit,
+        preparedGeneration: Long? = null): Boolean = synchronized(lock) {
         var transferred = false
         try {
-            if (closed || !validKey(value.hash) || value.fontDependency == null || !isCurrent()) return@synchronized false
+            val generation = preparedGeneration ?: cacheRevision
+            if (closed || generation != cacheRevision || !validKey(value.hash) || value.fontDependency == null)
+                return@synchronized false
+            if (!isCurrent() || generation != cacheRevision) return@synchronized false
             value.displayRequested = value.fontDependency.matches(diagramFonts?.fingerprint) &&
                 PreviewCacheIdentity.fontGeneration(value.hash) == fontGeneration &&
                 (!visibilityKnown || value.hash in visible || value.hash in explicitDisplay)
@@ -343,7 +352,7 @@ internal class DocumentPreviews(private val directory: () -> File,
             pending = null
             loads.clear(); visible.clear(); explicitDisplay.clear(); attempted.clear()
             awaitingFontEnvironment.clear(); fontEnvironmentRetryReady = false; fontEnvironmentRequestPending = false
-            clearing = true
+            clearState = CacheClear.QUEUED
             memory?.clear("recent:")
             schedule()
             displayLoad?.also { displayLoad = null }?.signal
@@ -355,10 +364,11 @@ internal class DocumentPreviews(private val directory: () -> File,
         val cancelled = synchronized(lock) {
             closed = true; revision++; cacheRevision++; pending?.recycle(); pending = null
             diagramFonts?.let(retiringPlans::addLast); diagramFonts = null
-            if (retiringPlans.isNotEmpty()) schedule()
             loads.clear(); visible.clear(); explicitDisplay.clear(); attempted.clear()
             awaitingFontEnvironment.clear(); fontEnvironmentRetryReady = false; fontEnvironmentRequestPending = false
-            displayLoad?.also { displayLoad = null }?.signal
+            val signal = displayLoad?.also { displayLoad = null }?.signal
+            schedule()
+            signal
         }
         cancelled?.cancel()
     }
@@ -368,10 +378,12 @@ internal class DocumentPreviews(private val directory: () -> File,
 
     private fun canPersist(generation: Long) = synchronized(lock) { !closed && cacheRevision == generation }
 
-    private fun hasWork() = retiringPlans.isNotEmpty() || clearing ||
-        !closed && (pending != null || !scrolling && loads.isNotEmpty())
+    private fun hasWork() = retiringPlans.isNotEmpty() || clearState == CacheClear.QUEUED ||
+        clearState == CacheClear.NONE && !closed && (pending != null || !scrolling && loads.isNotEmpty())
 
-    private fun schedule() {
+    private fun schedule(retryClear: Boolean = true) {
+        // Inbound work may retry once. The drain's own completion must not spin on a failed clear.
+        if (retryClear && clearState == CacheClear.FAILED) clearState = CacheClear.QUEUED
         if (!scheduled && hasWork()) {
             scheduled = true
             try { executor.execute(::drain) }
@@ -385,6 +397,9 @@ internal class DocumentPreviews(private val directory: () -> File,
         check(folder.isDirectory || folder.mkdirs())
         if (!prepared || clear) {
             PreviewCacheIdentity.cleanupRecent(folder, clear)
+            if (clear) check(folder.listFiles()?.none { it.name.matches(CACHE_FILE_NAME) } == true) {
+                "Recent preview clear is incomplete"
+            }
             trim(folder)
             prepared = true
         }
@@ -401,7 +416,7 @@ internal class DocumentPreviews(private val directory: () -> File,
         try { drainPending() }
         finally { synchronized(lock) {
             scheduled = false
-            schedule()
+            schedule(retryClear = false)
         } }
     }
 
@@ -421,12 +436,13 @@ internal class DocumentPreviews(private val directory: () -> File,
             synchronized(lock) {
                 if (!hasWork()) return
                 // A lease may have been queued after the poll above.
-                if (!clearing && (closed || pending == null && (scrolling || loads.isEmpty()))) continue
+                clear = clearState == CacheClear.QUEUED
+                if (!clear && (clearState != CacheClear.NONE || closed ||
+                        pending == null && (scrolling || loads.isEmpty()))) continue
                 generation = revision
                 cacheGeneration = cacheRevision
                 treatment = appearance
-                clear = clearing
-                clearing = false
+                if (clear) clearState = CacheClear.RUNNING
                 save = if (clear) null else pending.also { pending = null }
                 hash = if (clear) null else save?.hash ?: loads.first().also { loads.remove(it) }
                 // Saves own persistence independently. Their optional display request can retire
@@ -437,7 +453,7 @@ internal class DocumentPreviews(private val directory: () -> File,
                 displayLoad = load
                 minimumWidth = visible[hash]?.let { minimumCoverWidth(it.title, it.metadata.mimeType, WIDTH) } ?: 1
                 // Another owner may have read the old disk cover after this save was queued.
-                if (clear) memory?.clear("recent:") else if (save != null) memory?.clear("recent:$hash:")
+                if (save != null) memory?.clear("recent:$hash:")
                 memoryGeneration = memory?.generation() ?: 0
             }
             var image: Bitmap? = save?.image
@@ -447,7 +463,9 @@ internal class DocumentPreviews(private val directory: () -> File,
             var needsEnvironment = false
             var replaceEnvironment = false
             var recovery: Pair<StoredDocument, CancellationSignal>? = null
+            var cleared = false
             try {
+                if (clear) memory?.clear("recent:")
                 if (load != null) synchronized(lock) {
                     if (current(load)) load.diagramFonts = diagramFonts?.retain()
                 }
@@ -460,6 +478,7 @@ internal class DocumentPreviews(private val directory: () -> File,
                     }
                 }
                 val folder = prepareFolder(clear)
+                cleared = clear
                 if (hash != null) {
                     val file = File(folder, "$hash.png")
                     // Keep an existing page preview when a user later opens its text view.
@@ -551,6 +570,8 @@ internal class DocumentPreviews(private val directory: () -> File,
                 image?.recycle()
                 shadow?.recycle()
                 synchronized(lock) {
+                    if (clear && clearState == CacheClear.RUNNING)
+                        clearState = if (cleared) CacheClear.NONE else CacheClear.FAILED
                     if (displayLoad === load) displayLoad = null
                     if (recovering === recovery) recovering = null
                 }

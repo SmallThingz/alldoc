@@ -175,6 +175,63 @@ class MarkdownEditResultOwnerTest {
         }
     }
 
+    @Test fun backDuringRecreatedAdmissionCancelsOnlyAfterMatchingBindingAndDrainsTheLease() = runBlocking {
+        val gate = Gate()
+        val fixture = Fixture("back-recreated-admission")
+        try {
+            val oldToken = fixture.start(inputGate = gate)
+            gate.awaitEntered()
+            val currentToken = withContext(Dispatchers.Main) {
+                fixture.owner.detach(oldToken)
+                val rejectedToken = fixture.owner.attach()
+                assertTrue(fixture.owner.handleBack(rejectedToken))
+                val wrongBinding = Records.bind(fixture.binding.caller, "fixture.caller.OtherActivity",
+                    fixture.binding.request)
+                try {
+                    fixture.owner.admit(rejectedToken, wrongBinding)
+                    fail("A different recreated binding cannot authorize cancellation")
+                } catch (_: IOException) { }
+                assertFalse(fixture.owner.isAdmitted(rejectedToken))
+                assertFalse(fixture.cancellationObserved.isCompleted)
+                fixture.owner.detach(rejectedToken)
+
+                fixture.owner.attach().also { token ->
+                    assertTrue(fixture.owner.handleBack(oldToken))
+                    assertTrue(fixture.owner.handleBack(token))
+                    assertTrue(fixture.owner.handleBack(token))
+                    assertFalse(fixture.owner.isAdmitted(token))
+                    assertEquals(MarkdownEditResultOwner.Phase.Opening, fixture.owner.state.value)
+                    assertNull(fixture.owner.takeTerminal(token))
+                    assertTrue(fixture.owner.admit(token, fixture.binding))
+                }
+            }
+            withTimeout(20_000) { fixture.cancellationObserved.await() }
+            fixture.assertRequestBusy()
+            assertFalse(fixture.leaseClosed.isCompleted)
+            gate.release()
+            val terminal = withTimeout(20_000) {
+                fixture.owner.state.first { it is MarkdownEditResultOwner.Phase.Terminal }
+            } as MarkdownEditResultOwner.Phase.Terminal
+            val result = requireNotNull(terminal.result)
+            assertTrue(result is Wire.Cancelled)
+            assertEquals(fixture.binding.request.identity, result.identity)
+            assertTrue(fixture.leaseClosed.isCompleted)
+            withContext(Dispatchers.Main) {
+                assertNull(fixture.owner.takeTerminal(oldToken))
+                assertSame(result, fixture.owner.takeTerminal(currentToken))
+                assertNull(fixture.owner.takeTerminal(currentToken))
+            }
+            fixture.reopenRetained { session ->
+                assertEquals(fixture.sourceText, session.draft.text)
+                assertNull(session.published())
+            }
+            assertEquals(1, fixture.opens.get())
+        } finally {
+            gate.release()
+            fixture.finish()
+        }
+    }
+
     @Test fun finalDisposalDrainsTheAcceptedCheckpointAndLatestTailBeforeLeaseRelease() = runBlocking {
         val gate = Gate()
         val fixture = Fixture("dispose-checkpoint")

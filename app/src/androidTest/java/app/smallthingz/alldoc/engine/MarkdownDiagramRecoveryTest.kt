@@ -7,7 +7,6 @@ import android.os.CancellationSignal
 import android.os.OperationCanceledException
 import android.text.Spanned
 import android.text.StaticLayout
-import android.text.style.ReplacementSpan
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.smallthingz.alldoc.core.MarkdownDocument
 import app.smallthingz.alldoc.theme.DocumentColors
@@ -104,9 +103,8 @@ class MarkdownDiagramRecoveryTest {
     }
     private fun assertSingleDiagramSpan(session: MarkdownSession) {
         val text = layout(session).text as Spanned
-        val spans = text.getSpans(0, text.length, ReplacementSpan::class.java)
-            .filter { it.javaClass.simpleName == "DiagramImageSpan" }
-        assertEquals(1, spans.size)
+        val spans = text.getSpans(0, text.length, PageBitmapSpan::class.java)
+        assertEquals("Expected one successfully rendered diagram image", 1, spans.size)
     }
 
     @Test fun diagramAppearanceUsesOriginalCacheAndLeavesOriginalCoverPrintAndExportsUnchanged() {
@@ -261,8 +259,7 @@ class MarkdownDiagramRecoveryTest {
                 assertTrue(shown.contains("[Mermaid diagram unavailable: Parse error on line 2]\n$bad"))
                 for (phrase in listOf("Heading kept", "One", "Parse error", "A[broken", "Footer kept"))
                     assertInk(image, actual, phrase)
-                val images = (actual.text as Spanned).getSpans(0, actual.text.length, ReplacementSpan::class.java)
-                assertTrue("Successful diagram lost its image span", images.any { it.javaClass.simpleName == "DiagramImageSpan" })
+                assertSingleDiagramSpan(session)
                 var red = 0
                 for (y in 0 until image.height) for (x in 0 until image.width) {
                     val pixel = image.getPixel(x, y)

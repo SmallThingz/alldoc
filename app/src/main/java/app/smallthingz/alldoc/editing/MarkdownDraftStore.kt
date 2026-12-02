@@ -81,6 +81,10 @@ internal class MarkdownDraftStore(private val root: File,
     private val directory = DIRECTORIES.getOrPut(root.absoluteFile.normalize().path) { DirectoryState() }
     private var recovered = false
 
+    /** The previous checkpoint was observed intact and the unused staging was durably removed. */
+    internal class CheckpointNotPublishedException(cause: Exception) : IOException(
+        "The draft checkpoint was not published. The previous checkpoint was preserved.", cause)
+
     fun create(source: MarkdownEditSource): MarkdownDraft = access {
         if (source.bytes.size > MarkdownSourceCodec.TEXT_LIMIT)
             throw MarkdownEditException("This document exceeds the complete-source limit of 512 KiB and is read-only in this editor.")
@@ -457,11 +461,18 @@ internal class MarkdownDraftStore(private val root: File,
                     return // A move may commit before reporting failure.
                 }
                 if (same(observed, expected)) {
-                    try { Files.deleteIfExists(staging.toPath()) } catch (cleanup: Exception) {
+                    try {
+                        Files.deleteIfExists(staging.toPath())
+                        directory.needsSync = true
+                        syncDirectory(root)
+                        directory.needsSync = false
+                    } catch (cleanup: Exception) {
                         recovered = false
-                        failure.addSuppressed(cleanup)
+                        if (cleanup !== failure) failure.addSuppressed(cleanup)
+                        throw failure
                     }
-                    throw failure
+                    if (failure is CancellationException) throw failure
+                    throw CheckpointNotPublishedException(failure)
                 }
             }
             recovered = false
@@ -552,9 +563,8 @@ internal class MarkdownDraftStore(private val root: File,
                 val codec = MarkdownSourceCodec(input.readBoolean(), MarkdownNewline.valueOf(input.text()))
                 val revision = input.readLong()
                 val copied = if (input.readBoolean()) input.readLong() else null
-                val raw = input.payload(MarkdownSourceCodec.TEXT_LIMIT)
-                val text = MarkdownSourceCodec.decode(raw).text
-                if (!codec.encode(text).contentEquals(raw) || revision < 0 || copied != null && copied !in 0..revision)
+                val text = codec.decodeRecorded(input.payload(MarkdownSourceCodec.TEXT_LIMIT))
+                if (revision < 0 || copied != null && copied !in 0..revision)
                     throw IOException("The checkpoint source metadata is inconsistent.")
                 val attempt = if (input.readBoolean()) {
                     val requestId = input.text(); val draftId = input.text(); val pinnedRevision = input.readLong()
@@ -563,9 +573,9 @@ internal class MarkdownDraftStore(private val root: File,
                     val destination = input.optional(); val message = input.optional(); val writer = input.optional()
                     val acknowledged = input.readBoolean()
                     if (draftId != id || pinnedRevision !in 0..revision || MarkdownSourceCodec.hash(payload) != hash ||
-                        !codec.encode(MarkdownSourceCodec.decode(payload).text).contentEquals(payload) ||
                         state == MarkdownCopyState.WRITING && (destination == null || writer == null))
                         throw IOException("The pinned Save copy request is inconsistent.")
+                    codec.decodeRecorded(payload)
                     MarkdownCopyAttempt(requestId, draftId, pinnedRevision, name, hash, payload, state, destination, message, writer, acknowledged)
                 } else null
                 val reviewed = if (input.readBoolean()) input.summary() else null

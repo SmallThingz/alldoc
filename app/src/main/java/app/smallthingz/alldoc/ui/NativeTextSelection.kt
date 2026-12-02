@@ -67,9 +67,11 @@ internal fun renderedMarkdownCopy(source: String, diagrams: List<MarkdownDiagram
     focus: MarkdownRangePoint, labels: (MarkdownDiagram) -> MarkdownRangeLabels?, limit: Int): String? {
     val first = minOf(anchor, focus)
     val last = maxOf(anchor, focus)
+    // Incomplete and empty fences have no rendered labels. Copy their canonical source as prose.
+    val rendered = diagrams.filter { it.complete && it.renderSource.isNotEmpty() }
     for (point in listOf(first, last)) {
-        if (point.label >= 0 && diagrams.none { it.start == point.source }) return null
-        if (diagrams.any { point.source > it.start && point.source < it.end }) return null
+        if (point.label >= 0 && rendered.none { it.start == point.source }) return null
+        if (rendered.any { point.source > it.start && point.source < it.end }) return null
     }
     if (first.samePosition(last) || first.source < 0 || last.source > source.length) return null
     val result = StringBuilder()
@@ -79,7 +81,7 @@ internal fun renderedMarkdownCopy(source: String, diagrams: List<MarkdownDiagram
         return true
     }
     var cursor = first.source
-    for (diagram in diagrams) {
+    for (diagram in rendered) {
         if (diagram.start > last.source || diagram.start == last.source && last.label < 0) break
         if (diagram.end <= first.source && diagram.start != first.source) continue
         if (diagram.start > cursor && !append(source, cursor, diagram.start)) return null
@@ -839,7 +841,7 @@ internal class NativeTextSelection(
         val selected = renderedMarkdownCopy(text, fences, first, last, { diagram ->
             val cached = labelText[diagram.start]
             reusable(diagram, cached).also { accepted ->
-                if (accepted == null && diagram.complete && (cached == null || cached.complete || diagram.engine == "mermaid" ||
+                if (accepted == null && (cached == null || cached.complete || diagram.engine == "mermaid" ||
                     diagram.engine == "dot" && whole(diagram) && cached.viewport != plannedViewport))
                     needsWorker = true
             }
@@ -860,8 +862,8 @@ internal class NativeTextSelection(
                     renderedMarkdownCopy(text, fences, first, last, { diagram ->
                         signal.throwIfCanceled()
                         val previous = known[diagram.start]
-                        reusable(diagram, previous) ?: if (!diagram.complete || (diagram.engine == "dot" && whole(diagram) &&
-                            previous?.viewport == plannedViewport && !previous.complete)) null else
+                        reusable(diagram, previous) ?: if (diagram.engine == "dot" && whole(diagram) &&
+                            previous?.viewport == plannedViewport && !previous.complete) null else
                             session.render(diagram.renderSource, diagram.engine, signal, DiagramSelectionMode.SELECTION).use { graphic ->
                                 val width = plannedViewport.rasterWidth(graphic.width, graphic.height)
                                 val labels = graphic.labelsForMarkdownCopy(width, whole(diagram), signal)

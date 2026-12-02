@@ -49,7 +49,13 @@ internal class NativeWholeTextFindController(
         if (closed) return
         val normalized = query.takeScalarSafe(128)
         if (this.query == normalized && this.active == active) return
-        if (this.query != normalized) { ordinal = 0; suppressRestoredNavigation = false }
+        if (this.query != normalized) {
+            ordinal = 0
+            suppressRestoredNavigation = false
+        } else if (this.active && !active && normalized.isNotEmpty()) {
+            if (total > 0L) ordinal = selectedOrdinal
+            suppressRestoredNavigation = true
+        }
         this.query = normalized
         this.active = active
         runSearch()

@@ -50,6 +50,35 @@ class MarkdownDraftStoreTest {
         assertEquals(changed.revision, store.checkpoint(draft.id, changed.revision, changed.text).revision)
     }
 
+    @Test fun recordedBomAndNewlinePolicyPreserveLeadingContentInDraftAndCopyPin() {
+        val editedText = "\uFEFF# Edited\nsecond line\n"
+        for (bom in listOf(false, true)) {
+            for (newline in MarkdownNewline.values()) {
+                val root = temporary.newFolder()
+                val codec = MarkdownSourceCodec(bom, newline)
+                val input = source(codec.encode("# Original\nsecond line\n"))
+                val store = MarkdownDraftStore(root)
+                val draft = store.create(input)
+                assertEquals(codec, draft.codec)
+                val edited = store.checkpoint(draft.id, draft.revision, editedText)
+                val reopened = MarkdownDraftStore(root)
+                assertEquals(edited, reopened.load(draft.id))
+                assertEquals(editedText, reopened.readInspectedDraft(reopened.inspectCommitted().drafts.single()).text)
+
+                val pinned = reopened.beginCopy(draft.id, edited.revision)
+                reopened.checkpoint(draft.id, edited.revision, "# Later text\n")
+                val retained = MarkdownDraftStore(root).load(draft.id)
+                val pin = requireNotNull(retained.attempt)
+                val serialized = if (newline == MarkdownNewline.CRLF) editedText.replace("\n", "\r\n") else editedText
+                val expected = (if (bom) "\uFEFF" + serialized else serialized).toByteArray(Charsets.UTF_8)
+                assertEquals(pinned.requestId, pin.requestId)
+                assertEquals(edited.revision, pin.revision)
+                assertArrayEquals(expected, pin.bytes)
+                assertEquals("# Later text\n", retained.text)
+            }
+        }
+    }
+
     @Test fun reopeningTheExactSourceResumesItsEditedDraftWithoutReplacingText() {
         val root = temporary.newFolder()
         val store = MarkdownDraftStore(root)
@@ -424,8 +453,11 @@ class MarkdownDraftStoreTest {
         val before = replacements
         failReplacement = true
 
-        assertThrows(IOException::class.java) { store.checkpoint(draft.id, draft.revision, "not committed") }
+        assertThrows(MarkdownDraftStore.CheckpointNotPublishedException::class.java) {
+            store.checkpoint(draft.id, draft.revision, "not committed")
+        }
         assertEquals("A failed commit must not be retried implicitly", before + 1, replacements)
+        assertFalse(File(root, "${draft.id}.pending").exists())
         assertArrayEquals(priorBytes, committed.readBytes())
         val retained = MarkdownDraftStore(root).load(draft.id)
         assertEquals(draft.revision, retained.revision)

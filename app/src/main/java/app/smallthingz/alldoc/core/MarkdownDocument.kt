@@ -56,13 +56,14 @@ internal fun MarkdownBlock.renderedFenceEngine(): String? = when {
 /** Rendered, frontend-neutral Markdown. Offsets address plainText, never the source markup. */
 data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: String,
     val truncated: Boolean = false, val warnings: List<String> = emptyList(),
-    internal val texArticleBody: IntRange? = null) {
+    internal val texArticleBody: IntRange? = null, private val tableOnlyTruncation: Boolean = false) {
     val usesDiagramFonts: Boolean get() = blocks.any { block ->
         val engine = block.renderedFenceEngine()
         engine == "dot" || engine == "mermaid"
     }
 
     fun diagrams(): List<MarkdownDiagram> {
+        val tailTruncated = truncated && !tableOnlyTruncation
         val result = ArrayList<MarkdownDiagram>()
         var index = 0
         while (index < blocks.size) {
@@ -82,7 +83,7 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
             // Do not present that prefix as a complete graph; source export still discloses the excerpt.
             val source = plainText.substring(first.start, end)
             result += MarkdownDiagram(first.start, end, engine, source,
-                complete = first.mathFenceClosed != false && (!truncated || end < plainText.length),
+                complete = first.mathFenceClosed != false && (!tailTruncated || end < plainText.length),
                 renderSource = first.diagramRenderSource ?: source)
         }
         return result
@@ -292,11 +293,12 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
             catch (_: IllegalArgumentException) { null } catch (_: java.net.URISyntaxException) { null }
         }
 
-        private class Builder(var truncated: Boolean, val cancel: () -> Boolean, val mathFenceToken: String?,
+        private class Builder(private var tailTruncated: Boolean, val cancel: () -> Boolean, val mathFenceToken: String?,
             val displayMath: DisplayMath?) {
             val warnings = linkedSetOf<String>()
             val blocks = ArrayList<MarkdownBlock>()
             val plain = StringBuilder()
+            private var omittedTableContent = false
             var spanCount = 0
             var visited = 0
             var measuredVisited = 0
@@ -306,8 +308,10 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
                 if (count > 200_000 || depth > 64) throw IOException("Markdown structure exceeds its reading limit.")
             }
             fun finish(): MarkdownDocument {
+                val truncated = tailTruncated || omittedTableContent
                 if (truncated) warnings.add("Markdown excerpt: remaining content exceeds its reading limits.")
-                return MarkdownDocument(blocks.toList(), plain.toString(), truncated, warnings.toList())
+                return MarkdownDocument(blocks.toList(), plain.toString(), truncated, warnings.toList(),
+                    tableOnlyTruncation = omittedTableContent && !tailTruncated)
             }
             fun add(kind: MarkdownKind, content: MarkdownText, level: Int = 0, marker: String = "",
                 rows: List<List<MarkdownText>> = emptyList(), language: String = "", markerContext: String = marker,
@@ -317,7 +321,7 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
                     check()
                     val separator = if (blocks.isEmpty()) "" else "\n\n"
                     if (blocks.size >= MAX_BLOCKS || plain.length + separator.length > DocumentParser.TEXT_LIMIT) {
-                        truncated = true; return
+                        tailTruncated = true; return
                     }
                     plain.append(separator)
                     blocks += MarkdownBlock(kind, content, plain.length, level, marker, rows, language,
@@ -328,13 +332,13 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
                 var offset = 0
                 while (offset < content.text.length) {
                     check()
-                    if (blocks.size >= MAX_BLOCKS || plain.length >= DocumentParser.TEXT_LIMIT) { truncated = true; return }
+                    if (blocks.size >= MAX_BLOCKS || plain.length >= DocumentParser.TEXT_LIMIT) { tailTruncated = true; return }
                     val separator = if (blocks.isEmpty() || offset > 0) "" else "\n\n"
                     val remaining = DocumentParser.TEXT_LIMIT - plain.length - separator.length
-                    if (remaining <= 0) { truncated = true; return }
+                    if (remaining <= 0) { tailTruncated = true; return }
                     var end = minOf(content.text.length, offset + MAX_BLOCK_TEXT, offset + remaining)
                     if (end < content.text.length && end > offset && content.text[end - 1].isHighSurrogate() && content.text[end].isLowSurrogate()) end--
-                    if (end == offset) { truncated = true; return }
+                    if (end == offset) { tailTruncated = true; return }
                     if (end < content.text.length && kind != MarkdownKind.TABLE) {
                         val boundary = content.text.lastIndexOf('\n', end - 1).takeIf { it > offset + MAX_BLOCK_TEXT / 2 }
                             ?: content.text.lastIndexOf(' ', end - 1).takeIf { it > offset + MAX_BLOCK_TEXT / 2 }
@@ -499,10 +503,10 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
                 for (row in rowsInTable) {
                     check()
                     val allCells = row.children().filter { it.normalName() in setOf("th", "td") }
-                    if (allCells.size > 32) truncated = true
+                    if (allCells.size > 32) omittedTableContent = true
                     val cells = allCells.take(32).map { inline(it.childNodes()) }
                     val rowSize = cells.sumOf { it.text.length } + (cells.size - 1).coerceAtLeast(0)
-                    if (rowSize > MAX_BLOCK_TEXT) { truncated = true; flush(); continue }
+                    if (rowSize > MAX_BLOCK_TEXT) { omittedTableContent = true; flush(); continue }
                     val renderedSize = if (padded) cells.mapIndexed { column, cell ->
                         if (column == cells.lastIndex) cell.text.length else widths[column] + 2
                     }.sum() else rowSize

@@ -124,9 +124,11 @@ internal class EpubDirectionLayout private constructor(
                         ParagraphDirection.LTR -> LTR
                         ParagraphDirection.RTL -> RTL
                         ParagraphDirection.AUTO_PER_LINE -> AUTO
-                        else -> DEFAULT
+                        // First-strong is the default. Escape an authored prefix that looks like a marker.
+                        else -> if (canonical[start] in DEFAULT..AUTO) DEFAULT else null
                     }
-                    if (!control(marker, start) || active.any { !open(it, start) }) return null
+                    if (marker != null && !control(marker, start)) return null
+                    if (active.any { !open(it, start) }) return null
                     var cursor = start
                     while (eventIndex < events.size && events[eventIndex].offset < end) {
                         val event = events[eventIndex++]

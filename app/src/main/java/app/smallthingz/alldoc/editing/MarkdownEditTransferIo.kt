@@ -240,8 +240,7 @@ internal class MarkdownEditTransferIo(
             MarkdownSourceCodec.hash(bytes) != result.resultSha256)
             throw IOException("The retained result bytes do not match their checkpoint.")
         val codec = MarkdownSourceCodec(binding.request.codec.bom, MarkdownNewline.valueOf(binding.request.codec.newline.name))
-        if (!codec.encode(MarkdownSourceCodec.decode(bytes).text).contentEquals(bytes))
-            throw IOException("The retained result encoding changed.")
+        codec.decodeRecorded(bytes)
     }
 
     private fun edited(binding: Records.Binding, revision: Long, bytes: ByteArray): MarkdownEditWire.Edited {

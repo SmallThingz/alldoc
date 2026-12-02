@@ -70,8 +70,32 @@ internal data class MarkdownSourceCodec(val bom: Boolean, val newline: MarkdownN
         } else encoded
     }
 
+    /** Decode bytes whose BOM and newline policy were recorded when the draft was admitted. */
+    fun decodeRecorded(bytes: ByteArray): String {
+        if (bytes.size > TEXT_LIMIT)
+            throw MarkdownEditException("The recorded Markdown payload exceeds the complete-source limit of 512 KiB.")
+        if (bom && !bytes.hasUtf8Bom())
+            throw MarkdownEditException("The recorded Markdown payload is missing its UTF-8 BOM.")
+        val decoded = decodeUtf8(bytes, if (bom) 3 else 0)
+        val text = if (newline == MarkdownNewline.CRLF) decoded.replace("\r\n", "\n") else decoded
+        if (!encode(text).contentEquals(bytes))
+            throw MarkdownEditException("The recorded Markdown payload does not match its newline policy.")
+        return text
+    }
+
     companion object {
         const val TEXT_LIMIT = DocumentParser.TEXT_LIMIT
+
+        private fun ByteArray.hasUtf8Bom() = size >= 3 &&
+            this[0] == 0xef.toByte() && this[1] == 0xbb.toByte() && this[2] == 0xbf.toByte()
+
+        private fun decodeUtf8(bytes: ByteArray, offset: Int): String = try {
+            Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes, offset, bytes.size - offset)).toString()
+        } catch (failure: CharacterCodingException) {
+            throw MarkdownEditException("This document is not valid UTF-8 and is read-only in this editor. No source bytes were changed.", failure)
+        }
 
         fun decode(bytes: ByteArray): MarkdownDecodedSource {
             if (bytes.size > TEXT_LIMIT)
@@ -79,15 +103,8 @@ internal data class MarkdownSourceCodec(val bom: Boolean, val newline: MarkdownN
             fun starts(vararg prefix: Int) = bytes.size >= prefix.size && prefix.indices.all { (bytes[it].toInt() and 0xff) == prefix[it] }
             if (starts(0xff, 0xfe) || starts(0xfe, 0xff) || starts(0x00, 0x00, 0xfe, 0xff))
                 throw MarkdownEditException("UTF-16 and UTF-32 documents are read-only in this editor. The original encoding will not be converted.")
-            val bom = starts(0xef, 0xbb, 0xbf)
-            val offset = if (bom) 3 else 0
-            val decoded = try {
-                Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes, offset, bytes.size - offset)).toString()
-            } catch (failure: CharacterCodingException) {
-                throw MarkdownEditException("This document is not valid UTF-8 and is read-only in this editor. No source bytes were changed.", failure)
-            }
+            val bom = bytes.hasUtf8Bom()
+            val decoded = decodeUtf8(bytes, if (bom) 3 else 0)
             if ('\u0000' in decoded)
                 throw MarkdownEditException("This document contains NUL characters and may use another encoding. It is read-only in this editor.")
             var lf = false

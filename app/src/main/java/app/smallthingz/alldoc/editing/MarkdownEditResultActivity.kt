@@ -80,8 +80,7 @@ class MarkdownEditResultActivity : ComponentActivity() {
                 if (admissionFailure != null) { finish(); return }
                 val current = host
                 if (current != null) { current.back(); return }
-                if (owner.isAdmitted(attachment)) owner.cancel(attachment)
-                else finish() // No valid request identity: no fabricated typed cancellation.
+                if (!owner.handleBack(attachment)) finish()
             }
         })
         lifecycleScope.launch {

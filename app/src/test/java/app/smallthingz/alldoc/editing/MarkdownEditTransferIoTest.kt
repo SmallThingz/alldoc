@@ -55,6 +55,26 @@ class MarkdownEditTransferIoTest {
         assertArrayEquals(original, fixture.file("input.md").readBytes())
     }
 
+    @Test fun bomlessReturnPublishesAndRecoversLeadingFeffAsContent() {
+        val fixture = fixture("bomless-leading-feff", "# Original\n".toByteArray(Charsets.UTF_8))
+        val io = MarkdownEditTransferIo(fixture.root)
+        val text = "\uFEFF# Edited\n"
+        val result = io.open(fixture.binding) { fixture.input.inputStream() }.use { session ->
+            val draft = edit(session, text)
+            val result = publish(session, draft)
+            assertResult(fixture, draft, result)
+            assertFalse(result.codec.bom)
+            assertArrayEquals(text.toByteArray(Charsets.UTF_8), fixture.file("edited.md").readBytes())
+            result
+        }
+        io.open(fixture.binding) { throw AssertionError("Retained input is already available") }.use { reopened ->
+            assertEquals(text, reopened.draft.text)
+            assertEquals(Wire.resultFields(result), Wire.resultFields(edited(reopened.published())))
+            assertArrayEquals(fixture.input, reopened.source.bytes)
+        }
+        assertArrayEquals(fixture.input, fixture.file("input.md").readBytes())
+    }
+
     @Test fun overlappingOwnersAreRefusedUntilTheOriginalSessionCloses() {
         val fixture = fixture("overlapping-owner")
         val first = MarkdownEditTransferIo(fixture.root).open(fixture.binding) { fixture.input.inputStream() }

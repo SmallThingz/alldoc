@@ -72,6 +72,59 @@ class NativeWholeTextFindControllerTest {
             }
         }
 
+    @Test fun resumingRebuildsTheSelectedHitAndPreservesTheReadingPosition() =
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            val query = "NeedleXYZ"
+            val source = File(fixture.context.root, "native-find-resume.tex")
+            source.bufferedWriter().use { output ->
+                output.appendLine("% $query")
+                repeat(160) { output.appendLine("% intervening source line $it") }
+                output.appendLine("% $query")
+            }
+            fixture.launch(width = 0)
+            fixture.act { it.open(Uri.fromFile(source), mimeHint = TexSource.MIME) }
+            fixture.await { !it.loading && it.info?.let { info -> info.windowedText && info.pageCount > 1 } == true }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            lateinit var controller: NativeWholeTextFindController
+            try {
+                fixture.act { model ->
+                    controller = NativeWholeTextFindController(scope, model, model.documentId) { true }
+                    controller.search(query, true)
+                }
+                await { controller.state.value.count == "1 / 2" }
+                fixture.act { controller.step(-1) }
+                await { controller.state.value.count == "2 / 2" }
+                val matchedPage = requireNotNull(controller.state.value.highlight).page
+                assertTrue(matchedPage > 0)
+
+                var readingRevision = -1L
+                fixture.act { model ->
+                    model.goToPage(0)
+                    model.updatePagePosition(0, .4f)
+                    readingRevision = model.pagePositionRevision
+                    controller.search(query, false)
+                    assertNull(controller.state.value.highlight)
+                    controller.search(query, true)
+                }
+                await { controller.state.value.count == "2 / 2" }
+                val restored = requireNotNull(controller.state.value.highlight)
+                assertEquals(matchedPage, restored.page)
+                assertFalse(restored.reveal)
+                fixture.act { model ->
+                    assertEquals(0, model.anchorPage)
+                    assertEquals(.4f, model.pageFraction, .001f)
+                    assertEquals(readingRevision, model.pagePositionRevision)
+                    controller.step(1)
+                }
+                await { controller.state.value.count == "1 / 2" }
+                assertTrue(requireNotNull(controller.state.value.highlight).reveal)
+                fixture.act { assertTrue(it.pagePositionRevision > readingRevision) }
+            } finally {
+                fixture.act { controller.close() }
+                scope.cancel()
+            }
+        }
+
     private fun await(ready: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 20_000
         while (!ready()) {

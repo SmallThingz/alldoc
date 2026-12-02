@@ -62,6 +62,44 @@ class NativeSelectionMathTest {
         assertNull(copy(MarkdownRangePoint(a.start + 1), last))
     }
 
+    @Test fun mixedCopyKeepsCanonicalTableAndUnavailableFencesAndRequiresRealImageLabels() {
+        val fence = "flowchart LR\n  A --> B"
+        val math = "\\frac{1}{2}"
+        val markdown = MarkdownDocument.parse(
+            "```mermaid\n$fence\n```\n\nLead\n\n| Key | Value |\n| --- | --- |\n| row | data |" +
+                "\n\n```dot\n```\n\n```math\n$math",
+        )
+        val diagrams = markdown.diagrams()
+        val (rendered, empty, incomplete) = diagrams
+        assertTrue(rendered.complete)
+        assertTrue(empty.complete && empty.renderSource.isEmpty())
+        assertTrue(!incomplete.complete)
+        val canonicalTail = "Lead\n\nKey  Value\nrow  data\n\n\n\n$math"
+        assertEquals("$fence\n\n$canonicalTail", markdown.plainText)
+        val prose = MarkdownRangePoint(rendered.end + 2)
+        val first = MarkdownRangePoint(0)
+        val last = MarkdownRangePoint(markdown.plainText.length)
+        val completeReceipt = MarkdownRangeLabels("A\nB", complete = true)
+        val expected = "${completeReceipt.text}\n\n$canonicalTail"
+
+        fun copy(anchor: MarkdownRangePoint, focus: MarkdownRangePoint, receipt: MarkdownRangeLabels?,
+            limit: Int = expected.length): String? =
+            renderedMarkdownCopy(markdown.plainText, diagrams, anchor, focus, {
+                assertSame(rendered, it)
+                receipt
+            }, limit)
+
+        assertEquals(canonicalTail, copy(prose, last, null))
+        assertEquals("frac{1}{2}", copy(MarkdownRangePoint(incomplete.start + 1), last, null))
+        assertEquals(expected, copy(first, last, completeReceipt))
+        assertEquals(expected, copy(last, first, completeReceipt))
+        assertNull(copy(first, last, null))
+        assertNull(copy(first, last, completeReceipt.copy(complete = false)))
+        assertNull(copy(first, last, completeReceipt, expected.length - 1))
+        assertNull(copy(MarkdownRangePoint(empty.start, 0), last, completeReceipt))
+        assertNull(copy(MarkdownRangePoint(incomplete.start, 0), last, completeReceipt))
+    }
+
     @Test fun copyAcrossBothHeadingsRequiresTheCompleteA1InventoryAndNeverConsultsB() {
         val input = requireNotNull(javaClass.getResourceAsStream("/mermaid-selection/reader-diagram-aba.md"))
             .bufferedReader(Charsets.UTF_8).use { it.readText() }

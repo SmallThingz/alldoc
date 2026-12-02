@@ -15,6 +15,7 @@ import app.smallthingz.alldoc.theme.RasterRegion
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
@@ -96,6 +97,124 @@ class DocumentPreviewsTest {
             assertTrue("Cache close owns the pending cleanup", owned.isRecycled)
             assertFalse(source.isRecycled)
         } finally { cache.close(); source.recycle(); folder.deleteRecursively() }
+    }
+
+    @Test fun clearRejectsAnOlderPreparedPageWithoutDisplacingTheNewSave() {
+        val folder = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "preview-clear-prepared-${UUID.randomUUID()}")
+        val stale = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val fresh = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        val tasks = java.util.ArrayDeque<Runnable>()
+        val callbacks = AtomicInteger()
+        val cache = DocumentPreviews({ folder }, java.util.concurrent.Executor(tasks::addLast)) { _, image, _ ->
+            callbacks.incrementAndGet(); image.recycle()
+        }
+        try {
+            requireNotNull(cache.preparePage(key(1), stale, Color.TRANSPARENT, fontDependency = PreviewFontDependency.NONE)).use { old ->
+                cache.clear()
+                cache.setVisible(emptyList())
+                requireNotNull(cache.preparePage(key(1), fresh, Color.TRANSPARENT, fontDependency = PreviewFontDependency.NONE)).use { replacement ->
+                    cache.setAppearance(ThemeSettings(ReadingMode.ADAPTIVE))
+                    assertTrue("An appearance change preserves originals prepared after clear", replacement.admit({ true }))
+                    assertFalse("A pre-clear owner cannot displace the accepted replacement",
+                        old.admit({ true }) { fail("An invalidated preparation must not record acceptance") })
+                    assertFalse("The refused owner is single-use", old.admit({ true }))
+                }
+            }
+            assertEquals(1, tasks.size)
+            tasks.removeFirst().run()
+            assertTrue(tasks.isEmpty())
+            val disk = requireNotNull(DocumentPreviews.readCached(File(folder, "${key(1)}.png")))
+            try { assertEquals(Color.BLUE, disk.image.getPixel(0, 0)) } finally { disk.recycle() }
+            assertEquals(0, callbacks.get())
+            assertFalse(stale.isRecycled)
+            assertFalse(fresh.isRecycled)
+        } finally {
+            cache.close(); while (tasks.isNotEmpty()) tasks.removeFirst().run()
+            stale.recycle(); fresh.recycle(); folder.deleteRecursively()
+        }
+    }
+
+    @Test fun failedDiskClearBlocksValidationAndRetriesAtTheNextRequest() = runBlocking {
+        val folder = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "preview-clear-io-${UUID.randomUUID()}")
+            .apply { check(mkdirs()) }
+        val old = File(folder, "${key(1)}.png")
+        val source = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        val tasks = java.util.ArrayDeque<Runnable>()
+        val published = mutableListOf<String>()
+        var unavailable = true
+        val directoryReads = AtomicInteger()
+        val cache = DocumentPreviews({
+            directoryReads.incrementAndGet()
+            if (unavailable) throw IOException("Temporary preview directory failure")
+            folder
+        }, java.util.concurrent.Executor(tasks::addLast)) { hash, image, _ -> published += hash; image.recycle() }
+        try {
+            DocumentPreviews.write(folder, old, source, fontDependency = PreviewFontDependency.NONE)
+            cache.clear()
+            tasks.removeFirst().run()
+            assertEquals(1, directoryReads.get())
+            assertTrue("Failure must not spin the worker", tasks.isEmpty())
+            assertTrue(old.isFile)
+
+            unavailable = false
+            val probe = async(start = CoroutineStart.UNDISPATCHED) {
+                cache.hasPageCover(key(1), 1, CancellationSignal(), fontDependency = PreviewFontDependency.NONE)
+            }
+            tasks.removeFirst().run()
+            assertFalse("Unfinished clear must hide the old disk cover", probe.await())
+            assertEquals(1, directoryReads.get())
+            assertTrue(old.isFile)
+            assertTrue(published.isEmpty())
+
+            cache.request(key(1))
+            tasks.removeFirst().run()
+            assertEquals("Retry the clear before serving the load", 3, directoryReads.get())
+            assertFalse(old.exists())
+            assertFalse(DocumentPreviews.regionsFile(old).exists())
+            assertTrue(tasks.isEmpty())
+            assertTrue(published.isEmpty())
+
+            cache.savePage(key(2), source, Color.TRANSPARENT, fontDependency = PreviewFontDependency.NONE)
+            tasks.removeFirst().run()
+            assertEquals(listOf(key(2)), published)
+            val current = async(start = CoroutineStart.UNDISPATCHED) {
+                cache.hasPageCover(key(2), 1, CancellationSignal(), fontDependency = PreviewFontDependency.NONE)
+            }
+            tasks.removeFirst().run()
+            assertTrue("A completed retry restores normal validation", current.await())
+            assertTrue(tasks.isEmpty())
+            assertFalse(source.isRecycled)
+        } finally {
+            cache.close(); while (tasks.isNotEmpty()) tasks.removeFirst().run()
+            source.recycle(); folder.deleteRecursively()
+        }
+    }
+
+    @Test fun incompleteDeletionRetriesAcceptedClearOnCloseWithoutSpinning() {
+        val folder = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "preview-clear-delete-${UUID.randomUUID()}")
+            .apply { check(mkdirs()) }
+        val blocked = File(folder, "${key(1)}.regions").apply { check(mkdirs()) }
+        val child = File(blocked, "fixture-child").apply { writeText("blocks non-recursive deletion") }
+        val unrelated = File(folder, "unrelated").apply { writeText("preserve") }
+        val tasks = java.util.ArrayDeque<Runnable>()
+        val cache = DocumentPreviews({ folder }, java.util.concurrent.Executor(tasks::addLast)) { _, image, _ -> image.recycle() }
+        try {
+            cache.clear()
+            tasks.removeFirst().run()
+            assertTrue(blocked.isDirectory)
+            assertTrue(tasks.isEmpty())
+            assertTrue(child.delete())
+
+            cache.close()
+            assertEquals("Close must retain the accepted clear retry", 1, tasks.size)
+            tasks.removeFirst().run()
+            assertFalse(blocked.exists())
+            assertEquals("preserve", unrelated.readText())
+            assertTrue(tasks.isEmpty())
+        } finally {
+            cache.close(); while (tasks.isNotEmpty()) tasks.removeFirst().run()
+            folder.deleteRecursively()
+        }
     }
 
     @Test fun pagePreviewCompositesPaperAndReopensByHashWithoutChangingSource() {

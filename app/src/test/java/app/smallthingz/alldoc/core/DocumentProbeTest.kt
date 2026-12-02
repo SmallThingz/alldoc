@@ -1,6 +1,8 @@
 package app.smallthingz.alldoc.core
 
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CancellationException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -29,6 +31,51 @@ class DocumentProbeTest {
         assertEquals("image/webp", DocumentProbe.mime("RIFF0000WEBP".toByteArray()))
     }
 
+    @Test fun bmpSignatureRequiresMoreThanTheInitialLetters() {
+        val prose = DocumentProbe.identify("BMW sales grew this quarter.".toByteArray())
+        assertEquals("text/plain", prose.mime)
+        assertEquals("notes.md", DocumentProbe.openingName("notes.md", "text/markdown", prose))
+        assertNull(DocumentProbe.openingName("notes.txt", "text/markdown", prose))
+
+        val bmp = ByteBuffer.allocate(58).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put(0, 'B'.code.toByte())
+            put(1, 'M'.code.toByte())
+            putInt(2, capacity())
+            putInt(10, 54) // Pixel data follows the file and DIB headers.
+            putInt(14, 40) // BITMAPINFOHEADER for a 1x1, 24-bit image.
+            putInt(18, 1)
+            putInt(22, 1)
+            putShort(26, 1)
+            putShort(28, 24)
+            putInt(34, 4)
+        }.array()
+        val image = DocumentProbe.identify(bmp)
+        assertEquals("image/bmp", image.mime)
+        assertEquals("image/bmp", DocumentProbe.mime(bmp.copyOf(54), truncated = true))
+        assertNull(DocumentProbe.openingName("notes.md", "text/markdown", image))
+
+        val invalidOffset = bmp.copyOf().apply { this[10] = 10 }
+        assertNull(DocumentProbe.mime(invalidOffset))
+    }
+
+    @Test fun standaloneHtmlAfterALongCommentIsRejectedWithinTheByteBound() {
+        val comment = "<!--" + "x".repeat(2100) + "-->\n"
+        val html = "<!doctype html><html><head><title>Guide</title></head><body>Guide</body></html>"
+        val xhtml = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Guide</title></head><body>Guide</body></html>"
+        for (source in listOf(comment + html, "<?xml version=\"1.0\"?>\n" + comment + xhtml)) {
+            val bytes = source.toByteArray()
+            assertEquals("text/html", DocumentProbe.mime(bytes))
+            assertTrue(DocumentProbe.excludedContent(bytes, truncated = false))
+            assertNull(DocumentProbe.openingName("guide.md", "text/plain", DocumentProbe.identify(bytes)))
+        }
+
+        val markdown = DocumentProbe.identify((comment + "# Guide\n\n<span>Inline markup</span>").toByteArray())
+        assertEquals("guide.md", DocumentProbe.openingName("guide.md", "text/plain", markdown))
+
+        val beyondPrefix = "<!--" + "é".repeat(DocumentProbe.PREFIX_BYTES / 2) + "-->\n" + html
+        assertFalse(DocumentProbe.excludedContent(beyondPrefix.toByteArray(), truncated = false))
+    }
+
     @Test fun compoundSignaturesOverrideConflictingHintsWithoutConfusingGraphviz() {
         val signature = byteArrayOf(0xd0.toByte(), 0xcf.toByte(), 0x11, 0xe0.toByte(), 0xa1.toByte(), 0xb1.toByte(), 0x1a, 0xe1.toByte())
         val detected = DocumentProbe.mime(signature)
@@ -48,6 +95,33 @@ class DocumentProbeTest {
         assertEquals("text/vnd.graphviz", graphviz)
         assertEquals("document.gv", DocumentProbe.documentName("graph.dot", "text/vnd.graphviz", DocumentProbe.Identification(graphviz)))
         assertEquals("document.gv", DocumentProbe.documentName("graph.dot", "application/msword", DocumentProbe.Identification(graphviz)))
+    }
+
+    @Test fun dotHeaderRecognizesCommentsAndQuotedIdsUnderAWordMimeHint() {
+        val graphs = listOf(
+            "digraph G /* generated */ { a -> b }",
+            "// leading\r\nstrict // modifier\r\n# 7\r\ngraph /* before brace */ { a -- b }",
+            """strict/**/DiGraph/* before id */"release // /* # { \"Q\"" /* before brace */ { a -> b }""",
+            """digraph"first" /* join */ + "second" { a -> b }""",
+        )
+        for (graph in graphs) {
+            val detected = DocumentProbe.identify(graph.toByteArray())
+            assertEquals(graph, "text/vnd.graphviz", detected.mime)
+            assertEquals(graph, "document.gv", DocumentProbe.openingName("flow.dot", "application/msword", detected))
+        }
+
+        val incompleteOrProse = listOf(
+            "digraphical notes { example }",
+            "strictdigraph { a -> b }",
+            """digraph "unclosed // { a -> b }""",
+            "digraph G /* unclosed { a -> b }",
+            """digraph "first" + second { a -> b }""",
+        )
+        for (source in incompleteOrProse) {
+            val detected = DocumentProbe.identify(source.toByteArray())
+            assertEquals(source, "text/plain", detected.mime)
+            assertNull(source, DocumentProbe.openingName("flow.dot", "application/msword", detected))
+        }
     }
 
     @Test fun unclassifiedCompoundOpeningNeverAdvertisesOrIndexesGenericContainers() {

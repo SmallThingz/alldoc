@@ -4,6 +4,8 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.net.URLConnection
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.zip.ZipInputStream
 
 /** Bounded content identification, not a parse or a promise that the whole document is valid. */
@@ -16,12 +18,17 @@ internal object DocumentProbe {
     private const val ZIP_EXPANDED = 128 * 1024
     private val ZIP = byteArrayOf(0x50, 0x4b, 3, 4)
     private val OLE = byteArrayOf(0xd0.toByte(), 0xcf.toByte(), 0x11, 0xe0.toByte(), 0xa1.toByte(), 0xb1.toByte(), 0x1a, 0xe1.toByte())
-    private val dotHeader = Regex("(?is)^(?:strict\\s+)?(?:di)?graph\\b(?:\\s+(?:[A-Za-z_\\u0080-\\uffff][A-Za-z_0-9\\u0080-\\uffff]*|-?(?:\\.[0-9]+|[0-9]+(?:\\.[0-9]*)?)|\"(?:[^\"\\\\]|\\\\.)*\"))?\\s*\\{")
+    private val dotKeyword = Regex("(?i)(?:strict|digraph|graph)(?![A-Za-z_0-9\\u0080-\\uffff])")
+    private val dotId = Regex(
+        "[A-Za-z_\\u0080-\\uffff][A-Za-z_0-9\\u0080-\\uffff]*|" +
+            "-?(?:\\.[0-9]+|[0-9]+(?:\\.[0-9]*)?)|\"(?:[^\"\\\\]++|\\\\.)*+\"",
+        RegexOption.DOT_MATCHES_ALL,
+    )
     private val textFormats = setOf("markdown", "fictionbook", "mermaid", "graphviz")
     private val previewNames = setOf("QuickLook/Preview.pdf", "QuickLook/Thumbnail.jpg", "preview.jpg", "preview-micro.jpg", "preview-web.jpg")
     private val archives = setOf("word", "spreadsheet", "presentation", "opendocument", "epub", "iwork")
     private val compoundExtensions = setOf("doc", "dot", "xls", "ppt", "pps", "pot")
-    private val htmlRoot = Regex("(?is)^<(?:!DOCTYPE\\s+html\\b|(?:[A-Za-z_][\\w.-]*:)?html(?:\\s|>|/))")
+    private val htmlRoot = Regex("(?is)<(?:!DOCTYPE\\s+html\\b|(?:[A-Za-z_][\\w.-]*:)?html(?:\\s|>|/))")
     private val officePart = Regex("""\bPartName\s*=\s*(['"])/(word/document\.xml|xl/workbook\.xml|ppt/presentation\.xml)\1""")
     private val officeMime = mapOf(
         "word/document.xml" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -69,7 +76,8 @@ internal object DocumentProbe {
         if (bytes.starts("%PDF-")) return "application/pdf"
         if (bytes.starts("{\\rtf")) return "application/rtf"
         if (bytes.starts("8BPS")) return "image/vnd.adobe.photoshop"
-        if (bytes.starts("BM")) return "image/bmp"
+        val bmpPrefix = bytes.starts("BM")
+        if (bmpPrefix && hasBmpHeader(bytes)) return "image/bmp"
         if (bytes.starts(byteArrayOf(0x49, 0x49, 42, 0)) || bytes.starts(byteArrayOf(0x4d, 0x4d, 0, 42))) return "image/tiff"
         if (bytes.size >= 12 && bytes.starts("RIFF") && bytes.starts("WEBP", 8)) return "image/webp"
         if (bytes.size >= 12 && bytes.starts("ftyp", 4)) {
@@ -80,12 +88,19 @@ internal object DocumentProbe {
                 else -> null
             }
         }
-        URLConnection.guessContentTypeFromStream(ByteArrayInputStream(bytes))?.takeIf { it.startsWith("image/") }?.let { return it }
-        val text = try { DocumentParser.decode(bytes, truncated).trimStart() } catch (_: IOException) { return null }
+        // Require the same BMP header check regardless of platform MIME guesses.
+        if (!bmpPrefix) {
+            URLConnection.guessContentTypeFromStream(ByteArrayInputStream(bytes))
+                ?.takeIf { it.startsWith("image/") }?.let { return it }
+        }
+        val prefix = if (bytes.size > PREFIX_BYTES) bytes.copyOf(PREFIX_BYTES) else bytes
+        val text = try {
+            DocumentParser.decode(prefix, truncated || prefix.size < bytes.size).trimStart()
+        } catch (_: IOException) { return null }
         val head = text.take(2048)
         return when {
             isDotHeader(head) -> "text/vnd.graphviz"
-            standaloneHtml(head) -> "text/html"
+            standaloneHtml(text) -> "text/html"
             head.startsWith("BEGIN:VCALENDAR", true) -> "text/calendar"
             head.startsWith("BEGIN:VCARD", true) -> "text/vcard"
             head.startsWith("-----BEGIN CERTIFICATE-----") -> "application/x-pem-file"
@@ -96,17 +111,30 @@ internal object DocumentProbe {
         }
     }
 
+    private fun hasBmpHeader(bytes: ByteArray): Boolean {
+        if (bytes.size < 26) return false // File header plus the smallest DIB header.
+        val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        if (header.getInt(6) != 0) return false // Both reserved fields are zero.
+        val fileSize = header.getInt(2).toLong() and 0xffff_ffffL
+        val pixelOffset = header.getInt(10).toLong() and 0xffff_ffffL
+        val dibSize = header.getInt(14).toLong() and 0xffff_ffffL
+        return dibSize >= 12 && dibSize <= bytes.size - 14L &&
+            pixelOffset >= 14 + dibSize && fileSize > pixelOffset
+    }
+
     private fun standaloneHtml(value: String): Boolean {
-        // XML declarations and comments commonly precede standalone XHTML/HTML roots.
-        var head = value.trimStart()
+        var offset = 0
         while (true) {
-            head = when {
-                head.startsWith("<?xml", true) -> head.substringAfter("?>", "").trimStart()
-                head.startsWith("<!--") -> head.substringAfter("-->", "").trimStart()
-                else -> break
+            while (offset < value.length && value[offset].isWhitespace()) offset++
+            val marker = when {
+                value.startsWith("<?xml", offset, ignoreCase = true) -> "?>"
+                value.startsWith("<!--", offset) -> "-->"
+                else -> return htmlRoot.matchesAt(value, offset)
             }
+            val end = value.indexOf(marker, offset)
+            if (end < 0) return false
+            offset = end + marker.length
         }
-        return htmlRoot.containsMatchIn(head)
     }
 
     /** Strong content signatures override misleading extensions; plain text retains its useful syntax hint. */
@@ -130,23 +158,51 @@ internal object DocumentProbe {
 
     /** Recognize only a DOT graph declaration; ordinary prose keeps its text-format hint. */
     private fun isDotHeader(value: String): Boolean {
-        var rest = value.trimStart()
-        while (true) {
-            rest = when {
-                rest.startsWith("//") || rest.startsWith("#") -> {
-                    val end = rest.indexOf('\n')
-                    if (end < 0) return false
-                    rest.substring(end + 1).trimStart()
-                }
-                rest.startsWith("/*") -> {
-                    val end = rest.indexOf("*/", 2)
-                    if (end < 0) return false
-                    rest.substring(end + 2).trimStart()
-                }
-                else -> break
+        var keyword = dotKeyword.matchAt(value, skipDotTrivia(value, 0)) ?: return false
+        if (keyword.value.equals("strict", ignoreCase = true)) {
+            val next = skipDotTrivia(value, keyword.range.last + 1)
+            keyword = dotKeyword.matchAt(value, next) ?: return false
+            if (keyword.value.equals("strict", ignoreCase = true)) return false
+        }
+        val idStart = skipDotTrivia(value, keyword.range.last + 1)
+        if (value.getOrNull(idStart) == '{') return true
+        val id = dotId.matchAt(value, idStart) ?: return false
+        var offset = skipDotTrivia(value, id.range.last + 1)
+        if (value[idStart] == '"') {
+            while (value.getOrNull(offset) == '+') {
+                val next = skipDotTrivia(value, offset + 1)
+                if (value.getOrNull(next) != '"') return false
+                val part = dotId.matchAt(value, next) ?: return false
+                offset = skipDotTrivia(value, part.range.last + 1)
             }
         }
-        return dotHeader.containsMatchIn(rest)
+        return value.getOrNull(offset) == '{'
+    }
+
+    private fun skipDotTrivia(value: String, start: Int): Int {
+        var offset = start
+        var lineStart = start == 0
+        while (offset < value.length) {
+            val char = value[offset]
+            when {
+                char == '\n' || char == '\r' -> {
+                    lineStart = true
+                    offset++
+                }
+                char.isWhitespace() -> offset++
+                value.startsWith("/*", offset) -> {
+                    val end = value.indexOf("*/", offset + 2)
+                    if (end < 0) return value.length
+                    offset = end + 2
+                    lineStart = false
+                }
+                value.startsWith("//", offset) || (lineStart && char == '#') -> {
+                    while (offset < value.length && value[offset] != '\n' && value[offset] != '\r') offset++
+                }
+                else -> return offset
+            }
+        }
+        return offset
     }
 
     /** Public document admission. Image signatures remain useful for rejecting misleading names. */

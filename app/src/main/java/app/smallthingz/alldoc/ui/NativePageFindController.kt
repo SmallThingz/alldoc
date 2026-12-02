@@ -56,6 +56,8 @@ internal class NativePageFindController(
     private var generation = 0L
     private var hits = emptyList<PageSearchLocation>()
     private var index = 0
+    // An unwrapped ordinal can name a hit beyond the scanned prefix or before its first hit.
+    private var pendingIndex: Long? = null
     private var finished = false
     private var truncated = false
     private var active = false
@@ -101,6 +103,7 @@ internal class NativePageFindController(
         locate?.cancel()
         hits = emptyList()
         index = 0
+        pendingIndex = null
         finished = false
         truncated = false
         nativeSearch = model.info?.nativePageSearch == true
@@ -173,24 +176,44 @@ internal class NativePageFindController(
             restoring = null
         }
         index = index.coerceAtMost((hits.size - 1).coerceAtLeast(0))
+        val stepped = pendingIndex?.let { !unavailable && allowed() && selectStep(it, wrap = finished) } == true
+        if (finished) pendingIndex = null
         val selected = hits.getOrNull(index)
         val count = when {
             selected == null && !finished -> "Searching…"
             selected == null -> if (nativeSearch) "No page matches" else "No matches"
-            else -> "${index + 1} / ${hits.size}${if (!finished || truncated || hits.size == NativePageSearchResult.MAX_MATCHES) "+" else ""}"
+            else -> selectedCount()
         }
         mutable.value = mutable.value.scanResult(count, hits.isNotEmpty(), failed = unavailable)
-        if (restore != null || selected != previous || selected != null && locate == null)
+        if (stepped || restore != null || selected != previous || selected != null && locate == null)
             locate(current, selected, navigate = restore == null)
     }
 
     fun step(delta: Int) {
         if (closed || !active || !allowed() || restoring != null || hits.isEmpty()) return
-        index = Math.floorMod(index + delta, hits.size)
-        val hit = hits[index]
-        mutable.value = mutable.value.copy(matchCount = "${index + 1} / ${hits.size}${if (!finished || truncated || hits.size == NativePageSearchResult.MAX_MATCHES) "+" else ""}")
-        locate(generation, hit)
+        val pending = pendingIndex
+        val target = (pending ?: index.toLong()) + delta
+        if (pending != null && target == index.toLong()) {
+            pendingIndex = null
+            return
+        }
+        if (!selectStep(target, wrap = finished && !mutable.value.scanUnavailable)) {
+            if (!finished) pendingIndex = target
+            return
+        }
+        mutable.value = mutable.value.copy(matchCount = selectedCount())
+        locate(generation, hits[index])
     }
+
+    private fun selectStep(target: Long, wrap: Boolean): Boolean {
+        if (hits.isEmpty() || !wrap && target !in 0L until hits.size.toLong()) return false
+        index = Math.floorMod(target, hits.size.toLong()).toInt()
+        pendingIndex = null
+        return true
+    }
+
+    private fun selectedCount() =
+        "${index + 1} / ${hits.size}${if (!finished || truncated || hits.size == NativePageSearchResult.MAX_MATCHES) "+" else ""}"
 
     private fun locate(current: Long, hit: PageSearchLocation?, navigate: Boolean = true, reveal: Boolean = navigate) {
         locate?.cancel()
@@ -249,5 +272,6 @@ internal class NativePageFindController(
         scan?.cancel()
         locate?.cancel()
         hits = emptyList()
+        pendingIndex = null
     }
 }

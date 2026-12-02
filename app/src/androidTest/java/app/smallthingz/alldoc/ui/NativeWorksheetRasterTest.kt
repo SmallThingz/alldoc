@@ -14,6 +14,7 @@ import app.smallthingz.alldoc.state.SheetPosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -160,12 +161,19 @@ class NativeWorksheetRasterTest {
                     assertNotEquals("Scrolling headers must follow the new pose", initial, panned)
                     for (label in listOf("A", "1"))
                         assertEquals(initial.single { it.text == label }, panned.single { it.text == label })
+                    assertSame("The frozen row reuses its label through pan", rows.last().text,
+                        panned.single { it.text == "1" }.text)
                     assertNotEquals(initial, render(both, pose.copy(zoom = 1.625f)))
                     assertEquals("Returning from zoom must not retain stale panes", initial, render(both, pose))
                     assertEquals("No headings, frame or selection leave no header draw work", emptyList<HeaderDraw>(),
                         render(SheetGeometry(info.copy(showHeadings = false)), pose))
                     assertEquals(Color.WHITE, image.getPixel(width / 2, height / 2))
                     assertEquals("Restoring headings recovers the current panes", initial, render(both, pose))
+                    // Row 257 occupies the same cache slot as row 1.
+                    val distant = render(both, pose.copy(y = 256 * both.rowHeight), frozen = false)
+                    assertEquals("257", distant.first { it.text.first().isDigit() }.text)
+                    assertEquals("Returning after a cache slot collision restores the row labels",
+                        initial, render(both, pose))
                 } finally { view.release(); image.recycle() }
             }
         }

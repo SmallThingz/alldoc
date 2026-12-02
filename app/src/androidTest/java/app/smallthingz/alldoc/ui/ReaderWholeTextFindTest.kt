@@ -3,6 +3,7 @@ package app.smallthingz.alldoc.ui
 import android.graphics.PointF
 import android.graphics.RectF
 import android.net.Uri
+import android.os.IBinder
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
@@ -13,6 +14,7 @@ import android.widget.EditText
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -207,6 +209,56 @@ class ReaderWholeTextFindTest {
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
+    @Test fun tailGestureWitnessAllowsOnlyTheSameLogicalPageAfterHolderReplacement() {
+        launchReaderTestActivity().use { scenario ->
+            lateinit var pages: RecyclerView
+            fun newAdapter(type: Int) = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                override fun getItemCount() = 1
+                override fun getItemViewType(position: Int) = type
+                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+                    object : RecyclerView.ViewHolder(View(parent.context).apply {
+                        layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 160)
+                    }) {}
+                override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) = Unit
+            }
+            scenario.onActivity { activity ->
+                activity.verifyTestDisplay()
+                pages = RecyclerView(activity).apply {
+                    layoutManager = LinearLayoutManager(activity)
+                    itemAnimator = null
+                    adapter = newAdapter(0)
+                }
+                activity.setContentView(pages)
+            }
+            fun settledRow(): Pair<View, List<Any?>> {
+                val deadline = SystemClock.uptimeMillis() + 5_000
+                while (SystemClock.uptimeMillis() < deadline) {
+                    var observed: Pair<View, List<Any?>>? = null
+                    scenario.onActivity {
+                        if (pages.hasPendingAdapterUpdates() || pages.isComputingLayout) return@onActivity
+                        val row = pages.layoutManager?.findViewByPosition(0) ?: return@onActivity
+                        tailGestureAncestry(pages, 0, row)?.let { observed = row to it }
+                    }
+                    observed?.let { return it }
+                    SystemClock.sleep(20)
+                }
+                error("Fixture did not lay out a current RecyclerView holder")
+            }
+            val (first, settled) = settledRow()
+            scenario.onActivity { pages.adapter = newAdapter(1) }
+            val (replacement, current) = settledRow()
+            assertNotSame(first, replacement)
+            assertEquals("Same logical page and geometry must survive holder replacement", settled, current)
+            scenario.onActivity {
+                assertNull("The retired holder is not a current page", tailGestureAncestry(pages, 0, first))
+                assertNull("A different adapter position is not the same page", tailGestureAncestry(pages, 1, replacement))
+                replacement.translationY = 2f
+                assertNotEquals("A current holder with changed geometry cannot pass the witness", current,
+                    requireNotNull(tailGestureAncestry(pages, 0, replacement)))
+            }
+        }
+    }
+
     private class Screen(
         private val fixture: ReaderPersistenceTest.Fixture,
         private val scenario: ActivityScenario<ReaderTestActivity>,
@@ -351,19 +403,14 @@ class ReaderWholeTextFindTest {
                     pages.scrollState != RecyclerView.SCROLL_STATE_IDLE || pages.isComputingLayout ||
                     pages.hasPendingAdapterUpdates()) return null
                 val row = pages.layoutManager?.findViewByPosition(pageIndex) ?: return null
-                val ancestry = mutableListOf<Any?>()
-                var node: View? = row
-                while (node != null) {
-                    val view = node
-                    if (view.isLayoutRequested || !view.isAttachedToWindow || !view.isShown) return null
-                    val bounds = nativeTestBounds(view) ?: return null
-                    ancestry.addAll(listOf(view, RectF(bounds), view.translationX, view.translationY,
-                        view.scaleX, view.scaleY, view.scrollX, view.scrollY))
-                    node = view.parent as? View
-                }
+                val ancestry = tailGestureAncestry(pages, pageIndex, row) ?: return null
+                val bitmap = reader.pageImages[pageIndex]?.bitmap ?: return null
+                val paintedPose = pages.displayedPagePose(pageIndex) ?: return null
+                if (bitmap.isRecycled || pages.displayedPageBitmap(pageIndex) !== bitmap ||
+                    paintedPose != reader.viewport) return null
                 val geometry = pages.pageGeometry(pageIndex) ?: return null
                 return listOf(geometry.copy(source = RectF(geometry.source)), reader.viewport,
-                    pages.displayedPagePose(pageIndex), insets.getInsets(WindowInsetsCompat.Type.systemBars()),
+                    paintedPose, insets.getInsets(WindowInsetsCompat.Type.systemBars()),
                     ancestry, point(false), point(true))
             }
             var previousGeometry: List<Any?>? = null
@@ -547,4 +594,28 @@ class ReaderWholeTextFindTest {
             }
         }
     }
+}
+
+private data class TailPageRow(val position: Int, val windowToken: IBinder)
+
+private fun tailGestureAncestry(pages: RecyclerView, position: Int, row: View): List<Any?>? {
+    val window = pages.windowToken ?: return null
+    if (row.parent !== pages || row.windowToken !== window ||
+        pages.getChildAdapterPosition(row) != position ||
+        pages.layoutManager?.findViewByPosition(position) !== row) return null
+
+    // The gesture is dispatched to the pages host. A recycled leaf can represent
+    // the same page; all ancestor identities and geometric values still matter.
+    val ancestry = mutableListOf<Any?>()
+    var node: View? = row
+    while (node != null) {
+        val view = node
+        if (view.isLayoutRequested || !view.isAttachedToWindow || !view.isShown) return null
+        val bounds = nativeTestBounds(view) ?: return null
+        val owner = if (view === row) TailPageRow(position, window) else view
+        ancestry.addAll(listOf(owner, RectF(bounds), view.translationX, view.translationY,
+            view.scaleX, view.scaleY, view.scrollX, view.scrollY))
+        node = view.parent as? View
+    }
+    return ancestry
 }

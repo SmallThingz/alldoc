@@ -148,6 +148,9 @@ internal class NativeWorksheetView(
     private var accessibilityPending = false
     private var retiringAccessibilityOwner = false
     private val labels = android.util.LruCache<String, Float>(256)
+    // Row text depends only on its number. Keep a bounded cache across pan, zoom and rebinds.
+    private val rowLabelNumbers = IntArray(256)
+    private val rowLabels = Array(rowLabelNumbers.size) { "" }
     private val target = RectF()
     private var headerWidth = 0f
     private var headerHeight = 0f
@@ -378,6 +381,16 @@ internal class NativeWorksheetView(
     }
 
     private fun textWidth(value: String): Float = labels[value] ?: textPaint.measureText(value).also { labels.put(value, it) }
+
+    private fun rowLabel(row: Int): String {
+        val number = row + 1
+        val slot = row % rowLabels.size
+        if (rowLabelNumbers[slot] == number) return rowLabels[slot]
+        val label = number.toString()
+        rowLabelNumbers[slot] = number
+        rowLabels[slot] = label
+        return label
+    }
 
     private fun updateMetrics() {
         val metrics = textPaint.fontMetrics
@@ -1325,7 +1338,7 @@ internal class NativeWorksheetView(
                             // even when individual rows are shorter than text, without overlapping labels.
                             if (bottom > y && center - labelHeight / 2f >= clipTop &&
                                 center + labelHeight / 2f <= clipBottom && center - lastLabelCenter >= labelGap) {
-                                canvas.drawText((row + 1).toString(), headerWidth / 2f, center + baselineOffset, textPaint)
+                                canvas.drawText(rowLabel(row), headerWidth / 2f, center + baselineOffset, textPaint)
                                 lastLabelCenter = center
                             }
                             canvas.drawLine(0f, bottom, headerWidth, bottom, paint)

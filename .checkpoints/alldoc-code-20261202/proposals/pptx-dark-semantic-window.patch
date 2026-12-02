@@ -1,0 +1,199 @@
+diff --git a/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderFormatUiEvidenceTest.kt b/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderFormatUiEvidenceTest.kt
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderFormatUiEvidenceTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderFormatUiEvidenceTest.kt
+@@ -276,6 +276,11 @@
+     @Test(timeout = 110_000)
+     fun bundledPptxDarkZoomPreservesAuthoredColorsAndCopiesWord() = runEvidence("pptx", pptxDarkZoom = true)
+ 
++    @SdkSuppress(minSdkVersion = 29) // Uses the committed-frame callback.
++    @Test(timeout = 110_000)
++    fun bundledPptxRetainedDarkFitAndZoomKeepPaperInkAndCopyWord() =
++        runEvidence("pptx", pptxDarkZoom = true, requirePptxSemantic = true)
++
+     @Test(timeout = 60_000)
+     fun bundledPptxNormalSelectionCopiesAcrossTitleAndBodyShapes(): Unit =
+         verifyBundledNormalRange("pptx", PPTX_SHA, PPTX_CROSS_SHAPE_COPY)
+@@ -368,7 +373,7 @@
+ 
+     private fun runEvidence(selectionExtension: String? = null, pptxDarkZoom: Boolean = false,
+         authoredRange: AuthoredNormalRange? = null, reflowZoomSha: String? = null,
+-        binaryWordTemplate: Boolean = false) {
++        binaryWordTemplate: Boolean = false, requirePptxSemantic: Boolean = false) {
+         // Every no-extra range selector owns its own nonce. Collector selectors still
+         // take the caller's explicit format options and nonce.
+         val args = if (authoredRange != null) Bundle().apply {
+@@ -739,7 +744,7 @@
+                             assertNull(fixture.reader.error)
+                         }
+                         if (pptxDarkZoom) verifyPptxDarkZoom(scenario, fixture.reader, mounted, epoch,
+-                            example.sha256, deadline, receipt, directory)
++                            example.sha256, deadline, receipt, directory, requirePptxSemantic)
+                         else if (reflowZoomSha != null) verifyReflowTouchZoom(scenario, fixture.reader, mounted, epoch,
+                             extension, documentSettings, deadline, receipt, directory)
+                         else if (selectionExtension != null) {
+@@ -1005,9 +1010,11 @@
+ 
+     private fun verifyPptxDarkZoom(scenario: ActivityScenario<ReaderTestActivity>, reader: ReaderModel,
+         route: NativeReaderDocumentRoute, epoch: Long, sourceHash: String, deadline: Long,
+-        receipt: JSONObject, directory: File) {
++        receipt: JSONObject, directory: File, requireSemantic: Boolean) {
+         val evidence = JSONObject().put("status", "pending").put("page", 0)
+-            .put("scope", "dark app; ORIGINAL fit to ADAPTIVE zoom; page0 and substantial page1 refined rasters in one owned PixelCopy + page0 postzoom copy")
++            .put("scope", if (requireSemantic)
++                "Retained Adaptive Dark fit and zoom; owned panel/ink/paper pixels and measured Copy"
++            else "dark app; ORIGINAL fit to ADAPTIVE zoom; page0 and substantial page1 refined rasters in one owned PixelCopy + page0 postzoom copy")
+         receipt.put("pptxDarkZoom", evidence)
+         lateinit var pages: NativeReaderPages
+         lateinit var fitBase: ReaderPageImage
+@@ -1043,6 +1050,38 @@
+                 completedVisiblePages(route.view, epoch, receipt)?.getLong("publicationEpoch")?.let { it > beforePublication } == true
+         }
+         val fitLayout = readPptxLayout(reader, epoch, deadline, evidence, "adaptiveFit")
++        val semanticFitBase = if (requireSemantic) {
++            val fit = JSONObject().also { evidence.put("semanticFit", it) }
++            var accepted: PptxSemanticFitStamp? = null
++            check(SystemClock.uptimeMillis() < deadline)
++            val image = copyOwnedCommittedReaderWindow(scenario, route.view, "pptx-semantic-fit",
++                { frame -> accepted = frame; frame.window }, minOf(deadline, SystemClock.uptimeMillis() + 3_000)) { activity ->
++                owner(activity)
++                assertEquals(1f, reader.viewport.zoom, 0f)
++                val completed = completedVisiblePages(route.view, epoch, receipt)
++                    ?: return@copyOwnedCommittedReaderWindow null
++                val base = requireSemanticPptxBase(reader)
++                assertSame(base.bitmap, pages.displayedPageBitmap(0))
++                assertEquals(reader.viewport, pages.displayedPagePose(0))
++                PptxSemanticFitStamp(base, base.bitmap.generationId, reader.viewport,
++                    completed.getLong("publicationEpoch"), bounds(route.view),
++                    pptxPixelProbe(route, reader, fitLayout, includePaper = true))
++            }
++            val frame = requireNotNull(accepted)
++            try {
++                val png = File(directory, "pptx-semantic-fit.png")
++                check(png.createNewFile())
++                png.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
++                fit.put("png", JSONObject().put("path", "cache/${directory.name}/${png.name}")
++                    .put("bytes", png.length()).put("sha256", sha(png.readBytes())))
++                val palette = requireNotNull(frame.base.wordBase).context.palette
++                fit.put("publicationEpoch", frame.publication).put("retainedSemantic", true)
++                    .put("paperArgb", Integer.toHexString(palette.paper))
++                    .put("bodyArgb", Integer.toHexString(palette.body))
++                pptxTitlePixels(image, frame.probe, 0xff102934.toInt(), fit)
++            } finally { image.recycle() }
++            frame.base
++        } else null
+         var x = 0f; var y = 0f; var down = 0L; var pointerDown = false
+         fun dispatch(action: Int) {
+             val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+@@ -1053,6 +1092,7 @@
+             scenario.onActivity { activity ->
+                 owner(activity)
+                 fitBase = requireNotNull(reader.pageImages[0])
++                semanticFitBase?.let { assertSame("Zoom must start from the captured semantic fit", it, fitBase) }
+                 evidence.put("fitBitmapWidth", fitBase.bitmap.width)
+                 val word = pptxWordBounds(route, fitLayout.current(reader))
+                 val root = bounds(route.view); val pageBounds = bounds(pages)
+@@ -1155,7 +1195,8 @@
+                         assertSame(previous.detail, reader.pageDetails[0])
+                         assertEquals(previous.pose, reader.viewport)
+                         assertEquals(previous.window, bounds(route.view))
+-                        assertEquals(previous.probe, pptxPixelProbe(route, reader, zoomLayout))
++                        assertEquals(previous.probe,
++                            pptxPixelProbe(route, reader, zoomLayout, includePaper = requireSemantic))
+                     }
+                     val offeredFrame = captureFrame(if (previous == null) "beforeRequest" else "afterCopy")
+                     val visible = receipt.getJSONObject("lastVisiblePageCheck")
+@@ -1172,8 +1213,9 @@
+                         invalidated = true
+                         attempt.put("discardReason", "page1_layout_changed_before_request")
+                     }
+-                    val stamp = PptxCaptureStamp(frame, requireNotNull(reader.pageImages[0]), reader.pageDetails[0],
+-                        reader.viewport, bounds(route.view), pptxPixelProbe(route, reader, zoomLayout),
++                    val base = if (requireSemantic) requireSemanticPptxBase(reader) else requireNotNull(reader.pageImages[0])
++                    val stamp = PptxCaptureStamp(frame, base, reader.pageDetails[0],
++                        reader.viewport, bounds(route.view), pptxPixelProbe(route, reader, zoomLayout, includePaper = requireSemantic),
+                         requireNotNull(reader.pageImages[1]), reader.pageDetails[1],
+                         if (invalidated) null else pptxPageOneProbe(route, reader, nextLayout))
+                     if (previous == null) {
+@@ -1237,8 +1279,29 @@
+             owner(activity); assertEquals(accepted.pose, reader.viewport)
+             assertEquals(ReadingMode.ADAPTIVE, reader.appearanceForControls.mode)
+             assertNotNull(pptxCompletedZoom(route, reader, epoch, receipt, fitBase))
++            if (requireSemantic) {
++                requireSemanticPptxBase(reader)
++                evidence.put("retainedSemanticZoom", true)
++            }
+             evidence.put("status", "passed").put("postzoomCopy", "AllDoc").put("zoomPreservedAfterCopy", true)
+         }
++    }
++
++    private data class PptxSemanticFitStamp(val base: ReaderPageImage, val generation: Int,
++        val pose: app.smallthingz.alldoc.state.ViewportState, val publication: Long, val window: Rect, val probe: PptxPixelProbe)
++
++    private fun requireSemanticPptxBase(reader: ReaderModel): ReaderPageImage {
++        assertEquals(ThemeSettings(ReadingMode.ADAPTIVE, paper = false, tint = false), reader.appearanceForControls)
++        val image = requireNotNull(reader.pageImages[0])
++        assertFalse("An expired slide base cannot witness retained drawing", image.slideBaseExpired)
++        val base = requireNotNull(image.wordBase)
++        val retained = requireNotNull(base.retained) { "Current slide must use the retained semantic worker" }
++        assertTrue("Current slide must admit semantic paint", base.context.semanticApplied)
++        assertSame(base.full.stamp, retained.stamp)
++        assertSame(base.context, retained.context)
++        assertEquals(Color.BLACK, base.full.stamp.palette.paper)
++        assertEquals(0xffeeeeee.toInt(), base.full.stamp.palette.body)
++        return image
+     }
+ 
+     private class PptxCaptureStamp(val frame: JSONObject, val base: ReaderPageImage, val detail: ReaderPageDetail?,
+@@ -1446,7 +1509,7 @@
+         if (dock.isShown) check(rect.bottom <= bounds(dock).top)
+     }
+ 
+-    private data class PptxPixelProbe(val fill: Rect, val word: Rect, val zoom: Float)
++    private data class PptxPixelProbe(val fill: Rect, val word: Rect, val zoom: Float, val paper: Rect? = null)
+ 
+     private data class PptxPageOneProbe(val title: Rect, val body: Rect, val exposed: Rect,
+         val geometryRevision: Long, val zoom: Float) {
+@@ -1499,7 +1562,8 @@
+     }
+ 
+     /** Freeze source-mapped rectangles on both sides of PixelCopy, never after PNG encoding. */
+-    private fun pptxPixelProbe(route: NativeReaderDocumentRoute, reader: ReaderModel, layout: PptxLayout): PptxPixelProbe {
++    private fun pptxPixelProbe(route: NativeReaderDocumentRoute, reader: ReaderModel, layout: PptxLayout,
++        includePaper: Boolean = false): PptxPixelProbe {
+         val pages = all(route.view).filterIsInstance<NativeReaderPages>().single { it.isShown }
+         val geometry = requireNotNull(pages.pageGeometry(0)); check(geometry.rotation == 0)
+         val page = requireNotNull(pages.layoutManager?.findViewByPosition(0))
+@@ -1511,7 +1575,18 @@
+             (pageBounds.left + point.x).toInt() + 2, (pageBounds.top + point.y).toInt() + 2)
+         requireExposedPageRect(route, pages, window)
+         val patch = Rect(window).apply { offset(-root.left, -root.top) }
+-        return PptxPixelProbe(patch, pptxWordBounds(route, layout.current(reader)), reader.viewport.zoom)
++        val paper = if (includePaper) {
++            // Blank source between the title panel ending at 1,800,000 EMU and
++            // the body panel starting at 2,160,000. At neither scale is this chrome.
++            val blank = geometry.itemAt(900000f / 10080625f, 1970000f / 5670550f * geometry.fullHeight)
++            val x = (pageBounds.left + blank.x).toInt(); val y = (pageBounds.top + blank.y).toInt()
++            Rect(x - 1, y - 1, x + 2, y + 2).also { sample ->
++                requireNotNull(clippedBounds(page)).let { check(it.contains(sample)) }
++                requireExposedPageRect(route, pages, sample)
++                sample.offset(-root.left, -root.top)
++            }
++        } else null
++        return PptxPixelProbe(patch, pptxWordBounds(route, layout.current(reader)), reader.viewport.zoom, paper)
+     }
+ 
+     private fun pptxTitlePixels(bitmap: Bitmap, probe: PptxPixelProbe, expectedInk: Int, observation: JSONObject) {
+@@ -1527,6 +1602,13 @@
+             .put("wordBoundsInCapture", word.toShortString())
+         assertTrue("PPTX authored green fill must survive app dark/theme/zoom", colors.all { it == 0xff18a303.toInt() })
+         assertTrue("Expected heading ink ${Integer.toHexString(expectedInk)} in captured word bounds", ink > 0)
++        probe.paper?.let { paper ->
++            val black = (paper.top until paper.bottom).sumOf { y ->
++                (paper.left until paper.right).count { x -> bitmap.getPixel(x, y) == Color.BLACK }
++            }
++            observation.put("paperPatchInCapture", paper.toShortString()).put("exactBlackPaperPixels", black)
++            assertEquals("The exposed, unpainted slide must use Adaptive Dark paper", 9, black)
++        }
+         observation.put("allNineFillPixelsExact", true).put("passed", true)
+     }
+ 

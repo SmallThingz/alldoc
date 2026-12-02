@@ -1,6 +1,7 @@
 package app.smallthingz.alldoc.ui
 
 import app.smallthingz.alldoc.engine.SheetViewport
+import app.smallthingz.alldoc.state.SheetPosition
 import kotlin.math.round
 import org.junit.Assert.*
 import org.junit.Test
@@ -99,12 +100,13 @@ class WorksheetRequiredPatchGeometryTest {
         assertEquals(ordinary, complete.viewport)
         assertEquals("The full set fills the gap without changing priority", priority, complete.tiles)
 
-        val prepared = WorksheetPreparedRequiredPatch(ordinary, complete)
+        val prepared = worksheetPrepareRequiredTilePatch(priority, ordinary)
         val rebuilt = priority.map { it.copy(viewport = it.viewport.copy()) }
-        assertSame("Equivalent fresh geometry reuses the prepared patch", complete,
+        assertEquals(complete, prepared.patch)
+        assertSame("Equivalent fresh geometry reuses the prepared patch", prepared.patch,
             worksheetFirstRequiredTilePatch(rebuilt, ordinary.copy(), prepared))
         assertEquals("A prepared prefix cannot stand in for the complete fresh demand", complete,
-            worksheetFirstRequiredTilePatch(rebuilt, ordinary, WorksheetPreparedRequiredPatch(ordinary, partitioned.first())))
+            worksheetFirstRequiredTilePatch(rebuilt, ordinary, worksheetPrepareRequiredTilePatch(priority.take(2), ordinary)))
 
         val reordered = rebuilt.reversed()
         assertEquals(reordered, worksheetFirstRequiredTilePatch(reordered, ordinary, prepared).tiles)
@@ -114,6 +116,69 @@ class WorksheetRequiredPatchGeometryTest {
         val incompatible = rebuilt.dropLast(1) + rebuilt.last().let { it.copy(key = it.key.copy(sheet = 1)) }
         assertThrows(IllegalArgumentException::class.java) {
             worksheetFirstRequiredTilePatch(incompatible, ordinary, prepared)
+        }
+    }
+
+    @Test fun splitPreparationReusesOnlyTheCompleteOrderedInputAndPixelLimit() {
+        val visible = SheetViewport(0, 0.0, 0.0, 2.0, 2048, 1024)
+        val tiles = planWorksheetTiles(visible, 4096.0, 4096.0).visible
+        val pixelLimit = 2L * WORKSHEET_TILE_EDGE * WORKSHEET_TILE_EDGE
+        val prepared = worksheetPrepareRequiredTilePatch(tiles, visible, pixelLimit)
+        val rebuilt = tiles.map { it.copy(viewport = it.viewport.copy()) }
+        assertEquals(tiles.take(2), prepared.patch.tiles)
+        assertEquals(worksheetRequiredTilePatches(tiles, visible, pixelLimit).first(), prepared.patch)
+        assertSame(prepared, worksheetPrepareRequiredTilePatch(rebuilt, visible.copy(), pixelLimit, prepared))
+
+        val changedTail = listOf(rebuilt.dropLast(1), rebuilt.take(2) + rebuilt.drop(2).reversed())
+        for (latest in changedTail) {
+            val replanned = worksheetPrepareRequiredTilePatch(latest, visible, pixelLimit, prepared)
+            assertNotSame(prepared, replanned)
+            assertEquals(latest, replanned.missing)
+            assertEquals(prepared.patch, replanned.patch)
+        }
+        val wider = worksheetPrepareRequiredTilePatch(rebuilt, visible, pixelLimit * 2, prepared)
+        assertEquals(tiles.take(4), wider.patch.tiles)
+        assertNotSame(prepared, worksheetPrepareRequiredTilePatch(rebuilt, visible.copy(x = 1.0), pixelLimit, prepared))
+
+        val incompatible = rebuilt.dropLast(1) + rebuilt.last().let { it.copy(key = it.key.copy(sheet = 1)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            worksheetPrepareRequiredTilePatch(incompatible, visible, pixelLimit, prepared)
+        }
+    }
+
+    @Test fun retainedFourKTransitionFitsFourBatchesUnderTheSameThreeBufferBudget() {
+        val position = SheetPosition(sheet = 0, x = 0.0, y = 0.0, zoom = 2f)
+        val current = SheetViewport(0, 0.0, 0.0, 2.0, 3840, 2000)
+        val ordinary = worksheetRequest(position, 3840.0, 2000.0, 1.0)
+        assertEquals(current.copy(width = 3894, height = 2054), ordinary)
+        val oldTiles = planWorksheetTiles(current.copy(scale = 1.0), 4096.0, 4096.0).visible
+        val newTiles = planWorksheetTiles(current, 4096.0, 4096.0).visible
+        assertEquals(32, oldTiles.size)
+        assertEquals(32, newTiles.size)
+        val cap = 96L * 1024 * 1024
+        val protected = (oldTiles.size + newTiles.size) * WORKSHEET_TILE_BYTES
+        assertEquals(95_979_312L, worksheetRequiredPatchReserve(ordinary))
+        assertTrue(protected > maxOf(newTiles.size * WORKSHEET_TILE_BYTES, cap - worksheetRequiredPatchReserve(ordinary)))
+        val limit = worksheetRetainedTransitionPixelLimit(cap, protected)
+        assertEquals(2_796_202L, limit)
+        val patches = worksheetRequiredTilePatches(newTiles, ordinary, limit)
+        assertEquals(4, patches.size)
+        assertEquals(newTiles, patches.flatMap { it.tiles })
+        for (patch in patches) {
+            assertEquals(4096, patch.viewport.width)
+            assertEquals(512, patch.viewport.height)
+            assertEquals(92_274_688L, protected + worksheetRequiredPatchReserve(patch.viewport))
+            assertTrue(protected + worksheetRequiredPatchReserve(patch.viewport) <= cap)
+        }
+
+        val lowRamCap = 24L * 1024 * 1024
+        val minimumBatch = current.copy(width = WORKSHEET_TILE_EDGE, height = WORKSHEET_TILE_EDGE)
+        val minimumReserve = worksheetRequiredPatchReserve(minimumBatch)
+        val limitAtExactFit = worksheetRetainedTransitionPixelLimit(lowRamCap, lowRamCap - minimumReserve)
+        assertEquals(WORKSHEET_TILE_EDGE.toLong() * WORKSHEET_TILE_EDGE, limitAtExactFit)
+        val limitOneByteOver = worksheetRetainedTransitionPixelLimit(lowRamCap, lowRamCap - minimumReserve + 1)
+        assertThrows(IllegalArgumentException::class.java) {
+            worksheetPrepareRequiredTilePatch(newTiles, ordinary, limitOneByteOver)
         }
     }
 

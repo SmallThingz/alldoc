@@ -1219,19 +1219,98 @@ class ReaderWorksheetModelTest {
         }
     }
 
+    @Test fun boundedRetainedZoomKeepsTheOldFrameUntilEveryNewTileIsReady() = fixture().use { fixture ->
+        val session = FakeWorkbook()
+        fixture.open(session, fixture.file())
+        val pose = SheetPosition(3, x = 0.0, y = 0.0, zoom = 1f)
+        val zoom = pose.copy(x = .5, y = .5, zoom = 2f)
+        val first = worksheetRequest(pose, 1024.0, 896.0, 1.0)
+        val target = worksheetRequest(zoom, 1024.0, 896.0, 1.0)
+        val firstVisible = first.copy(width = 1024, height = 896)
+        val targetVisible = firstVisible.copy(x = .5, y = .5, scale = 2.0)
+        val cap = 24L * 1024 * 1024
+        fixture.act { reader ->
+            reader.setAppearance(ThemeSettings(mode = ReadingMode.ADAPTIVE))
+            ReaderModel::class.java.getDeclaredField("previewSaved").apply { isAccessible = true; setBoolean(reader, true) }
+            ReaderModel::class.java.getDeclaredField("sheetRegionBudget\$delegate").apply {
+                isAccessible = true; set(reader, lazyOf(cap))
+            }
+            reader.requestSheetViewport(first, visible = firstVisible)
+        }
+        fixture.await { assertNull(it.sheetsError); covers(it.sheetFrame, firstVisible) && !it.sheetWorkerRunning() }
+        lateinit var retained: SheetFrame
+        lateinit var wanted: List<WorksheetTile>
+        fixture.act { reader ->
+            retained = requireNotNull(reader.sheetFrame)
+            val sheet = requireNotNull(reader.sheetGeometry).sheet
+            wanted = planWorksheetTiles(targetVisible, sheet.width, sheet.height).visible
+            assertEquals(4, retained.regions.size)
+            assertEquals(6, wanted.size)
+        }
+        val protectedBytes = (retained.regions.size + wanted.size) * WORKSHEET_TILE_BYTES
+        assertTrue(protectedBytes > cap - worksheetRequiredPatchReserve(target))
+        val secondBatch = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        session.color = { Color.CYAN }
+        session.before = { request, signal ->
+            if (request.scale == target.scale && calls.incrementAndGet() == 2) {
+                secondBatch.countDown()
+                awaitRelease(release, signal)
+            }
+        }
+        try {
+            fixture.act { it.requestSheetViewport(target, visible = targetVisible) }
+            assertTrue("A second bounded batch must start", secondBatch.await(5, TimeUnit.SECONDS))
+            fixture.act { reader ->
+                assertSame(retained, reader.sheetFrame)
+                assertTrue(reader.sheetsLoading)
+                assertNull(reader.sheetsError)
+                assertTrue(retained.regions.all { !it.bitmap.isRecycled })
+                assertEquals(wanted.take(3).map { it.key }, reader.sheetCache().keys.filter { it.scale == target.scale })
+                // Reverse whilst the second batch is in flight. Old cache keys still satisfy the pose.
+                reader.requestSheetViewport(first, visible = firstVisible)
+                assertSame(retained, reader.sheetFrame)
+            }
+            release.countDown()
+            fixture.await { assertNull(it.sheetsError); it.sheetFrame === retained && !it.sheetWorkerRunning() }
+            fixture.act { reader ->
+                assertEquals(wanted.take(3).map { it.key }, reader.sheetCache().keys.filter { it.scale == target.scale })
+                reader.requestSheetViewport(target, visible = targetVisible)
+                assertSame(retained, reader.sheetFrame)
+            }
+            fixture.await { assertNull(it.sheetsError); covers(it.sheetFrame, targetVisible) && !it.sheetWorkerRunning() }
+            fixture.act { reader ->
+                val ready = requireNotNull(reader.sheetFrame)
+                assertEquals(wanted.map { it.viewport }, ready.regions.map { it.viewport })
+                assertTrue(ready.regions.all { it.bitmap.getPixel(16, 16) == Color.CYAN })
+                assertTrue(retained.regions.all { !it.bitmap.isRecycled })
+                val cache = reader.sheetCache()
+                assertEquals(wanted.map { it.key }, cache.keys.filter { it.scale == target.scale })
+                assertTrue(cache.size * WORKSHEET_TILE_BYTES <= cap - worksheetRequiredPatchReserve(target))
+            }
+        } finally { release.countDown() }
+        val targetCalls = session.requests.filter { it.scale == target.scale }
+        assertEquals(3, targetCalls.size)
+        assertEquals(listOf(0.0, 256.0, 256.0), targetCalls.map { it.y })
+        assertTrue(targetCalls.all { it.width == 1536 && it.height == 512 &&
+            protectedBytes + worksheetRequiredPatchReserve(it) <= cap })
+        assertEquals(1, session.maximumActive.get())
+    }
+
     @Test fun changedVisibleDemandRecoversZoomBudgetWithinSamePaddedRequest() = fixture().use { fixture ->
         val session = FakeWorkbook()
         fixture.open(session, fixture.file())
         val initialPose = SheetPosition(3, x = 0.0, y = 0.0, zoom = 1f)
         val failedPose = initialPose.copy(x = .5, y = .5, zoom = 2f)
         val recoveredPose = failedPose.copy(x = 0.0, y = 0.0)
-        val initial = worksheetRequest(initialPose, 1024.0, 896.0, 1.0)
-        val failed = worksheetRequest(failedPose, 1024.0, 896.0, 1.0)
-        val recovered = worksheetRequest(recoveredPose, 1024.0, 896.0, 1.0)
-        val initialVisible = SheetViewport(3, 0.0, 0.0, 1.0, 1024, 896)
+        val initial = worksheetRequest(initialPose, 2048.0, 1024.0, 1.0)
+        val failed = worksheetRequest(failedPose, 2048.0, 1024.0, 1.0)
+        val recovered = worksheetRequest(recoveredPose, 2048.0, 1024.0, 1.0)
+        val initialVisible = SheetViewport(3, 0.0, 0.0, 1.0, 2048, 1024)
         val failedVisible = initialVisible.copy(x = .5, y = .5, scale = 2.0)
         val recoveredVisible = failedVisible.copy(x = 0.0, y = 0.0)
-        assertEquals(SheetViewport(3, 0.0, 0.0, 2.0, 1216, 1088), failed)
+        assertEquals(SheetViewport(3, 0.0, 0.0, 2.0, 2240, 1216), failed)
         assertEquals(failed, recovered)
         fixture.act { reader ->
             reader.setAppearance(ThemeSettings(mode = ReadingMode.ADAPTIVE))
@@ -1246,14 +1325,14 @@ class ReaderWorksheetModelTest {
         lateinit var retained: SheetFrame
         fixture.act { reader ->
             retained = requireNotNull(reader.sheetFrame)
-            assertEquals(4, retained.regions.size)
+            assertEquals(8, retained.regions.size)
             retained.regions.forEach { assertEquals(Color.MAGENTA, it.bitmap.getPixel(32, 32)) }
         }
         val initialCalls = session.requests.toList()
         assertTrue(initialCalls.isNotEmpty())
         session.color = { Color.CYAN }
         val reason = "Worksheet transition exceeds the pixel memory budget"
-        // At pixel (1,1), six new tiles + four retained tiles exceed the 9,289,728-byte allowance.
+        // At pixel (1,1), 15 new + 8 retained slots leave 1 MiB. A full tile needs three 1 MiB buffers.
         fixture.act { it.requestSheetViewport(failed, visible = failedVisible) }
         fixture.await { it.sheetsError == reason && !it.sheetsLoading && !it.sheetWorkerRunning() }
         assertEquals("Admission fails before a raster call", initialCalls, session.requests.toList())
@@ -1269,7 +1348,7 @@ class ReaderWorksheetModelTest {
             retained.regions.forEach { assertFalse(it.bitmap.isRecycled) }
         }
         assertEquals(initialCalls, session.requests.toList())
-        // At origin, four new + four retained tiles fit; the padded request has not changed.
+        // At origin, eight new + eight retained tiles and a bounded patch fit the same padded request.
         fixture.act { it.requestSheetViewport(recovered, visible = recoveredVisible) }
         fixture.await { assertNull(it.sheetsError); covers(it.sheetFrame, recoveredVisible) && !it.sheetWorkerRunning() }
         val completedCalls = session.requests.toList()
@@ -1278,7 +1357,7 @@ class ReaderWorksheetModelTest {
         assertTrue(recoveryCalls.all { it.sheet == 3 && it.scale == 2.0 })
         fixture.act { reader ->
             val ready = requireNotNull(reader.sheetFrame)
-            assertEquals(4, ready.regions.size)
+            assertEquals(8, ready.regions.size)
             ready.regions.forEach {
                 assertEquals(2.0, it.viewport.scale, 0.0)
                 assertFalse(it.bitmap.isRecycled)
@@ -1313,11 +1392,11 @@ class ReaderWorksheetModelTest {
         fixture.open(session, fixture.file())
         val initialPose = SheetPosition(3, x = 0.0, y = 0.0, zoom = 1f)
         val zoomPose = initialPose.copy(x = 512.0, y = 512.0, zoom = 2f)
-        val initial = worksheetRequest(initialPose, 1024.0, 896.0, 1.0)
-        val zoomed = worksheetRequest(zoomPose, 1024.0, 896.0, 1.0)
-        val initialVisible = SheetViewport(3, 0.0, 0.0, 1.0, 1024, 896)
+        val initial = worksheetRequest(initialPose, 2048.0, 1024.0, 1.0)
+        val zoomed = worksheetRequest(zoomPose, 2048.0, 1024.0, 1.0)
+        val initialVisible = SheetViewport(3, 0.0, 0.0, 1.0, 2048, 1024)
         val zoomVisible = initialVisible.copy(x = 512.0, y = 512.0, scale = 2.0)
-        assertEquals(SheetViewport(3, 480.0, 480.0, 2.0, 1216, 1088), zoomed)
+        assertEquals(SheetViewport(3, 480.0, 480.0, 2.0, 2240, 1216), zoomed)
         fixture.act { reader ->
             val geometry = requireNotNull(reader.sheetGeometry)
             fun tiles(request: SheetViewport, frozen: Boolean) = worksheetPaneRequests(geometry, request, frozen)
@@ -1326,20 +1405,17 @@ class ReaderWorksheetModelTest {
             val oldTiles = tiles(initialVisible, true)
             val frozenTiles = tiles(zoomVisible, true)
             val hiddenTiles = tiles(zoomVisible, false)
-            assertEquals(4, oldTiles.size)
-            assertEquals(9, frozenTiles.size)
-            assertEquals(4, hiddenTiles.size)
-            assertEquals(setOf(0L, 2L, 3L).flatMap { x -> setOf(0L, 2L, 3L).map { y -> x to y } }.toSet(),
+            assertEquals(8, oldTiles.size)
+            assertEquals(15, frozenTiles.size)
+            assertEquals(8, hiddenTiles.size)
+            assertEquals(setOf(0L, 2L, 3L, 4L, 5L).flatMap { x -> setOf(0L, 2L, 3L).map { y -> x to y } }.toSet(),
                 frozenTiles.map { it.key.gridX to it.key.gridY }.toSet())
-            assertEquals(setOf(2L to 2L, 3L to 2L, 2L to 3L, 3L to 3L),
+            assertEquals(setOf(2L, 3L, 4L, 5L).flatMap { x -> setOf(2L, 3L).map { y -> x to y } }.toSet(),
                 hiddenTiles.map { it.key.gridX to it.key.gridY }.toSet())
             val budget = 24L * 1024 * 1024
-            val reserve = 3L * zoomed.width * zoomed.height * 4L
-            assertEquals(9_289_728L, budget - reserve)
-            assertTrue((oldTiles.size + frozenTiles.size) * WORKSHEET_TILE_BYTES >
-                maxOf(frozenTiles.size * WORKSHEET_TILE_BYTES, budget - reserve))
-            assertTrue((oldTiles.size + hiddenTiles.size) * WORKSHEET_TILE_BYTES <=
-                maxOf(hiddenTiles.size * WORKSHEET_TILE_BYTES, budget - reserve))
+            val minimumReserve = worksheetRequiredPatchReserve(zoomed.copy(width = 512, height = 512))
+            assertTrue((oldTiles.size + frozenTiles.size) * WORKSHEET_TILE_BYTES + minimumReserve > budget)
+            assertTrue((oldTiles.size + hiddenTiles.size) * WORKSHEET_TILE_BYTES + minimumReserve <= budget)
             reader.setAppearance(ThemeSettings(mode = ReadingMode.ADAPTIVE))
             ReaderModel::class.java.getDeclaredField("previewSaved").apply { isAccessible = true; setBoolean(reader, true) }
             ReaderModel::class.java.getDeclaredField("sheetRegionBudget\$delegate").apply {
@@ -1352,7 +1428,7 @@ class ReaderWorksheetModelTest {
         lateinit var retained: SheetFrame
         fixture.act { reader ->
             retained = requireNotNull(reader.sheetFrame)
-            assertEquals(4, retained.regions.size)
+            assertEquals(8, retained.regions.size)
             retained.regions.forEach { assertEquals(Color.MAGENTA, it.bitmap.getPixel(32, 32)) }
         }
         val initialCalls = delegate.requests.toList()
@@ -1364,7 +1440,7 @@ class ReaderWorksheetModelTest {
             reader.requestSheetViewport(zoomed, visible = zoomVisible)
         }
         fixture.await { it.sheetsError == reason && !it.sheetsLoading && !it.sheetWorkerRunning() }
-        assertEquals("Nine new + four retained slots fail before rasterization", initialCalls, delegate.requests.toList())
+        assertEquals("Fifteen new + eight retained slots fail before rasterization", initialCalls, delegate.requests.toList())
         fixture.act { reader ->
             repeat(3) { reader.requestSheetViewport(zoomed, visible = zoomVisible) }
             reader.toggleFrozenPanes(reader.documentId + 1)
@@ -1385,7 +1461,7 @@ class ReaderWorksheetModelTest {
         assertTrue(recoveryCalls.all { it.sheet == 3 && it.scale == 2.0 })
         fixture.act { reader ->
             val ready = requireNotNull(reader.sheetFrame)
-            assertEquals(4, ready.regions.size)
+            assertEquals(8, ready.regions.size)
             ready.regions.forEach {
                 assertEquals(2.0, it.viewport.scale, 0.0)
                 assertFalse(it.bitmap.isRecycled)

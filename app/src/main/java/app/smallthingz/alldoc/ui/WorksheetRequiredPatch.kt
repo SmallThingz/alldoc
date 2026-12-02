@@ -2,8 +2,18 @@ package app.smallthingz.alldoc.ui
 
 import app.smallthingz.alldoc.engine.SheetViewport
 
+private const val WORKSHEET_REQUIRED_PATCH_BYTES_PER_PIXEL = 3L * 4L
+
+internal fun worksheetRequiredPatchReserve(patch: SheetViewport): Long =
+    patch.width.toLong() * patch.height * WORKSHEET_REQUIRED_PATCH_BYTES_PER_PIXEL
+
+internal fun worksheetRetainedTransitionPixelLimit(budget: Long, protectedBytes: Long): Long =
+    (budget - protectedBytes).coerceAtLeast(0L) / WORKSHEET_REQUIRED_PATCH_BYTES_PER_PIXEL
+
 internal data class WorksheetPreparedRequiredPatch(
     val ordinary: SheetViewport,
+    val missing: List<WorksheetTile>,
+    val pixelLimit: Long,
     val patch: WorksheetTilePatch,
 )
 
@@ -11,47 +21,64 @@ internal fun worksheetFirstRequiredTilePatch(
     tiles: List<WorksheetTile>,
     ordinary: SheetViewport,
     prepared: WorksheetPreparedRequiredPatch?,
-): WorksheetTilePatch {
-    // The prepared batch covers the entire fresh missing list in the same order and envelope.
-    if (prepared != null && prepared.ordinary == ordinary && prepared.patch.tiles == tiles) return prepared.patch
-    return worksheetRequiredTilePatches(tiles, ordinary).first()
+): WorksheetTilePatch = worksheetPrepareRequiredTilePatch(tiles, ordinary, prepared = prepared).patch
+
+internal fun worksheetPrepareRequiredTilePatch(
+    tiles: List<WorksheetTile>,
+    ordinary: SheetViewport,
+    pixelLimit: Long = Long.MAX_VALUE,
+    prepared: WorksheetPreparedRequiredPatch? = null,
+): WorksheetPreparedRequiredPatch {
+    if (prepared != null && prepared.ordinary == ordinary &&
+        prepared.pixelLimit == pixelLimit && prepared.missing == tiles) return prepared
+    val first = worksheetRequiredTilePatches(tiles, ordinary, pixelLimit, firstOnly = true).first()
+    return WorksheetPreparedRequiredPatch(ordinary, tiles, pixelLimit, first)
 }
 
 /** Groups only required tiles while retaining the existing ordinary-patch memory envelope. */
 internal fun worksheetRequiredTilePatches(
     tiles: List<WorksheetTile>,
     ordinary: SheetViewport,
+    pixelLimit: Long = Long.MAX_VALUE,
+): List<WorksheetTilePatch> = worksheetRequiredTilePatches(tiles, ordinary, pixelLimit, firstOnly = false)
+
+private fun worksheetRequiredTilePatches(
+    tiles: List<WorksheetTile>,
+    ordinary: SheetViewport,
+    pixelLimit: Long,
+    firstOnly: Boolean,
 ): List<WorksheetTilePatch> {
     ordinary.checked()
     if (tiles.isEmpty()) return emptyList()
-    val bounds = RequiredWorksheetBounds(ordinary)
+    val bounds = RequiredWorksheetBounds(ordinary, pixelLimit)
     // Admission is not prefix-monotone: later tiles can fill an initially sparse gap.
     for (tile in tiles) bounds.add(tile)
     bounds.patch()?.let { return listOf(WorksheetTilePatch(it, tiles.toList())) }
     bounds.reset()
     val result = ArrayList<WorksheetTilePatch>()
-    var group = ArrayList<WorksheetTile>()
+    var group: ArrayList<WorksheetTile>? = ArrayList()
     var groupPatch: SheetViewport? = null
     for (tile in tiles) {
         var next = bounds.tryAdd(tile)
-        if (group.isNotEmpty() && next == null) {
-            result.add(WorksheetTilePatch(checkNotNull(groupPatch), group))
-            group = ArrayList()
+        if (groupPatch != null && next == null) {
+            group?.let { result.add(WorksheetTilePatch(checkNotNull(groupPatch), it)) }
+            // Validate the remaining partitions even when only the first one is returned.
+            group = if (firstOnly) null else ArrayList()
             bounds.reset()
             next = bounds.tryAdd(tile)
         }
         require(next != null) { "Invalid required worksheet tile" }
-        group.add(tile)
+        group?.add(tile)
         groupPatch = next
     }
-    if (group.isNotEmpty()) result.add(WorksheetTilePatch(checkNotNull(groupPatch), group))
+    group?.let { result.add(WorksheetTilePatch(checkNotNull(groupPatch), it)) }
     return result
 }
 
 /** One request-local accumulator; no raster/cache ownership or cross-request state. */
-private class RequiredWorksheetBounds(private val ordinary: SheetViewport) {
-    private val maxPixels = maxOf(WORKSHEET_TILE_EDGE, ordinary.width).toLong() *
-        maxOf(WORKSHEET_TILE_EDGE, ordinary.height)
+private class RequiredWorksheetBounds(private val ordinary: SheetViewport, pixelLimit: Long) {
+    private val maxPixels = minOf(pixelLimit, maxOf(WORKSHEET_TILE_EDGE, ordinary.width).toLong() *
+        maxOf(WORKSHEET_TILE_EDGE, ordinary.height))
     private var left = Long.MAX_VALUE
     private var top = Long.MAX_VALUE
     private var right = Long.MIN_VALUE

@@ -1021,7 +1021,10 @@ class ReaderModel internal constructor(application: Application, private val sup
     private val printLayout = Task { sheetsLoading = false }
     private data class SheetWork(val viewport: SheetViewport, val appearance: ThemeSettings,
         val tiles: List<WorksheetTile> = emptyList(), val optional: Boolean = false,
-        val requested: SheetViewport = viewport)
+        val requested: SheetViewport = viewport,
+        val boundedTransition: SheetBoundedTransition? = null)
+    private data class SheetBoundedTransition(val demand: SheetDemandPlan, val ordinary: SheetViewport?,
+        val retained: SheetFrame, val protectedBytes: Long)
     /** Borrowed by one synchronous viewport request and its undispatched startup pass. */
     private data class SheetDemandPlan(val request: SheetViewport, val geometry: SheetGeometry,
         val document: Long, val selection: Long, val generation: Long,
@@ -1040,6 +1043,7 @@ class ReaderModel internal constructor(application: Application, private val sup
     private var optionalSheetAdmission: SheetRenderAdmission<WorksheetTileKey>? = null
     private val sheetVisibleTiles = WorksheetVisibleTileMemo()
     private var sheetTiles = java.util.LinkedHashMap<WorksheetTileKey, SheetRaster>(16, .75f, true)
+    private var sheetHasBoundedTransitionHistory = false
     private var sheetVisibleSize = WorksheetSize.Zero
     private var sheetDensity = 0f
     private var pendingSheet: SheetWork? = null
@@ -3899,6 +3903,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         sheetZooming = false
         sheetVisibleTiles.clear()
         sheetTiles.clear()
+        sheetHasBoundedTransitionHistory = false
         sheetMotionX = 0.0; sheetMotionY = 0.0
         sheetPrefetchBlocked = false
         sheetRegions = emptyList()
@@ -4016,6 +4021,7 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     private fun markSheetSatisfied(work: SheetWork) {
+        returnSheetTransitionHistoryToSteadyAllowance(work)
         renderedSheet = work
         pendingSheet = null
         sheetsLoading = false
@@ -4066,18 +4072,45 @@ class ReaderModel internal constructor(application: Application, private val sup
         return bytes
     }
 
+    private fun trimSheetTileHistory(cache: MutableMap<WorksheetTileKey, SheetRaster>, allowance: Long,
+        protected: (Map.Entry<WorksheetTileKey, SheetRaster>) -> Boolean) {
+        var bytes = cache.entries.sumOf { if (protected(it)) 0L else sheetTileCharge(it.value) }
+        val oldest = cache.entries.iterator()
+        while (bytes > allowance && oldest.hasNext()) {
+            val entry = oldest.next()
+            if (protected(entry)) continue
+            bytes -= sheetTileCharge(entry.value)
+            oldest.remove() // The View or render thread may still borrow these GC-owned pixels.
+        }
+    }
+
+    private fun returnSheetTransitionHistoryToSteadyAllowance(work: SheetWork) {
+        if (!sheetHasBoundedTransitionHistory) return
+        val visible = sheetPlan(work.requested)?.visible
+        val requiredKeys = visible?.mapTo(HashSet()) { it.key }.orEmpty()
+        val held = sheetFrame?.regions?.toHashSet().orEmpty()
+        val keep: (Map.Entry<WorksheetTileKey, SheetRaster>) -> Boolean = { it.key in requiredKeys || it.value in held }
+        val committed = sheetTiles.entries.sumOf { if (keep(it)) sheetTileCharge(it.value) else 0L } +
+            fallbackCharge(sheetTiles, work.requested, work.appearance)
+        val history = (sheetRegionAllowanceForVisibleTiles(work.requested, visible) - committed).coerceAtLeast(0L)
+        trimSheetTileHistory(sheetTiles, history, keep)
+        sheetHasBoundedTransitionHistory = false
+    }
+
+    private fun prepareSheetTransitionRaster(work: SheetWork, transition: SheetBoundedTransition) {
+        val held = java.util.IdentityHashMap<Bitmap, Boolean>()
+        sheetFrame?.regions?.forEach { held[it.bitmap] = true }
+        val visible = if (currentSheetRegions(work.appearance))
+            transition.demand.visible.mapTo(HashSet()) { it.key } else emptySet()
+        val history = sheetRegionBudget - worksheetRequiredPatchReserve(work.viewport) - transition.protectedBytes
+        // Make room before raster allocation. Preserve both generations' required entries.
+        trimSheetTileHistory(sheetTiles, history) { it.key in visible || held.containsKey(it.value.bitmap) }
+    }
+
     private fun patchWork(tiles: List<WorksheetTile>, request: SheetViewport,
-        appearance: ThemeSettings, optional: Boolean,
-        preparedRequired: WorksheetPreparedRequiredPatch? = null): SheetWork {
+        appearance: ThemeSettings, optional: Boolean): SheetWork {
         val geometry = requireNotNull(sheetGeometry).sheet
         val ordinary = sheetRequest ?: request
-        if (!optional) {
-            // Visible demand uses its enclosing grid patch rather than a context centered on
-            // the first tile. Keep every native allocation within the existing ordinary-patch
-            // envelope; only missing tiles are split/published, and each completion replans.
-            val required = worksheetFirstRequiredTilePatch(tiles, ordinary, preparedRequired)
-            return SheetWork(required.viewport, appearance, required.tiles, false, request)
-        }
         val patch = worksheetFringePatch(tiles.first(), ordinary, geometry.width, geometry.height)
         val left = kotlin.math.round(patch.x * patch.scale).toLong()
         val top = kotlin.math.round(patch.y * patch.scale).toLong()
@@ -4106,14 +4139,21 @@ class ReaderModel internal constructor(application: Application, private val sup
     /** Replan after every completion. A finite one-ring frontier can never stay ahead of
      * newer visible demand, and it never restarts a healthy native workbook for a pan. */
     private fun nextSheetWork(appearance: ThemeSettings, demand: SheetDemandPlan? = null,
-        preparedRequired: WorksheetPreparedRequiredPatch? = null, checkZoomDeferral: Boolean = true): SheetWork? {
+        preparedRequired: WorksheetPreparedRequiredPatch? = null, checkZoomDeferral: Boolean = true,
+        savePreparedRequired: ((WorksheetPreparedRequiredPatch) -> Unit)? = null): SheetWork? {
         val request = sheetVisibleRequest ?: sheetRequest ?: return null
         val visible = demand?.visibleFor(request, appearance) ?: sheetPlan(request)?.visible ?: return null
         val compatible = currentSheetRegions(appearance)
+        val retained = sheetFrame?.takeIf { it.viewport.scale != request.scale || sheetFrameAppearance != appearance }
+        var targetBytes = visible.size * WORKSHEET_TILE_BYTES
         val missing = if (!compatible) visible else {
             var required: ArrayList<WorksheetTile>? = null
             for (tile in visible) {
-                if (cachedSheetTile(tile) != null) continue
+                val cached = cachedSheetTile(tile)
+                if (cached != null) {
+                    if (retained != null) targetBytes += sheetTileCharge(cached) - WORKSHEET_TILE_BYTES
+                    continue
+                }
                 val batch = required ?: ArrayList<WorksheetTile>().also { required = it }
                 batch.add(tile)
             }
@@ -4121,15 +4161,26 @@ class ReaderModel internal constructor(application: Application, private val sup
         }
         if (missing.isNotEmpty()) {
             if (checkZoomDeferral && deferSheetZoomRefinement(appearance)) return null
-            val old = sheetFrame
-            if (old != null && (old.viewport.scale != request.scale || sheetFrameAppearance != appearance)) {
+            var transition: SheetBoundedTransition? = null
+            var pixelLimit = Long.MAX_VALUE
+            if (retained != null) {
                 val seen = java.util.IdentityHashMap<Bitmap, Boolean>()
-                val readyBytes = old.regions.sumOf { if (seen.put(it.bitmap, true) == null) sheetTileCharge(it) else 0L }
-                require(visible.size * WORKSHEET_TILE_BYTES + readyBytes <= sheetRegionAllowanceForVisibleTiles(request, visible)) {
-                    "Worksheet transition exceeds the pixel memory budget"
+                val retainedBytes = retained.regions.sumOf { if (seen.put(it.bitmap, true) == null) sheetTileCharge(it) else 0L }
+                val protectedBytes = retainedBytes + targetBytes
+                if (protectedBytes > sheetRegionAllowanceForVisibleTiles(request, visible)) {
+                    pixelLimit = worksheetRetainedTransitionPixelLimit(sheetRegionBudget, protectedBytes)
+                    require(missing.all { it.viewport.width.toLong() * it.viewport.height <= pixelLimit }) {
+                        "Worksheet transition exceeds the pixel memory budget"
+                    }
+                    val transitionDemand = SheetDemandPlan(request, requireNotNull(sheetGeometry), documentId,
+                        sheetSelectionRevision, sheetGeneration, appearance, showFrozenPanes, sheetSafePaneHeight, visible)
+                    transition = SheetBoundedTransition(transitionDemand, sheetRequest, retained, protectedBytes)
                 }
             }
-            return patchWork(missing, request, appearance, optional = false, preparedRequired = preparedRequired)
+            val required = worksheetPrepareRequiredTilePatch(missing, sheetRequest ?: request, pixelLimit, preparedRequired)
+            savePreparedRequired?.invoke(required)
+            return SheetWork(required.patch.viewport, appearance, required.patch.tiles, requested = request,
+                boundedTransition = transition)
         }
         satisfyCachedSheet(SheetWork(request, appearance), demand)
         if (sheetPrefetchBlocked || selectionPreemptsPrefetch() || sheetMotionX == 0.0 && sheetMotionY == 0.0) return null
@@ -4159,7 +4210,9 @@ class ReaderModel internal constructor(application: Application, private val sup
                 val plannedVisible = sheetPlan(request)?.visible
                 val visible = plannedVisible.orEmpty()
                 val protected = visible.mapTo(HashSet()) { it.key }
-                val allowance = sheetRegionAllowanceForVisibleTiles(request, plannedVisible)
+                val steadyAllowance = sheetRegionAllowanceForVisibleTiles(request, plannedVisible)
+                val allowance = if (work.boundedTransition == null) steadyAllowance
+                    else sheetRegionBudget - worksheetRequiredPatchReserve(work.viewport)
                 val fallback = fallbackCharge(next, request, work.appearance)
                 var bytes = next.values.sumOf(::sheetTileCharge) + fallback
                 val old = sheetFrame
@@ -4184,11 +4237,19 @@ class ReaderModel internal constructor(application: Application, private val sup
                 // On partial coverage, keep the original prefix touches before the first miss.
                 val covered = regions.size == visible.size || visible.all { next[it.key]?.viewport == it.viewport }
                 val ready = primary?.let { SheetFrame(it.bitmap, it.viewport, regions) }
+                val boundedHistory = work.boundedTransition != null || sheetHasBoundedTransitionHistory
+                if (covered && boundedHistory) {
+                    // The old frame stays alive through publication. Its cache entries can now
+                    // compete as ordinary history before the next steady-state raster request.
+                    val history = (steadyAllowance - regions.sumOf(::sheetTileCharge)).coerceAtLeast(0L)
+                    trimSheetTileHistory(next, history) { it.key in protected }
+                }
                 // A zoom must not replace its ready frame with a partially supplied new scale.
                 // First-open/same-scale progress may publish without discarding accepted pixels.
                 val frame = if (covered || !holding) ready ?: sheetFrame else sheetFrame
                 val rendered = if (covered) SheetWork(request, work.appearance) else null
                 transferred = true
+                sheetHasBoundedTransitionHistory = boundedHistory && !covered
                 sheetTiles = next
                 sheetRegions = frame?.regions.orEmpty()
                 sheetRegionAppearance = work.appearance
@@ -4227,10 +4288,11 @@ class ReaderModel internal constructor(application: Application, private val sup
         if (sheetRendering.running || timeWorksheetStage("AllDoc.sheet.startZoomDeferral") {
                 deferSheetZoomRefinement(effectiveSettings)
             }) return
+        var preparedRequired: WorksheetPreparedRequiredPatch? = null
         val tileWork = try {
             // The synchronous guard above already ruled out zoom deferral for this demand.
             timeWorksheetStage("AllDoc.sheet.initialPlanning") {
-                nextSheetWork(effectiveSettings, visibleDemand, checkZoomDeferral = false)
+                nextSheetWork(effectiveSettings, visibleDemand, checkZoomDeferral = false) { preparedRequired = it }
             }
         } catch (failure: IllegalArgumentException) {
             sheetsError = message(failure)
@@ -4239,9 +4301,6 @@ class ReaderModel internal constructor(application: Application, private val sup
         }
         if (workbook != null && sheetGeometry?.sheet?.index == sheetPosition.sheet && tileWork == null &&
             pendingSheet == null && (previewSaved || documentHash == null || sheetFrame == null || selectionPreemptsPrefetch())) return
-        var preparedRequired = tileWork?.takeUnless { it.optional }?.let {
-            WorksheetPreparedRequiredPatch(sheetRequest ?: it.requested, WorksheetTilePatch(it.viewport, it.tiles))
-        }
         var preparedDemand = visibleDemand
         val owner = current?.borrow() ?: return
         val version = documentId
@@ -4348,6 +4407,14 @@ class ReaderModel internal constructor(application: Application, private val sup
                     pendingSheet = null
                     sheetsLoading = !work.optional
                     if (sheetRegionsCover(work) || work.viewport.sheet != selected) continue
+                    val transition = work.boundedTransition
+                    if (transition == null) returnSheetTransitionHistoryToSteadyAllowance(work)
+                    else {
+                        // The loading notification can synchronously redirect the pending viewport.
+                        if (sheetFrame !== transition.retained || sheetRequest != transition.ordinary ||
+                            transition.demand.visibleFor(work.requested, effectiveSettings) == null) continue
+                        prepareSheetTransitionRaster(work, transition)
+                    }
                     var image: Bitmap? = null
                     var rawTiles: WorksheetPatchPixels.RawTiles? = null
                     var tilePixels: List<Pair<WorksheetTile, Bitmap>>? = null

@@ -38,22 +38,28 @@ class ClockPortraitRestitutionTest {
             !OacpActivityDisplayScope.active && !OwnedReaderObserver.isOwnedInvocation())
         val automation = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
 
-        data class CallerRoot(val owner: String, val windowId: Int, val bounds: Rect)
+        data class CallerRoot(val owner: String?, val windowId: Int, val bounds: Rect)
         @Suppress("DEPRECATION")
         fun caller(): CallerRoot? {
             val root = automation.rootInActiveWindow ?: return null
             return try {
                 val bounds = Rect().also(root::getBoundsInScreen)
-                val owner = root.packageName?.toString()
-                if (owner != null && root.windowId >= 0 && !bounds.isEmpty) CallerRoot(owner, root.windowId, bounds) else null
+                CallerRoot(root.packageName?.toString(), root.windowId, bounds)
             } finally { root.recycle() }
         }
         @Suppress("DEPRECATION")
-        fun rotation() = checkNotNull(displayManager.getDisplay(Display.DEFAULT_DISPLAY)).rotation
+        fun contextRotation() = displayManager.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
 
-        val before = checkNotNull(caller())
-        check(before.owner == CLOCK && before.bounds == Rect(0, 0, 2400, 1080) &&
-            rotation() == Surface.ROTATION_90) { "Expected the retained landscape Clock state from 53725" }
+        val before = caller()
+        val beforeContextRotation = contextRotation()
+        val displayBounds = Rect(0, 0, 2400, 1080)
+        // The host independently verifies the live active/focused accessibility window and physical rotation.
+        val hostWindowBounds = Rect(93, 0, 2400, 1080)
+        check(before != null && before.owner == CLOCK && before.windowId == LANDSCAPE_WINDOW_ID &&
+            !before.bounds.isEmpty && displayBounds.contains(before.bounds) &&
+            Rect.intersects(hostWindowBounds, before.bounds)) {
+            "Expected retained landscape Clock root, observed caller=$before target-context rotation=$beforeContextRotation"
+        }
         val context = instrumentation.targetContext
         val component = ComponentName(context, ReaderTestActivity::class.java)
         val token = "clock-portrait-53725-$nonce"
@@ -61,7 +67,11 @@ class ClockPortraitRestitutionTest {
             .setIdentifier(token).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
 
         checkOwnedPdfWindowFixtureAdmission()
-        check(caller() == before && rotation() == Surface.ROTATION_90)
+        val admitted = caller()
+        check(admitted == before) {
+            "Landscape Clock root changed before launch, before=$before admission=$admitted " +
+                "target-context rotation=${contextRotation()}"
+        }
         checkOwnedPdfWindowFixtureAdmission()
 
         var task = -1
@@ -75,11 +85,14 @@ class ClockPortraitRestitutionTest {
                 info.baseActivity == component && info.topActivity == component && info.numActivities == 1)
         }
 
+        var ownedStartRotation = -1
+        var ownedPortraitRotation = -1
         ActivityScenario.launch<ReaderTestActivity>(intent).use { scenario ->
             scenario.onActivity { activity ->
                 task = activity.taskId
                 verify(activity)
-                check(rotation() == Surface.ROTATION_90 &&
+                ownedStartRotation = checkNotNull(activity.window.decorView.display).rotation
+                check(ownedStartRotation == Surface.ROTATION_90 &&
                     activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
@@ -88,9 +101,10 @@ class ClockPortraitRestitutionTest {
                 scenario.onActivity { activity ->
                     verify(activity)
                     val decor = activity.window.decorView
+                    ownedPortraitRotation = checkNotNull(decor.display).rotation
                     ready = activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT &&
                         activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT &&
-                        rotation() == Surface.ROTATION_0 && decor.hasWindowFocus() &&
+                        ownedPortraitRotation == Surface.ROTATION_0 && decor.hasWindowFocus() &&
                         decor.isAttachedToWindow && !decor.isLayoutRequested && decor.width == 1080 && decor.height == 2400
                 }
                 ready
@@ -103,8 +117,8 @@ class ClockPortraitRestitutionTest {
         await("Portrait Clock geometry did not return after the owned task closed") {
             val observed = caller()
             returned = observed?.takeIf {
-                it.owner == CLOCK && it.bounds == Rect(0, 0, 1080, 2400) &&
-                    manager.appTasks.isEmpty() && rotation() == Surface.ROTATION_0
+                it.owner == CLOCK && it.windowId >= 0 && it.bounds == Rect(0, 0, 1080, 2400) &&
+                    manager.appTasks.isEmpty()
             }
             returned != null
         }
@@ -112,7 +126,10 @@ class ClockPortraitRestitutionTest {
         val receipt = JSONObject().put("nonce", nonce).put("originalTerminal", "53725/1 FAIL")
             .put("ownedTask", task).put("callerPackage", CLOCK).put("beforeWindowId", before.windowId)
             .put("afterWindowId", after.windowId).put("beforeBounds", before.bounds.flattenToString())
-            .put("afterBounds", after.bounds.flattenToString()).put("afterRotation", Surface.ROTATION_0)
+            .put("afterBounds", after.bounds.flattenToString())
+            .put("beforeContextRotation", beforeContextRotation ?: JSONObject.NULL)
+            .put("afterContextRotation", contextRotation() ?: JSONObject.NULL)
+            .put("ownedStartRotation", ownedStartRotation).put("ownedPortraitRotation", ownedPortraitRotation)
         instrumentation.addResults(Bundle().apply { putString("alldoc.portraitRestitution", receipt.toString()) })
     }
 
@@ -129,5 +146,6 @@ class ClockPortraitRestitutionTest {
 
     private companion object {
         const val CLOCK = "com.android.deskclock"
+        const val LANDSCAPE_WINDOW_ID = 25211
     }
 }

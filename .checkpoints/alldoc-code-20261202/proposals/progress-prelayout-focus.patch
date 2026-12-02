@@ -1,0 +1,90 @@
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeReaderAccessibilityFocusTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeReaderAccessibilityFocusTest.kt
+@@ -219,12 +219,25 @@
+         lateinit var determinate: NativeDeterminateLinearProgress
+         lateinit var busy: View
+         lateinit var other: Button
++        val replacementFocusBeforeLayout = mutableListOf<Boolean>()
+         var created = false
+         var failure: Throwable? = null
+         try {
+             scenario.onActivity { activity ->
+                 root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+-                slot = ReaderProgressSlot(FrameLayout(activity)); created = true
++                slot = ReaderProgressSlot(object : FrameLayout(activity) {
++                    override fun requestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
++                        val replacementFocus = event.eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED &&
++                            child === busy
++                        val beforeFirstLayout = replacementFocus && Looper.myLooper() == Looper.getMainLooper() &&
++                            child.parent === this && child.isAttachedToWindow && !child.isLaidOut
++                        // Observe at emission. UiAutomation still receives the framework event.
++                        return super.requestSendAccessibilityEvent(child, event).also { forwarded ->
++                            if (replacementFocus && forwarded) replacementFocusBeforeLayout += beforeFirstLayout
++                        }
++                    }
++                })
++                created = true
+                 determinate = NativeDeterminateLinearProgress(activity, Color.BLUE, Color.LTGRAY,
+                     activity.resources.displayMetrics.density).apply {
+                     bind(.25f, Color.BLUE, Color.LTGRAY, resources.displayMetrics.density, 1L, true)
+@@ -243,9 +256,20 @@
+             focus.acquire(determinateTarget)
+             // Official progress nodes omit text/description; range, role and window identify this transition.
+             focus.expectFocusEvent(determinateTarget.copy(progress = null)) {
+-                scenario.onActivity { slot.show(busy) }
+-                awaitMain(scenario) { busy.isShown && !busy.isLayoutRequested && busy.width > 0 && determinate.parent == null }
+-            }
++                onMain(scenario) {
++                    assertFalse("The replacement must be a fresh, never-laid-out child", busy.isLaidOut)
++                    assertFalse(busy.isAttachedToWindow)
++                    slot.show(busy)
++                    assertSame(slot.view, busy.parent)
++                    assertTrue(busy.isAttachedToWindow)
++                    assertFalse("The replacement is attached before its first layout", busy.isLaidOut)
++                    assertNull(determinate.parent)
++                }
++                awaitMain(scenario) { busy.isShown && busy.isLaidOut && !busy.isLayoutRequested && busy.width > 0 && determinate.parent == null }
++            }
++            val emissions = onMain(scenario) { replacementFocusBeforeLayout.toList() }
++            assertEquals("Expected the replacement's focus event to leave its parent before first layout",
++                listOf(true), emissions)
+             focus.assertFocused(onMain(scenario) { target(busy) })
+             focus.assertRange(onMain(scenario) { target(busy) }, expected = null)
+             focus.expectNoFocusEvent { scenario.onActivity { slot.show(busy) } }
+@@ -258,11 +282,24 @@
+             }
+             focus.assertFocused(onMain(scenario) { target(other) })
+             focus.assertRange(onMain(scenario) { target(determinate) }, .25f)
+-            // Removing a focused node retires it; it must not remain the service's focus owner.
++            // Loading ends while the focused indicator goes away and content awaits its first layout.
+             focus.acquire(onMain(scenario) { target(determinate) })
+-            scenario.onActivity { slot.show(null) }
+-            awaitMain(scenario) { slot.view.childCount == 0 && determinate.parent == null }
++            val content = onMain(scenario) { activity ->
++                Button(activity).apply {
++                    text = "Loaded fixture content"
++                    root.addView(this, LinearLayout.LayoutParams(-1, 96))
++                    slot.show(null)
++                    assertTrue(isAttachedToWindow)
++                    assertFalse("Content and progress retirement must precede the next layout", isLaidOut)
++                    assertNull(determinate.parent)
++                }
++            }
++            awaitMain(scenario) {
++                slot.view.childCount == 0 && determinate.parent == null &&
++                    content.isShown && content.isLaidOut && !content.isLayoutRequested
++            }
+             focus.assertNotFocused(determinateTarget)
++            focus.assertVisible(onMain(scenario) { target(content) })
+             // Null/remount/detach while a sibling owns focus must leave that sibling alone.
+             focus.acquire(onMain(scenario) { target(other) })
+             focus.expectNoFocusEvent {
+@@ -464,6 +501,8 @@
+                 finally { focus.recycle() }
+             }
+         }
++        fun assertVisible(target: Target) = node(target) { node -> assertTrue(node.isVisibleToUser) }
++
+         fun assertRange(target: Target, expected: Float?) = node(target) { node ->
+             if (expected == null) assertNull(node.rangeInfo)
+             else assertEquals(expected, requireNotNull(node.rangeInfo).current, .001f)

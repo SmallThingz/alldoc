@@ -1354,10 +1354,8 @@ internal class NativeWorksheetView(
                     val right = headerWidth + (pane.right * pixelScale).toFloat()
                     val bottom = headerHeight + (pane.bottom * pixelScale).toFloat()
                     canvas.clipRect(left, top, right, bottom)
-                    paint.style = Paint.Style.FILL
-                    paint.color = (style.selection and 0x00ffffff) or 0x29000000
-                    canvas.drawRect(target, paint)
-                    handlePainter.drawRangeOutline(canvas, target, density, style.paper, style.selection)
+                    handlePainter.drawRangeSelection(canvas, this@NativeWorksheetView,
+                        target, density, style.paper, style.selection)
                     canvas.restoreToCount(selectedClip)
                     fun handle(x: Float, y: Float, kind: WorksheetSelectionHandle) {
                         if (worksheetSelectionCornerVisible(x, y, left, top, right, bottom, kind) && acceptsCanvasPoint(x, y)) {

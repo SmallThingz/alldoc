@@ -215,17 +215,17 @@
     "publicCommit": "c337da027e385bfa3d42523c822d0a35b3f414a0",
     "schema": 1
   },
-  "base_commit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
+  "base_commit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
   "bootstrap": {
-    "bundle": "alldoc-a7634e58ed37c00f980afc2b1efc476f41189d14.bundle",
-    "bundle_sha256": "93b02075e9da59da7e886a14b111a395f1f38988fd877103ab9693b6a6d80753"
+    "bundle": "alldoc-8a7e887169bda775d6dd4a4765dd69a6b2f7484a.bundle",
+    "bundle_sha256": "1d1621626fc68964db47199358715c30e6299aceea3c48791d5347c39b7650d7"
   },
   "files": {
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeActionsIntegrationTest.kt": "d36a18b0cd4fc352eaad15b6ce94c62106712ae39526a2fdd88e244d47bf3d90",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt": "a948852bab18b6523f8a26a1ec5ffbef18a462106e29098e1d8dd1fa1dfd684e",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt": "2e2db8b7c74292d15bb3e6e38e1e220209011a45b36b64cc5287e157bca977eb",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt": "e96c7a4fe85a7b0553004343e5c1d2ad227cf335d845a6ff99038855a6de6a1a",
-    "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt": "2e3c58bcbc657c1433bc7e342ef192cb280d54369e2c77a15e02f28acb6725c5",
+    "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt": "053ddf1f417105f4b8105020515c1df736086299674950143b88ed7a700dcc42",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationFocusTest.kt": "e864535600c45dfcf1cc1c098d4d6ea38dd6114d410f2b1525e868e8b8ebf8f2",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationLayoutTest.kt": "638ec0de55a1a30ed32a7f912d901719e7afed770fb8b8774a776f2bc9277004",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt": "02c8e7ac560ac8414ec70d0147d46d00a12d1eacb92eaa29e923a5f7a14d8d5b",
@@ -243,7 +243,7 @@
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderMotion.kt": "58adb835e52296644f53591a84f4467323a42393b4e3ec43f7c253a1ca828701",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderSheet.kt": "5b16d051b46752d5d8baa45324e61fb046b4b3cb19723a3f04c18ac04245e6a1",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt": "bf6c3d3069fca59fccf9e43cbd27757092108b1190b4ddb522d6daacab68ec83",
-    "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt": "d376b72fb8ce09c2f906cec333a042762c18791a38a400697aea790e484a787d",
+    "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt": "bdc7bc4dc884f2cff9579202342f56a93b86541763e14b2c460dc4e5aa73f05e",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocStatusViewport.kt": "f43960d01f814a8d12df538e5e5039c95ecaa8cf72186cb12b7ab9d6bab07e00",
     "applications/email/src/androidTest/java/smallthingz/ui/components/dropdown/EmailDropdownWindowIntegrationTest.kt": "ca6c42b7f58b0d1ac4e33552aa8aa60b9950adf3c543e80004f2050045e28d9f",
     "applications/email/src/androidTest/java/smallthingz/ui/email/EmailComposerFieldsIntegrationTest.kt": "f088ae5ece81eac92306f93748ed2289a2f86e4fc5ead60e95f2e152b7365adc",
@@ -4709,7 +4709,7 @@
     "active_selection_control_content_commit": "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c",
     "authored_base": "ef1324052e6996aaa3dfb0072918d991c9cc9295",
     "authored_commit": "f4a58e28124032eb2cbd504e8cdd3ceba9ae39c2",
-    "commit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
+    "commit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
     "common_components": [
       "NativeForeground",
       "NativeForegroundGrain",
@@ -4727,16 +4727,16 @@
     "latest_shared_merge_commit": "41fddd99c754fc3820a2241a96257c42dd528a69",
     "library_settling_focus_commit": "0340a1c8f30d6b787c74c9e90e4cb9f3ad695fa5",
     "local_delta": true,
-    "local_overlay_commit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
+    "local_overlay_commit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
     "merge_commit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
     "mode": "local-source-overlay",
     "mounted_settings_android_test_commit": "6a5bf5a05494ce5276567e6d9ec89fb208ded0e5",
     "namespace": "smallthingz.ui.alldoc",
-    "previous_pin": "b6320a24b117922edf992293c37207d23f2371d1",
+    "previous_pin": "a7634e58ed37c00f980afc2b1efc476f41189d14",
     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
-    "production_base_commit": "4d5fdfb197489bd2890d657133fb4232f9d12a38",
+    "production_base_commit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
     "published_upstream": "c337da027e385bfa3d42523c822d0a35b3f414a0",
-    "purpose": "Retain AllDoc source postimages at upstream application paths and explicitly restore historical attribution from b632 in the local owned overlay.",
+    "purpose": "Texture AllDoc worksheet selection overlays using shared foreground artwork masking; preserve document pixels and geometry. Rebuild and physical qualification remain pending.",
     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
@@ -4947,8 +4947,7 @@
       "runtimeCredit": false
     },
     "actualParents": [
-      "b6320a24b117922edf992293c37207d23f2371d1",
-      "c337da027e385bfa3d42523c822d0a35b3f414a0"
+      "a7634e58ed37c00f980afc2b1efc476f41189d14"
     ],
     "before91fdPublishedIdentityHistorical": {
       "canonicalSourceCommit": "8e7f23b041d178aba784029291996cf1a43ea614",
@@ -5407,8 +5406,8 @@
       "tree": "6802c948dd435ebe0a6930d5a5c60ad773513871"
     },
     "latestUpstreamSourceHandoffStillPending": false,
-    "localCommit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
-    "localTree": "9c95ffd40ffce401bfe0ce2020fd4e33307d8fd2",
+    "localCommit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
+    "localTree": "f7977eae4a2401b95137886c1c3ae751efca11fc",
     "mode": "local-source-overlay",
     "mountedRtlRegression": {
       "commit": "a10b5540422ad6221016b8a2c3fe2ae0832aac8c",
@@ -5939,6 +5938,14 @@
       "qualificationStatus": "SOURCE143_REVIEWED_COMBINED_LOCAL_SOURCE_UNBUILT_RUNTIME_PENDING",
       "sourceAcquisition": "Normal exact20ce Git fetch and reviewed merge43af; reviewed active-selectionR2 child7d5 and highlightpalettechilda73c in existing checkout."
     },
+    "previousOverlayLineage": {
+      "actualParents": [
+        "b6320a24b117922edf992293c37207d23f2371d1",
+        "c337da027e385bfa3d42523c822d0a35b3f414a0"
+      ],
+      "localCommit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
+      "localTree": "9c95ffd40ffce401bfe0ce2020fd4e33307d8fd2"
+    },
     "previousPublishedMergeHistorical": {
       "commit": "849ed9982139a4679fb740adc79fa18c333eab2f",
       "parents": [
@@ -6127,7 +6134,7 @@
       "upstreamTree": "6802c948dd435ebe0a6930d5a5c60ad773513871"
     },
     "publicationStatus": "LOCAL_ALLDOC_OVERLAY_DEPENDENCY_NOT_PUBLISHED",
-    "qualificationStatus": "ACTUAL_SOURCE_MERGE_BUILD_AND_RUNTIME_PENDING",
+    "qualificationStatus": "SELECTION_GRAIN_SOURCE_ADOPTED_BUILD_AND_RUNTIME_PENDING",
     "retainedFailedBuild": {
       "commit": "b5761a641247db2be5b06e97e6407d8aae72feb7",
       "failedTask": ":native-ui:compileDebugAndroidTestKotlin",
@@ -6357,8 +6364,17 @@
         "path": "/dev/shm/alldoc-source143-upstream91fd-successor-prep01/REVIEW.md",
         "sha256": "b48ce17e379b206bec6eb87d72c4a2790e89c93bcbd3badcdc4c00df2b043579"
       }
+    },
+    "worksheetSelectionForeground145": {
+      "commit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
+      "compiled": false,
+      "dependencyRemotePublished": false,
+      "namespace": "smallthingz.ui.alldoc",
+      "parent": "a7634e58ed37c00f980afc2b1efc476f41189d14",
+      "runtimeQualified": false,
+      "scope": "Texture selection fill and borders with existing shared foreground artwork masks; preserve opacity, clipping and document pixels. Two bitmap painter regressions added."
     }
   },
-  "source_tree": "9c95ffd40ffce401bfe0ce2020fd4e33307d8fd2",
+  "source_tree": "f7977eae4a2401b95137886c1c3ae751efca11fc",
   "upstream_commit": "c337da027e385bfa3d42523c822d0a35b3f414a0"
 }

@@ -20,8 +20,8 @@ attribution=load_attribution()
 
 def generate(source,pin_bytes):
     pin=json.loads(pin_bytes)
-    if (pin.get('base_commit') != 'a7634e58ed37c00f980afc2b1efc476f41189d14' or
-            pin.get('source_tree') != '9c95ffd40ffce401bfe0ce2020fd4e33307d8fd2'):
+    if (pin.get('base_commit') != '8a7e887169bda775d6dd4a4765dd69a6b2f7484a' or
+            pin.get('source_tree') != 'f7977eae4a2401b95137886c1c3ae751efca11fc'):
         raise ValueError('Notices require the reviewed AllDoc UI commit and tree')
     texts=attribution.read_texts(source,pin)
     records=pin['notice_sources']

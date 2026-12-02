@@ -23,10 +23,10 @@ import sys
 
 BASE = 'c337da027e385bfa3d42523c822d0a35b3f414a0'
 BASE_TREE = '6dd2072a3d377653e17bdce279c3c39417a46169'
-TARGET = 'a7634e58ed37c00f980afc2b1efc476f41189d14'
-TARGET_TREE = '9c95ffd40ffce401bfe0ce2020fd4e33307d8fd2'
-PIN_SHA = 'e8c630ae0f210e879bfe075b054544ff8d65e8254c93b49b271b5eec8cc378d9'  # Parent binds the actual adopted merge/manifest.
-PATCH_SHA = '4432a4cdbf254e3472ce3b47cff2bfbac62539ef5fa0b24db82a7893aaa86275'
+TARGET = '8a7e887169bda775d6dd4a4765dd69a6b2f7484a'
+TARGET_TREE = 'f7977eae4a2401b95137886c1c3ae751efca11fc'
+PIN_SHA = 'ae35a0e96cfcc99a12331722e2d1dd9661222baee46fafc2bd1ffaf4d48e00eb'  # Parent binds the actual adopted merge/manifest.
+PATCH_SHA = '88fa0dc58d227600ca8f557526be424d7f795741d4246ef2d2534435d979cab1'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'

@@ -55,7 +55,8 @@ internal object NativeDiagramWorkerBinding {
 
     /** Graphviz and Mermaid receive the captured document font plan. */
     fun renderWithFonts(context: Context, source: String, engine: String, signal: CancellationSignal,
-        plan: DiagramFontPlan, selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE): DiagramGraphic {
+        plan: DiagramFontPlan, selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE,
+        readerPaper: DiagramReaderPaper? = null): DiagramGraphic {
         val identity = when (engine) {
             "mermaid" -> if (selectionMode != DiagramSelectionMode.SELECTION) mermaidIdentity else {
                 val header = source.trimStart { it.isWhitespace() || it == '\u0085' }
@@ -78,19 +79,20 @@ internal object NativeDiagramWorkerBinding {
             "dot" -> dotIdentity
             else -> throw IOException("Unsupported diagram language: $engine")
         }
-        return renderBound(context, source, engine, signal, identity, plan, selectionMode)
+        return renderBound(context, source, engine, signal, identity, plan, selectionMode, readerPaper)
     }
 
     private fun renderBound(context: Context, source: String, engine: String, signal: CancellationSignal,
         identity: DiagramBackendIdentity, plan: DiagramFontPlan?,
-        selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE): DiagramGraphic {
+        selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE,
+        readerPaper: DiagramReaderPaper? = null): DiagramGraphic {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Diagram layout must run on a worker." }
         signal.throwIfCanceled()
         // Share Office's process cache owner; a second RenderCache could retire its live scratch.
         val module = DocRenderCore.moduleFor(context.applicationContext)
         signal.throwIfCanceled()
-        // DiagramGraphic draws full and regional rasters onto a white background.
+        // Original stays white. An atomically bound paint variant owns both SVG and paper.
         return DiagramRenderer.renderWithBackend(context, source, engine, signal,
-            NativeDiagramProcess(module, identity, whiteRasterBackground = engine == "mermaid"), plan, selectionMode)
+            NativeDiagramProcess(module, identity, whiteRasterBackground = engine == "mermaid"), plan, selectionMode, readerPaper)
     }
 }

@@ -17,6 +17,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import app.smallthingz.alldoc.core.MarkdownDiagram
 import app.smallthingz.alldoc.engine.DiagramGraphic
+import app.smallthingz.alldoc.engine.DiagramReaderPaper
 import app.smallthingz.alldoc.engine.DiagramRenderer
 import app.smallthingz.alldoc.engine.DiagramSelectionMode
 import app.smallthingz.alldoc.engine.DiagramSourceException
@@ -50,7 +51,8 @@ import smallthingz.ui.scroll.horizontalContentGutterPx
 import smallthingz.ui.reverb.ReverbDesign
 
 /** The same physical viewport and pixel budget drive displayed and offscreen Markdown diagrams. */
-internal data class MarkdownDiagramViewport(val availableWidth: Int, val density: Float, val zoom: Float) {
+internal data class MarkdownDiagramViewport(val availableWidth: Int, val density: Float, val zoom: Float,
+    val readerPaper: DiagramReaderPaper? = null) {
     fun requestedWidth(width: Float): Double {
         val natural = width.toDouble() * density
         return (if (natural.isFinite() && natural > 0.0) minOf(availableWidth.toDouble(), natural)
@@ -66,8 +68,8 @@ internal data class MarkdownDiagramViewport(val availableWidth: Int, val density
     }
 
     companion object {
-        fun forRow(context: Context, rowWidth: Int, zoom: Float) = MarkdownDiagramViewport(
-            (rowWidth - context.readerDp(32)).coerceAtLeast(0), context.resources.displayMetrics.density, zoom)
+        fun forRow(context: Context, rowWidth: Int, zoom: Float, readerPaper: DiagramReaderPaper? = null) = MarkdownDiagramViewport(
+            (rowWidth - context.readerDp(32)).coerceAtLeast(0), context.resources.displayMetrics.density, zoom, readerPaper)
     }
 }
 
@@ -323,7 +325,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
             retireActionInput()
         val nextSettings = settings.normalized()
         if (newDiagram || this.zoom != zoom || this.settings != nextSettings) {
-            retire(DiagramRowLifecycleTrace.Event.BIND_CHANGE, keepGraphic = !newDiagram,
+            retire(DiagramRowLifecycleTrace.Event.BIND_CHANGE, keepGraphic = !newDiagram && readerPaper(this.settings) == readerPaper(nextSettings),
                 detail = (if (newDiagram) 1 else 0) or (if (this.zoom != zoom) 2 else 0) or
                     (if (this.settings != nextSettings) 4 else 0))
             if (newDiagram || (this.zoom != zoom && error?.retryable == true)) error = null
@@ -441,11 +443,15 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
     }
 
     /** Appearance is independent of canonical text preparation and cannot repair invalid source. */
+    private fun readerPaper(value: ThemeSettings): DiagramReaderPaper? =
+        if (renderDiagram == null) DiagramReaderPaper.from(value) else null
+
     fun updateAppearance(value: ThemeSettings) {
         val next = value.normalized()
         if (settings == next) return
+        val retainPaint = readerPaper(settings) == readerPaper(next)
         settings = next
-        retire(DiagramRowLifecycleTrace.Event.APPEARANCE, keepGraphic = true, detail = 1)
+        retire(DiagramRowLifecycleTrace.Event.APPEARANCE, keepGraphic = retainPaint, detail = 1)
         image.setBackgroundColor(DocumentColors.palette(next).background)
         schedule()
     }
@@ -717,7 +723,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
                 val graphic = try {
                     ownedGraphic ?: withContext(Dispatchers.IO) {
                         (renderDiagram?.invoke(context.applicationContext, value.renderSource, value.engine, signal)
-                            ?: requireNotNull(nativeOwner).render(value.renderSource, value.engine, signal))
+                            ?: requireNotNull(nativeOwner).render(value.renderSource, value.engine, signal, readerPaper = readerPaper(renderSettings)))
                             .also { pendingGraphic.set(it) }
                     }
                 } catch (_: OutOfMemoryError) {
@@ -752,7 +758,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
                     val rendered = try {
                         withContext(Dispatchers.IO) {
                             val rasterWidth = viewport.rasterWidth(graphic.width, graphic.height)
-                            val result = themed(graphic.raster(rasterWidth, rasterSignal), renderSettings, rasterSignal, emptyList())
+                            val result = themed(graphic.raster(rasterWidth, rasterSignal, renderSettings), renderSettings, rasterSignal, emptyList())
                                 .also { pending.set(it) }
                             graphic.timing?.firstThemeReady()
                             result
@@ -911,10 +917,17 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
         val pending = AtomicReference<Bitmap?>()
         labelSignal = signal
         labelJob = scope.launch {
+            var ownedGraphic: DiagramGraphic? = null
             try {
+                coroutineContext.ensureActive()
+                if (ticket != revision || signal.isCanceled || original !== bitmap) return@launch
+                // Main acquires before suspension; a rebind may retire the field while IO draws.
+                ownedGraphic = retainedGraphic?.takeIf { it.textGeometry != null }?.retain()
+                val cohort = ownedGraphic
                 val selected = withContext(Dispatchers.IO) {
-                    owner.render(value.renderSource, value.engine, signal, DiagramSelectionMode.SELECTION).use { graphic ->
-                        val raster = graphic.rasterWithLabels(pixelWidth, signal)
+                    (cohort?.retain() ?: owner.render(value.renderSource, value.engine, signal,
+                        DiagramSelectionMode.SELECTION, readerPaper(appearance))).use { graphic ->
+                        val raster = graphic.rasterWithLabels(pixelWidth, signal, appearance)
                         pending.set(raster.bitmap)
                         val labels = raster.labels ?: return@use null
                         if (raster.bitmap.width != pixelWidth || raster.bitmap.height != pixelHeight) return@use null
@@ -933,7 +946,7 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
                 bitmap = pending.getAndSet(null)
                 original.recycle()
                 image.labelPage = page
-                image.documentOwner?.imageReady(image, page, MarkdownDiagramViewport.forRow(context, width, zoom))
+                image.documentOwner?.imageReady(image, page, MarkdownDiagramViewport.forRow(context, width, zoom, readerPaper(appearance)))
                 if (word != null) image.accept(word, hit)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -944,8 +957,13 @@ internal class NativeMarkdownDiagramRow(context: Context, private val scope: Cor
             } catch (_: OutOfMemoryError) {
                 // Keep the already published raster when the optional second render cannot fit.
             } finally {
-                pending.getAndSet(null)?.takeUnless { it.isRecycled }?.recycle()
-                if (labelSignal === signal) { labelSignal = null; labelJob = null; image.documentOwner?.imageRequestFinished(image) }
+                try { ownedGraphic?.close() }
+                finally {
+                    try { pending.getAndSet(null)?.takeUnless { it.isRecycled }?.recycle() }
+                    finally {
+                        if (labelSignal === signal) { labelSignal = null; labelJob = null; image.documentOwner?.imageRequestFinished(image) }
+                    }
+                }
             }
         }
         return true

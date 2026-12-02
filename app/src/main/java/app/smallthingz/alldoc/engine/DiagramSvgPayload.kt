@@ -21,17 +21,32 @@ import java.nio.charset.CodingErrorAction
 
 /** One privately owned wire image. Every raster opens its own cursor and builds its own SVG tree. */
 internal class DiagramSvgPayload private constructor(private val bytes: ByteArray, val utf16Units: Int,
-    val mathViewport: MathViewport? = null, private val stockTreemap: Boolean = false) {
+    val mathViewport: MathViewport? = null, private val stockTreemap: Boolean = false,
+    private val readerPaint: DiagramReaderPaint.Applied? = null) {
     private class TreemapRecipe(val paper: Boolean, val tint: Boolean) {
         val theme = PixelTheme(ThemeSettings(ReadingMode.ADAPTIVE, paper = paper, tint = tint))
         val replacements = HashMap<Int, Int>()
     }
     private var treemapRecipe: TreemapRecipe? = null
     val retentionCharge: Long get() = maxOf(bytes.size.toLong(), 2L * utf16Units) +
-        (if (mathViewport != null) 48L else 0L) + if (stockTreemap) 4096L else 0L
+        (if (mathViewport != null) 48L else 0L) + (if (stockTreemap) 4096L else 0L) +
+        (readerPaint?.bytes?.size?.toLong()?.times(2) ?: 0L)
     fun matchesSha256(digest: String) = digest.length == 64 && MessageDigest.getInstance("SHA-256").digest(bytes).toHexString() == digest
 
     fun openStream() = ByteArrayInputStream(bytes)
+
+    val appliedReaderPaper: DiagramReaderPaper? get() = readerPaint?.request
+    private fun painted(settings: ThemeSettings?) = readerPaint?.takeIf { it.request == DiagramReaderPaper.from(settings) }
+    fun openRasterStream(settings: ThemeSettings?) = ByteArrayInputStream(painted(settings)?.bytes ?: bytes)
+    fun rasterPaper(settings: ThemeSettings?): Int = painted(settings)?.request?.paper ?: -1
+
+    /** Bind only after all geometry/viewport certificates have checked the original bytes. */
+    fun withReaderPaint(value: JSONObject?, request: DiagramReaderPaper?, engine: String?, check: () -> Unit): DiagramSvgPayload {
+        if (engine == null || mathViewport != null || stockTreemap) return this
+        val applied = try { DiagramReaderPaint.apply(bytes, value, request, engine, check) }
+            catch (_: OutOfMemoryError) { null } ?: return this
+        return DiagramSvgPayload(bytes, utf16Units, mathViewport, stockTreemap, applied)
+    }
 
     private fun rootHeader(limit: Int): String {
         val end = (0 until minOf(limit, bytes.size)).firstOrNull { bytes[it] == '>'.code.toByte() }

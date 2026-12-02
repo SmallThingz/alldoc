@@ -82,6 +82,9 @@ interface DocumentSession : Closeable {
     fun pageCount(signal: CancellationSignal): Int { signal.throwIfCanceled(); return info.pageCount }
     /** Height / width without rendering; formats without cheap geometry use a paper-shaped placeholder. */
     fun pageAspect(index: Int, signal: CancellationSignal): Float { signal.throwIfCanceled(); return 1.4142135f }
+    /** Reader geometry can share its first layout with the requested appearance. Other formats
+     * retain their existing geometry route; export callers keep the appearance-free overload. */
+    fun pageAspect(index: Int, appearance: ThemeSettings, signal: CancellationSignal): Float = pageAspect(index, signal)
     /** Worker-only bounded page metadata. Its explicit scope distinguishes measured runs from
      * whole-page authored text; null means this page metadata is unsupported. */
     fun pageText(index: Int, signal: CancellationSignal): PageText? { signal.throwIfCanceled(); return null }

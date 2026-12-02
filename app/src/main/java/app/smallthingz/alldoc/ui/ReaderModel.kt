@@ -3622,7 +3622,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                                                 }
                                                 if (authoredBase != null) return@withLock checkNotNull(measured)
                                             }
-                                            fitRenderer?.fitPageAspect(index, signal) ?: owner.session.pageAspect(index, signal)
+                                            fitRenderer?.fitPageAspect(index, signal) ?: owner.session.pageAspect(index, appearance, signal)
                                         }
                                     }
                                 }

@@ -53,6 +53,7 @@ internal class MarkdownSession(name: String, mime: String, document: Document, s
     private val flow = requireNotNull(document.markdown)
     private var closed = false
     private var cached: StaticLayout? = null
+    private var cachedPaper: DiagramReaderPaper? = null
     private val diagramBitmaps = ArrayList<Bitmap>()
     private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 20f; typeface = Typeface.DEFAULT }
     init { signal.throwIfCanceled() }
@@ -80,9 +81,12 @@ internal class MarkdownSession(name: String, mime: String, document: Document, s
         ready(signal); require(index == 0) { "Invalid Markdown document page" }
         return (layout(signal).height + 2 * MARGIN).toFloat() / WIDTH
     }
-    private fun layout(signal: CancellationSignal): StaticLayout {
+    private fun layout(signal: CancellationSignal, appearance: ThemeSettings? = null): StaticLayout {
         ready(signal)
-        cached?.let { return it }
+        val paper = if (renderDiagram == null) DiagramReaderPaper.from(appearance) else null
+        cached?.takeIf { cachedPaper == paper }?.let { return it }
+        cached = null; cachedPaper = null
+        recycleDiagrams()
         val article = flow.texArticleBody
         val styled = SpannableString(flow.plainText.ifEmpty { " " })
         fun span(value: Any, start: Int, end: Int) {
@@ -138,11 +142,11 @@ internal class MarkdownSession(name: String, mime: String, document: Document, s
             // Equation markers use canonical source offsets. Slicing the spanned body moves them
             // to display coordinates before each equation replaces its own marked range.
             val body = if (article != null) styled.subSequence(article.first, article.last + 1) else tableDisplay(styled, signal)
-            val displayed = diagramDisplay(body, signal)
+            val displayed = diagramDisplay(body, signal, appearance)
             val result = StaticLayout.Builder.obtain(displayed, 0, displayed.length, paint, WIDTH - 2 * MARGIN)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).setLineSpacing(4f, 1f).build()
             ready(signal)
-            cached = result
+            cached = result; cachedPaper = paper
             return result
         } catch (failure: Throwable) {
             recycleDiagrams()
@@ -151,7 +155,7 @@ internal class MarkdownSession(name: String, mime: String, document: Document, s
     }
 
     /** Replace only the raster projection. A multiline ReplacementSpan cannot safely span source newlines. */
-    private fun diagramDisplay(text: CharSequence, signal: CancellationSignal): CharSequence {
+    private fun diagramDisplay(text: CharSequence, signal: CancellationSignal, appearance: ThemeSettings?): CharSequence {
         if (text !is Spanned) return text
         val markers = text.getSpans(0, text.length, DiagramMarker::class.java)
         if (markers.isEmpty()) return text
@@ -173,7 +177,7 @@ internal class MarkdownSession(name: String, mime: String, document: Document, s
             val graphic = try {
                 renderDiagram?.invoke(diagram.renderSource, diagram.engine, signal)
                     ?: (nativeDiagrams ?: throw IOException("Diagram rendering is unavailable in this document session."))
-                        .render(diagram.renderSource, diagram.engine, signal)
+                        .render(diagram.renderSource, diagram.engine, signal, readerPaper = DiagramReaderPaper.from(appearance))
             }
             catch (failure: DiagramSourceException) {
                 ready(signal)
@@ -193,7 +197,7 @@ internal class MarkdownSession(name: String, mime: String, document: Document, s
                     val height = ceil(width.toDouble() * it.height / it.width).toLong().coerceAtLeast(1)
                     if (height > 8192 || pixels + width.toLong() * height > 8_000_000L)
                         throw MarkdownDiagramImageLimitException()
-                    val rendered = it.raster(width, signal)
+                    val rendered = it.raster(width, signal, appearance)
                     try { diagramBitmaps += rendered; pixels += width.toLong() * height; rendered }
                     catch (failure: Throwable) { rendered.recycle(); throw failure }
                 }
@@ -406,7 +410,7 @@ internal class MarkdownSession(name: String, mime: String, document: Document, s
     private fun render(index: Int, width: Int, settings: ThemeSettings, signal: CancellationSignal, coverHeight: Int? = null): Bitmap {
         ready(signal); require(index == 0) { "Markdown has one continuous document page" }
         require(width in 1..4096) { "Invalid preview width" }
-        val layout = layout(signal)
+        val layout = layout(signal, settings)
         val actualWidth = width.coerceAtMost(1600)
         val fullHeight = ceil((layout.height.toDouble() + 2 * MARGIN) * actualWidth / WIDTH).toLong().coerceAtLeast(1)
         val height = minOf(fullHeight, coverHeight?.toLong() ?: fullHeight)

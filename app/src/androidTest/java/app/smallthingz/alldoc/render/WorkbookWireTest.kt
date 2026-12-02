@@ -1040,9 +1040,9 @@ class WorkbookWireTest {
     @Test fun rawOpacityScanChecksCancellationAndOwnerAtNextChunkBeforeCopy() {
         val viewport = SheetViewport(3, 0.0, 0.0, 1.0, 129, 129)
         val bytes = ByteArray(129 * 129 * 4) { if (it % 4 == 0 || it % 4 == 3) (-1).toByte() else 0 }
-        // An invalid first alpha in chunk two must not mask the preceding checkpoint failure.
-        bytes[0x10000 + 3] = 0
-        for (cancel in listOf(true, false)) {
+        // Invalid alpha in chunk one precedes the next checkpoint; chunk two follows it.
+        for (invalidAlphaOffset in listOf(3, 0x10000 + 3)) for (cancel in listOf(true, false)) {
+            bytes[invalidAlphaOffset] = 0
             val target = requireNotNull(WorkbookWire.prepareRawTarget(viewport, true))
             val signal = CancellationSignal()
             var checks = 0
@@ -1057,11 +1057,16 @@ class WorkbookWireTest {
                             }
                         })
                 }
-                if (cancel) assertTrue(actual is OperationCanceledException) else assertSame(failure, actual)
-                assertEquals(3, checks)
+                if (invalidAlphaOffset == 3) {
+                    assertTrue(actual is IllegalStateException)
+                    assertEquals("Reject invalid alpha before the next chunk checkpoint", 2, checks)
+                } else {
+                    if (cancel) assertTrue(actual is OperationCanceledException) else assertSame(failure, actual)
+                    assertEquals(3, checks)
+                }
                 assertEquals(Color.TRANSPARENT, target.bitmap.getPixel(0, 0))
                 assertFalse(target.bitmap.isRecycled)
-            } finally { target.close() }
+            } finally { target.close(); bytes[invalidAlphaOffset] = (-1).toByte() }
             assertTrue(target.bitmap.isRecycled)
         }
     }

@@ -13,6 +13,8 @@ mod pie_selection;
 mod treemap_appearance;
 mod er_selection;
 mod flow_selection;
+mod reader_paint;
+pub use reader_paint::{ReaderPaperRequest, READER_PAINT_POLICY};
 pub use flow_selection::ConfiguredFlowInventory;
 mod gantt_selection;
 mod flow_inline_math;
@@ -53,6 +55,8 @@ pub struct MindmapProof {
 pub struct Layout {
     pub svg: String,
     pub stock_treemap_leaf_strokes: bool,
+    /// Unapplied SVG-bound producer plan; never evidence of changed raster paint.
+    pub reader_paint: Option<Value>,
     pub width: f64,
     pub height: f64,
     pub semantic_graph: Value,
@@ -242,10 +246,34 @@ pub fn render_with_grouped_usecase_selection(source:&str, control:OperationContr
     render_captured(source,control,Some(environment),Some(paint),Some(DirectObserver::Clipped(observer)),Some(viewport),inline_math,Some(groups))
 }
 
+/// Request an unapplied plan without changing the captured-font render operation.
+pub fn render_with_reader_paper(source: &str, control: OperationControl, environment: SvgEnvironment,
+    paint: &dyn CapturedPaintVerifier, reader: Option<&ReaderPaperRequest>) -> Result<Layout, Failure> {
+    render_captured_with_reader_paper(source, control, Some(environment), Some(paint), None, None, None, None, reader)
+}
+
+/// The same plan contract for selected rendering; observer order and Copy offsets are unchanged.
+pub fn render_with_grouped_selection_and_reader_paper(source: &str, control: OperationControl,
+    environment: SvgEnvironment, paint: &dyn CapturedPaintVerifier,
+    observer: &mut ClippedSelectionObserver<'_>, viewport: &mut SelectionObserver<'_>,
+    inline_math: Option<&std::sync::Mutex<InlineMathReceipts>>, groups: &mut UsecaseGroupObserver<'_>,
+    reader: Option<&ReaderPaperRequest>) -> Result<Layout, Failure> {
+    render_captured_with_reader_paper(source, control, Some(environment), Some(paint),
+        Some(DirectObserver::Clipped(observer)), Some(viewport), inline_math, Some(groups), reader)
+}
+
 fn render_captured(source:&str,control:OperationControl,environment:Option<SvgEnvironment>,
     paint:Option<&dyn CapturedPaintVerifier>, observer:Option<DirectObserver<'_, '_>>,
-    mut viewport_observer:Option<&mut SelectionObserver<'_>>,
+    viewport_observer:Option<&mut SelectionObserver<'_>>,
     inline_math:Option<&std::sync::Mutex<InlineMathReceipts>>, group_observer:Option<&mut UsecaseGroupObserver<'_>>)->Result<Layout,Failure>{
+    render_captured_with_reader_paper(source,control,environment,paint,observer,viewport_observer,inline_math,group_observer,None)
+}
+
+fn render_captured_with_reader_paper(source:&str,control:OperationControl,environment:Option<SvgEnvironment>,
+    paint:Option<&dyn CapturedPaintVerifier>, observer:Option<DirectObserver<'_, '_>>,
+    mut viewport_observer:Option<&mut SelectionObserver<'_>>,
+    inline_math:Option<&std::sync::Mutex<InlineMathReceipts>>, group_observer:Option<&mut UsecaseGroupObserver<'_>>,
+    reader:Option<&ReaderPaperRequest>)->Result<Layout,Failure>{
     let require_host_measurement = environment.is_some();
     checkpoint(&control)?;
     if source.len() > SOURCE_BYTES {
@@ -601,12 +629,15 @@ fn render_captured(source:&str,control:OperationControl,environment:Option<SvgEn
         Some(None) => unavailable("invalid_graph"),
         Some(Some(model)) => project_flowchart_with_paint(model, &doc, &control, painted_labels)?,
     };
+    let reader_paint = reader.map(|request| reader_paint::plan(*request, source,
+        if require_host_measurement && paint.is_some() { flow_source.as_ref() } else { None },
+        &svg, &doc, &receipts, &control)).transpose()?;
     checkpoint(&control)?;
     drop(doc);
     if let Some(owner)=paint{
         owner.accept_paint(&receipts.iter().map(|receipt|receipt.paint.binding_id.clone()).collect::<Vec<_>>())?;
     }
-    Ok(Layout { svg, stock_treemap_leaf_strokes, width, height, semantic_graph, timeline_selection, sequence_reading_order,
+    Ok(Layout { svg, stock_treemap_leaf_strokes, reader_paint, width, height, semantic_graph, timeline_selection, sequence_reading_order,
         sequence_label_inventory, usecase_viewport_selection, class_viewport_selection, er_viewport_selection, flow_viewport_inventory, configured_flow,
         state_viewport_selection, pie_inventory, gantt_inventory, kanban_inventory, mindmap_inventory, inline_math_flow, raster_fonts_unused })
 }

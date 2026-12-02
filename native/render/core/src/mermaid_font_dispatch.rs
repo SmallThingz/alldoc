@@ -489,6 +489,10 @@ pub fn run()->i32{
         if white {
             environment=environment.with_white_raster_background();
         }
+        // Producer-only optional request. Unsupported input keeps the entire original output.
+        // The reader must not darken the canvas merely because a plan is returned.
+        let reader_paper = std::env::var("ALLDOC_DIAGRAM_READER_PAINT").ok()
+            .and_then(|raw| alldoc_merman_consumer::ReaderPaperRequest::from_json(&raw));
         let selected=std::env::var_os("ALLDOC_DIAGRAM_SELECTION").as_deref()==Some(std::ffi::OsStr::new("1"));
         let control=OperationControl::new();
         let mut geometry=TextGeometry::default();
@@ -528,8 +532,8 @@ pub fn run()->i32{
                 if owner.conditional {append(conditional)?;}
                 Ok(())
             };
-            let layout = alldoc_merman_consumer::render_with_grouped_usecase_selection(source, control.clone(),
-                environment, host.as_ref(), &mut observe, &mut observe_viewport, inline_math.as_deref(), &mut observe_owner)?;
+            let layout = alldoc_merman_consumer::render_with_grouped_selection_and_reader_paper(source, control.clone(),
+                environment, host.as_ref(), &mut observe, &mut observe_viewport, inline_math.as_deref(), &mut observe_owner, reader_paper.as_ref())?;
             if let Some(proof) = &layout.mindmap_inventory
                 && viewport_geometry.complete_clipped_inventory(&proof.rows, proof.viewport.min_vector_gap, || control.checkpoint().map_err(|_| GeometryError::Cancelled))
                     .map_err(|_| Failure{kind:FailureKind::Cancelled,message:"Diagram selection cancelled".into()})? {
@@ -572,7 +576,7 @@ pub fn run()->i32{
                 })?;
             }
             layout
-        }else{alldoc_merman_consumer::render_with_captured_fonts(source,control.clone(),environment,host.as_ref())?};
+        }else{alldoc_merman_consumer::render_with_reader_paper(source,control.clone(),environment,host.as_ref(),reader_paper.as_ref())?};
         host.check_failure().map_err(|e|failed(e.message()))?;
         let usage=plan.checked_usage().map_err(failed)?;
         let mut metadata=json!({"ok":true,"width":layout.width,"height":layout.height,
@@ -648,6 +652,11 @@ pub fn run()->i32{
         if white && layout.stock_treemap_leaf_strokes {
             append_stock_treemap_strokes(&mut encoded, &layout.svg, &control)?;
         }
+        // Optional plan may be omitted at the existing metadata limit. Never displace
+        // geometry or other certificates; absence requires full Original fallback.
+        if let Some(proof) = &layout.reader_paint {
+            append_bounded_member(&mut encoded, br#","readerPaint":"#, proof);
+        }
         Ok((layout.svg,encoded))
     })();
     match result{
@@ -662,4 +671,21 @@ pub fn run()->i32{
             if is_source{1}else{2}
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reader_plan_cannot_displace_existing_copy_geometry_at_metadata_limit() {
+    let proof = json!({"version":1,"status":"original","applied":false});
+    let mut full = vec![b' '; MAX_METADATA_BYTES - 2];
+    full.insert(0, b'{'); full.push(b'}');
+    let before = full.clone();
+    assert!(!append_bounded_member(&mut full, br#","readerPaint":"#, &proof));
+    assert_eq!(full, before);
+    let geometry = json!({"version":1,"status":"partial","text":"A😀B","clusters":[{"start":1,"end":3}]});
+    let mut ordinary = serde_json::to_vec(&json!({"textGeometry":geometry})).unwrap();
+    assert!(append_bounded_member(&mut ordinary, br#","readerPaint":"#, &proof));
+    let decoded: Value = serde_json::from_slice(&ordinary).unwrap();
+    assert_eq!(decoded["textGeometry"], geometry);
+    assert_eq!(decoded["readerPaint"], proof);
 }

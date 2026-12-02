@@ -217,6 +217,47 @@ std::string read_source(const char *path) {
     }
     return source;
 }
+// Inspect cgraph's source attribute symbols before installing any fallback.
+// Even an explicit empty value or a value matching the fallback is authored.
+bool plain_source_value(const char *value) {
+    return !value || !aghtmlstr(value);
+}
+bool stock_reader_paint(Agraph_t *graph) {
+    if (agfstsubg(graph) || agnnodes(graph) < 1 || agnnodes(graph) > 64 || agnedges(graph) > 96) return false;
+    Agsym_t *node_label = nullptr, *edge_label = nullptr;
+    for (int kind : {AGRAPH, AGNODE, AGEDGE}) {
+        for (Agsym_t *symbol = agnxtattr(graph, kind, nullptr); symbol;
+             symbol = agnxtattr(graph, kind, symbol)) {
+            if (!plain_source_value(symbol->defval)) return false;
+            if (strcmp(symbol->name, "label") == 0) {
+                if (kind == AGNODE) node_label = symbol;
+                else if (kind == AGEDGE) edge_label = symbol;
+                else if (!plain_source_value(agxget(graph, symbol))) return false;
+            } else if (kind == AGRAPH && strcmp(symbol->name, "rankdir") == 0) {
+                const char *value = agxget(graph, symbol);
+                if (!plain_source_value(value)) return false;
+                const std::string_view rank = value ? value : "";
+                if (!rank.empty() && rank != "TB" && rank != "BT" && rank != "LR" && rank != "RL") return false;
+            } else {
+                return false;
+            }
+        }
+    }
+    // Anonymous object names may live in Graphviz's static name buffer.
+    // A pool lookup is safe there, unlike aghtmlstr's refstr-header lookup.
+    const char *const graph_name = agnameof(graph);
+    if (graph_name && agstrbind_html(graph, graph_name)) return false;
+    for (Agnode_t *node = agfstnode(graph); node; node = agnxtnode(graph, node)) {
+        const char *const node_name = agnameof(node);
+        if ((node_name && agstrbind_html(graph, node_name)) ||
+            (node_label && !plain_source_value(agxget(node, node_label)))) return false;
+        if (edge_label) {
+            for (Agedge_t *edge = agfstout(graph, node); edge; edge = agnxtout(graph, edge))
+                if (!plain_source_value(agxget(edge, edge_label))) return false;
+        }
+    }
+    return true;
+}
 void fallback(void *object, const char *name, const char *value) {
     const char *current = agget(object, const_cast<char *>(name));
     if (!current || !*current)
@@ -420,6 +461,10 @@ static int dot_main(int argc, char **argv, const AlldocDiagramFontPlan *font_pla
         const int parsed = alldoc_read_dot(source.c_str(), &graph);
         if (parsed == 1) throw Failure("Could not parse this DOT source.", true);
         if (parsed != 0 || !graph) throw Failure("The DOT parser could not produce a graph.");
+        // This flag is private to the managed dispatcher. No renderer paint,
+        // layout options, or source bytes depend on an opt-in paint request.
+        const bool stock_reader_defaults = managed_fonts && std::getenv("ALLDOC_DIAGRAM_READER_PAINT") &&
+            stock_reader_paint(graph);
         default_appearance(graph);
         gvplugin_library_t *core_library = &alldoc_svg_library;
 #ifdef ALLDOC_DOT_MANAGED_FONTS
@@ -481,7 +526,9 @@ static int dot_main(int argc, char **argv, const AlldocDiagramFontPlan *font_pla
         }
 #endif
         char result[384];
-        snprintf(result, sizeof(result), "{\"ok\":true,\"width\":%.17g,\"height\":%.17g,\"semanticGraph\":{\"version\":1,\"status\":\"unavailable\",\"reason\":\"unsupported_diagram\"}}\n", width, height);
+        snprintf(result, sizeof(result),
+            "{\"ok\":true,\"width\":%.17g,\"height\":%.17g,\"semanticGraph\":{\"version\":1,\"status\":\"unavailable\",\"reason\":\"unsupported_diagram\"}%s}\n",
+            width, height, stock_reader_defaults ? ",\"dotStockReaderPaint\":true" : "");
         write_result(result_path, result);
         cleanup();
         return 0;

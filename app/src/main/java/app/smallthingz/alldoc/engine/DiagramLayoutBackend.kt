@@ -16,11 +16,13 @@ internal enum class DiagramSelectionMode { NONE, SELECTION }
 /** The existing admitted deadline is absolute uptime, not a fresh per-stage allowance. */
 internal data class DiagramLayoutRequest(val source: String, val engine: String, val deadlineUptimeMillis: Long,
     val fontPlan: DiagramFontPlan? = null,
-    val selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE)
+    val selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE,
+    val readerPaper: DiagramReaderPaper? = null)
 
 /** Captured once before the cache probe; the same plan accompanies layout and raster. */
 internal data class DiagramLayoutIdentity(val backend: DiagramBackendIdentity, val fontFingerprint: String?,
-    val selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE)
+    val selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE,
+    val readerPaper: DiagramReaderPaper? = null)
 
 /** Same-render metadata. No backend invents descriptions from pixels or a second source parser. */
 internal sealed interface DiagramLayoutSemantics {

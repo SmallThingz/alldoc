@@ -22,10 +22,7 @@ internal class NativeDiagramRenderSession(
     context: Context,
     managed: DocumentFontSnapshot? = null,
     private val acquirePlan: ((CancellationSignal) -> DiagramFontPlan)? = null,
-    private val renderNative: (Context, String, String, CancellationSignal, DiagramFontPlan, DiagramSelectionMode) -> DiagramGraphic =
-        { app, source, engine, signal, plan, selectionMode ->
-            NativeDiagramWorkerBinding.renderWithFonts(app, source, engine, signal, plan, selectionMode)
-        },
+    private val renderNative: ((Context, String, String, CancellationSignal, DiagramFontPlan, DiagramSelectionMode) -> DiagramGraphic)? = null,
     preparedPlan: DiagramFontPlan? = null,
     val requiresFontPlan: Boolean = true,
 ) : Closeable {
@@ -50,19 +47,22 @@ internal class NativeDiagramRenderSession(
     }
 
     fun render(source: String, engine: String, signal: CancellationSignal,
-        selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE): DiagramGraphic {
+        selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE,
+        readerPaper: DiagramReaderPaper? = null): DiagramGraphic {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Diagram layout must run on a worker." }
         signal.throwIfCanceled()
         synchronized(state) { if (closed) throw OperationCanceledException() }
         val math = engine == "math"
         if (!math && engine != "mermaid" && engine != "dot") throw IOException("Unsupported diagram language: $engine")
+        val cohort = DiagramReaderCohort.resolve(source, engine, selectionMode, readerPaper)
         val loan = if (math) null else borrowPlan(signal)
         var result: DiagramGraphic? = null
         var primary: Throwable? = null
         try {
             signal.throwIfCanceled()
             result = if (loan == null) NativeDiagramWorkerBinding.renderMath(appContext, source, signal, selectionMode)
-                else renderNative(appContext, source, engine, signal, loan, selectionMode)
+                else renderNative?.invoke(appContext, source, engine, signal, loan, cohort.selection)
+                    ?: NativeDiagramWorkerBinding.renderWithFonts(appContext, source, engine, signal, loan, cohort.selection, cohort.paper)
             signal.throwIfCanceled()
             synchronized(state) { if (closed) throw OperationCanceledException() }
             return result

@@ -1,5 +1,7 @@
 package app.smallthingz.alldoc.ui
 
+import app.smallthingz.alldoc.engine.DiagramReaderPaper
+import app.smallthingz.alldoc.theme.ThemeSettings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -166,10 +168,13 @@ internal class NativeTextSelection(
     private var wordEnd = unset
 
     private var readerZoom: () -> Float = { 1f }
-    private fun viewport() = MarkdownDiagramViewport.forRow(list.context, list.width - list.paddingLeft - list.paddingRight, readerZoom())
+    private var readerAppearance: () -> ThemeSettings? = { null }
+    private fun viewport() = MarkdownDiagramViewport.forRow(list.context, list.width - list.paddingLeft - list.paddingRight, readerZoom(), DiagramReaderPaper.from(readerAppearance()))
 
-    fun useDiagramSession(scope: CoroutineScope, zoom: () -> Float = { 1f }, session: (Long) -> NativeDiagramRenderSession?) {
+    fun useDiagramSession(scope: CoroutineScope, zoom: () -> Float = { 1f },
+        appearance: () -> ThemeSettings? = { null }, session: (Long) -> NativeDiagramRenderSession?) {
         readerZoom = zoom
+        readerAppearance = appearance
         copyScope = scope
         sessionForCopy = session
     }
@@ -832,16 +837,17 @@ internal class NativeTextSelection(
             return true
         }
         val plannedViewport = viewport()
+        val copyAppearance = readerAppearance()
         fun whole(diagram: MarkdownDiagram) = !(first.source == diagram.start && first.label >= 0 ||
             last.source == diagram.start && last.label >= 0)
         fun reusable(diagram: MarkdownDiagram, receipt: MarkdownRangeLabels?) = receipt?.takeIf {
-            !whole(diagram) || it.complete && it.viewport == plannedViewport
+            it.viewport?.readerPaper == plannedViewport.readerPaper && (!whole(diagram) || it.complete && it.viewport == plannedViewport)
         }
         var needsWorker = false
         val selected = renderedMarkdownCopy(text, fences, first, last, { diagram ->
             val cached = labelText[diagram.start]
             reusable(diagram, cached).also { accepted ->
-                if (accepted == null && (cached == null || cached.complete || diagram.engine == "mermaid" ||
+                if (accepted == null && (cached == null || cached.viewport?.readerPaper != plannedViewport.readerPaper || cached.complete || diagram.engine == "mermaid" ||
                     diagram.engine == "dot" && whole(diagram) && cached.viewport != plannedViewport))
                     needsWorker = true
             }
@@ -864,9 +870,9 @@ internal class NativeTextSelection(
                         val previous = known[diagram.start]
                         reusable(diagram, previous) ?: if (diagram.engine == "dot" && whole(diagram) &&
                             previous?.viewport == plannedViewport && !previous.complete) null else
-                            session.render(diagram.renderSource, diagram.engine, signal, DiagramSelectionMode.SELECTION).use { graphic ->
+                            session.render(diagram.renderSource, diagram.engine, signal, DiagramSelectionMode.SELECTION, plannedViewport.readerPaper).use { graphic ->
                                 val width = plannedViewport.rasterWidth(graphic.width, graphic.height)
-                                val labels = graphic.labelsForMarkdownCopy(width, whole(diagram), signal)
+                                val labels = graphic.labelsForMarkdownCopy(width, whole(diagram), signal, copyAppearance)
                                 labels?.let { MarkdownRangeLabels(it.text, it.complete, it.mathStructure, plannedViewport) }?.also {
                                     if (diagram.engine == "dot" && whole(diagram) && !it.complete) partialDot = diagram.start to it
                                 }

@@ -257,7 +257,7 @@ internal class NativeReaderTextView(
     })
 
     init {
-        selection.useDiagramSession(scope, zoom = { position.zoom }) { key ->
+        selection.useDiagramSession(scope, zoom = { position.zoom }, appearance = { bound?.settings }) { key ->
             if (renderDiagram == null && bound?.documentKey == key) diagramSession(key) else null
         }
         setWillNotDraw(false)

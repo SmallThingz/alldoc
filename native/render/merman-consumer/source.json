@@ -66,9 +66,9 @@
       "sha256": "5e07cf98ed52610baff773e2f2950072ba7409cd8dd07d2ad6d6ee2c8f9c4baa"
     },
     {
-      "bytes": 130043,
+      "bytes": 132186,
       "path": "native/render/merman-consumer/src/lib.rs",
-      "sha256": "7be08a4cf519c0cdd89913d3954b5e8e783eb37f518023cf0aa688cbd71dfd8f"
+      "sha256": "1464219e3438ca1fbc7bb59c2b8e703658f4ad35ef1adab43e8d37bc5bba857f"
     },
     {
       "bytes": 2760,
@@ -89,6 +89,11 @@
       "bytes": 14631,
       "path": "native/render/merman-consumer/src/pie_selection.rs",
       "sha256": "9e5cb76e83d4dbd7f8304a3842241660e8935762b54c87c9c4b7e28a8d195ed8"
+    },
+    {
+      "bytes": 16784,
+      "path": "native/render/merman-consumer/src/reader_paint.rs",
+      "sha256": "83a3bef2486ccf5bf08849697de12f7e4896126697b2d5beecbd127685faabf8"
     },
     {
       "bytes": 16296,
@@ -131,9 +136,17 @@
       "localPackageVersionReplacements": 15,
       "sha256": "13951c9bd6bbe617599a57275763fde70915299637e8c2b0bc63d1136c3aa164",
       "version": "0.10.0"
+    },
+    "readerPaintPlanV1": {
+      "baseConsumerClosure": {
+        "bytes": 5390,
+        "sha256": "056fa9c99a75bd13b6e2aa3e03a6a43b5b044503f45dee6e8ac791eccf583ae2"
+      },
+      "policy": "generated-flowchart-opaque-v1",
+      "stage": "Unapplied producer plan only; SVG/geometry unchanged; app consumer not activated."
     }
   },
   "runtimeCredit": "Source composition only; no compilation, tests or execution. Current lock resolution and qualification remain separate.",
   "schema": 1,
-  "scope": "Maintained consumer sources and retained contracts after the selected measured-font source change. Original consumer closure remains historical provenance; current lib, direct local Cargo edge, paint_receipts and the actual normally resolved Cargo.lock are explicit current rows. No historical receipt is required for build execution."
+  "scope": "Maintained consumer sources and retained contracts after the selected measured-font source change. Original consumer closure remains historical provenance; current lib, direct local Cargo edge, paint_receipts and the actual normally resolved Cargo.lock are explicit current rows. No historical receipt is required for build execution. Reader-paper v1 plan is owned consumer source, not a generated vendor edit; explicit original fallback remains the only applied behavior in this producer-first revision."
 }

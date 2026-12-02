@@ -81,8 +81,9 @@ internal class NativeDiagramProcess(
                 .directory(scratch).redirectErrorStream(true).redirectOutput(diagnostics)
             builder.environment()["LC_ALL"] = "C.UTF-8"
             listOf("ALLDOC_FONT_MANIFEST", "ALLDOC_FONT_GENERATION", "ALLDOC_FONT_REPORT",
-                "ALLDOC_DIAGRAM_FONT_PLAN", "ALLDOC_DIAGRAM_SELECTION", "ALLDOC_DIAGRAM_WHITE_RASTER")
+                "ALLDOC_DIAGRAM_FONT_PLAN", "ALLDOC_DIAGRAM_SELECTION", "ALLDOC_DIAGRAM_WHITE_RASTER", "ALLDOC_DIAGRAM_READER_PAINT")
                 .forEach { builder.environment().remove(it) }
+            request.readerPaper?.let { builder.environment()["ALLDOC_DIAGRAM_READER_PAINT"] = it.wire() }
             if (whiteRasterBackground && mode == "--mermaid-with-font-plan")
                 builder.environment()["ALLDOC_DIAGRAM_WHITE_RASTER"] = "1"
             if (request.selectionMode == DiagramSelectionMode.SELECTION)
@@ -349,6 +350,7 @@ internal object NativeDiagramOutput {
         // The stock draw uses only ordinary viewport rasterization, not a selection-probe branch.
         if (request?.engine == "mermaid" && geometry?.classViewport == null && geometry?.viewportClip == null)
             owned = owned.withStockTreemapStrokes(metadata.optJSONObject("stockTreemapLeafStrokes"), check)
+        owned = owned.withReaderPaint(metadata.optJSONObject("readerPaint"), request?.readerPaper, request?.engine, check)
         return DiagramLayoutResult(owned, width, height, readDiagramLayoutSemantics(metadata), usage, geometry)
     }
 

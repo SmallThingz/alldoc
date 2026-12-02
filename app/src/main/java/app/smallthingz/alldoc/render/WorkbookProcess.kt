@@ -489,18 +489,18 @@ internal object WorkbookWire {
                         // Preserve the existing cancellation/owner checks every 64 KiB.
                         signal.throwIfCanceled(); checkCurrent()
                         val end = minOf(pixels.size, offset + 0x10000)
+                        var alphaAnd = -1
                         while (offset + 16 <= end) {
-                            // Signed byte AND is -1 only when all four alpha bytes are 0xff.
-                            check((pixels[offset + 3].toInt() and pixels[offset + 7].toInt() and
-                                pixels[offset + 11].toInt() and pixels[offset + 15].toInt()) == -1) {
-                                "Unsupported worksheet raw alpha"
-                            }
+                            alphaAnd = alphaAnd and pixels[offset + 3].toInt() and pixels[offset + 7].toInt() and
+                                pixels[offset + 11].toInt() and pixels[offset + 15].toInt()
                             offset += 16
                         }
                         while (offset < end) {
-                            check(pixels[offset + 3] == (-1).toByte()) { "Unsupported worksheet raw alpha" }
+                            alphaAnd = alphaAnd and pixels[offset + 3].toInt()
                             offset += 4
                         }
+                        // Signed AND stays -1 only if every alpha byte in this chunk is 0xff.
+                        check(alphaAnd == -1) { "Unsupported worksheet raw alpha" }
                     }
                     signal.throwIfCanceled(); checkCurrent()
                     if (admission?.isObsolete() == true) {

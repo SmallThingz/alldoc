@@ -21,6 +21,8 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
     private val renderDiagram: ((Context, String, String, CancellationSignal) -> DiagramGraphic)? = null,
     fonts: DocumentFontSnapshot? = null,
     preparedDiagramFonts: DiagramFontPlan? = null,
+    // Internal dependency seam; the created owner has this document session's lifetime.
+    nativeSessionFactory: ((Context) -> NativeDiagramRenderSession)? = null,
 ) : DocumentSession, NativeDiagramSessionOwner {
     private val source = document.copy(markdown = null)
     private val appContext = context.applicationContext
@@ -28,7 +30,10 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
     private val engine = if (document.format == "graphviz") "dot" else "mermaid"
     private var closed = false
     private var cached: DiagramGraphic? = null
+    private var cachedPaper: DiagramReaderPaper? = null
     private val vectorSource = Any()
+    private class VectorPaint(val owner: Any, val paper: DiagramReaderPaper?)
+    private var rasterVectorPaint: VectorPaint? = null
     private var rasterIdentity: WeakReference<Bitmap>? = null
     private var themeContext: RegionThemeContext? = null
     private var themeContextSettings: ThemeSettings? = null
@@ -37,7 +42,7 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
         document.warnings, supportsPageText = false, supportsRenderedLabels = renderDiagram == null)
     override val textInfo get() = info.copy(fidelity = "SOURCE_TEXT")
     private val nativeDiagrams = if (renderDiagram == null)
-        NativeDiagramRenderSession(appContext, fonts, preparedPlan = preparedDiagramFonts) else null
+        nativeSessionFactory?.invoke(appContext) ?: NativeDiagramRenderSession(appContext, fonts, preparedPlan = preparedDiagramFonts) else null
     override val nativeDiagramSession get() = nativeDiagrams
     override val fittedPageRasterWidthLimit = if (renderDiagram == null) DIAGRAM_PAGE_RASTER_WIDTH_LIMIT else null
 
@@ -47,7 +52,12 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
     @Synchronized override fun pageCount(signal: CancellationSignal): Int { ready(signal); return 1 }
     @Synchronized override fun pageAspect(index: Int, signal: CancellationSignal): Float {
         ready(signal); require(index == 0) { "Invalid diagram page" }
-        val graphic = graphic(signal)
+        val graphic = cached ?: graphic(signal)
+        return graphic.height / graphic.width
+    }
+    @Synchronized override fun pageAspect(index: Int, appearance: ThemeSettings, signal: CancellationSignal): Float {
+        ready(signal); require(index == 0) { "Invalid diagram page" }
+        val graphic = graphic(signal, appearance)
         return graphic.height / graphic.width
     }
     @Synchronized override fun rasterRegions(index: Int, signal: CancellationSignal): List<RasterRegion> {
@@ -66,15 +76,19 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
     private fun rasterSource(index: Int, width: Int, appearance: ThemeSettings, signal: CancellationSignal): Bitmap {
         ready(signal); require(index == 0 && width in 1..4096) { "Invalid diagram page or preview width" }
         rasterIdentity = null
+        rasterVectorPaint = null
         themeContext = null
         themeContextSettings = null
-        val graphic = graphic(signal)
+        val graphic = graphic(signal, appearance)
         val actualWidth = minOf(width, DIAGRAM_PAGE_RASTER_WIDTH_LIMIT)
         val height = ceil(actualWidth.toDouble() * graphic.height / graphic.width).toLong().coerceAtLeast(1)
         if (height > 8192 || actualWidth.toLong() * height > 8_000_000L)
             throw IOException("This diagram exceeds its image size limit. Export its source text or JSON instead.")
         val bitmap = graphic.raster(actualWidth, signal, appearance)
         rasterIdentity = try { WeakReference(bitmap) } catch (_: OutOfMemoryError) { null }
+        rasterVectorPaint = try {
+            if (rasterIdentity != null) VectorPaint(vectorSource, graphic.appliedReaderPaper) else null
+        } catch (_: OutOfMemoryError) { rasterIdentity = null; null }
         return bitmap
     }
 
@@ -82,7 +96,12 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
         signal: CancellationSignal): RenderedLabelPage? {
         ready(signal); require(index == 0 && width in 1..DIAGRAM_PAGE_RASTER_WIDTH_LIMIT)
         if (!info.supportsRenderedLabels) return null
-        val request = requireNotNull(nativeDiagrams).render(sourceText, engine, signal, DiagramSelectionMode.SELECTION)
+        val paper = DiagramReaderPaper.from(appearance)
+        val cohort = DiagramReaderCohort.resolve(sourceText, engine, DiagramSelectionMode.NONE, paper)
+        // A declined selected plan is already the initial fit's whole Original result.
+        // Reuse its SVG and geometry; do not turn a paint decline into unavailable Copy.
+        val request = if (cohort.paper != null) graphic(signal, appearance).retain()
+            else requireNotNull(nativeDiagrams).render(sourceText, engine, signal, DiagramSelectionMode.SELECTION)
         var output: RenderedLabelPage? = null
         try {
             return request.use { graphic ->
@@ -112,7 +131,7 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
             val context = if (rasterIdentity?.get() === bitmap && validViewport(bitmap.width, bitmap.height)) {
                 try {
                     RegionThemeContext(settings, bitmap.width, bitmap.height, null, null, false,
-                        null, null, emptyArray(), null, vectorSource = vectorSource)
+                        null, null, emptyArray(), null, vectorSource = rasterVectorPaint)
                 } catch (_: OutOfMemoryError) { null }
             } else null
             ready(signal)
@@ -138,25 +157,33 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
     @Synchronized override fun renderRegionWithContext(index: Int, region: PageRegion, settings: ThemeSettings,
         signal: CancellationSignal, context: RegionThemeContext?): Bitmap? {
         ready(signal); require(index == 0) { "Invalid diagram page" }
-        val fitted = context?.takeIf { it.vectorSource === vectorSource && it.settings == settings &&
+        val supplied = context ?: return null
+        val paint = supplied.vectorSource as? VectorPaint ?: return null
+        val fitted = supplied.takeIf { paint.owner === vectorSource && it.settings == settings &&
             validViewport(it.width, it.height) } ?: return null
-        val bitmap = graphic(signal).rasterRegion(region, fitted.width, fitted.height, signal, settings)
+        val graphic = graphic(signal, settings)
+        if (graphic.appliedReaderPaper != paint.paper) return null
+        val bitmap = graphic.rasterRegion(region, fitted.width, fitted.height, signal, settings)
         try { ready(signal); return bitmap }
         catch (failure: Throwable) { if (!bitmap.isRecycled) bitmap.recycle(); throw failure }
     }
 
     private fun validViewport(width: Int, height: Int) = width in 1..DIAGRAM_PAGE_RASTER_WIDTH_LIMIT && height in 1..8192 &&
         width.toLong() * height <= 8_000_000L
-    private fun graphic(signal: CancellationSignal): DiagramGraphic {
+    private fun graphic(signal: CancellationSignal, appearance: ThemeSettings? = null): DiagramGraphic {
         ready(signal)
-        cached?.let { return it }
+        val paper = if (renderDiagram == null) DiagramReaderPaper.from(appearance) else null
+        cached?.takeIf { cachedPaper == paper }?.let { return it }
         val rendered = renderDiagram?.invoke(appContext, sourceText, engine, signal)
-            ?: requireNotNull(nativeDiagrams).render(sourceText, engine, signal)
+            ?: requireNotNull(nativeDiagrams).render(sourceText, engine, signal, readerPaper = paper)
         try {
             ready(signal)
             if (!rendered.width.isFinite() || !rendered.height.isFinite() || rendered.width <= 0 || rendered.height <= 0)
                 throw IOException("The diagram has invalid dimensions.")
-            cached = rendered
+            val previous = cached
+            cached = null; cachedPaper = null
+            previous?.close()
+            cached = rendered; cachedPaper = paper
             return rendered
         } catch (failure: Throwable) {
             try { rendered.close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
@@ -166,7 +193,7 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
     private fun ready(signal: CancellationSignal) { signal.throwIfCanceled(); check(!closed) { "Document is closed" } }
     @Synchronized override fun close() {
         val owned = cached
-        closed = true; cached = null; rasterIdentity = null; themeContext = null; themeContextSettings = null
+        closed = true; cached = null; cachedPaper = null; rasterIdentity = null; rasterVectorPaint = null; themeContext = null; themeContextSettings = null
         var primary: Throwable? = null
         try { owned?.close() } catch (failure: Throwable) { primary = failure }
         try { nativeDiagrams?.close() } catch (failure: Throwable) {

@@ -355,7 +355,7 @@ MERMAN_SOURCE_PIN = BASE / "merman-source.sha256"
 DIAGRAM_RECORDS = {
     "recipe": (BASE / "diagram-link.json", "6a9086fb50c55f2c9cb2a9ffcd571af0ab1d262fc2b1091055b40153c435d69b"),
     "maintained_export": (BASE / "merman-source.json", MERMAN_SOURCE_PIN),
-    "consumer_closure": (BASE / "merman-consumer/source.json", "056fa9c99a75bd13b6e2aa3e03a6a43b5b044503f45dee6e8ac791eccf583ae2"),
+    "consumer_closure": (BASE / "merman-consumer/source.json", "8705318b9747cae1a6b58ab128afb60f93bf86d03ca67821ce87d9a247fe6c0e"),
 }
 
 def file_identity(path):

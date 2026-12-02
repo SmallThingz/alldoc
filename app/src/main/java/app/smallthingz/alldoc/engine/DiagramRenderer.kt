@@ -4,7 +4,6 @@ import android.content.Context
 import app.smallthingz.alldoc.theme.ThemeSettings
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.RectF
 import android.os.CancellationSignal
 import android.os.Looper
@@ -54,6 +53,7 @@ internal class DiagramGraphic private constructor(private val state: State) : ja
     }
     private var closed = false
     private val svg: DiagramSvgPayload get() = state.svg
+    internal val appliedReaderPaper: DiagramReaderPaper? get() = svg.appliedReaderPaper
     val width: Float get() = state.width
     val height: Float get() = state.height
     val textDescription: DiagramTextDescription get() = state.description
@@ -121,7 +121,7 @@ internal class DiagramGraphic private constructor(private val state: State) : ja
         val scaleY = (region.height / (baseHeight.toDouble() * region.heightFraction)).toFloat()
         if (!scaleX.isFinite() || !scaleY.isFinite() || scaleX <= 0f || scaleY <= 0f)
             throw IOException("The diagram region has an unsupported scale.")
-        val document = try { SVG.getFromInputStream(svg.openStream()) }
+        val document = try { SVG.getFromInputStream(svg.openRasterStream(appearance)) }
         catch (failure: Exception) { throw IOException("The diagram renderer returned invalid SVG.", failure) }
         state.fonts?.bind(document)
         signal.throwIfCanceled()
@@ -131,7 +131,7 @@ internal class DiagramGraphic private constructor(private val state: State) : ja
         document.setDocumentHeight(baseHeight.toFloat())
         val output = Bitmap.createBitmap(region.width, region.height, Bitmap.Config.ARGB_8888)
         try {
-            output.eraseColor(Color.WHITE)
+            output.eraseColor(svg.rasterPaper(appearance))
             val canvas = Canvas(output)
             canvas.clipRect(0, 0, region.width, region.height)
             canvas.scale(scaleX, scaleY)
@@ -165,10 +165,11 @@ internal class DiagramGraphic private constructor(private val state: State) : ja
     }
 
     /** A whole fence can use a conditional inventory only after its actual raster probe clears. */
-    fun labelsForMarkdownCopy(width: Int, whole: Boolean, signal: CancellationSignal): PageText? {
+    fun labelsForMarkdownCopy(width: Int, whole: Boolean, signal: CancellationSignal,
+        appearance: ThemeSettings? = null): PageText? {
         if (textGeometry?.viewportClip != null) {
             labelsForViewport(width, signal)?.let { return it }
-            val selected = rasterWithLabels(width, signal)
+            val selected = rasterWithLabels(width, signal, appearance)
             return try { selected.labels } finally { selected.bitmap.recycle() }
         }
         val candidate = textGeometry?.classViewport?.geometry
@@ -182,7 +183,7 @@ internal class DiagramGraphic private constructor(private val state: State) : ja
             val maxFit = minOf(width / box.width, rasterHeight(width) / box.height)
             if (maxFit * candidate.completeMinVectorGap <= 2.0) return null
         }
-        val selected = rasterWithLabels(width, signal)
+        val selected = rasterWithLabels(width, signal, appearance)
         return try { selected.labels } finally { selected.bitmap.recycle() }
     }
 
@@ -210,8 +211,8 @@ internal class DiagramGraphic private constructor(private val state: State) : ja
         return height.toInt()
     }
 
-    private fun viewportDocument(signal: CancellationSignal): SVG {
-        val document = try { SVG.getFromInputStream(svg.openStream()) }
+    private fun viewportDocument(signal: CancellationSignal, appearance: ThemeSettings? = null): SVG {
+        val document = try { SVG.getFromInputStream(svg.openRasterStream(appearance)) }
         catch (failure: Exception) { throw IOException("The diagram renderer returned invalid SVG.", failure) }
         state.fonts?.bind(document)
         signal.throwIfCanceled()
@@ -225,14 +226,14 @@ internal class DiagramGraphic private constructor(private val state: State) : ja
         val measurement = timing?.firstRaster()
         measurement?.mark(DiagramTiming.Stage.RASTER_START)
         val height = rasterHeight(width)
-        val document = viewportDocument(signal)
+        val document = viewportDocument(signal, appearance)
         val fit = if (readLabels == null) null else svg.mathViewport?.let { MeasuredMathFit(document, it, width, height) }
         document.setDocumentWidth(width.toFloat())
         document.setDocumentHeight(height.toFloat())
         measurement?.mark(DiagramTiming.Stage.SVG_PARSED)
         val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
-            output.eraseColor(Color.WHITE)
+            output.eraseColor(svg.rasterPaper(appearance))
             val candidate = if (readLabels != null) textGeometry?.classViewport else null
             val probe = candidate?.let { ClassRasterProbe.create(document, it, width, height, signal, timing != null, fit) }
             val canvas = Canvas(output)
@@ -369,23 +370,25 @@ internal object DiagramRenderer {
     /** Native adapters use the same admission, cache and raster-publication contract. */
     internal fun renderWithBackend(context: Context, source: String, engine: String, signal: CancellationSignal,
         backend: DiagramLayoutBackend, fontPlan: DiagramFontPlan? = null,
-        selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE): DiagramGraphic {
+        selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE,
+        readerPaper: DiagramReaderPaper? = null): DiagramGraphic {
         val captured = fontPlan?.retain()
         return captured.use {
-            renderLayout(context, source, engine, signal, backend, captured, selectionMode)
+            renderLayout(context, source, engine, signal, backend, captured, selectionMode, readerPaper)
         }
     }
 
     private fun renderLayout(context: Context, source: String, engine: String, signal: CancellationSignal,
         backend: DiagramLayoutBackend, fontPlan: DiagramFontPlan? = null,
-        selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE): DiagramGraphic {
+        selectionMode: DiagramSelectionMode = DiagramSelectionMode.NONE,
+        readerPaper: DiagramReaderPaper? = null): DiagramGraphic {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Diagram layout must run on a worker." }
         signal.throwIfCanceled()
         if (engine != "mermaid" && engine != "dot" && engine != "math") throw IOException("Unsupported diagram language: $engine")
         if (exceedsSourceByteLimit(source))
             throw IOException("Diagram source exceeds the 64 KiB reading limit.")
         val backendIdentity = backend.identity
-        val layoutIdentity = DiagramLayoutIdentity(backendIdentity, fontPlan?.fingerprint, selectionMode)
+        val layoutIdentity = DiagramLayoutIdentity(backendIdentity, fontPlan?.fingerprint, selectionMode, readerPaper)
         val timing = DiagramTiming.start(engine)
         // Cache availability is optional; source and the selected native identity remain mandatory.
         val reusable = try { DiagramSvgReuse.probe(context, source, engine, layoutIdentity) }
@@ -451,7 +454,7 @@ internal object DiagramRenderer {
             completedGraphic()?.let { return it }
             signal.throwIfCanceled()
             val end = SystemClock.uptimeMillis() + RENDER_MILLIS
-            val value = backend.layout(DiagramLayoutRequest(source, engine, end, fontPlan, selectionMode), signal)
+            val value = backend.layout(DiagramLayoutRequest(source, engine, end, fontPlan, selectionMode, readerPaper), signal)
             signal.throwIfCanceled()
             if (SystemClock.uptimeMillis() >= end) throw IOException("This diagram took too long to render.")
             return completedLayout(value)

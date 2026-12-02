@@ -101,6 +101,7 @@ import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.RasterRegion
 import app.smallthingz.alldoc.engine.PdfMarginProbe
 import app.smallthingz.alldoc.engine.PdfReaderSource
+import app.smallthingz.alldoc.engine.originalPdfRasterOwner
 import app.smallthingz.alldoc.engine.pdfReaderDisplay
 import app.smallthingz.alldoc.theme.RegionThemeContext
 import app.smallthingz.alldoc.theme.ThemeSettings
@@ -3812,18 +3813,24 @@ class ReaderModel internal constructor(application: Application, private val sup
                                 losesCachedNeighbor || previousImage != null && pageImages.keys.any {
                                     (it == page || it in visiblePages) && it !in retained
                                 }) {
-                                // Remember only an exact, unsampled immutable raster rejected for
-                                // the return page. An authored fallback has the same dimensions.
+                                // Both PdfSession authored paths share the sizing contract. For
+                                // themed output, only an applied immutable derivative can seed it.
+                                val exactPdf = when {
+                                    authoredPdf != null && replacementPdf == null &&
+                                        owner.session.originalPdfRasterOwner === authoredPdf -> authoredPdf
+                                    replacementPdf?.applied == true && replacementPdf.immutableSnapshot -> pdfDisplay
+                                    else -> null
+                                }
                                 if (index in retained && recentOutsideOrder != null && recentOutsideOrder !in retained &&
                                     !losesCachedNeighbor && previousImage == null && index !in pageImages &&
                                     !cropMargins && !hideMargins && !rasterResampled && themeContext == null &&
-                                    pose.zoom == 1f && replacementPdf?.applied == true && replacementPdf.immutableSnapshot &&
+                                    pose.zoom == 1f &&
                                     !signal.isCanceled && version == documentId && generation == renderGeneration &&
                                     current === owner && appearance == effectiveSettings && budget == pageBudget() &&
                                     pageAspects[index]?.let { renderWidth(it, budget) } == requestedWidth &&
                                     image.config == Bitmap.Config.ARGB_8888 &&
                                     image.allocationByteCount.toLong() == image.width.toLong() * image.height * 4L &&
-                                    pdfDisplay?.matchesCachedAuthoredRaster(index, image) { requestedWidth } == true) {
+                                    exactPdf?.matchesCachedAuthoredRaster(index, image) { requestedWidth } == true) {
                                     rejectedPdfPrefetch = RejectedPdfPrefetch(index, version, generation, WeakReference(owner),
                                         appearance, budget, requestedWidth, publicationOrder,
                                         publicationOrder.filter { it == page || it in visiblePages },

@@ -387,6 +387,7 @@ internal open class OwnedSession internal constructor(
     override val nativeDiagramSession: NativeDiagramRenderSession? = delegate.nativeDiagramSession,
 ) : DocumentSession by delegate, OfficeRasterDiagnostics, NativeSheetRasterSource, NativeDiagramSessionOwner, PdfReaderDisplayOwner {
     override val pdfReaderDisplay get() = delegate.pdfReaderDisplay
+    internal val originalPdfRenderDelegate get() = if (javaClass == OwnedSession::class.java) delegate.originalPdfRasterOwner else null
     constructor(delegate: DocumentSession, snapshot: File) : this(delegate, OwnedDocumentInput(snapshot))
     private var closed = false
     @Synchronized protected fun retainInput(): OwnedDocumentInput {
@@ -492,6 +493,7 @@ private open class FontOwnedSession(
 
 internal class PreviewSession(private val delegate: DocumentSession, format: String, mime: String, private val part: String, warnings: List<String>) : DocumentSession by delegate, PdfReaderDisplayOwner {
     override val pdfReaderDisplay get() = delegate.pdfReaderDisplay
+    internal val originalPdfRenderDelegate get() = delegate.originalPdfRasterOwner
     override val info = delegate.info.copy(format = format, mimeType = mime, fidelity = "EMBEDDED_PREVIEW_ONLY", warnings = (delegate.info.warnings + warnings + "Saved embedded preview; it may be stale or incomplete.").distinct())
     override val textInfo get() = info.copy(warnings = (delegate.textInfo.warnings + info.warnings).distinct())
     override fun printInfo(signal: CancellationSignal): DocumentInfo {
@@ -521,6 +523,15 @@ internal class PreviewSession(private val delegate: DocumentSession, format: Str
         put("warnings", org.json.JSONArray(messages))
     }.toString()
 }
+
+/** The actual Original raster and theme route, through audited transparent wrappers only. */
+internal val DocumentSession.originalPdfRasterOwner: PdfSession?
+    get() = when (this) {
+        is PdfSession -> this
+        is OwnedSession -> originalPdfRenderDelegate
+        is PreviewSession -> originalPdfRenderDelegate
+        else -> null
+    }
 
 internal class PdfSession(private val pdf: PdfDocument, name: String, warnings: List<String>) : DocumentSession, PdfReaderDisplayOwner, PdfReaderDisplay {
     override val pdfReaderDisplay get() = this

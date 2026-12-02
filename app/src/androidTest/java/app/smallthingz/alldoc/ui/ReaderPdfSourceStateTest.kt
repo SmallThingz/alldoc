@@ -16,6 +16,7 @@ import app.smallthingz.alldoc.engine.DocumentNote
 import app.smallthingz.alldoc.engine.DocumentNotes
 import app.smallthingz.alldoc.engine.DocumentOutlineEntry
 import app.smallthingz.alldoc.engine.DocumentSession
+import app.smallthingz.alldoc.engine.OwnedSession
 import app.smallthingz.alldoc.engine.PageRegion
 import app.smallthingz.alldoc.engine.PdfReaderBase
 import app.smallthingz.alldoc.engine.PdfReaderDisplay
@@ -728,13 +729,13 @@ class ReaderPdfSourceStateTest {
         return CountingPdfPlatform(platform)
     }
 
-    private fun openCountedDocument(source: File, platform: CountingPdfPlatform): PdfDocument = try {
+    private fun openCountedDocument(source: File, platform: CountingPdfPlatform, immutable: Boolean = true): PdfDocument = try {
         // Match PdfReaderGeometryTest's constructor seam. No export descriptor deliberately
         // exercises authored PDFium fallback when a semantic display request is made.
         PdfDocument::class.java.getDeclaredConstructor(PdfPlatform::class.java, String::class.java,
             ParcelFileDescriptor::class.java, String::class.java, File::class.java)
             .apply { isAccessible = true }
-            .newInstance(platform, source.name, null, null, source)
+            .newInstance(platform, source.name, null, null, source.takeIf { immutable })
     } catch (failure: Throwable) {
         try { platform.close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
         throw failure
@@ -884,6 +885,143 @@ class ReaderPdfSourceStateTest {
                 assertTrue(session.details.isEmpty())
             }
         }
+    }
+
+    @Test
+    fun originalImmutablePdfMemoizesRejectedFitNeighborAndRendersOnPromotion() =
+        checkOriginalPdfRejection(width = 1600, immutable = true)
+
+    @Test
+    fun originalImmutablePdfReusesAdmittedFitNeighborAtSmallWidth() =
+        checkOriginalPdfRejection(width = 720, immutable = true)
+
+    @Test
+    fun originalMutablePdfDoesNotMemoizeRejectedFitNeighbor() =
+        checkOriginalPdfRejection(width = 1600, immutable = false)
+
+    @Test
+    fun originalPdfDisplayCannotMemoizeRejectionForADifferentOwningRenderer() =
+        checkOriginalPdfRejection(width = 1600, immutable = true, smallerWarmRaster = true)
+
+    private fun checkOriginalPdfRejection(width: Int, immutable: Boolean, smallerWarmRaster: Boolean = false) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("pdf-original-admission-", ".pdf", context.cacheDir)
+        val colors = intArrayOf(Color.CYAN, Color.MAGENTA, Color.GREEN, Color.YELLOW, Color.RED, Color.BLUE)
+        try {
+            val writer = PdfWriter()
+            try {
+                for ((index, color) in colors.withIndex()) {
+                    val page = writer.startPage(PdfWriter.PageInfo.Builder(210, 297, index).create())
+                    page.canvas.drawColor(color)
+                    writer.finishPage(page)
+                }
+                file.outputStream().use(writer::writeTo)
+            } finally { writer.close() }
+
+            val platform = openCountingPlatform(file)
+            openCountedDocument(file, platform, immutable).use { pdf ->
+                val authored = PdfSession(pdf, file.name, emptyList())
+                val session = if (smallerWarmRaster) object : DocumentSession by authored, PdfReaderDisplayOwner {
+                    override val pdfReaderDisplay: PdfReaderDisplay get() = authored
+                    override fun renderPage(index: Int, width: Int, settings: ThemeSettings, signal: CancellationSignal): Bitmap =
+                        authored.renderPage(index, if (index == 3) width / 2 else width, settings, signal)
+                } else OwnedSession(authored, file)
+                val optionalBytes = CopyOnWriteArrayList<Long>()
+                platform.afterRaster = { lease ->
+                    if (lease.page == 3) optionalBytes += requireNotNull(lease.bitmap).allocationByteCount.toLong()
+                }
+                val budget = 48L * 1024 * 1024
+                val pressure = width == 1600
+                fun draws() = platform.leases.filter { it.bitmap != null }
+                fun page3Draws() = draws().filter { it.page == 3 }
+                Harness(mode = ReadingMode.ORIGINAL, zoom = 1f, openedSession = session).use { h ->
+                    h.act { reader ->
+                        reader.requestMeasuredPageDemand(1..1, 1, true, reader.documentId)
+                        reader.setRenderWidth(width)
+                    }
+                    h.await { it.pageImages.keys == setOf(0, 1, 2) && idle(it) }
+                    val recent = requireNotNull(draws().first().bitmap)
+                    assertEquals(listOf(1, 2, 0), draws().map { it.page })
+
+                    h.act { it.requestMeasuredPageDemand(4..5, 5, true, it.documentId) }
+                    h.await { idle(it) }
+                    assertEquals(listOf(1, 2, 0, 5, 4, 3), draws().map { it.page })
+                    val firstOptional = page3Draws().single()
+                    assertSame("Cold lookahead measures and draws in one lease", firstOptional, platform.forPage(3).single())
+                    val optional = requireNotNull(firstOptional.bitmap)
+                    val neighborBytes = optionalBytes.single()
+                    val visibleBytes = draws().filter { it.page in 4..5 }
+                        .sumOf { requireNotNull(it.bitmap).allocationByteCount.toLong() }
+                    assertTrue(visibleBytes + neighborBytes <= budget)
+                    assertEquals(pressure, visibleBytes + neighborBytes + recent.allocationByteCount > budget)
+                    assertEquals(pressure, optional.isRecycled)
+
+                    lateinit var retained: Map<Int, ReaderPageImage>
+                    h.act { reader ->
+                        retained = reader.pageImages
+                        assertSame(recent, retained[1]?.bitmap)
+                        assertEquals(if (pressure) setOf(1, 4, 5) else (0..5).toSet(), retained.keys)
+                    }
+                    if (smallerWarmRaster) {
+                        // The cold draw came directly from PdfSession. The warm route belongs
+                        // to the enclosing wrapper, which can draw a smaller admissible base.
+                        h.act { it.requestMeasuredPageDemand(4..4, 5, true, it.documentId) }
+                        h.await { idle(it) }
+                        h.act { reader ->
+                            assertEquals(listOf(1, 2, 0, 5, 4, 3, 3), draws().map { it.page })
+                            val smaller = requireNotNull(page3Draws().last().bitmap)
+                            assertTrue(optionalBytes.last() < neighborBytes)
+                            assertTrue(visibleBytes + optionalBytes.last() + recent.allocationByteCount <= budget)
+                            assertTrue(optional.isRecycled)
+                            assertFalse(smaller.isRecycled)
+                            assertSame(smaller, reader.pageImages[3]?.bitmap)
+                            assertSame(recent, reader.pageImages[1]?.bitmap)
+                            assertTrue(reader.failedPages.isEmpty())
+                            assertTrue(platform.leases.all { it.closed })
+                        }
+                        return@use
+                    }
+
+                    // Both ranges project to wanted [5, 4, 3], visible [5, 4] and four slots.
+                    for ((step, range) in listOf(4..4, 4..5, 4..4, 4..5).withIndex()) {
+                        h.act { it.requestMeasuredPageDemand(range, 5, true, it.documentId) }
+                        h.await { idle(it) }
+                        h.act { reader ->
+                            val expected = if (pressure && !immutable) step + 2 else 1
+                            assertEquals(expected + 5, draws().size)
+                            assertEquals(List(expected) { neighborBytes }, optionalBytes.toList())
+                            assertTrue(page3Draws().all { it.closed && it.bitmap?.isRecycled == pressure })
+                            assertEquals(retained.keys.toList(), reader.pageImages.keys.toList())
+                            for ((index, image) in retained) assertSame(image, reader.pageImages[index])
+                        }
+                    }
+
+                    h.act { reader ->
+                        reader.setZoomAnimation(true)
+                        reader.requestMeasuredPageDemand(3..4, 3, true, reader.documentId)
+                    }
+                    h.await { it.bitmap != null && idle(it) }
+                    h.act { reader ->
+                        val promoted = requireNotNull(reader.pageImages[3])
+                        val expected = if (!pressure) 1 else if (immutable) 2 else 6
+                        assertEquals(expected, page3Draws().size)
+                        assertEquals(expected + 5, draws().size)
+                        assertEquals(List(expected) { neighborBytes }, optionalBytes.toList())
+                        assertSame(page3Draws().last().bitmap, promoted.bitmap)
+                        if (!pressure) assertSame(optional, promoted.bitmap)
+                        assertSame(promoted.bitmap, reader.bitmap)
+                        assertEquals(colors[3], promoted.bitmap.getPixel(promoted.bitmap.width / 2, promoted.bitmap.height / 2))
+                        assertNull(promoted.pdfSource)
+                        assertTrue(promoted.unscaledAuthoredPdf)
+                        assertFalse(promoted.bitmap.isRecycled)
+                        assertFalse(reader.pageLoading)
+                        assertTrue(reader.failedPages.isEmpty())
+                        assertTrue(reader.pageImages.values.sumOf { it.retainedBytes } <= budget)
+                    }
+                }
+                assertTrue(platform.leases.all { it.closed })
+            }
+        } finally { file.delete() }
     }
 
     @Test
@@ -1867,7 +2005,7 @@ class ReaderPdfSourceStateTest {
 
     /** Same scoped admission pattern as ReaderVisiblePagePriorityTest; no Lease substitution. */
     private class Harness(val session: Session = Session(), mode: ReadingMode = ReadingMode.ADAPTIVE, zoom: Float = 2f,
-        pdfPaperGrainQualified: Boolean = false) : Closeable {
+        pdfPaperGrainQualified: Boolean = false, private val openedSession: DocumentSession = session) : Closeable {
         private val fixture = ReaderPersistenceTest().Fixture(pdfPaperGrainQualified = pdfPaperGrainQualified)
         private val gates = mutableListOf<Gate>()
         init {
@@ -1875,7 +2013,8 @@ class ReaderPdfSourceStateTest {
                 fixture.launch(width = 0)
                 act { reader -> reader.openPreparedDocument(null) { _, signal ->
                     signal.throwIfCanceled()
-                    PreparedDocument("c".repeat(64), 0, session.info.title, session.info.mimeType, session, null, null)
+                    PreparedDocument("c".repeat(64), 0, openedSession.info.title, openedSession.info.mimeType,
+                        openedSession, null, null)
                 } }
                 await { !it.loading && it.info != null }
                 act { reader ->
@@ -1902,7 +2041,9 @@ class ReaderPdfSourceStateTest {
         override fun close() {
             gates.forEach { it.open() } // Release before the real fixture joins and closes its model.
             fixture.close()
-            assertEquals("All borrowed PDF workers must release the session", 1, session.closes.get())
+            if (openedSession === session) {
+                assertEquals("All borrowed PDF workers must release the session", 1, session.closes.get())
+            }
             assertEquals("A gate failure is not successful model disposal", 0, session.fakeDisposals.get())
         }
     }

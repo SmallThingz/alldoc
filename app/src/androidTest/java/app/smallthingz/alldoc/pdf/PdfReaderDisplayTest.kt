@@ -204,29 +204,13 @@ class PdfReaderDisplayTest {
         withPdf("mixed.pdf") { session, file ->
             val originalBytes = file.readBytes()
             val reader = requireNotNull(session.pdfReaderDisplay)
-            val registration = NativePdfExports::class.java.getDeclaredField("module").apply { isAccessible = true }
-            val fallback = synchronized(NativePdfExports) {
-                val installed = requireNotNull(registration.get(NativePdfExports))
-                assertTrue(NativePdfExports.available())
-                val type = installed.javaClass
-                val executable = type.getDeclaredField("executable").apply { isAccessible = true }.get(installed) as File
-                val cache = type.getDeclaredField("cache").apply { isAccessible = true }.get(installed) as File
-                val missingLauncher = File(file.parentFile, "${file.name}.missing-launcher")
-                assertFalse(missingLauncher.exists())
-                val unavailable = type.getDeclaredConstructor(File::class.java, File::class.java, File::class.java)
-                    .apply { isAccessible = true }.newInstance(executable, missingLauncher, cache)
-                try {
-                    registration.set(NativePdfExports, unavailable)
-                    assertFalse(NativePdfExports.available())
-                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                        assertThrows(PdfTextUnavailableException::class.java) {
-                            NativePdfExports.readerPage(fd, file, 0, "330066", "ccff99", signal)
-                        }
+            val fallback = withPdfReaderWorkerUnavailable(File(file.parentFile, "${file.name}.missing-launcher")) {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                    assertThrows(PdfTextUnavailableException::class.java) {
+                        NativePdfExports.readerPage(fd, file, 0, "330066", "ccff99", signal)
                     }
-                    reader.readerBase(0, 128, paper, ink, signal)
-                } finally {
-                    registration.set(NativePdfExports, installed)
                 }
+                reader.readerBase(0, 128, paper, ink, signal)
             }
             compare(fallback.bitmap, { _, _ ->
                 assertFalse(fallback.source.applied)
@@ -565,3 +549,24 @@ class PdfReaderDisplayTest {
         }
     }
 }
+
+/** Instrumentation-only fault used for one synchronous reader call in an owned test process. */
+internal fun <T> withPdfReaderWorkerUnavailable(missingLauncher: File, block: () -> T): T =
+    synchronized(NativePdfExports) {
+        check(!missingLauncher.exists())
+        val registration = NativePdfExports::class.java.getDeclaredField("module").apply { isAccessible = true }
+        val installed = requireNotNull(registration.get(NativePdfExports))
+        check(NativePdfExports.available())
+        val type = installed.javaClass
+        val executable = type.getDeclaredField("executable").apply { isAccessible = true }.get(installed) as File
+        val cache = type.getDeclaredField("cache").apply { isAccessible = true }.get(installed) as File
+        val unavailable = type.getDeclaredConstructor(File::class.java, File::class.java, File::class.java)
+            .apply { isAccessible = true }.newInstance(executable, missingLauncher, cache)
+        try {
+            registration.set(NativePdfExports, unavailable)
+            check(!NativePdfExports.available())
+            block()
+        } finally {
+            registration.set(NativePdfExports, installed)
+        }
+    }

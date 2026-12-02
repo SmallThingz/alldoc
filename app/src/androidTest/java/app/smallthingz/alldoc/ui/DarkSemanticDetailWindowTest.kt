@@ -8,12 +8,15 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.InputDevice
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.descendants
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -22,10 +25,19 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.ReaderTestActivity
+import app.smallthingz.alldoc.engine.DocumentSession
 import app.smallthingz.alldoc.engine.PageTextSelection
+import app.smallthingz.alldoc.engine.PdfReaderBase
+import app.smallthingz.alldoc.engine.PdfReaderDisplay
+import app.smallthingz.alldoc.engine.PdfReaderDisplayOwner
+import app.smallthingz.alldoc.engine.PdfReaderSource
+import app.smallthingz.alldoc.engine.PdfSession
 import app.smallthingz.alldoc.engine.WordSemanticReaderTest
 import app.smallthingz.alldoc.pdf.PdfBackend
+import app.smallthingz.alldoc.pdf.PdfDocument
+import app.smallthingz.alldoc.pdf.withPdfReaderWorkerUnavailable
 import app.smallthingz.alldoc.render.OfficeReaderFormat
+import app.smallthingz.alldoc.sources.PreparedDocument
 import app.smallthingz.alldoc.state.AppAppearance
 import app.smallthingz.alldoc.state.AppAppearanceStore
 import app.smallthingz.alldoc.state.AppTheme
@@ -39,8 +51,11 @@ import java.io.PrintWriter
 import java.io.StringWriter
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -52,6 +67,7 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import smallthingz.ui.components.NativeMaterialButtonView
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -73,6 +89,9 @@ class DarkSemanticDetailWindowTest {
             PdfBackend.current() != PdfBackend.LEGACY)
         runWindow(Format.PDF)
     }
+
+    @Test(timeout = 60_000)
+    fun transientPdfDerivativeFailureKeepsAuthoredZoomUntilPageRetry() = runWindow(Format.PDF, recoverPdf = true)
 
     @Test(timeout = 120_000)
     fun opaqueWordOriginalDarkAndDetailTransitionsKeepImageAndInk() = runWindow(Format.WORD)
@@ -110,8 +129,10 @@ class DarkSemanticDetailWindowTest {
         val detail: ReaderPageDetail?, val detailGeneration: Int?, val publication: Long,
         val patches: List<Patch>)
 
-    private fun runWindow(format: Format) {
+    private fun runWindow(format: Format, recoverPdf: Boolean = false) {
         val pdf = format == Format.PDF
+        require(!recoverPdf || pdf)
+        val baseFault = if (recoverPdf) PdfBaseFault() else null
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val nonce = InstrumentationRegistry.getArguments().getString("alldocEvidenceNonce")
             ?: UUID.randomUUID().toString().replace("-", "")
@@ -122,9 +143,12 @@ class DarkSemanticDetailWindowTest {
         val phases = JSONArray()
         val report = JSONObject().put("schema", 1).put("nonce", nonce).put("status", "failed")
             .put("format", format.documentFormat).put("phases", phases)
-            .put("scope", if (format.reflowPicture) "authored picture at Original fit, Dark fit and settled Dark 2x"
-                else "settled owned-window frames only; real semantic base and drawn detail; no continuous-transition or performance qualification")
-        val deadline = SystemClock.uptimeMillis() + 110_000
+            .put("scope", when {
+                recoverPdf -> "owned-window authored fallback at fit and zoom, then semantic pixels after page Retry"
+                format.reflowPicture -> "authored picture at Original fit, Dark fit and settled Dark 2x"
+                else -> "settled owned-window frames only; real semantic base and drawn detail; no continuous-transition or performance qualification"
+            })
+        val deadline = SystemClock.uptimeMillis() + if (recoverPdf) 45_000 else 110_000
         var failure: Throwable? = null
         try {
             ReaderPersistenceTest().Fixture().use { fixture ->
@@ -160,7 +184,39 @@ class DarkSemanticDetailWindowTest {
                                 activity.setContentView(mounted.view)
                                 binding = activity.lifecycleScope.launch { reader.changes.collect { mounted.bind(true) } }
                                 mounted.bind(true)
-                                reader.open(Uri.fromFile(source), mimeHint = format.mime)
+                                val uri = Uri.fromFile(source)
+                                if (baseFault == null) reader.open(uri, mimeHint = format.mime)
+                                else reader.openPreparedDocument(uri) { _, signal ->
+                                    // withContext may discard its result when admission is cancelled.
+                                    // Keep ownership here until the model's opener actually receives it.
+                                    var prepared: PreparedDocument? = null
+                                    var openingFailure: Throwable? = null
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            PdfDocument.configure(instrumentation.targetContext)
+                                            val document = PdfDocument.openSnapshot(
+                                                ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY),
+                                                source.name, null, signal, source)
+                                            try {
+                                                val session = PdfSession(document, source.name, emptyList())
+                                                prepared = PreparedDocument(sourceHash, source.length(), source.name, format.mime,
+                                                    baseFault.wrap(session, File(directory, "missing-launcher")), uri, null)
+                                            } catch (failure: Throwable) {
+                                                try { document.close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+                                                throw failure
+                                            }
+                                        }
+                                        requireNotNull(prepared).also { prepared = null }
+                                    } catch (failure: Throwable) {
+                                        openingFailure = failure
+                                        throw failure
+                                    } finally {
+                                        prepared?.let { abandoned ->
+                                            try { withContext(NonCancellable + Dispatchers.IO) { abandoned.close() } }
+                                            catch (cleanup: Throwable) { openingFailure?.addSuppressed(cleanup) ?: throw cleanup }
+                                        }
+                                    }
+                                }
                             }
                             val root = requireNotNull(route).view as ViewGroup
                             await(scenario, deadline, "source admission") {
@@ -177,6 +233,7 @@ class DarkSemanticDetailWindowTest {
                                 reader.setTextMode(false, epoch)
                                 reader.setHorizontalPages(false, epoch)
                                 reader.setAppearance(original, epoch)
+                                if (baseFault != null) reader.setHideMargins(false, epoch)
                             }
                             await(scenario, deadline, "original base") {
                                 reader.pageImages[0]?.bitmap?.isRecycled == false && !reader.pageLoading
@@ -199,6 +256,11 @@ class DarkSemanticDetailWindowTest {
                                         base, report, directory)
                                     wordProbes(base.bitmap, report)
                                 }
+                            }
+                            if (baseFault != null) {
+                                verifyPdfRecovery(scenario, root, reader, epoch, sourceHash,
+                                    baseFault, probes, phases, directory, deadline)
+                                return@mountedWindow
                             }
                             val fitProbes = probes
                             val before = capture(scenario, root, reader, epoch, sourceHash, format, original, fit,
@@ -284,6 +346,102 @@ class DarkSemanticDetailWindowTest {
                         .put("bytes", file.length()).put("status", report.getString("status")))
                 })
             } catch (cleanup: Throwable) { failure?.addSuppressed(cleanup) ?: throw cleanup }
+        }
+    }
+
+    private class PdfBaseFault {
+        val armed = AtomicBoolean()
+        val authored = AtomicInteger()
+        val themed = AtomicInteger()
+
+        fun wrap(pdf: PdfSession, missingLauncher: File): DocumentSession =
+            object : DocumentSession by pdf, PdfReaderDisplayOwner, PdfReaderDisplay by pdf {
+                override val pdfReaderDisplay: PdfReaderDisplay get() = this
+                override fun readerBase(index: Int, width: Int, paper: Int, ink: Int,
+                    signal: CancellationSignal, roughness: Int): PdfReaderBase {
+                    check(index == 0)
+                    if (armed.compareAndSet(true, false)) {
+                        val fallback = withPdfReaderWorkerUnavailable(missingLauncher) {
+                            pdf.readerBase(index, width, paper, ink, signal, roughness)
+                        }
+                        if (fallback.source.applied || !fallback.source.immutableSnapshot) {
+                            fallback.bitmap.recycle()
+                            error("Expected the real immutable PDF to fall back with its worker unavailable")
+                        }
+                        authored.incrementAndGet()
+                        return fallback
+                    }
+                    return pdf.readerBase(index, width, paper, ink, signal, roughness).also {
+                        if (it.source.applied) themed.incrementAndGet()
+                    }
+                }
+            }
+    }
+
+    private fun verifyPdfRecovery(scenario: ActivityScenario<ReaderTestActivity>, root: ViewGroup,
+        reader: ReaderModel, epoch: Long, hash: String, fault: PdfBaseFault, probes: List<Probe>,
+        phases: JSONArray, directory: File, deadline: Long) {
+        // Magenta picture and its adjacent paper move together at the same source coordinates.
+        val samples = listOf(probes[2], probes[6])
+        capture(scenario, root, reader, epoch, hash, Format.PDF, original, fit,
+            "recovery-original-fit", samples, false, phases, directory, deadline)
+        scenario.onActivity {
+            assertEquals(0, fault.themed.get())
+            fault.armed.set(true)
+            reader.setAppearance(dark, epoch)
+        }
+        val fallback = capture(scenario, root, reader, epoch, hash, Format.PDF, dark, fit,
+            "recovery-authored-fit", samples, false, phases, directory, deadline, expectAuthoredPdf = true)
+        assertEquals(1, fault.authored.get())
+        val authoredSource = requireNotNull(fallback.base.pdfAuthoredSource)
+        val zoom = max(2f, ceil(6144f / fallback.geometry.scale))
+        assertTrue(zoom <= ViewportState.MAX_ZOOM)
+        val pose = ViewportState(zoom = zoom, centerX = (samples[0].x + samples[1].x) / 2, centerY = samples[0].y)
+        scenario.onActivity {
+            assertTrue("Initial authored fallback must be readable", reader.failedPages.isEmpty())
+            assertEquals(0, fault.themed.get())
+            reader.updateViewport(pose, epoch)
+        }
+        placeNormal(scenario, root, reader, epoch, hash, pose, deadline)
+        await(scenario, deadline, "Rejected automatic semantic upgrade") {
+            0 in reader.failedPages && fault.themed.get() > 0 && !reader.pageLoading
+        }
+        val held = capture(scenario, root, reader, epoch, hash, Format.PDF, dark, pose,
+            "recovery-authored-zoom", samples, true, phases, directory, deadline, expectAuthoredPdf = true)
+        assertSame(fallback.base.bitmap, held.base.bitmap)
+        assertEquals(fallback.baseGeneration, held.baseGeneration)
+        assertSame(authoredSource, held.base.pdfAuthoredSource)
+        var anchor = -1
+        var fraction = 0f
+        scenario.onActivity { activity ->
+            owner(activity, root, reader, epoch, hash)
+            assertEquals(pose, reader.viewport)
+            assertTrue(0 in reader.failedPages)
+            assertSame(held.child, held.pages.layoutManager?.findViewByPosition(0))
+            val retry = nativeTestViews(held.child).filterIsInstance<NativeMaterialButtonView>().single()
+            assertTrue(retry.isEnabled && retry.isShown && retry.hasWindowFocus())
+            assertSame(activity.window.decorView, retry.rootView)
+            val node = requireNotNull(retry.createAccessibilityNodeInfo())
+            try {
+                assertTrue(node.isVisibleToUser && node.isEnabled)
+                assertEquals("Retry page 1", node.contentDescription?.toString() ?: node.text?.toString())
+                assertTrue(node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+            } finally { @Suppress("DEPRECATION") node.recycle() }
+            anchor = reader.anchorPage
+            fraction = reader.pageFraction
+            assertTrue(retry.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+        }
+        val recovered = capture(scenario, root, reader, epoch, hash, Format.PDF, dark, pose,
+            "recovery-semantic-zoom", samples, true, phases, directory, deadline)
+        assertNotSame(held.base.bitmap, recovered.base.bitmap)
+        assertEquals(held.geometry, recovered.geometry)
+        assertEquals(held.patches, recovered.patches)
+        scenario.onActivity {
+            assertEquals(anchor, reader.anchorPage)
+            assertEquals(fraction, reader.pageFraction, 0f)
+            assertTrue(reader.failedPages.isEmpty())
+            assertFalse(recovered.base.pdfAuthoredRetry)
+            assertTrue(nativeTestViews(recovered.child).filterIsInstance<NativeMaterialButtonView>().none { it.isShown })
         }
     }
 
@@ -467,7 +625,7 @@ class DarkSemanticDetailWindowTest {
     private fun capture(scenario: ActivityScenario<ReaderTestActivity>, root: ViewGroup, reader: ReaderModel,
         epoch: Long, sourceHash: String, format: Format, settings: ThemeSettings, pose: ViewportState,
         label: String, probes: List<Probe>, requireDetail: Boolean, phases: JSONArray, directory: File,
-        deadline: Long, refineFrom: ReaderPageImage? = null): Frame {
+        deadline: Long, refineFrom: ReaderPageImage? = null, expectAuthoredPdf: Boolean = false): Frame {
         val observation = JSONObject().put("phase", label).put("mode", settings.mode.name)
             .put("zoom", pose.zoom).put("detailRequired", requireDetail)
         phases.put(observation)
@@ -492,8 +650,9 @@ class DarkSemanticDetailWindowTest {
                 val palette = DocumentColors.palette(settings)
                 if (format == Format.PDF) {
                     val source = base.pdfSource ?: return pending("semantic PDF source")
-                    if (!source.applied || source.paper != (palette.background and 0xffffff) ||
-                        source.ink != (palette.foreground and 0xffffff)) return pending("semantic PDF palette")
+                    if (source.applied == expectAuthoredPdf || source.paper != (palette.background and 0xffffff) ||
+                        source.ink != (palette.foreground and 0xffffff)) return pending("PDF appearance provenance")
+                    if (expectAuthoredPdf && base.pdfAuthoredSource !== source) return pending("immutable authored PDF base")
                 } else {
                     val retained = base.wordBase ?: return pending("semantic Word base")
                     if (!retained.context.semanticApplied || !retained.full.stamp.matches(retained.context) ||
@@ -632,7 +791,7 @@ class DarkSemanticDetailWindowTest {
                 val pixels = IntArray(rect.width() * rect.height())
                 image.getPixels(pixels, 0, rect.width(), rect.left - ready.bounds.left,
                     rect.top - ready.bounds.top, rect.width(), rect.height())
-                val expected = if (settings == dark) probe.dark else probe.light
+                val expected = if (settings == dark && !expectAuthoredPdf) probe.dark else probe.light
                 samples.put(JSONObject().put("name", probe.name).put("windowBounds", rect.toShortString())
                     .put("sourceX", probe.x).put("sourceY", probe.y).put("expected", Integer.toHexString(expected))
                     .put("actual", JSONArray(pixels.distinct().map(Integer::toHexString))))

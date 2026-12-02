@@ -314,7 +314,9 @@ class ReaderLibraryRealImeTest {
                 ?.takeIf { it.label.getText() == "Clear search" && fullyVisible(it) } ?: return null
             val bounds = nativeHomeBounds(action, clipped = false) ?: return null
             if (!viewport.contains(bounds) || !action.isEnabled || !action.isClickable) return null
-            val node = action.createAccessibilityNodeInfo()
+            val node = requireNotNull(action.createAccessibilityNodeInfo()) {
+                "The visible Clear search action in the No matches row has no accessibility node"
+            }
             return try {
                 action.takeIf { node.isVisibleToUser && node.isEnabled &&
                     node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } }

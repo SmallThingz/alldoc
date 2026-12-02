@@ -16,7 +16,7 @@ index f01f653c25c2b25bb25d845abd4d0ab78e325006..beef6a3c8536963accee24e19fa577b1
  import smallthingz.ui.components.NativeDarkSurfaceRecipe
  import smallthingz.ui.graphics.NOISE_TILE_SIZE
  import smallthingz.ui.graphics.generateNoisePixels
-@@ -12,9 +15,7 @@ fun main(args: Array<String>) {
+@@ -12,9 +15,7 @@
      require(args.size == 1) { "Expected generated resource directory" }
      val output = File(args.single())
      fun destination(path: String) = File(output, path).also { it.parentFile.mkdirs() }
@@ -27,7 +27,7 @@ index f01f653c25c2b25bb25d845abd4d0ab78e325006..beef6a3c8536963accee24e19fa577b1
      val fill = Integer.toHexString(NativeDarkSurfaceRecipe.amoledRaisedColor).uppercase()
      destination("values/native_amoled_foreground.xml").writeText("""
          <?xml version="1.0" encoding="utf-8"?>
-@@ -34,3 +35,56 @@ fun main(args: Array<String>) {
+@@ -34,3 +35,56 @@
          </layer-list>
      """.trimIndent() + "\n")
  }
@@ -97,11 +97,11 @@ index 624b44d7fd4d49c983eb1af37000369a22c5d5a2..423fcb845ceac709afbc03634b826eb6
          <activity android:name="smallthingz.ui.components.NativeMenuAccessibilityTestActivity"
              android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
          <activity android:name="smallthingz.ui.components.dropdown.DropdownInteractionHostActivity"
-diff --git a/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt b/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt
+diff --git a/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..055db30e488232ea0dbccc90c2b583854d82aff6
 --- /dev/null
-+++ b/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt
++++ b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt
 @@ -0,0 +1,104 @@
 +package smallthingz.ui.alldoc
 +
@@ -207,11 +207,11 @@ index 0000000000000000000000000000000000000000..055db30e488232ea0dbccc90c2b58385
 +        }
 +    }
 +}
-diff --git a/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt b/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt
+diff --git a/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..f22f1c0c9c034d6ae33d24148467fa9a3cecb04c
 --- /dev/null
-+++ b/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt
++++ b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt
 @@ -0,0 +1,237 @@
 +package smallthingz.ui.alldoc
 +
@@ -450,11 +450,11 @@ index 0000000000000000000000000000000000000000..f22f1c0c9c034d6ae33d24148467fa9a
 +        } finally { main { observer.callback = null } }
 +    }
 +}
-diff --git a/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt b/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt
+diff --git a/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..e57b109a81dfb212c65b31aa0868ff552358df54
 --- /dev/null
-+++ b/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt
++++ b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt
 @@ -0,0 +1,260 @@
 +package smallthingz.ui.alldoc
 +
@@ -716,11 +716,11 @@ index 0000000000000000000000000000000000000000..e57b109a81dfb212c65b31aa0868ff55
 +        }
 +    }
 +}
-diff --git a/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt b/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
+diff --git a/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
 index 196d0ef91ae4de86a2bb010c5f123333a7e762b2..5f8f1ec7df22aba0a829ce7add4e40060321a838 100644
---- a/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
-+++ b/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
-@@ -19,6 +19,7 @@ import org.junit.Assert.*
+--- a/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
++++ b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
+@@ -19,6 +19,7 @@
  import org.junit.Test
  import org.junit.runner.RunWith
  import smallthingz.ui.components.NativeColorScheme
@@ -728,7 +728,7 @@ index 196d0ef91ae4de86a2bb010c5f123333a7e762b2..5f8f1ec7df22aba0a829ce7add4e4006
  import smallthingz.ui.components.NativeGrainPreset
  import smallthingz.ui.graphics.NoiseDrawable
  import smallthingz.ui.graphics.NoiseTexture
-@@ -46,6 +47,29 @@ class AllDocSelectionHandlePainterTest {
+@@ -46,6 +47,29 @@
          painter.bind(palette.copy(surfacePreset = null))
          assertArrayEquals("Disabling the app preset restores the exact artwork", flat,
              pixels { painter.drawArtwork(it, owner, artwork) })
@@ -820,7 +820,7 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d
  import java.util.concurrent.CountDownLatch
  import java.util.concurrent.TimeUnit
  import kotlin.math.roundToInt
-@@ -210,6 +238,440 @@ class NativeButtonWindowRecipeIntegrationTest {
+@@ -210,6 +238,440 @@
          }
      }
  
@@ -1261,7 +1261,7 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d
      private fun glyphColor(glyph: ColorDrawable): Int {
          val bounds = glyph.bounds
          val bitmap = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888)
-@@ -221,19 +683,114 @@ class NativeButtonWindowRecipeIntegrationTest {
+@@ -221,19 +683,114 @@
          }
      }
  
@@ -1378,7 +1378,7 @@ index f2d820a2a24e5abdb61f2b39b56ffafc5fc38cbe..09bc2df1ccbd831c8bbc5822c65c385d
                  val listener = object : ViewTreeObserver.OnPreDrawListener {
                      override fun onPreDraw(): Boolean {
                          if (mountedObserver.isAlive) mountedObserver.removeOnPreDrawListener(this)
-@@ -247,18 +804,63 @@ class NativeButtonWindowRecipeIntegrationTest {
+@@ -247,18 +804,63 @@
              // Queue idleness alone can precede the mounted window's first layout traversal.
              assertTrue("Mounted controls must reach pre-draw", firstPreDraw.await(5, TimeUnit.SECONDS))
              instrumentation.waitForIdleSync()
@@ -1449,7 +1449,7 @@ diff --git a/src/androidTest/java/smallthingz/ui/components/NativeCompactFieldIn
 index b73e67f9198c210a68c7fe4fb77007b05692c1bc..1d7da3f3a9ba6cfcef879dc91a5f6865ddd61d09 100644
 --- a/src/androidTest/java/smallthingz/ui/components/NativeCompactFieldIntegrationTest.kt
 +++ b/src/androidTest/java/smallthingz/ui/components/NativeCompactFieldIntegrationTest.kt
-@@ -145,6 +145,462 @@ class NativeCompactFieldIntegrationTest {
+@@ -145,6 +145,462 @@
          }
      }
  
@@ -1953,10 +1953,12 @@ index 6779f0772f6157d03119aaf96519ab4f38ff253d..3752ca3d9d554f622d607cbda9e1dbd2
  
  @RunWith(AndroidJUnit4::class)
  class NativeForegroundGrainIntegrationTest {
-@@ -39,6 +55,105 @@ class NativeForegroundGrainIntegrationTest {
+@@ -37,6 +53,105 @@
+         assertEquals(flat, group.paintedTextSurface)
+         group.setBackgroundProgress(.5f, Color.WHITE)
          assertEquals(0L, group.paintedTextSurface)
-     }
- 
++    }
++
 +    @Test fun optedInGroupDividersTextureOnlyTheRetainedOnePixelRowStroke() {
 +        NoiseTexture.prepare()
 +        val deadline = System.nanoTime() + 5_000_000_000L
@@ -2054,15 +2056,15 @@ index 6779f0772f6157d03119aaf96519ab4f38ff253d..3752ca3d9d554f622d607cbda9e1dbd2
 +                } finally { bitmap.recycle() }
 +            }
 +        }
-+    }
-+
-     @Test fun surfaceRetainsRippleDuringIntensityChangesAndStyleRebind() = onMain {
-         val style = NativeSurfaceStyle(Color.BLACK, rippleColor = Color.WHITE)
-         val surface = NativeSurface(it, style)
-@@ -156,6 +271,73 @@ class NativeForegroundGrainIntegrationTest {
-         } finally { runtime.close() }
      }
  
+     @Test fun surfaceRetainsRippleDuringIntensityChangesAndStyleRebind() = onMain {
+@@ -154,6 +269,73 @@
+                 row.unbind()
+             }
+         } finally { runtime.close() }
++    }
++
 +    @Test fun retainedToggleRowCanUsePaletteOutlineAtPresetWidth() = onMain { base ->
 +        val context = base.createConfigurationContext(Configuration(base.resources.configuration).apply {
 +            densityDpi = 160
@@ -2128,12 +2130,10 @@ index 6779f0772f6157d03119aaf96519ab4f38ff253d..3752ca3d9d554f622d607cbda9e1dbd2
 +            bitmap.recycle()
 +            row.close()
 +        }
-+    }
-+
+     }
+ 
      @Test fun switchThemeRebindKeepsThinOutlineAndSameStateThumbGeometry() = onMain { base ->
-         for (densityDpi in listOf(160, 240, 420)) {
-             val config = android.content.res.Configuration(base.resources.configuration).apply {
-@@ -383,6 +565,2220 @@ class NativeForegroundGrainIntegrationTest {
+@@ -383,6 +565,2220 @@
          } finally { bitmap.recycle() }
      }
  
@@ -5388,7 +5388,7 @@ index c847461f1016e979aad214ff4f27cc939a92a397..1f6b5de9c2e44fbf571597fc22639b34
  import org.junit.Assert.assertEquals
  import org.junit.Assert.assertSame
  import org.junit.Assert.assertTrue
-@@ -194,6 +203,229 @@ class NativeSettingsRowIntegrationTest {
+@@ -194,6 +203,229 @@
          }
      }
  
@@ -6299,7 +6299,7 @@ diff --git a/src/androidTest/java/smallthingz/ui/scroll/NativeScrollIndicatorHor
 index db2aa5a75c65d5fcb018dd61d71ec1b6bc4f09ba..e5ad07fb52b2504a68369395b57894f200cd7b42 100644
 --- a/src/androidTest/java/smallthingz/ui/scroll/NativeScrollIndicatorHorizontalScrollViewTest.kt
 +++ b/src/androidTest/java/smallthingz/ui/scroll/NativeScrollIndicatorHorizontalScrollViewTest.kt
-@@ -5,8 +5,10 @@ import android.content.res.Configuration
+@@ -5,8 +5,10 @@
  import android.graphics.Bitmap
  import android.graphics.Canvas
  import android.graphics.Color
@@ -6310,7 +6310,7 @@ index db2aa5a75c65d5fcb018dd61d71ec1b6bc4f09ba..e5ad07fb52b2504a68369395b57894f2
  import android.graphics.drawable.Drawable
  import android.view.View
  import android.widget.FrameLayout
-@@ -16,6 +18,7 @@ import org.junit.Assert.*
+@@ -16,6 +18,7 @@
  import org.junit.Test
  import org.junit.runner.RunWith
  import smallthingz.ui.components.NativeColorScheme
@@ -6318,7 +6318,7 @@ index db2aa5a75c65d5fcb018dd61d71ec1b6bc4f09ba..e5ad07fb52b2504a68369395b57894f2
  import smallthingz.ui.components.NativeGrainPreset
  import smallthingz.ui.controls.textSurfaceRange
  import smallthingz.ui.graphics.NoiseDrawable
-@@ -148,6 +151,160 @@ class NativeScrollIndicatorHorizontalScrollViewTest {
+@@ -148,6 +151,160 @@
          }
      }
  
@@ -7099,10 +7099,10 @@ index 0000000000000000000000000000000000000000..a05b56adcfaa17245e0c45ae808e2f2c
 +        checkNotNull(result).getOrThrow()
 +    }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
 index 4e3617e0d39bce694be6f49a552349f718c91162..7a74dbf6358c6894e9d959480b4cf4029f761282 100644
---- a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
+--- a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
 @@ -1,8 +1,16 @@
  package smallthingz.ui.alldoc
  
@@ -7120,7 +7120,7 @@ index 4e3617e0d39bce694be6f49a552349f718c91162..7a74dbf6358c6894e9d959480b4cf402
  
  /** Compatibility facade; the common foreground policy and renderers own all paint bindings. */
  object AllDocAppearance {
-@@ -11,9 +19,16 @@ object AllDocAppearance {
+@@ -11,9 +19,16 @@
      fun bindProgress(view: NativeCircularProgress, palette: ControlPalette) = NativeForeground.bindProgress(view, palette)
      fun bindProgress(view: NativeLinearProgressView, palette: ControlPalette) = NativeForeground.bindProgress(view, palette)
      fun bindToggleRow(view: NativeToggleRow, palette: ControlPalette) = NativeForeground.bindToggleRow(view, palette)
@@ -7139,7 +7139,7 @@ index 4e3617e0d39bce694be6f49a552349f718c91162..7a74dbf6358c6894e9d959480b4cf402
      internal fun menuColors(palette: ControlPalette): NativeMenuColors = NativeForeground.menuColors(palette)
      fun foregroundDrawable(fill: Int, palette: ControlPalette): NoiseDrawable =
          NativeForeground.foregroundDrawable(fill, palette)
-@@ -21,11 +36,86 @@ object AllDocAppearance {
+@@ -21,11 +36,86 @@
          NativeForeground.foregroundBackground(palette, color)
      fun bindForegroundBackground(drawable: NoiseDrawable, palette: ControlPalette, color: Int = palette.raised) =
          NativeForeground.bindForegroundBackground(drawable, palette, color)
@@ -7228,11 +7228,11 @@ index 4e3617e0d39bce694be6f49a552349f718c91162..7a74dbf6358c6894e9d959480b4cf402
 +        NativeForeground.bindButton(view, palette, text, enabled, container, ink)
 +    }
  }
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..2f9ac6706ed0c95e9a5c72c34eda42b367d2a6a1
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt
 @@ -0,0 +1,24 @@
 +package smallthingz.ui.alldoc
 +
@@ -7258,11 +7258,11 @@ index 0000000000000000000000000000000000000000..2f9ac6706ed0c95e9a5c72c34eda42b3
 +    fun enablePassword(field: NativeTextField): NativeTextField =
 +        field.also { it.enableEditableControlContentGrain(passwordOnly = true) }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldLabels.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldLabels.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFieldLabels.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFieldLabels.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..177feca2ca6d96fc87cf04625678d57bedd64a2a
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldLabels.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFieldLabels.kt
 @@ -0,0 +1,14 @@
 +package smallthingz.ui.alldoc
 +
@@ -7278,11 +7278,11 @@ index 0000000000000000000000000000000000000000..177feca2ca6d96fc87cf04625678d57b
 +     */
 +    fun enable(field: NativeLabeledTextField): NativeLabeledTextField = field.also { it.enableControlLabelGrain() }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldOutlines.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldOutlines.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFieldOutlines.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFieldOutlines.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..30539e8fa314bbc14928ca3525ea12fa669e9141
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFieldOutlines.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFieldOutlines.kt
 @@ -0,0 +1,15 @@
 +package smallthingz.ui.alldoc
 +
@@ -7299,11 +7299,11 @@ index 0000000000000000000000000000000000000000..30539e8fa314bbc14928ca3525ea12fa
 +     */
 +    fun enable(field: NativeLabeledTextField): NativeLabeledTextField = field.also { it.enableControlOutlineGrain() }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFlingCarry.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFlingCarry.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFlingCarry.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFlingCarry.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..026252036effd17ed3b3e82fbe737649d1ebb71b
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocFlingCarry.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFlingCarry.kt
 @@ -0,0 +1,13 @@
 +package smallthingz.ui.alldoc
 +
@@ -7318,11 +7318,11 @@ index 0000000000000000000000000000000000000000..026252036effd17ed3b3e82fbe737649
 +        return (release + carry).coerceIn(-maximumVelocity, maximumVelocity)
 +    }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeActions.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeActions.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeActions.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeActions.kt
 index 8bd2c4eb4973c5810d2c7bc1a8333b64d052a84c..1dccd99f959cc01a907cd4e1b4aabad650e10bef 100644
---- a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeActions.kt
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeActions.kt
-@@ -2,7 +2,9 @@ package smallthingz.ui.alldoc
+--- a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeActions.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeActions.kt
+@@ -2,7 +2,9 @@
  
  import android.content.Context
  import android.graphics.Canvas
@@ -7332,7 +7332,7 @@ index 8bd2c4eb4973c5810d2c7bc1a8333b64d052a84c..1dccd99f959cc01a907cd4e1b4aabad6
  import android.view.KeyEvent
  import android.view.View
  import smallthingz.ui.common.Button
-@@ -80,10 +82,22 @@ class AllDocHomeActions(private val context: Context, appearance: NativeUiAppear
+@@ -80,10 +82,22 @@
      )
  }
  
@@ -7356,11 +7356,11 @@ index 8bd2c4eb4973c5810d2c7bc1a8333b64d052a84c..1dccd99f959cc01a907cd4e1b4aabad6
 +    fun drawText(canvas: Canvas, view: View, text: String, x: Float, baseline: Float, paint: Paint) =
 +        foreground.drawTextArtwork(canvas, view, text, x, baseline, paint)
  }
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeGridFocus.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeGridFocus.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeGridFocus.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeGridFocus.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..f95eb974772e93349907179e4c6273954fefe992
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeGridFocus.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeGridFocus.kt
 @@ -0,0 +1,317 @@
 +package smallthingz.ui.alldoc
 +
@@ -7679,11 +7679,11 @@ index 0000000000000000000000000000000000000000..f95eb974772e93349907179e4c627395
 +        }
 +    }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeIdentityView.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeIdentityView.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeIdentityView.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeIdentityView.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..c04ac18ac86b9d2245b76dc77791648c4528a878
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeIdentityView.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeIdentityView.kt
 @@ -0,0 +1,97 @@
 +package smallthingz.ui.alldoc
 +
@@ -7782,11 +7782,11 @@ index 0000000000000000000000000000000000000000..c04ac18ac86b9d2245b76dc77791648c
 +        }
 +    }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeNavigation.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeNavigation.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeNavigation.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeNavigation.kt
 index a95ec8a692ea2aed619014e7b9e3ff11ee1d8f70..c64a10d5c77d5dd528610d968dad6739ddf95cdd 100644
---- a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeNavigation.kt
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeNavigation.kt
-@@ -29,7 +29,10 @@ object AllDocHomeNavigation {
+--- a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeNavigation.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeNavigation.kt
+@@ -29,7 +29,10 @@
              textStyle = NativeTextStyle(12f, 16f, weight = 500),
              selectedTextStyle = NativeTextStyle(12f, 16f, weight = 600),
              minimumLabelWidth = NativeChoiceLabelWidth.WholeLabel),
@@ -7798,11 +7798,11 @@ index a95ec8a692ea2aed619014e7b9e3ff11ee1d8f70..c64a10d5c77d5dd528610d968dad6739
  
      /** Scroll horizontally while keeping a single row. Use WRAP_CONTENT in Home and reserve
       * the measured height, including the current font and icons. For a fixed-height slot, measure
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeTopBar.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeTopBar.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeTopBar.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeTopBar.kt
 index 126739c81e274a1a878b6f29924abea14f4ae701..39e39d35d194b279a0a63b300397a36fb86770fc 100644
---- a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeTopBar.kt
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocHomeTopBar.kt
-@@ -5,7 +5,6 @@ import android.graphics.drawable.Drawable
+--- a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeTopBar.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocHomeTopBar.kt
+@@ -5,7 +5,6 @@
  import android.view.Gravity
  import android.view.View
  import android.widget.FrameLayout
@@ -7810,7 +7810,7 @@ index 126739c81e274a1a878b6f29924abea14f4ae701..39e39d35d194b279a0a63b300397a36f
  import smallthingz.ui.common.mergedButtonGroup
  import smallthingz.ui.components.NativeUiAppearance
  import smallthingz.ui.controls.ControlPalette
-@@ -13,7 +12,7 @@ import smallthingz.ui.input.DEFAULT_MINIMUM_TOUCH_TARGET_DP
+@@ -13,7 +12,7 @@
  import kotlin.math.roundToInt
  
  /**
@@ -7819,7 +7819,7 @@ index 126739c81e274a1a878b6f29924abea14f4ae701..39e39d35d194b279a0a63b300397a36f
   * Home owns collapse timing and focus restoration through these stable action handles.
   * Recreate with the window configuration; bind colors without replacing its controls.
   */
-@@ -21,15 +20,15 @@ class AllDocHomeTopBar(
+@@ -21,15 +20,15 @@
      context: Context,
      initialPalette: ControlPalette,
      appearance: NativeUiAppearance,
@@ -7838,7 +7838,7 @@ index 126739c81e274a1a878b6f29924abea14f4ae701..39e39d35d194b279a0a63b300397a36f
      onAbout: () -> Unit,
      onOpen: () -> Unit,
      onSettings: () -> Unit,
-@@ -37,15 +36,15 @@ class AllDocHomeTopBar(
+@@ -37,15 +36,15 @@
      constructor(
          context: Context,
          initialPalette: ControlPalette,
@@ -7857,7 +7857,7 @@ index 126739c81e274a1a878b6f29924abea14f4ae701..39e39d35d194b279a0a63b300397a36f
          onAbout: () -> Unit,
          onOpen: () -> Unit,
          onSettings: () -> Unit,
-@@ -56,23 +55,25 @@ class AllDocHomeTopBar(
+@@ -56,23 +55,25 @@
  
      private val actions = AllDocHomeActions(context, appearance)
      private var palette = initialPalette
@@ -7890,7 +7890,7 @@ index 126739c81e274a1a878b6f29924abea14f4ae701..39e39d35d194b279a0a63b300397a36f
          addView(identity, LayoutParams(dp(56), target, Gravity.CENTER))
          addView(trailing, LayoutParams(2 * target, target, Gravity.END or Gravity.CENTER_VERTICAL))
          bindPalette(initialPalette)
-@@ -80,47 +81,62 @@ class AllDocHomeTopBar(
+@@ -80,47 +81,62 @@
  
      fun bindPalette(palette: ControlPalette) {
          this.palette = palette
@@ -7962,11 +7962,11 @@ index 126739c81e274a1a878b6f29924abea14f4ae701..39e39d35d194b279a0a63b300397a36f
      }
  
      private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocMenuIcons.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocMenuIcons.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocMenuIcons.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocMenuIcons.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..14cf432221f1b80071c010f9791028f4953abf78
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocMenuIcons.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocMenuIcons.kt
 @@ -0,0 +1,43 @@
 +package smallthingz.ui.alldoc
 +
@@ -8011,11 +8011,11 @@ index 0000000000000000000000000000000000000000..14cf432221f1b80071c010f9791028f4
 +        }
 +    }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocReaderActionFlow.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocReaderActionFlow.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderActionFlow.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderActionFlow.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..eef0dd8270c96eaea9466fc4463f0758e6cd0c25
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocReaderActionFlow.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderActionFlow.kt
 @@ -0,0 +1,83 @@
 +package smallthingz.ui.alldoc
 +
@@ -8100,11 +8100,11 @@ index 0000000000000000000000000000000000000000..eef0dd8270c96eaea9466fc4463f0758
 +        }
 +    }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocReaderMotion.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocReaderMotion.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderMotion.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderMotion.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..54b5004233e8ea73c349b6c9517e5b1667efc132
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocReaderMotion.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderMotion.kt
 @@ -0,0 +1,140 @@
 +package smallthingz.ui.alldoc
 +
@@ -8246,11 +8246,11 @@ index 0000000000000000000000000000000000000000..54b5004233e8ea73c349b6c9517e5b16
 +        if (restore && expectedClip != restingClip && hasExpectedClip()) view.clipBounds = restingClip
 +    }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocReaderSheet.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocReaderSheet.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderSheet.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderSheet.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..89271697cc4984db539e7c45709e063c37f0c163
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocReaderSheet.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderSheet.kt
 @@ -0,0 +1,16 @@
 +package smallthingz.ui.alldoc
 +
@@ -8268,11 +8268,11 @@ index 0000000000000000000000000000000000000000..89271697cc4984db539e7c45709e063c
 +            owner.localPageScroll = true
 +        }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..e51127474b699cd39b891c0b7f80dac8acbf0dcc
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt
 @@ -0,0 +1,34 @@
 +package smallthingz.ui.alldoc
 +
@@ -8308,11 +8308,11 @@ index 0000000000000000000000000000000000000000..e51127474b699cd39b891c0b7f80dac8
 +            enableSelectableControlLabelGrain()
 +        }
 +}
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
 index fe31cf78ec27bddb4b77a8251587da86313d4ce9..b6feefbbc76fc2b4befc04ff536d5545e08f894d 100644
---- a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
-@@ -3,8 +3,6 @@ package smallthingz.ui.alldoc
+--- a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
+@@ -3,8 +3,6 @@
  import android.graphics.Canvas
  import android.graphics.Color
  import android.graphics.Paint
@@ -8321,7 +8321,7 @@ index fe31cf78ec27bddb4b77a8251587da86313d4ce9..b6feefbbc76fc2b4befc04ff536d5545
  import android.graphics.RectF
  import android.graphics.drawable.Drawable
  import android.view.View
-@@ -20,42 +18,37 @@ class AllDocSelectionHandlePainter {
+@@ -20,42 +18,37 @@
      private val grain = NativeForegroundGrain()
      private val bounds = RectF()
      private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -8350,11 +8350,6 @@ index fe31cf78ec27bddb4b77a8251587da86313d4ce9..b6feefbbc76fc2b4befc04ff536d5545
 -            // Register a flat owner so enabling grain later invalidates the retained drawing view.
 -            grain.draw(canvas, owner, bounds, 0f, Color.WHITE)
 -            return
--        }
--        // Direct artwork establishes the caller's exact raster alpha. A tight saveLayer can
--        // quantize an antialiased edge differently, so use it only for the bounded grain overlay.
--        artwork.draw(canvas)
--        val ink = canvas.saveLayer(bounds, overlay)
 +    /** Preserve the platform drawable's alpha using the shared handle-artwork recipe. */
 +    fun drawArtwork(canvas: Canvas, owner: View, artwork: Drawable) =
 +        grain.drawHandleArtwork(canvas, owner, artwork)
@@ -8362,31 +8357,36 @@ index fe31cf78ec27bddb4b77a8251587da86313d4ce9..b6feefbbc76fc2b4befc04ff536d5545
 +    /** Draw the document selection edge within the caller's pane clip. */
 +    fun drawRangeOutline(canvas: Canvas, bounds: RectF, density: Float, paperColor: Int, selectionColor: Int) {
 +        val saved = canvas.save()
-         try {
--            artwork.draw(canvas)
--            if (!grain.draw(canvas, owner, bounds, 0f, Color.WHITE, grainMask)) {
--                // Pending shaders and zero-effective grain must leave the direct artwork exact.
--                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
--            }
--        } finally { canvas.restoreToCount(ink) }
++        try {
 +            canvas.clipRect(bounds)
 +            rangeStroke.color = paperColor
 +            rangeStroke.strokeWidth = 4f * density
 +            canvas.drawRect(bounds, rangeStroke)
 +        } finally {
 +            canvas.restoreToCount(saved)
-+        }
+         }
+-        // Direct artwork establishes the caller's exact raster alpha. A tight saveLayer can
+-        // quantize an antialiased edge differently, so use it only for the bounded grain overlay.
+-        artwork.draw(canvas)
+-        val ink = canvas.saveLayer(bounds, overlay)
+-        try {
+-            artwork.draw(canvas)
+-            if (!grain.draw(canvas, owner, bounds, 0f, Color.WHITE, grainMask)) {
+-                // Pending shaders and zero-effective grain must leave the direct artwork exact.
+-                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+-            }
+-        } finally { canvas.restoreToCount(ink) }
 +        rangeStroke.color = selectionColor
 +        rangeStroke.strokeWidth = 2f * density
 +        canvas.drawRect(bounds, rangeStroke)
      }
  
      /** Worksheet rings use app ink and the same shared grain, independently of page paper. */
-diff --git a/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocStatusViewport.kt b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocStatusViewport.kt
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocStatusViewport.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocStatusViewport.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..451f96ff8e3ee5530deb53346468b33549519a96
 --- /dev/null
-+++ b/src/main/adapters/kotlin/smallthingz/ui/alldoc/AllDocStatusViewport.kt
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocStatusViewport.kt
 @@ -0,0 +1,123 @@
 +package smallthingz.ui.alldoc
 +
@@ -8515,7 +8515,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/JoinedGroupShape.kt b/src
 index 65611a168df410c45b655c2c12a868db5da94893..24e587675902f6e925a962e955d716f256f82bf4 100644
 --- a/src/main/kotlin/smallthingz/ui/components/JoinedGroupShape.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/JoinedGroupShape.kt
-@@ -4,6 +4,8 @@ import android.graphics.Canvas
+@@ -4,6 +4,8 @@
  import android.graphics.Paint
  import android.graphics.Path
  import android.graphics.RectF
@@ -8524,7 +8524,7 @@ index 65611a168df410c45b655c2c12a868db5da94893..24e587675902f6e925a962e955d716f2
  
  /**
   * Joined rows draw raw pixel-width outlines and selected side strokes, with an independently
-@@ -14,6 +16,7 @@ internal class JoinedGroupShape {
+@@ -14,6 +16,7 @@
      private var width = 0f
      private var height = 0f
      private var strokeWidth = 1f
@@ -8532,7 +8532,7 @@ index 65611a168df410c45b655c2c12a868db5da94893..24e587675902f6e925a962e955d716f2
      var topRadius = 0f
          private set
      var bottomRadius = 0f
-@@ -28,6 +31,7 @@ internal class JoinedGroupShape {
+@@ -28,6 +31,7 @@
      private val touchPoint = Path()
      private val intersection = Path()
      private val radii = FloatArray(8)
@@ -8540,7 +8540,7 @@ index 65611a168df410c45b655c2c12a868db5da94893..24e587675902f6e925a962e955d716f2
      private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
          style = Paint.Style.STROKE
          strokeCap = Paint.Cap.BUTT
-@@ -40,6 +44,7 @@ internal class JoinedGroupShape {
+@@ -40,6 +44,7 @@
          bounds.set(0f, 0f, width, height)
          val geometry = joinedGroupGeometry(width, height, density, edges, outlineWidthDp)
          strokeWidth = geometry.strokeWidth
@@ -8548,7 +8548,7 @@ index 65611a168df410c45b655c2c12a868db5da94893..24e587675902f6e925a962e955d716f2
          topRadius = geometry.topRadius
          bottomRadius = geometry.bottomRadius
          cornersFit = geometry.cornersFit
-@@ -102,21 +107,61 @@ internal class JoinedGroupShape {
+@@ -102,19 +107,59 @@
          else canvas.drawPath(fill, fillPaint)
      }
  
@@ -8568,11 +8568,12 @@ index 65611a168df410c45b655c2c12a868db5da94893..24e587675902f6e925a962e955d716f2
              paint.strokeWidth = 1f
              paint.style = Paint.Style.STROKE
 -            canvas.drawLine(0f, 0.5f, width, 0.5f, paint)
+-        }
 +            if (grain == null || paint.alpha == 0) canvas.drawLine(0f, 0.5f, width, 0.5f, paint)
 +            else grain.drawLineArtwork(canvas, checkNotNull(owner), 0f, 0.5f, width, 0.5f, paint)
-         }
-     }
- 
++        }
++    }
++
 +    private fun drawBorderBands(canvas: Canvas, grain: NativeForegroundGrain, owner: View) {
 +        val artwork = borderArtwork ?: GroupOutlineArtwork { it.drawPath(border, paint) }
 +            .also { borderArtwork = it }
@@ -8608,16 +8609,14 @@ index 65611a168df410c45b655c2c12a868db5da94893..24e587675902f6e925a962e955d716f2
 +        band(-side, topDepth, leftEnd, bottomStart)
 +        band(rightStart, topDepth, right + side, bottomStart)
 +        band(-side, bottomStart, right + side, bottom + side)
-+    }
-+
+     }
+ 
      fun acceptsPointer(x: Float, y: Float, touch: Boolean, minimumTarget: Float): Boolean {
-         if (contains(x, y)) return true
-         if (!touch || width <= 0f || height <= 0f || !x.isFinite() || !y.isFinite() ||
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeChoices.kt b/src/main/kotlin/smallthingz/ui/components/NativeChoices.kt
 index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad78df66fb 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeChoices.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeChoices.kt
-@@ -10,6 +10,8 @@ import android.graphics.Paint
+@@ -10,6 +10,8 @@
  import android.graphics.Outline
  import android.graphics.Path
  import android.graphics.PixelFormat
@@ -8626,7 +8625,7 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
  import android.graphics.RectF
  import android.graphics.drawable.Drawable
  import android.graphics.drawable.DrawableWrapper
-@@ -328,6 +330,9 @@ class NativeChip private constructor(
+@@ -328,6 +330,9 @@
      private var ready = false
      private var currentPalette = palette
      private var palettePaint = ControlStyle(context, palette)
@@ -8636,7 +8635,7 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
      private var normalIcon: Drawable? = null
      private var installedChoiceIcon: Drawable? = null
      private var checkedIcon: Drawable? = null
-@@ -463,23 +468,33 @@ class NativeChip private constructor(
+@@ -463,23 +468,33 @@
  
      /** Null checkedIcon keeps the normal icon when selected. Drawables are owned by this control. */
      fun setIcons(normal: Drawable?, checked: Drawable? = null) {
@@ -8657,15 +8656,15 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
 +        if (trailingIcon.matchesForegroundArtwork(icon)) return
 +        trailingIcon = iconGrain?.wrapArtwork(this, icon) ?: icon
          applyIcon()
-     }
- 
++    }
++
 +    /** Opt in before installing caller-owned icons, so their platform callbacks remain intact. */
 +    internal fun enableIconGrain() {
 +        if (iconGrain != null) return
 +        check(normalIcon == null && checkedIcon == null && trailingIcon == null)
 +        iconGrain = NativeForegroundGrain().apply { bind(currentPalette) }
-+    }
-+
+     }
+ 
      fun applyPalette(palette: ControlPalette) {
          refreshConfiguration()
          if (currentPalette == palette) return
@@ -8675,7 +8674,7 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
          paintPalette()
      }
  
-@@ -534,7 +549,7 @@ class NativeChip private constructor(
+@@ -534,7 +549,7 @@
  
      override fun onDraw(canvas: Canvas) {
          val foreground = uniformSelectionForeground
@@ -8684,10 +8683,12 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
          else {
              updateForegroundContentBounds()
              foreground.draw(canvas, this, checkNotNull(foregroundContentBounds), checkNotNull(drawChoiceContentCallback))
-@@ -555,6 +570,87 @@ class NativeChip private constructor(
+@@ -553,6 +568,87 @@
+             indicatorLeft + indicatorWidth, height.toFloat(), indicatorPaint)
+         indicatorGrain?.draw(canvas, indicatorLeft, indicatorTop,
              indicatorLeft + indicatorWidth, height.toFloat(), coverage = indicatorPaint.alpha)
-     }
- 
++    }
++
 +    /** Only native label ink enters this mask. Compound artwork keeps its own painter. */
 +    internal fun drawLabelForeground(canvas: Canvas, draw: () -> Unit) {
 +        val textLayout = layout
@@ -8767,15 +8768,15 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
 +            region.set(edge, 0f, width.toFloat(), height.toFloat())
 +        }
 +        return region
-+    }
-+
-     // Both call sites run synchronously inside this chip's onDraw. The clipped ink passes
-     // need only the superclass content, since View.draw would redraw the background as well.
-     @android.annotation.SuppressLint("WrongCall")
-@@ -576,6 +672,29 @@ class NativeChip private constructor(
-         }
      }
  
+     // Both call sites run synchronously inside this chip's onDraw. The clipped ink passes
+@@ -574,6 +670,29 @@
+             centerInlineIcon()
+             super.onDraw(canvas)
+         }
++    }
++
 +    internal fun layeredThemeIcon(): NativeForegroundArtwork? {
 +        val artwork = installedChoiceIcon as? NativeForegroundArtwork ?: return null
 +        // Theme uses a single start drawable on a CheckBox with its platform button removed.
@@ -8797,12 +8798,10 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
 +            canvas.translate((scrollX + start).toFloat(), (scrollY + center).toFloat())
 +            artwork.drawWithSelectionInk(canvas, ink)
 +        } finally { canvas.restoreToCount(checkpoint) }
-+    }
-+
+     }
+ 
      private fun updateForegroundContentBounds() {
-         var textWidth = 0f
-         val textLayout = layout
-@@ -980,6 +1099,7 @@ open class NativeSegmentedChoice(
+@@ -980,6 +1099,7 @@
      private val selectionIndicator = if (movingSelectionBackground && style.selectedFill)
          NativeSelectionIndicator(this, palette.selection).also { it.setNoiseIntensity(palette.surfacePreset?.foregroundGrain ?: 0f) } else null
      private var uniformSelectionForeground: NativeSelectionForeground? = null
@@ -8810,19 +8809,19 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
      internal fun setIndicatorNoiseIntensity(intensity: Float) { selectionIndicator?.setNoiseIntensity(intensity) }
      internal var capsuleColumns: Int? = null
      internal var preferredCellWidth = 0
-@@ -1014,6 +1134,11 @@ open class NativeSegmentedChoice(
+@@ -1012,6 +1132,11 @@
+         isFocusable = false
+         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
          ready = true
-     }
- 
++    }
++
 +    internal fun enableIconGrain() {
 +        check(chips.isEmpty())
 +        useIconGrain = true
-+    }
-+
+     }
+ 
      fun bind(options: List<NativeChoice>, selectedId: String?) {
-         if (closed) return
-         require(options.all { it.id.isNotEmpty() } && options.map { it.id }.toSet().size == options.size)
-@@ -1025,6 +1150,7 @@ open class NativeSegmentedChoice(
+@@ -1025,6 +1150,7 @@
          for (option in options) {
              val chip = chips.getOrPut(option.id) {
                  NativeChip.forSegmentedChoice(context, choicePalette, choiceStyle).apply {
@@ -8830,7 +8829,7 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
                      parentDrawsSelectedFill = selectionIndicator != null
                      id = View.generateViewId()
                      onCheckedChange = { checked -> if (checked) selectFromUser(option.id) }
-@@ -1463,6 +1589,12 @@ class NativeSwatchGrid(
+@@ -1463,6 +1589,12 @@
          outlined = false, iconSizeDp = swatchSizeDp, iconGapDp = 4f, iconAbove = true, selectedFill = false),
      gapDp, ChoiceArrangement.Wrap, maxColumns) {
      private val swatches = LinkedHashMap<String, SwatchDrawable>()
@@ -8843,7 +8842,7 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
      override val fillWrappedCells: Boolean get() = fillEqualCells
  
      init { require(swatchSizeDp.isFinite() && swatchSizeDp > 0f) }
-@@ -1472,7 +1604,8 @@ class NativeSwatchGrid(
+@@ -1472,7 +1604,8 @@
          swatches.keys.retainAll(active)
          val choices = options.map { option ->
              val drawable = swatches.getOrPut(option.id) {
@@ -8853,7 +8852,7 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
              }
              drawable.setColors(option.background, option.foreground)
              drawable.updateDensity(resources.displayMetrics.density)
-@@ -1563,9 +1696,12 @@ private abstract class ChoiceDrawable(protected var density: Float, palette: Con
+@@ -1563,9 +1696,12 @@
      protected val enabled: Boolean get() = enabledState
      private var colorMotion: ViewColorTransition? = null
      private var animateState = true
@@ -8866,7 +8865,7 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
          this.animateState = animateState
          colorMotion = ViewColorTransition(view, targetColors(), { invalidateSelf() })
      }
-@@ -1610,7 +1746,15 @@ private class SwatchDrawable(
+@@ -1610,7 +1746,15 @@
      palette: ControlPalette,
      private var backgroundColor: Int,
      private var foregroundColor: Int,
@@ -8882,7 +8881,7 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
      override fun targetColors() = intArrayOf(backgroundColor, foregroundColor,
          muted(if (checked) palette.accent else palette.outline), muted(palette.accent), muted(palette.onAccent))
  
-@@ -1644,13 +1788,52 @@ private class SwatchDrawable(
+@@ -1644,13 +1788,52 @@
              val x = bounds.right - 10f * unit
              val y = bounds.bottom - 10f * unit
              color(animatedColor(3))
@@ -8894,12 +8893,13 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
              path.lineTo(x - .5f * unit, y + 2.5f * unit)
              path.lineTo(x + 3.5f * unit, y - 2.5f * unit)
 -            canvas.drawPath(path, paint)
+-        }
 +            val owner = drawingOwner
 +            if (grainCheck && owner != null && paint.colorFilter == null) {
 +                badgeGrain.drawStrokeArtwork(canvas, owner, path, paint)
 +            } else canvas.drawPath(path, paint)
-         }
-     }
++        }
++    }
 +
 +    private fun drawBadge(canvas: Canvas, x: Float, y: Float, radius: Float) {
 +        badgeGrain.bind(palette)
@@ -8935,13 +8935,13 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
 +                if (!painted) canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 +            } finally { canvas.restoreToCount(overlay) }
 +        } finally { canvas.restoreToCount(badge) }
-+    }
+     }
  }
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeControls.kt b/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
 index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe00029db7 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
-@@ -3,8 +3,24 @@ package smallthingz.ui.components
+@@ -3,8 +3,24 @@
  import android.content.Context
  import android.content.res.ColorStateList
  import android.content.res.Configuration
@@ -8966,7 +8966,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
  import android.graphics.Typeface
  import android.os.Build
  import android.text.TextUtils
-@@ -190,8 +206,27 @@ open class NativeText protected constructor(
+@@ -190,8 +206,27 @@
      private var extraLineSpacingPx: Float? = null
      private var inkMotion:ViewColorTransition?=null
      private var inkTargets:ColorStateList?=null
@@ -8994,7 +8994,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
          if (initializeOwnInk) applyColor()
      }
      /**
-@@ -209,7 +244,21 @@ open class NativeText protected constructor(
+@@ -209,7 +244,21 @@
      fun applyPalette(palette: ControlPalette) {
          refreshMetrics()
          if (componentPalette == palette) return
@@ -9016,7 +9016,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
          applyColor()
      }
      fun applyStyle(style: NativeTextStyle) {
-@@ -236,6 +285,49 @@ open class NativeText protected constructor(
+@@ -236,6 +285,49 @@
          if (componentMetrics.update(context, textScaleX) || force) componentTypography(componentStyle)
          restoreExtraLineSpacing()
      }
@@ -9066,7 +9066,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      private fun restoreExtraLineSpacing() {
          val extra = extraLineSpacingPx ?: return
          applyNaturalExtraLineSpacing(extra)
-@@ -269,6 +361,12 @@ open class NativeText protected constructor(
+@@ -269,6 +361,12 @@
          inkMotion?.close();inkMotion=null;inkTargets=null
          super.setTextColor(color)
      }
@@ -9079,7 +9079,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      override fun setTextColor(colors:ColorStateList?) {
          inkMotion?.close();inkMotion=null;inkTargets=null
          super.setTextColor(colors)
-@@ -286,11 +384,34 @@ open class NativeText protected constructor(
+@@ -286,10 +384,33 @@
      }
  }
  
@@ -9098,7 +9098,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
  enum class NativePlaceholderPresentation { NATIVE, STYLED, EXTERNAL }
  
  private val transparentPlaceholderColors = ColorStateList(arrayOf(intArrayOf()), intArrayOf(Color.TRANSPARENT))
- 
++
 +private val editableCursorAttribute = intArrayOf(android.R.attr.textCursorDrawable)
 +
 +private fun editableCursorResource(theme: Resources.Theme): Int {
@@ -9110,11 +9110,10 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
 +        attributes.recycle()
 +    }
 +}
-+
+ 
  /** Palette changes never replace this editor, its Editable, selection, or input connection. */
  open class NativeTextField(
-     context: Context,
-@@ -313,6 +434,14 @@ open class NativeTextField(
+@@ -313,6 +434,14 @@
      private var placeholderOwner: Any? = null
      private var placeholderStyleChanged: (() -> Unit)? = null
      private var placeholderRenderer: NativeTextFieldPlaceholder? = null
@@ -9129,7 +9128,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      private var placeholderPaintOwned = false
      private var savedPlaceholderHintColors: ColorStateList? = null
      internal var currentPlaceholderTextStyle: NativeTextStyle? = null
-@@ -367,6 +496,78 @@ open class NativeTextField(
+@@ -367,6 +496,78 @@
          applyGeometry()
          applyPaint()
          componentMetrics.update(context, textScaleX)
@@ -9208,7 +9207,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      }
  
      /** Null retains the wrapper's legacy API 28 fallback; it is not an inferred native mode. */
-@@ -472,8 +673,12 @@ open class NativeTextField(
+@@ -472,8 +673,12 @@
      override fun onDraw(canvas: Canvas) {
          synchronizePlaceholderPaint()
          if (text.isNullOrEmpty() && !hint.isNullOrEmpty()) preparePlaceholder(width)?.draw(canvas, this)
@@ -9223,7 +9222,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      }
      override fun performClick(): Boolean = acceptsNativeInput() && super.performClick()
      private fun refreshMetrics(force: Boolean = false) {
-@@ -551,6 +756,7 @@ open class NativeTextField(
+@@ -551,6 +756,7 @@
          val palette = componentPalette
          val style = componentStyle
          val controls = ControlStyle(context, palette)
@@ -9231,7 +9230,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
          backgroundTintList = null
          val states=arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf(android.R.attr.state_focused),intArrayOf())
          val hasSurface = style.outlined || style.filled
-@@ -573,7 +779,11 @@ open class NativeTextField(
+@@ -573,7 +779,11 @@
          if(chrome==null) {
              tintEditorChrome(palette.accent)
              chromeMotion=ViewColorTransition(this,intArrayOf(palette.accent),{tintEditorChrome(checkNotNull(chromeMotion).color(0))})
@@ -9244,21 +9243,23 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      }
      override fun drawableStateChanged() {
          super.drawableStateChanged()
-@@ -620,8 +830,6 @@ open class NativeTextField(
+@@ -620,8 +830,6 @@
          // force a focus/selection change to refresh visible handles on newer APIs.
          if (Build.VERSION.SDK_INT < 29) return
          textCursorDrawable?.mutate()?.let { it.setTint(color); textCursorDrawable = it }
 -        textSelectHandle?.mutate()?.let { it.setTint(color); setTextSelectHandle(it) }
 -        textSelectHandleLeft?.mutate()?.let { it.setTint(color); setTextSelectHandleLeft(it) }
 -        textSelectHandleRight?.mutate()?.let { it.setTint(color); setTextSelectHandleRight(it) }
+-    }
+-}
 +        tintNativeSelectionHandles(color, componentPalette)
-     }
- }
++    }
++}
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeDetailCardRow.kt b/src/main/kotlin/smallthingz/ui/components/NativeDetailCardRow.kt
 index f784ad7de6ccbecb4947d4ecb7822e3ae2ed5e46..265dcece5523fc923734968aab8b40a4fce5760a 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeDetailCardRow.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeDetailCardRow.kt
-@@ -81,6 +81,7 @@ class NativeDetailCardMarker(
+@@ -81,6 +81,7 @@
      fun bind(palette: NativeColorScheme) {
          view.setSurfacePreset(palette.surfacePreset)
          view.setPalette(palette.primaryContainer, Color.TRANSPARENT)
@@ -9266,7 +9267,7 @@ index f784ad7de6ccbecb4947d4ecb7822e3ae2ed5e46..265dcece5523fc923734968aab8b40a4
          text?.animateTextColor(palette.onPrimaryContainer)
          onGlyphTint?.invoke(palette.onPrimaryContainer)
      }
-@@ -159,6 +160,8 @@ open class NativeDetailCardRow(
+@@ -159,6 +160,8 @@
              body.setTextColor(palette.muted)
              paletteInitialized = true
          }
@@ -9279,7 +9280,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeForeground.kt b/src
 index 65165736cdcbaa0d527694aa4f6da641e62a8dd0..3452a83d8b20a589c051037ca76add4702f41677 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeForeground.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeForeground.kt
-@@ -51,6 +51,11 @@ object NativeForeground {
+@@ -51,6 +51,11 @@
          view.setPalette(field, outline)
      }
  
@@ -9295,7 +9296,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeForegroundGrain.kt 
 index 571ab06495598e7b2be71d483e9a382e7b0bc216..a6dac41a259adc6f6327edd3f705739c415fdee8 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeForegroundGrain.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeForegroundGrain.kt
-@@ -1,27 +1,49 @@
+@@ -1,26 +1,48 @@
  package smallthingz.ui.components
  
  import android.graphics.Canvas
@@ -9337,19 +9338,19 @@ index 571ab06495598e7b2be71d483e9a382e7b0bc216..a6dac41a259adc6f6327edd3f705739c
          intensity = next
          val layer = grain
 -        if (layer != null) layer.setIntensity(next) else owner?.invalidate()
+-    }
 +        if (layer != null) layer.setIntensity(next)
 +        else { val notify = onInvalidate; if (notify == null) owner?.invalidate() else notify() }
-     }
- 
++    }
++
 +    internal val isEnabled get() = intensity != 0f
 +
 +    internal fun wrapArtwork(view: View, artwork: Drawable?): Drawable? =
 +        artwork?.let { NativeForegroundArtwork(view, it, this) }
-+
+ 
      /** The caller retains its fill, bounds, rounded geometry and outline. */
      fun draw(canvas: Canvas, view: View, bounds: RectF, cornerRadius: Float, fillColor: Int): Unit {
-         draw(canvas, view, bounds, cornerRadius, fillColor, null)
-@@ -30,14 +52,254 @@ class NativeForegroundGrain {
+@@ -30,14 +52,254 @@
      /** Internal callers may mask grain within their own bounded layer. */
      internal fun draw(canvas: Canvas, view: View, bounds: RectF, cornerRadius: Float, fillColor: Int,
          blend: Xfermode?): Boolean {
@@ -9612,7 +9613,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeGroupLayout.kt b/sr
 index 4fad8785231ba6b78ade0451a935629f2cc59535..3a3102bdb50fc9c65e2bf15533ea76eb66cf1b7a 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeGroupLayout.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeGroupLayout.kt
-@@ -51,6 +51,8 @@ class NativeGroupLayout(
+@@ -51,6 +51,8 @@
      private var grain: ViewGrain? = null
      private var grainInvalidationOwner: View? = null
      private var grainIntensity = 0f
@@ -9621,7 +9622,7 @@ index 4fad8785231ba6b78ade0451a935629f2cc59535..3a3102bdb50fc9c65e2bf15533ea76eb
      private var textSurfaceRange = smallthingz.ui.graphics.noiseSurfaceRange(fillPaint.color, 0)
      private val borderBounds = RectF()
      private var outlineWidthDp = NativeDefaultColorScheme.THIN_OUTLINE_WIDTH_DP
-@@ -240,6 +242,17 @@ class NativeGroupLayout(
+@@ -240,6 +242,17 @@
          invalidate()
      }
  
@@ -9639,7 +9640,7 @@ index 4fad8785231ba6b78ade0451a935629f2cc59535..3a3102bdb50fc9c65e2bf15533ea76eb
      private fun updateTextSurface() {
          textSurfaceRange = grain?.surfaceRange(fillPaint.color)
              ?: smallthingz.ui.controls.textSurfaceRange(fillPaint.color)
-@@ -319,17 +332,29 @@ class NativeGroupLayout(
+@@ -319,17 +332,29 @@
  
      override fun draw(canvas: Canvas) {
          super.draw(canvas)
@@ -9671,19 +9672,19 @@ index 4fad8785231ba6b78ade0451a935629f2cc59535..3a3102bdb50fc9c65e2bf15533ea76eb
          } else {
              canvas.drawRoundRect(borderBounds, geometry.strokeRadius, geometry.strokeRadius, borderPaint)
          }
-@@ -369,6 +394,11 @@ class NativeGroupLayout(
+@@ -367,6 +392,11 @@
+             }
+         }
      }
- }
- 
++}
++
 +/** Adapts an existing Canvas primitive to a bounded foreground alpha mask. */
 +internal class GroupOutlineArtwork(private val drawOutline: (Canvas) -> Unit) : DrawableWrapper(null) {
 +    override fun draw(canvas: Canvas) = drawOutline(canvas)
-+}
-+
+ }
+ 
  /**
-  * Compose's simple round-rect graphics layer uses Android Outline hardware clipping. An always-on
-  * Canvas.clipPath is not equivalent at fractional radii (the physical-device parity fixture caught
-@@ -476,6 +506,7 @@ private class ClippedGroupContent(context: Context) : NativeDividerLayout(contex
+@@ -476,6 +506,7 @@
  /** Draws the same explicit top/start strokes as Modifier.settingsAudioDivider, after each child. */
  open class NativeDividerLayout(context: Context) : LinearLayout(context) {
      @ColorInt private var dividerColor = 0
@@ -9691,20 +9692,20 @@ index 4fad8785231ba6b78ade0451a935629f2cc59535..3a3102bdb50fc9c65e2bf15533ea76eb
  
      init {
          isBaselineAligned = false
-@@ -493,6 +524,12 @@ open class NativeDividerLayout(context: Context) : LinearLayout(context) {
-         for (index in 0 until childCount) updateDivider(getChildAt(index))
-     }
- 
-+    internal fun setDividerGrain(intensity: Float) {
-+        if (dividerGrain == intensity) return
-+        dividerGrain = intensity
+@@ -490,6 +521,12 @@
+     fun setDividerColor(@ColorInt color: Int) {
+         if (dividerColor == color) return
+         dividerColor = color
 +        for (index in 0 until childCount) updateDivider(getChildAt(index))
 +    }
 +
-     override fun onViewAdded(child: View) {
-         super.onViewAdded(child)
-         updateDivider(child)
-@@ -531,7 +568,7 @@ open class NativeDividerLayout(context: Context) : LinearLayout(context) {
++    internal fun setDividerGrain(intensity: Float) {
++        if (dividerGrain == intensity) return
++        dividerGrain = intensity
+         for (index in 0 until childCount) updateDivider(getChildAt(index))
+     }
+ 
+@@ -531,7 +568,7 @@
                  child.requestLayout()
              }
          }
@@ -9713,15 +9714,16 @@ index 4fad8785231ba6b78ade0451a935629f2cc59535..3a3102bdb50fc9c65e2bf15533ea76eb
      }
  
      private fun restoreForeground(child: View, foreground: GroupDividerForeground) {
-@@ -571,12 +608,19 @@ private class GroupDividerForeground(
+@@ -571,12 +608,19 @@
      private val dirtyBounds = Rect()
      private var top = false
      private var start = false
-+    private var grainIntensity = 0f
-+    private var grain: NativeForegroundGrain? = null
- 
+-
 -    fun update(@ColorInt color: Int, top: Boolean, start: Boolean) {
 -        if (paint.color == color && this.top == top && this.start == start) return
++    private var grainIntensity = 0f
++    private var grain: NativeForegroundGrain? = null
++
 +    fun update(@ColorInt color: Int, top: Boolean, start: Boolean, intensity: Float) {
 +        if (paint.color == color && this.top == top && this.start == start && grainIntensity == intensity) return
          paint.color = color
@@ -9735,7 +9737,7 @@ index 4fad8785231ba6b78ade0451a935629f2cc59535..3a3102bdb50fc9c65e2bf15533ea76eb
          invalidateSelf()
      }
  
-@@ -584,13 +628,19 @@ private class GroupDividerForeground(
+@@ -584,11 +628,17 @@
          super.draw(canvas)
          // Use full child bounds even if an existing foreground has CENTER gravity/intrinsic size.
          // Its own bounds remain unchanged; native View does not translate the foreground canvas.
@@ -9744,24 +9746,23 @@ index 4fad8785231ba6b78ade0451a935629f2cc59535..3a3102bdb50fc9c65e2bf15533ea76eb
          if (start) {
              val x = groupStartDividerX(child.width.toFloat(), child.layoutDirection == View.LAYOUT_DIRECTION_RTL)
 -            canvas.drawLine(x, 0f, x, child.height.toFloat(), paint)
+-        }
 +            drawLine(canvas, x, 0f, x, child.height.toFloat())
-         }
-     }
- 
++        }
++    }
++
 +    private fun drawLine(canvas: Canvas, startX: Float, startY: Float, endX: Float, endY: Float) {
 +        val painter = grain
 +        if (painter == null || grainIntensity == 0f) canvas.drawLine(startX, startY, endX, endY, paint)
 +        else painter.drawLineArtwork(canvas, child, startX, startY, endX, endY, paint)
-+    }
-+
-     override fun getDirtyBounds(): Rect = dirtyBounds.apply { set(0, 0, child.width, child.height) }
+     }
  
-     @Suppress("DEPRECATION")
+     override fun getDirtyBounds(): Rect = dirtyBounds.apply { set(0, 0, child.width, child.height) }
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeLabeledTextField.kt b/src/main/kotlin/smallthingz/ui/components/NativeLabeledTextField.kt
 index 39a326dbb0c23849bb27eaf602ba435d4aa638b3..9e3631b30d5f48fbb911d23c82e949c779d81981 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeLabeledTextField.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeLabeledTextField.kt
-@@ -97,6 +97,8 @@ open class NativeLabeledTextField(
+@@ -97,6 +97,8 @@
      private var fieldErrorColor = style.errorColor
      private var joinedUnderlay = 0L
      private var fieldLabel = label.toString()
@@ -9770,10 +9771,12 @@ index 39a326dbb0c23849bb27eaf602ba435d4aa638b3..9e3631b30d5f48fbb911d23c82e949c7
      private var placeholderText: String? = editor.hint?.toString()?.takeIf { it.isNotEmpty() && it != fieldLabel }
      private var supportingText: String? = null
      private var validationError: String? = null
-@@ -205,6 +207,21 @@ open class NativeLabeledTextField(
+@@ -203,6 +205,21 @@
+             }
+             throw failure
          }
-     }
- 
++    }
++
 +    /** Explicit app-owned plain UI label only; editor/decoration owners stay separate. */
 +    internal fun enableControlLabelGrain() {
 +        if (controlLabelGrain != null) return
@@ -9787,12 +9790,10 @@ index 39a326dbb0c23849bb27eaf602ba435d4aa638b3..9e3631b30d5f48fbb911d23c82e949c7
 +        controlOutlineGrainEnabled = true
 +        border.bindGrain(this, componentPalette.surfacePreset?.foregroundGrain ?: 0f)
 +        invalidate()
-+    }
-+
+     }
+ 
      fun setLabel(label: CharSequence) {
-         val next = label.toString()
-         if (fieldLabel == next) return
-@@ -535,7 +552,11 @@ open class NativeLabeledTextField(
+@@ -535,7 +552,11 @@
              val saved = canvas.save()
              try {
                  canvas.translate(labelLeft, labelTop + (labelHeight - paragraph.height) / 2f)
@@ -9805,7 +9806,7 @@ index 39a326dbb0c23849bb27eaf602ba435d4aa638b3..9e3631b30d5f48fbb911d23c82e949c7
              } finally { canvas.restoreToCount(saved) }
          }
      }
-@@ -599,6 +620,8 @@ open class NativeLabeledTextField(
+@@ -599,6 +620,8 @@
  
      private fun applyPaint() {
          val palette = componentPalette
@@ -9818,7 +9819,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.
 index e6bca551333e27ebf2a169a270dafc2013cda6b0..8567e58608a461998441ed363c369524cf430615 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt
-@@ -113,6 +113,7 @@ open class NativeMaterialButtonView private constructor(
+@@ -113,6 +113,7 @@
      private var grain: ViewGrain? = null
      private var grainIntensity = 0f
      private var icon: Drawable? = null
@@ -9826,7 +9827,7 @@ index e6bca551333e27ebf2a169a270dafc2013cda6b0..8567e58608a461998441ed363c369524
      private var leading: View? = null
      private var hasLeadingImageTint = false
      private var leadingImageTint = 0
-@@ -188,7 +189,10 @@ open class NativeMaterialButtonView private constructor(
+@@ -188,7 +189,10 @@
              invalidate()
          }
          override fun onDraw(canvas: Canvas) {
@@ -9838,7 +9839,7 @@ index e6bca551333e27ebf2a169a270dafc2013cda6b0..8567e58608a461998441ed363c369524
          }
          override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
              updateContentClip(w, h)
-@@ -328,9 +332,11 @@ open class NativeMaterialButtonView private constructor(
+@@ -328,9 +332,11 @@
  
      internal fun setSurfacePreset(preset: NativeSurfacePreset?) {
          val intensity = preset?.foregroundGrain ?: 0f
@@ -9850,10 +9851,11 @@ index e6bca551333e27ebf2a169a270dafc2013cda6b0..8567e58608a461998441ed363c369524
          if (colorMotion == null) onContainerColorChanged?.invoke(paint.color) else publishColors()
      }
  
-@@ -351,6 +357,15 @@ open class NativeMaterialButtonView private constructor(
+@@ -350,6 +356,15 @@
+ 
      fun bindTypography(next: Density, resolver: FontFamily.Resolver) =
          bindTypography(requireNotNull(recipe).labelStyle, next, resolver)
- 
++
 +    internal fun bindLeadingIconGrain(preset: NativeSurfacePreset?) {
 +        if (closed) return
 +        val painter = iconGrain ?: NativeForegroundGrain().also {
@@ -9862,15 +9864,14 @@ index e6bca551333e27ebf2a169a270dafc2013cda6b0..8567e58608a461998441ed363c369524
 +        }
 +        painter.bindIntensity(preset?.foregroundGrain ?: 0f)
 +    }
-+
+ 
      fun setLeadingIcon(value: Drawable?) {
          if (closed || icon === value) return
-         icon = value
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt b/src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt
 index 4efe53e5e32a7393867c17b4ab038ebe9f2a6ad4..a17360386592342ef12e3c5c9ea1ff103a21b52a 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt
-@@ -70,7 +70,7 @@ class NativeMaterialSwitchView(
+@@ -70,7 +70,7 @@
          this(context, scheme.switchPalette, checked, enabled) { bindSurfacePreset(scheme.surfacePreset) }
  
      private var customOutlineWidthDp: Float? = null
@@ -9879,17 +9880,18 @@ index 4efe53e5e32a7393867c17b4ab038ebe9f2a6ad4..a17360386592342ef12e3c5c9ea1ff10
      private var thumbSize = 0
      private var offsetMotion: SwitchFloatMotion? = null
      private var framePosted = false
-@@ -121,14 +121,21 @@ class NativeMaterialSwitchView(
+@@ -121,14 +121,21 @@
      }
  
      private var surfacePreset: NativeSurfacePreset? = null
-+    private var paletteOutline = false
- 
+-
 -    internal fun bindSurfacePreset(preset: NativeSurfacePreset?) {
 -        if (surfacePreset == preset) return
 -        surfacePreset = preset
 -        setTrackNoiseIntensity(preset?.foregroundGrain ?: 0f)
 -        thumbGrain = bindGrainLayer(thumbGrain, preset?.foregroundGrain ?: 0f)
++    private var paletteOutline = false
++
 +    internal fun bindSurfacePreset(preset: NativeSurfacePreset?) =
 +        bindSurfacePreset(preset, usePaletteOutline = false)
 +
@@ -9907,7 +9909,7 @@ index 4efe53e5e32a7393867c17b4ab038ebe9f2a6ad4..a17360386592342ef12e3c5c9ea1ff10
          invalidate()
      }
  
-@@ -261,9 +268,10 @@ class NativeMaterialSwitchView(
+@@ -261,9 +268,10 @@
          val stroke = overrideWidth?.let { (it * resources.displayMetrics.density).coerceAtMost(radius) } ?: borderWidth
          if (stroke <= 0f) return
          val stateColor = colorMotion?.color(2) ?: colors.border(isEnabled, checked)
@@ -9925,7 +9927,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeMenuContent.kt b/sr
 index b8ebbcac91fda6042586e6428be63bc682840907..a89eccc2cc14bae1cfe53ca95c5f1bd46e081abd 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeMenuContent.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeMenuContent.kt
-@@ -245,6 +245,7 @@ internal class NativeMenuRowView<I>(
+@@ -245,6 +245,7 @@
          isEnabled = true
          input.bind(NativeClickBinding(this, true, { performClick() }))
          text.setText(label)
@@ -9933,7 +9935,7 @@ index b8ebbcac91fda6042586e6428be63bc682840907..a89eccc2cc14bae1cfe53ca95c5f1bd4
          text.animateTextColor(if (selected) palette.ink else palette.muted)
          icons.bind(check, icons.check, palette.primary)
          check.visibility = if (selected) VISIBLE else GONE
-@@ -263,6 +264,7 @@ internal class NativeMenuRowView<I>(
+@@ -263,6 +264,7 @@
          leading = checkState == null
          isEnabled = value.enabled
          text.setText(value.label)
@@ -9941,7 +9943,7 @@ index b8ebbcac91fda6042586e6428be63bc682840907..a89eccc2cc14bae1cfe53ca95c5f1bd4
          text.animateTextColor(value.textColor)
          icons.bind(check, if (selected) icons.check else value.icon, value.iconColor)
          check.visibility = if (actionCheck != null && !selected) INVISIBLE else VISIBLE
-@@ -294,6 +296,7 @@ internal class NativeMenuRowView<I>(
+@@ -294,6 +296,7 @@
          if (twoLineTitle) text.setTextLayout(maxLines = 2, overflow = TextOverflow.Ellipsis)
          else text.setTextLayout()
          text.setText(label)
@@ -9949,7 +9951,7 @@ index b8ebbcac91fda6042586e6428be63bc682840907..a89eccc2cc14bae1cfe53ca95c5f1bd4
          text.animateTextColor(palette.ink)
          if (icon != null) icons.bind(check, icon, palette.ink)
          check.visibility = if (leading) VISIBLE else GONE
-@@ -308,6 +311,7 @@ internal class NativeMenuRowView<I>(
+@@ -308,6 +311,7 @@
              }
              paragraph.setTypography(detailStyle, density, resolver)
              paragraph.setText(supporting)
@@ -9987,7 +9989,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeResponsiveChoiceGro
 index c57935281681326adb14e8d45cbb50ca626248e1..53aa62a8f31f028fd2811ae2f1ba41fb96d30cd2 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeResponsiveChoiceGroup.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeResponsiveChoiceGroup.kt
-@@ -44,10 +44,15 @@ abstract class NativeResponsiveChoiceGroup(
+@@ -44,10 +44,15 @@
      private var renderedSummary: Pair<Boolean, String>? = null
      private val arrow = createDropdownIcon(context, theme.colors.muted)
      private val selection = ParagraphView(context, theme.appearance.typography[BODY_LARGE],
@@ -10009,7 +10011,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeSegmentedControl.kt
 index 840ad32472d4e502882f5c5c04d30b2ad15ae749..39804293556482a0471a160e2a51e71830abdde8 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeSegmentedControl.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeSegmentedControl.kt
-@@ -119,6 +119,8 @@ class NativeSegmentedControl private constructor(
+@@ -119,6 +119,8 @@
          if (!closed) requestLayout()
      }
  
@@ -10022,7 +10024,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeSelectionForeground
 index bf19aec63f489c9c1e1cea35c889e3b49a8a5223..7347ffe5c40222c12f5c04be782ee5b36657382b 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeSelectionForeground.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeSelectionForeground.kt
-@@ -118,17 +118,30 @@ internal class NativeSelectionForeground(
+@@ -118,17 +118,30 @@
      }
  
      private fun drawInk(canvas: Canvas, child: NativeChip, ink: Int, content: (Canvas) -> Unit) {
@@ -10192,7 +10194,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeSettings.kt b/src/m
 index 73d501f9b6daa5fd41ac93dcb30a2bf51d003a73..ad83867928b46823b378cbd8ebf7296b281ffdb8 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeSettings.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeSettings.kt
-@@ -79,6 +79,7 @@ open class NativeSettingsRow(
+@@ -79,6 +79,7 @@
      val detailView = NativeText.forSettingsRow(context, palette, resolvedDetailStyle, NativeTextRole.MUTED)
      val valueView = NativeText.forSettingsRow(context, palette, NativeTextStyle(style.valueSizeSp), NativeTextRole.MUTED)
      private val iconView = ImageView(context)
@@ -10200,7 +10202,7 @@ index 73d501f9b6daa5fd41ac93dcb30a2bf51d003a73..ad83867928b46823b378cbd8ebf7296b
      private val textColumn = LinearLayout(context)
      private var detailContent: View? = null
      private var hasDetailText = false
-@@ -146,7 +147,9 @@ open class NativeSettingsRow(
+@@ -146,7 +147,9 @@
          hasDetailText = !detail.isNullOrEmpty()
          updateDetailVisibility()
          valueView.visibility = if (value.isNullOrEmpty()) GONE else VISIBLE
@@ -10211,20 +10213,20 @@ index 73d501f9b6daa5fd41ac93dcb30a2bf51d003a73..ad83867928b46823b378cbd8ebf7296b
          iconView.visibility = if (icon == null) GONE else VISIBLE
          action = onClick
          isClickable = onClick != null
-@@ -221,6 +224,12 @@ open class NativeSettingsRow(
+@@ -220,6 +223,12 @@
+ 
      /** Foreground for a separate accessory on the row's settled normal or selected surface. */
      val accessoryContentColor: Int get() = if (isSelected) selectedAccessoryInk else normalAccessoryInk
- 
++
 +    internal fun enableIconGrain() {
 +        if (iconGrain != null) return
 +        check(iconView.drawable == null)
 +        iconGrain = NativeForegroundGrain().apply { bind(appliedPalette) }
 +    }
-+
+ 
      fun applyPalette(palette: ControlPalette) {
          val density = resources.displayMetrics.density
-         val fontScale = resources.configuration.fontScale
-@@ -263,6 +272,7 @@ open class NativeSettingsRow(
+@@ -263,6 +272,7 @@
          colors.setSurfacePreset(palette.surfacePreset)
          colors.bind(fills, strokes, iconColors, ripple, radius, density, titleColors, detailColors, palette.surface)
          if(background !== colors.background)background=colors.background
@@ -10236,7 +10238,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeSurface.kt b/src/ma
 index e57caf09cae7a3e312dd6f9d2ef7e0c321728a60..b96e97c431ec42a2668217501d9dc3ace221d9dd 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeSurface.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeSurface.kt
-@@ -65,6 +65,7 @@ open class NativeSurface(context: Context, style: NativeSurfaceStyle,
+@@ -65,6 +65,7 @@
  ) : FrameLayout(context) {
      private var requestedStyle = style
      private var surfacePreset: NativeSurfacePreset? = null
@@ -10244,7 +10246,7 @@ index e57caf09cae7a3e312dd6f9d2ef7e0c321728a60..b96e97c431ec42a2668217501d9dc3ac
      private val fill = GradientDrawable()
      private val border = NativeSurfaceBorderDrawable()
      private val mask = GradientDrawable().apply { setColor(Color.WHITE) }
-@@ -89,7 +90,22 @@ open class NativeSurface(context: Context, style: NativeSurfaceStyle,
+@@ -89,7 +90,22 @@
          grain?.surfaceRange(paintedFillColor) ?: smallthingz.ui.graphics.noiseSurfaceRange(paintedFillColor, 0)
          else smallthingz.ui.graphics.noiseSurfaceRange(paintedFillColor, 0)
  
@@ -10267,7 +10269,7 @@ index e57caf09cae7a3e312dd6f9d2ef7e0c321728a60..b96e97c431ec42a2668217501d9dc3ac
          if (surfacePreset == preset) return
          surfacePreset = preset
          applyStyle(requestedStyle)
-@@ -312,6 +328,16 @@ internal class NativeSurfaceBorderDrawable : Drawable() {
+@@ -312,6 +328,16 @@
      private var drawableAlpha = 255
      private var simple = true
      private var fillArea = false
@@ -10284,7 +10286,7 @@ index e57caf09cae7a3e312dd6f9d2ef7e0c321728a60..b96e97c431ec42a2668217501d9dc3ac
  
      fun applyGeometry(color: Int?, width: Float, corners: FloatArray) {
          val geometryChanged = requestedWidth != width || !outerCorners.contentEquals(corners)
-@@ -366,8 +392,21 @@ internal class NativeSurfaceBorderDrawable : Drawable() {
+@@ -366,8 +392,21 @@
  
      override fun draw(canvas: Canvas) {
          if (borderColor == null || strokeWidth <= 0f || outer.isEmpty) return
@@ -10306,7 +10308,7 @@ index e57caf09cae7a3e312dd6f9d2ef7e0c321728a60..b96e97c431ec42a2668217501d9dc3ac
              !simple -> {
                  paint.style = Paint.Style.FILL
                  canvas.drawPath(borderPath, paint)
-@@ -380,7 +419,7 @@ internal class NativeSurfaceBorderDrawable : Drawable() {
+@@ -380,7 +419,7 @@
                  paint.style = Paint.Style.STROKE
                  canvas.drawRect(center, paint)
              }
@@ -10315,7 +10317,7 @@ index e57caf09cae7a3e312dd6f9d2ef7e0c321728a60..b96e97c431ec42a2668217501d9dc3ac
                  paint.style = Paint.Style.FILL
                  val checkpoint = canvas.save()
                  try {
-@@ -390,14 +429,29 @@ internal class NativeSurfaceBorderDrawable : Drawable() {
+@@ -390,12 +429,27 @@
                      canvas.restoreToCount(checkpoint)
                  }
              }
@@ -10324,9 +10326,10 @@ index e57caf09cae7a3e312dd6f9d2ef7e0c321728a60..b96e97c431ec42a2668217501d9dc3ac
 -                val centerRadius = radius - strokeWidth / 2f
 -                canvas.drawRoundRect(center, centerRadius, centerRadius, paint)
 -            }
-         }
-     }
- 
+-        }
++        }
++    }
++
 +    // Private mask input. The view keeps the original foreground and its drawable callback.
 +    private inner class OutlineArtwork(private val owner: View) : Drawable() {
 +        val grain = NativeForegroundGrain { owner.invalidate() }
@@ -10345,16 +10348,14 @@ index e57caf09cae7a3e312dd6f9d2ef7e0c321728a60..b96e97c431ec42a2668217501d9dc3ac
 +            this@NativeSurfaceBorderDrawable.setColorFilter(colorFilter)
 +        @Suppress("DEPRECATION")
 +        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-+    }
-+
+     }
+ 
      private fun updatePaint() {
-         val color = borderColor ?: Color.TRANSPARENT
-         paint.color = color
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeThemeSelector.kt b/src/main/kotlin/smallthingz/ui/components/NativeThemeSelector.kt
 index a87f975468f70528cca3fcb167049c731b30275b..2e8308571862f0c319043dbaed8927cb9fed81ff 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeThemeSelector.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeThemeSelector.kt
-@@ -73,6 +73,9 @@ class NativeThemeSelector internal constructor(
+@@ -73,6 +73,9 @@
              val mode = NativeThemeMode.entries.singleOrNull { it.name == id }
              mode != null && acceptsNativeInput && this.onSelectionRequest?.invoke(mode) == true
          }
@@ -10368,7 +10369,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeToggleRow.kt b/src/
 index dcad0f35e4ed6e4cbd4d3ffa6ecd8c972566e6da..6bb05cc62b09eb6306c214517f136e536340b6d7 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeToggleRow.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeToggleRow.kt
-@@ -5,6 +5,7 @@ import android.content.res.Configuration
+@@ -5,6 +5,7 @@
  import android.view.View
  import android.widget.TextView
  import androidx.core.view.ViewCompat
@@ -10376,22 +10377,22 @@ index dcad0f35e4ed6e4cbd4d3ffa6ecd8c972566e6da..6bb05cc62b09eb6306c214517f136e53
  import smallthingz.ui.text.view.NativeMergedRowRole
  import smallthingz.ui.text.view.ParagraphView
  import kotlin.math.max
-@@ -80,6 +81,10 @@ open class NativeToggleRow internal constructor(
+@@ -79,6 +80,10 @@
+     override fun activateRow() { onChanged?.invoke(rowChecked != true) }
  
      internal fun bindSurfacePreset(preset: NativeSurfacePreset?) = switch.bindSurfacePreset(preset)
- 
++
 +    /** Use the switch palette's animated border color with the preset's width and grain. */
 +    fun bindSurfacePresetWithPaletteOutline(palette: ControlPalette) =
 +        switch.bindSurfacePreset(palette.surfacePreset, usePaletteOutline = true)
-+
+ 
      /** Keep surface policy and state together when rebinding a themed row. */
      fun bindToggle(checked: Boolean, enabled: Boolean, scheme: NativeColorScheme,
-         density: Float = resources.displayMetrics.density) {
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeUiAppearance.kt b/src/main/kotlin/smallthingz/ui/components/NativeUiAppearance.kt
 index c49d1d44538fb8695102bc63721758ec9bd370e5..edf4bb789e8e67dbcb5fa418cb3bff4a529340d7 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeUiAppearance.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeUiAppearance.kt
-@@ -191,9 +191,24 @@ data class NativeSettingsSelectorStyle(
+@@ -191,9 +191,24 @@
          onPaintedSurfaceChanged: (View) -> Unit = {},
          titlePaintedSurface: ((View) -> Long)? = null,
          onSelectionRequest: (NativeThemeMode) -> Boolean,
@@ -10417,7 +10418,7 @@ index c49d1d44538fb8695102bc63721758ec9bd370e5..edf4bb789e8e67dbcb5fa418cb3bff4a
  
      /**
       * The same localized Theme row inside a host that already owns the section's side gutters.
-@@ -259,6 +274,7 @@ internal class SettingsThemePresentation(
+@@ -259,6 +274,7 @@
      fontResolver: FontFamily.Resolver,
      onPaintedSurfaceChanged: (View) -> Unit,
      titlePaintedSurface: ((View) -> Long)?,
@@ -10425,7 +10426,7 @@ index c49d1d44538fb8695102bc63721758ec9bd370e5..edf4bb789e8e67dbcb5fa418cb3bff4a
  ) : NativeThemePresentation,
      NativeSegmentedPresentation by GroupedSegmentedPresentation(context, style.segmented.surfaceRadiusDp, onPaintedSurfaceChanged) {
      override val title = ParagraphView(context, style.sectionTitle, textDensity, fontResolver, palette.content).apply {
-@@ -273,6 +289,7 @@ internal class SettingsThemePresentation(
+@@ -273,6 +289,7 @@
          title.setTypography(style.sectionTitle, textDensity, fontResolver)
  
      override fun bindTitle(titleText: String, palette: ControlPalette, titleColor: Int) {
@@ -10437,7 +10438,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/components/SliderPaint.kt b/src/main
 index 752f1ee1a67bb2c3dccc7720cf1871297ddbca39..c6f781d827f8c85dd7a84ff7bfef30fb9b391938 100644
 --- a/src/main/kotlin/smallthingz/ui/components/SliderPaint.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/SliderPaint.kt
-@@ -74,6 +74,7 @@ internal class SliderPaint(
+@@ -74,6 +74,7 @@
      fun drawDot(canvas: Canvas, x: Float, y: Float, radius: Float, color: Int) {
          paint.color = color
          canvas.drawCircle(x, y, radius, paint)
@@ -10449,7 +10450,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/graphics/NoiseDrawable.kt b/src/main
 index ffb62990ed6141a932f21fec852587218378a90a..043e087ff66e5fd20c8a3774f6e897c708bd10c2 100644
 --- a/src/main/kotlin/smallthingz/ui/graphics/NoiseDrawable.kt
 +++ b/src/main/kotlin/smallthingz/ui/graphics/NoiseDrawable.kt
-@@ -149,7 +149,7 @@ class NoiseDrawable internal constructor(
+@@ -149,7 +149,7 @@
          invalidateSelf()
      }
  
@@ -10462,7 +10463,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/graphics/ViewGrain.kt b/src/main/kot
 index 48461ca1d7c4f0e121cc85d5dd9815cf2ee36067..92e7e000e4478e5e0852129ce59d69b75784eed5 100644
 --- a/src/main/kotlin/smallthingz/ui/graphics/ViewGrain.kt
 +++ b/src/main/kotlin/smallthingz/ui/graphics/ViewGrain.kt
-@@ -6,9 +6,10 @@ import android.graphics.drawable.Drawable
+@@ -6,9 +6,10 @@
  import android.view.View
  
  /** Keep the invalidation callback alive for a grain layer painted directly by a view. */
@@ -10474,7 +10475,7 @@ index 48461ca1d7c4f0e121cc85d5dd9815cf2ee36067..92e7e000e4478e5e0852129ce59d69b7
      fun setIntensity(intensity: Float) = grain.setNoiseIntensity(intensity)
      fun draw(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, corner: Float = 0f, coverage: Int = 255, blend: Xfermode? = null) =
          grain.drawGrain(canvas, left, top, right, bottom, corner, coverage, blend)
-@@ -17,13 +18,17 @@ internal class ViewGrain(private val view: View) : Drawable.Callback {
+@@ -17,13 +18,17 @@
  
      fun surfaceRangeOver(surface: Long, fill: Int): Long = grain.surfaceRangeOver(surface, fill)
  
@@ -10499,7 +10500,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/scroll/NativeScrollIndicatorHorizont
 index e132c93cd0784591c2ad7ad071fad5e0e39a521c..352a84c0dfaedf9200119952081e0d5110a51b6b 100644
 --- a/src/main/kotlin/smallthingz/ui/scroll/NativeScrollIndicatorHorizontalScrollView.kt
 +++ b/src/main/kotlin/smallthingz/ui/scroll/NativeScrollIndicatorHorizontalScrollView.kt
-@@ -3,15 +3,11 @@ package smallthingz.ui.scroll
+@@ -3,15 +3,11 @@
  import android.content.Context
  import android.graphics.Canvas
  import android.graphics.Color
@@ -10515,7 +10516,7 @@ index e132c93cd0784591c2ad7ad071fad5e0e39a521c..352a84c0dfaedf9200119952081e0d51
  import smallthingz.ui.controls.ControlPalette
  import smallthingz.ui.controls.textSurfaceForeground
  
-@@ -39,12 +35,9 @@ open class NativeScrollIndicatorHorizontalScrollView(context: Context) : Horizon
+@@ -39,12 +35,9 @@
              field = value
              invalidate()
          }
@@ -10529,7 +10530,7 @@ index e132c93cd0784591c2ad7ad071fad5e0e39a521c..352a84c0dfaedf9200119952081e0d51
  
      init {
          // Only the platform artwork is suppressed; the visible shared indicator is drawn below.
-@@ -56,7 +49,7 @@ open class NativeScrollIndicatorHorizontalScrollView(context: Context) : Horizon
+@@ -56,7 +49,7 @@
          if (this.palette == palette && indicatorStyle == style) return
          this.palette = palette
          indicatorStyle = style
@@ -10538,7 +10539,7 @@ index e132c93cd0784591c2ad7ad071fad5e0e39a521c..352a84c0dfaedf9200119952081e0d51
          invalidate()
      }
  
-@@ -110,23 +103,7 @@ open class NativeScrollIndicatorHorizontalScrollView(context: Context) : Horizon
+@@ -110,23 +103,7 @@
                  style.minThumbHeightDp * density) { left, top, right, bottom ->
                  bounds.set(left, top, right, bottom)
                  val radius = (bottom - top) / 2f
@@ -10691,7 +10692,7 @@ diff --git a/src/main/kotlin/smallthingz/ui/text/view/ParagraphView.kt b/src/mai
 index ce9ddbd0dc409df2e4acf8ab03012f443ad8eac8..3dceec3ba94b293298c4b4eeead3cc05de3286ea 100644
 --- a/src/main/kotlin/smallthingz/ui/text/view/ParagraphView.kt
 +++ b/src/main/kotlin/smallthingz/ui/text/view/ParagraphView.kt
-@@ -13,6 +13,10 @@ package smallthingz.ui.text.view
+@@ -13,6 +13,10 @@
  
  import android.content.Context
  import android.graphics.Canvas
@@ -10702,7 +10703,7 @@ index ce9ddbd0dc409df2e4acf8ab03012f443ad8eac8..3dceec3ba94b293298c4b4eeead3cc05
  import android.os.Build
  import android.os.Bundle
  import android.view.View
-@@ -100,6 +104,37 @@ class ParagraphView(
+@@ -100,6 +104,37 @@
          animateTextColor(textColor.toArgb())
      }
  
@@ -10740,7 +10741,7 @@ index ce9ddbd0dc409df2e4acf8ab03012f443ad8eac8..3dceec3ba94b293298c4b4eeead3cc05
      private var contrastSurface = 0L
      private var contrastInk = 0
      private var contrastResult = 0
-@@ -623,7 +658,12 @@ class ParagraphView(
+@@ -623,7 +658,12 @@
          try {
              canvas.translate(paddingLeft.toFloat(), paddingTop.toFloat())
              if (clipParagraph) canvas.clipRect(0, 0, measuredContentSize.width, measuredContentSize.height)
@@ -10758,7 +10759,7 @@ diff --git a/src/test/kotlin/smallthingz/ui/components/NativeSharedModalPolicyTe
 index c197cdb3d90e1166500a6f5b85d9ab6c05469a8a..cbb03e7bf0ef91e982b45e1e7e36982501784903 100644
 --- a/src/test/kotlin/smallthingz/ui/components/NativeSharedModalPolicyTest.kt
 +++ b/src/test/kotlin/smallthingz/ui/components/NativeSharedModalPolicyTest.kt
-@@ -46,12 +46,12 @@ class NativeSharedModalPolicyTest {
+@@ -46,12 +46,12 @@
          }
      }
  
@@ -10773,7 +10774,7 @@ index c197cdb3d90e1166500a6f5b85d9ab6c05469a8a..cbb03e7bf0ef91e982b45e1e7e369825
                  surfaceContainerHigh = 0xff123456.toInt(),
              )
              // Modal fill follows the window background; foreground/link roles stay independent.
-@@ -104,16 +104,22 @@ class NativeSharedModalPolicyTest {
+@@ -104,16 +104,22 @@
      @Test fun floatingBackgroundAndCanonicalLinkPreserveAlpha() {
          val floating = NativeUiAppearance.Default.modals.floating
          val palette = NativeDefaultColorScheme.resolve(true, 30) { 0xfff3edf4.toInt() }.copy(
@@ -10802,7 +10803,7 @@ diff --git a/src/test/kotlin/smallthingz/ui/controls/TextSurfaceContrastTest.kt 
 index ca8efb4b8c5333b9a67f6fa0a562b76cc1e95c68..1ddaa516a332aa81b75a385a2cb5393936c2a69a 100644
 --- a/src/test/kotlin/smallthingz/ui/controls/TextSurfaceContrastTest.kt
 +++ b/src/test/kotlin/smallthingz/ui/controls/TextSurfaceContrastTest.kt
-@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
+@@ -4,6 +4,9 @@
  import org.junit.Assert.assertTrue
  import org.junit.Test
  import smallthingz.ui.animation.ColorTransition
@@ -10812,7 +10813,7 @@ index ca8efb4b8c5333b9a67f6fa0a562b76cc1e95c68..1ddaa516a332aa81b75a385a2cb53939
  
  class TextSurfaceContrastTest {
      @Test fun opposingThemeRolesStayReadableOnFlatPaintInBothDirections() {
-@@ -56,39 +59,72 @@ class TextSurfaceContrastTest {
+@@ -56,39 +59,72 @@
          assertEquals(0, textSurfaceForeground(textSurfaceRange(-1), 0))
      }
  
@@ -10906,7 +10907,7 @@ index ca8efb4b8c5333b9a67f6fa0a562b76cc1e95c68..1ddaa516a332aa81b75a385a2cb53939
      }
  
      @Test fun texturedRippleQualificationProtectsEveryAcceptedOpacity() {
-@@ -106,6 +142,40 @@ class TextSurfaceContrastTest {
+@@ -106,6 +142,40 @@
          }
      }
  

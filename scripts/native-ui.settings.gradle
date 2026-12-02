@@ -18,7 +18,7 @@ def inputs = [:]
     inputs[name] = new File(nativeUiDirectory, name)
 }
 // The upstream preBuild verifier is executable build input outside src/.
-['scripts/generate_reverb_brand_plate.py'].each { name ->
+['applications/reverb/scripts/generate_reverb_brand_plate.py'].each { name ->
     def entry = new File(nativeUiDirectory, name)
     if (entry.exists()) inputs[name] = entry
 }
@@ -28,7 +28,8 @@ if (!sources.isDirectory()) {
     throw new GradleException("Missing the pinned Reverb native-ui checkout. ${nativeUiSourceHelp}")
 }
 // Older UI revisions have no exporter; present build-tool sources belong to the same exact pin.
-[sources, new File(nativeUiDirectory, 'scripts/foreground-resource-exporter'),
+[sources, new File(nativeUiDirectory, 'applications'),
+ new File(nativeUiDirectory, 'scripts/foreground-resource-exporter'),
  new File(nativeUiDirectory, 'docs/resource-provenance')].findAll { it.exists() }.each { directory ->
     if (!directory.isDirectory()) {
         throw new GradleException("Invalid native-ui source directory: ${directory}")

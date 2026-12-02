@@ -2,6 +2,7 @@
 """Bind a reviewed, clean UI checkout and its complete source bundle locally."""
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -9,8 +10,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-DIRECTORIES = ('src', 'scripts/foreground-resource-exporter')
-EXPLICIT = ('build.gradle', 'gradle.properties', 'scripts/generate_reverb_brand_plate.py')
+DIRECTORIES = ('src', 'applications', 'scripts/foreground-resource-exporter')
+EXPLICIT = ('build.gradle', 'gradle.properties', 'applications/reverb/scripts/generate_reverb_brand_plate.py')
 
 
 def sha(path):
@@ -66,6 +67,30 @@ def main():
     for name in actual | notice_names:
         if not (source / name).is_file() or (source / name).is_symlink():
             raise SystemExit('Missing or linked source: ' + name)
+    pin.update(base_commit=commit, source_tree=git(source, 'rev-parse', 'HEAD^{tree}'),
+               upstream_commit=upstream, files={n: sha(source / n) for n in sorted(actual)},
+               notice_sources={n: sha(source / n) for n in sorted(notice_names)})
+    pin['integration'].update(commit=commit, previous_pin=previous, merge_commit=commit,
+                             production_base_commit=previous, published_upstream=upstream,
+                             purpose='Integrate the latest published Reverb UI while preserving AllDoc foreground grain and reader components. Build and physical qualification are separate.')
+    pin['latest_reverb_observation'] = dict(reference=pin['reverb_reference'],
+                                          app_commit=args.reverb_commit, ui_gitlink=reverb_ui)
+    # Check reviewed attribution and notice identities before creating any bundle.
+    notice_spec = importlib.util.spec_from_file_location(
+        'alldoc_native_ui_notices', ROOT / 'scripts/native-ui-notices.py')
+    notices = importlib.util.module_from_spec(notice_spec)
+    notice_spec.loader.exec_module(notices)
+    pin['attribution'] = notices.attribution.SPEC
+    pin['notice_sources'] = {name: sha(source / name) for name in sorted(notices.attribution.SPEC['files'])}
+    expected_history = notices.attribution.HISTORY
+    if ('historical_attribution_before_c337' in pin and
+            pin['historical_attribution_before_c337'] != expected_history):
+        raise SystemExit('Retained attribution history changed; review it first.')
+    if 'historical_attribution_before_c337' not in pin:
+        if hashlib.sha256(previous_bytes).hexdigest() != expected_history['sourceManifestSha256']:
+            raise SystemExit('The prior attribution manifest needs explicit review.')
+        pin['historical_attribution_before_c337'] = expected_history
+    notices.generate(source, (json.dumps(pin, indent=2, sort_keys=True) + '\n').encode())
     old_bundle = pin_path.parent / pin['bootstrap']['bundle']
     if sha(old_bundle) != pin['bootstrap']['bundle_sha256']:
         raise SystemExit('Previous source bundle changed.')
@@ -82,15 +107,7 @@ def main():
             header.append(line)
     if header != [b'# v2 git bundle\n', (commit + ' HEAD\n').encode()]:
         raise SystemExit('Expected a self-contained source bundle with the reviewed HEAD.')
-    pin.update(base_commit=commit, source_tree=git(source, 'rev-parse', 'HEAD^{tree}'),
-               upstream_commit=upstream, files={n: sha(source / n) for n in sorted(actual)},
-               notice_sources={n: sha(source / n) for n in sorted(notice_names)},
-               bootstrap=dict(bundle=bundle.name, bundle_sha256=sha(bundle)))
-    pin['integration'].update(commit=commit, previous_pin=previous, merge_commit=commit,
-                             production_base_commit=previous, published_upstream=upstream,
-                             purpose='Integrate the latest published Reverb UI while preserving AllDoc foreground grain and reader components. Build and physical qualification are separate.')
-    pin['latest_reverb_observation'] = dict(reference=pin['reverb_reference'],
-                                          app_commit=args.reverb_commit, ui_gitlink=reverb_ui)
+    pin['bootstrap'] = dict(bundle=bundle.name, bundle_sha256=sha(bundle))
     with tempfile.TemporaryDirectory(prefix='.pin-update-', dir=pin_path.parent) as scratch:
         staged_pin = Path(scratch) / 'source.json'
         staged_notices = Path(scratch) / 'notices.txt'

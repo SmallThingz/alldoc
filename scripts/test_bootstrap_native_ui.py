@@ -105,26 +105,30 @@ class BoundInputsTests(unittest.TestCase):
     def test_checkout_pair_binds_exact_current_ui_and_replaced_block(self):
         pin, patches = b.load_bound_inputs(self.pin, self.patch)
         path = 'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'
-        self.assertEqual('b6320a24b117922edf992293c37207d23f2371d1', pin['base_commit'])
-        self.assertEqual('f0f463c2ed98af227903dc6cebc957d05af8f90a', pin['upstream_commit'])
-        self.assertEqual(['a812eab42ad58035c4a5c321937a394e4045d39b',
-                          'f0f463c2ed98af227903dc6cebc957d05af8f90a'], pin['source_overlay']['actualParents'])
+        self.assertEqual('a7634e58ed37c00f980afc2b1efc476f41189d14', pin['base_commit'])
+        self.assertEqual('c337da027e385bfa3d42523c822d0a35b3f414a0', pin['upstream_commit'])
+        self.assertEqual(['b6320a24b117922edf992293c37207d23f2371d1',
+                          'c337da027e385bfa3d42523c822d0a35b3f414a0'], pin['source_overlay']['actualParents'])
         self.assertEqual(b.BASE_TREE, pin['latest_shared_ui_observation']['tree'])
-        self.assertEqual(1370, len(pin['files']))
-        self.assertEqual('a81f94bac73db65f2a5532356b8eb9b69e6b0161', pin['source_tree'])
+        self.assertIs(type(b.BUILD_INPUT_COUNT), int)
+        self.assertEqual(b.BUILD_INPUT_COUNT, len(pin['files']))
+        self.assertEqual('9c95ffd40ffce401bfe0ce2020fd4e33307d8fd2', pin['source_tree'])
         self.assertEqual('35975569c9482da048695684193076d1c69ec43ac56c1645759af3339e010bae', pin['files'][path])
-        self.assertEqual('454d46bc8bdc406dd4eafbcae6f0025f21d812f6', b.BASE)
-        self.assertEqual('6802c948dd435ebe0a6930d5a5c60ad773513871', b.BASE_TREE)
+        self.assertEqual('c337da027e385bfa3d42523c822d0a35b3f414a0', b.BASE)
+        self.assertEqual('6dd2072a3d377653e17bdce279c3c39417a46169', b.BASE_TREE)
         patched_paths = {entry['path'] for entry in patches}
-        public_path = 'src/androidTest/java/smallthingz/ui/gallery/GalleryLooksScrollViewIntegrationTest.kt'
+        public_path = 'applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryLooksScrollViewIntegrationTest.kt'
         self.assertEqual('721fec36e0d5693e1eca8496d7632d3543edf08e4592271681072d5293964d75', pin['files'][public_path])
         self.assertNotIn(public_path, patched_paths)
-        public_path = 'src/main/adapters/kotlin/smallthingz/ui/gallery/GalleryLooksScrollView.kt'
+        public_path = 'applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryLooksScrollView.kt'
         self.assertEqual('13e2345b313e71da23b388aa1c8631a1ecc4d5c60056180c3a776a62901bb11c', pin['files'][public_path])
         self.assertNotIn(public_path, patched_paths)
         self.assertEqual(67, len(patches))
         self.assertNotIn(b.EXCLUDED, {p['path'] for p in patches})
-        self.assertEqual(25, len(pin['notice_sources']))
+        self.assertEqual(26, len(pin['notice_sources']))
+        b.attribution.validate(pin)
+        self.assertEqual(23, len(b.attribution.HISTORICAL_NAMES))
+        self.assertEqual(3, len(b.attribution.CURRENT_NAMES))
         replacement, = (entry for entry in patches if entry['path'] == path)
         self.assertEqual(('6779f0772f6157d03119aaf96519ab4f38ff253d',
                           '3752ca3d9d554f622d607cbda9e1dbd21c83ecae', '100644'),
@@ -164,6 +168,27 @@ class FileTests(unittest.TestCase):
         old=b.EXCLUDED_BASE_SHA;b.EXCLUDED_BASE_SHA=hashlib.sha256(values[b.EXCLUDED]).hexdigest()
         self.addCleanup(setattr,b,'EXCLUDED_BASE_SHA',old)
         return pin,expected
+
+    def test_application_sources_and_moved_generator_are_exact_inputs(self):
+        names={'build.gradle', 'gradle.properties', 'src/main/kotlin/Common.kt',
+               'applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/Own.kt',
+               'applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/OwnTest.kt',
+               'applications/reverb/scripts/generate_reverb_brand_plate.py', 'README.md'}
+        self.assertEqual(names-{'README.md'}, b.build_membership(names))
+        self.assertEqual('applications/reverb/scripts/generate_reverb_brand_plate.py', b.GENERATOR)
+
+    def test_moved_application_source_cannot_escape_exact_pin(self):
+        pin,expected=self.fixture()
+        name='applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/Own.kt'
+        path=self.root/name;path.parent.mkdir(parents=True);path.write_bytes(b'class Own\n')
+        expected[name]=dict(mode='100644',blob=b.blob_id(path.read_bytes()))
+        with self.assertRaisesRegex(ValueError,'build membership'):
+            b.verify(self.root,pin,expected)
+        pin['files'][name]=hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(4,b.verify(self.root,pin,expected)['buildInputs'])
+        path.write_bytes(b'class Changed\n')
+        with self.assertRaisesRegex(ValueError,'source blob/mode'):
+            b.verify(self.root,pin,expected)
 
     def test_exact_membership_and_separate_attribution(self):
         pin,expected=self.fixture()

@@ -21,23 +21,36 @@ import stat
 import subprocess
 import sys
 
-BASE = '454d46bc8bdc406dd4eafbcae6f0025f21d812f6'
-BASE_TREE = '6802c948dd435ebe0a6930d5a5c60ad773513871'
-TARGET = 'b6320a24b117922edf992293c37207d23f2371d1'
-TARGET_TREE = 'a81f94bac73db65f2a5532356b8eb9b69e6b0161'
-PIN_SHA = '6a5d46faf90e95f181a1cf9e2174c9d365243ddd06b9fca130c0320ff5c30661'
-PATCH_SHA = '112fb8f0abc058945af78ac3655b3cd67511b7a3404800ad396f4a6604765895'
+BASE = 'c337da027e385bfa3d42523c822d0a35b3f414a0'
+BASE_TREE = '6dd2072a3d377653e17bdce279c3c39417a46169'
+TARGET = 'a7634e58ed37c00f980afc2b1efc476f41189d14'
+TARGET_TREE = '9c95ffd40ffce401bfe0ce2020fd4e33307d8fd2'
+PIN_SHA = 'e8c630ae0f210e879bfe075b054544ff8d65e8254c93b49b271b5eec8cc378d9'  # Parent binds the actual adopted merge/manifest.
+PATCH_SHA = '4432a4cdbf254e3472ce3b47cff2bfbac62539ef5fa0b24db82a7893aaa86275'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
+ATTRIBUTION_HELPER_SHA = 'bf8c65838e0f93b10d324ea1ff4f434226ccfbd4773e1e30e8b31362eb871bab'
+def load_attribution():
+    path=Path(__file__).resolve().with_name('native-ui-attribution.py')
+    data=path.read_bytes()
+    if hashlib.sha256(data).hexdigest()!=ATTRIBUTION_HELPER_SHA:
+        raise ValueError('Pinned attribution helper changed')
+    import types
+    module=types.ModuleType('alldoc_native_ui_attribution')
+    exec(compile(data,str(path),'exec'),module.__dict__)
+    return module
+attribution=load_attribution()
+
+BUILD_INPUT_COUNT = 1384  # Actual post-merge exact membership count.
 CHUNK = 65536
 DEST_CAP = 32 * 1024**2
 ROOT_FLOOR = 172 * 1024**2
 SHM_FLOOR = 800 * 1024**2
 RECEIPT = 'VERIFIED_BUILD_INPUTS.json'
-DIRECTORIES = ('src', 'scripts/foreground-resource-exporter', 'docs/resource-provenance')
+DIRECTORIES = ('src', 'applications', 'scripts/foreground-resource-exporter', 'docs/resource-provenance')
 EXPLICIT = ('build.gradle', 'gradle.properties')
-GENERATOR = 'scripts/generate_reverb_brand_plate.py'
+GENERATOR = 'applications/reverb/scripts/generate_reverb_brand_plate.py'
 GIT_ENV = dict(os.environ, GIT_NO_LAZY_FETCH='1', GIT_OPTIONAL_LOCKS='0',
                GIT_TERMINAL_PROMPT='0')
 # Ignore caller Git routing that could select another index/worktree/object store.
@@ -393,11 +406,17 @@ def verify(root, pin, expected):
 
 def load_bound_inputs(pin_path, patch_path):
     """Check the exact reviewed manifest and code delta before reading base objects."""
+    require(isinstance(TARGET,str) and re.fullmatch('[0-9a-f]{40}',TARGET) and
+            isinstance(TARGET_TREE,str) and re.fullmatch('[0-9a-f]{40}',TARGET_TREE) and
+            isinstance(PIN_SHA,str) and re.fullmatch('[0-9a-f]{64}',PIN_SHA) and
+            isinstance(EXCLUDED_TARGET_BLOB,str) and re.fullmatch('[0-9a-f]{40}',EXCLUDED_TARGET_BLOB) and
+            type(BUILD_INPUT_COUNT) is int and BUILD_INPUT_COUNT>0,'Actual merge/manifest binding is pending')
     pin_data = read_bound(pin_path, PIN_SHA, 1024*1024)
     patch_data = read_bound(patch_path, PATCH_SHA, 1024*1024)
     pin = json.loads(pin_data)
     require(pin['schema'] == 1 and pin['base_commit'] == TARGET and pin['source_tree'] == TARGET_TREE and
-            len(pin['files']) == 1370 and len(pin['notice_sources']) == 25, 'wrong source pin')
+            len(pin['files']) == BUILD_INPUT_COUNT and len(pin['notice_sources']) == 26, 'wrong source pin')
+    attribution.validate(pin)
     for name in set(pin['files']) | set(pin['notice_sources']):
         safe_name(name)
     patches = parse_patch(patch_data)
@@ -415,8 +434,13 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
     raw = git_read(source, 'ls-tree', '-rlz', '--full-tree', BASE)
     entries = parse_tree(raw)
     require(entries and RECEIPT not in entries, 'base source inventory')
+    historical_raw = git_read(source, 'ls-tree', '-rlz', '--full-tree',
+        attribution.HISTORICAL_COMMIT, '--', *sorted(attribution.HISTORICAL_NAMES))
+    historical = attribution.historical_entries(pin, entries, parse_tree(historical_raw))
     expected = {name: dict(e) for name, e in entries.items()}
+    expected.update(historical)
     for p in patches:
+        require(p['path'] not in attribution.HISTORICAL_NAMES,'Historical attribution is not a code patch')
         previous = entries.get(p['path'])
         require((previous is None and p['old'] == '0'*40) or previous is not None and
                 previous['blob'] == p['old'] and previous['mode'] == p['mode'], 'patch/base mismatch')
@@ -436,6 +460,8 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
     with Objects(source) as objects:
         for name, e in entries.items():
             dest.write(name, objects.chunks(e['blob'], e['bytes']), e['bytes'], e['mode'])
+        for name, e in historical.items():
+            dest.write(name, objects.chunks(e['blob'], e['bytes']), e['bytes'], e['mode'])
     for p in patches:
         path = destination/p['path']
         if p['old'] == '0'*40:
@@ -448,6 +474,9 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
         require(hashlib.sha256(after).hexdigest() == pin['files'][p['path']], 'changed pin mismatch')
         dest.write(p['path'], (after,), len(after), p['mode'], replace=p['old'] != '0'*40)
     counts = verify(destination, pin, expected)
+    attribution.read_texts(destination, pin)
+    require(git_read(source, 'ls-tree', '-rlz', '--full-tree', attribution.HISTORICAL_COMMIT,
+            '--', *sorted(attribution.HISTORICAL_NAMES)) == historical_raw,'Historical attribution bookend changed')
     require(git_read(source, 'rev-parse', BASE+'^{tree}').decode().strip() == BASE_TREE and
             git_read(source, 'ls-tree', '-rlz', '--full-tree', BASE) == raw, 'base bookend changed')
     read_bound(pin_path, PIN_SHA, 1024*1024)
@@ -458,6 +487,10 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
         omittedDocumentationDelta=EXCLUDED, omittedDocumentationBaseSha256=EXCLUDED_BASE_SHA,
         omittedDocumentationTargetBlob=EXCLUDED_TARGET_BLOB,
         sourcePinSha256=PIN_SHA, codePatchSha256=PATCH_SHA, changedCodePaths=67,
+        historicalAttributionCommit=attribution.HISTORICAL_COMMIT,
+        historicalAttributionFiles=sorted(historical), historicalAttributionPaths=23,
+        currentPublicAttributionFiles=sorted(attribution.CURRENT_NAMES),
+        attributionHelperSha256=ATTRIBUTION_HELPER_SHA, attributionOrigins=pin['attribution'],
         sourceDirectory=str(destination), sourceRepositoryReadOnly=str(source),
         gitMetadataCopied=False, metadataFile=RECEIPT, buildOrRuntimeQualification=False,
         sourceAllocatedBytesBeforeReceipt=usage(destination),

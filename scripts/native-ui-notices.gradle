@@ -6,10 +6,11 @@ def verifyNativeUiNotices = tasks.register('verifyNativeUiNotices', Exec) {
     group = 'verification'
     description = 'Verify the bundled native UI license and provenance match the source pin.'
     inputs.file(rootProject.file('scripts/native-ui-notices.py'))
+    inputs.file(rootProject.file('scripts/native-ui-attribution.py'))
     inputs.file(rootProject.file('third_party/native-ui/source.json'))
     inputs.file(new File(nativeUiAssets, noticePath))
     inputs.files(project(':native-ui').fileTree('.') { include 'LICENSE.txt', 'ORIGIN.json', 'SOURCE-*', 'build.gradle',
-        'docs/icons.md', 'docs/resource-provenance/**', 'src/main/resource-provenance/**',
+        'docs/icons.md', 'docs/provenance.md', 'docs/resource-provenance/**', 'src/main/resource-provenance/**',
         'src/main/kotlin/smallthingz/ui/icons/MaterialRoundedPaths.kt' })
     commandLine 'python3', rootProject.file('scripts/native-ui-notices.py'),
         '--source', project(':native-ui').projectDir,

@@ -337,16 +337,16 @@ abstract class ProjectScrollPainterSelector extends DefaultTask {
 }
 
 if (providers.gradleProperty('alldocScrollPainterQa').getOrElse('false') == 'true') {
- if (gradle.ext.alldocNativeUiBaseCommit != 'b6320a24b117922edf992293c37207d23f2371d1') {
+ if (gradle.ext.alldocNativeUiBaseCommit != 'a7634e58ed37c00f980afc2b1efc476f41189d14') {
   throw new GradleException('Scroll, Home grid, and reader glyph qualification require the reviewed Kotlin-UI pin.')
  }
  def projectSelector = tasks.register('projectScrollPainterSelector', ProjectScrollPainterSelector) {
   sharedTest.set(project(':native-ui').layout.projectDirectory.file(
    'src/androidTest/java/smallthingz/ui/scroll/NativeScrollIndicatorHorizontalScrollViewTest.kt'))
   gridFocusTest.set(project(':native-ui').layout.projectDirectory.file(
-   'src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt'))
+   'applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt'))
   readerIconAlphaTest.set(project(':native-ui').layout.projectDirectory.file(
-   'src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt'))
+   'applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt'))
   groupDividerTest.set(project(':native-ui').layout.projectDirectory.file(
    'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'))
   outputDirectory.set(layout.buildDirectory.dir('generated/androidTest/scroll-painter-selector'))

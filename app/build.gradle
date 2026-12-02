@@ -337,7 +337,7 @@ abstract class ProjectScrollPainterSelector extends DefaultTask {
 }
 
 if (providers.gradleProperty('alldocScrollPainterQa').getOrElse('false') == 'true') {
- if (gradle.ext.alldocNativeUiBaseCommit != '6861d7e9b5dfbfb0548fa8f27f080eb1eb61a1ca') {
+ if (gradle.ext.alldocNativeUiBaseCommit != '4d5fdfb197489bd2890d657133fb4232f9d12a38') {
   throw new GradleException('Scroll, Home grid, and reader glyph qualification require the reviewed Kotlin-UI pin.')
  }
  def projectSelector = tasks.register('projectScrollPainterSelector', ProjectScrollPainterSelector) {

@@ -47,8 +47,44 @@ library.pluginManager.withPlugin('com.android.library') {
         if (moved.isEmpty()) {
             throw new GradleException('No expected UI fixture roots moved; review the pinned library configuration.')
         }
+        // Reviewed file-level closure for the unchanged pinned UI source snapshot.
+        // Keep whole files: aliases, overloads and top-level functions stay together.
+        if (gradle.ext.alldocNativeUiBaseCommit != '5c6bcbe09479d49df263f0304d5d2612df97a5ad') {
+            throw new GradleException('Review the Reverb source closure for this UI snapshot.')
+        }
+        def reverbRoot = library.file('applications/reverb/src/main/kotlin').canonicalFile
+        def retainedReverb = [
+            'smallthingz/ui/reverb/ReverbApplicationWidgets.kt',
+            'smallthingz/ui/reverb/ReverbApplicationWidgetsRoles.kt',
+            'smallthingz/ui/reverb/ReverbDesign.kt',
+            'smallthingz/ui/reverb/ReverbEnvironment.kt',
+            'smallthingz/ui/reverb/ReverbFadeMotion.kt',
+            'smallthingz/ui/reverb/ReverbSheetAppearance.kt',
+            'smallthingz/ui/reverb/ReverbTextSurface.kt',
+        ].collect { new File(reverbRoot, it).canonicalFile } as Set
+        if (!reverbRoot.isDirectory() || retainedReverb.size() != 7 ||
+            !retainedReverb.every { it.isFile() }) {
+            throw new GradleException('Missing reviewed Reverb source closure.')
+        }
+        def reverbPath = reverbRoot.toPath()
+        // Never exclude a directory: traversal must reach retained descendants.
+        // Scope by physical file, not relative package names shared by test roots.
+        sourceSets.getByName('main').kotlin.exclude { entry ->
+            !entry.isDirectory() && entry.file.canonicalFile.toPath().startsWith(reverbPath) &&
+                !retainedReverb.contains(entry.file.canonicalFile)
+        }
+        ['test', 'androidTest'].each { testName ->
+            def tests = sourceSets.getByName(testName).kotlin
+            tests.srcDir(reverbRoot)
+            tests.exclude { entry ->
+                !entry.isDirectory() && retainedReverb.contains(entry.file.canonicalFile)
+            }
+            if (!tests.srcDirs.contains(reverbRoot)) {
+                throw new GradleException("Missing Reverb test forwarding for ${testName}")
+            }
+        }
         // Resources, manifests, assets, dependencies, compiler flags and all
         // existing test roots stay intact. No test is excluded or skipped.
-        library.logger.lifecycle('AllDoc UI production namespaces=common,alldoc,reverb; other namespaces retained in test and androidTest')
+        library.logger.lifecycle('AllDoc UI production code=common,alldoc,Reverb closure7; remaining application code retained in test and androidTest')
     }
 }

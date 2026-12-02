@@ -151,7 +151,7 @@ internal fun Activity.readerTestWindows(): List<View> {
     }
 }
 
-/** Accessibility queries retain the existing Android node assertions, but never select a global root. */
+/** Accessibility queries run only against the current owned reader window. */
 internal class ReaderActivityWindows(
     private val scenario: ActivityScenario<MainActivity>,
     private val ordinary: Boolean = false,
@@ -159,10 +159,12 @@ internal class ReaderActivityWindows(
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val automation = if (ordinary) instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         else instrumentation.uiAutomation
-    private val originalFlags = automation.serviceInfo.flags
+    private val originalFlags = if (ordinary) null else automation.serviceInfo.flags
     init {
-        automation.serviceInfo = automation.serviceInfo.apply {
-            flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        if (originalFlags != null) {
+            automation.serviceInfo = automation.serviceInfo.apply {
+                flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
         }
     }
 
@@ -195,6 +197,15 @@ internal class ReaderActivityWindows(
     @Suppress("DEPRECATION")
     fun visitRoot(test: (AccessibilityNodeInfo) -> Boolean): Boolean {
         val admitted = target() ?: return false
+        if (ordinary) {
+            // Bind the active root to the owned, focused decor without enumerating interactive windows.
+            val root = automation.rootInActiveWindow ?: return false
+            return try {
+                root.windowId == admitted.window && root.packageName?.toString() == "app.smallthingz.alldoc" &&
+                    target() == admitted && test(root)
+            } finally { root.recycle() }
+        }
+
         val displays = automation.windowsOnAllDisplays
         try {
             val window = displays[admitted.display]?.singleOrNull { it.id == admitted.window && it.displayId == admitted.display }
@@ -202,7 +213,7 @@ internal class ReaderActivityWindows(
             val root = window.root ?: return false
             return try {
                 root.windowId == admitted.window && root.packageName?.toString() == "app.smallthingz.alldoc" &&
-                    (!ordinary || target() == admitted) && test(root)
+                    test(root)
             } finally { root.recycle() }
         } finally {
             for (index in 0 until displays.size()) displays.valueAt(index).forEach { it.recycle() }
@@ -247,7 +258,9 @@ internal class ReaderActivityWindows(
     }
 
     override fun close() {
-        automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
+        originalFlags?.let { savedFlags ->
+            automation.serviceInfo = automation.serviceInfo.apply { flags = savedFlags }
+        }
     }
 }
 

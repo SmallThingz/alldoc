@@ -24,6 +24,7 @@ import androidx.lifecycle.findViewTreeLifecycleOwner
 import app.smallthingz.alldoc.R
 import app.smallthingz.alldoc.engine.SheetCellRange
 import app.smallthingz.alldoc.theme.DocumentColors
+import app.smallthingz.alldoc.theme.ThemeSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +82,10 @@ internal class NativeWorksheetHost(context: Context) : FrameLayout(context) {
         val geometry: app.smallthingz.alldoc.engine.SheetGeometry?, val actions: NativeWorksheetView.Actions,
     )
     private var rasterCallbacks: RasterCallbacks? = null
+    private class RasterStyle(
+        val settings: ThemeSettings, val scaledDensity: Float, val value: NativeWorksheetView.Style,
+    )
+    private var rasterStyle: RasterStyle? = null
     private var controlsBindRevision = 0L
     private var generation = 0L
     private var selected: SheetCellRange? = null
@@ -333,20 +338,29 @@ internal class NativeWorksheetHost(context: Context) : FrameLayout(context) {
         if (disposed) return
         val current = model ?: return
         if (current.loading || identity != current.documentId) return
-        val reading = DocumentColors.palette(current.effectiveSettings)
-        val background = reading.background
-        val ink = reading.foreground
-        val surface = androidx.core.graphics.ColorUtils.blendARGB(background, ink, .08f)
-        val accent = reading.link
+        val style = resolveRasterStyle(current.effectiveSettings, resources.displayMetrics.scaledDensity)
         val position = current.sheetPosition
         val boundGeometry = current.sheetGeometry?.takeIf { it.sheet.index == position.sheet }
         worksheet.bind(identity, boundGeometry, position, current.sheetFrame,
             selected, anchor, focus, active, current.sheetsLoading, current.sheetsError, cellText != null,
-            NativeWorksheetView.Style(background, surface, ink,
-                androidx.core.graphics.ColorUtils.blendARGB(background, ink, .3f), accent,
-                12f * resources.displayMetrics.scaledDensity, 500),
-            rasterActions(current, boundGeometry), current.showFrozenPanes,
+            style, rasterActions(current, boundGeometry), current.showFrozenPanes,
             selectionRevision = sheetRevision)
+    }
+
+    private fun resolveRasterStyle(settings: ThemeSettings, scaledDensity: Float): NativeWorksheetView.Style {
+        val previous = rasterStyle
+        if (previous != null && previous.settings == settings && previous.scaledDensity == scaledDensity) {
+            return previous.value
+        }
+        val reading = DocumentColors.palette(settings)
+        val background = reading.background
+        val ink = reading.foreground
+        val style = NativeWorksheetView.Style(background,
+            androidx.core.graphics.ColorUtils.blendARGB(background, ink, .08f), ink,
+            androidx.core.graphics.ColorUtils.blendARGB(background, ink, .3f), reading.link,
+            12f * scaledDensity, 500)
+        rasterStyle = RasterStyle(settings, scaledDensity, style)
+        return style
     }
 
     // Only callback allocation is reused. Every bind still publishes current pixels,

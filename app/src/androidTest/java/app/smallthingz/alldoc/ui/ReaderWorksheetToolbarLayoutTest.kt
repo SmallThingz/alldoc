@@ -42,6 +42,7 @@ import app.smallthingz.alldoc.state.CopySettings
 import app.smallthingz.alldoc.state.AppAppearance
 import app.smallthingz.alldoc.state.AppTheme
 import app.smallthingz.alldoc.state.SheetPosition
+import app.smallthingz.alldoc.theme.DocumentColors
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.File
@@ -491,6 +492,73 @@ class ReaderWorksheetToolbarLayoutTest {
             assertTrue(requireButton(host, "Clear").performClick())
             assertFalse(copy.isShown)
             bind(true)
+        }
+    }
+
+    @Test fun rasterStyleReusesEqualInputsAcrossFrameAndPoseBindsAndRefreshesOnStyleChanges() {
+        withHost(false, SheetCellRange(0, 0, 0)) { fixture, _, scenario, host ->
+            val original = ThemeSettings(ReadingMode.ORIGINAL)
+            fixture.act { it.setAppearance(original) }
+            fixture.await { it.effectiveSettings == original && it.sheetFrame != null && !it.sheetsLoading }
+            val worksheet = host.worksheet
+            fun style() = field(NativeWorksheetView::class.java, worksheet, "style") as NativeWorksheetView.Style
+            fun expectedStyle(settings: ThemeSettings, scaledDensity: Float): NativeWorksheetView.Style {
+                val colors = DocumentColors.palette(settings)
+                return NativeWorksheetView.Style(colors.background,
+                    ColorUtils.blendARGB(colors.background, colors.foreground, .08f), colors.foreground,
+                    ColorUtils.blendARGB(colors.background, colors.foreground, .3f), colors.link, 12f * scaledDensity, 500)
+            }
+            val zoom = .5f
+            val (initialStyle, initialFrame) = onActivityValue(scenario) {
+                val reader = fixture.reader
+                host.bind(reader, true)
+                val initial = style()
+                val frame = requireNotNull(reader.sheetFrame)
+                assertEquals(expectedStyle(original, host.resources.displayMetrics.scaledDensity), initial)
+                assertSame(frame, field(NativeWorksheetView::class.java, worksheet, "frame"))
+                repeat(3) {
+                    host.bind(reader, true)
+                    assertSame("An equal paint input reuses the style", initial, style())
+                }
+                reader.updateSheetPosition(reader.sheetPosition.copy(zoom = zoom))
+                host.bind(reader, true)
+                assertSame("A pose change does not rebuild the style", initial, style())
+                initial to frame
+            }
+            fixture.await { reader ->
+                val frame = reader.sheetFrame
+                frame != null && frame !== initialFrame && frame.viewport.scale != initialFrame.viewport.scale && !reader.sheetsLoading
+            }
+            scenario.onActivity {
+                val reader = fixture.reader
+                host.bind(reader, true)
+                assertSame("The view receives the newly published frame", requireNotNull(reader.sheetFrame),
+                    field(NativeWorksheetView::class.java, worksheet, "frame"))
+                assertEquals(zoom, worksheet.currentPosition.zoom, .001f)
+                assertSame("A new frame does not rebuild the style", initialStyle, style())
+
+                val dark = ThemeSettings(ReadingMode.ADAPTIVE)
+                reader.setAppearance(dark)
+                host.bind(reader, true)
+                val darkStyle = style()
+                val metrics = host.resources.displayMetrics
+                val scaledDensity = metrics.scaledDensity
+                assertNotSame(initialStyle, darkStyle)
+                assertEquals(expectedStyle(dark, scaledDensity), darkStyle)
+                try {
+                    metrics.scaledDensity = scaledDensity * 1.5f
+                    host.bind(reader, true)
+                    val largerStyle = style()
+                    assertNotSame(darkStyle, largerStyle)
+                    assertEquals(expectedStyle(dark, metrics.scaledDensity), largerStyle)
+                    host.bind(reader, true)
+                    assertSame(largerStyle, style())
+                } finally {
+                    metrics.scaledDensity = scaledDensity
+                    host.bind(reader, true)
+                }
+                assertEquals(darkStyle, style())
+            }
         }
     }
 

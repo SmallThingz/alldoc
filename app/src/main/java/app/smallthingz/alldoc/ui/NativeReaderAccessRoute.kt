@@ -50,7 +50,7 @@ internal class NativeReaderAccessRoute(
     }
     private val title = NativeText(context, initialPalette,
         NativeTextStyle(sizeSp = 28f, lineHeightSp = 36f)).apply {
-        text = "Your library"
+        text = context.getString(R.string.library_access_title)
         gravity = Gravity.CENTER
         ViewCompat.setAccessibilityHeading(this, true)
     }

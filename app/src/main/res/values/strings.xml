@@ -28,4 +28,8 @@
     <string name="clear_saved_copies_message">Some shared files may become unavailable. Original files are kept.</string>
     <string name="clear_saved_copies_cancel">Cancel</string>
     <string name="clear_saved_copies_confirm">Clear</string>
+    <string name="library_access_title">Your library</string>
+    <string name="reader_opening_document">Opening document…</string>
+    <string name="reader_text_unavailable">Text is unavailable.</string>
+    <string name="reader_loading">Loading…</string>
 </resources>

@@ -25,6 +25,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
+import app.smallthingz.alldoc.R
 import app.smallthingz.alldoc.core.TexSource
 import app.smallthingz.alldoc.engine.WorkbookInfo
 import app.smallthingz.alldoc.theme.DocumentColors
@@ -224,7 +225,7 @@ internal class NativeReaderDocumentRoute(
     }
     private val openingLabel = NativeText(activity, nativeSystemControlPalette(activity),
         NativeTextStyle(sizeSp = 16f, lineHeightSp = 24f)).apply {
-        text = "Opening document…"
+        text = context.getString(R.string.reader_opening_document)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         gravity = Gravity.CENTER_HORIZONTAL
         setPadding(dp(16), 0, dp(16), 0)
@@ -253,7 +254,7 @@ internal class NativeReaderDocumentRoute(
     }
     private val textStatusLabel = NativeText(activity, nativeSystemControlPalette(activity),
         NativeTextStyle(sizeSp = 16f, lineHeightSp = 24f)).apply {
-        text = "Text is unavailable."
+        text = context.getString(R.string.reader_text_unavailable)
         gravity = Gravity.CENTER_HORIZONTAL
         setPadding(dp(16), 0, dp(16), 0)
     }

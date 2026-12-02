@@ -294,7 +294,7 @@ internal class NativeReaderNotesPane(context: Context) : NativeSurface(context,
         private val colors = nativeSystemControlPalette(context)
         private val progress = readerCircularProgress(context, colors.accent, scope)
         private val label = NativeText(context, colors,
-            NativeTextStyle(16f, 24f, letterSpacingSp = .5f)).apply { text = "Loading…" }
+            NativeTextStyle(16f, 24f, letterSpacingSp = .5f)).apply { text = context.getString(R.string.reader_loading) }
         init {
             orientation = HORIZONTAL
             addView(progress, LayoutParams(context.readerDp(20), context.readerDp(20)))

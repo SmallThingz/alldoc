@@ -187,7 +187,7 @@ class ReaderWorksheetModelTest {
     }
 
     @Test(timeout = 75_000)
-    fun frozenSeamRetainsItsPaintAcrossPinchAndAppearanceAndRetryRewarmsAtRest() = fixture().use { fixture ->
+    fun frozenSeamRetainsItsPaintAcrossPinchAndAppearanceAndRetryRewarmsAtRest(): Unit = fixture().use { fixture ->
         val workbook = FakeWorkbook(frozenRows = 5, showHeadings = false)
         val theme = ThemeSettings(mode = ReadingMode.SEPIA)
         val nextTheme = ThemeSettings(mode = ReadingMode.ADAPTIVE_LIGHT)

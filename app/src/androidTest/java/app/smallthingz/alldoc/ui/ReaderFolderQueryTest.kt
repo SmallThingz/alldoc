@@ -16,7 +16,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ReaderFolderQueryTest {
-    @Test fun folderSpaceSurvivesModelRebindBeforeNextWord() =
+    @Test fun folderSpaceSurvivesModelRebindBeforeNextWord(): Unit =
         ReaderPersistenceTest().Fixture().use { fixture ->
             fixture.launch(width = 0)
             fixture.await { it.librarySettingsLoaded.value }

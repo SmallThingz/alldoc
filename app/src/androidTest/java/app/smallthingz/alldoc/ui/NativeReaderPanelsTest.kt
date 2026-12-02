@@ -664,7 +664,7 @@ class NativeReaderPanelsTest {
         }
     }
 
-    @Test fun paperRoughnessReadoutUsesTheViewLocale() = launchReaderTestActivity().use { scenario ->
+    @Test fun paperRoughnessReadoutUsesTheViewLocale(): Unit = launchReaderTestActivity().use { scenario ->
         scenario.onActivity { activity ->
             for (locale in listOf(Locale.US, Locale.forLanguageTag("ar-EG-u-nu-arab"))) {
                 val configuration = Configuration(activity.resources.configuration).apply { setLocale(locale) }

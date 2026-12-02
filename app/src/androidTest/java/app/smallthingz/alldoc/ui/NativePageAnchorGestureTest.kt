@@ -16,7 +16,6 @@ import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.OverScroller
-import androidx.annotation.RequiresApi
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -170,7 +169,6 @@ class NativePageAnchorGestureTest {
     }
 
     @Test
-    @RequiresApi(29)
     @SdkSuppress(minSdkVersion = 29)
     fun fitVerticalCoastMovesARecordedPageWithoutRedrawingEveryFrame() {
         val bitmap = Bitmap.createBitmap(24, 768, Bitmap.Config.ARGB_8888).apply { eraseColor(0xff2458c8.toInt()) }
@@ -388,7 +386,6 @@ class NativePageAnchorGestureTest {
     }
 
     @Test(timeout = 25_000)
-    @RequiresApi(29)
     @SdkSuppress(minSdkVersion = 29)
     fun fitVerticalHeldMovesReuseAnUnchangedPageAndRedrawADetailedPage() {
         val upper = Color.rgb(36, 88, 200)

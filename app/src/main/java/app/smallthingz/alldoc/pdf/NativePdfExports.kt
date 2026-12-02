@@ -26,16 +26,15 @@ internal inline fun <T> tracePdfColdPhase(stage: PdfColdStage, enabled: Boolean 
     val tracing = android.os.Build.VERSION.SDK_INT >= 29 && android.os.Trace.isEnabled()
     if (probe == null && !tracing) return block()
     if (tracing) android.os.Trace.beginSection(stage.traceName)
-    val start = if (probe != null) System.nanoTime() else 0L
-    var returned = false
     try {
-        val result = block()
-        returned = true
-        return result
-    } finally {
-        if (probe != null) probe.record(stage, System.nanoTime() - start, returned)
-        if (tracing) android.os.Trace.endSection()
-    }
+        val start = if (probe != null) System.nanoTime() else 0L
+        var returned = false
+        try {
+            val result = block()
+            returned = true
+            return result
+        } finally { if (probe != null) probe.record(stage, System.nanoTime() - start, returned) }
+    } finally { if (tracing) android.os.Trace.endSection() }
 }
 
 /** Read PDF contents and notes, or text on older Android, in a disposable, memory-limited native child. */

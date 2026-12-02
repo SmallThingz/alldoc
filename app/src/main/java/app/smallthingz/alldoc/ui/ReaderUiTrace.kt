@@ -8,15 +8,14 @@ import app.smallthingz.alldoc.BuildConfig
 internal inline fun <T> traceReaderUi(section: String, block: () -> T): T {
     val enabled = Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()
     if (enabled) Trace.beginSection(section)
-    // No collector lookup or clock reads in ordinary/release builds. System traces
-    // retain their existing independent behavior.
-    val observer = if (BuildConfig.DEBUG && BuildConfig.READER_TIMING) ReaderUiObservation.current() else null
-    val token = observer?.begin(section) ?: -1
-    try { return block() }
-    finally {
-        try { if (token >= 0) observer?.end(token) }
-        finally { if (enabled) Trace.endSection() }
-    }
+    try {
+        // No collector lookup or clock reads in ordinary/release builds. System traces
+        // retain their existing independent behavior.
+        val observer = if (BuildConfig.DEBUG && BuildConfig.READER_TIMING) ReaderUiObservation.current() else null
+        val token = observer?.begin(section) ?: -1
+        try { return block() }
+        finally { if (token >= 0) observer?.end(token) }
+    } finally { if (enabled) Trace.endSection() }
 }
 
 /** Implemented only by the owned Android test's fixed buffer; no document values. */

@@ -18,7 +18,6 @@ import android.view.PixelCopy
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import android.view.Window
-import androidx.annotation.RequiresApi
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -75,7 +74,6 @@ import smallthingz.ui.unit.Density
 /** Opt-in ordinary instrumentation on the parent's unobscured physical test display. */
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 29)
-@RequiresApi(29)
 class PhysicalWorksheetGestureTest {
     @Test(timeout = 55_000)
     fun populatedWorksheetRetainsVisiblePixelsDuringPinchAndPan() = runCase(retention = true)

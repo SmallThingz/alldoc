@@ -125,9 +125,11 @@ internal class WorkbookProcess(private val module: RenderProcess.Module, private
             }
             if (raw != null) request.put("rasterEncoding", WorkbookWire.RAW_ENCODING)
             Trace.beginSection("AllDoc.sheet.exchange")
-            timing?.mark(WorksheetStage.EXCHANGE_START)
-            val frame = try { worker.exchange(request, 3, signal) }
-                finally { timing?.mark(WorksheetStage.EXCHANGE_END); Trace.endSection() }
+            val frame = try {
+                timing?.mark(WorksheetStage.EXCHANGE_START)
+                try { worker.exchange(request, 3, signal) }
+                finally { timing?.mark(WorksheetStage.EXCHANGE_END) }
+            } finally { Trace.endSection() }
             val image = WorkbookWire.decodePatch(frame, viewport, signal, admission, reader = reader,
                 raw = raw, checkCurrent = { check(signal, deadline) })
             // A skipped frame leaves the worker at the next reply.

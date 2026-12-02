@@ -20,7 +20,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.TextView
-import androidx.annotation.RequiresApi
 import androidx.core.graphics.ColorUtils
 import androidx.test.core.app.ActivityScenario
 import androidx.test.filters.SdkSuppress
@@ -150,7 +149,6 @@ class NativeReaderTextViewTest {
     }
 
     @Test(timeout = 45_000)
-    @RequiresApi(29)
     @SdkSuppress(minSdkVersion = 29)
     fun horizontalGutterRetainsForegroundGrainAcrossDocumentPaperInWindow() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

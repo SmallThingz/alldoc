@@ -48,7 +48,6 @@ class DocumentPrintAdapterTest {
         .setMinMargins(PrintAttributes.Margins.NO_MARGINS).setColorMode(PrintAttributes.COLOR_MODE_COLOR).build()
 
     @androidx.test.filters.SdkSuppress(minSdkVersion = 35)
-    @androidx.annotation.RequiresApi(35)
     @Test fun openedWordDocumentPrintsAnAuthoredWordSelectableAtItsPrintedPosition() {
         val context = instrumentation.targetContext
         app.smallthingz.alldoc.render.DocRenderCore.configure(context)

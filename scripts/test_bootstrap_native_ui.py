@@ -105,13 +105,13 @@ class BoundInputsTests(unittest.TestCase):
     def test_checkout_pair_binds_exact_current_ui_and_replaced_block(self):
         pin, patches = b.load_bound_inputs(self.pin, self.patch)
         path = 'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'
-        self.assertEqual('8a7e887169bda775d6dd4a4765dd69a6b2f7484a', pin['base_commit'])
+        self.assertEqual('5c6bcbe09479d49df263f0304d5d2612df97a5ad', pin['base_commit'])
         self.assertEqual('c337da027e385bfa3d42523c822d0a35b3f414a0', pin['upstream_commit'])
-        self.assertEqual(['a7634e58ed37c00f980afc2b1efc476f41189d14'], pin['source_overlay']['actualParents'])
+        self.assertEqual(['8a7e887169bda775d6dd4a4765dd69a6b2f7484a'], pin['source_overlay']['actualParents'])
         self.assertEqual(b.BASE_TREE, pin['latest_shared_ui_observation']['tree'])
         self.assertIs(type(b.BUILD_INPUT_COUNT), int)
         self.assertEqual(b.BUILD_INPUT_COUNT, len(pin['files']))
-        self.assertEqual('f7977eae4a2401b95137886c1c3ae751efca11fc', pin['source_tree'])
+        self.assertEqual('0d3273359002ddf0f6e85618762f59809b59a3fa', pin['source_tree'])
         self.assertEqual('35975569c9482da048695684193076d1c69ec43ac56c1645759af3339e010bae', pin['files'][path])
         self.assertEqual('c337da027e385bfa3d42523c822d0a35b3f414a0', b.BASE)
         self.assertEqual('6dd2072a3d377653e17bdce279c3c39417a46169', b.BASE_TREE)
@@ -122,6 +122,8 @@ class BoundInputsTests(unittest.TestCase):
         public_path = 'applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryLooksScrollView.kt'
         self.assertEqual('13e2345b313e71da23b388aa1c8631a1ecc4d5c60056180c3a776a62901bb11c', pin['files'][public_path])
         self.assertNotIn(public_path, patched_paths)
+        self.assertEqual('baa9e35717e3c49d77ff07e933c9869b6331f5d347e42712e2cb37668a6eca02', pin['files']['applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt'])
+        self.assertEqual('36cd0d4f2684a9e9481565e84c577ae04f04060238cd341569a8dd7e26a82f33', pin['files']['applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt'])
         self.assertEqual(67, len(patches))
         self.assertNotIn(b.EXCLUDED, {p['path'] for p in patches})
         self.assertEqual(26, len(pin['notice_sources']))

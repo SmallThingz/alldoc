@@ -19,7 +19,6 @@ import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityEvent
 import android.widget.ImageView
-import androidx.core.graphics.withSave
 import androidx.core.view.ViewCompat
 import app.smallthingz.alldoc.R
 import app.smallthingz.alldoc.engine.DiagramRect
@@ -63,6 +62,7 @@ internal open class MarkdownLabelImage(context: Context) : ImageView(context) {
     private var handleDensity = 0
     private var handleUiMode = 0
     private val handleArea = RectF()
+    private var highlightBounds: RectF? = null
     private val handleDragArea = RectF()
     private val handleDragVisible = Rect()
     private val handleVisible = Rect()
@@ -288,10 +288,18 @@ internal open class MarkdownLabelImage(context: Context) : ImageView(context) {
         val value = documentRange ?: selected ?: return
         val area = viewport(handleArea) ?: return
         paint.color = 0x553f74d8
-        canvas.withSave {
-            translate(area.left, area.top)
-            scale(area.width(), area.height())
-            drawPath(value.highlightPath, paint)
+        fallbackHandlePainter.drawOverlay(canvas, this, inkBounds = {
+            val bounds = highlightBounds ?: RectF().also { highlightBounds = it }
+            value.highlightPath.computeBounds(bounds, true)
+            bounds.set(area.left + bounds.left * area.width(),
+                area.top + bounds.top * area.height(),
+                area.left + bounds.right * area.width(),
+                area.top + bounds.bottom * area.height())
+            bounds
+        }) { overlay ->
+            overlay.translate(area.left, area.top)
+            overlay.scale(area.width(), area.height())
+            overlay.drawPath(value.highlightPath, paint)
         }
         if (documentRange != null) return
         val artwork = updateHandles(value, area) ?: return

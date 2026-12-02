@@ -215,17 +215,17 @@
     "publicCommit": "c337da027e385bfa3d42523c822d0a35b3f414a0",
     "schema": 1
   },
-  "base_commit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
+  "base_commit": "5c6bcbe09479d49df263f0304d5d2612df97a5ad",
   "bootstrap": {
-    "bundle": "alldoc-8a7e887169bda775d6dd4a4765dd69a6b2f7484a.bundle",
-    "bundle_sha256": "1d1621626fc68964db47199358715c30e6299aceea3c48791d5347c39b7650d7"
+    "bundle": "alldoc-5c6bcbe09479d49df263f0304d5d2612df97a5ad.bundle",
+    "bundle_sha256": "6b94814fabb1558b9a54132f415f1b897f253533270fefe92295472d9bb70912"
   },
   "files": {
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeActionsIntegrationTest.kt": "d36a18b0cd4fc352eaad15b6ce94c62106712ae39526a2fdd88e244d47bf3d90",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt": "a948852bab18b6523f8a26a1ec5ffbef18a462106e29098e1d8dd1fa1dfd684e",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt": "2e2db8b7c74292d15bb3e6e38e1e220209011a45b36b64cc5287e157bca977eb",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt": "e96c7a4fe85a7b0553004343e5c1d2ad227cf335d845a6ff99038855a6de6a1a",
-    "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt": "053ddf1f417105f4b8105020515c1df736086299674950143b88ed7a700dcc42",
+    "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt": "baa9e35717e3c49d77ff07e933c9869b6331f5d347e42712e2cb37668a6eca02",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationFocusTest.kt": "e864535600c45dfcf1cc1c098d4d6ea38dd6114d410f2b1525e868e8b8ebf8f2",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationLayoutTest.kt": "638ec0de55a1a30ed32a7f912d901719e7afed770fb8b8774a776f2bc9277004",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt": "02c8e7ac560ac8414ec70d0147d46d00a12d1eacb92eaa29e923a5f7a14d8d5b",
@@ -243,7 +243,7 @@
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderMotion.kt": "58adb835e52296644f53591a84f4467323a42393b4e3ec43f7c253a1ca828701",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderSheet.kt": "5b16d051b46752d5d8baa45324e61fb046b4b3cb19723a3f04c18ac04245e6a1",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt": "bf6c3d3069fca59fccf9e43cbd27757092108b1190b4ddb522d6daacab68ec83",
-    "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt": "bdc7bc4dc884f2cff9579202342f56a93b86541763e14b2c460dc4e5aa73f05e",
+    "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt": "36cd0d4f2684a9e9481565e84c577ae04f04060238cd341569a8dd7e26a82f33",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocStatusViewport.kt": "f43960d01f814a8d12df538e5e5039c95ecaa8cf72186cb12b7ab9d6bab07e00",
     "applications/email/src/androidTest/java/smallthingz/ui/components/dropdown/EmailDropdownWindowIntegrationTest.kt": "ca6c42b7f58b0d1ac4e33552aa8aa60b9950adf3c543e80004f2050045e28d9f",
     "applications/email/src/androidTest/java/smallthingz/ui/email/EmailComposerFieldsIntegrationTest.kt": "f088ae5ece81eac92306f93748ed2289a2f86e4fc5ead60e95f2e152b7365adc",
@@ -4709,7 +4709,7 @@
     "active_selection_control_content_commit": "7d5cbd5f3941fc1cbacaab3efeaa59c45f9d0f0c",
     "authored_base": "ef1324052e6996aaa3dfb0072918d991c9cc9295",
     "authored_commit": "f4a58e28124032eb2cbd504e8cdd3ceba9ae39c2",
-    "commit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
+    "commit": "5c6bcbe09479d49df263f0304d5d2612df97a5ad",
     "common_components": [
       "NativeForeground",
       "NativeForegroundGrain",
@@ -4727,16 +4727,16 @@
     "latest_shared_merge_commit": "41fddd99c754fc3820a2241a96257c42dd528a69",
     "library_settling_focus_commit": "0340a1c8f30d6b787c74c9e90e4cb9f3ad695fa5",
     "local_delta": true,
-    "local_overlay_commit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
+    "local_overlay_commit": "5c6bcbe09479d49df263f0304d5d2612df97a5ad",
     "merge_commit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
     "mode": "local-source-overlay",
     "mounted_settings_android_test_commit": "6a5bf5a05494ce5276567e6d9ec89fb208ded0e5",
     "namespace": "smallthingz.ui.alldoc",
-    "previous_pin": "a7634e58ed37c00f980afc2b1efc476f41189d14",
+    "previous_pin": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
-    "production_base_commit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
+    "production_base_commit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
     "published_upstream": "c337da027e385bfa3d42523c822d0a35b3f414a0",
-    "purpose": "Texture AllDoc worksheet selection overlays using shared foreground artwork masking; preserve document pixels and geometry. Rebuild and physical qualification remain pending.",
+    "purpose": "Integrate reviewed AllDoc View-space selection/Find/Markdown overlay grain; preserve native ink, paper transmission, clipping and geometry. Build/runtime qualification pending.",
     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
@@ -4947,7 +4947,7 @@
       "runtimeCredit": false
     },
     "actualParents": [
-      "a7634e58ed37c00f980afc2b1efc476f41189d14"
+      "8a7e887169bda775d6dd4a4765dd69a6b2f7484a"
     ],
     "before91fdPublishedIdentityHistorical": {
       "canonicalSourceCommit": "8e7f23b041d178aba784029291996cf1a43ea614",
@@ -5406,8 +5406,8 @@
       "tree": "6802c948dd435ebe0a6930d5a5c60ad773513871"
     },
     "latestUpstreamSourceHandoffStillPending": false,
-    "localCommit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
-    "localTree": "f7977eae4a2401b95137886c1c3ae751efca11fc",
+    "localCommit": "5c6bcbe09479d49df263f0304d5d2612df97a5ad",
+    "localTree": "0d3273359002ddf0f6e85618762f59809b59a3fa",
     "mode": "local-source-overlay",
     "mountedRtlRegression": {
       "commit": "a10b5540422ad6221016b8a2c3fe2ae0832aac8c",
@@ -5940,11 +5940,18 @@
     },
     "previousOverlayLineage": {
       "actualParents": [
-        "b6320a24b117922edf992293c37207d23f2371d1",
-        "c337da027e385bfa3d42523c822d0a35b3f414a0"
+        "a7634e58ed37c00f980afc2b1efc476f41189d14"
       ],
-      "localCommit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
-      "localTree": "9c95ffd40ffce401bfe0ce2020fd4e33307d8fd2"
+      "localCommit": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
+      "localTree": "f7977eae4a2401b95137886c1c3ae751efca11fc",
+      "previousOverlayLineage": {
+        "actualParents": [
+          "b6320a24b117922edf992293c37207d23f2371d1",
+          "c337da027e385bfa3d42523c822d0a35b3f414a0"
+        ],
+        "localCommit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
+        "localTree": "9c95ffd40ffce401bfe0ce2020fd4e33307d8fd2"
+      }
     },
     "previousPublishedMergeHistorical": {
       "commit": "849ed9982139a4679fb740adc79fa18c333eab2f",
@@ -6134,7 +6141,7 @@
       "upstreamTree": "6802c948dd435ebe0a6930d5a5c60ad773513871"
     },
     "publicationStatus": "LOCAL_ALLDOC_OVERLAY_DEPENDENCY_NOT_PUBLISHED",
-    "qualificationStatus": "SELECTION_GRAIN_SOURCE_ADOPTED_BUILD_AND_RUNTIME_PENDING",
+    "qualificationStatus": "OVERLAY03_CONSUMER_BOUND_BUILD_AND_RUNTIME_PENDING",
     "retainedFailedBuild": {
       "commit": "b5761a641247db2be5b06e97e6407d8aae72feb7",
       "failedTask": ":native-ui:compileDebugAndroidTestKotlin",
@@ -6163,6 +6170,56 @@
         "c635d0fde3bb099ec05e115050c6cbed0a9b5e60",
         "88f9409ca84b1ae4bd2556cc1b4789e2383b9057"
       ]
+    },
+    "screenSpaceOverlay145": {
+      "adoption": {
+        "bytes": 3827,
+        "path": "/dev/shm/alldoc-source145-screen-space-overlay-proposal03/PARENT-ADOPTION.json",
+        "sha256": "e0d642da1a89750af4341f82e2b9f2286d5265fede3156bfcc0a903961fc64d7"
+      },
+      "apiReview": {
+        "receipt": null,
+        "reviewer": "Mencius",
+        "status": "PASS_PARENT_REPORTED"
+      },
+      "changedFiles": {
+        "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt": {
+          "bytes": 48233,
+          "postBlob": "7f0df35b78937f0a1fc41fb0dd4e3f1d6dda63c1",
+          "postSha256": "baa9e35717e3c49d77ff07e933c9869b6331f5d347e42712e2cb37668a6eca02",
+          "previousSha256": "053ddf1f417105f4b8105020515c1df736086299674950143b88ed7a700dcc42",
+          "publicBlob": "196d0ef91ae4de86a2bb010c5f123333a7e762b2"
+        },
+        "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt": {
+          "bytes": 11748,
+          "postBlob": "9a1c2537969daff0bb449a8b4aad33afebb24cda",
+          "postSha256": "36cd0d4f2684a9e9481565e84c577ae04f04060238cd341569a8dd7e26a82f33",
+          "previousSha256": "bdc7bc4dc884f2cff9579202342f56a93b86541763e14b2c460dc4e5aa73f05e",
+          "publicBlob": "fe31cf78ec27bddb4b77a8251587da86313d4ce9"
+        }
+      },
+      "commit": "5c6bcbe09479d49df263f0304d5d2612df97a5ad",
+      "compiled": false,
+      "dependencyRemotePublished": false,
+      "namespace": "smallthingz.ui.alldoc",
+      "parent": "8a7e887169bda775d6dd4a4765dd69a6b2f7484a",
+      "runtimeQualified": false,
+      "semanticReview": {
+        "bytes": 5407,
+        "path": "/dev/shm/alldoc-source145-screen-space-overlay-independent-review03/REVIEW.md",
+        "sha256": "4c55c7a84c24956486fc86592ee8d011ac51636453b605ef008ca2190b6be83d"
+      },
+      "semanticReviewClosure": {
+        "bytes": 368,
+        "path": "/dev/shm/alldoc-source145-screen-space-overlay-independent-review03/SOURCE-CLOSURE.json",
+        "sha256": "0adb2f594999c7a30fae5af51d50bf25232bf0aa77752453ba6e28ac816346e9"
+      },
+      "sourceClosure": {
+        "bytes": 4252,
+        "path": "/dev/shm/alldoc-source145-screen-space-overlay-proposal03/SOURCE-CLOSURE.json",
+        "sha256": "1a01827acc1261f1fb5d079620e9b50bd5f9e4ba8c2f11887a75cd5ebdad603e"
+      },
+      "tree": "0d3273359002ddf0f6e85618762f59809b59a3fa"
     },
     "selectableHandlePaletteR2_143": {
       "commit": "5c1daad807be3caec42b2f52f9094f016d5c381c",
@@ -6375,6 +6432,6 @@
       "scope": "Texture selection fill and borders with existing shared foreground artwork masks; preserve opacity, clipping and document pixels. Two bitmap painter regressions added."
     }
   },
-  "source_tree": "f7977eae4a2401b95137886c1c3ae751efca11fc",
+  "source_tree": "0d3273359002ddf0f6e85618762f59809b59a3fa",
   "upstream_commit": "c337da027e385bfa3d42523c822d0a35b3f414a0"
 }

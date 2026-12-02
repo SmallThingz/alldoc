@@ -618,10 +618,15 @@ index 0000000000000000000000000000000000000000..e57b109a81dfb212c65b31aa0868ff55
 +    }
 +}
 diff --git a/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
-index 196d0ef91ae4de86a2bb010c5f123333a7e762b2..78114db0118aef687fb67dbc544243b150268bc8 100644
+index 196d0ef91ae4de86a2bb010c5f123333a7e762b2..7f0df35b78937f0a1fc41fb0dd4e3f1d6dda63c1 100644
 --- a/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
 +++ b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
-@@ -8,6 +8,8 @@ import android.graphics.Paint
+@@ -4,10 +4,13 @@
+ import android.graphics.Bitmap
+ import android.graphics.Canvas
+ import android.graphics.Color
++import android.graphics.Matrix
+ import android.graphics.Paint
  import android.graphics.Path
  import android.graphics.PorterDuff
  import android.graphics.PorterDuffXfermode
@@ -630,7 +635,7 @@ index 196d0ef91ae4de86a2bb010c5f123333a7e762b2..78114db0118aef687fb67dbc544243b1
  import android.graphics.drawable.Drawable
  import android.graphics.drawable.GradientDrawable
  import android.view.View
-@@ -19,6 +21,7 @@ import org.junit.Assert.*
+@@ -19,6 +22,7 @@
  import org.junit.Test
  import org.junit.runner.RunWith
  import smallthingz.ui.components.NativeColorScheme
@@ -638,7 +643,7 @@ index 196d0ef91ae4de86a2bb010c5f123333a7e762b2..78114db0118aef687fb67dbc544243b1
  import smallthingz.ui.components.NativeGrainPreset
  import smallthingz.ui.graphics.NoiseDrawable
  import smallthingz.ui.graphics.NoiseTexture
-@@ -46,6 +49,29 @@ class AllDocSelectionHandlePainterTest {
+@@ -46,6 +50,29 @@
          painter.bind(palette.copy(surfacePreset = null))
          assertArrayEquals("Disabling the app preset restores the exact artwork", flat,
              pixels { painter.drawArtwork(it, owner, artwork) })
@@ -668,7 +673,7 @@ index 196d0ef91ae4de86a2bb010c5f123333a7e762b2..78114db0118aef687fb67dbc544243b1
      }
  
      @Test fun artworkGrainPreservesDestinationAlphaAcrossTranslucencyAndTransforms() = withShader { context ->
-@@ -215,6 +241,130 @@ class AllDocSelectionHandlePainterTest {
+@@ -215,6 +242,626 @@
          }
      }
  
@@ -777,6 +782,502 @@ index 196d0ef91ae4de86a2bb010c5f123333a7e762b2..78114db0118aef687fb67dbc544243b1
 +                    }
 +                }
 +            }
++        }
++    }
++
++    @Test fun readerOverlayGrainStaysAtViewScaleThroughDocumentTransforms() = withShader { context ->
++        val owner = View(context)
++        val painter = AllDocSelectionHandlePainter()
++        val base = NativeColorScheme.fallback(false).pageControls
++        val flat = base.copy(surfacePreset = NativeGrainPreset(1f, 0f))
++        val noisy = base.copy(surfacePreset = NativeGrainPreset(0f, 1f))
++        val referenceGrain = NativeForegroundGrain().apply { bind(noisy) }
++        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x553f74d8 }
++        val winding = Path().apply {
++            addRect(-.4f, -.3f, .25f, .2f, Path.Direction.CW)
++            addRect(-.1f, -.1f, .4f, .3f, Path.Direction.CW)
++        }
++        val originalPath = winding.approximate(.0001f)
++        val localBounds = RectF().also { winding.computeBounds(it, true) }
++        val viewClip = Rect(6, 7, 58, 57)
++        fun Canvas.viewCoordinates() {
++            clipRect(viewClip)
++            // A parent/View origin is retained; only the document transform must leave grain fixed.
++            translate(1.25f, -.75f)
++        }
++        val viewGrainReference = pixels { canvas ->
++            canvas.viewCoordinates()
++            // Shared isolated-ink reference; no draw onto the final backdrop before masking.
++            referenceGrain.drawFilledRectArtwork(canvas, owner, -8f, -8f, 72f, 72f, ink)
++        }
++        for (angle in listOf(0f, 90f, 180f, 270f, 37f)) {
++            for (scale in listOf(24f to 31f, 64f to 48f, 127f to 83f)) {
++                val transform = Matrix().apply {
++                    setTranslate(31.25f, 32.75f)
++                    preRotate(angle)
++                    preScale(scale.first, scale.second)
++                }
++                val area = RectF(localBounds).also { transform.mapRect(it) }
++                val priorArea = RectF(area)
++                fun native(canvas: Canvas) {
++                    canvas.translate(31.25f, 32.75f)
++                    canvas.rotate(angle)
++                    canvas.scale(scale.first, scale.second)
++                    // Represents the existing cropped page/viewport, not an invented highlight clip.
++                    canvas.clipRect(-.35f, -.28f, .38f, .26f)
++                    canvas.drawPath(winding, ink)
++                }
++                fun frame(usePainter: Boolean) = pixels { canvas ->
++                    canvas.viewCoordinates()
++                    val save = canvas.saveCount
++                    val clip = Rect().also { canvas.getClipBounds(it) }
++                    @Suppress("DEPRECATION") val matrix = Matrix(canvas.matrix)
++                    if (usePainter) painter.drawOverlay(canvas, owner, { area }, ::native)
++                    else {
++                        val saved = canvas.save()
++                        try { native(canvas) } finally { canvas.restoreToCount(saved) }
++                    }
++                    assertEquals(save, canvas.saveCount)
++                    assertEquals(clip, Rect().also { canvas.getClipBounds(it) })
++                    @Suppress("DEPRECATION") val after = canvas.matrix
++                    assertTrue(matrix == after)
++                }
++                val baseline = frame(false)
++                painter.bind(flat)
++                assertArrayEquals("Zero grain must retain native transformed pixels", baseline, frame(true))
++                painter.bind(noisy)
++                val textured = frame(true)
++                val interior = baseline.indices.filter { i ->
++                    i % 64 in 2..61 && i / 64 in 2..61 &&
++                        listOf(i, i - 1, i + 1, i - 64, i + 64).all { Color.alpha(baseline[it]) == ink.alpha }
++                }
++                assertTrue("Fixture must expose a nonempty solid highlight interior", interior.size > 20)
++                assertTrue("Ready grain must change multiple pixels", interior.count { textured[it] != baseline[it] } > 8)
++                for (i in interior) assertEquals("View-space grain phase/scale at $i, rotation=$angle, scale=$scale",
++                    viewGrainReference[i], textured[i])
++                for (i in baseline.indices) {
++                    assertEquals("Native winding/clip coverage at $i", Color.alpha(baseline[i]), Color.alpha(textured[i]))
++                    if (Color.alpha(baseline[i]) == 0) assertEquals(baseline[i], textured[i])
++                }
++                painter.bind(flat)
++                assertArrayEquals(baseline, frame(true))
++                assertEquals(priorArea, area)
++                assertEquals(0x553f74d8, ink.color)
++                assertEquals(Paint.Style.FILL, ink.style)
++            }
++        }
++        assertArrayEquals(originalPath, winding.approximate(.0001f), 0f)
++    }
++
++    @Test fun readerOverlayRetainsFindCompositionAndPagePaperIndependence() = withShader { context ->
++        val owner = View(context)
++        val painter = AllDocSelectionHandlePainter()
++        val base = NativeColorScheme.fallback(false).pageControls
++        val ink = Paint().apply { color = 0x66ffc107 }
++        val area = RectF(12f, 12f, 52f, 52f)
++        val region = (27 until 36).flatMap { y -> (27 until 36).map { x -> y * 64 + x } }
++        fun native(canvas: Canvas) {
++            canvas.translate(12f, 12f)
++            canvas.scale(40f, 40f)
++            // Find retains per-box source-over composition, unlike a winding selection path.
++            canvas.drawRect(0f, 0f, .75f, .75f, ink)
++            canvas.drawRect(.25f, .25f, 1f, 1f, ink)
++        }
++        fun frame(usePainter: Boolean, paper: IntArray? = null) = pixels { canvas ->
++            paper?.let {
++                val backing = Bitmap.createBitmap(it, 64, 64, Bitmap.Config.ARGB_8888)
++                try { canvas.drawBitmap(backing, 0f, 0f, null) } finally { backing.recycle() }
++            }
++            canvas.clipRect(8, 9, 49, 50)
++            if (usePainter) painter.drawOverlay(canvas, owner, { area }, ::native)
++            else {
++                val saved = canvas.save()
++                try { native(canvas) } finally { canvas.restoreToCount(saved) }
++            }
++        }
++        val baseline = frame(false)
++        assertTrue("Native reference must actually exercise two overlapping Find fills",
++            Color.alpha(baseline[30 * 64 + 30]) > Color.alpha(baseline[16 * 64 + 16]))
++        painter.bind(base.copy(surfacePreset = NativeGrainPreset(0f, 1f)))
++        val textured = frame(true)
++        for (i in baseline.indices) {
++            assertEquals(Color.alpha(baseline[i]), Color.alpha(textured[i]))
++            if (Color.alpha(baseline[i]) == 0) assertEquals(baseline[i], textured[i])
++        }
++        for (pagePaper in listOf(false, true)) {
++            val paper = IntArray(4096) { i ->
++                val v = if (pagePaper) 160 + (i % 64 * 5 + i / 64 * 3) % 19 else 170
++                Color.rgb(v, v, v)
++            }
++            val flat = frame(false, paper)
++            painter.bind(base.copy(surfacePreset = NativeGrainPreset(0f, 1f)))
++            val noisy = frame(true, paper)
++            val residual = region.map { Color.blue(noisy[it]) - Color.blue(flat[it]) }
++            assertTrue(residual.toSet().size > 1)
++            for (i in baseline.indices) if (Color.alpha(baseline[i]) == 0)
++                assertEquals("Paper outside the highlight is unchanged", flat[i], noisy[i])
++            painter.bind(base.copy(surfacePreset = NativeGrainPreset(1f, 1f)))
++            assertArrayEquals(noisy, frame(true, paper))
++            painter.bind(base.copy(surfacePreset = NativeGrainPreset(1f, 0f)))
++            assertArrayEquals(flat, frame(true, paper))
++            painter.bind(base.copy(surfacePreset = null))
++            assertArrayEquals(flat, frame(true, paper))
++        }
++    }
++
++    @Test fun readerOverlayFailureRestoresCanvasAndDoesNotRetainItsCallback() = withShader { context ->
++        val owner = View(context)
++        val painter = AllDocSelectionHandlePainter().apply {
++            bind(NativeColorScheme.fallback(false).pageControls.copy(surfacePreset = NativeGrainPreset(0f, 1f)))
++        }
++        pixels { canvas ->
++            canvas.translate(.25f, .75f)
++            canvas.clipRect(3, 4, 60, 59)
++            val save = canvas.saveCount
++            val clip = Rect().also { canvas.getClipBounds(it) }
++            @Suppress("DEPRECATION") val matrix = Matrix(canvas.matrix)
++            val failure = IllegalStateException("owned isolated-layer draw failure")
++            var callbackSaveCount = 0
++            try {
++                painter.drawOverlay(canvas, owner, { RectF(8f, 8f, 56f, 56f) }) {
++                    callbackSaveCount = it.saveCount
++                    it.rotate(37f); it.scale(90f, 20f); it.clipRect(0f, 0f, .5f, .5f)
++                    throw failure
++                }
++                fail("Expected original draw failure")
++            } catch (caught: IllegalStateException) { assertSame(failure, caught) }
++            assertTrue("Failure exercised an active tile clip, layer and native transform save", callbackSaveCount >= save + 3)
++            assertEquals(save, canvas.saveCount)
++            assertEquals(clip, Rect().also { canvas.getClipBounds(it) })
++            @Suppress("DEPRECATION") val after = canvas.matrix
++            assertTrue(matrix == after)
++            var draws = 0
++            painter.drawOverlay(canvas, owner, { RectF(8f, 8f, 20f, 20f) }) {
++                draws++
++                it.drawRect(8f, 8f, 20f, 20f, Paint().apply { color = Color.GRAY })
++            }
++            assertTrue("A fresh small overlay paints exactly once after the layer exception", draws == 1)
++        }
++    }
++
++    @Test fun readerOverlayRetainsBlackWhiteBackdropTransmission() = withShader { context ->
++        val owner = View(context)
++        val painter = AllDocSelectionHandlePainter()
++        val base = NativeColorScheme.fallback(false).pageControls
++        val ink = Paint(Paint.ANTI_ALIAS_FLAG)
++        val area = RectF(8f, 8f, 56f, 56f)
++        for (color in intArrayOf(0x333f74d8, 0x553f51b5, 0x553f74d8, 0x66ffc107)) {
++            ink.color = color
++            for (overlap in listOf(false, true)) {
++                fun native(canvas: Canvas) {
++                    canvas.drawRect(8f, 8f, 48f, 48f, ink)
++                    if (overlap) canvas.drawRect(24f, 24f, 56f, 56f, ink)
++                }
++                fun frame(background: Int, enabled: Boolean) = pixels { canvas ->
++                    canvas.drawColor(background)
++                    painter.bind(base.copy(surfacePreset = NativeGrainPreset(0f, if (enabled) 1f else 0f)))
++                    painter.drawOverlay(canvas, owner, { area }, ::native)
++                }
++                val flatBlack = frame(Color.BLACK, false)
++                val flatWhite = frame(Color.WHITE, false)
++                val noisyBlack = frame(Color.BLACK, true)
++                val noisyWhite = frame(Color.WHITE, true)
++                for (roi in listOf(12..20, 28..40)) {
++                    val interior = roi.flatMap { y -> roi.map { x -> y * 64 + x } }
++                    assertTrue("Ready grain must be visible for color=$color overlap=$overlap",
++                        interior.any { noisyBlack[it] != flatBlack[it] })
++                    for (i in interior) for (shift in listOf(0, 8, 16)) {
++                        fun channel(c: Int) = c ushr shift and 255
++                        val nativeTransmission = channel(flatWhite[i]) - channel(flatBlack[i])
++                        val actualTransmission = channel(noisyWhite[i]) - channel(noisyBlack[i])
++                        // Independent backdrop subtraction removes unknown grained ink RGB.
++                        // One unit allows 8-bit source-over rounding, not extra paper masking.
++                        assertTrue("Paper contribution changed at $i channel=$shift color=$color overlap=$overlap",
++                            kotlin.math.abs(nativeTransmission - actualTransmission) <= 1)
++                    }
++                }
++            }
++        }
++    }
++
++    @Test fun readerOverlayPendingReadinessDrawsNativeOnceWithoutBoundsOrLayers() = withShader { context ->
++        val owner = object : View(context) {
++            var invalidations = 0
++            override fun invalidate() { invalidations++; super.invalidate() }
++        }
++        val shared = AllDocSelectionHandlePainter.SharedOverlayTexture()
++        var ready = false
++        var preparedOwner: View? = null
++        var textureDraws = 0
++        val painter = AllDocSelectionHandlePainter {
++            object : AllDocSelectionHandlePainter.OverlayTexture {
++                override fun prepare(owner: View, intensity: Float): Boolean {
++                    preparedOwner = owner
++                    return ready && shared.prepare(owner, intensity)
++                }
++                override fun draw(canvas: Canvas, bounds: RectF) {
++                    textureDraws++
++                    shared.draw(canvas, bounds)
++                }
++            }
++        }
++        val base = NativeColorScheme.fallback(false).pageControls
++        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x553f74d8 }
++        var nativeDraws = 0
++        var resolvedBounds = 0
++        var layers = 0
++        fun native(canvas: Canvas) {
++            nativeDraws++
++            canvas.translate(.25f, .75f)
++            canvas.clipRect(7f, 8f, 51f, 53f)
++            canvas.drawRect(8.3f, 9.2f, 49.8f, 52.4f, ink)
++        }
++        fun frame(usePainter: Boolean): IntArray {
++            val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
++            try {
++                val canvas = object : Canvas(bitmap) {
++                    override fun saveLayer(bounds: RectF?, paint: Paint?): Int {
++                        layers++
++                        return super.saveLayer(bounds, paint)
++                    }
++                }
++                canvas.drawColor(Color.WHITE)
++                if (usePainter) painter.drawOverlay(canvas, owner, {
++                    resolvedBounds++; RectF(7f, 8f, 53f, 55f)
++                }, ::native) else native(canvas)
++                return IntArray(4096).also { bitmap.getPixels(it, 0, 64, 0, 0, 64, 64) }
++            } finally { bitmap.recycle() }
++        }
++        val baseline = frame(false)
++        nativeDraws = 0
++        painter.bind(base.copy(surfacePreset = NativeGrainPreset(1f, 1f)))
++        assertArrayEquals(baseline, frame(true))
++        assertEquals(1, nativeDraws)
++        assertEquals(0, resolvedBounds)
++        assertEquals(0, layers)
++        assertEquals(0, textureDraws)
++        assertSame(owner, preparedOwner)
++        // Publish readiness only on this test adapter; no shared shader reset/global switch.
++        val invalidations = owner.invalidations
++        ready = true
++        preparedOwner!!.invalidate()
++        assertTrue(owner.invalidations > invalidations)
++        nativeDraws = 0
++        val textured = frame(true)
++        assertEquals(1, nativeDraws)
++        assertEquals(1, resolvedBounds)
++        assertEquals(1, layers)
++        assertEquals(1, textureDraws)
++        assertTrue(textured.indices.any { textured[it] != baseline[it] })
++        painter.bind(base.copy(surfacePreset = NativeGrainPreset(1f, 0f)))
++        nativeDraws = 0; resolvedBounds = 0; layers = 0; textureDraws = 0
++        assertArrayEquals(baseline, frame(true))
++        assertEquals(1, nativeDraws)
++        assertEquals(0, resolvedBounds)
++        assertEquals(0, layers)
++        assertEquals(0, textureDraws)
++    }
++
++    @Test fun readerOverlayTilesLargeInkWithoutSeamsOrUnboundedLayers() = withShader { context ->
++        val owner = View(context)
++        val painter = AllDocSelectionHandlePainter()
++        val noisy = NativeColorScheme.fallback(false).pageControls.copy(surfacePreset = NativeGrainPreset(0f, 1f))
++        val reference = NativeForegroundGrain().apply { bind(noisy) }
++        val ink = Paint().apply { color = 0x553f74d8 }
++        val area = RectF(-8f, -8f, 648f, 392f)
++        var layers = 0
++        var callbacks = 0
++        fun frame(tiled: Boolean, background: Int): IntArray {
++            val bitmap = Bitmap.createBitmap(640, 384, Bitmap.Config.ARGB_8888)
++            try {
++                val canvas = object : Canvas(bitmap) {
++                    override fun saveLayer(bounds: RectF?, paint: Paint?): Int {
++                        if (tiled) {
++                            val mapped = RectF(checkNotNull(bounds))
++                            @Suppress("DEPRECATION") val parent = matrix
++                            parent.mapRect(mapped)
++                            val w = kotlin.math.ceil(mapped.right) - kotlin.math.floor(mapped.left)
++                            val h = kotlin.math.ceil(mapped.bottom) - kotlin.math.floor(mapped.top)
++                            assertTrue(w <= 256f && h <= 256f && w * h <= 65_536f)
++                            layers++
++                        }
++                        return super.saveLayer(bounds, paint)
++                    }
++                }
++                canvas.drawColor(background)
++                // Tile boundaries must also work at a fractional parent/View origin.
++                canvas.translate(.25f, .75f)
++                if (tiled) painter.drawOverlay(canvas, owner, { area }) {
++                    callbacks++
++                    it.drawRect(-8f, -8f, 648f, 392f, ink)
++                } else reference.drawFilledRectArtwork(canvas, owner, -8f, -8f, 648f, 392f, ink)
++                return IntArray(640 * 384).also { bitmap.getPixels(it, 0, 640, 0, 0, 640, 384) }
++            } finally { bitmap.recycle() }
++        }
++        painter.bind(noisy)
++        for (paper in listOf(Color.TRANSPARENT, Color.BLACK, Color.WHITE)) {
++            layers = 0; callbacks = 0
++            assertArrayEquals("Bounded tiles retain phase and source-over, including seams", frame(false, paper), frame(true, paper))
++            assertTrue("Multiple layers with finite replay work", layers > 1 && layers <= 512)
++            assertEquals(layers, callbacks)
++        }
++    }
++
++    @Test fun readerOverlayExclusiveCoresRetainStrongTextureAtFractionalSeams() = withShader { context ->
++        val owner = View(context)
++        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x553f74d8 }
++        // Deterministic high-contrast sample: a 1/4-coverage error cannot hide in seed quantization.
++        val texture = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            color = 0x80ffffff.toInt()
++            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
++        }
++        val painter = AllDocSelectionHandlePainter {
++            object : AllDocSelectionHandlePainter.OverlayTexture {
++                override fun prepare(owner: View, intensity: Float) = true
++                override fun draw(canvas: Canvas, bounds: RectF) { canvas.drawRect(bounds, texture) }
++            }
++        }.apply { bind(NativeColorScheme.fallback(false).pageControls.copy(surfacePreset = NativeGrainPreset(0f, 1f))) }
++        val inkBounds = RectF(-100f, -100f, 6000f, 1000f)
++        for ((sx, sy) in listOf(1f to 1f, .125f to 1f, 2f to .5f)) {
++            var layers = 0
++            var callbacks = 0
++            fun frame(tiled: Boolean, paper: Int, grain: Boolean = true): IntArray {
++                val bitmap = Bitmap.createBitmap(640, 384, Bitmap.Config.ARGB_8888)
++                try {
++                    val canvas = object : Canvas(bitmap) {
++                        override fun saveLayer(bounds: RectF?, paint: Paint?): Int {
++                            if (tiled) {
++                                val mapped = RectF(checkNotNull(bounds))
++                                @Suppress("DEPRECATION") val parent = matrix
++                                parent.mapRect(mapped)
++                                val w = kotlin.math.ceil(mapped.right) - kotlin.math.floor(mapped.left)
++                                val h = kotlin.math.ceil(mapped.bottom) - kotlin.math.floor(mapped.top)
++                                assertTrue("Requested layer's sampled pixel footprint", w <= 256f && h <= 256f && w * h <= 65_536f)
++                                layers++
++                            }
++                            return super.saveLayer(bounds, paint)
++                        }
++                    }
++                    canvas.drawColor(paper)
++                    canvas.translate(.25f, .75f)
++                    canvas.scale(sx, sy)
++                    if (tiled) painter.drawOverlay(canvas, owner, { inkBounds }) {
++                        callbacks++; it.drawRect(inkBounds, ink)
++                    } else {
++                        // Independent untiled reference: one original ink layer, padded texture
++                        // beyond the full bitmap clip, one final source-over onto the paper.
++                        val layer = canvas.saveLayer(null, null)
++                        try {
++                            canvas.drawRect(inkBounds, ink)
++                            if (grain) canvas.drawRect(inkBounds, texture)
++                        } finally { canvas.restoreToCount(layer) }
++                    }
++                    return IntArray(640 * 384).also { bitmap.getPixels(it, 0, 640, 0, 0, 640, 384) }
++                } finally { bitmap.recycle() }
++            }
++            for (paper in listOf(Color.TRANSPARENT, Color.BLACK, Color.WHITE)) {
++                layers = 0; callbacks = 0
++                val expected = frame(false, paper)
++                val flat = frame(false, paper, false)
++                val actual = frame(true, paper)
++                // Includes the old 256.25 seam and neighbors; signal is required, not assumed.
++                for (x in listOf(247, 248, 255, 256, 257, 495, 496, 511, 512)) {
++                    val i = 150 * 640 + x
++                    assertTrue("Strong probe at $x scale=$sx/$sy",
++                        kotlin.math.abs(Color.red(expected[i]) - Color.red(flat[i])) >= 8)
++                }
++                assertArrayEquals("No tile attenuation or extra alpha at $sx/$sy", expected, actual)
++                assertTrue(layers > 1 && layers <= 512)
++                assertEquals(layers, callbacks)
++            }
++        }
++    }
++
++    @Test fun readerOverlayDownscaledOuterEdgeRetainsNativeAaAndPaperTransmission() = withShader { context ->
++        val owner = View(context)
++        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x553f74d8 }
++        val texture = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            color = 0x80ffffff.toInt()
++            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
++        }
++        val painter = AllDocSelectionHandlePainter {
++            object : AllDocSelectionHandlePainter.OverlayTexture {
++                override fun prepare(owner: View, intensity: Float) = true
++                override fun draw(canvas: Canvas, bounds: RectF) { canvas.drawRect(bounds, texture) }
++            }
++        }
++        val base = NativeColorScheme.fallback(false).pageControls
++        val bounds = RectF(0f, 3f, 16f, 28f)
++        fun frame(mode: Int, paper: Int): IntArray {
++            val bitmap = Bitmap.createBitmap(16, 32, Bitmap.Config.ARGB_8888)
++            try {
++                val canvas = Canvas(bitmap)
++                canvas.drawColor(paper)
++                canvas.clipRect(0, 2, 4, 30) // narrow independent device crop before the parent transform
++                canvas.translate(.75f, .25f)
++                canvas.scale(.125f, 1f)
++                if (mode == 0) canvas.drawRect(bounds, ink)
++                else {
++                    painter.bind(base.copy(surfacePreset = NativeGrainPreset(1f, if (mode == 1) 0f else 1f)))
++                    painter.drawOverlay(canvas, owner, { bounds }) { it.drawRect(bounds, ink) }
++                }
++                return IntArray(16 * 32).also { bitmap.getPixels(it, 0, 16, 0, 0, 16, 32) }
++            } finally { bitmap.recycle() }
++        }
++        val native = frame(0, Color.TRANSPARENT)
++        assertTrue("Fixture exposes the quarter-pixel native edge in device column zero", Color.alpha(native[10 * 16]) > 0)
++        assertArrayEquals(native, frame(1, Color.TRANSPARENT))
++        val textured = frame(2, Color.TRANSPARENT)
++        for (i in native.indices) {
++            assertEquals("Native coverage including outer AA/crop at $i", Color.alpha(native[i]), Color.alpha(textured[i]))
++            if (Color.alpha(native[i]) == 0) assertEquals(native[i], textured[i])
++        }
++        val black = frame(2, Color.BLACK)
++        val white = frame(2, Color.WHITE)
++        val nativeBlack = frame(0, Color.BLACK)
++        val nativeWhite = frame(0, Color.WHITE)
++        assertTrue((4..25).any { black[it * 16] != nativeBlack[it * 16] })
++        for (i in native.indices) for (shift in listOf(0, 8, 16)) {
++            fun channel(color: Int) = color ushr shift and 255
++            val expected = channel(nativeWhite[i]) - channel(nativeBlack[i])
++            val actual = channel(white[i]) - channel(black[i])
++            assertTrue("AA-edge paper transmission at $i", kotlin.math.abs(actual - expected) <= 1)
++        }
++    }
++
++    @Test fun readerOverlayUnsupportedParentTransformUsesOneDirectDraw() = withShader { context ->
++        val owner = View(context)
++        val painter = AllDocSelectionHandlePainter().apply {
++            bind(NativeColorScheme.fallback(false).pageControls.copy(surfacePreset = NativeGrainPreset(0f, 1f)))
++        }
++        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x553f74d8 }
++        val transforms: List<(Canvas) -> Unit> = listOf(
++            { it.rotate(13f, 32f, 32f) }, { it.skew(.125f, 0f) },
++            { it.scale(.001f, 1f) }, { it.scale(65f, 1f) }, { it.scale(-1f, 1f) })
++        for (transform in transforms) {
++            var boundsCalls = 0
++            var draws = 0
++            var layers = 0
++            fun frame(painted: Boolean): IntArray {
++                val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
++                try {
++                    val canvas = object : Canvas(bitmap) {
++                        override fun saveLayer(bounds: RectF?, paint: Paint?): Int {
++                            layers++; return super.saveLayer(bounds, paint)
++                        }
++                    }
++                    transform(canvas)
++                    if (painted) painter.drawOverlay(canvas, owner, {
++                        boundsCalls++; RectF(0f, 0f, 48f, 48f)
++                    }) { draws++; it.drawRect(0f, 0f, 48f, 48f, ink) }
++                    else canvas.drawRect(0f, 0f, 48f, 48f, ink)
++                    return IntArray(4096).also { bitmap.getPixels(it, 0, 64, 0, 0, 64, 64) }
++                } finally { bitmap.recycle() }
++            }
++            assertArrayEquals(frame(false), frame(true))
++            assertEquals(1, draws)
++            assertEquals(0, boundsCalls)
++            assertEquals(0, layers)
 +        }
 +    }
 +
@@ -2009,19 +2510,35 @@ index 0000000000000000000000000000000000000000..e51127474b699cd39b891c0b7f80dac8
 +        }
 +}
 diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
-index fe31cf78ec27bddb4b77a8251587da86313d4ce9..10b1ca9992fec5997dee9a0315e72c723e37e99d 100644
+index fe31cf78ec27bddb4b77a8251587da86313d4ce9..9a1c2537969daff0bb449a8b4aad33afebb24cda 100644
 --- a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
 +++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
-@@ -3,8 +3,6 @@ package smallthingz.ui.alldoc
+@@ -3,59 +3,226 @@
  import android.graphics.Canvas
  import android.graphics.Color
  import android.graphics.Paint
--import android.graphics.PorterDuff
--import android.graphics.PorterDuffXfermode
++import android.graphics.Matrix
+ import android.graphics.PorterDuff
+ import android.graphics.PorterDuffXfermode
++import android.graphics.Rect
  import android.graphics.RectF
  import android.graphics.drawable.Drawable
  import android.view.View
-@@ -20,42 +18,40 @@ class AllDocSelectionHandlePainter {
+ import smallthingz.ui.components.NativeForegroundGrain
+ import smallthingz.ui.controls.ControlPalette
++import smallthingz.ui.graphics.ViewGrain
++import smallthingz.ui.graphics.bindGrainLayer
+ import smallthingz.ui.controls.textSurfaceForeground
+ import smallthingz.ui.controls.textSurfaceRange
+ 
+ /** App-owned selection artwork, with one painter per drawing View.
+  * Document pixels, endpoint placement and hit targets stay with the reader.
+  */
+-class AllDocSelectionHandlePainter {
++class AllDocSelectionHandlePainter internal constructor(
++    private val overlayTextureFactory: () -> OverlayTexture
++) {
++    constructor() : this({ SharedOverlayTexture() })
      private val grain = NativeForegroundGrain()
      private val bounds = RectF()
      private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -2031,6 +2548,10 @@ index fe31cf78ec27bddb4b77a8251587da86313d4ce9..10b1ca9992fec5997dee9a0315e72c72
      private var palette: ControlPalette? = null
      private var colorOwner: View? = null
 -    private var noisy = false
++    private var overlayOwner: View? = null
++    private var overlayTexture: OverlayTexture? = null
++    private var overlayBounds: OverlayBounds? = null
++    private var drawingOverlay = false
  
      fun bind(value: ControlPalette) {
          val previous = palette
@@ -2040,8 +2561,8 @@ index fe31cf78ec27bddb4b77a8251587da86313d4ce9..10b1ca9992fec5997dee9a0315e72c72
          if (previous != null && (previous.accent != value.accent || previous.content != value.content)) {
              colorOwner?.invalidate()
          }
-     }
- 
+-    }
+-
 -    /** Preserve the platform drawable's exact alpha silhouette, including transparent corners. */
 -    fun drawArtwork(canvas: Canvas, owner: View, artwork: Drawable) {
 -        bounds.set(artwork.bounds)
@@ -2055,6 +2576,11 @@ index fe31cf78ec27bddb4b77a8251587da86313d4ce9..10b1ca9992fec5997dee9a0315e72c72
 -        // quantize an antialiased edge differently, so use it only for the bounded grain overlay.
 -        artwork.draw(canvas)
 -        val ink = canvas.saveLayer(bounds, overlay)
++        if (previous?.surfacePreset?.foregroundGrain != value.surfacePreset?.foregroundGrain) {
++            overlayOwner?.invalidate()
++        }
++    }
++
 +    /** Preserve the platform drawable's alpha using the shared handle-artwork recipe. */
 +    fun drawArtwork(canvas: Canvas, owner: View, artwork: Drawable) =
 +        grain.drawHandleArtwork(canvas, owner, artwork)
@@ -2082,6 +2608,161 @@ index fe31cf78ec27bddb4b77a8251587da86313d4ce9..10b1ca9992fec5997dee9a0315e72c72
 +        rangeStroke.color = selectionColor
 +        rangeStroke.strokeWidth = 2f * density
 +        grain.drawRoundOutlineArtwork(canvas, owner, bounds, 0f, rangeStroke)
++    }
++
++    /**
++     * Enter in View coordinates, before document transforms. [inkBounds] is lazy:
++     * flat/pending frames draw native ink once without resolving bounds or a layer.
++     * The pure [draw] callback may be replayed for disjoint ready-grain tiles; it
++     * must paint only overlay ink, never document content or perform UI actions.
++     */
++    fun drawOverlay(canvas: Canvas, owner: View, inkBounds: () -> RectF, draw: (Canvas) -> Unit) {
++        check(!drawingOverlay) { "Overlay painter is not reentrant" }
++        drawingOverlay = true
++        overlayOwner = owner
++        try {
++            val intensity = palette?.surfacePreset?.foregroundGrain ?: 0f
++            if (intensity == 0f) {
++                drawOverlayInk(canvas, draw)
++                return
++            }
++            val texture = overlayTexture ?: overlayTextureFactory().also { overlayTexture = it }
++            // The production adapter retains the shared readiness observer/invalidation.
++            if (!texture.prepare(owner, intensity)) {
++                drawOverlayInk(canvas, draw)
++                return
++            }
++            val scratch = overlayBounds ?: OverlayBounds().also { overlayBounds = it }
++            // Canvas matrix is sampled only on the ready path. Unsupported sampled parent
++            // transforms retain native ink; document transforms belong inside draw().
++            if (!scratch.readTransform(canvas)) {
++                drawOverlayInk(canvas, draw)
++                return
++            }
++            scratch.visible.set(inkBounds())
++            val area = scratch.visible
++            if (!area.left.isFinite() || !area.top.isFinite() || !area.right.isFinite() ||
++                !area.bottom.isFinite() || area.isEmpty || !canvas.getClipBounds(scratch.clip)) {
++                drawOverlayInk(canvas, draw)
++                return
++            }
++            scratch.matrix.mapRect(area)
++            // Two pixels in the sampled Canvas mapping, not two View units. This keeps
++            // fractional native AA coverage when an admitted parent downscales the View.
++            area.inset(-2f, -2f)
++            scratch.mappedClip.set(scratch.clip)
++            scratch.matrix.mapRect(scratch.mappedClip)
++            if (!area.intersect(scratch.mappedClip) ||
++                !area.left.isFinite() || !area.top.isFinite() || !area.right.isFinite() ||
++                !area.bottom.isFinite() || kotlin.math.abs(area.left) > 65_536f ||
++                kotlin.math.abs(area.top) > 65_536f || kotlin.math.abs(area.right) > 65_536f ||
++                kotlin.math.abs(area.bottom) > 65_536f) {
++                drawOverlayInk(canvas, draw)
++                return
++            }
++            val left = kotlin.math.floor(area.left).toInt()
++            val top = kotlin.math.floor(area.top).toInt()
++            val right = kotlin.math.ceil(area.right).toInt()
++            val bottom = kotlin.math.ceil(area.bottom).toInt()
++            val width = right.toLong() - left
++            val height = bottom.toLong() - top
++            val columns = (width + 247L) / 248L
++            val rows = (height + 247L) / 248L
++            // Bound both the sampled footprint and full-callback replay count. Oversized
++            // or degenerate mappings preserve native pixels without allocating a layer.
++            if (width <= 0L || height <= 0L || width * height > 16_777_216L || columns * rows > 512L) {
++                drawOverlayInk(canvas, draw)
++                return
++            }
++            var y = top
++            while (y < bottom) {
++                val endY = minOf(y + 248, bottom)
++                var x = left
++                while (x < right) {
++                    val endX = minOf(x + 248, right)
++                    scratch.toView(scratch.core, x, y, endX, endY)
++                    scratch.toView(scratch.raster, x - 2, y - 2, endX + 2, endY + 2)
++                    val clip = canvas.save()
++                    try {
++                        // Only the exclusive pixel-aligned core owns output. Padded raster
++                        // and grain bounds never enlarge that final clip or overlap its peer.
++                        if (canvas.clipRect(scratch.core)) {
++                            val layer = canvas.saveLayer(scratch.raster, null)
++                            try {
++                                drawOverlayInk(canvas, draw)
++                                // The AA grain rectangle extends beyond all owned pixels.
++                                // SRC_ATOP stays inside isolated ink; restore is source-over.
++                                texture.draw(canvas, scratch.raster)
++                            } finally { canvas.restoreToCount(layer) }
++                        }
++                    } finally { canvas.restoreToCount(clip) }
++                    x = endX
++                }
++                y = endY
++            }
++        } finally { drawingOverlay = false }
++    }
++
++    private fun drawOverlayInk(canvas: Canvas, draw: (Canvas) -> Unit) {
++        val saved = canvas.save()
++        try { draw(canvas) } finally { canvas.restoreToCount(saved) }
++    }
++
++    private class OverlayBounds {
++        val visible = RectF()
++        val mappedClip = RectF()
++        val core = RectF()
++        val raster = RectF()
++        val clip = Rect()
++        val matrix = Matrix()
++        private val values = FloatArray(9)
++        private var scaleX = 1.0
++        private var scaleY = 1.0
++        private var translateX = 0.0
++        private var translateY = 0.0
++
++        @Suppress("DEPRECATION")
++        fun readTransform(canvas: Canvas): Boolean {
++            canvas.getMatrix(matrix)
++            matrix.getValues(values)
++            if (!values.all { it.isFinite() } || values[Matrix.MSKEW_X] != 0f ||
++                values[Matrix.MSKEW_Y] != 0f || values[Matrix.MPERSP_0] != 0f ||
++                values[Matrix.MPERSP_1] != 0f || values[Matrix.MPERSP_2] != 1f ||
++                values[Matrix.MSCALE_X] !in (1f / 64f)..64f ||
++                values[Matrix.MSCALE_Y] !in (1f / 64f)..64f ||
++                kotlin.math.abs(values[Matrix.MTRANS_X]) > 65_536f ||
++                kotlin.math.abs(values[Matrix.MTRANS_Y]) > 65_536f) return false
++            scaleX = values[Matrix.MSCALE_X].toDouble()
++            scaleY = values[Matrix.MSCALE_Y].toDouble()
++            translateX = values[Matrix.MTRANS_X].toDouble()
++            translateY = values[Matrix.MTRANS_Y].toDouble()
++            return true
++        }
++
++        fun toView(out: RectF, left: Int, top: Int, right: Int, bottom: Int) {
++            out.set(((left - translateX) / scaleX).toFloat(), ((top - translateY) / scaleY).toFloat(),
++                ((right - translateX) / scaleX).toFloat(), ((bottom - translateY) / scaleY).toFloat())
++        }
++    }
++
++    /** Instance-local readiness seam; tests never mutate shared/global shader state. */
++    internal interface OverlayTexture {
++        fun prepare(owner: View, intensity: Float): Boolean
++        fun draw(canvas: Canvas, bounds: RectF)
++    }
++
++    internal class SharedOverlayTexture : OverlayTexture {
++        private var owner: View? = null
++        private var layer: ViewGrain? = null
++        private val mask = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
++        override fun prepare(owner: View, intensity: Float): Boolean {
++            if (this.owner !== owner) { this.owner = owner; layer = null }
++            layer = owner.bindGrainLayer(layer, intensity)
++            return layer?.prepareGrain() == true
++        }
++        override fun draw(canvas: Canvas, bounds: RectF) {
++            layer?.draw(canvas, bounds.left, bounds.top, bounds.right, bounds.bottom, blend = mask)
++        }
      }
  
      /** Worksheet rings use app ink and the same shared grain, independently of page paper. */

@@ -6,6 +6,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.PointF
@@ -69,6 +70,7 @@ import smallthingz.ui.components.NativeSurfaceStyle
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.alldoc.AllDocAppearance
+import smallthingz.ui.alldoc.AllDocSelectionHandlePainter
 import smallthingz.ui.alldoc.AllDocFlingCarry
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -3203,6 +3205,10 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         private var fitMoveDocument = Long.MIN_VALUE
         private var fitMoveRevision = Long.MIN_VALUE
         private var fitMoveGeneration = 0
+        private var highlightPainter: AllDocSelectionHandlePainter? = null
+        private var highlightBounds: RectF? = null
+        private var highlightPathBounds: RectF? = null
+        private var highlightTransform: Matrix? = null
         private var handles = ReaderSelectionGrips(context).apply { bind(pageControlPalette) }
         private var handleDensity = resources.displayMetrics.densityDpi
         private var handleUiMode = resources.configuration.uiMode
@@ -3458,6 +3464,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             ViewCompat.setStateDescription(this, base + suffix)
         }
         fun applyControlPalette() {
+            highlightPainter?.bind(pageControlPalette)
             handles.bind(pageControlPalette)
             val value = state
             val retryEnabled = !disposed && value != null && value.active &&
@@ -3813,16 +3820,53 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                 canvas.drawRect(left, top, max(left, source.right - line / 2f),
                     max(top, source.bottom - line / 2f), edge)
             }
-            currentHighlight(value)?.takeIf { it.page == index }?.boxes?.forEach { box ->
-                fill.color = 0x66ffc107
-                canvas.drawRect(box.left, box.top * geometry.fullHeight,
-                    box.right, box.bottom * geometry.fullHeight, fill)
-            }
+            val highlight = currentHighlight(value)?.takeIf { it.page == index }
             val currentSelection = selection?.takeUnless { it.usesChangedGeometry(::staleSelectionPage) }
-            currentSelection?.draw(canvas, index, geometry.fullHeight, fill,
-                renderedLabels = rendered.renderedLabels != null)
-            canvas.restore()
-            currentSelection?.rangeOn(index)?.let { selected ->
+            val selectedRange = currentSelection?.rangeOn(index)
+            canvas.restore() // return from drawBase's document transform to this View
+            if (highlight?.boxes?.isNotEmpty() == true || selectedRange != null) {
+                val painter = highlightPainter ?: AllDocSelectionHandlePainter().also {
+                    it.bind(pageControlPalette)
+                    highlightPainter = it
+                }
+                painter.drawOverlay(canvas, this, inkBounds = {
+                    // No bounds/matrix scratch is allocated or evaluated on flat/pending frames.
+                    val bounds = highlightBounds ?: RectF().also { highlightBounds = it }
+                    val pathBounds = highlightPathBounds ?: RectF().also { highlightPathBounds = it }
+                    val transform = highlightTransform ?: Matrix().also { highlightTransform = it }
+                    bounds.setEmpty()
+                    highlight?.boxes?.forEach { box ->
+                        bounds.union(box.left, box.top * geometry.fullHeight,
+                            box.right, box.bottom * geometry.fullHeight)
+                    }
+                    selectedRange?.highlightPath?.let { path ->
+                        path.computeBounds(pathBounds, true)
+                        pathBounds.top *= geometry.fullHeight
+                        pathBounds.bottom *= geometry.fullHeight
+                        bounds.union(pathBounds)
+                    }
+                    transform.setTranslate(geometry.centerX, geometry.centerY)
+                    transform.preRotate(pose.rotation * 90f)
+                    transform.preScale(geometry.scale, geometry.scale)
+                    transform.preTranslate(-source.centerX(), -source.centerY())
+                    transform.mapRect(bounds)
+                    bounds
+                }) { overlay ->
+                    overlay.translate(geometry.centerX, geometry.centerY)
+                    overlay.rotate(pose.rotation * 90f)
+                    overlay.scale(geometry.scale, geometry.scale)
+                    overlay.translate(-source.centerX(), -source.centerY())
+                    overlay.clipRect(source)
+                    highlight?.boxes?.forEach { box ->
+                        fill.color = 0x66ffc107
+                        overlay.drawRect(box.left, box.top * geometry.fullHeight,
+                            box.right, box.bottom * geometry.fullHeight, fill)
+                    }
+                    currentSelection?.draw(overlay, index, geometry.fullHeight, fill,
+                        renderedLabels = rendered.renderedLabels != null)
+                }
+            }
+            selectedRange?.let { selected ->
                 updateHandles(selected, geometry)
                 handles.draw(canvas, this)
             }

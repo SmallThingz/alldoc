@@ -1011,6 +1011,15 @@ class ReaderModel internal constructor(application: Application, private val sup
         val order: List<Int>, val visible: List<Int>, val recency: List<Int>,
         val details: Map<Int, PageRegion>, val images: WeakReference<Map<Int, ReaderPageImage>>)
     private var rejectedPdfPrefetch: RejectedPdfPrefetch? = null
+    // A rejected first base owns only scalar admission evidence, never its recycled pixels.
+    private class CapacityRejectedBase(val owner: WeakReference<Lease>, val appearance: ThemeSettings,
+        val budget: Long, val width: Int, val aspect: Float, val zoom: Float, val rotation: Int,
+        val bytes: Long, var checkedRevision: Long)
+    private val capacityRejectedBases = HashMap<Int, CapacityRejectedBase>()
+    private val capacityRecoverySpent = HashSet<Int>()
+    private var capacityRecoveryDocument = -1L
+    private var capacityRecoveryGeneration = -1L
+    private var pageCapacityRevision = 0L
     private var failedBasePages by mutableStateOf<Set<Int>>(emptySet())
     private var failedDetails by mutableStateOf<Map<Int, PageRegion>>(emptyMap())
     val failedPages get() = if (failedDetails.isEmpty()) failedBasePages else failedBasePages + failedDetails.keys
@@ -3295,6 +3304,7 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     fun retryPage(index: Int, identity: Long = documentId) {
         if (identity != documentId || index !in failedPages) return
+        capacityRejectedBases.remove(index) // Explicit Retry does not replenish automatic credit.
         if (rejectedPdfPrefetch?.index == index) rejectedPdfPrefetch = null
         val retained = pageImages[index]
         if (index in failedBasePages && retained?.pdfAuthoredSource != null) {
@@ -3387,6 +3397,13 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     private fun replacePageImages(retained: Map<Int, ReaderPageImage>) {
+        resetCapacityRecoveryScope()
+        if (capacityRejectedBases.isNotEmpty()) {
+            val before = chargedPageBytes(pageImages)
+            val after = chargedPageBytes(retained)
+            if (before != null && after != null && after < before) pageCapacityRevision++
+            capacityRejectedBases.keys.removeAll(retained.keys)
+        }
         val changed = (pageImages.keys + retained.keys).filter { index ->
             val old = publishedSlideBase(index)
             val next = retained[index]?.wordBase?.takeIf { it.full.stamp.format == OfficeReaderFormat.PPTX }
@@ -3403,6 +3420,75 @@ class ReaderModel internal constructor(application: Application, private val sup
     }
 
     private fun missingVisiblePage(index: Int) = index !in pageImages && index !in failedBasePages
+
+    private fun resetCapacityRecoveryScope() {
+        if (capacityRecoveryDocument == documentId && capacityRecoveryGeneration == renderGeneration) return
+        capacityRecoveryDocument = documentId
+        capacityRecoveryGeneration = renderGeneration
+        capacityRejectedBases.clear()
+        capacityRecoverySpent.clear()
+        pageCapacityRevision = 0L
+    }
+
+    private fun chargedPageBytes(images: Map<Int, ReaderPageImage>): Long? {
+        var total = 0L
+        for (image in images.values) {
+            if (image.bitmap.isRecycled) return null
+            val context = image.themeContext?.byteCount ?: 0L
+            if (image.retainedBytes < 0L || context < 0L || image.retainedBytes > Long.MAX_VALUE - context) return null
+            val bytes = image.retainedBytes + context
+            if (total > Long.MAX_VALUE - bytes) return null
+            total += bytes
+        }
+        return total
+    }
+
+    private fun rememberCapacityRejection(index: Int, candidate: ReaderPageImage, owner: Lease,
+        appearance: ThemeSettings, budget: Long, pose: ViewportState) {
+        resetCapacityRecoveryScope()
+        capacityRejectedBases.remove(index)
+        if (index in capacityRecoverySpent || index in pageImages || index != page && index !in visiblePages ||
+            current !== owner || appearance != effectiveSettings || hideMargins || candidate.crop != null ||
+            pose.zoom != viewport.zoom || pose.rotation != viewport.rotation || budget != pageBudget()) return
+        val aspect = pageAspects[index] ?: return
+        if (candidate.renderWidth != renderWidth(aspect, budget)) return
+        val bytes = chargedPageBytes(mapOf(index to candidate)) ?: return
+        val resident = chargedPageBytes(pageImages) ?: return
+        // No oversized-first-image exception and no speculative pruning in this sufficient-fit proof.
+        if (bytes <= 0L || bytes > pageCacheBudget || resident <= pageCacheBudget - bytes) return
+        capacityRejectedBases[index] = CapacityRejectedBase(WeakReference(owner), appearance, budget,
+            candidate.renderWidth, aspect, pose.zoom, pose.rotation, bytes, pageCapacityRevision)
+    }
+
+    private fun admitCapacityRecovery(order: List<Int>) {
+        resetCapacityRecoveryScope()
+        if (capacityRejectedBases.isEmpty() || !foreground || !readerVisible || sheetMode || textMode ||
+            exportBlocksReading || info?.continuous == true || renderWidth == 0) return
+        var resident: Long? = null
+        for (index in order) {
+            val rejected = capacityRejectedBases[index] ?: continue
+            if (index in capacityRecoverySpent || index in pageImages || index !in failedBasePages ||
+                rejected.owner.get() !== current || rejected.appearance != effectiveSettings || hideMargins ||
+                rejected.budget != pageBudget() || rejected.aspect != pageAspects[index] ||
+                rejected.width != renderWidth(rejected.aspect, rejected.budget) ||
+                rejected.zoom != viewport.zoom || rejected.rotation != viewport.rotation) {
+                capacityRejectedBases.remove(index)
+                continue
+            }
+            if (index != page && index !in visiblePages || rejected.checkedRevision == pageCapacityRevision) continue
+            val motion = zoomAnimationStart
+            if (motion != null && (motion.zoom != viewport.zoom || motion.rotation != viewport.rotation)) continue
+            rejected.checkedRevision = pageCapacityRevision
+            val bytes = resident ?: chargedPageBytes(pageImages)?.also { resident = it } ?: return
+            if (bytes > pageCacheBudget - rejected.bytes) continue
+            // Consume before notifying observers. Capacity oscillation or a second rejection cannot rearm it.
+            capacityRecoverySpent.add(index)
+            capacityRejectedBases.remove(index)
+            attemptedPages.remove(index)
+            failedBasePages = failedBasePages - index
+            return
+        }
+    }
 
     private fun repeatsRejectedPdfPrefetch(index: Int, order: List<Int>, budget: Long): Boolean {
         val rejected = rejectedPdfPrefetch ?: return false
@@ -3500,7 +3586,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         }
         if (sheetMode) { pageLoading = false; startSheetRender(); return }
         if (sheetResident || sheetRendering.running) pauseSheets()
-        val order = pageOrder()
+        var order = pageOrder()
         if (foreground && readerVisible) {
             if (pageImages.isEmpty()) {
                 pageRetentionDecision = null
@@ -3508,6 +3594,14 @@ class ReaderModel internal constructor(application: Application, private val sup
             } else {
                 retainCurrentPageImages(order)
             }
+        }
+        if (!rendering.running) {
+            val identity = documentId
+            val generation = renderGeneration
+            val owner = current
+            admitCapacityRecovery(order)
+            if (identity != documentId || generation != renderGeneration || owner !== current) return
+            order = pageOrder()
         }
         syncPage()
         // A viewport change can leave only adjacent prefetch running.
@@ -3568,6 +3662,9 @@ class ReaderModel internal constructor(application: Application, private val sup
                 signal.throwIfCanceled()
                 var prefetchExhausted = false
                 while (version == documentId && generation == renderGeneration && foreground && readerVisible && !textMode && !exportBlocksReading) {
+                    if (!prefetchExhausted) admitCapacityRecovery(pageOrder())
+                    signal.throwIfCanceled()
+                    if (version != documentId || generation != renderGeneration || current !== owner) break
                     val wanted = pageOrder()
                     val budget = pageBudget()
                     val next = nextPage(wanted, budget)
@@ -3612,6 +3709,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                     }
                     val index = next?.takeUnless { prefetchExhausted } ?: break
                     val motionBase = zoomAnimationStart != null
+                    capacityRejectedBases.remove(index)
                     attemptedPages.add(index)
                     renderWork = RenderWork(index, signal)
                     var result: Bitmap? = null
@@ -3850,9 +3948,12 @@ class ReaderModel internal constructor(application: Application, private val sup
                                         publicationOrder.filter { it == page || it in visiblePages },
                                         pageImageRecency, detailRequests, WeakReference(pageImages))
                                 }
-                                // Admission backoff must not leave a blank visible page looking busy.
-                                // Keep the attempt guard; the existing per-page Retry owns another try.
+                                // Only a successful first raster rejected for bytes may recover once after
+                                // published capacity becomes sufficient. All other failures keep explicit Retry.
                                 if (index !in pageImages && (index == page || index in visiblePages)) {
+                                    if (index !in retained && previousImage == null && !rasterResampled)
+                                        rememberCapacityRejection(index, candidates.getValue(index), owner,
+                                            appearance, budget, pose)
                                     failedBasePages = failedBasePages + index
                                     syncPage()
                                 }
@@ -3880,6 +3981,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                     } catch (_: OutOfMemoryError) {
                         if (!signal.isCanceled && version == documentId && generation == renderGeneration &&
                             current === owner && index in pageOrder()) {
+                            capacityRejectedBases.remove(index)
                             failedBasePages = failedBasePages + index
                             if (index == page && index !in pageImages) error = "Not enough memory."
                             syncPage()
@@ -3902,6 +4004,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                         if (signal.isCanceled || version != documentId || generation != renderGeneration ||
                             current !== owner || !foreground || !readerVisible || textMode ||
                             exportBlocksReading) break
+                        capacityRejectedBases.remove(index)
                         if (zoomAnimationStart != null && !missingPageDuringStableMotion(index)) {
                             // Reconsider this suppressed failure once the zoom settles. A fit-motion
                             // first raster uses ordinary failure/Retry ownership instead of retry churn.

@@ -285,6 +285,240 @@ class ReaderMarkdownRenderedSearchWindowTest {
         }
     }
 
+    /** Projected display offsets must map back to the authored cell, not padding or isolates. */
+    @SdkSuppress(minSdkVersion = 29)
+    @Test(timeout = 60_000)
+    fun foundTableCellSurvivesTouchPanAndCopiesCanonicalRange() {
+        checkFixtureAdmission()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val nonce = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocEvidenceNonce"))
+        require(nonce.matches(Regex("[0-9a-f]{32}")))
+        val output = File(instrumentation.targetContext.cacheDir, "markdown-rendered-table-$nonce")
+        check(output.mkdir()) { "Fresh evidence namespace required" }
+        val captures = JSONArray()
+        val report = JSONObject().put("schema", 1).put("nonce", nonce)
+            .put("selector", "app.smallthingz.alldoc.ui.ReaderMarkdownRenderedSearchWindowTest#foundTableCellSurvivesTouchPanAndCopiesCanonicalRange")
+            .put("status", "incomplete_or_failed").put("captures", captures)
+            .put("expectedCopy", EXPECTED).put("expectedCanonicalText", TABLE_PLAIN)
+            .put("expectedSourceStart", TABLE_CELL_START).put("expectedSourceEnd", TABLE_CELL_START + EXPECTED.length)
+            .put("inputScope", "Find action/setText; owned-tree table MotionEvent pan; node display-range selection and Copy")
+            .put("zoomReopenPhysicalKeyboardOrPerformanceQualified", false)
+        val deadline = SystemClock.uptimeMillis() + 40_000
+        var failure: Throwable? = null
+        try {
+            ReaderPersistenceTest().Fixture().use { fixture ->
+                val source = File(fixture.context.root, "rendered-table.md").apply { writeText(TABLE_SOURCE) }
+                val original = source.readBytes()
+                val sourceHash = sha(original)
+                report.put("sourceBeforeSha256", sourceHash).put("sourceBytes", original.size)
+                fixture.launch(width = 0)
+                val model = fixture.reader
+                var sourceFailure: Throwable? = null
+                try {
+                    launchReaderTestActivity().use { scenario ->
+                        var app: NativeReaderApp? = null
+                        lateinit var decor: View
+                        lateinit var list: NativeReaderTextView
+                        lateinit var row: TextView
+                        lateinit var scroller: HorizontalScrollView
+                        lateinit var richDocument: MarkdownDocument
+                        var epoch = -1L
+                        var textFindOpened = false
+                        var mountedFailure: Throwable? = null
+                        fun owner(activity: ReaderTestActivity) {
+                            activity.verifyTestDisplay()
+                            check(activity.window.decorView === decor && decor.isAttachedToWindow && decor.hasWindowFocus())
+                            report.put("lastOwnerState", JSONObject().put("expectedTextMode", textFindOpened)
+                                .put("textMode", model.textMode).put("loading", model.loading)
+                                .put("textLoading", model.textLoading).put("readerVisible", model.readerVisible)
+                                .put("sameRichModel", model.markdown === richDocument).put("windowFocused", decor.hasWindowFocus()))
+                            assertNull(model.error)
+                            assertEquals(sourceHash, model.documentHash)
+                            assertEquals(epoch, model.documentId)
+                            assertTrue("Owned reader must remain visible", model.readerVisible)
+                            assertFalse("Document loading must have completed", model.loading)
+                            assertFalse("Text loading must have completed", model.textLoading)
+                            assertEquals("Mode follows the real Find action, not observed flags", textFindOpened, model.textMode)
+                            assertSame(richDocument, model.markdown)
+                            assertEquals(TABLE_PLAIN, richDocument.plainText)
+                            assertEquals(TABLE_PLAIN, model.text)
+                            assertEquals("md", requireNotNull(model.info).format)
+                            val block = richDocument.blocks.single()
+                            assertEquals(MarkdownKind.TABLE, block.kind)
+                            assertEquals(0, block.start)
+                            assertEquals(6, block.tableCells.size)
+                            val cell = block.tableCells.single { it.row == 1 && it.column == 1 }
+                            assertFalse(cell.header)
+                            assertEquals(TABLE_CELL_START, cell.start)
+                            assertEquals(TABLE_CELL_START + EXPECTED.length, cell.end)
+                            assertEquals(EXPECTED, TABLE_PLAIN.substring(cell.start, cell.end))
+                            assertEquals(1f, model.textPosition.zoom, 0f)
+                            assertNull(model.bitmap)
+                            assertTrue(model.pageImages.isEmpty())
+                        }
+                        fun stamp(activity: ReaderTestActivity, selected: Boolean = false): TableFrame? {
+                            owner(activity)
+                            val currentList = nativeTestViews(requireNotNull(app).view)
+                                .filterIsInstance<NativeReaderTextView>().singleOrNull { it.isShown } ?: return null
+                            val currentRow = nativeTestViews(currentList).filterIsInstance<TextView>()
+                                .singleOrNull { it.isShown && it.layout != null && it.text.toString().contains(EXPECTED) } ?: return null
+                            val currentScroll = currentRow.parent as? HorizontalScrollView ?: return null
+                            list = currentList; row = currentRow; scroller = currentScroll
+                            if (list.isComputingLayout || list.hasPendingAdapterUpdates() || decor.isLayoutRequested ||
+                                list.isLayoutRequested || row.isLayoutRequested || scroller.isLayoutRequested || !scroller.isShown) return null
+                            if (scroller.width <= 0 || scroller.getChildAt(0).width <= scroller.width) return null
+                            val display = row.text.toString()
+                            // The authored fixture is ASCII: ONLY these source-pinned generated controls may disappear.
+                            // Do not call the production projector to manufacture the expected display/source mapping.
+                            if (display.filterNot { it == '\u2068' || it == '\u2069' || it == '\ufffc' } != TABLE_PLAIN) return null
+                            val first = display.indexOf(EXPECTED)
+                            if (first <= 0 || first != display.lastIndexOf(EXPECTED)) return null
+                            val end = first + EXPECTED.length
+                            if (end >= display.length || display[first - 1] != '\u2068' || display[end] != '\u2069') return null
+                            if (first == TABLE_CELL_START) return null // Identity mapping would make this regression vacuous.
+                            val styled = row.text as? Spanned ?: return null
+                            if (styled.getSpans(0, styled.length, android.text.style.ReplacementSpan::class.java).isEmpty()) return null
+                            assertNull("Plain-text table fallback is not projected table qualification", row.error)
+                            val search = list.selectedSearchOffset()
+                            if (textFindOpened && search != TABLE_CELL_START) return null
+                            if (!textFindOpened && search != null) return null
+                            val layout = requireNotNull(row.layout)
+                            val line = layout.getLineForOffset(first)
+                            if (line != layout.getLineForOffset(end - 1)) return null
+                            val at = IntArray(2).also(row::getLocationInWindow)
+                            val x = at[0] + row.totalPaddingLeft - row.scrollX
+                            val y = at[1] + row.totalPaddingTop - row.scrollY
+                            val cellBounds = Rect(kotlin.math.floor(x + layout.getPrimaryHorizontal(first)).toInt(),
+                                y + layout.getLineTop(line), kotlin.math.ceil(x + layout.getPrimaryHorizontal(end)).toInt(),
+                                y + layout.getLineBottom(line))
+                            val visible = visibleInWindow(scroller) ?: return null
+                            val reading = boundsInWindow(list).apply {
+                                left += list.paddingLeft; right -= list.paddingRight
+                                top += list.paddingTop; bottom -= list.paddingBottom
+                            }
+                            if (!visible.intersect(reading)) return null
+                            if (textFindOpened && !visible.contains(cellBounds)) return null
+                            val paint = selectionPaint(row)
+                            val expectedPaint = if (selected) listOf(SelectionPaint(SELECTION_SPAN_CLASS,
+                                first, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE, 0x663f74d8)) else emptyList()
+                            if (list.hasActiveSelection(epoch) != selected || paint != expectedPaint) return null
+                            return TableFrame(boundsInWindow(decor), epoch, sourceHash, scroller.scrollX,
+                                cellBounds, visible, display, first, end, search, selected, paint)
+                        }
+                        fun capture(phase: String, selected: Boolean = false): TableFrame {
+                            val shot = copyOwnedSettledReaderWindow(scenario, decor, phase, TableFrame::window,
+                                minOf(deadline, SystemClock.uptimeMillis() + 3_000)) { stamp(it, selected) }
+                            try {
+                                val file = File(output, "$phase.png")
+                                check(file.createNewFile())
+                                file.outputStream().use { check(shot.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                                val frame = shot.frame
+                                captures.put(JSONObject().put("phase", phase).put("png", file.name)
+                                    .put("sha256", sha(file.readBytes())).put("bytes", file.length())
+                                    .put("width", shot.bitmap.width).put("height", shot.bitmap.height)
+                                    .put("window", frame.window.toShortString()).put("cellBounds", frame.cell.toShortString())
+                                    .put("visibleTable", frame.visible.toShortString()).put("scrollX", frame.x)
+                                    .put("displayText", frame.displayText).put("displayStart", frame.first).put("displayEnd", frame.end)
+                                    .put("expectedSourceStart", TABLE_CELL_START).put("expectedSourceEnd", TABLE_CELL_START + EXPECTED.length)
+                                    .put("selectedSearchOffset", frame.searchOffset).put("hasSelection", frame.selected)
+                                    .put("selectionPaint", JSONArray(frame.selectionPaint.map { it.json() }))
+                                    .put("documentHash", frame.hash).put("documentEpoch", frame.epoch))
+                                return frame
+                            } finally { shot.bitmap.recycle() }
+                        }
+                        try {
+                            scenario.onActivity { activity ->
+                                activity.verifyTestDisplay(); decor = activity.window.decorView
+                                app = NativeReaderApp(activity, model, null, onOpen = {}, onExport = { _, _ -> },
+                                    onShare = {}, onChooseStorage = {}, onPrint = {}, onLibraryAccess = {},
+                                    onInternalOpen = {}, onFullscreen = {}, externalDocument = { false }, savedState = null)
+                                activity.setContentView(requireNotNull(app).view); requireNotNull(app).start()
+                                model.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)); model.open(Uri.fromFile(source))
+                            }
+                            await(scenario, deadline, "real projected Markdown table") { activity ->
+                                activity.verifyTestDisplay(); assertNull(model.error)
+                                if (model.loading || model.textLoading || model.markdown == null) return@await false
+                                epoch = model.documentId; richDocument = requireNotNull(model.markdown)
+                                stamp(activity) != null
+                            }
+                            await(scenario, deadline, "table Find control") { activity ->
+                                owner(activity)
+                                val find = nativeTestViews(requireNotNull(app).view).firstOrNull {
+                                    it.isShown && it.isEnabled && it.contentDescription?.toString() == "Find"
+                                } ?: return@await false
+                                if (!find.performClick()) return@await false
+                                textFindOpened = true; owner(activity); true
+                            }
+                            await(scenario, deadline, "table Find in text editor") { activity ->
+                                owner(activity)
+                                val editor = nativeTestViews(requireNotNull(app).view).filterIsInstance<EditText>()
+                                    .singleOrNull { it.isShown && it.contentDescription?.toString() == "Find in text" } ?: return@await false
+                                editor.setText(EXPECTED); true
+                            }
+                            await(scenario, deadline, "complete distant table cell revealed by Find") { activity ->
+                                stamp(activity)?.let { it.x > 0 } == true
+                            }
+                            val first = capture("table-search-ready")
+                            report.put("forwardGesture", drag(scenario, list, scroller, deadline, -.12f) { owner(it) })
+                            await(scenario, deadline, "table touch pan retains the complete source-bound cell") { activity ->
+                                stamp(activity)?.let { it.x > first.x + 8 && it.cell.left < first.cell.left } == true
+                            }
+                            val panned = capture("table-search-panned")
+                            await(scenario, deadline, "projected display-range selection") { activity ->
+                                val before = stamp(activity) ?: return@await false
+                                assertEquals(panned.first, before.first); assertEquals(panned.end, before.end)
+                                val node = row.createAccessibilityNodeInfo()
+                                val ready = try { node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_SELECTION } }
+                                    finally { node.recycle() }
+                                if (!ready) return@await false
+                                // Android takes DISPLAY offsets. Copy must still return the independent authored cell.
+                                row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, before.first)
+                                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, before.end)
+                                })
+                            }
+                            await(scenario, deadline, "exact production selection paint on the complete projected cell") {
+                                stamp(it, selected = true) != null
+                            }
+                            capture("table-selected-before-copy", selected = true)
+                            scenario.onActivity { activity ->
+                                owner(activity); check(SystemClock.uptimeMillis() < deadline)
+                                checkNotNull(stamp(activity, selected = true))
+                                copyWithCustody(activity, decor, row); owner(activity)
+                            }
+                            report.put("copyExact", true).put("clipboardRestored", true)
+                            check(captures.length() == 3)
+                        } catch (problem: Throwable) { mountedFailure = problem; throw problem }
+                        finally {
+                            try { scenario.onActivity { app?.dispose() } }
+                            catch (cleanup: Throwable) { mountedFailure?.addSuppressed(cleanup) ?: throw cleanup }
+                        }
+                    }
+                } catch (problem: Throwable) { sourceFailure = problem; throw problem }
+                finally {
+                    try {
+                        val after = source.readBytes(); report.put("sourceAfterSha256", sha(after))
+                        assertTrue("Owned table source changed", original.contentEquals(after))
+                    } catch (cleanup: Throwable) { sourceFailure?.addSuppressed(cleanup) ?: throw cleanup }
+                }
+            }
+            report.put("status", "PASS_NATIVE_ASSERTIONS_PENDING_INDEPENDENT_PIXEL_REVIEW")
+        } catch (problem: Throwable) {
+            failure = problem
+            report.put("failure", "${problem.javaClass.name}: ${problem.message}").put("failureStack", problem.stackTraceToString())
+            throw problem
+        } finally {
+            try {
+                val destination = File(output, "report.json"); check(destination.createNewFile())
+                destination.writeText(report.toString(2))
+            } catch (cleanup: Throwable) { failure?.addSuppressed(cleanup) ?: throw cleanup }
+        }
+    }
+
+    private data class TableFrame(val window: Rect, val epoch: Long, val hash: String, val x: Int,
+        val cell: Rect, val visible: Rect, val displayText: String, val first: Int, val end: Int,
+        val searchOffset: Int?, val selected: Boolean, val selectionPaint: List<SelectionPaint>)
+
     private data class Frame(val window: Rect, val epoch: Long, val hash: String, val x: Int,
         val marker: Rect, val visible: Rect, val displayText: String, val searchOffset: Int?,
         val selected: Boolean, val zoom: Float, val selectionPaint: List<SelectionPaint>)
@@ -496,5 +730,13 @@ class ReaderMarkdownRenderedSearchWindowTest {
         val PREFIX = "wide ".repeat(64)
         val CODE = PREFIX + EXPECTED + " tail".repeat(48)
         val SOURCE = "```text\n" + CODE + "\n```\n"
+        val TABLE_LEFT = "wide".repeat(24)
+        val TABLE_TAIL = "tail".repeat(24)
+        val TABLE_HEADER = "Left" + " ".repeat(TABLE_LEFT.length - 4 + 2) +
+            "Cell" + " ".repeat(EXPECTED.length - 4 + 2) + "Tail"
+        val TABLE_PLAIN = TABLE_HEADER + "\n" + TABLE_LEFT + "  " + EXPECTED + "  " + TABLE_TAIL
+        val TABLE_CELL_START = TABLE_HEADER.length + 1 + TABLE_LEFT.length + 2
+        val TABLE_SOURCE = "| Left | Cell | Tail |\n| --- | --- | --- |\n| " +
+            TABLE_LEFT + " | " + EXPECTED + " | " + TABLE_TAIL + " |\n"
     }
 }

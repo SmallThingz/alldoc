@@ -6743,8 +6743,15 @@ class NativeReaderHomeTest {
 
     @Test fun clearingLibrarySearchAfterAnInsertionUsesTheSurvivingDocument() = checkLibraryGridReturn(true)
 
-    private fun checkLibraryGridReturn(insertBefore: Boolean) {
-        launchReaderTestActivity().use { scenario ->
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
+    @Test fun doubleFontLibrarySearchClearRestoresItsScrolledGridAfterCompactReflow() =
+        checkLibraryGridReturn(false, doubleFont = true)
+
+    private fun checkLibraryGridReturn(insertBefore: Boolean, doubleFont: Boolean = false) {
+        val application = if (doubleFont) InstrumentationRegistry.getInstrumentation().targetContext.applicationContext else null
+        val applicationConfiguration = application?.resources?.configuration?.let { android.content.res.Configuration(it) }
+        launchReaderTestActivity(doubleFont = doubleFont).use { scenario ->
+            val columns = if (doubleFont) 2 else 3
             val query = app.smallthingz.alldoc.state.LibraryQuery()
             val documents = (0 until 400).map { index ->
                 val deck = index % 4 == 1
@@ -6769,6 +6776,40 @@ class NativeReaderHomeTest {
             lateinit var manager: androidx.recyclerview.widget.StaggeredGridLayoutManager
             val queries = mutableListOf<String>()
             var returned: LibraryBrowseReturn? = null
+            val opened = mutableListOf<LibraryDocument>()
+            var returnCalls = 0
+            var queryCountBeforeSearch = 0
+            lateinit var retainedEditor: EditText
+            lateinit var retainedBuffer: android.text.Editable
+            fun assertLargeFontGeometry(activity: ReaderTestActivity) {
+                if (!doubleFont) return
+                activity.verifyTestDisplay()
+                assertEquals(applicationConfiguration, application!!.resources.configuration)
+                assertEquals(2f, activity.resources.configuration.fontScale, 0f)
+                for (view in listOf(home, library, requireNotNull(home.editText())))
+                    assertEquals("The owned activity and real controls must use double font", 2f,
+                        view.resources.configuration.fontScale, 0f)
+                assertEquals(activity.readerDp(408), home.width)
+                assertEquals(activity.readerDp(700), home.height)
+                for (view in listOf(home, library, requireNotNull(home.editText()))) {
+                    assertTrue("The exercised surface must be shown and attached", view.isShown && view.isAttachedToWindow)
+                    assertEquals("The exercised surface must not be hidden or off-window",
+                        requireNotNull(nativeHomeBounds(view, clipped = false)), requireNotNull(nativeHomeBounds(view)))
+                }
+                assertEquals("Reflow/search cannot activate a document", emptyList<LibraryDocument>(), opened)
+            }
+            fun assertRetainedEditor() {
+                if (!doubleFont) return
+                assertSame(retainedEditor, home.editText())
+                assertSame(retainedBuffer, retainedEditor.text)
+                assertTrue(retainedEditor.isFocused)
+            }
+            fun editQuery(text: String) {
+                if (doubleFont) {
+                    assertRetainedEditor()
+                    retainedBuffer.replace(0, retainedBuffer.length, text)
+                } else requireNotNull(home.editText()).setText(text)
+            }
             fun ready() = home.hasWindowFocus() && library.isShown && library.isPointerInputAdmitted &&
                 !library.hasPendingAdapterUpdates() && !home.isLayoutRequested && !library.isLayoutRequested && !library.isComputingLayout
             fun dispatchIme(visible: Boolean) {
@@ -6797,13 +6838,14 @@ class NativeReaderHomeTest {
                         owner = this
                         restoreHomeState(Bundle().apply { putInt("tab", 1) })
                         onLibraryFilter = { text, _ -> queries += text }
-                        onLibraryBrowseReturn = { returned = it }
+                        onLibraryBrowseReturn = { returned = it; if (doubleFont) returnCalls++ }
+                        if (doubleFont) onLibrary = { opened.add(it) }
                         render(browse)
                     }
                     library = home.nativeHomeSection(1)
                     manager = library.layoutManager as androidx.recyclerview.widget.StaggeredGridLayoutManager
                     activity.setContentView(FrameLayout(activity).apply {
-                        addView(home, FrameLayout.LayoutParams(activity.readerDp(412), activity.readerDp(700)))
+                        addView(home, FrameLayout.LayoutParams(activity.readerDp(if (doubleFont) 408 else 412), activity.readerDp(700)))
                     })
                 }
                 awaitView(scenario) { ready() && manager.spanCount > 1 && library.committedItems.size == browse.entries.size && library.childCount > 0 }
@@ -6812,16 +6854,21 @@ class NativeReaderHomeTest {
                 lateinit var expected: LibraryEntry.Document
                 var oldOffset = 0
                 lateinit var before: Map<Long, android.graphics.Rect>
-                scenario.onActivity {
+                scenario.onActivity { activity ->
+                    assertLargeFontGeometry(activity)
                     before = visibleBounds()
-                    assertEquals(3, manager.spanCount)
-                    assertEquals(3, before.values.map { it.left }.distinct().size)
+                    assertEquals(columns, manager.spanCount)
+                    assertEquals(columns, before.values.map { it.left }.distinct().size)
                     assertTrue(before.values.map { it.height() }.distinct().size > 1)
                     val saved = home.saveHomeState()
                     val position = saved.getInt("libraryIndex")
                     expected = browse.entries[position] as LibraryEntry.Document
                     oldOffset = saved.getInt("libraryOffset")
                     assertTrue(oldOffset > 0)
+                    if (doubleFont) {
+                        assertEquals(expected.key, library.committedItems[position].key)
+                        assertEquals(-oldOffset, returnedRowTop(expected.key))
+                    }
                     val editor = requireNotNull(home.editText())
                     editor.showSoftInputOnFocus = false
                     assertTrue(editor.requestFocusFromTouch())
@@ -6829,17 +6876,30 @@ class NativeReaderHomeTest {
                     val queryCount = queries.size
                     editor.setText(" ")
                     assertEquals(queryCount, queries.size)
+                    if (doubleFont) {
+                        retainedEditor = editor
+                        retainedBuffer = editor.text
+                        queryCountBeforeSearch = queries.size
+                        assertEquals(0, returnCalls)
+                    }
                     dispatchIme(true)
                 }
                 awaitView(scenario) { ready() && manager.spanCount == 1 && home.editText()?.isFocused == true }
-                scenario.onActivity {
-                    requireNotNull(home.editText()).setText(" Sample")
+                scenario.onActivity { activity ->
+                    assertLargeFontGeometry(activity)
+                    editQuery(" Sample")
                     assertEquals(" Sample", queries.last())
+                    if (doubleFont) assertEquals(queryCountBeforeSearch + 1, queries.size)
                     home.render(browse.copy(entries = listOf(LibraryEntry.Document(documents[0], "search:document:0"))))
                 }
                 awaitView(scenario) { ready() && library.committedItems.singleOrNull()?.key == "search:document:0" }
-                scenario.onActivity {
-                    requireNotNull(home.editText()).setText("")
+                scenario.onActivity { activity ->
+                    assertLargeFontGeometry(activity)
+                    editQuery("")
+                    if (doubleFont) {
+                        assertEquals(1, returnCalls)
+                        assertEquals(queryCountBeforeSearch + 1, queries.size)
+                    }
                     requireNotNull(returned).also {
                         assertEquals(expected.value.id, it.target.documentId)
                         assertEquals(requireNotNull(expected.browseRow).sourcePosition, it.target.sourcePosition)
@@ -6851,13 +6911,52 @@ class NativeReaderHomeTest {
                 }
                 val restoredKey = "return:document:${expected.value.id}"
                 awaitView(scenario) { ready() && manager.spanCount == 1 && returnedRowTop(restoredKey) == 0 }
-                scenario.onActivity {
+                scenario.onActivity { activity ->
+                    assertLargeFontGeometry(activity)
+                    assertRetainedEditor()
                     assertTrue(requireNotNull(home.editText()).isFocused)
                     dispatchIme(false)
                 }
                 awaitView(scenario) {
-                    ready() && manager.spanCount == 3 && returnedRowTop(restoredKey) == -oldOffset &&
+                    ready() && manager.spanCount == columns && returnedRowTop(restoredKey) == -oldOffset &&
                         (insertBefore || visibleBounds() == before)
+                }
+                if (doubleFont) scenario.onActivity { activity ->
+                    assertLargeFontGeometry(activity)
+                    assertRetainedEditor()
+                    assertEquals("", retainedEditor.text.toString())
+                    assertEquals("", home.saveHomeState().getString("query"))
+                    assertEquals(1, returnCalls)
+                    assertEquals(before, visibleBounds())
+                    assertEquals(-oldOffset, returnedRowTop(restoredKey))
+                    assertEquals(2, manager.spanCount)
+                    // The anchor may be partly clipped. Activate a completely visible returned row,
+                    // without any test scroll/focus repair after the original seed.
+                    val entry = before.entries.sortedBy { it.value.top }.firstOrNull { (id, _) ->
+                        val position = library.committedItems.indexOfFirst { it.key == "return:document:$id" }
+                        val row = if (position < 0) null else manager.findViewByPosition(position)
+                        row != null && row.isShown && nativeHomeBounds(row) != null &&
+                            nativeHomeBounds(row, clipped = false) == nativeHomeBounds(row)
+                    }
+                    val id = requireNotNull(entry) { "No fully visible returned document can be activated" }.key
+                    val document = documents.single { it.id == id }
+                    val position = library.committedItems.indexOfFirst { it.key == "return:document:$id" }
+                    val row = requireNotNull(manager.findViewByPosition(position))
+                    val title = requireNotNull(row.findViewWithTag<TextView>("document-title"))
+                    assertEquals(document.title.substringBeforeLast('.'), title.text.toString())
+                    assertEquals(requireNotNull(nativeHomeBounds(title, clipped = false)), requireNotNull(nativeHomeBounds(title)))
+                    val layout = requireNotNull(title.layout)
+                    assertTrue(layout.lineCount > 0)
+                    assertEquals(0, layout.getEllipsisCount(layout.lineCount - 1))
+                    assertEquals(title.text.length, layout.getLineVisibleEnd(layout.lineCount - 1))
+                    val node = row.createAccessibilityNodeInfo()
+                    try {
+                        val format = if (document.mimeType == "text/markdown") "Markdown document" else "Presentation"
+                        assertEquals("${document.title}, $format", node.contentDescription?.toString())
+                        assertTrue(node.isVisibleToUser && node.isEnabled && node.isClickable)
+                    } finally { @Suppress("DEPRECATION") node.recycle() }
+                    assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                    assertEquals(listOf(document), opened)
                 }
                 if (insertBefore) scenario.onActivity {
                     assertEquals("return:document:199", library.committedItems.first().key)
@@ -6865,6 +6964,10 @@ class NativeReaderHomeTest {
             } finally {
                 scenario.onActivity { owner?.release() }
             }
+        }
+        if (doubleFont) InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            assertEquals("Closing the local font fixture must leave application configuration unchanged",
+                applicationConfiguration, application!!.resources.configuration)
         }
     }
 

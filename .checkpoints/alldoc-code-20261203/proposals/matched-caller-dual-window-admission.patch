@@ -1,0 +1,46 @@
+--- a/run_one.py
++++ b/run_one.py
+@@ -111,0 +112,40 @@
++def require_single_caller_window(input_state, expected_activity, focused_window):
++    """Admission only: refuse another visible focusable window of this exact caller."""
++    blocks = re.findall(r"^    Windows:\n((?:[ \t]{6}[^\r\n]*\n|\n)*)", input_state, re.M)
++    require(blocks, "Missing active input-window inventory")
++    rows = re.findall(r"^[ \t]*\d+: name=[^\r\n]*$", "".join(blocks), re.M)
++
++    def field(row, key):
++        values = re.findall(r"(?:^|: |, )" + re.escape(key) + r"=([^,\r\n]*)(?=, |$)", row)
++        require(len(values) == 1, "Ambiguous caller-window field: " + key)
++        return values[0]
++
++    identities = [(row, field(row, "name"), field(row, "applicationInfo.name"),
++                   field(row, "applicationInfo.token")) for row in rows]
++    focused = [entry for entry in identities if entry[1] == focused_window]
++    require(len(focused) == 1, "Missing or ambiguous admitted caller window")
++    _, _, app_name, app_token = focused[0]
++    require(app_name == expected_activity and re.fullmatch(r"0x[0-9a-f]+", app_token)
++            and int(app_token, 16) != 0, "Missing exact caller application-token identity")
++    owned = [entry for entry in identities if entry[2] == expected_activity or entry[3] == app_token]
++    require(len({entry[1] for entry in owned}) == len(owned), "Duplicate caller window rows")
++    visible_focusable = []
++    for row, name, owner, token in owned:
++        require(owner == expected_activity and token == app_token,
++                "Caller ActivityRecord/application-token ownership disagrees")
++        config = field(row, "inputConfig")
++        require(config == "0x0" or re.fullmatch(r"[A-Z][A-Z0-9_]*(?: \| [A-Z][A-Z0-9_]*)*", config),
++                "Unsupported caller-window inputConfig")
++        flags = set() if config == "0x0" else set(config.split(" | "))
++        alpha = field(row, "alpha")
++        require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", alpha) and 0 <= float(alpha) <= 1,
++                "Invalid caller-window alpha")
++        display = field(row, "displayId")
++        require(re.fullmatch(r"[0-9]+", display), "Invalid caller-window display")
++        if "NOT_VISIBLE" not in flags and "NOT_FOCUSABLE" not in flags and float(alpha) > 0:
++            require(display == "0", "Caller focusable window is on another display")
++            visible_focusable.append(name)
++    require(visible_focusable == [focused_window],
++            "Caller admission requires one visible focusable window; additional caller window present")
++
++
+@@ -140,0 +181,2 @@
++    if phase in ("before", "admission"):
++        require_single_caller_window(input_state, expected_activity, windows[0][1])

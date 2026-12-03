@@ -8,7 +8,6 @@ import android.graphics.pdf.PdfDocument as PdfWriter
 import android.graphics.pdf.PdfRenderer
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
-import androidx.compose.runtime.MutableState
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -2121,10 +2120,8 @@ class ReaderPdfSourceStateTest {
                 assertTrue(reader.failedPages.isEmpty())
                 // Narrowing prunes failure flags for this off-window neighbor. Set only the
                 // flag after narrowing to isolate it on the same sized base as the warm case.
-                @Suppress("UNCHECKED_CAST")
-                val failed = ReaderModel::class.java.getDeclaredField("failedBasePages\$delegate")
-                    .apply { isAccessible = true }.get(reader) as MutableState<Set<Int>>
-                failed.value = setOf(1)
+                ReaderModel::class.java.getDeclaredMethod("setFailedBasePages", Set::class.java)
+                    .apply { isAccessible = true }.invoke(reader, setOf(1))
                 retired = requireNotNull(taskJob(reader, "detailing"))
                 reader.requestMeasuredPageDemand(0..1, 0, true, reader.documentId)
                 assertTrue(stale.signal.isCanceled)

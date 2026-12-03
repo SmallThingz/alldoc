@@ -92,8 +92,9 @@ class ReaderOdpDarkWindowTest {
                             m.info?.fidelity == "POSITIONED_TEXT" && m.info?.reflowable == false
                     } }
                     scenario.onActivity { model(it).apply {
-                        setAppearance(original); choosePageView(false); goToPage(page, fromPageControl = true); updateViewport(fit)
-                        requestPageText(page, documentId)
+                        setAppearance(original); choosePageView(false)
+                        goToPage(this@ReaderOdpDarkWindowTest.page, fromPageControl = true); updateViewport(fit)
+                        requestPageText(this@ReaderOdpDarkWindowTest.page, documentId)
                     } }
                     await(scenario, "Original positioned publication") { activity ->
                         val m = model(activity)

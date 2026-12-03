@@ -2139,6 +2139,96 @@ class ReaderAllocationTest {
         }
     }
 
+    @Test fun currentPageTextSurvivesOtherCompletionsWithinTheThreeEntryLimit() {
+        val closes = AtomicInteger()
+        Fixture(closes, pages = 5, cachedSelection = true).use { fixture ->
+            // No raster target: isolate the real model's metadata publication policy.
+            val texts = (0..4).associateWith { index ->
+                val text = "Page $index"
+                PageText(text, listOf(TextBox(0, text.length, .1f, .1f, .8f, .2f)))
+            }
+            val reads = CopyOnWriteArrayList<Int>()
+            fixture.session.pageTextRead = { index, signal ->
+                signal.throwIfCanceled()
+                reads += index
+                texts.getValue(index)
+            }
+            main { fixture.reader.goToPage(1); fixture.reader.requestPageText(1) }
+            fixture.await { it.pageText[1] === texts.getValue(1) }
+            for (index in listOf(2, 3, 0)) {
+                main {
+                    val before = fixture.reader.pageText
+                    repeat(5) { fixture.reader.requestPageText(1) }
+                    assertSame("Cached requests remain read-only", before, fixture.reader.pageText)
+                    fixture.reader.requestPageText(index)
+                }
+                fixture.await { it.pageText[index] === texts.getValue(index) }
+                main {
+                    assertEquals(1, fixture.reader.page)
+                    assertSame("Unrelated completions cannot evict current text", texts.getValue(1), fixture.reader.pageText[1])
+                    assertTrue(fixture.reader.pageText.size <= 3)
+                }
+            }
+            assertEquals("Current text is not reparsed to repair an eviction", listOf(1, 2, 3, 0), reads.toList())
+            main { fixture.reader.updateCurrentPage(3) }
+            for (index in listOf(0, 2, 4)) {
+                main { fixture.reader.requestPageText(index) }
+                fixture.await { it.pageText[index] === texts.getValue(index) }
+                main {
+                    assertSame(texts.getValue(3), fixture.reader.pageText[3])
+                    assertTrue(fixture.reader.pageText.size <= 3)
+                }
+            }
+            main {
+                assertFalse("The former reading page is not permanently pinned", 1 in fixture.reader.pageText)
+                assertNull(fixture.reader.error)
+            }
+        }
+        assertEquals(1, closes.get())
+    }
+
+    @Test fun latePageTextCompletionProtectsTheReadingPageAtPublication() {
+        val closes = AtomicInteger()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        Fixture(closes, pages = 5, cachedSelection = true).use { fixture ->
+            try {
+                val texts = (0..4).associateWith { index ->
+                    val text = "Page $index"
+                    PageText(text, listOf(TextBox(0, text.length, .1f, .1f, .8f, .2f)))
+                }
+                fixture.session.pageTextRead = { index, signal ->
+                    if (index == 4) {
+                        entered.countDown()
+                        check(release.await(15, TimeUnit.SECONDS))
+                    }
+                    signal.throwIfCanceled()
+                    texts.getValue(index)
+                }
+                main { fixture.reader.goToPage(1) }
+                for (index in listOf(3, 1, 0)) {
+                    main { fixture.reader.requestPageText(index) }
+                    fixture.await { it.pageText[index] === texts.getValue(index) }
+                }
+                main { fixture.reader.requestPageText(4) }
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                main {
+                    fixture.reader.updateCurrentPage(3)
+                    assertSame(texts.getValue(3), fixture.reader.pageText[3])
+                }
+                release.countDown()
+                fixture.await { it.pageText[4] === texts.getValue(4) }
+                main {
+                    assertEquals(3, fixture.reader.page)
+                    assertSame("Use publication-time navigation, not the dispatch anchor", texts.getValue(3), fixture.reader.pageText[3])
+                    assertEquals(3, fixture.reader.pageText.size)
+                    assertNull(fixture.reader.error)
+                }
+            } finally { release.countDown() }
+        }
+        assertEquals(1, closes.get())
+    }
+
     @Test fun hiddenReadersCancelQueuedSelectionAndRecoverWithoutDroppingCompletedText() {
         for (background in listOf(false, true)) {
             val closes = AtomicInteger()

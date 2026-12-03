@@ -2926,7 +2926,10 @@ class ReaderModel internal constructor(application: Application, private val sup
                         if (version == documentId && current === owner && slideGeometryRevision(requested) == geometry) {
                             val retained = LinkedHashMap<Int, PageText>()
                             retained[requested] = result
-                            pageText.entries.forEach { if (retained.size < 3 && it.key != requested) retained[it.key] = it.value }
+                            // Background completions must not evict text from the current reading page.
+                            // Read the current page here: navigation may have changed during extraction.
+                            if (page != requested) pageText[page]?.let { retained[page] = it }
+                            pageText.entries.forEach { if (retained.size < 3 && it.key !in retained) retained[it.key] = it.value }
                             pageText = retained
                             finishPageTextRequest(requested, failed = false)
                             finishExplicitSelection(requested, version)

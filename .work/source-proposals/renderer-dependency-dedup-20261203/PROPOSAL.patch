@@ -1,0 +1,151 @@
+diff --git a/native/render/projection.json b/native/render/projection.json
+--- a/native/render/projection.json
++++ b/native/render/projection.json
+@@ -1942,5 +1942,58 @@
+       "output": "src/tokenizer/char_ref/named_tables.rs",
+       "outputSha256": "6d4b913f30fb8ed778a576b9c7a143aef287899167aea9c6f897fc3581ceb92c"
+     }
++  },
++  "png": {
++    "kind": "crate",
++    "package": "png",
++    "version": "0.18.1",
++    "registry": "index.crates.io-1949cf8c6b5b557f",
++    "sha256": "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61",
++    "files": [
++      ".cargo_vcs_info.json",
++      "CHANGES.md",
++      "Cargo.lock",
++      "Cargo.toml",
++      "Cargo.toml.orig",
++      "LICENSE-APACHE",
++      "LICENSE-MIT",
++      "README.md",
++      "benches/README.md",
++      "benches/adam7.rs",
++      "benches/decoder.rs",
++      "benches/expand_paletted.rs",
++      "benches/unfilter.rs",
++      "examples/change-png-info.rs",
++      "examples/corpus-bench.rs",
++      "examples/png-generate.rs",
++      "examples/pngcheck.rs",
++      "src/adam7.rs",
++      "src/benchable_apis.rs",
++      "src/chunk.rs",
++      "src/common.rs",
++      "src/decoder/interlace_info.rs",
++      "src/decoder/mod.rs",
++      "src/decoder/read_decoder.rs",
++      "src/decoder/stream.rs",
++      "src/decoder/transform.rs",
++      "src/decoder/transform/palette.rs",
++      "src/decoder/unfiltering_buffer.rs",
++      "src/decoder/zlib.rs",
++      "src/encoder.rs",
++      "src/filter/mod.rs",
++      "src/filter/optimization-notes.md",
++      "src/filter/paeth.rs",
++      "src/filter/simd.rs",
++      "src/lib.rs",
++      "src/srgb.rs",
++      "src/test_utils.rs",
++      "src/text_metadata.rs",
++      "src/traits.rs"
++    ],
++    "added": [],
++    "patched": [
++      "Cargo.toml",
++      "Cargo.toml.orig"
++    ]
+   }
+ }
+diff --git a/native/render/patches/png.patch b/native/render/patches/png.patch
+new file mode 100644
+--- /dev/null
++++ b/native/render/patches/png.patch
+@@ -0,0 +1,23 @@
++--- a/png/Cargo.toml
+++++ b/png/Cargo.toml
++@@ -96,10 +96,6 @@
++ [dependencies.flate2]
++ version = "1.0.35"
++ 
++-[dependencies.miniz_oxide]
++-version = "0.8"
++-features = ["simd"]
++-
++ [dev-dependencies.approx]
++ version = "0.5.1"
++ 
++--- a/png/Cargo.toml.orig
+++++ b/png/Cargo.toml.orig
++@@ -25,7 +25,6 @@
++ crc32fast = "1.2.0"
++ fdeflate = "0.3.3"
++ flate2 = "1.0.35"
++-miniz_oxide = { version = "0.8", features = ["simd"] }
++ 
++ [dev-dependencies]
++ approx = "0.5.1"
+diff --git a/native/render/core/Cargo.toml b/native/render/core/Cargo.toml
+--- a/native/render/core/Cargo.toml
++++ b/native/render/core/Cargo.toml
+@@ -73,3 +73,4 @@
+ subsetter = { path = "../vendor/subsetter", version = "=0.2.6" }
+ image = { path = "../vendor/image", version = "=0.25.10" }
+ vello_common = { path = "../vendor/vello-common", version = "=0.4.0" }
++png = { path = "../vendor/png", version = "=0.18.1" }
+diff --git a/native/render/core/Cargo.lock b/native/render/core/Cargo.lock
+--- a/native/render/core/Cargo.lock
++++ b/native/render/core/Cargo.lock
+@@ -371,7 +371,7 @@
+ version = "0.1.0"
+ dependencies = [
+  "log",
+- "miniz_oxide 0.9.1",
++ "miniz_oxide",
+  "toml",
+  "unicode-normalization",
+ ]
+@@ -730,7 +730,7 @@
+ checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+ dependencies = [
+  "crc32fast",
+- "miniz_oxide 0.9.1",
++ "miniz_oxide",
+  "zlib-rs",
+ ]
+ 
+@@ -1537,16 +1537,6 @@
+ 
+ [[package]]
+ name = "miniz_oxide"
+-version = "0.8.9"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+-dependencies = [
+- "adler2",
+- "simd-adler32",
+-]
+-
+-[[package]]
+-name = "miniz_oxide"
+ version = "0.9.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+@@ -1808,14 +1798,11 @@
+ [[package]]
+ name = "png"
+ version = "0.18.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
+ dependencies = [
+  "bitflags",
+  "crc32fast",
+  "fdeflate",
+  "flate2",
+- "miniz_oxide 0.8.9",
+ ]
+ 
+ [[package]]

@@ -15,18 +15,18 @@ import stat
 import subprocess
 import sys
 
-BASE = 'e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6'
-BASE_TREE = '604f2f368f4592407c9e2d5ac7d91c75e6e8ab42'
+BASE = 'ddabdd6a659d7b0d075229148757d6468551173a'
+BASE_TREE = 'e78bdcfde1b4f5b33b7d2bafe941efdba260f0a2'
 # Historical overlay provenance, not a new combined-source commit.
 TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
 TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
-PROJECTION_TREE = '0323c2f3aeb0ef5facd75588f827e9d7ef439579'
-PIN_SHA = 'a2f7f441875811a770b344d11a4abc0af10ef17e11107f760e0b50f880db5e7c'  # Exact adopted source manifest.
-PATCH_SHA = '6a86ef7bcc17c2548d9bcd7d38cc827716525e25aa2202885e73fbbec642e264'
+PROJECTION_TREE = 'cd122da0e71d208c1373b117c5bf9c1de1beaf11'
+PIN_SHA = '584fc21036f15ceb78a6b7e6fc6531b136c1a4cea7dd1e6c34c1c726efaf4053'  # Exact adopted source manifest.
+PATCH_SHA = 'e4b1d67b3c5f0f6d6fe50ce19ee68eec61114a20d7c92b24ce1db40be9db9c51'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
-ATTRIBUTION_HELPER_SHA = '95200819d62f294417c6d6d54ef999ba709527f8215c2670735ed57a705941c2'
+ATTRIBUTION_HELPER_SHA = 'e4382753978c25242147ba29c7d3b58997ea08355f487fa49f2aab4290c09b48'
 def load_attribution():
     path=Path(__file__).resolve().with_name('native-ui-attribution.py')
     data=path.read_bytes()
@@ -38,7 +38,7 @@ def load_attribution():
     return module
 attribution=load_attribution()
 
-BUILD_INPUT_COUNT = 1384  # Actual post-merge exact membership count.
+BUILD_INPUT_COUNT = 1385  # Actual post-merge exact membership count.
 CHUNK = 65536
 DEST_CAP = 32 * 1024**2
 RECEIPT = 'VERIFIED_BUILD_INPUTS.json'

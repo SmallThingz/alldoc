@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-ATTRIBUTION_HELPER_SHA = '95200819d62f294417c6d6d54ef999ba709527f8215c2670735ed57a705941c2'
+ATTRIBUTION_HELPER_SHA = 'e4382753978c25242147ba29c7d3b58997ea08355f487fa49f2aab4290c09b48'
 def load_attribution():
     path=Path(__file__).resolve().with_name('native-ui-attribution.py')
     data=path.read_bytes()
@@ -22,7 +22,7 @@ def generate(source,pin_bytes):
     pin=json.loads(pin_bytes)
     if (pin.get('base_commit') != '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b' or
             pin.get('source_tree') != '969273e56acc2ccbab307b29f3217a7d4c414965' or
-            pin.get('source_projection', {}).get('tree') != '0323c2f3aeb0ef5facd75588f827e9d7ef439579' or
+            pin.get('source_projection', {}).get('tree') != 'cd122da0e71d208c1373b117c5bf9c1de1beaf11' or
             pin['source_projection'].get('commit') is not None):
         raise ValueError('Notices require the reviewed AllDoc retained overlay and source projection')
     texts=attribution.read_texts(source,pin)

@@ -4,9 +4,9 @@
       "LICENSE.txt": {
         "blob": "d645695673349e3947e8e5ae42332d0ac3164cd7",
         "bytes": 11358,
-        "commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
+        "commit": "ddabdd6a659d7b0d075229148757d6468551173a",
         "mode": "100644",
-        "origin": "current-public-e664",
+        "origin": "current-public-ddab",
         "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
       },
       "ORIGIN.json": {
@@ -156,17 +156,17 @@
       "docs/icons.md": {
         "blob": "e18c5b43abe58fb269feedcfeacc08845b6c0707",
         "bytes": 3140,
-        "commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
+        "commit": "ddabdd6a659d7b0d075229148757d6468551173a",
         "mode": "100644",
-        "origin": "current-public-e664",
+        "origin": "current-public-ddab",
         "sha256": "3bd7d7cbe1350ff11e31c564c6f02dd9958229992681e2d88f330790c2ea2993"
       },
       "docs/provenance.md": {
         "blob": "bd507f5c8dac0058f98e693b95e26c06467fcc53",
         "bytes": 1586,
-        "commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
+        "commit": "ddabdd6a659d7b0d075229148757d6468551173a",
         "mode": "100644",
-        "origin": "current-public-e664",
+        "origin": "current-public-ddab",
         "sha256": "617a7d85c1cff97f1dcbf619cac26f0a13a1b204d318b8b75704f068cc575934"
       },
       "docs/resource-provenance/reverb-icons/APACHE-2.0.txt": {
@@ -212,16 +212,16 @@
     },
     "historicalCommit": "b6320a24b117922edf992293c37207d23f2371d1",
     "kind": "alldoc-retained-historical-attribution",
-    "publicCommit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
+    "publicCommit": "ddabdd6a659d7b0d075229148757d6468551173a",
     "schema": 1
   },
   "base_commit": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
   "bootstrap": {
     "mode": "local-public-source-patch",
     "patch": "patches/alldoc-owned-code67.patch",
-    "patch_sha256": "6a86ef7bcc17c2548d9bcd7d38cc827716525e25aa2202885e73fbbec642e264",
-    "public_base_commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
-    "public_base_tree": "604f2f368f4592407c9e2d5ac7d91c75e6e8ab42"
+    "patch_sha256": "e4b1d67b3c5f0f6d6fe50ce19ee68eec61114a20d7c92b24ce1db40be9db9c51",
+    "public_base_commit": "ddabdd6a659d7b0d075229148757d6468551173a",
+    "public_base_tree": "e78bdcfde1b4f5b33b7d2bafe941efdba260f0a2"
   },
   "files": {
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeActionsIntegrationTest.kt": "d36a18b0cd4fc352eaad15b6ce94c62106712ae39526a2fdd88e244d47bf3d90",
@@ -254,7 +254,7 @@
     "applications/email/src/main/kotlin/smallthingz/ui/email/EmailComposerFields.kt": "e8ab4f71aa7a1898ec566b7543ed50d1c2a08e763243094ac49edf9f7e9c265a",
     "applications/email/src/main/kotlin/smallthingz/ui/email/EmailDropdownGroup.kt": "f1ab457ac86ac9d48d58747dd3babf1555dcea1503e18c381e58606eb8382781",
     "applications/email/src/main/kotlin/smallthingz/ui/email/EmailRecipientRows.kt": "e24186237193e148522a84f2a9d4d3d17509dca012457df60dd34a6359831ab8",
-    "applications/email/src/main/kotlin/smallthingz/ui/email/EmailStorageChart.kt": "411ba3fd1b51604473424572a999836adde38c3ff806617b2349c816587750b6",
+    "applications/email/src/main/kotlin/smallthingz/ui/email/EmailStorageChart.kt": "edcb08c038868cffb1ffbf87804bcd7bae0c3c66d8b7e3b4d671cc313940bfce",
     "applications/email/src/main/kotlin/smallthingz/ui/mail/Mail.kt": "e731cbb5ef3692cecb6c84090bb50bd2de14c02f62affb77d5477ede7ce9a61f",
     "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryAlbumCoverIntegrationTest.kt": "aae74e2957e1390ed9cc299cef0283c3719646c010b30a759ecc72b11bfc3849",
     "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryEditorChoicesIntegrationTest.kt": "40f1c7d061a13715a33755313049be18a383adee89ebe564f8ab2ea4ff91998d",
@@ -747,7 +747,7 @@
     "src/androidTest/java/smallthingz/ui/components/JoinedGroupShapeIntegrationTest.kt": "a8692274c0b95314f407a236df3da97c994875cec1ca21ad5eb002cf18df6695",
     "src/androidTest/java/smallthingz/ui/components/NativeActionSheetHoverIntegrationTest.kt": "a5728373dd099c3bf5366ff37440361a2b7028aba28772afb331f8376e0929cb",
     "src/androidTest/java/smallthingz/ui/components/NativeAmoledForegroundResourceTest.kt": "dfa79b189a410b7250b233cdfaba1c26de253239620b4188bb2bd45880ec7854",
-    "src/androidTest/java/smallthingz/ui/components/NativeAnchoredDropdownInertiaIntegrationTest.kt": "112a2b8dbc1a344936f23459cb75a6dba0dcb975142d3d557eb7122314b412e6",
+    "src/androidTest/java/smallthingz/ui/components/NativeAnchoredDropdownInertiaIntegrationTest.kt": "23967691755c2b03afff313ce395e46f0eb3c1b60ff7d8f0d6be676320876cce",
     "src/androidTest/java/smallthingz/ui/components/NativeAnchoredMenuPanelIntegrationTest.kt": "35e8983b8b152b428ad47ea65d878b0650ff399f03a287356d1d0057bc4cb7a5",
     "src/androidTest/java/smallthingz/ui/components/NativeAudioControlAppearanceIntegrationTest.kt": "6caad2a9fc2e784581747954c311a2b62c63a3ec43fd5aa7b7cca825d9caab56",
     "src/androidTest/java/smallthingz/ui/components/NativeBackdropIntegrationTest.kt": "001d883bb4d30632f26669584df20d75d9bd541a7f7f2309728ea1eec4707ee3",
@@ -769,6 +769,7 @@
     "src/androidTest/java/smallthingz/ui/components/NativeImmediateGroupBindingIntegrationTest.kt": "37be75b0d5022cbb80ad063d82582a0d7ff1475038a26ba2e669ea621591ba55",
     "src/androidTest/java/smallthingz/ui/components/NativeJoinedApplicationGridIntegrationTest.kt": "6c3aae501386e21c96d871bf0c7825050378133db29fc2da046333c7dc340a75",
     "src/androidTest/java/smallthingz/ui/components/NativeManualForegroundGrainIntegrationTest.kt": "4a01a280dd6820538d0691758890e7207bb9019cf211e01902a6fb170d142135",
+    "src/androidTest/java/smallthingz/ui/components/NativeMaterialButtonContrastIntegrationTest.kt": "94660314a8129811e830fac7506dc7ca1beb115aaa8ff2123140fff71dca2572",
     "src/androidTest/java/smallthingz/ui/components/NativeMaterialSwitchGeometryTest.kt": "f785d36a97f2ae93635fcde3a98db039ac714493d685a74253464f64c04970a0",
     "src/androidTest/java/smallthingz/ui/components/NativeMenuAccessibilityIntegrationTest.kt": "2570443e03bba8e683e2c02eb43a3dd8712088a27ad9b62058116507ccb8c5ab",
     "src/androidTest/java/smallthingz/ui/components/NativeMenuContentBindingIntegrationTest.kt": "7fee975d06f4ab46ccb610daa79c8b29ff866c97a1a539870aca8479c3c91824",
@@ -914,7 +915,7 @@
     "src/main/kotlin/smallthingz/ui/components/NativeActionSheetState.kt": "6edbda61b5d096e239f9f94dd12a33467e3884de0b4500da2c8f143a92fccefe",
     "src/main/kotlin/smallthingz/ui/components/NativeActionSheetStyle.kt": "ec76a370aec45f46ff57182c14f23afa764128aa2f41ed297c826c2f086183b4",
     "src/main/kotlin/smallthingz/ui/components/NativeActionSheetSurface.kt": "8c4dc459918bed1ceae1c4b568cbf7d942032ea4189d35be370e8283040cff8b",
-    "src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdown.kt": "fdbfcf6b37d9806f28e98c929f0ee11d6e7ae3323f799adab0fcbd3c7d614665",
+    "src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdown.kt": "9864009f7625f8b84a4b5fb05ce3c68e93a4477f39db2cb185edf59dc6c4b43a",
     "src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdownPlan.kt": "0e086a145fca28fc96ea52ccbf4cbd19cb851a180df7def5922887fe56abf6f8",
     "src/main/kotlin/smallthingz/ui/components/NativeAnchoredMenuPanel.kt": "f2e9b799cfff68d709391a6834eb0f576d373bc15d02582050f92f54028156d0",
     "src/main/kotlin/smallthingz/ui/components/NativeApplicationGridRecipe.kt": "7149e05b53745543bfc3a00d1f1be468d6ada84897fb34145fab538041a9f508",
@@ -958,7 +959,7 @@
     "src/main/kotlin/smallthingz/ui/components/NativeDiscreteSliderModel.kt": "67a3505853c5da2c146fb2da2ec1cbf209b30c2d9f32daa938236a52e602d771",
     "src/main/kotlin/smallthingz/ui/components/NativeDiscreteSliderView.kt": "24fc0b2342359ac38da046bdfa19024c5a31a6a93ddd392edbb8d73353d9be48",
     "src/main/kotlin/smallthingz/ui/components/NativeDisplayNightObserver.kt": "6a4d6a833edca0d1ca0e895ffd945b686eadcf0ea6a752b3346a9a684b2da3b3",
-    "src/main/kotlin/smallthingz/ui/components/NativeDropdown.kt": "d07029e6ad219662b1a6b69c2aacd25e58d0be483a9ff33906aa7eac9b2f0865",
+    "src/main/kotlin/smallthingz/ui/components/NativeDropdown.kt": "1f781521d787180b4fc9e0b5318ee00be79c7d3e2f8acc838de8428ba886dc24",
     "src/main/kotlin/smallthingz/ui/components/NativeDropdownColumnWidth.kt": "7f412dc2ddced6a5679c7076aaf8dc9410bc80e538abbcbe5aa42f5af704e690",
     "src/main/kotlin/smallthingz/ui/components/NativeDropdownFlingPath.kt": "6d1c420d4c0815e18028fabd2eefe4753fe579847960cb23c00764dbafb6d51e",
     "src/main/kotlin/smallthingz/ui/components/NativeDropdownFlingTiming.kt": "d8a73dc6891b10bb0e99ca05180ad971c349a2afbbf2347bc954d987e68079f6",
@@ -1000,7 +1001,7 @@
     "src/main/kotlin/smallthingz/ui/components/NativeLinearProgressView.kt": "15d03d5edc562e9e68bf314e1760b877906ed893bd93e3b04034e865c73ddda1",
     "src/main/kotlin/smallthingz/ui/components/NativeListDecorationStyle.kt": "be6b38f5b4651d37cb764acaf2346ba3b97b06e5f0037ae76b9b3fa9b09baf9b",
     "src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonInput.kt": "6f6eca9cb8d91ae9f3abe0e53362c7a71308339649cf1d99abc0e5e22bf31146",
-    "src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt": "b8f9ab9a2555232ff0ef914ed6259246590a434a6fcca6e023c407a82963dffc",
+    "src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt": "6b52bdf5fcc03b047bbc9bb17c4e9cdd75b8cddc0d7f22c713bbfde55d7f1072",
     "src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt": "a812ddc06651dff2ba658588a33017006dcebd974f813bc5e8444907b05a2239",
     "src/main/kotlin/smallthingz/ui/components/NativeMenuContent.kt": "a6afdb3d8bd1c61c3a21cec47ec5d1e69c303159b1baf0030c5096a16021617e",
     "src/main/kotlin/smallthingz/ui/components/NativeMenuGeometry.kt": "1f9ce4f8db9b4f3d58c7485e2bc8f5b07644bbbbc8b3ed4f30ad09d6a51ac6ac",
@@ -1008,7 +1009,7 @@
     "src/main/kotlin/smallthingz/ui/components/NativeMenuOrigin.kt": "77b9879635ce05e5b4c4b21da5e55644132ae5617c7c1882267e2779fd165fe4",
     "src/main/kotlin/smallthingz/ui/components/NativeMenuPointerBinding.kt": "895ac39dbb149fbe5d38393f6a7483eccf2105c12cff4f108f193a0b7f0cf69c",
     "src/main/kotlin/smallthingz/ui/components/NativeMenuTransition.kt": "aa2cea9227da67e4cf4ac1aa707192d51751f78081bdfc253c7dbe1e782c6ce1",
-    "src/main/kotlin/smallthingz/ui/components/NativeMergedActionLayout.kt": "18dee87182e3740e235c1322dfc01bc36ffb5f821bbbf4f5bad9ea8da4043937",
+    "src/main/kotlin/smallthingz/ui/components/NativeMergedActionLayout.kt": "f9e7313789d926afbe7f2e874adb6456f685eeb1259311df95ec860735a15cc9",
     "src/main/kotlin/smallthingz/ui/components/NativeModalEdgeHighlight.kt": "4588226b5edeb8154019802ec63d28813fac1d9952440b8d14ddc09692d3fdce",
     "src/main/kotlin/smallthingz/ui/components/NativeModalOverlay.kt": "9ea070e16efaceddadfb1394ecb1af31e408df771f837a143f6919a9658929d0",
     "src/main/kotlin/smallthingz/ui/components/NativeModalRecipes.kt": "5a1d32511a9c8385ed3d964df8613a484a9a652b616bc205351a2cad3826ca2e",
@@ -1840,6 +1841,10 @@
     "unpublished_shared_candidate": "843c99dca9c11baf5ff5978b84317868bedd571a",
     "worksheet_range_outline_commit": "e4c8983c9b5f98ffcd11754c98307ce3ddd7b8dd"
   },
+  "historical_metadata_scope": {
+    "priorIntegrations": "The latest_common_ui_integration, latest_gallery_rail_integration, latest_settings_row_merge and previous_shared_ui_observation fields retain their earlier scoped observations.",
+    "reverb": "reverb_commit, reverb_gitlink_commit and latest_reverb_observation are the historical 953bb409 observation carried for attribution."
+  },
   "historical_shared_ui_observation_118": {
     "commit": "01389d071797853c4f85f4c0de06af1662194b04",
     "evidence": "/workspace/alldoc-storage/source118-latest-ui-status01/result.json; /workspace/alldoc-storage/source118-latest-ui-integration-review01/result.json; /workspace/alldoc-storage/source118-latest-ui-integration-proposal01/exact-fetch.json",
@@ -1911,6 +1916,15 @@
     },
     "reference": "refs/heads/main",
     "source": "Retained ordinary read-only ref observation; exact one isolated source fetch; no repeated lookup during generation."
+  },
+  "historical_shared_ui_observation_before_ddab": {
+    "acquisitionReceipt": "/dev/shm/alldoc-ui-e664-acquire-jsztc248/RESULT.json",
+    "acquisitionReceiptSha256": "506f0dfd86d2e8e35ee9592659f54a82adf6499bed3ee59685a007f101f5db56",
+    "commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
+    "observationScope": "Exact public commit and tree acquired in isolated AllDoc-owned scratch; direct parent c337 verified; source-only, no build/runtime credit.",
+    "ownerQaStatus": "Requests51188/51208/latest51209 remain evidence requests, not dependency acquisition permission gates; no QA supplied by this source proposal.",
+    "reference": "refs/heads/main",
+    "tree": "604f2f368f4592407c9e2d5ac7d91c75e6e8ab42"
   },
   "historical_shared_ui_observation_before_e664": {
     "commit": "c337da027e385bfa3d42523c822d0a35b3f414a0",
@@ -4721,6 +4735,7 @@
     "authored_base": "ef1324052e6996aaa3dfb0072918d991c9cc9295",
     "authored_commit": "f4a58e28124032eb2cbd504e8cdd3ceba9ae39c2",
     "commit": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
+    "commit_role": "Retained AllDoc overlay provenance.",
     "common_components": [
       "NativeForeground",
       "NativeForegroundGrain",
@@ -4746,8 +4761,8 @@
     "previous_pin": "a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35",
     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
     "production_base_commit": "a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35",
-    "published_upstream": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
-    "purpose": "Use exact public e664 Gallery source additions with the unchanged retained AllDoc code67 overlay; no new overlay commit or build/runtime qualification is claimed.",
+    "published_upstream": "ddabdd6a659d7b0d075229148757d6468551173a",
+    "purpose": "Project the exact published ddab snapshot and retain all 67 AllDoc overlay paths. Rebase the shared Material button grain delta onto the published interrupted-transition contrast fix.",
     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
@@ -4814,13 +4829,12 @@
     "status": "SOURCE_PROPOSAL_NOT_CANONICALLY_ADOPTED_NOT_BUILT"
   },
   "latest_shared_ui_observation": {
-    "acquisitionReceipt": "/dev/shm/alldoc-ui-e664-acquire-jsztc248/RESULT.json",
-    "acquisitionReceiptSha256": "506f0dfd86d2e8e35ee9592659f54a82adf6499bed3ee59685a007f101f5db56",
-    "commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
-    "observationScope": "Exact public commit and tree acquired in isolated AllDoc-owned scratch; direct parent c337 verified; source-only, no build/runtime credit.",
-    "ownerQaStatus": "Requests51188/51208/latest51209 remain evidence requests, not dependency acquisition permission gates; no QA supplied by this source proposal.",
+    "acquisitionReceipt": "ACQUISITION.json in the ddab R3 source proposal",
+    "acquisitionReceiptSha256": "d91d1bbfa87c37f13ee09fe98466f94f79ed387b7b6aa2a2d2c8f61fdab88749",
+    "commit": "ddabdd6a659d7b0d075229148757d6468551173a",
+    "observationScope": "Exact public main snapshot acquired in isolated AllDoc scratch for source projection.",
     "reference": "refs/heads/main",
-    "tree": "604f2f368f4592407c9e2d5ac7d91c75e6e8ab42"
+    "tree": "e78bdcfde1b4f5b33b7d2bafe941efdba260f0a2"
   },
   "library_settling_adoption_proposal": {
     "actualFailure": "11329917->29946/1; strictclosure29982/0 separately",
@@ -5008,34 +5022,6 @@
     },
     "canonicalSourceCommit": "dcf301658262091dd76a5fea3118204e42e3d838",
     "canonicalSourceTree": "f70efc9f623a684247e49f17f861eab1e2e47352",
-    "currentSourceAcquisition": {
-      "fetchCommands": {
-        "bytes": 9153,
-        "path": "/dev/shm/alldoc-source143-ui8e7-review01/SOURCE-COMMANDS.json",
-        "sha256": "dfbc1dbc30fae0fba968c58b9bdf0ace698eb94d0804f93a72afc54b849f6834"
-      },
-      "fetchTerminal": {
-        "bytes": 704,
-        "path": "/dev/shm/alldoc-source143-ui8e7-review01/SOURCE-TERMINAL.json",
-        "sha256": "0be662d8b92099afa8283801e541f6cb3027d65a8629737e75aa2414a37bcaab"
-      },
-      "kind": "Normal exact-SHA Git fetch and reviewed clean merge in existing owned checkout",
-      "localMerge": "41fddd99c754fc3820a2241a96257c42dd528a69",
-      "ownerQa": "Existing request48659; no new execution receipt supplied at bounded review cutoff.",
-      "published": "8e7f23b041d178aba784029291996cf1a43ea614",
-      "sourceAdoption": {
-        "bytes": 577,
-        "path": "/dev/shm/alldoc-source143-ui8e7-consumer01/SOURCE-ADOPTION.json",
-        "sha256": "ea21d51af3b815cae9d1ddef0b01f18e2894443faf677932ed4eff6ec719e432"
-      },
-      "sourceReview": {
-        "bytes": 2031,
-        "path": "/dev/shm/alldoc-source143-ui8e7-review01/RESULT.json",
-        "sha256": "31025e2a2a211de22cb651acc0af825a64095451c5c17597d2c2a574c44f904f"
-      },
-      "sourceReviewScope": "Inject application tile only, common/AllDoc/Android tests byte-identical to installed143 source; no artifact/runtime equivalence claim.",
-      "tree": "b2800d56731109f9b043ea7ccfdb13d00f31fd67"
-    },
     "disabledReaderInkR2_143": {
       "adoptedAppFiles": [
         {
@@ -5396,17 +5382,7 @@
       ],
       "sourceReview": "Independent source delta review: two disjoint Gallery paths; owner QA requested ui-library50324/50327/50328, not established."
     },
-    "homeCoverForeground135": {
-      "appPatchSha256": "ccf3086860074be9a96f0923c37af713893ec5d11d0abf42389293128c2371a4",
-      "authoredBitmapBranchUnchanged": true,
-      "hardwareQualification": "PENDING",
-      "ownerCoordinationMessage": 48381,
-      "reviewPath": "/workspace/alldoc-storage/source134-home-cover-foreground-proposal01/r2/PEIRCE-REVIEW.json",
-      "reviewSha256": "9bc92448b2cdb3d8aecff91f7d6e82f26ae357a7f3e4947ac4effc792db10d14",
-      "uiPatchSha256": "b4e4d558ece1d95fc0bc67d992445f17fd37c38c112176c0f53f06a472554735"
-    },
-    "instrumentationStrategy": "Existing libraryAndroidTest package, no app-local copies; two existingnoise tests andsix newcommon regressionports; two mounted Settings row regressions in existing shared components test class",
-    "latestPublishedMerge": {
+    "historicalPublishedMergeBeforeDdab": {
       "commit": "f0f463c2ed98af227903dc6cebc957d05af8f90a",
       "executionCredit": false,
       "parents": [
@@ -5417,9 +5393,48 @@
       "sourceReview": "Exact public root tree unchanged from 454d46bc.",
       "tree": "6802c948dd435ebe0a6930d5a5c60ad773513871"
     },
-    "latestUpstreamSourceHandoffStillPending": false,
+    "historicalSourceAcquisitionBeforeDdab": {
+      "fetchCommands": {
+        "bytes": 9153,
+        "path": "/dev/shm/alldoc-source143-ui8e7-review01/SOURCE-COMMANDS.json",
+        "sha256": "dfbc1dbc30fae0fba968c58b9bdf0ace698eb94d0804f93a72afc54b849f6834"
+      },
+      "fetchTerminal": {
+        "bytes": 704,
+        "path": "/dev/shm/alldoc-source143-ui8e7-review01/SOURCE-TERMINAL.json",
+        "sha256": "0be662d8b92099afa8283801e541f6cb3027d65a8629737e75aa2414a37bcaab"
+      },
+      "kind": "Normal exact-SHA Git fetch and reviewed clean merge in existing owned checkout",
+      "localMerge": "41fddd99c754fc3820a2241a96257c42dd528a69",
+      "ownerQa": "Existing request48659; no new execution receipt supplied at bounded review cutoff.",
+      "published": "8e7f23b041d178aba784029291996cf1a43ea614",
+      "sourceAdoption": {
+        "bytes": 577,
+        "path": "/dev/shm/alldoc-source143-ui8e7-consumer01/SOURCE-ADOPTION.json",
+        "sha256": "ea21d51af3b815cae9d1ddef0b01f18e2894443faf677932ed4eff6ec719e432"
+      },
+      "sourceReview": {
+        "bytes": 2031,
+        "path": "/dev/shm/alldoc-source143-ui8e7-review01/RESULT.json",
+        "sha256": "31025e2a2a211de22cb651acc0af825a64095451c5c17597d2c2a574c44f904f"
+      },
+      "sourceReviewScope": "Inject application tile only, common/AllDoc/Android tests byte-identical to installed143 source; no artifact/runtime equivalence claim.",
+      "tree": "b2800d56731109f9b043ea7ccfdb13d00f31fd67"
+    },
+    "historicalUpstreamSourceHandoffPendingBeforeDdab": false,
+    "homeCoverForeground135": {
+      "appPatchSha256": "ccf3086860074be9a96f0923c37af713893ec5d11d0abf42389293128c2371a4",
+      "authoredBitmapBranchUnchanged": true,
+      "hardwareQualification": "PENDING",
+      "ownerCoordinationMessage": 48381,
+      "reviewPath": "/workspace/alldoc-storage/source134-home-cover-foreground-proposal01/r2/PEIRCE-REVIEW.json",
+      "reviewSha256": "9bc92448b2cdb3d8aecff91f7d6e82f26ae357a7f3e4947ac4effc792db10d14",
+      "uiPatchSha256": "b4e4d558ece1d95fc0bc67d992445f17fd37c38c112176c0f53f06a472554735"
+    },
+    "instrumentationStrategy": "Existing libraryAndroidTest package, no app-local copies; two existingnoise tests andsix newcommon regressionports; two mounted Settings row regressions in existing shared components test class",
     "localCommit": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
     "localTree": "969273e56acc2ccbab307b29f3217a7d4c414965",
+    "metadataScope": "Historical retained-overlay lineage and evidence, including historical patch and QA references. Live ddab identities and patch binding are in source_projection and bootstrap.",
     "mode": "local-source-overlay",
     "mountedRtlRegression": {
       "commit": "a10b5540422ad6221016b8a2c3fe2ae0832aac8c",
@@ -6520,16 +6535,16 @@
     "commit": null,
     "commitAncestryClaim": false,
     "kind": "public-base-plus-retained-overlay",
-    "legacyIdentityRoles": "base_commit and source_tree identify retained overlay provenance only, not the combined projection or an e664 descendant commit.",
+    "legacyIdentityRoles": "base_commit and source_tree identify the retained overlay before one patch entry was rebased. The combined source projection has its own tree identity.",
     "overlayCommitProvenance": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
-    "overlayPatchSha256": "6a86ef7bcc17c2548d9bcd7d38cc827716525e25aa2202885e73fbbec642e264",
+    "overlayPatchSha256": "e4b1d67b3c5f0f6d6fe50ce19ee68eec61114a20d7c92b24ce1db40be9db9c51",
     "overlayTreeProvenance": "969273e56acc2ccbab307b29f3217a7d4c414965",
-    "publicCommit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
-    "publicTree": "604f2f368f4592407c9e2d5ac7d91c75e6e8ab42",
+    "publicCommit": "ddabdd6a659d7b0d075229148757d6468551173a",
+    "publicTree": "e78bdcfde1b4f5b33b7d2bafe941efdba260f0a2",
     "schema": 1,
-    "tree": "0323c2f3aeb0ef5facd75588f827e9d7ef439579",
-    "treeScope": "All reconstructed regular source files including 23 retained attribution files; excludes receipt and Git metadata; docs/appearance-controls.md remains public-base bytes."
+    "tree": "cd122da0e71d208c1373b117c5bf9c1de1beaf11",
+    "treeScope": "All reconstructed regular files including 23 retained attribution files. Git metadata and the bootstrap receipt are excluded. docs/appearance-controls.md uses public-base bytes."
   },
   "source_tree": "969273e56acc2ccbab307b29f3217a7d4c414965",
-  "upstream_commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6"
+  "upstream_commit": "ddabdd6a659d7b0d075229148757d6468551173a"
 }

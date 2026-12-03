@@ -106,15 +106,15 @@ class BoundInputsTests(unittest.TestCase):
         pin, patches = b.load_bound_inputs(self.pin, self.patch)
         path = 'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'
         self.assertEqual('1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b', pin['base_commit'])
-        self.assertEqual('e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6', pin['upstream_commit'])
+        self.assertEqual('ddabdd6a659d7b0d075229148757d6468551173a', pin['upstream_commit'])
         self.assertEqual(['a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35'], pin['source_overlay']['actualParents'])
         self.assertEqual(b.BASE_TREE, pin['latest_shared_ui_observation']['tree'])
         self.assertIs(type(b.BUILD_INPUT_COUNT), int)
         self.assertEqual(b.BUILD_INPUT_COUNT, len(pin['files']))
         self.assertEqual('969273e56acc2ccbab307b29f3217a7d4c414965', pin['source_tree'])
         self.assertEqual('35975569c9482da048695684193076d1c69ec43ac56c1645759af3339e010bae', pin['files'][path])
-        self.assertEqual('e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6', b.BASE)
-        self.assertEqual('604f2f368f4592407c9e2d5ac7d91c75e6e8ab42', b.BASE_TREE)
+        self.assertEqual('ddabdd6a659d7b0d075229148757d6468551173a', b.BASE)
+        self.assertEqual('e78bdcfde1b4f5b33b7d2bafe941efdba260f0a2', b.BASE_TREE)
         patched_paths = {entry['path'] for entry in patches}
         public_path = 'applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryLooksScrollViewIntegrationTest.kt'
         self.assertEqual('721fec36e0d5693e1eca8496d7632d3543edf08e4592271681072d5293964d75', pin['files'][public_path])

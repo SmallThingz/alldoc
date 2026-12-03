@@ -10700,10 +10700,10 @@ index 39a326dbb0c23849bb27eaf602ba435d4aa638b3..9e3631b30d5f48fbb911d23c82e949c7
          editor.applyPalette(if (validationError != null && enabled) palette.copy(accent = fieldErrorColor) else palette)
          editor.setHintTextColor(Color.TRANSPARENT)
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt b/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt
-index e6bca551333e27ebf2a169a270dafc2013cda6b0..8567e58608a461998441ed363c369524cf430615 100644
+index 8b29fa98df292c736e085b7f1d5d3ed994b35a1b..d5a1d12863a0f7286783fa1f1600dac3b7a9051d 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt
-@@ -113,6 +113,7 @@ open class NativeMaterialButtonView private constructor(
+@@ -113,6 +113,7 @@
      private var grain: ViewGrain? = null
      private var grainIntensity = 0f
      private var icon: Drawable? = null
@@ -10711,7 +10711,7 @@ index e6bca551333e27ebf2a169a270dafc2013cda6b0..8567e58608a461998441ed363c369524
      private var leading: View? = null
      private var hasLeadingImageTint = false
      private var leadingImageTint = 0
-@@ -188,7 +189,10 @@ open class NativeMaterialButtonView private constructor(
+@@ -189,7 +190,10 @@
              invalidate()
          }
          override fun onDraw(canvas: Canvas) {
@@ -10723,7 +10723,7 @@ index e6bca551333e27ebf2a169a270dafc2013cda6b0..8567e58608a461998441ed363c369524
          }
          override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
              updateContentClip(w, h)
-@@ -328,9 +332,11 @@ open class NativeMaterialButtonView private constructor(
+@@ -330,9 +334,11 @@
  
      internal fun setSurfacePreset(preset: NativeSurfacePreset?) {
          val intensity = preset?.foregroundGrain ?: 0f
@@ -10735,10 +10735,11 @@ index e6bca551333e27ebf2a169a270dafc2013cda6b0..8567e58608a461998441ed363c369524
          if (colorMotion == null) onContainerColorChanged?.invoke(paint.color) else publishColors()
      }
  
-@@ -351,6 +357,15 @@ open class NativeMaterialButtonView private constructor(
+@@ -352,6 +358,15 @@
+ 
      fun bindTypography(next: Density, resolver: FontFamily.Resolver) =
          bindTypography(requireNotNull(recipe).labelStyle, next, resolver)
- 
++
 +    internal fun bindLeadingIconGrain(preset: NativeSurfacePreset?) {
 +        if (closed) return
 +        val painter = iconGrain ?: NativeForegroundGrain().also {
@@ -10747,10 +10748,9 @@ index e6bca551333e27ebf2a169a270dafc2013cda6b0..8567e58608a461998441ed363c369524
 +        }
 +        painter.bindIntensity(preset?.foregroundGrain ?: 0f)
 +    }
-+
+ 
      fun setLeadingIcon(value: Drawable?) {
          if (closed || icon === value) return
-         icon = value
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt b/src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt
 index 4efe53e5e32a7393867c17b4ab038ebe9f2a6ad4..a17360386592342ef12e3c5c9ea1ff103a21b52a 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt

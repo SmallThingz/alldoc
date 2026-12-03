@@ -25,7 +25,10 @@ internal object WorksheetRotationCallerWitness {
         EDITABLE_SELECTION, SCROLL_POSITION_METADATA, NODE_FIELDS, NODE_GEOMETRY,
         NODE_ACTIONS, NODE_RANGE, NODE_COLLECTION, NODE_COLLECTION_ITEM,
         CHILD_ACQUISITION, CHILD_POSITION, VISIBLE_COLLECTION_POSITION,
-        ROOT_GEOMETRY, SERVICE_FLAGS_AFTER, DIGEST_FINALIZATION, CLEANUP, SNAPSHOT_EQUALITY
+        ROOT_GEOMETRY, SERVICE_FLAGS_AFTER, DIGEST_FINALIZATION, CLEANUP, SNAPSHOT_EQUALITY,
+        COLLECTION_ROW_COUNT_READ, COLLECTION_ROW_COUNT_VALIDATION,
+        COLLECTION_COLUMN_COUNT_READ, COLLECTION_COLUMN_COUNT_VALIDATION,
+        VISIBLE_POSITIONED_CHILDREN_VALIDATION
     }
     private class Diagnostic(var sample: Int = 0, var stage: Stage = Stage.SNAPSHOT_START)
     private data class Binding(val nonce: String, val windowId: Int, val windowBounds: Rect, val sha: String)
@@ -226,7 +229,22 @@ internal object WorksheetRotationCallerWitness {
             }
             diagnostic.stage = Stage.VISIBLE_COLLECTION_POSITION
             if (node.isScrollable && collection != null) {
-                check(collection.rowCount >= 0 && collection.columnCount >= 0 && visiblePositionedChildren > 0) {
+                check(
+                    run {
+                        diagnostic.stage = Stage.COLLECTION_ROW_COUNT_READ
+                        val rowCount = collection.rowCount
+                        diagnostic.stage = Stage.COLLECTION_ROW_COUNT_VALIDATION
+                        rowCount >= 0
+                    } && run {
+                        diagnostic.stage = Stage.COLLECTION_COLUMN_COUNT_READ
+                        val columnCount = collection.columnCount
+                        diagnostic.stage = Stage.COLLECTION_COLUMN_COUNT_VALIDATION
+                        columnCount >= 0
+                    } && run {
+                        diagnostic.stage = Stage.VISIBLE_POSITIONED_CHILDREN_VALIDATION
+                        visiblePositionedChildren > 0
+                    }
+                ) {
                     "Visible caller collection position unavailable"
                 }
             }

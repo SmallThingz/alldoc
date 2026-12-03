@@ -8,6 +8,7 @@ import android.graphics.pdf.PdfDocument as PdfWriter
 import android.graphics.pdf.PdfRenderer
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import androidx.compose.runtime.MutableState
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -1990,6 +1991,214 @@ class ReaderPdfSourceStateTest {
                 assertTrue(reader.failedPages.isEmpty())
             }
         }
+    }
+
+    @Test fun visiblePdfDetailSurvivesWideningToWarmNeighbor() {
+        Harness().use { h ->
+            h.narrowWarmPdfWindow()
+            val blocked = h.gate()
+            h.session.afterDetail = { if (it.ordinal == 1) blocked.block() }
+            h.act { it.requestVisibleRegions(mapOf(0 to near)) }
+            blocked.awaitEntered()
+            val first = h.session.details.single()
+            lateinit var active: Job
+            h.act { reader ->
+                active = requireNotNull(taskJob(reader, "detailing"))
+                val base = reader.pageImages.getValue(0)
+                val neighbor = reader.pageImages.getValue(1)
+                reader.requestMeasuredPageDemand(0..1, 0, true, reader.documentId)
+                assertSame(active, taskJob(reader, "detailing"))
+                assertFalse(first.signal.isCanceled)
+                assertSame(base, reader.pageImages[0])
+                assertSame(neighbor, reader.pageImages[1])
+                assertSame(base.pdfSource, first.source)
+            }
+            blocked.open()
+            h.await { active.isCompleted && idle(it) }
+            h.act { reader ->
+                assertEquals(1, h.session.details.size)
+                assertEquals(2, h.session.bases.size)
+                assertTrue(first.returned)
+                val published = requireNotNull(first.image)
+                assertSame(published, reader.pageDetails[0]?.bitmap)
+                assertFalse(published.isRecycled)
+                assertEquals(h.session.bases.first { it.page == 0 }.color, published.getPixel(0, 0))
+            }
+        }
+    }
+
+    @Test fun wideningToMissingPdfBaseCancelsDetailAndPublishesBaseFirst() =
+        checkVisiblePdfDetailWithUnreadyNeighbor(warmNeighbor = false)
+
+    @Test fun wideningToUndersizedPdfBaseCancelsDetailAndReplacesNeighbor() =
+        checkVisiblePdfDetailWithUnreadyNeighbor(warmNeighbor = true)
+
+    private fun checkVisiblePdfDetailWithUnreadyNeighbor(warmNeighbor: Boolean) {
+        Harness().use { h ->
+            if (warmNeighbor) {
+                h.narrowWarmPdfWindow()
+                h.act { it.setRenderWidth(1200) }
+                h.await { it.pageImages[0]?.renderWidth == 2400 && idle(it) }
+            } else h.start()
+            val base = h.session.bases.last { it.page == 0 }
+            val neighbor = h.session.bases.singleOrNull { it.page == 1 }
+            val baseCount = h.session.bases.size
+            val blocked = h.gate()
+            val drawingBase = h.gate()
+            val retryingDetail = if (warmNeighbor) null else h.gate()
+            h.session.afterDetail = { if (it.ordinal == 1) blocked.block() else retryingDetail?.block() }
+            h.session.afterBase = { if (it.page == 1) drawingBase.block() }
+            h.act { it.requestVisibleRegions(mapOf(0 to near)) }
+            blocked.awaitEntered()
+            val stale = h.session.details.single()
+            lateinit var retired: Job
+            h.act { reader ->
+                assertTrue(reader.failedPages.isEmpty())
+                assertSame(base.image, reader.pageImages[0]?.bitmap)
+                if (warmNeighbor) {
+                    val cached = reader.pageImages.getValue(1)
+                    assertSame(requireNotNull(neighbor).image, cached.bitmap)
+                    assertFalse(cached.bitmap.isRecycled)
+                    assertEquals(1440, cached.renderWidth)
+                } else assertFalse(1 in reader.pageImages)
+                retired = requireNotNull(taskJob(reader, "detailing"))
+                reader.requestMeasuredPageDemand(0..1, 0, true, reader.documentId)
+                assertTrue(stale.signal.isCanceled)
+                assertTrue(retired.isCancelled)
+            }
+            blocked.open()
+            drawingBase.awaitEntered()
+            val replacement = h.session.bases.last()
+            h.await { retired.isCompleted }
+            h.act { reader ->
+                assertTrue(stale.returned)
+                assertTrue(requireNotNull(stale.image).isRecycled)
+                assertEquals(1, replacement.page)
+                assertSame(neighbor?.image, reader.pageImages[1]?.bitmap)
+                if (!warmNeighbor) {
+                    assertEquals(1, h.session.details.size)
+                    assertTrue(reader.pageDetails.isEmpty())
+                }
+            }
+            drawingBase.open()
+            if (retryingDetail != null) {
+                retryingDetail.awaitEntered()
+                h.act { reader ->
+                    assertSame(replacement.image, reader.pageImages[1]?.bitmap)
+                    assertTrue(reader.pageDetails.isEmpty())
+                }
+                retryingDetail.open()
+            }
+            h.await { idle(it) }
+            h.act { reader ->
+                assertEquals(baseCount + 1, h.session.bases.size)
+                assertSame(replacement.image, reader.pageImages[1]?.bitmap)
+                assertEquals(if (warmNeighbor) 2400 else 1440, replacement.image.width)
+                assertSame(base.image, reader.pageImages[0]?.bitmap)
+                assertEquals(2, h.session.details.size)
+                val retry = h.session.details.last()
+                assertEquals(stale.region, retry.region)
+                assertSame(base.source, retry.source)
+                assertSame(requireNotNull(retry.image), reader.pageDetails[0]?.bitmap)
+            }
+        }
+    }
+
+    @Test fun wideningToFailedDrawablePdfBaseCancelsDetail() {
+        Harness().use { h ->
+            h.narrowWarmPdfWindow()
+            val blocked = h.gate()
+            h.session.afterDetail = { if (it.ordinal == 1) blocked.block() }
+            h.act { it.requestVisibleRegions(mapOf(0 to near)) }
+            blocked.awaitEntered()
+            val stale = h.session.details.single()
+            lateinit var retired: Job
+            h.act { reader ->
+                val neighbor = reader.pageImages.getValue(1)
+                assertEquals(1440, neighbor.renderWidth)
+                assertFalse(neighbor.bitmap.isRecycled)
+                assertTrue(taskJob(reader, "rendering")?.isActive != true)
+                assertTrue(reader.failedPages.isEmpty())
+                // Narrowing prunes failure flags for this off-window neighbor. Set only the
+                // flag after narrowing to isolate it on the same sized base as the warm case.
+                @Suppress("UNCHECKED_CAST")
+                val failed = ReaderModel::class.java.getDeclaredField("failedBasePages\$delegate")
+                    .apply { isAccessible = true }.get(reader) as MutableState<Set<Int>>
+                failed.value = setOf(1)
+                retired = requireNotNull(taskJob(reader, "detailing"))
+                reader.requestMeasuredPageDemand(0..1, 0, true, reader.documentId)
+                assertTrue(stale.signal.isCanceled)
+                assertTrue(retired.isCancelled)
+                assertSame(neighbor, reader.pageImages[1])
+                assertEquals(setOf(1), reader.failedPages)
+            }
+            blocked.open()
+            h.await { retired.isCompleted && idle(it) }
+            h.act { reader ->
+                assertTrue(stale.returned)
+                assertTrue(requireNotNull(stale.image).isRecycled)
+                assertEquals(2, h.session.bases.size)
+                assertEquals(2, h.session.details.size)
+                val retry = h.session.details.last()
+                assertSame(stale.source, retry.source)
+                assertEquals(stale.region, retry.region)
+                assertSame(requireNotNull(retry.image), reader.pageDetails[0]?.bitmap)
+                assertEquals(setOf(1), reader.failedPages)
+            }
+        }
+    }
+
+    @Test fun laterPdfRegionOutsideHaloCancelsDetailKeptAcrossWidening() {
+        Harness().use { h ->
+            h.narrowWarmPdfWindow()
+            val blocked = h.gate()
+            val replacementBlocked = h.gate()
+            h.session.afterDetail = {
+                when (it.ordinal) {
+                    1 -> blocked.block()
+                    2 -> replacementBlocked.block()
+                }
+            }
+            h.act { it.requestVisibleRegions(mapOf(0 to near)) }
+            blocked.awaitEntered()
+            val stale = h.session.details.single()
+            lateinit var retired: Job
+            h.act { reader ->
+                retired = requireNotNull(taskJob(reader, "detailing"))
+                reader.requestMeasuredPageDemand(0..1, 0, true, reader.documentId)
+                assertSame(retired, taskJob(reader, "detailing"))
+                assertFalse(stale.signal.isCanceled)
+                assertFalse(pageDetailCovers(stale.region, far, 1))
+                reader.requestVisibleRegions(mapOf(0 to far))
+                assertTrue(stale.signal.isCanceled)
+                assertTrue(retired.isCancelled)
+            }
+            blocked.open()
+            replacementBlocked.awaitEntered()
+            h.await { retired.isCompleted }
+            h.act { reader ->
+                assertTrue(stale.returned)
+                assertTrue(requireNotNull(stale.image).isRecycled)
+                assertTrue(reader.pageDetails.isEmpty())
+            }
+            replacementBlocked.open()
+            h.await { idle(it) }
+            h.act { reader ->
+                assertEquals(2, h.session.bases.size)
+                assertEquals(2, h.session.details.size)
+                val replacement = h.session.details.last()
+                assertSame(stale.source, replacement.source)
+                assertTrue(pageDetailCovers(replacement.region, far, 1))
+                assertSame(requireNotNull(replacement.image), reader.pageDetails[0]?.bitmap)
+                assertEquals(replacement.region, reader.pageDetails[0]?.region)
+            }
+        }
+    }
+
+    private fun Harness.narrowWarmPdfWindow() {
+        start(0..1)
+        act { it.requestMeasuredPageDemand(0..0, 0, true, it.documentId) }
+        await { idle(it) }
     }
 
     private class Gate {

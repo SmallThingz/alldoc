@@ -198,6 +198,7 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
     private var jumpDraft = savedState?.getString("readerChromeJumpDraft")
     private var jumpRevealTraceTaken = false
     private var dialog: ComponentDialog? = null
+    private var dialogFocusReturnOwner: Any? = null
     internal var currentDialogContent: ViewGroup? = null
         private set
     private var dialogPalette: ((ControlPalette, NativeReaderPalette) -> Unit)? = null
@@ -376,10 +377,12 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
 
     fun bind(value: NativeDocumentChromeState) {
         if (disposed) return
+        val previous = state
+        // Revoke the old sheet before either bind-side dismissal can deliver its listener.
+        if (!value.active || previous?.identity != value.identity) dialogFocusReturnOwner = null
         val previousShown = shown
         val previousVisibleHeader = visibleOccupiedHeaderHeight
         val previousVisibleDock = visibleOccupiedDockHeight
-        val previous = state
         searchFailureDialogKey?.let { key ->
             if (!value.active || !value.searching || value.identity != key.first ||
                 value.query != key.second || value.searchFailureDetails != key.third) {
@@ -836,6 +839,7 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
         topSafeSurface.clearAnimation()
         visibilityTransitions.clear()
         cancelSearchFocusReturn()
+        dialogFocusReturnOwner = null
         disposed = true; searchFailureDialogKey = null; dialogName = null; dialog?.dismiss(); dialog = null
         dialogPalette = null; currentDialogContent = null; findBar.release(); state = null
         retainedActions.forEach { it.close() }
@@ -1284,6 +1288,9 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
         try { action() } finally { value.dismiss() }
     }
     private fun attachDialog(value: ComponentDialog, opener: View, onRetire: () -> Unit = {}, afterDismiss: () -> Unit = {}) {
+        val originatingIdentity = state?.identity
+        val focusReturnOwner = Any()
+        dialogFocusReturnOwner = focusReturnOwner
         value.setOnKeyListener { _, code, event ->
             if (code == KeyEvent.KEYCODE_ESCAPE) {
                 if (event.action == KeyEvent.ACTION_UP) value.dismiss()
@@ -1297,7 +1304,11 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
                 dialogName = null; jumpDraft = null; searchFailureDialogKey = null
                 afterDismiss()
             }
-            if (dialog == null && state?.active == true && !disposed && !isInTouchMode && opener.isShown &&
+            if (dialogFocusReturnOwner !== focusReturnOwner) return@setOnDismissListener
+            dialogFocusReturnOwner = null
+            val current = state
+            if (dialog == null && current?.active == true &&
+                current.identity == originatingIdentity && !disposed && !isInTouchMode && opener.isShown &&
                 opener.isEnabled && rootView.findFocus() == null) opener.requestFocus()
         }
     }

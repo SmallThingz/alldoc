@@ -2822,10 +2822,13 @@ class ReaderModel internal constructor(application: Application, private val sup
         val previous = visiblePages
         val anchor = readingPage?.takeIf { it in 0 until count }
         val demandPage = anchor ?: page
-        // Losing a neighbor can leave the same PDF refinement and fully sized visible bases.
-        val keepPdfDetail = previous != next && detailing.running && next.first in previous && next.last in previous &&
+        val narrowed = next.first in previous && next.last in previous
+        val widened = demandPage == page && previous.first in next && previous.last in next
+        val keepPdfDetail = previous != next && detailing.running && (narrowed || widened) &&
             detailRequests.isNotEmpty() && detailRequests.keys.all { it in next && pageImages[it]?.pdfSource != null } &&
-            pageBudget(next, demandPage).let { budget -> !needsPage(demandPage, budget) && next.none { needsPage(it, budget) } }
+            if (narrowed) pageBudget(next, demandPage).let { budget ->
+                !needsPage(demandPage, budget) && next.none { needsPage(it, budget) }
+            } else detailRequests.keys.all { it == page || it in previous } && canKeepPdfDetailOnWidening(next)
         if (previous != next && !keepPdfDetail) {
             // Cancellation can synchronously submit a successor. It sees the last complete
             // demand, and the older call must then leave the successor's bookkeeping alone.
@@ -2849,6 +2852,19 @@ class ReaderModel internal constructor(application: Application, private val sup
         if (isCurrent()) pageOrder().take(2).filter { it in pageImages }.forEach {
             requestPageText(it, identity, explicit = false)
         }
+    }
+
+    private fun canKeepPdfDetailOnWidening(range: IntRange): Boolean {
+        val replacing = renderWork?.takeUnless { it.preview || it.signal.isCanceled }?.page
+        val budget = pageBudget(range)
+        val required = (listOf(page) + range).distinct().associateWith { index ->
+            val base = pageImages[index] ?: return false
+            if (index == replacing || index in failedBasePages || base.bitmap.isRecycled ||
+                base.pdfSource == null || base.themeContext != null || needsPage(index, budget)) return false
+            base
+        }
+        // Retention selects required bases before optional pages and keeps context-free bases by identity.
+        return chargedPageBytes(required)?.let { it <= pageCacheBudget } == true
     }
 
     private fun pendingVisiblePixels(): Boolean {

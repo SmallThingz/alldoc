@@ -2007,7 +2007,8 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
                 actionLabel = if (value.libraryAccessGranted) "Open a document" else "Allow access", actionDescription = if (value.libraryAccessGranted) "Open a document" else "Allow document access"))
         }
         if (value.append is LoadState.Loading) add(NativeHomeItem("library-appending", "", NativeHomeKind.LOADING))
-        if (value.append is LoadState.Error) add(NativeHomeItem("library-append-error", "", NativeHomeKind.ACTION, actionLabel = "Retry"))
+        if (value.append is LoadState.Error) add(NativeHomeItem("library-append-error", "", NativeHomeKind.ACTION,
+            actionLabel = "Retry", actionDescription = "Retry loading more documents"))
     }
 
     private fun recentAction(item: NativeHomeItem, action: Int): Boolean {

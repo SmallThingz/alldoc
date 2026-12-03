@@ -7,6 +7,8 @@ import android.content.ClipboardManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -2223,6 +2225,155 @@ class NativeDocumentChromeTest {
                     assertFalse(next.isShowing)
                 }
             } finally { scenario.onActivity { chrome.dispose() } }
+        }
+    }
+
+    @Test fun readingViewDismissalReturnsFocusOnlyToTheOriginatingDocumentBinding() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val queue = Handler(Looper.getMainLooper())
+        data class Dismissal(val name: String, val rebinds: List<Long> = emptyList(), val newerFocus: Boolean = false,
+            val cover: Boolean = false, val supersede: Boolean = false)
+        val cases = listOf(
+            Dismissal("same document"),
+            Dismissal("replacement document", listOf(2L)),
+            Dismissal("return to the original identity", listOf(2L, 1L)),
+            Dismissal("replacement with focus", listOf(2L), newerFocus = true),
+            Dismissal("two accepted sheets on the same document", supersede = true),
+            Dismissal("cover and uncover the same document", cover = true),
+        )
+        launchReaderTestActivity().use { scenario ->
+            var originalTouchMode = true
+            var identity = 1L
+            val textSelections = mutableListOf<Long>()
+            lateinit var chrome: NativeDocumentChrome
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                originalTouchMode = decor.isInTouchMode
+                decor.isFocusable = false
+                chrome = NativeDocumentChrome(activity, callbacks({ it == identity }, {}).copy(textView = { textSelections += it }))
+                // Suppress framework focus search and default restoration. Direct child requests still work.
+                val host = object : FrameLayout(activity) {
+                    override fun onRequestFocusInDescendants(direction: Int, previouslyFocusedRect: Rect?) = false
+                    override fun restoreDefaultFocus() = false
+                    override fun addFocusables(views: ArrayList<View>, direction: Int, focusableMode: Int) = Unit
+                }.apply { isFocusable = false }
+                host.addView(chrome, FrameLayout.LayoutParams(-1, -1))
+                activity.setContentView(host)
+                chrome.bind(state(identity))
+            }
+            try {
+                instrumentation.setInTouchMode(false)
+                for (case in cases) {
+                    val sameDocumentEscape = case.rebinds.isEmpty() && !case.cover && !case.supersede
+                    awaitUi("Reading view opener in keyboard mode") {
+                        chrome.hasWindowFocus() && !chrome.isInTouchMode && !chrome.isLayoutRequested &&
+                            find(chrome, "Reading view")?.let { it.isShown && it.width > 0 && it.height > 0 } == true
+                    }
+                    lateinit var opener: View
+                    scenario.onActivity {
+                        identity = 1L
+                        chrome.bind(state(identity))
+                        opener = requireNotNull(find(chrome, "Reading view"))
+                        assertTrue(opener.requestFocus())
+                        assertTrue(opener.performClick())
+                    }
+                    awaitUi("Reading view sheet for ${case.name}") { sheetReady(chrome) }
+                    val observations = mutableListOf<Result<Unit>>()
+                    lateinit var originalSheet: ComponentDialog
+                    scenario.onActivity {
+                        val sheet = requireNotNull(chrome.currentDialog)
+                        originalSheet = sheet
+                        val content = modalContent(chrome, sheet)
+                        if (sameDocumentEscape) {
+                            chrome.bind(state(identity))
+                            assertSame("A same-document bind keeps the original chooser", sheet, chrome.currentDialog)
+                            assertTrue("The original chooser stays attached and showing",
+                                sheet.isShowing && content.isAttachedToWindow && content.isShown)
+                        }
+                        val choices = descendants(content).filterIsInstance<NativeSegmentedChoice>().single()
+                        val root = chrome.rootView
+                        root.findFocus()?.clearFocus()
+                        assertNull("${case.name}: host focus must start vacant", root.findFocus())
+                        val alreadyFocused = if (case.newerFocus) requireNotNull(find(chrome, "Export")) else null
+
+                        // Dialog posts its dismiss listener. Bracket it on the same looper, after the bind(s).
+                        assertTrue(queue.post {
+                            observations += runCatching {
+                                assertEquals(case.rebinds.lastOrNull() ?: 1L, identity)
+                                assertFalse(chrome.isInTouchMode)
+                                assertSame(opener, find(chrome, "Reading view"))
+                                assertTrue(opener.isShown && opener.isEnabled && opener.isFocusable)
+                                assertSame("${case.name}: focus before the dismiss listener", alreadyFocused, root.findFocus())
+                                assertSame(if (sameDocumentEscape) sheet else null, chrome.currentDialog)
+                                assertTrue("The old choices have not reached listener retirement", choices.isEnabled)
+                            }
+                        })
+                        fun observeRetirement(retired: NativeSegmentedChoice, expected: View?,
+                            successor: NativeSegmentedChoice? = null) {
+                            assertTrue(queue.post {
+                                observations += runCatching {
+                                    assertFalse("The chooser must retire in every case", retired.isEnabled)
+                                    if (successor != null) assertTrue("The successor listener has not run yet", successor.isEnabled)
+                                    assertNull(chrome.currentDialog)
+                                    assertSame("${case.name}: focus after the dismiss listener", expected, root.findFocus())
+                                }
+                            })
+                        }
+                        when {
+                            sameDocumentEscape -> {
+                                assertTrue(sheet.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE)))
+                                assertTrue(sheet.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE)))
+                                observeRetirement(choices, opener)
+                            }
+                            case.cover -> {
+                                chrome.bind(state(identity).copy(active = false))
+                                // Observe the old listener before reactivation's queued restoration.
+                                observeRetirement(choices, null)
+                                chrome.bind(state(identity))
+                                root.findFocus()?.clearFocus()
+                                assertNull("Cover/uncover must leave the keyboard host vacant before dispatch", root.findFocus())
+                            }
+                            case.supersede -> {
+                                assertTrue(requireNotNull(choices.choiceView("2")).performClick())
+                                assertTrue(opener.performClick())
+                                val successor = requireNotNull(chrome.currentDialog)
+                                assertNotSame(sheet, successor)
+                                assertTrue(successor.isShowing)
+                                val successorChoices = descendants(modalContent(chrome, successor))
+                                    .filterIsInstance<NativeSegmentedChoice>().single()
+                                val successorChoice = requireNotNull(successorChoices.choiceView("2"))
+                                assertTrue(successorChoices.isEnabled && successorChoice.isEnabled)
+                                observeRetirement(choices, null, successorChoices)
+                                assertTrue(successorChoice.performClick())
+                                assertEquals(listOf(identity, identity), textSelections)
+                                assertFalse(successor.isShowing)
+                                observeRetirement(successorChoices, opener)
+                            }
+                            else -> {
+                                for (replacement in case.rebinds) {
+                                    identity = replacement
+                                    chrome.bind(state(identity))
+                                }
+                                if (alreadyFocused != null) assertTrue(alreadyFocused.requestFocus())
+                                observeRetirement(choices, alreadyFocused)
+                            }
+                        }
+                        assertFalse(sheet.isShowing)
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        assertEquals("All dismiss observations must run for ${case.name}",
+                            if (case.supersede) 3 else 2, observations.size)
+                        observations.forEach { it.getOrThrow() }
+                    }
+                    if (case.cover) awaitUi("distinct chooser restored after cover") {
+                        chrome.currentDialog !== originalSheet && sheetReady(chrome)
+                    }
+                }
+            } finally {
+                try { scenario.onActivity { chrome.dispose() } }
+                finally { instrumentation.setInTouchMode(originalTouchMode) }
+            }
         }
     }
 

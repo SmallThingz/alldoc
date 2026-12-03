@@ -1668,10 +1668,10 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
         super.onLayout(changed, left, top, right, bottom)
         laidOutScanStatusHeight = statusHeight
         statusAnchor?.let(::restoreScanStatusAnchor)
-        // A layout can settle an exposed folder anchor without changing row geometry.
-        // Child publication can defer a keyboard return while this Home still requests layout.
+        // A layout can settle a Library return or folder anchor without changing row geometry.
+        // Child publication can precede layout readiness; its settled snapshot may then compare equal.
         // Complete that same owner after View.layout clears the flag, even if row facts stay equal.
-        if (!reconciliationPending && (returningFolderFocus != null || pendingFolderRootReturn || folderHeaderRestoring || pendingFolderAnchor?.refreshSnapshot != null ||
+        if (!reconciliationPending && (libraryBrowseAnchor?.request != null || returningFolderFocus != null || pendingFolderRootReturn || folderHeaderRestoring || pendingFolderAnchor?.refreshSnapshot != null ||
                 tabMotion != null && paneExposed(2) && folderPath(state) != null)) {
             reconciliationPending = post(reconcileRenderedState)
         }

@@ -42,6 +42,70 @@ class NativeHomeScrollStateTest {
         }
     }
 
+    @Test fun nativeSameBoundsLibraryScrollPublishesSettledAnchorWithoutAnotherBind() {
+        val state = NativeLibraryScrollState()
+        Fixture(state, count = 80, grid = true).use { fixture ->
+            fixture.await { !fixture.recycler.isLayoutRequested && !fixture.recycler.isComputingLayout &&
+                state.layoutInfo.visibleItemsInfo.firstOrNull()?.key == "item-0" }
+            // Drain initial attach/layout work so it cannot accidentally publish the later seek.
+            var initialFramesDrained = false
+            fixture.scenario.onActivity {
+                fixture.recycler.postOnAnimation {
+                    fixture.recycler.postOnAnimation { initialFramesDrained = true }
+                }
+            }
+            fixture.await { initialFramesDrained }
+            var nativeLayoutObserved = false
+            var layoutWasStillRequested = false
+            var savedIndexInsideLayout = -1
+            var savedOffsetInsideLayout = -1
+            var outerBounds: List<Int> = emptyList()
+            val listener = android.view.View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                val manager = fixture.recycler.layoutManager as StaggeredGridLayoutManager
+                if (!nativeLayoutObserved && manager.findFirstVisibleItemPositions(null).minOrNull() == 12) {
+                    nativeLayoutObserved = true
+                    layoutWasStillRequested = view.isLayoutRequested
+                    savedIndexInsideLayout = state.savedIndex
+                    savedOffsetInsideLayout = state.savedOffset
+                }
+            }
+            try {
+                fixture.scenario.onActivity {
+                    val view = fixture.recycler
+                    assertEquals(0, state.savedIndex)
+                    assertEquals(0, state.savedOffset)
+                    outerBounds = listOf(view.left, view.top, view.right, view.bottom)
+                    view.addOnLayoutChangeListener(listener)
+                    // Native layout owns the only seek. No state refresh, rebind, adapter update,
+                    // touch/idle transition, or second request may repair its observation.
+                    (view.layoutManager as StaggeredGridLayoutManager).scrollToPositionWithOffset(12, -37)
+                }
+                fixture.await { nativeLayoutObserved && !fixture.recycler.isLayoutRequested &&
+                    !fixture.recycler.isComputingLayout && state.savedIndex == 12 && state.savedOffset == 37 }
+                fixture.scenario.onActivity {
+                    val view = fixture.recycler
+                    assertTrue("The native layout callback precedes clearing the layout-request flag", layoutWasStillRequested)
+                    assertEquals("Do not overwrite the checkpoint inside an unfinished layout", 0, savedIndexInsideLayout)
+                    assertEquals(0, savedOffsetInsideLayout)
+                    assertEquals(outerBounds, listOf(view.left, view.top, view.right, view.bottom))
+                    assertEquals(RecyclerView.SCROLL_STATE_IDLE, view.scrollState)
+                    assertFalse(state.isScrollInProgress)
+                    val manager = view.layoutManager as StaggeredGridLayoutManager
+                    assertArrayEquals(intArrayOf(12, 13), manager.findFirstVisibleItemPositions(null))
+                    val child = requireNotNull(manager.findViewByPosition(12))
+                    assertEquals("Document 12", (child as TextView).text.toString())
+                    assertEquals(-37, child.top - view.paddingTop)
+                    assertEquals(12, state.firstVisibleItemIndex)
+                    assertEquals(37, state.firstVisibleItemScrollOffset)
+                    assertEquals("item-12", state.layoutInfo.visibleItemsInfo.first().key)
+                    assertEquals(-37, state.layoutInfo.visibleItemsInfo.first().topOffset)
+                }
+            } finally {
+                fixture.scenario.onActivity { fixture.recycler.removeOnLayoutChangeListener(listener) }
+            }
+        }
+    }
+
     @Test fun savedLibraryAnchorWaitsForPagingWindowAndTerminalShortListClamps() {
         val state = NativeLibraryScrollState(40, 25)
         Fixture(state, count = 16, grid = true, canAppend = true).use { fixture ->

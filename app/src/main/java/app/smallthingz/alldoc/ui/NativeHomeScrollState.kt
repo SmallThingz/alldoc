@@ -138,7 +138,13 @@ internal abstract class NativeHomeScrollState(initialIndex: Int, initialOffset: 
         }
     }
     private val layoutListener = View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-        if (owner === view) refresh()
+        if (owner === view) {
+            refresh()
+            // View.layout clears isLayoutRequested only after these listeners return.
+            // Reobserve this completed layout once, even when a native seek kept our bounds.
+            // Reuse the coalesced owner callback; it never polls an idle collection.
+            schedule(view as RecyclerView)
+        }
     }
     private val attachmentListener = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(view: View) {

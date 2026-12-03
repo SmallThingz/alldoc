@@ -1,0 +1,321 @@
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/NativeTextSelection.kt b/app/src/main/java/app/smallthingz/alldoc/ui/NativeTextSelection.kt
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeTextSelection.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeTextSelection.kt
+@@ -14,6 +14,8 @@
+ import android.os.Bundle
+ import android.os.CancellationSignal
+ import android.os.OperationCanceledException
++import android.os.Looper
++import android.os.PersistableBundle
+ import android.text.Spannable
+ import android.text.Layout
+ import android.text.style.BackgroundColorSpan
+@@ -904,9 +906,24 @@
+         Toast.makeText(list.context, "Could not copy the complete selected range.", Toast.LENGTH_SHORT).show()
+     }
+ 
++    private var nextSelectionCopyMarkerForTest: (() -> String?)? = null
++
++    /** Marks one real write during a synchronous debug action; later worker copies are unmarked. */
++    internal fun <T> withSelectionCopyMarkerForTest(marker: String, action: () -> T): T {
++        check(BuildConfig.DEBUG && Looper.myLooper() == Looper.getMainLooper())
++        check(nextSelectionCopyMarkerForTest == null)
++        var pending: String? = marker
++        nextSelectionCopyMarkerForTest = { pending.also { pending = null } }
++        return try { action() } finally { nextSelectionCopyMarkerForTest = null }
++    }
++
+     private fun publishCopy(selected: String) {
+         val clipboard = list.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+-        clipboard.setPrimaryClip(ClipData.newPlainText("Document text", selected))
++        val clip = ClipData.newPlainText("Document text", selected)
++        if (BuildConfig.DEBUG) nextSelectionCopyMarkerForTest?.invoke()?.let { marker ->
++            clip.description.extras = PersistableBundle().apply { putString(NATIVE_READER_COPY_TEST_MARKER, marker) }
++        }
++        clipboard.setPrimaryClip(clip)
+         dismissActions()
+     }
+ 
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt
+@@ -143,6 +143,10 @@
+     }
+     private val rows = Rows()
+     private val selection = NativeTextSelection(this, callbacks.onWordSelected, callbacks.onSelectionInteraction)
++    /** Same one-shot synchronous debug clipboard marker as the page surface. */
++    internal fun <T> withSelectionCopyMarkerForTest(marker: String, action: () -> T): T =
++        selection.withSelectionCopyMarkerForTest(marker, action)
++
+     private var appPalette: NativeReaderPalette? = null
+     private var appControls = nativeSystemControlPalette(context)
+     private val horizontalRows = mutableSetOf<Holder>()
+diff --git a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownTablePanLifecycleTest.kt b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownTablePanLifecycleTest.kt
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownTablePanLifecycleTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownTablePanLifecycleTest.kt
+@@ -7,6 +7,7 @@
+ import android.graphics.Typeface
+ import android.os.Bundle
+ import android.os.Looper
++import android.os.PersistableBundle
+ import android.os.SystemClock
+ import android.text.Spanned
+ import android.text.style.StyleSpan
+@@ -31,6 +32,7 @@
+ import kotlinx.coroutines.cancel
+ import org.junit.Assert.*
+ import org.junit.Test
++import java.util.UUID
+ import java.util.concurrent.CountDownLatch
+ import java.util.concurrent.TimeUnit
+ import java.util.concurrent.atomic.AtomicBoolean
+@@ -225,7 +227,7 @@
+                 await(scenario) {
+                     projected(rowAt(view, 1)) && tableAt(view, 1)?.let { abs(it.scrollX - expectedX) <= 1 } == true
+                 }
+-                scenario.onActivity {
++                scenario.onActivity { activity ->
+                     reads.assertSingleScan(1, 0) // B's bind, including restoration from remote A.
+                     val row = requireNotNull(rowAt(view, 1))
+                     val table = requireNotNull(tableAt(view, 1))
+@@ -234,7 +236,7 @@
+                     assertEquals(saved.horizontalOffset, position.get().horizontalOffset)
+                     assertEquals(saved.horizontalFraction, position.get().horizontalFraction, 0f)
+                     assertNull(ViewCompat.getStateDescription(row))
+-                    assertCanonicalCopy(row, b, parsed.plainText)
++                    assertCanonicalCopy(activity, view, row, b, parsed.plainText)
+                 }
+                 checkReplacement(scenario, view, scope, reads, parsed, saved)
+             } finally {
+@@ -245,7 +247,8 @@
+         }
+     }
+ 
+-    private fun assertCanonicalCopy(row: TextView, b: MarkdownBlock, source: String) {
++    private fun assertCanonicalCopy(activity: ReaderTestActivity, view: NativeReaderTextView, row: TextView,
++        b: MarkdownBlock, source: String) {
+         val first = b.tableCells[0]
+         val second = b.tableCells[1]
+         val left = source.substring(first.start, first.end)
+@@ -260,11 +263,216 @@
+             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, leftAt + 1)
+             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, rightAt + right.length - 1)
+         }
+-        assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection))
+-        val clipboard = row.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+-        clipboard.setPrimaryClip(ClipData.newPlainText("Table copy control", "before table selection"))
+-        assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_COPY, null))
+-        assertEquals(source.substring(first.start + 1, second.end - 1), clipboard.primaryClip?.getItemAt(0)?.text?.toString())
++        val guard = TableClipboardGuard(activity, view, row) { rowAt(view, 1) }
++        val expected = source.substring(first.start + 1, second.end - 1)
++        fun copy(): Boolean {
++            guard.assertOwner()
++            assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection))
++            return row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_COPY, null)
++        }
++        guard.perform(expected) {
++            // Rejecting a nested scope must neither run its body nor erase the outer marker.
++            var nestedRan = false
++            assertThrows(IllegalStateException::class.java) {
++                view.withSelectionCopyMarkerForTest(UUID.randomUUID().toString()) { nestedRan = true }
++            }
++            assertFalse("Nested action must not run", nestedRan)
++            copy()
++        }
++        assertCopyOwnershipControls(guard, expected, ::copy)
++    }
++
++    /** Local table fixture transaction, sharing the accepted Pages ownership/readback primitives. */
++    private class TableClipboardGuard(private val activity: ReaderTestActivity,
++        private val view: NativeReaderTextView, private val row: TextView, private val currentRow: () -> TextView?) {
++        private val root = activity.window.decorView
++        private val token = requireNotNull(root.applicationWindowToken)
++        private val viewContext = view.context
++        private val rowContext = row.context
++        private val source = row.text.toString()
++        private val clipboard = requireNotNull(rowContext.getSystemService(ClipboardManager::class.java))
++
++        fun assertOwner() {
++            check(Looper.myLooper() == Looper.getMainLooper())
++            activity.verifyTestDisplay()
++            check(!activity.isFinishing && !activity.isDestroyed && activity.window.decorView === root &&
++                root.hasWindowFocus() && root.applicationWindowToken === token &&
++                view.isAttachedToWindow && row.isAttachedToWindow && view.rootView === root && row.rootView === root &&
++                view.hasWindowFocus() && row.applicationWindowToken === token && currentRow() === row &&
++                view.context === viewContext && row.context === rowContext && row.text.toString() == source &&
++                rowContext.getSystemService(ClipboardManager::class.java) === clipboard &&
++                viewContext.getSystemService(Context.CLIPBOARD_SERVICE) === clipboard)
++        }
++
++        private fun marker(clip: ClipData?) = clip?.description?.extras?.getString(NATIVE_READER_COPY_TEST_MARKER)
++        private fun plain(clip: ClipData?, label: String): Boolean {
++            if (clip == null || clip.itemCount != 1) return false
++            val item = clip.getItemAt(0)
++            return clip.description.label?.toString() == label && clip.description.mimeTypeCount == 1 &&
++                clip.description.getMimeType(0) == "text/plain" && item.uri == null && item.intent == null &&
++                item.htmlText == null && item.text != null
++        }
++        private fun matches(clip: ClipData?, label: String, text: String) =
++            plain(clip, label) && clip?.getItemAt(0)?.text?.toString() == text
++        private fun marked(label: String, text: String, marker: String) = ClipData.newPlainText(label, text).apply {
++            description.extras = PersistableBundle().apply { putString(NATIVE_READER_COPY_TEST_MARKER, marker) }
++        }
++        fun snapshot(): ClipData? {
++            assertOwner()
++            val clip = clipboard.primaryClip
++            check(clip != null || !clipboard.hasPrimaryClip()) { "Original clipboard is not safely readable" }
++            check(clip == null || clip.itemCount > 0 && clip.description.hasMimeType("text/plain") &&
++                (0 until clip.itemCount).all {
++                    val item = clip.getItemAt(it)
++                    item.uri == null && item.intent == null && item.text != null
++                }) { "A restorable plain-text original is required" }
++            return clip
++        }
++        private fun unchanged(before: ClipData?, current: ClipData?) =
++            nativeTestSameRestorableClip(before, current) && before?.description?.timestamp == current?.description?.timestamp &&
++                marker(before) == marker(current) && (current != null || !clipboard.hasPrimaryClip())
++        fun assertRestored(original: ClipData?) {
++            assertOwner()
++            val current = clipboard.primaryClip
++            check(nativeTestSameRestorableClip(original, current) && marker(original) == marker(current) &&
++                (current != null || !clipboard.hasPrimaryClip())) { "Original clipboard was not restored" }
++        }
++        private fun restore(original: ClipData?) {
++            assertOwner()
++            if (original == null) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(original)
++            assertRestored(original)
++        }
++
++        fun perform(expected: String, onOriginal: (ClipData?) -> Unit = {}, copy: (String) -> Boolean) {
++            val original = snapshot()
++            onOriginal(original)
++            val sentinel = "alldoc-table-${UUID.randomUUID()}"
++            val sentinelMarker = UUID.randomUUID().toString()
++            val copyMarker = UUID.randomUUID().toString()
++            var attempted = false
++            var sentinelTime: Long? = null
++            var resultTime: Long? = null
++            var failure: Throwable? = null
++            try {
++                assertOwner()
++                check(unchanged(original, clipboard.primaryClip)) { "Clipboard changed before the first write" }
++                attempted = true
++                clipboard.setPrimaryClip(marked(sentinel, sentinel, sentinelMarker))
++                assertOwner()
++                val sent = requireNotNull(clipboard.primaryClip)
++                check(marker(sent) == sentinelMarker && matches(sent, sentinel, sentinel)) { "Sentinel was replaced" }
++                val writtenAt = sent.description.timestamp
++                sentinelTime = writtenAt
++                val copied = view.withSelectionCopyMarkerForTest(copyMarker) { copy(copyMarker) }
++                assertOwner()
++                val result = clipboard.primaryClip
++                val observed = result?.takeIf { marker(it) == copyMarker }?.description?.timestamp
++                resultTime = observed
++                if (!copied || observed == null || observed < writtenAt || !matches(result, "Document text", expected))
++                    fail("Copy must publish the exact marked authored range: " +
++                        nativeTestRangeCopyReadback(copied, result, sentinel, writtenAt, expected))
++            } catch (caught: Throwable) {
++                failure = caught
++                throw caught
++            } finally {
++                if (attempted) try {
++                    assertOwner()
++                    val current = clipboard.primaryClip
++                    val time = current?.description?.timestamp
++                    val ownSentinel = marker(current) == sentinelMarker && matches(current, sentinel, sentinel) &&
++                        time != null && (sentinelTime == null || time == sentinelTime)
++                    val writtenAt = sentinelTime
++                    val ownResult = marker(current) == copyMarker && plain(current, "Document text") && time != null &&
++                        (writtenAt == null || time >= writtenAt) && (resultTime == null || time == resultTime)
++                    check(ownSentinel || ownResult) { "Clipboard ownership changed; current contents preserved" }
++                    restore(original)
++                } catch (cleanup: Throwable) {
++                    failure?.addSuppressed(cleanup) ?: throw cleanup
++                }
++            }
++        }
++
++        /** This control owns its injected clip independently; it never restores over a real foreign writer. */
++        fun assertForeignWritePreserved(expected: String, copy: () -> Boolean) {
++            var original: ClipData? = null
++            var captured = false
++            val foreignMarker = UUID.randomUUID().toString()
++            var attempted = false
++            var foreignTime: Long? = null
++            var failure: Throwable? = null
++            try {
++                val rejected = assertThrows(AssertionError::class.java) {
++                    perform(expected, onOriginal = { original = it; captured = true }) { actualMarker ->
++                        check(copy())
++                        assertOwner()
++                        val ownCopy = requireNotNull(clipboard.primaryClip)
++                        check(plain(ownCopy, "Document text") && marker(ownCopy) == actualMarker &&
++                            ownCopy.getItemAt(0).text.toString() == expected)
++                        // Same label/text is intentionally insufficient ownership for the inner transaction.
++                        assertOwner()
++                        check(unchanged(ownCopy, clipboard.primaryClip)) { "Clipboard changed before control write" }
++                        attempted = true
++                        clipboard.setPrimaryClip(marked("Document text", expected, foreignMarker))
++                        assertOwner()
++                        val injected = requireNotNull(clipboard.primaryClip)
++                        check(marker(injected) == foreignMarker && matches(injected, "Document text", expected))
++                        foreignTime = injected.description.timestamp
++                        true
++                    }
++                }
++                check(rejected.message?.startsWith("Copy must publish") == true)
++                check(rejected.suppressed.any { it.message == "Clipboard ownership changed; current contents preserved" })
++                assertOwner()
++                val preserved = clipboard.primaryClip
++                check(marker(preserved) == foreignMarker && matches(preserved, "Document text", expected) &&
++                    preserved?.description?.timestamp == foreignTime) { "Inner cleanup overwrote the foreign control" }
++            } catch (caught: Throwable) {
++                failure = caught
++                throw caught
++            } finally {
++                if (attempted) try {
++                    assertOwner()
++                    val current = clipboard.primaryClip
++                    val time = current?.description?.timestamp
++                    check(marker(current) == foreignMarker && matches(current, "Document text", expected) &&
++                        time != null && (foreignTime == null || time == foreignTime)) {
++                        "Control lost clipboard ownership; actual foreign contents preserved"
++                    }
++                    restore(original)
++                } catch (cleanup: Throwable) {
++                    failure?.addSuppressed(cleanup) ?: throw cleanup
++                }
++            }
++            check(captured)
++            assertRestored(original)
++        }
++    }
++
++    private fun assertCopyOwnershipControls(guard: TableClipboardGuard, expected: String, copy: () -> Boolean) {
++        val original = guard.snapshot()
++        // False/no-write and claimed-success/no-write must fail, yet restore the owned sentinel.
++        for (reported in listOf(false, true)) {
++            val rejected = assertThrows(AssertionError::class.java) { guard.perform(expected) { reported } }
++            check(rejected.message?.startsWith("Copy must publish") == true && rejected.suppressed.isEmpty())
++            guard.assertRestored(original)
++        }
++        val beforeWrite = IllegalStateException("control before actual Copy")
++        assertSame(beforeWrite, assertThrows(IllegalStateException::class.java) {
++            guard.perform(expected) { throw beforeWrite }
++        })
++        check(beforeWrite.suppressed.isEmpty())
++        guard.assertRestored(original)
++        val afterWrite = IllegalStateException("control after actual Copy")
++        assertSame(afterWrite, assertThrows(IllegalStateException::class.java) {
++            guard.perform(expected) { check(copy()); throw afterWrite }
++        })
++        check(afterWrite.suppressed.isEmpty())
++        guard.assertRestored(original)
++        guard.assertForeignWritePreserved(expected, copy)
++        guard.assertRestored(original)
++        // An exception/rejected nested action must not leave the one-shot marker installed.
++        guard.perform(expected) { copy() }
++        guard.assertRestored(original)
+     }
+ 
+     private fun checkReplacement(scenario: ActivityScenario<ReaderTestActivity>, view: NativeReaderTextView,

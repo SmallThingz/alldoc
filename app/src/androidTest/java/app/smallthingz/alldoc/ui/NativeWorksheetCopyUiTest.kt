@@ -1469,21 +1469,29 @@ class NativeWorksheetCopyUiTest {
             assertEquals(font, activity.resources.configuration.fontScale, 0f)
             assertEquals(density, activity.resources.displayMetrics.densityDpi)
         }
-        fun settle(request: Int, configuration: Int) {
-            val limit = SystemClock.uptimeMillis() + 5000
+        fun settle(request: Int, configuration: Int, limit: Long = SystemClock.uptimeMillis() + 5000,
+            restoringPose: Boolean = false) {
+            var last = "No owned Activity sample"
             do {
                 var ready = false
                 scenario.onActivity { activity ->
                     verify(activity)
                     val decor = activity.window.decorView
+                    val screen = requireNotNull(decor.display)
+                    val size = android.graphics.Point().also(screen::getRealSize)
                     ready = activity.requestedOrientation == request && activity.resources.configuration.orientation == configuration &&
                         decor.isAttachedToWindow && decor.hasWindowFocus() &&
-                        (configuration != android.content.res.Configuration.ORIENTATION_LANDSCAPE || decor.width > decor.height)
+                        (configuration != android.content.res.Configuration.ORIENTATION_LANDSCAPE || decor.width > decor.height) &&
+                        (!restoringPose || (screen.rotation == originalRotation && size == originalDisplaySize && decor.height > decor.width))
+                    last = "request=${activity.requestedOrientation} configuration=${activity.resources.configuration.orientation} " +
+                        "rotation=${screen.rotation} display=${size.x}x${size.y} window=${decor.width}x${decor.height} " +
+                        "attached=${decor.isAttachedToWindow} focused=${decor.hasWindowFocus()}"
                 }
                 if (ready) return
                 SystemClock.sleep(20)
             } while (SystemClock.uptimeMillis() < limit)
-            error("Owned worksheet orientation did not settle")
+            error("Owned worksheet orientation did not settle: expectedRequest=$request expectedConfiguration=$configuration " +
+                "restoringPose=$restoringPose expectedRotation=$originalRotation expectedSize=$originalDisplaySize; $last")
         }
         scenario.onActivity { activity ->
             activity.verifyTestDisplay(); check(activity.isTaskRoot)
@@ -1519,8 +1527,25 @@ class NativeWorksheetCopyUiTest {
         } catch (caught: Throwable) { primary = caught; throw caught }
         finally {
             try {
-                scenario.onActivity { verify(it); it.requestedOrientation = originalRequest }
-                settle(originalRequest, originalConfiguration)
+                val restoreLimit = SystemClock.uptimeMillis() + 5000
+                // UNSPECIFIED restores a policy, not the display pose captured before landscape.
+                // Recover that pose while this owned fixture still controls orientation, then release it.
+                val portrait = if (originalRotation == android.view.Surface.ROTATION_180 ||
+                    originalRotation == android.view.Surface.ROTATION_270)
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                var poseFailure: Throwable? = null
+                try {
+                    scenario.onActivity { verify(it); it.requestedOrientation = portrait }
+                    settle(portrait, originalConfiguration, restoreLimit, restoringPose = true)
+                } catch (caught: Throwable) { poseFailure = caught; throw caught }
+                finally {
+                    // Even a failed pose recovery must attempt to release the temporary request.
+                    try {
+                        scenario.onActivity { verify(it); it.requestedOrientation = originalRequest }
+                        settle(originalRequest, originalConfiguration, restoreLimit, restoringPose = true)
+                    } catch (release: Throwable) { poseFailure?.addSuppressed(release) ?: throw release }
+                }
                 scenario.onActivity { activity ->
                     verify(activity)
                     val screen = requireNotNull(activity.window.decorView.display)

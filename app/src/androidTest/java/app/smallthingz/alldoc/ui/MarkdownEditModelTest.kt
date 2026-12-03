@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -1694,6 +1695,7 @@ class MarkdownEditModelTest {
             ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
                 var route: NativeReaderEditRoute? = null
                 var disposed = false
+                val pickerRequests = mutableListOf<String>()
                 lateinit var field: MarkdownHistoryTextField
                 lateinit var connection: android.view.inputmethod.InputConnection
                 lateinit var retainedBuffer: android.text.Editable
@@ -1701,7 +1703,7 @@ class MarkdownEditModelTest {
                 val finalOwner = AtomicReference<Job>()
                 try {
                     scenario.onActivity { activity ->
-                        val created = NativeReaderEditRoute(activity, fixture.model, {}, {}, { AppTheme.SYSTEM })
+                        val created = NativeReaderEditRoute(activity, fixture.model, {}, { pickerRequests += it }, { AppTheme.SYSTEM })
                         route = created
                         activity.setContentView(created.view); created.bind(true)
                         field = requireNotNull(editor(created.view)) as MarkdownHistoryTextField
@@ -1755,6 +1757,10 @@ class MarkdownEditModelTest {
                         val diagnostic = NativeReaderEditRoute::class.java.getDeclaredField("errorText")
                             .apply { isAccessible = true }.get(current) as TextView
                         assertTrue(diagnostic.text.toString().contains(failure.message.orEmpty()))
+                        val save = requireNotNull(button(current.view, "Save copy"))
+                        assertFalse(save.isEnabled)
+                        save.performClick()
+                        assertTrue(pickerRequests.isEmpty())
                         assertFalse(connection.commitText("stale batch input", 1))
                         assertSame(retainedBuffer, field.editableText)
                         assertEquals(original, field.text.toString())
@@ -1803,7 +1809,81 @@ class MarkdownEditModelTest {
                     assertEquals(nextState.editorAdmission, fixture.model.state.value.editorAdmission)
                     assertNull(checkpointOwner(fixture.model))
                     assertTrue(collector.isCancelled)
+                    scenario.onActivity { activity ->
+                        val reopened = NativeReaderEditRoute(activity, fixture.model, {}, { pickerRequests += it }, { AppTheme.SYSTEM })
+                        try {
+                            activity.setContentView(reopened.view); reopened.bind(true)
+                            val reopenedField = requireNotNull(editor(reopened.view)) as MarkdownHistoryTextField
+                            assertTrue(reopenedField.inputBindingAvailable)
+                            assertEquals(finalText, reopenedField.text.toString())
+                            val save = requireNotNull(button(reopened.view, "Save copy"))
+                            assertTrue(save.isEnabled)
+                            assertTrue(save.performClick())
+                            assertEquals(listOf(nextDraft.id), pickerRequests)
+                        } finally { reopened.dispose() }
+                    }
                 } finally { if (!disposed) scenario.onActivity { route?.dispose() } }
+            }
+        }
+    }
+
+    @Test fun heldSavePressCannotCrossEditorAdmissionWhenIntermediateStatesAreSkipped() {
+        Fixture().use { fixture ->
+            val first = "first save owner\n"
+            val second = "second save owner\n"
+            val firstBytes = first.toByteArray()
+            main { fixture.model.begin { MarkdownEditSource(firstBytes, "first-save-owner.md", MarkdownSourceCodec.hash(firstBytes)) } }
+            fixture.await { it.draft != null && !it.loading && it.writesReady && !it.recoveryChecking }
+            val admitted = fixture.model.state.value
+            val firstDraft = requireNotNull(admitted.draft)
+            val pickerRequests = mutableListOf<String>()
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                var route: NativeReaderEditRoute? = null
+                lateinit var save: View
+                try {
+                    scenario.onActivity { activity ->
+                        val current = NativeReaderEditRoute(activity, fixture.model, {}, { pickerRequests += it }, { AppTheme.SYSTEM })
+                        route = current
+                        activity.setContentView(current.view); current.bind(true)
+                        // Force a single render of the replacement admission, as when intermediate emissions are skipped.
+                        val collector = NativeReaderEditRoute::class.java.getDeclaredField("collector")
+                            .apply { isAccessible = true }.get(current) as Job
+                        collector.cancel()
+                        save = requireNotNull(button(current.view, "Save copy"))
+                        assertTrue(save.isEnabled)
+                        assertTrue(save.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)))
+                        val secondBytes = second.toByteArray()
+                        fixture.model.begin { MarkdownEditSource(secondBytes, "second-save-owner.md", MarkdownSourceCodec.hash(secondBytes)) }
+                    }
+                    fixture.await { it.draft?.id != null && it.draft.id != firstDraft.id &&
+                        it.editorAdmission > admitted.editorAdmission && !it.loading && it.writesReady && !it.recoveryChecking }
+                    val secondDraft = requireNotNull(fixture.model.state.value.draft)
+                    scenario.onActivity {
+                        val current = requireNotNull(route)
+                        assertEquals(first, requireNotNull(editor(current.view)).text.toString())
+                        assertTrue(save.isEnabled)
+                        current.bind(true)
+                        assertSame(save, button(current.view, "Save copy"))
+                        assertEquals(second, requireNotNull(editor(current.view)).text.toString())
+                        assertTrue(save.isEnabled)
+                        save.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                        assertTrue(pickerRequests.isEmpty())
+
+                        assertTrue(save.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)))
+                        current.bind(true)
+                        assertTrue(save.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)))
+                        assertEquals(listOf(secondDraft.id), pickerRequests)
+
+                        fixture.model.openDraft(firstDraft.id)
+                    }
+                    fixture.await { it.draft?.id == firstDraft.id && !it.loading && it.writesReady && !it.recoveryChecking }
+                    scenario.onActivity {
+                        assertEquals(second, requireNotNull(editor(requireNotNull(route).view)).text.toString())
+                        assertTrue(save.isEnabled)
+                        save.performClick()
+                        assertEquals(listOf(secondDraft.id), pickerRequests)
+                    }
+                } finally { scenario.onActivity { route?.dispose() } }
             }
         }
     }

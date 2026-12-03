@@ -224,7 +224,9 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
     private val redoButton = iconButton("Redo", R.drawable.ic_reader_redo) { replayHistory(MarkdownEditHistory.Direction.REDO) }
     private val saveButton = button(if (externalResult == null) "Save copy" else activity.getString(R.string.markdown_edit_result_return_edits),
         primary = true, style = NativeMaterialButtonStyle(10, minimumHeightDp = 48, radiusDp = 18f)) {
-        if (externalResult != null) returnEdits() else model.state.value.draft?.id?.let(onSaveCopy)
+        val current = model.state.value
+        if (!canSave(current)) return@button
+        if (externalResult != null) returnEdits(current) else current.draft?.id?.let(onSaveCopy)
     }
     private val progressSlot = ReaderProgressSlot(FrameLayout(activity))
     private val progress = readerIndeterminateProgress(activity, palette.accent, palette.outline, scope).apply {
@@ -506,13 +508,10 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
         editButton.bindButton(if (state.readOnly) "Source" else "Edit",
             selected = !state.previewVisible, enabled = canAct && state.previewVisible)
         previewButton.bindButton("Preview", selected = state.previewVisible, enabled = canAct && !state.previewVisible)
-        val needsReview = draft?.attempt?.let { it.state == MarkdownCopyState.UNKNOWN && !it.uncertaintyAcknowledged } == true
-        val canSave = canAct && !state.readOnly && !state.preparingCopy && state.pendingCopy == null && !state.writingCopy && !leaving && !needsReview &&
-            !state.copyReceiptPending && state.returnedPicker == null && !state.retiringReturnedPicker
-        saveButton.bindReaderAction(palette, enabled = canSave, primary = true, container = palette.selection,
-            ink = if (canSave) colors.colorScheme.onPrimaryContainer else palette.muted)
+        val needsReview = needsCopyReview(state)
         val busy = state.recoveryChecking || state.loading || state.previewLoading || state.checkpointing || state.preparingCopy || state.writingCopy || state.retiringReturnedPicker || externalResult != null && leaving
         progressSlot.show(progress.takeIf { allowed() && busy })
+        if (boundDraft != draft?.id || draft != null && boundAdmission != state.editorAdmission) saveButton.cancelInput()
         if (draft != null && (boundDraft != draft.id || boundAdmission != state.editorAdmission)) {
             var sessionBound = false
             syncing = true
@@ -537,6 +536,9 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
                 boundDraft = null; boundAdmission = -1L
             } else reportInputBindingFailure()
         }
+        val canSave = canSave(state)
+        saveButton.bindReaderAction(palette, enabled = canSave, primary = true, container = palette.selection,
+            ink = if (canSave) colors.colorScheme.onPrimaryContainer else palette.muted)
         val failureSummary = if (!busy && editor.inputBindingAvailable) nativeEditorFailureStatus(state.error) else null
         val progressText = when {
             !editor.inputBindingAvailable -> "Editing is unavailable in this view. Go back and reopen the editor; your text is retained."
@@ -632,8 +634,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
             !state.copyReceiptPending && !state.retiringReturnedPicker)
         messages.visibility = if (!state.writesReady || state.recoveryListing && draft != null || state.recoveryDraft != null && draft != null || diagnostics != null || state.pendingCopy != null || needsReview || state.copyReceiptPending ||
             state.canReloadSavedDraft) View.VISIBLE else View.GONE
-        val currentEditor = editor.inputBindingAvailable && draft != null &&
-            boundDraft == draft.id && boundAdmission == state.editorAdmission
+        val currentEditor = ownsEditorBinding(state)
         editor.visibility = if (showingDocument && !state.readOnly && !state.previewVisible && currentEditor) View.VISIBLE else View.GONE
         editor.isEnabled = canAct && !leaving && !state.readOnly && currentEditor
         editorFocusIndicator.visibility = if (editor.visibility == View.VISIBLE && editor.isEnabled && editor.hasFocus()) View.VISIBLE else View.GONE
@@ -753,12 +754,9 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
             super.onViewRecycled(holder)
         }
     }
-    private fun returnEdits() {
+    private fun returnEdits(current: MarkdownEditState) {
         val actions = externalResult ?: return
-        val current = model.state.value
         val draft = current.draft ?: return
-        if (!allowed() || leaving || current.loading || current.readOnly || current.recoveryListing ||
-            boundDraft != draft.id || boundAdmission != current.editorAdmission || !editor.inputBindingAvailable) return
         if (!editor.historySettled) {
             model.reportInputFailure(activity.getString(R.string.markdown_edit_result_finish_composition))
             return
@@ -1022,6 +1020,15 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
         viewportBinding = null
     }
     private fun allowed() = active && started && !disposed
+    private fun ownsEditorBinding(state: MarkdownEditState) = editor.inputBindingAvailable && state.draft != null &&
+        boundDraft == state.draft.id && boundAdmission == state.editorAdmission
+    private fun needsCopyReview(state: MarkdownEditState) = state.draft?.attempt?.let {
+        it.state == MarkdownCopyState.UNKNOWN && !it.uncertaintyAcknowledged
+    } == true
+    private fun canSave(state: MarkdownEditState) = allowed() && !leaving && !state.loading && !state.readOnly &&
+        !state.recoveryListing && !state.preparingCopy && state.pendingCopy == null && !state.writingCopy &&
+        !needsCopyReview(state) && !state.copyReceiptPending && state.returnedPicker == null &&
+        !state.retiringReturnedPicker && ownsEditorBinding(state)
     private fun retryNeeded(state: MarkdownEditState) = !state.writesReady ||
         state.error != null && !state.writingCopy && state.pendingCopy == null &&
             (state.previewVisible || state.draft == null || state.dirty || model.canRetryStoppedCheckpoint)

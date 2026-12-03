@@ -159,8 +159,89 @@ class PageTextSelectionTest {
             }
 
             fixture.ui { assertEquals(1f, requireNotNull(fixture.pages.displayedPagePose(0)).zoom, 0f) }
-            fixture.touch.longPress(fixture.point(0, .47f, .36f))
-            fixture.await("The released word must offer Copy") { fixture.selected(0) && fixture.hasAction("Copy selected text") }
+            val pressPoint = fixture.point(0, .47f, .36f)
+            val startupStates = mutableListOf<String>()
+            val startupDispatches = mutableListOf<String>()
+            var startupPhase = "capabilities off"
+            fun startupState(): String {
+                var report = ""
+                fixture.ui { activity ->
+                    val state = fixture.state
+                    val root = activity.window.decorView
+                    val origin = IntArray(2).also(root::getLocationInWindow)
+                    val bounds = Rect().also { pages.getGlobalVisibleRect(it) }
+                    val actions = pages.createAccessibilityNodeInfo()
+                    val row = pages.layoutManager?.findViewByPosition(0)?.createAccessibilityNodeInfo()
+                    try {
+                        report = "$startupPhase active=${state.active} accessible=${state.accessiblePageText} " +
+                            "point=${state.supportsPointSelection} labels=${state.supportsRenderedLabels} " +
+                            "cached=${state.selectionText(0)} rootOrigin=${origin.toList()} " +
+                            "rootSize=${root.width}x${root.height} pagesVisible=$bounds " +
+                            "focus=${root.hasWindowFocus()} originalRoot=${root === originalDecor} " +
+                            "lifecycle=${activity.lifecycle.currentState} selected=${pages.hasActiveSelection(782L)} " +
+                            "rowState=${row?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription }} " +
+                            "actions=${actions.actionList.map { it.label?.toString() }}"
+                    } finally { row?.recycle(); actions.recycle() }
+                }
+                return report
+            }
+            fun recordDispatch(handled: Boolean, detail: String) {
+                startupDispatches.add("$startupPhase $detail")
+                assertTrue("The original root must handle $detail", handled)
+            }
+            fun assertCapabilities(accessible: Boolean) = fixture.ui {
+                assertTrue(fixture.state.active)
+                assertEquals(accessible, fixture.state.accessiblePageText)
+                assertFalse(fixture.state.supportsPointSelection)
+                assertFalse(fixture.state.supportsRenderedLabels)
+                assertSame(text, fixture.state.selectionText(0))
+            }
+            try {
+                assertCapabilities(false)
+                fixture.touch.longPress(pressPoint, whileHeld = {
+                    fixture.frames()
+                    startupPhase = "capabilities off held"
+                    startupStates.add(startupState())
+                    fixture.ui {
+                        assertFalse("No highlight without admission", pages.hasActiveSelection(782L))
+                        val row = requireNotNull(pages.layoutManager?.findViewByPosition(0))
+                        assertNull("No held grips without admission", nativeTestSelectionHandleProvider(row))
+                    }
+                    assertFalse(fixture.selected(0))
+                    assertFalse(fixture.hasAction("Copy selected text"))
+                }, onDispatched = ::recordDispatch)
+                startupPhase = "capabilities off released"
+                startupStates.add(startupState())
+                assertFalse(fixture.selected(0))
+                assertFalse(fixture.hasAction("Copy selected text"))
+                fixture.ui {
+                    assertFalse(pages.hasActiveSelection(782L))
+                    val row = requireNotNull(pages.layoutManager?.findViewByPosition(0))
+                    assertNull("No released grips without admission", nativeTestSelectionHandleProvider(row))
+                }
+
+                fixture.bind { copy(accessiblePageText = true) }
+                fixture.frames()
+                assertCapabilities(true)
+                assertEquals("Capability publication must retain the same measured point", pressPoint,
+                    fixture.point(0, .47f, .36f))
+                startupPhase = "cached text admitted"
+                fixture.touch.longPress(pressPoint, whileHeld = {
+                    startupPhase = "cached text held"
+                    fixture.await("The admitted held word must be selected") { fixture.selected(0) }
+                    fixture.ui { assertTrue(pages.hasActiveSelection(782L)) }
+                    startupStates.add(startupState())
+                }, onDispatched = ::recordDispatch)
+                startupPhase = "cached text released"
+                fixture.await("The released word must offer Copy") {
+                    fixture.selected(0) && fixture.hasAction("Copy selected text")
+                }
+                startupStates.add(startupState())
+            } catch (failure: Throwable) {
+                val currentState = runCatching { startupState() }.getOrElse { "Snapshot unavailable: $it" }
+                throw AssertionError("Selection startup failed: $currentState " +
+                    "states=$startupStates dispatches=$startupDispatches", failure)
+            }
             fixture.frames()
             // Node bounds center on the platform grip artwork, whose hotspot is at the caret.
             val grips = listOf(true to word.left, false to word.right).map { (start, x) ->
@@ -847,8 +928,10 @@ class PageTextSelectionTest {
                 root.getLocationInWindow(origin)
             }
         }
-        fun send(action: Int, point: PointF) {
+        fun send(action: Int, point: PointF, onDispatched: ((Boolean, String) -> Unit)? = null) {
             if (action == MotionEvent.ACTION_DOWN) downAt = SystemClock.uptimeMillis()
+            var handled = false
+            var detail = ""
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 check(!owner.isFinishing && !owner.isDestroyed && owner.lifecycle.currentState == Lifecycle.State.RESUMED) {
                     "The originally admitted selection Activity is no longer resumed"
@@ -857,16 +940,24 @@ class PageTextSelectionTest {
                 check(owner.window.decorView === root && root.isAttachedToWindow && root.hasWindowFocus())
                 val event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action,
                     point.x - origin[0], point.y - origin[1], 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
-                try { root.dispatchTouchEvent(event) } finally { event.recycle() }
+                try {
+                    handled = root.dispatchTouchEvent(event)
+                    detail = "action=${MotionEvent.actionToString(event.action)} " +
+                        "time=${event.eventTime} downTime=${event.downTime} " +
+                        "windowPoint=$point rootPoint=(${event.x},${event.y}) handled=$handled"
+                } finally { event.recycle() }
             }
             pressed = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) null else point
+            onDispatched?.invoke(handled, detail)
         }
         fun cancel() { pressed?.let { send(MotionEvent.ACTION_CANCEL, it) } }
-        fun longPress(point: PointF) {
+        fun longPress(point: PointF, whileHeld: () -> Unit = {},
+            onDispatched: ((Boolean, String) -> Unit)? = null) {
             try {
-                send(MotionEvent.ACTION_DOWN, point)
+                send(MotionEvent.ACTION_DOWN, point, onDispatched)
                 SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 80)
-                send(MotionEvent.ACTION_UP, point)
+                whileHeld()
+                send(MotionEvent.ACTION_UP, point, onDispatched)
             } finally { cancel() }
         }
     }

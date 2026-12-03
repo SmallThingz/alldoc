@@ -7074,21 +7074,36 @@ class NativeReaderHomeTest {
                     assertEquals(before, visibleBounds())
                     assertEquals(-oldOffset, returnedRowTop(restoredKey))
                     assertEquals(2, manager.spanCount)
-                    // The anchor may be partly clipped. Activate a completely visible returned row,
-                    // without any test scroll/focus repair after the original seed.
+                    // Retaining a staggered-grid offset need not leave any whole card visible.
+                    // Require a complete caption inside its visible click target; never repair the viewport.
                     val entry = before.entries.sortedBy { it.value.top }.firstOrNull { (id, _) ->
                         val position = library.committedItems.indexOfFirst { it.key == "return:document:$id" }
                         val row = if (position < 0) null else manager.findViewByPosition(position)
-                        row != null && row.isShown && nativeHomeBounds(row) != null &&
-                            nativeHomeBounds(row, clipped = false) == nativeHomeBounds(row)
+                        val caption = row?.findViewWithTag<TextView>("document-title")
+                        val visibleRow = row?.let { nativeHomeBounds(it) }
+                        val wholeCaption = caption?.let { nativeHomeBounds(it, clipped = false) }
+                        row != null && row.isShown && caption != null && visibleRow != null && wholeCaption != null &&
+                            wholeCaption == nativeHomeBounds(caption) && visibleRow.contains(wholeCaption)
                     }
-                    val id = requireNotNull(entry) { "No fully visible returned document can be activated" }.key
+                    val id = requireNotNull(entry) {
+                        "No returned document has a complete visible caption inside its click target; " +
+                            "rows=${before.size} " + before.entries.take(16).joinToString { (id, expectedBounds) ->
+                                val position = library.committedItems.indexOfFirst { it.key == "return:document:$id" }
+                                val row = if (position < 0) null else manager.findViewByPosition(position)
+                                val caption = row?.findViewWithTag<TextView>("document-title")
+                                "$id expected=$expectedBounds position=$position " +
+                                    "row=${row?.let { nativeHomeBounds(it, clipped = false) }} visible=${row?.let { nativeHomeBounds(it) }} " +
+                                    "caption=${caption?.let { nativeHomeBounds(it, clipped = false) }} visible=${caption?.let { nativeHomeBounds(it) }}"
+                            }
+                    }.key
                     val document = documents.single { it.id == id }
                     val position = library.committedItems.indexOfFirst { it.key == "return:document:$id" }
                     val row = requireNotNull(manager.findViewByPosition(position))
                     val title = requireNotNull(row.findViewWithTag<TextView>("document-title"))
                     assertEquals(document.title.substringBeforeLast('.'), title.text.toString())
-                    assertEquals(requireNotNull(nativeHomeBounds(title, clipped = false)), requireNotNull(nativeHomeBounds(title)))
+                    val captionBounds = requireNotNull(nativeHomeBounds(title, clipped = false))
+                    assertEquals(captionBounds, requireNotNull(nativeHomeBounds(title)))
+                    assertTrue(requireNotNull(nativeHomeBounds(row)).contains(captionBounds))
                     val layout = requireNotNull(title.layout)
                     assertTrue(layout.lineCount > 0)
                     assertEquals(0, layout.getEllipsisCount(layout.lineCount - 1))
@@ -7098,6 +7113,12 @@ class NativeReaderHomeTest {
                         val format = if (document.mimeType == "text/markdown") "Markdown document" else "Presentation"
                         assertEquals("${document.title}, $format", node.contentDescription?.toString())
                         assertTrue(node.isVisibleToUser && node.isEnabled && node.isClickable)
+                        assertTrue(node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+                        val accessibleBounds = android.graphics.Rect().also(node::getBoundsInScreen)
+                        val captionOrigin = IntArray(2).also(title::getLocationOnScreen)
+                        assertTrue("Accessible click target must contain the entire visible caption",
+                            accessibleBounds.contains(captionOrigin[0], captionOrigin[1],
+                                captionOrigin[0] + title.width, captionOrigin[1] + title.height))
                     } finally { @Suppress("DEPRECATION") node.recycle() }
                     assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
                     assertEquals(listOf(document), opened)

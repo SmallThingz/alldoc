@@ -104,6 +104,244 @@ class OrdinaryMainActivityFullscreenTest {
         }
     }
 
+    /** Retained Home-card entry and keyboard Home return; no repeated chrome hide/show or gestures. */
+    @Test fun ordinaryRetainedHomeReaderHomePreservesReadyPixelsAndInputGeometry() {
+        OrdinaryMainActivityScope.checkAdmission()
+        val nonce = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocEvidenceNonce"))
+        require(nonce.matches(Regex("[0-9a-f]{32}")))
+        val directory = File(instrumentation.targetContext.cacheDir, "ordinary-fullscreen-$nonce")
+        check(directory.mkdir())
+        val evidence = WindowEvidence(directory, nonce,
+            "ordinaryRetainedHomeReaderHomePreservesReadyPixelsAndInputGeometry")
+        evidence.receipt.put("scope", "owned retained Home-card entry, ready Normal pixels, keyboard Home return and exit-draw geometry")
+            .put("systemUiAnimationQualified", false).put("interiorRoutePixelsAsserted", false)
+            .put("navigationStripRequired", false)
+        var failure: Throwable? = null
+        try {
+            persistence.runOrdinaryFullscreen { scenario ->
+                val file = File(persistence.context.cacheDir, "ordinary-retained-route.pdf")
+                val ink = listOf(
+                    EdgeInk("left", RectF(0f, 0f, 300f, 840f), 0xffb04723.toInt()),
+                    EdgeInk("right", RectF(300f, 0f, 600f, 840f), 0xff167c60.toInt()),
+                )
+                writePresentPdf(file, ink)
+                val sourceHash = sha256(file)
+                lateinit var model: ReaderModel
+                lateinit var homeInsets: List<Pair<Boolean, Insets>>
+                var homeCutout = 0
+                scenario.onActivity { activity ->
+                    assertPrivateOwners(activity)
+                    model = ViewModelProvider(activity)[ReaderModel::class.java]
+                    assertFalse(model.readerVisible)
+                }
+                awaitActivity(scenario, "Initial Home controls/insets unavailable") { activity ->
+                    val insets = ViewCompat.getRootWindowInsets(activity.window.decorView)
+                    val ready = insets != null && safeControl(activity, "Open") && safeControl(activity, "Settings")
+                    if (ready) {
+                        val delivered = requireNotNull(insets)
+                        homeInsets = barTypes.map { delivered.isVisible(it) to delivered.getInsets(it) }
+                        homeCutout = activity.window.attributes.layoutInDisplayCutoutMode
+                    }
+                    ready
+                }
+                fun homeReady(activity: MainActivity): Boolean {
+                    assertPrivateOwners(activity)
+                    assertSame(model, ViewModelProvider(activity)[ReaderModel::class.java])
+                    assertNull(model.error)
+                    val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return false
+                    return !model.readerVisible && !model.loading && activity.window.decorView.hasWindowFocus() &&
+                        barTypes.map { insets.isVisible(it) to insets.getInsets(it) } == homeInsets &&
+                        activity.window.attributes.layoutInDisplayCutoutMode == homeCutout &&
+                        !insets.isVisible(WindowInsetsCompat.Type.ime()) &&
+                        safeControl(activity, "Open") && safeControl(activity, "Settings")
+                }
+                fun routeRoot(activity: MainActivity, descendant: View): View {
+                    val host = nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderHost>().single()
+                    var view = descendant
+                    while (view.parent !== host) view = view.parent as? View ?: error("Reader left its owned host")
+                    return view
+                }
+                fun settledRoute(activity: MainActivity): Boolean {
+                    val pages = readingArea(activity) ?: return false
+                    val route = routeRoot(activity, pages)
+                    return model.readerVisible && route.isShown && route.clipBounds == null && route.alpha == 1f &&
+                        route.scaleX == 1f && route.scaleY == 1f && !route.isLayoutRequested
+                }
+                fun assertAction(view: View, expectedName: String) {
+                    assertTrue(view.isShown && view.isEnabled && view.isClickable && view.isAttachedToWindow)
+                    val visible = Rect()
+                    assertTrue(view.getLocalVisibleRect(visible))
+                    assertEquals(Rect(0, 0, view.width, view.height), visible)
+                    val node = requireNotNull(view.createAccessibilityNodeInfo())
+                    try {
+                        assertTrue(node.isVisibleToUser && node.isEnabled && node.isClickable)
+                        assertTrue(node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+                        assertTrue("Accessible action lost its identity: $expectedName",
+                            listOfNotNull(node.contentDescription?.toString(), node.text?.toString())
+                                .any { it.contains(expectedName) })
+                    } finally { node.recycle() }
+                }
+                fun retainedCard(activity: MainActivity): View? {
+                    val grids = nativeTestViews(activity.window.decorView).filterIsInstance<NativeHomeCollectionView>()
+                        .filter { it.isShown && it.committedItems.any { row -> row.key == sourceHash } }
+                    val grid = grids.singleOrNull() ?: return null
+                    if (grid.isComputingLayout || grid.hasPendingAdapterUpdates() || grid.isLayoutRequested) return null
+                    val position = grid.committedItems.indexOfFirst { it.key == sourceHash }
+                    return grid.findViewHolderForAdapterPosition(position)?.itemView
+                }
+                fun captureHome(phase: String) {
+                    captureWindow(scenario, evidence, phase) { activity ->
+                        check(homeReady(activity))
+                        assertAction(requireNotNull(control(activity, "Open")), "Open")
+                        assertAction(requireNotNull(control(activity, "Settings")), "Settings")
+                        assertAction(requireNotNull(retainedCard(activity)), file.name)
+                        windowInsetsEvidence(activity).put("documentHash", sourceHash)
+                            .put("cardBounds", screenRect(requireNotNull(retainedCard(activity))).toShortString())
+                            .put("imeVisible", false)
+                    }
+                }
+
+                // Only fixture setup uses the model opener. The measured entry below uses the retained Home card.
+                scenario.onActivity {
+                    model.setAppearance(ThemeSettings(ReadingMode.ORIGINAL))
+                    model.open(Uri.fromFile(file))
+                }
+                awaitActivity(scenario, "Seed reader route did not finish entry", predicate = ::settledRoute)
+                val seeded = settledReader(scenario, "private document seed", normalControlsShown = true)
+                scenario.onActivity { activity ->
+                    val home = requireNotNull(control(activity, "Home"))
+                    assertAction(home, "Home")
+                    assertTrue(home.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                }
+                awaitActivity(scenario, "Retained document card did not return at Home") {
+                    homeReady(it) && retainedCard(it) != null
+                }
+                captureHome("home-retained-before")
+                scenario.onActivity { activity ->
+                    check(homeReady(activity))
+                    val card = requireNotNull(retainedCard(activity))
+                    assertAction(card, file.name)
+                    assertTrue(card.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                }
+                // Loading is a legitimate entry state; require actual committed content before the pixel oracle.
+                awaitActivity(scenario, "Retained reader route did not finish entry", predicate = ::settledRoute)
+                val entered = settledReader(scenario, "retained Home-card entry", normalControlsShown = true)
+                assertEquals(sourceHash, entered.document)
+                assertControlTransition(seeded, entered)
+                lateinit var patches: List<EdgePatch>
+                captureWindow(scenario, evidence, "reader-retained-ready", inspect = { image, _ ->
+                    patches.forEach { patch ->
+                        val pixels = IntArray(25)
+                        image.getPixels(pixels, 0, 5, patch.screen.left - entered.decor.left,
+                            patch.screen.top - entered.decor.top, 5, 5)
+                        assertEquals("Ready retained document is blank/stale at ${patch.name}",
+                            25, pixels.count { authoredPixel(it, patch.color) })
+                    }
+                }) { activity ->
+                    check(settledRoute(activity))
+                    assertEquals(entered, checkNotNull(frame(activity, normalControlsShown = true) { error(it) }))
+                    val cutouts = ViewCompat.getRootWindowInsets(activity.window.decorView)?.displayCutout?.boundingRects.orEmpty()
+                    patches = ink.map { projectEdgePatch(entered, it, entered.reading, cutouts) }
+                    assertTrue("Independent authored witnesses must be spatially distinct", patches[0].screen != patches[1].screen)
+                    windowInsetsEvidence(activity).put("documentHash", sourceHash)
+                        .put("pageGeometry", entered.geometry.toString()).put("viewport", entered.viewport.toString())
+                        .put("patches", JSONArray(patches.map { JSONObject().put("name", it.name)
+                            .put("bounds", it.screen.toShortString()).put("argb", Integer.toHexString(it.color)) }))
+                }
+
+                var observer: ViewTreeObserver? = null
+                var listener: ViewTreeObserver.OnPreDrawListener? = null
+                var motionFailure: Throwable? = null
+                var interiorDraws = 0
+                val drawEvidence = JSONArray()
+                try {
+                    scenario.onActivity { activity ->
+                        val pages = requireNotNull(readingArea(activity))
+                        val route = routeRoot(activity, pages)
+                        val child = requireNotNull(pages.layoutManager?.findViewByPosition(entered.page))
+                        val published = requireNotNull(pages.displayedPageBitmap(entered.page))
+                        val width = child.width
+                        val height = child.height
+                        val routeWidth = route.width
+                        val routeHeight = route.height
+                        observer = activity.window.decorView.viewTreeObserver
+                        listener = ViewTreeObserver.OnPreDrawListener {
+                            try {
+                                val clip = route.clipBounds
+                                if (model.readerVisible && route.isShown && clip != null &&
+                                    !clip.isEmpty && clip.height() < route.height) {
+                                    assertSame(published, pages.displayedPageBitmap(entered.page))
+                                    assertFalse(published.isRecycled)
+                                    assertEquals(width, child.width); assertEquals(height, child.height)
+                                    assertEquals(routeWidth, route.width); assertEquals(routeHeight, route.height)
+                                    assertEquals(1f, route.alpha, 0f)
+                                    assertEquals(1f, route.scaleX, 0f); assertEquals(1f, route.scaleY, 0f)
+                                    assertEquals(entered.geometry, pages.pageGeometry(entered.page))
+                                    assertEquals(entered.displayedPose, pages.displayedPagePose(entered.page))
+                                    assertEquals(entered.viewport, model.viewport)
+                                    assertEquals(sourceHash, model.documentHash)
+                                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                                        route.importantForAccessibility)
+                                    // Deliberate route reveal clipping is allowed; it cannot resize the child raster.
+                                    assertEquals(0, clip.left); assertEquals(route.width, clip.right)
+                                    assertEquals(route.height, clip.bottom)
+                                    interiorDraws++
+                                    drawEvidence.put(JSONObject().put("clip", clip.toShortString())
+                                        .put("childWidth", width).put("childHeight", height)
+                                        .put("routeTranslationX", route.translationX.toDouble())
+                                        .put("routeTranslationY", route.translationY.toDouble()))
+                                }
+                            } catch (caught: Throwable) { motionFailure = motionFailure ?: caught }
+                            true
+                        }.also { observer!!.addOnPreDrawListener(it) }
+                        val home = requireNotNull(control(activity, "Home"))
+                        assertTrue(safeControl(activity, "Home"))
+                        assertAction(home, "Home")
+                        assertTrue(home.performAccessibilityAction(AccessibilityNodeInfo.ACTION_FOCUS, null))
+                        assertSame(home, activity.window.decorView.findFocus())
+                        val down = SystemClock.uptimeMillis()
+                        val keyDown = activity.dispatchKeyEvent(android.view.KeyEvent(down, down,
+                            android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_CENTER, 0))
+                        val keyUp = activity.dispatchKeyEvent(android.view.KeyEvent(down, SystemClock.uptimeMillis(),
+                            android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_CENTER, 0))
+                        assertTrue("Owned focused Home did not consume keyboard activation", keyDown && keyUp)
+                    }
+                    awaitActivity(scenario, "Keyboard Home did not restore the retained Home geometry") {
+                        motionFailure?.let { throw it }
+                        homeReady(it) && retainedCard(it) != null
+                    }
+                    scenario.onActivity {
+                        motionFailure?.let { throw it }
+                        assertTrue("No actual interior exit-reveal draw was observed", interiorDraws > 0)
+                        evidence.receipt.put("exitInteriorDraws", interiorDraws).put("exitDrawGeometry", drawEvidence)
+                    }
+                } finally {
+                    instrumentation.runOnMainSync {
+                        listener?.let { if (observer?.isAlive == true) observer!!.removeOnPreDrawListener(it) }
+                    }
+                }
+                captureHome("home-restored")
+                assertEquals(sourceHash, sha256(file))
+                evidence.receipt.put("sourceSha256", sourceHash).put("sourceAfterSha256", sha256(file))
+                    .put("readyDocumentPixelsAsserted", true).put("exitGeometryAsserted", true)
+                    .put("keyboardScope", "owned Activity dispatch to focused Home, not physical/pre-IME delivery")
+                    .put("accessibilityScope", "real card/control node names and actions, not service focus")
+                check(evidence.captures.length() == 3)
+            }
+            evidence.receipt.put("captureStatus", "captured")
+        } catch (caught: Throwable) {
+            failure = caught
+            evidence.receipt.put("failure", "${caught.javaClass.name}: ${caught.message}")
+            throw caught
+        } finally {
+            try {
+                val receipt = File(directory, "receipt.json")
+                check(receipt.createNewFile())
+                receipt.writeText(evidence.receipt.toString(2))
+            } catch (writeFailure: Throwable) { failure?.addSuppressed(writeFailure) ?: throw writeFailure }
+        }
+    }
+
     @Test fun ordinaryPresentControlsCycleAtFixedPose() {
         OrdinaryMainActivityScope.checkAdmission()
         val nonce = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocEvidenceNonce"))

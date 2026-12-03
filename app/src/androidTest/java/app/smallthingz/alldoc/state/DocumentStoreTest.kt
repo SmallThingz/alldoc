@@ -1,5 +1,7 @@
 package app.smallthingz.alldoc.state
 
+import android.database.Cursor
+import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -424,6 +426,146 @@ class DocumentStoreTest {
             assertEquals(reinterpreted, store.get(opened.hash))
             assertFalse(store.recordFixedPageTotal(hash(82), 1L, "pdf", "application/pdf", "ORIGINAL_LAYOUT", 5))
             assertNull(store.get(hash(82))); assertEquals(1L, store.count())
+        }
+    }
+
+    @Test fun fixedPageQualificationPreservesWholeRowsAndRawStorageContracts() = database { name ->
+        val key = hash(0xab)
+        val mixedMime = " Application/PDF ; charset=binary "
+        val initial = DocumentState(page = 4, visiblePage = 5, viewport = ViewportState(2f, .3f, .7f, 1),
+            textPosition = TextPosition(120, .25f, 1.5f, 80, -.125f),
+            appearance = ThemeSettings(ReadingMode.ADAPTIVE, ImageTreatment.DIM, 67, paper = true, tint = true),
+            hideMargins = true, pageFraction = .375f, horizontalPages = true, notesVisible = true,
+            sheetPosition = SheetPosition(2, 19.5, 27.5, 1.25f))
+        DocumentStore(context, name, clock = { 100L }).use { store ->
+            val opened = store.open(key, metadata("Hidden.pdf", "content://original/pdf", "content://retained/pdf")
+                .copy(mimeType = mixedMime), initial, addToRecents = false)
+            assertEquals(initial, opened.state)
+            assertFalse(opened.recentVisible)
+            val visible = store.open(hash(0xac), metadata("Visible.md"))
+            SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                // Observe real writes and failure rollback, not the implementation's SELECT text.
+                db.execSQL("CREATE TABLE qualification_writes (id INTEGER)")
+                db.execSQL("CREATE TRIGGER qualification_write AFTER UPDATE ON documents BEGIN INSERT INTO qualification_writes VALUES(1); END")
+                fun scalar(sql: String): Long = db.rawQuery(sql, null).use { row ->
+                    assertTrue(row.moveToFirst()); row.getLong(0)
+                }
+                fun raw(): Map<String, Pair<Int, String?>> = db.rawQuery(
+                    "SELECT * FROM documents WHERE hash=X'$key'", null).use { row ->
+                    assertTrue(row.moveToFirst())
+                    (0 until row.columnCount).associate { index ->
+                        row.getColumnName(index) to (row.getType(index) to when (row.getType(index)) {
+                            Cursor.FIELD_TYPE_NULL -> null
+                            Cursor.FIELD_TYPE_BLOB -> row.getBlob(index).joinToString("") { "%02x".format(it.toInt() and 255) }
+                            else -> row.getString(index)
+                        })
+                    }
+                }
+                val total = FixedPageTotal(FixedPageFormat.PDF, 12)
+                val fixedColumns = setOf("fixed_page_format", "fixed_page_count")
+                fun observe(count: Int, expectedTotal: FixedPageTotal?, writes: Int,
+                    stamp: Long = opened.lastOpenedAt, mime: String = "application/pdf", accepted: Boolean = true) {
+                    val before = requireNotNull(store.get(key))
+                    val rawBefore = raw()
+                    val stampBefore = scalar("SELECT stamp FROM ledger WHERE id=1")
+                    val writesBefore = scalar("SELECT COUNT(*) FROM qualification_writes")
+                    assertEquals(accepted, store.recordFixedPageTotal(key.uppercase(), stamp, "pDf", mime, "ORIGINAL_LAYOUT", count))
+                    assertEquals(before.copy(fixedPageTotal = expectedTotal), store.get(key))
+                    val rawAfter = raw()
+                    assertEquals(rawBefore - fixedColumns, rawAfter - fixedColumns)
+                    assertEquals(writes.toLong(), scalar("SELECT COUNT(*) FROM qualification_writes") - writesBefore)
+                    if (writes == 0) assertEquals("No-op/rejection must preserve even malformed raw cells", rawBefore, rawAfter)
+                    else {
+                        assertEquals(if (expectedTotal == null) Cursor.FIELD_TYPE_NULL to null
+                            else Cursor.FIELD_TYPE_INTEGER to expectedTotal.format.code.toString(), rawAfter["fixed_page_format"])
+                        assertEquals(if (expectedTotal == null) Cursor.FIELD_TYPE_NULL to null
+                            else Cursor.FIELD_TYPE_INTEGER to expectedTotal.count.toString(), rawAfter["fixed_page_count"])
+                    }
+                    assertEquals(stampBefore, scalar("SELECT stamp FROM ledger WHERE id=1"))
+                    assertEquals(2L, store.count())
+                    assertEquals(listOf(visible), store.recentDocuments())
+                }
+                observe(12, total, 1)
+                observe(12, total, 0, mime = "APPLICATION/pdf; ignored=value")
+                observe(0, total, 0, stamp = opened.lastOpenedAt - 1, accepted = false)
+                observe(0, total, 0, mime = "application/epub+zip", accepted = false)
+                observe(0, null, 1)
+                observe(0, null, 0)
+                assertFalse(store.recordFixedPageTotal(hash(0xad), 1L, "pdf", "application/pdf", "ORIGINAL_LAYOUT", 12))
+                assertNull(store.get(hash(0xad)))
+                assertThrows(IllegalArgumentException::class.java) {
+                    store.recordFixedPageTotal("bad'key", opened.lastOpenedAt, "pdf", "application/pdf", "ORIGINAL_LAYOUT", 12)
+                }
+                assertEquals(opened, store.get(key))
+                assertEquals(2L, store.count())
+
+                data class RawTotal(val format: Any?, val count: Any?, val formatType: Int, val countType: Int,
+                    val decoded: FixedPageTotal? = null)
+                val integer = Cursor.FIELD_TYPE_INTEGER
+                val nil = Cursor.FIELD_TYPE_NULL
+                val real = Cursor.FIELD_TYPE_FLOAT
+                val text = Cursor.FIELD_TYPE_STRING
+                val blob = Cursor.FIELD_TYPE_BLOB
+                val cells = listOf(
+                    RawTotal(null, null, nil, nil), RawTotal(0, null, integer, nil), RawTotal(null, 12, nil, integer),
+                    RawTotal(1, 12, integer, integer), RawTotal(-1, 12, integer, integer),
+                    RawTotal(0, 0, integer, integer), RawTotal(0, -1, integer, integer),
+                    RawTotal(0, Int.MAX_VALUE.toLong() + 1, integer, integer),
+                    RawTotal(.5, 12, real, integer), RawTotal("not-code", 12, text, integer),
+                    RawTotal(byteArrayOf(0), 12, blob, integer), RawTotal(0, 12.5, integer, real),
+                    RawTotal(0, "not-count", integer, text), RawTotal(0, byteArrayOf(12), integer, blob),
+                    RawTotal(0, 12, integer, integer, total), RawTotal("0", "12", integer, integer, total),
+                    RawTotal(0, Int.MAX_VALUE, integer, integer, FixedPageTotal(FixedPageFormat.PDF, Int.MAX_VALUE)))
+                for ((index, cell) in cells.withIndex()) {
+                    // Only this UUID fixture connection bypasses CHECKs to simulate retained malformed cells.
+                    // Reset in finally before any production call; no global or production DB setting changes.
+                    assertEquals(0L, scalar("PRAGMA ignore_check_constraints"))
+                    db.execSQL("PRAGMA ignore_check_constraints=ON")
+                    try {
+                        db.execSQL("UPDATE documents SET fixed_page_format=?,fixed_page_count=? WHERE hash=X'$key'",
+                            arrayOf<Any?>(cell.format, cell.count))
+                    } finally { db.execSQL("PRAGMA ignore_check_constraints=OFF") }
+                    val seeded = raw()
+                    assertEquals("Nonvacuous storage class for format case $index", cell.formatType, seeded.getValue("fixed_page_format").first)
+                    assertEquals("Nonvacuous storage class for count case $index", cell.countType, seeded.getValue("fixed_page_count").first)
+                    assertEquals("Full-row decoder case $index", opened.copy(fixedPageTotal = cell.decoded), store.get(key))
+                    observe(0, cell.decoded, 0, stamp = opened.lastOpenedAt - 1, accepted = false)
+                    observe(0, null, if (cell.decoded == null) 0 else 1)
+                    observe(12, total, 1)
+                    observe(12, total, 0)
+                }
+                db.execSQL("UPDATE documents SET mime=NULL WHERE hash=X'$key'")
+                val nullMime = opened.copy(metadata = opened.metadata.copy(mimeType = null))
+                assertEquals(nullMime, store.get(key))
+                observe(12, null, 0, accepted = false)
+                db.execSQL("UPDATE documents SET mime=? WHERE hash=X'$key'", arrayOf(mixedMime))
+                assertEquals(opened.copy(fixedPageTotal = total), store.get(key))
+
+                val beforeFailure = raw()
+                val writesBeforeFailure = scalar("SELECT COUNT(*) FROM qualification_writes")
+                val stampBeforeFailure = scalar("SELECT stamp FROM ledger WHERE id=1")
+                // FAIL after the row changes requires the store transaction to roll back, not just statement ABORT.
+                db.execSQL("CREATE TRIGGER qualification_abort AFTER UPDATE ON documents BEGIN SELECT RAISE(FAIL,'qualification fixture failure'); END")
+                try {
+                    assertThrows(SQLiteConstraintException::class.java) {
+                        store.recordFixedPageTotal(key, opened.lastOpenedAt, "pdf", "application/pdf", "ORIGINAL_LAYOUT", 13)
+                    }
+                } finally { db.execSQL("DROP TRIGGER qualification_abort") }
+                assertEquals(beforeFailure, raw())
+                assertEquals(writesBeforeFailure, scalar("SELECT COUNT(*) FROM qualification_writes"))
+                assertEquals(stampBeforeFailure, scalar("SELECT stamp FROM ledger WHERE id=1"))
+                observe(13, FixedPageTotal(FixedPageFormat.PDF, 13), 1) // Failed transaction/cursor did not strand the store.
+                observe(0, null, 1)
+            }
+        }
+        DocumentStore(context, name).use { store ->
+            val saved = requireNotNull(store.get(key))
+            assertEquals(initial, saved.state)
+            assertEquals(metadata("Hidden.pdf", "content://original/pdf", "content://retained/pdf").copy(mimeType = mixedMime), saved.metadata)
+            assertFalse(saved.recentVisible)
+            assertNull(saved.fixedPageTotal)
+            assertEquals(listOf(hash(0xac)), store.recentDocuments().map { it.hash })
+            assertEquals(2L, store.count())
         }
     }
 

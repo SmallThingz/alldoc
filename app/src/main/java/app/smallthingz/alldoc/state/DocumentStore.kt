@@ -160,10 +160,13 @@ class DocumentStore(context: Context, name: String = "documents.db", private val
         val total = FixedPageFormat.fromLayout(parsedFormat, mimeType, fidelity)?.takeIf { pageCount > 0 }
             ?.let { FixedPageTotal(it, pageCount) }
         return transaction { db ->
-            val old = read(db, key) ?: return@transaction false
-            if (old.lastOpenedAt != expectedOpenedAt || mimeIdentity(old.metadata.mimeType) != mimeIdentity(mimeType))
-                return@transaction false
-            if (old.fixedPageTotal != total) db.update("documents", ContentValues().apply {
+            val previous = db.rawQuery("SELECT opened,mime,fixed_page_format,fixed_page_count FROM documents WHERE ${key.where}", null).use { row ->
+                if (!row.moveToFirst()) return@transaction false
+                if (row.getLong(0) != expectedOpenedAt || mimeIdentity(row.nullString(1)) != mimeIdentity(mimeType))
+                    return@transaction false
+                row.fixedPageTotal(mimeIndex = 1, formatIndex = 2, countIndex = 3)
+            }
+            if (previous != total) db.update("documents", ContentValues().apply {
                 if (total == null) { putNull("fixed_page_format"); putNull("fixed_page_count") }
                 else { put("fixed_page_format", total.format.code); put("fixed_page_count", total.count) }
             }, key.where, null)
@@ -291,11 +294,11 @@ class DocumentStore(context: Context, name: String = "documents.db", private val
             ThemeSettings(readingMode(getInt(15)), ImageTreatment.fromCode(getInt(16)), getInt(21), getInt(31) != 0, getInt(32) != 0), getInt(17) != 0, getFloat(18), getInt(19) != 0, getInt(20) != 0, SheetPosition(getInt(22), getDouble(23), getDouble(24), getFloat(25)),
             visiblePage = if (isNull(35)) null else getInt(35)).normalized(), getLong(6), getLong(29), getInt(30) != 0, fixedPageTotal())
 
-    private fun Cursor.fixedPageTotal(): FixedPageTotal? {
-        if (getType(33) != Cursor.FIELD_TYPE_INTEGER || getType(34) != Cursor.FIELD_TYPE_INTEGER) return null
-        val code = getLong(33)
-        val format = FixedPageFormat.fromMime(nullString(2))?.takeIf { it.code.toLong() == code } ?: return null
-        val count = getLong(34).takeIf { it in 1..Int.MAX_VALUE.toLong() } ?: return null
+    private fun Cursor.fixedPageTotal(mimeIndex: Int = 2, formatIndex: Int = 33, countIndex: Int = 34): FixedPageTotal? {
+        if (getType(formatIndex) != Cursor.FIELD_TYPE_INTEGER || getType(countIndex) != Cursor.FIELD_TYPE_INTEGER) return null
+        val code = getLong(formatIndex)
+        val format = FixedPageFormat.fromMime(nullString(mimeIndex))?.takeIf { it.code.toLong() == code } ?: return null
+        val count = getLong(countIndex).takeIf { it in 1..Int.MAX_VALUE.toLong() } ?: return null
         return FixedPageTotal(format, count.toInt())
     }
     private fun mimeIdentity(value: String?): String? = value?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)

@@ -1,0 +1,634 @@
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeTableProjection.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeTableProjection.kt
+@@ -57,12 +57,19 @@
+         fun create(document: MarkdownDocument, block: MarkdownBlock, paint: TextPaint, maxWidth: Int,
+             start: Int = block.start, end: Int = block.start + block.content.text.length,
+             check: () -> Unit = {}): NativeTableProjection {
++            val columns = measureColumns(document, block.horizontalGroupStart, paint, maxWidth, check)
++            return project(document, block, paint, columns, start, end, check)
++        }
++
++        fun measureColumns(document: MarkdownDocument, groupStart: Int, paint: TextPaint, maxWidth: Int,
++            check: () -> Unit = {}): MarkdownTableColumns {
++            check()
+             val limit = maxWidth.coerceIn(32, 8192)
+             val preferred = FloatArray(32)
+             var count = 0
+             document.blocks.forEach { candidate ->
+                 check()
+-                if (candidate.horizontalGroupStart == block.horizontalGroupStart) candidate.tableCells.forEach { cell ->
++                if (candidate.horizontalGroupStart == groupStart) candidate.tableCells.forEach { cell ->
+                     check()
+                     require(cell.column in preferred.indices && cell.start in 0..cell.end && cell.end <= document.plainText.length)
+                     count = maxOf(count, cell.column + 1)
+@@ -71,8 +78,14 @@
+                 }
+             }
+             require(count in 1..32)
+-            val columns = MarkdownTableColumns.allocate(preferred.copyOf(count), limit,
++            return MarkdownTableColumns.allocate(preferred.copyOf(count), limit,
+                 ceil(paint.measureText("  ")).toInt().coerceAtLeast(1), ceil(paint.measureText("M")).toInt().coerceAtLeast(1))
++        }
++
++        /** Columns must come from this document, authored group, paint and width limit. */
++        fun project(document: MarkdownDocument, block: MarkdownBlock, paint: TextPaint, columns: MarkdownTableColumns,
++            start: Int, end: Int, check: () -> Unit = {}): NativeTableProjection {
++            check()
+             require(start >= block.start && end <= block.start + block.content.text.length && start <= end)
+             val canonical = document.plainText.substring(start, end)
+             val projection = projectMarkdownTable(start, canonical, block.tableCells, columns, check) { pieceStart, pieceEnd, width ->
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt
+@@ -1782,12 +1782,15 @@
+                     val result = withContext(Dispatchers.Default) {
+                         val jobContext = coroutineContext
+                         try {
+-                            val projected = NativeTableProjection.create(doc, block, paint, contentLimit,
+-                                chunk.start, chunk.start + visible.length) { jobContext.ensureActive() }
++                            // horizontalChunk admits only this authored group. Both fragments use this bind's paint and limit.
++                            val check = { jobContext.ensureActive() }
++                            val columns = NativeTableProjection.measureColumns(doc, block.horizontalGroupStart, paint, contentLimit, check)
++                            val projected = NativeTableProjection.project(doc, block, paint, columns,
++                                chunk.start, chunk.start + visible.length, check)
+                             val x = anchor?.takeIf { it.start != chunk.start }?.let { sibling ->
+                                 val value = visibleTextChunk(sibling.text, sibling.start == lastSourceStart)
+-                                val remote = NativeTableProjection.create(doc, requireNotNull(sibling.block), paint, contentLimit,
+-                                    sibling.start, sibling.start + value.length) { jobContext.ensureActive() }
++                                val remote = NativeTableProjection.project(doc, requireNotNull(sibling.block), paint, columns,
++                                    sibling.start, sibling.start + value.length, check)
+                                 val styled = nativeMarkdownText(sibling.block, value, ink, paint.textSize, maxMargin) {}
+                                 projectHorizontalStyles(remote, styled, value.length)
+                                 jobContext.ensureActive()
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeTableProjectionTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeTableProjectionTest.kt
+@@ -3,13 +3,53 @@
+ import android.graphics.Paint
+ import android.graphics.Typeface
+ import android.text.TextPaint
++import android.text.style.ReplacementSpan
++import app.smallthingz.alldoc.core.MarkdownBlock
+ import app.smallthingz.alldoc.core.MarkdownDocument
+ import app.smallthingz.alldoc.core.MarkdownKind
+ import app.smallthingz.alldoc.state.TextPosition
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.ensureActive
+ import org.junit.Assert.*
+ import org.junit.Test
++import kotlin.math.ceil
++import kotlin.math.roundToInt
+ 
+ class NativeTableProjectionTest {
++    // Separate list views for document measurement and fragment projection keep the counters
++    // on actual reads. Cell StaticLayout and final fragment layout run with counting disabled.
++    private class Work(size: Float) : TextPaint(Paint.ANTI_ALIAS_FLAG) {
++        var phases = 0
++        var blocks = 0
++        var cells = 0
++        val advances = mutableListOf<String>()
++        private var inColumns = false
++
++        init {
++            textSize = size
++            typeface = Typeface.MONOSPACE
++        }
++
++        fun document(parsed: MarkdownDocument): MarkdownDocument {
++            val measured = parsed.blocks.map { block ->
++                block.copy(tableCells = TableReadList(block.tableCells) { cells++ })
++            }
++            return parsed.copy(blocks = TableReadList(measured) { index ->
++                if (index == 0) phases++
++                blocks++
++                inColumns = true
++            })
++        }
++
++        fun fragment(block: MarkdownBlock) = block.copy(tableCells = TableReadList(block.tableCells) { inColumns = false })
++
++        override fun measureText(text: String): Float {
++            if (inColumns) advances.add(text)
++            return super.measureText(text)
++        }
++    }
++
+     @Test fun mixedWidthColumnsStayAlignedAcrossParserBatchesAndTextSizes() {
+         val values = listOf("ASCII", "漢字", "😀", "e\u0301", "עברית", "WWW")
+         val document = MarkdownDocument.parse(buildString {
+@@ -22,12 +62,18 @@
+         val tables = document.blocks.filter { it.kind == MarkdownKind.TABLE }
+         assertEquals(2, tables.size)
+         assertEquals(tables.first().horizontalGroupStart, tables.last().horizontalGroupStart)
++        val widths = mutableSetOf<Int>()
+         for (size in listOf(16f, 24f, 32f)) {
+             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = size; typeface = Typeface.MONOSPACE }
++            val columns = NativeTableProjection.measureColumns(document, tables.first().horizontalGroupStart, paint, 8192)
++            widths.add(columns.totalWidth)
+             var expected: Float? = null
+             val rows = mutableSetOf<Int>()
+             for (block in tables) {
+-                val projected = NativeTableProjection.create(document, block, paint, 8192)
++                val independent = NativeTableProjection.create(document, block, paint, 8192)
++                val projected = NativeTableProjection.project(document, block, paint, columns, block.start,
++                    block.start + block.content.text.length)
++                compareFragments(independent, projected, paint)
+                 val layout = projected.layout(paint)
+                 for (cell in block.tableCells.filter { it.column == 1 }) {
+                     val local = cell.start - block.start
+@@ -41,6 +87,201 @@
+             }
+             assertEquals((0..65).toSet(), rows)
+         }
++        assertEquals(3, widths.size)
++    }
++
++    private val late = "Extremely wide late entry WWWWWWWWWWW"
++
++    private fun parsedTables(): MarkdownDocument {
++        val values = listOf("ASCII", "漢字", "😀", "e\u0301", "עברית", "WWW", "", "a<br><br>b", "\u2067אב\u2069")
++        return MarkdownDocument.parse(buildString {
++            append("Before\n\n<table><tr><th>Left</th><th>Target</th></tr>")
++            repeat(65) { row ->
++                val value = if (row == 64) late else values[row % values.size]
++                append("<tr><td>$value</td><td>Target</td>")
++                if (row == 64) append("<td>Late column</td>")
++                append("</tr>")
++            }
++            append("</table>\n\nBetween\n\n<table><tr><td>")
++            append("W".repeat(145)).append("</td></tr></table>")
++        })
++    }
++
++    @Test fun oneScanMeasuresEveryLogicalLineIncludingTheLateAdditionalColumn() {
++        val parsed = parsedTables()
++        val tables = parsed.blocks.filter { it.kind == MarkdownKind.TABLE }
++        assertEquals(3, tables.size)
++        val (a, b, other) = tables
++        val group = a.horizontalGroupStart
++        assertEquals(group, b.horizontalGroupStart)
++        assertNotEquals(group, other.horizontalGroupStart)
++        assertTrue(a.tableCells.none { it.column == 2 } && b.tableCells.any { it.column == 2 })
++        val cells = a.tableCells + b.tableCells
++        val values = cells.map { parsed.plainText.substring(it.start, it.end) }
++        assertTrue("" in values && "a\n\nb" in values && late in values)
++        val lines = cells.size + values.sumOf { value -> value.count { it == '\n' } }
++        assertEquals(5, parsed.blocks.size)
++        assertEquals(133, cells.size)
++        assertEquals(147, lines)
++        val advances = values.flatMap { it.split('\n') } + listOf("  ", "M")
++        val size = 24f
++        val sizing = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = size; typeface = Typeface.MONOSPACE }
++        val bounded = (44 * sizing.measureText("M")).roundToInt()
++        for (limit in listOf(bounded, 8192)) {
++            val old = Work(size)
++            val fresh = Work(size)
++            val independentDoc = old.document(parsed)
++            val sharedDoc = fresh.document(parsed)
++            val columns = NativeTableProjection.measureColumns(sharedDoc, group, fresh, limit)
++            assertEquals(3, columns.widths.size)
++            if (limit == 8192) {
++                val reference = TextPaint(fresh)
++                assertEquals(ceil(reference.measureText(late)).toInt(), columns.widths.first())
++            } else assertEquals(limit, columns.totalWidth)
++
++            val rows = mutableSetOf<Int>()
++            for (block in listOf(b, a)) {
++                val independent = NativeTableProjection.create(independentDoc, old.fragment(block), old, limit)
++                val shared = NativeTableProjection.project(sharedDoc, fresh.fragment(block), fresh, columns,
++                    block.start, block.start + block.content.text.length)
++                compareFragments(independent, shared, fresh)
++                val layout = shared.layout(fresh)
++                if (limit == bounded && block == b) {
++                    val cell = block.tableCells.single { it.row == 65 && it.column == 0 }
++                    val start = shared.projection.displayGlyph(cell.start - block.start)
++                    val end = shared.projection.displayGlyph(cell.end - 1 - block.start)
++                    assertTrue(layout.getLineForOffset(end) > layout.getLineForOffset(start))
++                }
++                for (cell in block.tableCells.filter { it.column == 1 }) {
++                    val local = cell.start - block.start
++                    assertEquals("Target", block.content.text.substring(local, cell.end - block.start))
++                    val glyph = shared.projection.displayGlyph(local)
++                    if (limit == 8192) assertEquals(columns.left(1).toFloat(), layout.getPrimaryHorizontal(glyph), 1f)
++                    assertEquals(local, shared.projection.sourceBoundary(glyph))
++                    rows.add(cell.row)
++                }
++            }
++            assertEquals((0..65).toSet(), rows)
++            assertEquals(2, old.phases)
++            assertEquals(2 * parsed.blocks.size, old.blocks)
++            assertEquals(2 * cells.size, old.cells)
++            assertEquals(2 * lines + 4, old.advances.size)
++            assertEquals(advances + advances, old.advances)
++            assertEquals(1, fresh.phases)
++            assertEquals(parsed.blocks.size, fresh.blocks)
++            assertEquals(cells.size, fresh.cells)
++            assertEquals(lines + 2, fresh.advances.size)
++            assertEquals(advances, fresh.advances)
++        }
++    }
++
++    private fun compareFragments(reference: NativeTableProjection, actual: NativeTableProjection, paint: TextPaint) {
++        val left = reference.projection
++        val right = actual.projection
++        assertNotSame(left, right)
++        assertNotSame(reference.display, actual.display)
++        assertEquals(left.canonicalStart, right.canonicalStart)
++        assertEquals(left.canonicalText, right.canonicalText)
++        assertEquals(reference.display.toString(), actual.display.toString())
++        assertEquals(left.gaps, right.gaps)
++        assertEquals(reference.width, actual.width)
++        for (i in 0..left.displayText.length) assertEquals(left.sourceBoundary(i), right.sourceBoundary(i))
++        val referenceLayout = reference.layout(paint)
++        val actualLayout = actual.layout(paint)
++        assertEquals(referenceLayout.lineCount, actualLayout.lineCount)
++        for (i in 0..left.canonicalText.length) {
++            val glyph = left.displayGlyph(i)
++            assertEquals(glyph, right.displayGlyph(i))
++            assertEquals(i, right.sourceBoundary(glyph))
++            if (i < right.canonicalText.length) assertEquals(right.canonicalText[i], right.displayText[glyph])
++            assertEquals(referenceLayout.getLineForOffset(glyph), actualLayout.getLineForOffset(glyph))
++        }
++        val source = right.canonicalText.indexOfFirst { it.isLetter() }
++        assertTrue(source >= 0)
++        val saved = TextPosition(horizontalOffset = right.canonicalStart + source, horizontalFraction = .375f)
++        assertEquals(requireNotNull(reference.restore(referenceLayout, saved)), requireNotNull(actual.restore(actualLayout, saved)))
++        fun spans(table: NativeTableProjection) = with(table.display) {
++            getSpans(0, length, ReplacementSpan::class.java).map {
++                val start = getSpanStart(it)
++                val end = getSpanEnd(it)
++                Triple(start, end, it.getSize(paint, this, start, end, null))
++            }
++        }
++        val sizes = spans(reference)
++        assertTrue(sizes.isNotEmpty())
++        assertEquals(sizes, spans(actual))
++    }
++
++    @Test fun clippedFragmentAndRtlFractionUseTheirOwnNativeLayout() {
++        val doc = parsedTables()
++        val block = doc.blocks.first { it.kind == MarkdownKind.TABLE }
++        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 24f; typeface = Typeface.MONOSPACE }
++        val word = block.content.text.indexOf("עברית")
++        assertTrue(word > 0)
++        val start = block.start + word + 1
++        val end = block.tableCells.first { it.start > start && it.column == 1 }.end - 1
++        val position = TextPosition(horizontalOffset = start + 1, horizontalFraction = .375f)
++        for (limit in listOf(480, 8192)) {
++            val columns = NativeTableProjection.measureColumns(doc, block.horizontalGroupStart, paint, limit)
++            val clipped = NativeTableProjection.project(doc, block, paint, columns, start, end)
++            val independent = NativeTableProjection.create(doc, block, paint, limit, start, end)
++            compareFragments(independent, clipped, paint)
++            assertEquals(doc.plainText.substring(start, end), clipped.projection.canonicalText)
++            val layout = clipped.layout(paint)
++            val glyph = clipped.projection.displayGlyph(1)
++            assertTrue(layout.isRtlCharAt(glyph))
++            val x = layout.getPrimaryHorizontal(glyph)
++            val next = layout.getPrimaryHorizontal(clipped.projection.displayGlyph(2))
++            val expected = (minOf(x, next) + position.horizontalFraction * kotlin.math.abs(next - x)).roundToInt()
++            assertEquals(expected, requireNotNull(clipped.restore(layout, position)))
++            assertEquals(independent.restore(independent.layout(paint), position), clipped.restore(layout, position))
++        }
++    }
++
++    @Test fun reusedProjectionChecksCancellationAtEntryAndRejectsInvalidGroupCells() {
++        val doc = parsedTables()
++        val tables = doc.blocks.filter { it.kind == MarkdownKind.TABLE }
++        val (a, b) = tables
++        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 16f }
++        val job = Job()
++        val check = { job.ensureActive() }
++        val columns = NativeTableProjection.measureColumns(doc, a.horizontalGroupStart, paint, 8192, check)
++        val current = NativeTableProjection.project(doc, b, paint, columns, b.start, b.start + b.content.text.length, check)
++        assertTrue(current.layout(paint).lineCount > 0)
++        job.cancel()
++        val unread = a.copy(tableCells = TableReadList(a.tableCells) { fail("Cancelled sibling started reading cells") })
++        assertThrows(CancellationException::class.java) {
++            NativeTableProjection.project(doc, unread, paint, columns, a.start, a.start + a.content.text.length, check)
++        }
++
++        val invalid = b.copy(tableCells = b.tableCells + b.tableCells.last().copy(end = doc.plainText.length + 1))
++        val broken = doc.copy(blocks = doc.blocks.map { if (it === b) invalid else it })
++        assertThrows(IllegalArgumentException::class.java) {
++            NativeTableProjection.create(broken, a, paint, 8192)
++        }
++    }
++
++    @Test fun cancellationStopsInsideMeasurementAndProjectionCellTraversal() {
++        val doc = parsedTables()
++        val a = doc.blocks.first { it.kind == MarkdownKind.TABLE }
++        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 24f }
++        fun interrupt(job: Job) = a.copy(tableCells = TableReadList(a.tableCells) { index ->
++            if (index == 1) job.cancel()
++            assertTrue("Traversal passed the cancelled cell", index <= 1)
++        })
++
++        val measuring = Job()
++        val interrupted = interrupt(measuring)
++        val input = doc.copy(blocks = doc.blocks.map { if (it === a) interrupted else it })
++        assertThrows(CancellationException::class.java) {
++            NativeTableProjection.measureColumns(input, a.horizontalGroupStart, paint, 8192) { measuring.ensureActive() }
++        }
++        val columns = NativeTableProjection.measureColumns(doc, a.horizontalGroupStart, paint, 8192)
++        val projecting = Job()
++        assertThrows(CancellationException::class.java) {
++            NativeTableProjection.project(doc, interrupt(projecting), paint, columns, a.start,
++                a.start + a.content.text.length) { projecting.ensureActive() }
++        }
+     }
+ 
+     @Test fun sourceAnchorsSurviveCaptureAndRestoreAcrossTextSizes() {
+@@ -89,3 +330,11 @@
+         assertEquals("The fixture must exercise two table widths", 2, widths.size)
+     }
+ }
++
++internal class TableReadList<T>(private val source: List<T>, private val read: (Int) -> Unit) : AbstractList<T>() {
++    override val size get() = source.size
++    override fun get(index: Int): T {
++        read(index)
++        return source[index]
++    }
++}
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownTablePanLifecycleTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownTablePanLifecycleTest.kt
+@@ -1,21 +1,43 @@
+ package app.smallthingz.alldoc.ui
+ 
++import android.content.ClipData
++import android.content.ClipboardManager
++import android.content.Context
+ import android.graphics.Color
++import android.graphics.Typeface
++import android.os.Bundle
++import android.os.Looper
+ import android.os.SystemClock
++import android.text.Spanned
++import android.text.style.StyleSpan
+ import android.view.View
++import android.view.accessibility.AccessibilityNodeInfo
+ import android.view.ViewGroup
+ import android.widget.HorizontalScrollView
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import androidx.recyclerview.widget.LinearLayoutManager
+ import androidx.test.core.app.ActivityScenario
+ import app.smallthingz.alldoc.ReaderTestActivity
++import app.smallthingz.alldoc.core.MarkdownBlock
+ import app.smallthingz.alldoc.core.MarkdownDocument
++import app.smallthingz.alldoc.core.MarkdownTableCell
++import app.smallthingz.alldoc.core.MarkdownTextProjection
+ import app.smallthingz.alldoc.state.TextPosition
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.cancel
+ import org.junit.Assert.*
+ import org.junit.Test
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicInteger
+ import java.util.concurrent.atomic.AtomicReference
++import kotlin.math.abs
++import kotlin.math.roundToInt
+ 
+ class NativeMarkdownTablePanLifecycleTest {
+     @Test fun panFollowsTableFragmentsThroughRecyclingAndZoom() {
+@@ -57,6 +79,236 @@
+         }
+     }
+ 
++    private val header = "W".repeat(112)
++
++    private fun twoFragments() = MarkdownDocument.parse(buildString {
++        append("| Row | ").append(header).append(" |\n|---|---|\n")
++        repeat(127) { append("| r$it | **Target_$it** |\n") }
++    })
++
++    // Capture one list view in the prepared chunks and observe reads through document.blocks
++    // separately. Both expose the parser's original cell values.
++    private class BindReads(parsed: MarkdownDocument) {
++        private val armed = AtomicBoolean()
++        private val blocks = AtomicInteger()
++        private val cells = AtomicInteger()
++        private val measured = parsed.blocks.map { block ->
++            block.copy(tableCells = TableReadList(block.tableCells) { cells.incrementAndGet() })
++        }
++        private val lookups = Array(parsed.blocks.size) { AtomicBoolean() }
++        val pauseNextRemote = AtomicBoolean()
++        val remoteEntered = CountDownLatch(1)
++        val releaseRemote = CountDownLatch(1)
++        private val fragments = parsed.blocks.mapIndexed { part, block ->
++            val source = block.tableCells
++            block.copy(tableCells = object : AbstractList<MarkdownTableCell>() {
++                override val size get() = source.size
++                // Header styling iterates. projectMarkdownTable also looks up the next cell by index.
++                override fun iterator() = source.iterator()
++                override fun get(index: Int): MarkdownTableCell {
++                    if (armed.get()) lookups[part].set(true)
++                    if (part == 0 && pauseNextRemote.compareAndSet(true, false)) {
++                        check(Looper.myLooper() != Looper.getMainLooper())
++                        remoteEntered.countDown()
++                        check(releaseRemote.await(40, TimeUnit.SECONDS))
++                    }
++                    return source[index]
++                }
++            })
++        }
++        val document = parsed.copy(blocks = object : AbstractList<MarkdownBlock>() {
++            override val size get() = parsed.blocks.size
++            override fun get(index: Int): MarkdownBlock {
++                if (!armed.get()) return fragments[index]
++                blocks.incrementAndGet()
++                return measured[index]
++            }
++        })
++
++        fun begin() {
++            blocks.set(0)
++            cells.set(0)
++            lookups.forEach { it.set(false) }
++            armed.set(true)
++        }
++
++        fun assertSingleScan(vararg projected: Int) {
++            armed.set(false)
++            assertEquals(projected.toSet(), lookups.indices.filter { lookups[it].get() }.toSet())
++            assertEquals(measured.size, blocks.get())
++            assertEquals(measured.sumOf { it.tableCells.size }, cells.get())
++        }
++    }
++
++    private fun tableAt(view: NativeReaderTextView, index: Int) =
++        view.findViewHolderForAdapterPosition(index)?.itemView as? HorizontalScrollView
++
++    private fun rowAt(view: NativeReaderTextView, index: Int) = tableAt(view, index)?.getChildAt(0) as? TextView
++
++    private fun projected(row: TextView?) = row != null && row.layout != null && !row.isLayoutRequested &&
++        MarkdownTextProjection.FSI in row.text && row.error == null
++
++    @Test fun newlyBoundSiblingRestoresThePannedGlyphAndCopiesProjectedCells() {
++        val parsed = twoFragments()
++        val (a, b) = parsed.blocks
++        val chunks = readerTextChunks(parsed.plainText, parsed, 2400)
++        assertEquals(listOf(a.start, b.start), chunks.map { it.start })
++        assertTrue(a.start < b.start)
++        assertEquals(a.horizontalGroupStart, b.horizontalGroupStart)
++        val reads = BindReads(parsed)
++        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
++        val position = AtomicReference(TextPosition())
++        lateinit var view: NativeReaderTextView
++        launchReaderTestActivity().use { scenario ->
++            try {
++                scenario.onActivity { activity ->
++                    view = NativeReaderTextView(activity, scope, NativeReaderTextCallbacks(
++                        onPosition = { _, saved -> position.set(saved) }, onScrollEnd = {}, onLink = { _, _ -> },
++                        onSearchResult = { _, _, _ -> },
++                    ))
++                    view.itemAnimator = null
++                    view.layoutManager!!.isItemPrefetchEnabled = false
++                    // Each 64-row fragment is taller than the window, even on a large tablet.
++                    activity.setContentView(view, ViewGroup.LayoutParams(360, 160))
++                    view.bind(NativeReaderTextState(1, null, reads.document, false, TextPosition(),
++                        Color.BLACK, Color.WHITE, "", true))
++                }
++                await(scenario) { projected(rowAt(view, 0)) }
++                lateinit var previous: CharSequence
++                scenario.onActivity {
++                    assertNull(tableAt(view, 1))
++                    assertEquals(-1, position.get().horizontalOffset)
++                    previous = requireNotNull(rowAt(view, 0)).text
++                    reads.begin()
++                    view.adapter!!.notifyItemChanged(0, Unit)
++                }
++                await(scenario) { rowAt(view, 0)?.let { it.text !== previous && projected(it) } == true }
++                var ordinaryInset = 0
++                scenario.onActivity {
++                    reads.assertSingleScan(0) // Current fragment only.
++                    val row = requireNotNull(rowAt(view, 0))
++                    ordinaryInset = row.paddingLeft
++                    assertTrue(row.paddingRight > 2)
++                    // Keep text width and shaping fixed. Moving the inset only on A makes
++                    // B's restored origin distinguishable from the group's retained pan.
++                    row.setPadding(ordinaryInset + row.paddingRight, row.paddingTop, 0, row.paddingBottom)
++                }
++                await(scenario) { projected(rowAt(view, 0)) }
++                lateinit var saved: TextPosition
++                var expectedX = 0
++                var panX = 0
++                scenario.onActivity {
++                    val row = requireNotNull(rowAt(view, 0))
++                    val offset = row.text.indexOf(header)
++                    assertTrue(offset >= 0)
++                    val glyph = offset + 12
++                    val layout = requireNotNull(row.layout)
++                    assertEquals(0, layout.getLineForOffset(glyph))
++                    val first = layout.getPrimaryHorizontal(glyph)
++                    val next = layout.getPrimaryHorizontal(glyph + 1)
++                    val inner = (first + .25f * (next - first)).roundToInt()
++                    expectedX = ordinaryInset + inner
++                    panX = row.paddingLeft + inner
++                    val table = requireNotNull(tableAt(view, 0))
++                    assertTrue(panX in 1..(row.width - table.width))
++                    table.scrollTo(panX, 0)
++                    saved = position.get()
++                    val canonical = a.start + a.content.text.indexOf(header) + 12
++                    assertEquals(canonical, saved.horizontalOffset)
++                    assertTrue(saved.horizontalOffset in a.start until a.start + a.content.text.length)
++                    assertTrue(abs(saved.horizontalFraction) > 0f)
++                    assertEquals(panX, table.scrollX)
++                    assertNull(tableAt(view, 1))
++                    reads.begin()
++                    (view.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(1, 0)
++                }
++                await(scenario) {
++                    projected(rowAt(view, 1)) && tableAt(view, 1)?.let { abs(it.scrollX - expectedX) <= 1 } == true
++                }
++                scenario.onActivity {
++                    reads.assertSingleScan(1, 0) // B's bind, including restoration from remote A.
++                    val row = requireNotNull(rowAt(view, 1))
++                    val table = requireNotNull(tableAt(view, 1))
++                    assertEquals(ordinaryInset, row.paddingLeft)
++                    assertNotEquals(panX, table.scrollX)
++                    assertEquals(saved.horizontalOffset, position.get().horizontalOffset)
++                    assertEquals(saved.horizontalFraction, position.get().horizontalFraction, 0f)
++                    assertNull(ViewCompat.getStateDescription(row))
++                    assertCanonicalCopy(row, b, parsed.plainText)
++                }
++                checkReplacement(scenario, view, scope, reads, parsed, saved)
++            } finally {
++                reads.releaseRemote.countDown()
++                scenario.onActivity { view.dispose() }
++                scope.cancel()
++            }
++        }
++    }
++
++    private fun assertCanonicalCopy(row: TextView, b: MarkdownBlock, source: String) {
++        val first = b.tableCells[0]
++        val second = b.tableCells[1]
++        val left = source.substring(first.start, first.end)
++        val right = source.substring(second.start, second.end)
++        val display = row.text as Spanned
++        val leftAt = display.indexOf(left)
++        val rightAt = display.indexOf(right)
++        assertTrue(leftAt >= 0 && rightAt > leftAt + left.length)
++        assertTrue(display.getSpans(rightAt, rightAt + right.length, StyleSpan::class.java)
++            .any { it.style and Typeface.BOLD != 0 })
++        val selection = Bundle().apply {
++            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, leftAt + 1)
++            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, rightAt + right.length - 1)
++        }
++        assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection))
++        val clipboard = row.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
++        clipboard.setPrimaryClip(ClipData.newPlainText("Table copy control", "before table selection"))
++        assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_COPY, null))
++        assertEquals(source.substring(first.start + 1, second.end - 1), clipboard.primaryClip?.getItemAt(0)?.text?.toString())
++    }
++
++    private fun checkReplacement(scenario: ActivityScenario<ReaderTestActivity>, view: NativeReaderTextView,
++        scope: CoroutineScope, reads: BindReads, parsed: MarkdownDocument, saved: TextPosition) {
++        val (a, b) = parsed.blocks
++        // All cells still measure. Only projection of A encounters the backward source range.
++        val reversed = a.copy(tableCells = listOf(a.tableCells[1], a.tableCells[0]) + a.tableCells.drop(2))
++        val remote = NativeReaderTextState(2, null, parsed.copy(blocks = listOf(reversed, b)), false,
++            saved.copy(offset = b.start), Color.BLACK, Color.WHITE, "", true)
++        val owner = requireNotNull(scope.coroutineContext[Job])
++        lateinit var before: Set<Job>
++        scenario.onActivity {
++            assertNull(tableAt(view, 0))
++            before = owner.children.toSet()
++            reads.pauseNextRemote.set(true)
++            view.adapter!!.notifyItemChanged(1, Unit)
++        }
++        assertTrue("B's worker must reach remote A", reads.remoteEntered.await(20, TimeUnit.SECONDS))
++        lateinit var displaced: List<Job>
++        scenario.onActivity {
++            displaced = owner.children.filter { it !in before }.toList()
++            assertTrue(displaced.isNotEmpty())
++            view.bind(remote)
++        }
++        val warning = "Table shown as plain text because its layout could not be rendered."
++        await(scenario) { rowAt(view, 1)?.error?.toString() == warning }
++        reads.releaseRemote.countDown()
++        await(scenario) { displaced.all { it.isCompleted } }
++        scenario.onActivity {
++            val row = requireNotNull(rowAt(view, 1))
++            assertEquals(b.content.text, row.text.toString())
++            assertEquals(warning, row.error?.toString())
++            assertEquals(warning, ViewCompat.getStateDescription(row)?.toString())
++            // Same malformed document and valid B, without the remote anchor.
++            view.bind(remote.copy(documentKey = 3, position = TextPosition(offset = b.start)))
++        }
++        await(scenario) { projected(rowAt(view, 1)) }
++        scenario.onActivity {
++            val row = requireNotNull(rowAt(view, 1))
++            assertNull(ViewCompat.getStateDescription(row))
++            assertTrue("Target_63" in row.text)
++        }
++    }
++
+     private fun firstTable(view: View): HorizontalScrollView? {
+         if (view is HorizontalScrollView && view.isShown) return view
+         if (view is ViewGroup) for (i in 0 until view.childCount) firstTable(view.getChildAt(i))?.let { return it }

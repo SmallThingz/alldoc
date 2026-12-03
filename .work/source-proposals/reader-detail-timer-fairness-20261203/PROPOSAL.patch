@@ -1,0 +1,694 @@
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPages.kt b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPages.kt
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPages.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPages.kt
+@@ -121,7 +121,14 @@
+ /** Native, virtualized page surface. The host keeps one instance for a document owner. */
+ internal const val NATIVE_READER_COPY_TEST_MARKER = "app.smallthingz.alldoc.test.selectionCopyWrite"
+ 
+-internal class NativeReaderPages(context: Context, private val callbacks: NativeReaderPagesCallbacks) : RecyclerView(context) {
++/** Main-thread adapter for this view's detail-demand timer only. */
++internal interface NativeReaderDetailTimer {
++    fun post(callback: Runnable, delayMillis: Long): Boolean
++    fun remove(callback: Runnable)
++}
++
++internal class NativeReaderPages @JvmOverloads constructor(context: Context, private val callbacks: NativeReaderPagesCallbacks,
++    private val detailTimer: NativeReaderDetailTimer? = null) : RecyclerView(context) {
+     private var state: NativeReaderPagesState? = null
+     private data class ColdDetachedBinding(
+         val snapshot: NativeReaderPagesState,
+@@ -314,8 +321,8 @@
+         if (exposed) cancelPendingPresentationBandTap()
+         invalidate()
+         refreshPresentationProjections(value)
+-        removeCallbacks(requestDetails)
+-        if (value.active) post(requestDetails)
++        cancelDetailRequest()
++        if (value.active) scheduleDetails(0)
+     }
+ 
+     internal fun updatePresentationWindowInsets(insets: WindowInsetsCompat) {
+@@ -413,7 +420,71 @@
+             .takeIf { it.y >= displayBottom }
+     }
+ 
+-    private val requestDetails = Runnable { publishRegions() }
++    private data class DetailRow(val view: PageView, val index: Int, val bounds: Rect,
++        val geometry: NativePageGeometry, val bitmap: android.graphics.Bitmap, val crop: RectF?, val renderWidth: Int)
++    private data class DetailGeometry(val pose: ViewportState, val bounds: Rect, val visible: Rect, val origin: Point,
++        val padding: ReaderSelectionToolbarInsets, val clip: Rect?, val clipsPadding: Boolean, val direction: Int,
++        val requestedTop: Int, val requestedBottom: Int, val fitTop: Int, val fitBottom: Int,
++        val exposed: Boolean, val behindDock: Boolean, val rows: List<DetailRow>)
++    private class DetailRequest(val generation: Long, val owner: Long, val geometry: DetailGeometry?) {
++        lateinit var callback: Runnable
++    }
++    private var detailGeneration = 0L
++    private var detailBindGeneration = 0L
++    private var pendingDetails: DetailRequest? = null
++
++    private fun cancelDetailRequest(): Long {
++        val generation = ++detailGeneration
++        val pending = pendingDetails
++        pendingDetails = null // Retire before removal, including a captured/reentrant callback.
++        if (pending != null) {
++            if (detailTimer != null) detailTimer.remove(pending.callback) else removeCallbacks(pending.callback)
++        }
++        return generation
++    }
++
++    private fun scheduleDetails(delayMillis: Long = 100) {
++        val generation = cancelDetailRequest()
++        if (detailGeneration != generation || disposed) return
++        val value = state ?: return
++        val request = DetailRequest(generation, value.identity, settledDetailGeometry())
++        request.callback = Runnable {
++            if (pendingDetails !== request || detailGeneration != request.generation || disposed ||
++                state?.identity != request.owner) return@Runnable
++            pendingDetails = null
++            detailGeneration++ // Consume before visibleRegions can synchronously bind a successor.
++            publishRegions()
++        }
++        pendingDetails = request
++        val posted = detailTimer?.post(request.callback, delayMillis) ?: postDelayed(request.callback, delayMillis)
++        if (!posted && pendingDetails === request) pendingDetails = null
++    }
++
++    /** A tiny immutable witness of an already settled mounted frame, never a pixel/result cache. */
++    private fun settledDetailGeometry(): DetailGeometry? {
++        val value = state ?: return null
++        if (disposed || !value.active || !isAttachedToWindow || !isShown || width <= 0 || height <= 0 ||
++            gesture || coasting || activeZoom != null || scrollState != SCROLL_STATE_IDLE ||
++            isLayoutRequested || isComputingLayout || hasPendingAdapterUpdates() || isLayoutSuppressed ||
++            pendingPlacement != null || preservePlacedAnchor || pendingSearchPlacement != null || sourceCheckpoint != null ||
++            checkpointPlacementPending || pendingSourceAnchor != null || pendingModeSettlement != null ||
++            pendingOverviewReturn != null || presentationStep != null || childCount == 0) return null
++        val visible = Rect()
++        val origin = Point()
++        if (!getGlobalVisibleRect(visible, origin)) return null
++        val rows = (0 until childCount).map { index ->
++            val row = getChildAt(index) as? PageView ?: return null
++            if (!row.isAttachedToWindow || row.isLayoutRequested || row.width <= 0 || row.height <= 0) return null
++            val image = value.images[row.index] ?: return null
++            val geometry = row.geometry() ?: return null
++            DetailRow(row, row.index, Rect(row.left, row.top, row.right, row.bottom),
++                geometry.copy(source = RectF(geometry.source)), image.bitmap, image.crop?.let(::RectF), image.renderWidth)
++        }
++        return DetailGeometry(pose, Rect(left, top, right, bottom), visible, origin,
++            ReaderSelectionToolbarInsets(paddingLeft, paddingTop, paddingRight, paddingBottom),
++            clipBounds?.let(::Rect), clipToPadding, layoutDirection, requestedFitTop, requestedFitBottom,
++            presentationFitTop, presentationFitBottom, presentationBandsExposed, paintBehindPresentationDock, rows)
++    }
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+     private var selection: NativePageSelectionController? = null
+     private val fontTouchOwner = Any()
+@@ -666,8 +737,7 @@
+         if (presentationStep != null) { finishPresentationStep(); return }
+         gestureAxisPage = RecyclerView.NO_POSITION
+         val value = state ?: return
+-        removeCallbacks(requestDetails)
+-        postDelayed(requestDetails, 100)
++        scheduleDetails()
+         publishVisible()
+         if (value.horizontal) {
+             val index = pageLayout.findFirstVisibleItemPosition()
+@@ -783,8 +853,7 @@
+         publishVisible()
+         publishPosition(true)
+         finishNavigation()
+-        removeCallbacks(requestDetails)
+-        postDelayed(requestDetails, 100)
++        scheduleDetails()
+     }
+ 
+     private fun canZoomByStep(inward: Boolean): Boolean =
+@@ -1111,8 +1180,7 @@
+                     page.refreshSelectionAccessibilityBounds()
+                 }
+                 publishVisible()
+-                removeCallbacks(requestDetails)
+-                postDelayed(requestDetails, 100)
++                scheduleDetails()
+             }
+             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                 if (newState != SCROLL_STATE_IDLE) cancelAccessibilityProjection()
+@@ -1137,10 +1205,19 @@
+ 
+     private fun bind(next: NativeReaderPagesState, ownedColdTail: Boolean) {
+         if (disposed) return
++        val detailBinding = ++detailBindGeneration
+         replaceColdBindTail()
+         if (next.active) coldReuseRetired = true
+         val old = state
++        val detailRequest = pendingDetails
++        val detailGeometry = if (detailRequest?.geometry != null && old == next && next.active)
++            settledDetailGeometry() else null
++        val preserveDetailRequest = detailGeometry != null && detailRequest?.geometry == detailGeometry
+         val changedOwner = old?.identity != next.identity
++        if (!preserveDetailRequest) {
++            val cancelled = cancelDetailRequest()
++            if (disposed || detailBindGeneration != detailBinding || detailGeneration != cancelled) return
++        }
+         val retiringFontTouch = fontTouch.takeIf { changedOwner || !next.active }
+         if (changedOwner || !next.active) cancelKeyboardReveal()
+         val orientationChanged = old?.horizontal != next.horizontal
+@@ -1326,7 +1403,6 @@
+         else if (old?.viewport?.rotation != next.viewport.rotation) pose = pose.copy(rotation = next.viewport.normalized().rotation)
+         if (changedOwner || orientationChanged) {
+             stopCoast()
+-            removeCallbacks(requestDetails)
+             stopScroll()
+             pageLayout.orientation = if (next.horizontal) HORIZONTAL else VERTICAL
+             fractionalScroll = 0f
+@@ -1366,9 +1442,15 @@
+         refreshAccessibleExcerpts(next)
+         postBindTail(next, ownedColdTail)
+         scheduleSearchPlacement()
+-        removeCallbacks(requestDetails)
+-        if (next.active) postDelayed(requestDetails, 100)
+-        else if (!next.retainInactiveRegions) callbacks.visibleRegions(next.identity, emptyMap())
++        if (state === next && detailBindGeneration == detailBinding) {
++            if (next.active) {
++                if (!preserveDetailRequest || pendingDetails !== detailRequest ||
++                    detailGeometry != settledDetailGeometry()) scheduleDetails()
++            } else {
++                cancelDetailRequest()
++                if (!next.retainInactiveRegions) callbacks.visibleRegions(next.identity, emptyMap())
++            }
++        }
+     }
+ 
+     fun dispose() {
+@@ -1386,7 +1468,7 @@
+         publishPosition(true)
+         disposed = true
+         retireFontTouch()
+-        removeCallbacks(requestDetails)
++        cancelDetailRequest()
+         selectionActions?.close()
+         selection?.close()
+         setSelectionNotice(null)
+@@ -1417,7 +1499,7 @@
+         stopCoast()
+         resetVelocity()
+         cancelPointerDetectors()
+-        removeCallbacks(requestDetails)
++        cancelDetailRequest()
+         cancelAccessibilityProjection()
+         clearAccessibleExcerpts()
+         if (gesture && value != null) notifyZoomAnimation(value.identity, false)
+@@ -2828,8 +2910,7 @@
+                     if (wasGesture) notifyZoomAnimation(value.identity, false)
+                     finishMotion()
+                 }
+-                removeCallbacks(requestDetails)
+-                postDelayed(requestDetails, 100)
++                scheduleDetails()
+             }
+             MotionEvent.ACTION_POINTER_UP -> {
+                 val index = if (event.actionIndex == 0) 1 else 0
+diff --git a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeReaderDetailTimerTest.kt b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeReaderDetailTimerTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeReaderDetailTimerTest.kt
+@@ -0,0 +1,481 @@
++package app.smallthingz.alldoc.ui
++
++import android.graphics.Bitmap
++import android.graphics.Color
++import android.graphics.PointF
++import android.graphics.Rect
++import android.os.Looper
++import android.os.SystemClock
++import android.view.InputDevice
++import android.view.MotionEvent
++import android.view.ViewTreeObserver
++import android.widget.FrameLayout
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import androidx.test.platform.app.InstrumentationRegistry
++import app.smallthingz.alldoc.engine.PageRegion
++import app.smallthingz.alldoc.engine.PageText
++import app.smallthingz.alldoc.engine.TextBox
++import app.smallthingz.alldoc.state.ViewportState
++import java.io.Closeable
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++import org.junit.Assert.*
++import org.junit.Test
++import org.junit.runner.RunWith
++
++/** Actual mounted View.bind, posts, removals and measured callback; only the detail timer is virtual. */
++@RunWith(AndroidJUnit4::class)
++class NativeReaderDetailTimerTest {
++    @Test fun equalActiveBindsKeepFirstMeasuredDetailDeadlineAndSelection(): Unit = Fixture().use { f ->
++        f.selectAndCopy()
++        f.settle()
++        lateinit var before: Frame
++        lateinit var expected: PageRegion
++        var wakes = 0
++        f.ui {
++            before = f.frame()
++            expected = f.measuredRegion()
++            wakes = f.visibleWakes
++            f.arm()
++            assertTrue("No region has been admitted before this timer", f.demands.isEmpty())
++        }
++        for (time in listOf(90L, 180L, 270L, 360L, 450L)) {
++            f.ui {
++                f.clock.advanceTo(time)
++                val equal = f.snapshot.copy()
++                assertNotSame(f.snapshot, equal)
++                assertEquals(f.snapshot, equal)
++                f.bind(equal) // The real full active bind, never publishRegions or a model request.
++                assertEquals(before, f.frame())
++                assertTrue(f.pages.hasActiveSelection(f.snapshot.identity))
++                assertEquals("Title", f.selection().copyText)
++            }
++            f.settle()
++        }
++        f.ui {
++            f.clock.advanceTo(500)
++            assertEquals("Original reset policy has no demand until 550 ms", listOf(100L, 280L, 460L),
++                f.demands.map { it.time })
++            assertTrue(f.demands.all { it.regions == mapOf(0 to expected) })
++            assertTrue("The whole bind still wakes ordinary visible demand", f.visibleWakes > wakes)
++            assertEquals(before, f.frame())
++        }
++        f.selectAndCopy(reuse = true)
++    }
++
++    @Test fun genuinePoseChangeRestartsTheQuietDeadline(): Unit = Fixture().use { f ->
++        lateinit var retired: Runnable
++        f.ui {
++            f.arm()
++            retired = f.clock.pending.single().callback
++            f.clock.advanceTo(90)
++            f.bind(f.snapshot.copy(viewport = f.snapshot.viewport.copy(centerX = .65f)))
++            assertEquals(190L, f.clock.pending.single().due)
++            retired.run() // A removed callback cannot publish or erase the replacement.
++            assertTrue(f.demands.isEmpty())
++        }
++        f.settle()
++        f.ui {
++            val expected = f.measuredRegion()
++            f.clock.advanceTo(189)
++            assertTrue(f.demands.isEmpty())
++            f.clock.advanceTo(190)
++            assertEquals(listOf(190L), f.demands.map { it.time })
++            assertEquals(mapOf(0 to expected), f.demands.single().regions)
++            assertSame(f.bitmap, f.pages.displayedPageBitmap(0))
++        }
++    }
++
++    @Test fun equalPayloadWithChangedClippingOrSavedPlacementIntentRestarts() {
++        for (placement in listOf(false, true)) Fixture().use { f ->
++            if (placement) {
++                f.ui { f.bind(f.snapshot.copy(positionRevision = f.snapshot.positionRevision + 1)) }
++                f.settle()
++            }
++            f.ui {
++                if (placement) assertTrue("Real placement retains this intent after layout", f.flag("preservePlacedAnchor"))
++                f.arm()
++                f.clock.advanceTo(90)
++                if (!placement) f.pages.clipBounds = Rect(0, 0, 240, 280)
++                f.bind(f.snapshot.copy())
++                assertEquals(190L, f.clock.pending.single().due)
++                f.clock.advanceTo(189)
++                assertTrue(f.demands.isEmpty())
++                f.clock.advanceTo(190)
++                assertEquals(listOf(190L), f.demands.map { it.time })
++            }
++        }
++    }
++
++    @Test fun inactivityAndOwnerReplacementRetireCapturedCallbacksIncludingAba(): Unit = Fixture().use { f ->
++        lateinit var retired: Runnable
++        f.ui {
++            f.arm()
++            retired = f.clock.pending.single().callback
++            f.clock.advanceTo(90)
++            f.bind(f.snapshot.copy(active = false))
++            assertTrue(f.clock.pending.isEmpty())
++            retired.run()
++            assertTrue(f.demands.isEmpty())
++            f.bind(f.snapshot.copy(active = true, identity = 42L))
++            f.bind(f.snapshot.copy(identity = 41L)) // Same numeric owner, different admission.
++            val successor = f.clock.pending.single()
++            retired.run()
++            assertSame(successor, f.clock.pending.single())
++        }
++        f.settle()
++        f.ui {
++            f.clock.advanceTo(190)
++            assertEquals(listOf(41L), f.demands.map { it.owner })
++        }
++    }
++
++    @Test fun detachAndDisposeRejectCapturedTasksWithoutRevokingReattachedSuccessor() {
++        for (dispose in listOf(false, true)) Fixture().use { f ->
++            lateinit var retired: Runnable
++            f.ui {
++                f.arm()
++                retired = f.clock.pending.single().callback
++                f.clock.advanceTo(90)
++                if (dispose) f.pages.dispose() else f.root.removeView(f.pages)
++                assertTrue(f.clock.pending.isEmpty())
++                retired.run()
++                assertTrue(f.demands.isEmpty())
++                if (!dispose) f.root.addView(f.pages, FrameLayout.LayoutParams(240, 320))
++            }
++            if (!dispose) {
++                f.settle()
++                f.ui {
++                    f.bind(f.snapshot.copy())
++                    val successor = f.clock.pending.single()
++                    retired.run()
++                    assertSame(successor, f.clock.pending.single())
++                    f.clock.advanceTo(190)
++                    assertEquals(listOf(190L), f.demands.map { it.time })
++                }
++            } else f.ui {
++                f.clock.advanceTo(500)
++                retired.run()
++                assertTrue(f.demands.isEmpty())
++            }
++        }
++    }
++
++    @Test fun gestureAndCoastDispatchWaitForRealInputCancellationToSettle() {
++        for (fling in listOf(false, true)) Fixture().use { f ->
++            f.ui {
++                f.arm()
++                f.clock.advanceTo(90)
++                f.touch(MotionEvent.ACTION_DOWN, 250f, 0)
++                f.touch(MotionEvent.ACTION_MOVE, 210f, 16)
++                f.touch(MotionEvent.ACTION_MOVE, 150f, 32)
++                f.touch(MotionEvent.ACTION_MOVE, 90f, 48)
++                assertTrue("Real MOVE must acquire the gesture", f.flag("gesture"))
++                if (fling) {
++                    f.touch(MotionEvent.ACTION_UP, 70f, 64)
++                    assertTrue("Real UP must start a coast before its first frame", f.flag("coasting"))
++                } else f.bind(f.snapshot.copy()) // Active equal bind must not waive a live gesture.
++                f.clock.advanceTo(190)
++                assertTrue("Actual dispatch is suppressed during gesture/coast", f.demands.isEmpty())
++                if (fling) f.touch(MotionEvent.ACTION_DOWN, 70f, 80)
++                f.touch(MotionEvent.ACTION_CANCEL, 70f, 96)
++                assertFalse(f.flag("gesture"))
++                assertFalse(f.flag("coasting"))
++                assertEquals(290L, f.clock.pending.single().due)
++            }
++            f.settle()
++            f.ui {
++                f.measuredRegion()
++                f.clock.advanceTo(290)
++                assertEquals(listOf(290L), f.demands.map { it.time })
++            }
++        }
++    }
++
++    @Test fun dispatchConsumesItsTicketBeforeSameOwnerOrReplacementCallbackReentry() {
++        for (replace in listOf(false, true)) Fixture().use { f ->
++            lateinit var retired: Runnable
++            f.ui {
++                f.arm()
++                retired = f.clock.pending.single().callback
++                f.onDemand = {
++                    f.onDemand = null
++                    f.bind(f.snapshot.copy(identity = if (replace) 42L else 41L))
++                }
++                f.clock.advanceTo(100)
++                assertEquals(listOf(100L), f.demands.map { it.time })
++                val successor = f.clock.pending.single()
++                assertEquals(200L, successor.due)
++                retired.run()
++                assertSame("Old dispatch cannot clear callback-created demand", successor, f.clock.pending.single())
++                assertEquals(1, f.demands.size)
++            }
++            f.settle()
++            f.ui {
++                f.clock.advanceTo(200)
++                assertEquals(listOf(100L, 200L), f.demands.map { it.time })
++                assertEquals(if (replace) 42L else 41L, f.demands.last().owner)
++            }
++        }
++    }
++
++    @Test fun failedPostDoesNotMasqueradeAsAPendingDeadline(): Unit = Fixture().use { f ->
++        f.ui {
++            f.bind(f.snapshot.copy(active = false))
++            f.clock.rejectNext = true
++            f.bind(f.snapshot.copy(active = true))
++            assertFalse("The rejected post must actually be attempted", f.clock.rejectNext)
++            assertTrue(f.clock.pending.isEmpty())
++            f.bind(f.snapshot.copy())
++            assertEquals(100L, f.clock.pending.single().due)
++            f.clock.advanceTo(100)
++            assertEquals(listOf(100L), f.demands.map { it.time })
++        }
++    }
++
++    @Test fun inactiveAdmissionRetiresOldTaskBeforeOldStateGestureEndCanReenterAba(): Unit = Fixture().use { f ->
++        f.ui {
++            f.arm()
++            val retired = f.clock.pending.single().callback
++            f.clock.advanceTo(90)
++            var entered = false
++            f.onGestureEnd = {
++                f.onGestureEnd = null
++                entered = true
++                val actual = NativeReaderPages::class.java.getDeclaredField("state").apply { isAccessible = true }
++                    .get(f.pages) as NativeReaderPagesState
++                assertTrue("The real inactivity callout precedes state assignment", actual.active)
++                retired.run()
++                assertTrue("Admission must already retire the task while old state is active", f.demands.isEmpty())
++                f.bind(f.snapshot.copy(identity = 42L, active = true))
++                f.bind(f.snapshot.copy(identity = 41L))
++                val successor = f.clock.pending.single()
++                retired.run()
++                assertSame(successor, f.clock.pending.single())
++                assertTrue(f.demands.isEmpty())
++            }
++            f.bind(f.snapshot.copy(active = false))
++            assertTrue("Real publishPosition/gestureEnd callout must execute", entered)
++            f.bind(f.snapshot.copy(active = true))
++            val successor = f.clock.pending.single()
++            retired.run()
++            assertSame(successor, f.clock.pending.single())
++        }
++        f.settle()
++        f.ui {
++            f.clock.advanceTo(190)
++            assertEquals(listOf(190L), f.demands.map { it.time })
++        }
++    }
++
++    @Test fun removalReentryCannotOverwriteReplacementOrReviveDetachedOrDisposedOwner() {
++        for (mode in listOf("bind", "detach", "dispose")) Fixture().use { f ->
++            f.ui {
++                f.arm()
++                val retired = f.clock.pending.single().callback
++                f.clock.advanceTo(90)
++                var entered = false
++                f.clock.onRemove = {
++                    entered = true
++                    retired.run()
++                    assertTrue(f.demands.isEmpty())
++                    when (mode) {
++                        "bind" -> f.bind(f.snapshot.copy(identity = 43L))
++                        "detach" -> f.root.removeView(f.pages)
++                        else -> f.pages.dispose()
++                    }
++                }
++                f.bind(f.snapshot.copy(identity = 42L))
++                assertTrue("The new owner admission must actually remove the old task", entered)
++                val actual = NativeReaderPages::class.java.getDeclaredField("state").apply { isAccessible = true }
++                    .get(f.pages) as? NativeReaderPagesState
++                if (mode == "dispose") assertNull("Disposed state must stay retired", actual)
++                else assertEquals("Outer bind must stop before overwriting reentrant state", if (mode == "bind") 43L else 41L,
++                    requireNotNull(actual).identity)
++                retired.run()
++                assertTrue(f.demands.isEmpty())
++                if (mode != "bind") assertTrue(f.clock.pending.isEmpty())
++            }
++            if (mode == "bind") {
++                f.settle()
++                f.ui {
++                    f.clock.advanceTo(190)
++                    assertEquals(listOf(43L), f.demands.map { it.owner })
++                }
++            }
++        }
++    }
++
++    private data class Delivery(val time: Long, val owner: Long, val regions: Map<Int, PageRegion>)
++    private data class Frame(val bitmap: Bitmap?, val pose: ViewportState?, val bounds: Rect,
++        val width: Int, val height: Int, val pixel: Int)
++
++    private class VirtualTimer : NativeReaderDetailTimer {
++        data class Entry(val callback: Runnable, val due: Long)
++        var now = 0L
++            private set
++        val pending = mutableListOf<Entry>()
++        var rejectNext = false
++        var onRemove: (() -> Unit)? = null
++        private fun main() = check(Looper.myLooper() == Looper.getMainLooper())
++        override fun post(callback: Runnable, delayMillis: Long): Boolean {
++            main()
++            if (rejectNext) { rejectNext = false; return false }
++            pending += Entry(callback, now + delayMillis)
++            return true
++        }
++        override fun remove(callback: Runnable) {
++            main()
++            pending.removeAll { it.callback === callback }
++            val reenter = onRemove
++            onRemove = null
++            reenter?.invoke()
++        }
++        fun advanceTo(target: Long) {
++            main()
++            require(target >= now)
++            while (true) {
++                val next = pending.minByOrNull { it.due }?.takeIf { it.due <= target } ?: break
++                pending.remove(next)
++                now = next.due
++                next.callback.run()
++            }
++            now = target
++        }
++    }
++
++    private class Fixture : Closeable {
++        private val scenario = launchReaderTestActivity()
++        val clock = VirtualTimer()
++        lateinit var pages: NativeReaderPages
++        lateinit var root: FrameLayout
++        lateinit var bitmap: Bitmap
++        lateinit var snapshot: NativeReaderPagesState
++        val demands = mutableListOf<Delivery>()
++        var visibleWakes = 0
++        var onDemand: (() -> Unit)? = null
++        var onGestureEnd: (() -> Unit)? = null
++        private var downTime = 0L
++        init {
++            try {
++                scenario.onActivity { activity ->
++                    activity.verifyTestDisplay()
++                    bitmap = Bitmap.createBitmap(16, 20, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
++                    snapshot = NativeReaderPagesState(41L, 1, 0, 0f, ViewportState(zoom = 2f), 0L,
++                        mapOf(0 to ReaderPageImage(bitmap)), mapOf(0 to 4f / 3f), emptyMap(),
++                        mapOf(0 to PageText("Title", listOf(TextBox(0, 5, .40f, .30f, .55f, .42f)))),
++                        emptySet(), null, false, true, true, false, Color.WHITE, 0, 0, ReaderSelectionToolbarInsets())
++                    pages = NativeReaderPages(activity, NativeReaderPagesCallbacks(
++                        allowed = { it == snapshot.identity }, visiblePages = { _, _ -> visibleWakes++ },
++                        position = { _, _, _ -> },
++                        viewport = { owner, pose -> if (owner == snapshot.identity) snapshot = snapshot.copy(viewport = pose) },
++                        gestureEnd = { onGestureEnd?.invoke() }, zoomAnimation = { _, _ -> },
++                        currentPage = { _, _ -> }, navigationSettled = {}, scrollDirection = { _, _ -> },
++                        tap = {}, revealControls = { false }, retryPage = { _, _ -> }, readText = null,
++                        requestPageText = { _, _ -> }, selectPageText = null,
++                        visibleRegions = { owner, regions ->
++                            if (regions.isNotEmpty()) {
++                                demands += Delivery(clock.now, owner, regions.toMap())
++                                onDemand?.invoke()
++                            }
++                        }), clock)
++                    root = FrameLayout(activity).apply { addView(pages, FrameLayout.LayoutParams(240, 320)) }
++                    activity.setContentView(root)
++                    pages.bind(snapshot)
++                }
++                settle()
++                ui {
++                    // Retire the initial saved-placement intent through real input, before virtual time starts.
++                    touch(MotionEvent.ACTION_DOWN, 250f, 0)
++                    touch(MotionEvent.ACTION_MOVE, 150f, 32)
++                    touch(MotionEvent.ACTION_CANCEL, 150f, 64)
++                    assertFalse(flag("preservePlacedAnchor"))
++                    bind(snapshot.copy())
++                }
++                settle()
++            } catch (failure: Throwable) {
++                try { close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
++                throw failure
++            }
++        }
++        fun ui(action: () -> Unit) { scenario.onActivity { action() } }
++        fun bind(next: NativeReaderPagesState) { snapshot = next; pages.bind(next) }
++        fun arm() {
++            assertTrue(demands.isEmpty())
++            measuredRegion()
++            bind(snapshot.copy())
++            assertEquals(clock.now + 100, clock.pending.single().due)
++        }
++        fun frame(): Frame {
++            val row = requireNotNull(pages.layoutManager?.findViewByPosition(0))
++            return Frame(pages.displayedPageBitmap(0), pages.displayedPagePose(0),
++                Rect(row.left, row.top, row.right, row.bottom), pages.width, pages.height, bitmap.getPixel(0, 0))
++        }
++        fun measuredRegion(): PageRegion {
++            val row = requireNotNull(pages.layoutManager?.findViewByPosition(0))
++            val method = row.javaClass.getDeclaredMethod("visibleRegion").apply { isAccessible = true }
++            val region = requireNotNull(method.invoke(row) as? PageRegion) { "Low-resolution base must require real detail" }
++            check(region.right > region.left && region.bottom > region.top && region.width > 0 && region.height > 0)
++            assertSame(bitmap, pages.displayedPageBitmap(0))
++            assertTrue(snapshot.details.isEmpty())
++            return region
++        }
++        fun selection() = NativeReaderPages::class.java.getDeclaredField("selection").apply { isAccessible = true }
++            .get(pages) as NativePageSelectionController
++        fun selectAndCopy(reuse: Boolean = false) {
++            scenario.onActivity { activity ->
++                if (!reuse) {
++                    assertTrue(selection().beginWord(0, PointF(.47f, .36f), PointF(.01f, .01f), PointF(1f, 4f / 3f)))
++                    selection().endStationaryWord()
++                }
++                assertTrue(pages.hasActiveSelection(snapshot.identity))
++                nativeTestCopyCrossElement(pages, "Title", onRestored = {}) {
++                    activity.verifyTestDisplay()
++                    check(pages.isAttachedToWindow && pages.rootView === activity.window.decorView &&
++                        activity.window.decorView.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed)
++                }
++            }
++        }
++        fun flag(name: String) = NativeReaderPages::class.java.getDeclaredField(name).apply { isAccessible = true }
++            .getBoolean(pages)
++        fun touch(action: Int, y: Float, delta: Long) {
++            if (action == MotionEvent.ACTION_DOWN) downTime = SystemClock.uptimeMillis()
++            val event = MotionEvent.obtain(downTime, downTime + delta, action, 120f, y, 0).apply {
++                source = InputDevice.SOURCE_TOUCHSCREEN
++            }
++            try { assertTrue(pages.onTouchEvent(event)) } finally { event.recycle() }
++        }
++        fun settle() {
++            val ready = CountDownLatch(1)
++            lateinit var listener: ViewTreeObserver.OnPreDrawListener
++            ui {
++                listener = ViewTreeObserver.OnPreDrawListener {
++                    val row = pages.layoutManager?.findViewByPosition(0)
++                    if (pages.isAttachedToWindow && pages.width == 240 && pages.height == 320 &&
++                        !pages.isLayoutRequested && !pages.isComputingLayout && !pages.hasPendingAdapterUpdates() &&
++                        row?.isAttachedToWindow == true && row.height > 0 && !row.isLayoutRequested &&
++                        pages.displayedPageBitmap(0) === bitmap && pages.displayedPagePose(0) != null) {
++                        ready.countDown()
++                    } else pages.postInvalidateOnAnimation()
++                    true
++                }
++                pages.viewTreeObserver.addOnPreDrawListener(listener)
++                pages.invalidate()
++            }
++            try { assertTrue("Mounted native page must reach actual layout/draw readiness", ready.await(5, TimeUnit.SECONDS)) }
++            finally { ui { if (pages.viewTreeObserver.isAlive) pages.viewTreeObserver.removeOnPreDrawListener(listener) } }
++            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
++        }
++        override fun close() {
++            try {
++                ui {
++                    if (::pages.isInitialized) pages.dispose()
++                    if (::root.isInitialized) root.removeAllViews()
++                }
++            } finally {
++                scenario.close()
++                if (::bitmap.isInitialized && !bitmap.isRecycled) bitmap.recycle()
++            }
++        }
++    }
++}

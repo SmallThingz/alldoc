@@ -1,0 +1,125 @@
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPages.kt b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPages.kt
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPages.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPages.kt
+@@ -121,7 +121,14 @@
+ /** Native, virtualized page surface. The host keeps one instance for a document owner. */
+ internal const val NATIVE_READER_COPY_TEST_MARKER = "app.smallthingz.alldoc.test.selectionCopyWrite"
+ 
+-internal class NativeReaderPages(context: Context, private val callbacks: NativeReaderPagesCallbacks) : RecyclerView(context) {
++/** Main-thread adapter for this view's detail-demand timer only. */
++internal interface NativeReaderDetailTimer {
++    fun post(callback: Runnable, delayMillis: Long): Boolean
++    fun remove(callback: Runnable)
++}
++
++internal class NativeReaderPages @JvmOverloads constructor(context: Context, private val callbacks: NativeReaderPagesCallbacks,
++    private val detailTimer: NativeReaderDetailTimer? = null) : RecyclerView(context) {
+     private var state: NativeReaderPagesState? = null
+     private data class ColdDetachedBinding(
+         val snapshot: NativeReaderPagesState,
+@@ -314,8 +321,8 @@
+         if (exposed) cancelPendingPresentationBandTap()
+         invalidate()
+         refreshPresentationProjections(value)
+-        removeCallbacks(requestDetails)
+-        if (value.active) post(requestDetails)
++        removeDetailCallback()
++        if (value.active) postDetailCallback(0)
+     }
+ 
+     internal fun updatePresentationWindowInsets(insets: WindowInsetsCompat) {
+@@ -414,6 +421,12 @@
+     }
+ 
+     private val requestDetails = Runnable { publishRegions() }
++    private fun removeDetailCallback() {
++        if (detailTimer != null) detailTimer.remove(requestDetails) else removeCallbacks(requestDetails)
++    }
++    private fun postDetailCallback(delayMillis: Long) {
++        if (detailTimer != null) detailTimer.post(requestDetails, delayMillis) else postDelayed(requestDetails, delayMillis)
++    }
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+     private var selection: NativePageSelectionController? = null
+     private val fontTouchOwner = Any()
+@@ -666,8 +679,8 @@
+         if (presentationStep != null) { finishPresentationStep(); return }
+         gestureAxisPage = RecyclerView.NO_POSITION
+         val value = state ?: return
+-        removeCallbacks(requestDetails)
+-        postDelayed(requestDetails, 100)
++        removeDetailCallback()
++        postDetailCallback(100)
+         publishVisible()
+         if (value.horizontal) {
+             val index = pageLayout.findFirstVisibleItemPosition()
+@@ -783,8 +796,8 @@
+         publishVisible()
+         publishPosition(true)
+         finishNavigation()
+-        removeCallbacks(requestDetails)
+-        postDelayed(requestDetails, 100)
++        removeDetailCallback()
++        postDetailCallback(100)
+     }
+ 
+     private fun canZoomByStep(inward: Boolean): Boolean =
+@@ -1111,8 +1124,8 @@
+                     page.refreshSelectionAccessibilityBounds()
+                 }
+                 publishVisible()
+-                removeCallbacks(requestDetails)
+-                postDelayed(requestDetails, 100)
++                removeDetailCallback()
++                postDetailCallback(100)
+             }
+             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                 if (newState != SCROLL_STATE_IDLE) cancelAccessibilityProjection()
+@@ -1326,7 +1339,7 @@
+         else if (old?.viewport?.rotation != next.viewport.rotation) pose = pose.copy(rotation = next.viewport.normalized().rotation)
+         if (changedOwner || orientationChanged) {
+             stopCoast()
+-            removeCallbacks(requestDetails)
++            removeDetailCallback()
+             stopScroll()
+             pageLayout.orientation = if (next.horizontal) HORIZONTAL else VERTICAL
+             fractionalScroll = 0f
+@@ -1366,8 +1379,8 @@
+         refreshAccessibleExcerpts(next)
+         postBindTail(next, ownedColdTail)
+         scheduleSearchPlacement()
+-        removeCallbacks(requestDetails)
+-        if (next.active) postDelayed(requestDetails, 100)
++        removeDetailCallback()
++        if (next.active) postDetailCallback(100)
+         else if (!next.retainInactiveRegions) callbacks.visibleRegions(next.identity, emptyMap())
+     }
+ 
+@@ -1386,7 +1399,7 @@
+         publishPosition(true)
+         disposed = true
+         retireFontTouch()
+-        removeCallbacks(requestDetails)
++        removeDetailCallback()
+         selectionActions?.close()
+         selection?.close()
+         setSelectionNotice(null)
+@@ -1417,7 +1430,7 @@
+         stopCoast()
+         resetVelocity()
+         cancelPointerDetectors()
+-        removeCallbacks(requestDetails)
++        removeDetailCallback()
+         cancelAccessibilityProjection()
+         clearAccessibleExcerpts()
+         if (gesture && value != null) notifyZoomAnimation(value.identity, false)
+@@ -2828,8 +2841,8 @@
+                     if (wasGesture) notifyZoomAnimation(value.identity, false)
+                     finishMotion()
+                 }
+-                removeCallbacks(requestDetails)
+-                postDelayed(requestDetails, 100)
++                removeDetailCallback()
++                postDetailCallback(100)
+             }
+             MotionEvent.ACTION_POINTER_UP -> {
+                 val index = if (event.actionIndex == 0) 1 else 0

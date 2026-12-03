@@ -946,6 +946,31 @@ class PhysicalPdfFlingTest {
                     .put("openToCommitCallbackNs", commit.callbackNs - startedNs)
                     .put("openToCorrectPixelCopyUpperBoundNs", pixelObservedNs - startedNs)
                     .put("page", 0)
+                // Serialize the already accepted frame after both latency endpoints were stamped.
+                // Counterparts must match these values; never infer pose from a filename or viewport size.
+                evidence.put("matchedOpenConditions", JSONObject().put("schema", 1)
+                    .put("fingerprint", android.os.Build.FINGERPRINT)
+                    .put("mode", "ADAPTIVE").put("appTheme", "DARK")
+                    .put("paper", false).put("tint", false)
+                    .put("page", commit.frame.page)
+                    .put("visiblePages", JSONArray(commit.frame.visible))
+                    .put("zoom", commit.frame.pose.zoom.toDouble())
+                    .put("centerX", commit.frame.pose.centerX.toDouble())
+                    .put("centerY", commit.frame.pose.centerY.toDouble())
+                    .put("rotation", commit.frame.pose.rotation)
+                    .put("pane", JSONArray(listOf(commit.frame.pane.left, commit.frame.pane.top,
+                        commit.frame.pane.right, commit.frame.pane.bottom)))
+                    .put("capture", JSONArray(listOf(commit.frame.bounds.left, commit.frame.bounds.top,
+                        commit.frame.bounds.right, commit.frame.bounds.bottom)))
+                    .put("pageGeometry", JSONObject()
+                        .put("rotation", commit.frame.geometry.rotation)
+                        .put("source", JSONArray(listOf(commit.frame.geometry.source.left.toDouble(),
+                            commit.frame.geometry.source.top.toDouble(), commit.frame.geometry.source.right.toDouble(),
+                            commit.frame.geometry.source.bottom.toDouble())))
+                        .put("centerX", commit.frame.geometry.centerX.toDouble())
+                        .put("centerY", commit.frame.geometry.centerY.toDouble())
+                        .put("scale", commit.frame.geometry.scale.toDouble())
+                        .put("fullHeight", commit.frame.geometry.fullHeight.toDouble())))
                 if (!diagnosticFirstBase) {
                     check(metadataNs != null) { "Normal renderer measurement requires caller-side opening observations" }
                     check(commit.pdfBase == null) { "Normal renderer measurement unexpectedly enabled diagnostic raster probing" }

@@ -261,7 +261,10 @@ class NativeReaderAccessibilityFocusTest {
             val focus = ServiceFocus(automation, onMain(scenario) { target(determinate) })
             val determinateTarget = onMain(scenario) { target(determinate) }
             focus.assertRange(determinateTarget, expected = .25f)
-            focus.acquire(determinateTarget)
+            val admissionBeforeAcquire = onMain(scenario) { focusAdmission(determinate) }
+            focus.acquire(determinateTarget) {
+                "beforeAcquire=$admissionBeforeAcquire; atFailure=${onMain(scenario) { focusAdmission(determinate) }}"
+            }
             // Official progress nodes omit text/description; range, role and window identify this transition.
             focus.expectFocusEvent(determinateTarget.copy(progress = null)) {
                 onMain(scenario) {

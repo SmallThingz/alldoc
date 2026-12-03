@@ -387,6 +387,68 @@ class ReaderFormatUiEvidenceTest {
         runEvidence("rtf", reflowZoomSha = "69cfe8f4fc84818f39ec258e01a0509f7031b42a6cc8e3fc1232f28146df79eb",
             reflowSelectionCopy = true)
 
+    private fun reflowControlGeometry(selected: Rect, interior: Rect, outside: List<Rect>,
+        toolbarBody: Rect, toolbarShadow: Rect, paintedHandles: List<Rect>, hitHandles: List<Rect>): JSONObject {
+        require(paintedHandles.size == 2 && hitHandles.size == 2)
+        val probes = outside + interior
+        val controls = listOf(Triple("toolbar", "paint", toolbarBody), Triple("toolbar-shadow", "shadow-envelope", toolbarShadow)) +
+            paintedHandles.mapIndexed { i, r -> Triple("${if (i == 0) "start" else "end"}-artwork", "paint", r) } +
+            hitHandles.mapIndexed { i, r -> Triple("${if (i == 0) "start" else "end"}-hit-target", "hit-target", r) }
+        val intersections = JSONArray()
+        val blockers = JSONArray()
+        controls.forEach { (name, role, rect) -> probes.forEachIndexed { index, probe ->
+            if (Rect.intersects(rect, probe)) {
+                val overlap = Rect(rect).apply { intersect(probe) }
+                val blocking = role == "paint" || role == "shadow-envelope" && index == probes.lastIndex
+                val row = JSONObject().put("control", name).put("role", role).put("probeIndex", index)
+                    .put("probeRole", if (index == probes.lastIndex) "selected-interior" else "outside-selection")
+                    .put("intersection", overlap.toShortString()).put("blocking", blocking)
+                intersections.put(row)
+                if (blocking) blockers.put(row)
+            }
+        } }
+        outside.forEachIndexed { index, probe -> if (Rect.intersects(probe, selected)) {
+            blockers.put(JSONObject().put("control", "selected-range").put("role", "selection")
+                .put("probeIndex", index).put("intersection", Rect(probe).apply { intersect(selected) }.toShortString()))
+        } }
+        return JSONObject().put("schema", 1).put("coordinateSpace", "reader-capture")
+            .put("selectedBounds", selected.toShortString()).put("selectedInterior", interior.toShortString())
+            .put("probeBounds", JSONArray(probes.map { it.toShortString() }))
+            .put("controls", JSONArray(controls.map { (name, role, rect) -> JSONObject()
+                .put("name", name).put("role", role).put("bounds", rect.toShortString()) }))
+            .put("intersections", intersections).put("blockingIntersections", blockers)
+    }
+
+    @Test fun reflowControlWitnessSeparatesPaintHitTargetsAndShadowWithoutDroppingProbes() {
+        val selected = Rect(100, 100, 160, 124)
+        val interior = Rect(115, 106, 145, 118)
+        val outside = listOf(Rect(70, 100, 95, 115), Rect(20, 160, 30, 170))
+        val paint = listOf(Rect(85, 124, 100, 138), Rect(160, 124, 175, 138))
+        val hit = listOf(Rect(65, 105, 130, 165), Rect(130, 105, 195, 165))
+        fun evidence(body: Rect = Rect(80, 60, 180, 90), shadow: Rect = Rect(70, 50, 190, 103),
+            grips: List<Rect> = paint) = reflowControlGeometry(selected, interior, outside, body, shadow, grips, hit)
+        val clear = evidence()
+        assertEquals("Retain both complete outside probes and the selected interior", 3, clear.getJSONArray("probeBounds").length())
+        assertEquals("Transparent hit extent/conservative outside shadow is not painted occlusion", 0,
+            clear.getJSONArray("blockingIntersections").length())
+        val overlaps = clear.getJSONArray("intersections")
+        assertTrue((0 until overlaps.length()).any { overlaps.getJSONObject(it).getString("role") == "hit-target" &&
+            overlaps.getJSONObject(it).getString("probeRole") == "selected-interior" })
+        assertTrue((0 until overlaps.length()).any { overlaps.getJSONObject(it).getString("role") == "shadow-envelope" &&
+            overlaps.getJSONObject(it).getString("probeRole") == "outside-selection" })
+        for ((name, blocked) in listOf(
+            "toolbar" to evidence(body = Rect(75, 100, 145, 115)),
+            "toolbar-shadow" to evidence(shadow = Rect(70, 50, 190, 112)),
+            "start-artwork" to evidence(grips = listOf(Rect(110, 105, 125, 115), paint[1])))) {
+            val rows = blocked.getJSONArray("blockingIntersections")
+            assertTrue("Diagnose the exact painted control before failure: $name", (0 until rows.length()).any {
+                rows.getJSONObject(it).getString("control") == name && rows.getJSONObject(it).has("intersection") })
+        }
+        val imageCovered = reflowControlGeometry(selected, interior, listOf(Rect(258, 619, 261, 622)),
+            Rect(192, 568, 673, 694), Rect(166, 542, 699, 720), paint, hit)
+        assertTrue("Actual RTF picture obstruction must still fail", imageCovered.getJSONArray("blockingIntersections").length() > 0)
+    }
+
     private fun runEvidence(selectionExtension: String? = null, pptxDarkZoom: Boolean = false,
         authoredRange: AuthoredNormalRange? = null, reflowZoomSha: String? = null,
         binaryWordTemplate: Boolean = false, requirePptxSemantic: Boolean = false,
@@ -1122,6 +1184,151 @@ class ReaderFormatUiEvidenceTest {
         } catch (caught: Throwable) { failure = caught; throw caught }
         finally { if (pressed) try { touch(MotionEvent.ACTION_CANCEL) }
             catch (cleanup: Throwable) { failure?.addSuppressed(cleanup) ?: throw cleanup } }
+        fun owner(activity: ReaderTestActivity) {
+            activity.verifyTestDisplay()
+            check(activity.window.decorView.isAttachedToWindow && activity.window.decorView.hasWindowFocus())
+            assertSame(activity.window.decorView, pages.rootView)
+            assertEquals(combinedWindow, bounds(route.view))
+            assertEquals(epoch, reader.documentId); assertEquals(receipt.getString("sourceSha256"), reader.documentHash)
+            assertEquals(AppAppearance(AppTheme.DARK, paper = false, tint = false), reader.appAppearance)
+            assertEquals(settings, reader.effectiveSettings); assertNull(reader.error)
+            assertFalse(reader.textMode); assertFalse(reader.sheetMode); assertFalse(reader.horizontalPages)
+            assertEquals(2f, reader.viewport.zoom, 0f)
+        }
+        fun longPressGuide(frame: Sample, selected: () -> Boolean) {
+            var pressed = false
+            var down = 0L
+            val hitX = frame.rects.last().exactCenterX() + frame.offsetX
+            val hitY = frame.rects.last().exactCenterY() + frame.offsetY
+            fun event(action: Int) {
+                val e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, hitX, hitY, 0)
+                try { check(pages.dispatchTouchEvent(e)) } finally { e.recycle() }
+            }
+            var failure: Throwable? = null
+            try {
+                scenario.onActivity { activity ->
+                    owner(activity)
+                    val current = requireNotNull(stamp(2f, fit))
+                    assertTrue(current.epoch >= frame.epoch)
+                    assertSame(frame.base, current.base); assertSame(frame.detail, current.detail)
+                    assertEquals(frame.copy(epoch = current.epoch), current)
+                    check(!pages.hasActiveSelection(epoch))
+                    down = SystemClock.uptimeMillis(); pressed = true; event(MotionEvent.ACTION_DOWN)
+                }
+                await(scenario, deadline, "Real long press must select the exact measured guide range", {}) { selected() }
+                scenario.onActivity { activity -> owner(activity); event(MotionEvent.ACTION_UP); pressed = false }
+            } catch (caught: Throwable) { failure = caught; throw caught }
+            finally { if (pressed) try { scenario.onActivity { event(MotionEvent.ACTION_CANCEL) } }
+                catch (cleanup: Throwable) { failure?.addSuppressed(cleanup) ?: throw cleanup } }
+        }
+        if (combinedCopy) {
+            // A normal selection measures the actual toolbar before any 2x comparison baseline.
+            // Clear it, perform at most one ordinary drag, and never search captured pixels for a pass.
+            var planning: Sample? = null
+            await(scenario, deadline, "Settled 2x source before selection pose planning", {}) {
+                stamp(2f, fit)?.also { planning = it } != null
+            }
+            val initial = requireNotNull(planning)
+            val field = NativeReaderPages::class.java.getDeclaredField("selection").apply { isAccessible = true }
+            val guideStart = normalRangeStart(layout, "guide")
+            fun planningSelection(): Boolean {
+                val c = field.get(pages) as? NativePageSelectionController ?: return false
+                val range = c.rangeOn(0) ?: return false
+                return c.canCopy && !c.multiplePages && range.cachedPage === layout && range.page == 0 &&
+                    range.startOffset == guideStart && range.endOffset == guideStart + 5 &&
+                    range.text == "guide" && c.copyText == "guide"
+            }
+            longPressGuide(initial, ::planningSelection)
+            await(scenario, deadline, "Measure the visible production Copy toolbar before baseline", {}) {
+                planningSelection() && all(route.view.rootView).singleOrNull {
+                    it.isShown && it.accessibilityPaneTitle?.toString() == "Text selection actions"
+                }?.let { !it.isLayoutRequested && it.height > 0 &&
+                    nativeTestTextAction(it, "Copy")?.let { copy -> copy.isShown && copy.isEnabled &&
+                        copy.isClickable && !copy.isLayoutRequested && nativeTestBounds(copy) != null } == true } == true
+            }
+            var travel = 0f
+            var requiredTop = 0
+            var touchTopOffset = 0
+            val plan = JSONObject().put("scope", "one preliminary guide selection, clear, at most one user pan before 2x baseline")
+                .also { combined!!.put("preBaselinePose", it) }
+            scenario.onActivity { activity ->
+                owner(activity); check(planningSelection())
+                val current = requireNotNull(stamp(2f, fit))
+                assertEquals(initial.copy(epoch = current.epoch), current)
+                val toolbar = all(route.view.rootView).single { it.isShown &&
+                    it.accessibilityPaneTitle?.toString() == "Text selection actions" }
+                val page = requireNotNull(pages.layoutManager?.findViewByPosition(0))
+                val provider = requireNotNull(nativeTestSelectionHandleProvider(page))
+                val screen = IntArray(2).also(page::getLocationOnScreen)
+                val window = IntArray(2).also(page::getLocationInWindow)
+                val root = bounds(route.view)
+                val touchBounds = (1..2).map { id ->
+                    val node = requireNotNull(provider.createAccessibilityNodeInfo(id))
+                    try {
+                        check(node.isVisibleToUser)
+                        Rect().also(node::getBoundsInScreen).apply {
+                            offset(window[0] - screen[0] - root.left, window[1] - screen[1] - root.top)
+                        }
+                    } finally { @Suppress("DEPRECATION") node.recycle() }
+                }
+                val exclusionTop = minOf(initial.rects.last().top, touchBounds.minOf { it.top })
+                touchTopOffset = exclusionTop - initial.rects.last().top
+                val gap = pages.context.readerDp(8)
+                // Production reserves one viewport gap and one selection gap above the toolbar.
+                val state = NativeReaderPages::class.java.getDeclaredField("state").apply { isAccessible = true }
+                    .get(pages) as NativeReaderPagesState
+                val viewportTop = maxOf(initial.safe.top, bounds(pages).top - root.top + state.selectionInsets.top)
+                requiredTop = viewportTop + gap * 2 + toolbar.height + 2
+                val needed = (requiredTop - exclusionTop).coerceAtLeast(0)
+                travel = if (needed == 0) 0f else maxOf(needed, ViewConfiguration.get(pages.context).scaledTouchSlop + 1).toFloat()
+                plan.put("initialSelectedBounds", initial.rects.last().toShortString())
+                    .put("initialHitBounds", JSONArray(touchBounds.map { it.toShortString() }))
+                    .put("safeBounds", initial.safe.toShortString()).put("toolbarHeight", toolbar.height)
+                    .put("selectionInsetsTop", state.selectionInsets.top).put("toolbarViewportTop", viewportTop)
+                    .put("productionGap", gap).put("requiredExclusionTop", requiredTop).put("requestedPanDy", travel)
+                assertTrue(requireNotNull(nativeTestAction(pages, "Clear text selection"))())
+                assertFalse(pages.hasActiveSelection(epoch))
+            }
+            if (travel > 0f) {
+                val sx = initial.safe.exactCenterX() + initial.offsetX
+                val sy = initial.safe.exactCenterY() + initial.offsetY
+                check(sy + travel < initial.safe.bottom + initial.offsetY) { "Planned user drag does not fit the owned viewport" }
+                var down = 0L
+                var pressed = false
+                var failure: Throwable? = null
+                fun drag(action: Int, dy: Float) = scenario.onActivity { activity ->
+                    owner(activity); check(!pages.hasActiveSelection(epoch))
+                    val e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, sx, sy + dy, 0)
+                    try { check(pages.dispatchTouchEvent(e)) } finally { e.recycle() }
+                }
+                try {
+                    down = SystemClock.uptimeMillis(); pressed = true; drag(MotionEvent.ACTION_DOWN, 0f)
+                    drag(MotionEvent.ACTION_MOVE, travel)
+                    // Release a held ordinary drag, not a fling. No direct model/viewport mutation.
+                    SystemClock.sleep(160)
+                    drag(MotionEvent.ACTION_MOVE, travel)
+                    drag(MotionEvent.ACTION_UP, travel); pressed = false
+                } catch (caught: Throwable) { failure = caught; throw caught }
+                finally { if (pressed) try { drag(MotionEvent.ACTION_CANCEL, travel) }
+                    catch (cleanup: Throwable) { failure?.addSuppressed(cleanup) ?: throw cleanup } }
+            }
+            await(scenario, deadline, "Settled exposed probes after the one planned user pan", {}) {
+                stamp(2f, fit)?.also { planning = it } != null
+            }
+            scenario.onActivity { activity ->
+                owner(activity)
+                val settled = requireNotNull(stamp(2f, fit))
+                plan.put("settledSelectedBounds", settled.rects.last().toShortString())
+                    .put("settledProbeBounds", JSONArray(settled.rects.map { it.toShortString() }))
+                    .put("achievedExclusionTop", settled.rects.last().top + touchTopOffset)
+                    .put("panClamped", settled.rects.last().top - initial.rects.last().top < travel - 2f)
+                check(settled.rects.last().top + touchTopOffset >= requiredTop) {
+                    "Ordinary pan cannot expose the required toolbar space; no alternate pose search"
+                }
+                assertFalse(pages.hasActiveSelection(epoch))
+                plan.put("status", "ready_for_2x_baseline")
+            }
+        }
         val enlarged = sample("touch-zoom", 2f, fit)
         assertEquals(2f, enlarged.scale / fit.scale, .03f)
         val spacing = { s: Sample -> s.rects[1].exactCenterY() - s.rects[0].exactCenterY() }
@@ -1133,17 +1340,6 @@ class ReaderFormatUiEvidenceTest {
             val start = normalRangeStart(layout, "guide")
             var selectedController: NativePageSelectionController? = null
             var generation: Long? = null
-            fun owner(activity: ReaderTestActivity) {
-                activity.verifyTestDisplay()
-                check(activity.window.decorView.isAttachedToWindow && activity.window.decorView.hasWindowFocus())
-                assertSame(activity.window.decorView, pages.rootView)
-                assertEquals(combinedWindow, bounds(route.view))
-                assertEquals(epoch, reader.documentId); assertEquals(receipt.getString("sourceSha256"), reader.documentHash)
-                assertEquals(AppAppearance(AppTheme.DARK, paper = false, tint = false), reader.appAppearance)
-                assertEquals(settings, reader.effectiveSettings); assertNull(reader.error)
-                assertFalse(reader.textMode); assertFalse(reader.sheetMode); assertFalse(reader.horizontalPages)
-                assertEquals(2f, reader.viewport.zoom, 0f)
-            }
             fun samePaint(current: Sample) {
                 // Each capture still requires exact before/after equality, including publication.
                 // Between captures, allow only a publication counter advance with identical paint/placement.
@@ -1160,28 +1356,7 @@ class ReaderFormatUiEvidenceTest {
                 if (exact && freezeIdentity && selectedController == null) { selectedController = c; generation = c.selectionGeneration }
                 return exact && (selectedController == null || c === selectedController && generation == c.selectionGeneration)
             }
-            var pressed = false
-            var selectionDown = 0L
-            var hitX = 0f; var hitY = 0f
-            fun event(action: Int) {
-                val e = MotionEvent.obtain(selectionDown, SystemClock.uptimeMillis(), action, hitX, hitY, 0)
-                try { check(pages.dispatchTouchEvent(e)) } finally { e.recycle() }
-            }
-            var selectionFailure: Throwable? = null
-            try {
-                scenario.onActivity { activity ->
-                    owner(activity); samePaint(requireNotNull(stamp(2f, fit)))
-                    check(!pages.hasActiveSelection(epoch))
-                    val guide = enlarged.rects.last()
-                    hitX = guide.exactCenterX() + enlarged.offsetX
-                    hitY = guide.exactCenterY() + enlarged.offsetY
-                    selectionDown = SystemClock.uptimeMillis(); pressed = true; event(MotionEvent.ACTION_DOWN)
-                }
-                await(scenario, deadline, "Real long press must select the exact measured guide range", {}) { selected() }
-                scenario.onActivity { activity -> owner(activity); event(MotionEvent.ACTION_UP); pressed = false }
-            } catch (failure: Throwable) { selectionFailure = failure; throw failure }
-            finally { if (pressed) try { scenario.onActivity { event(MotionEvent.ACTION_CANCEL) } }
-                catch (cleanup: Throwable) { selectionFailure?.addSuppressed(cleanup) ?: throw cleanup } }
+            longPressGuide(enlarged) { selected() }
             await(scenario, deadline, "Visible enabled Copy toolbar and exact logical range", {}) {
                 selected() && nativeTestTextAction(route.view.rootView, "Copy")?.let {
                     it.isShown && it.isEnabled && it.isClickable && !it.isLayoutRequested && nativeTestBounds(it) != null
@@ -1202,14 +1377,15 @@ class ReaderFormatUiEvidenceTest {
                 assertEquals("Copy must be fully visible", bounds(button), buttonBounds)
                 check(bounds(route.view).contains(buttonBounds)) { "Visible Copy must be inside the captured reader" }
                 capturedCopyBounds?.let { assertEquals(it, buttonBounds) }; capturedCopyBounds = buttonBounds
-                val toolbarBounds = requireNotNull(nativeTestBounds(toolbar)).let { Rect().also(it::roundOut) }
+                val toolbarBody = requireNotNull(nativeTestBounds(toolbar)).let { Rect().also(it::roundOut) }
+                assertEquals("The toolbar body must be fully exposed", bounds(toolbar), toolbarBody)
                 val halo = kotlin.math.ceil(toolbar.elevation * 2f + 2f * toolbar.resources.displayMetrics.density).toInt()
-                toolbarBounds.inset(-halo, -halo)
+                val toolbarShadow = Rect(toolbarBody).apply { inset(-halo, -halo) }
                 val page = requireNotNull(pages.layoutManager?.findViewByPosition(0))
                 val provider = requireNotNull(nativeTestSelectionHandleProvider(page))
                 val screen = IntArray(2).also(page::getLocationOnScreen)
                 val window = IntArray(2).also(page::getLocationInWindow)
-                val handles = (1..2).map { id ->
+                val handleTouches = (1..2).map { id ->
                     val node = requireNotNull(provider.createAccessibilityNodeInfo(id))
                     try {
                         check(node.isVisibleToUser && node.contentDescription?.toString() ==
@@ -1220,21 +1396,36 @@ class ReaderFormatUiEvidenceTest {
                     } finally { @Suppress("DEPRECATION") node.recycle() }
                 }
                 val root = bounds(route.view)
-                check(handles.all { root.contains(it) }) { "Both grips must remain inside the captured reader" }
-                val occlusions = (listOf(toolbarBounds) + handles).map { Rect(it).apply { offset(-root.left, -root.top) } }
-                check(occlusions.none { Rect.intersects(it, selectedInkRegion(frame.rects.last())) }) {
-                    "The selected-word interior witness is occluded by controls"
+                val grips = page.javaClass.getDeclaredField("handles").apply { isAccessible = true }.get(page) as ReaderSelectionGrips
+                val artworkComplete = mutableListOf<Boolean>()
+                val paintedHandles = NativeReaderSelectionHandle.entries.map { endpoint ->
+                    val painted = android.graphics.RectF()
+                    artworkComplete += grips.copyCompleteArtworkBounds(endpoint, painted)
+                    Rect().also(painted::roundOut).apply { offset(window[0], window[1]); inset(-2, -2) }
                 }
-                frame.rects.dropLast(1).forEach { probe ->
-                    check(!Rect.intersects(probe, frame.rects.last()) && occlusions.none { Rect.intersects(it, probe) }) {
-                        "Required text/space/picture witness is occluded; never silently drop it"
-                    }
+                fun inCapture(rect: Rect) = Rect(rect).apply { offset(-root.left, -root.top) }
+                val geometry = reflowControlGeometry(frame.rects.last(), selectedInkRegion(frame.rects.last()),
+                    frame.rects.dropLast(1), inCapture(toolbarBody), inCapture(toolbarShadow),
+                    paintedHandles.map(::inCapture), handleTouches.map(::inCapture))
+                    .put("artworkComplete", JSONArray(artworkComplete)).put("copyBoundsInWindow", buttonBounds.toShortString())
+                // Serialize named control/probe intersections before asserting, including failed admission.
+                evidence.put("selectionControlGeometry", geometry)
+                check(artworkComplete.all { it } && handleTouches.all { root.contains(it) }) {
+                    "Both complete painted grips and accessible hit targets must remain available"
                 }
+                check(geometry.getJSONArray("blockingIntersections").length() == 0) {
+                    "A required witness has a painted-control/selected-shadow occluder: ${geometry.getJSONArray("blockingIntersections")}"
+                }
+                // Shadow envelopes are conservative, not painted pixels. Any actual shadow change
+                // on an outside probe still fails the unchanged exact per-pixel comparison below.
+                val occlusions = (listOf(toolbarBody) + paintedHandles).map(::inCapture)
                 val witness = JSONObject().put("startUtf16", start).put("endUtf16", start + 5).put("text", "guide")
                     .put("page", 0).put("generation", generation).put("copyBoundsInWindow", buttonBounds.toShortString())
                     .put("selectedBoundsInCapture", frame.rects.last().toShortString())
                     .put("selectedInkRegionInCapture", selectedInkRegion(frame.rects.last()).toShortString())
-                    .put("occlusionsInCapture", JSONArray(occlusions.map { it.toShortString() })).toString()
+                    .put("occlusionsInCapture", JSONArray(occlusions.map { it.toShortString() }))
+                    .put("toolbarShadowInCapture", inCapture(toolbarShadow).toShortString())
+                    .put("handleTouchBoundsInCapture", JSONArray(handleTouches.map { inCapture(it).toShortString() })).toString()
                 selectionWitness?.let { assertEquals("Selection controls/range changed during PixelCopy", it, witness) }
                 selectionWitness = witness
                 evidence.put("logicalSelection", JSONObject(witness))

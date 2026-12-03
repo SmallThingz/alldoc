@@ -80,6 +80,7 @@ internal data class NativeReaderPagesState(
     val canReadDocumentText: Boolean = false,
     val slideGeometryRevisions: Map<Int, Long> = emptyMap(),
     val normalCutoutReclaimed: Boolean = false,
+    val pageTextGeneration: Long = 0L,
 ) {
     fun selectionText(index: Int): PageText? {
         images[index]?.renderedLabels?.let { return it }

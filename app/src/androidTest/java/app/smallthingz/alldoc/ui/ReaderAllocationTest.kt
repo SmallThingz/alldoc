@@ -2139,6 +2139,211 @@ class ReaderAllocationTest {
         }
     }
 
+    @Test fun attachedPageExcerptsConvergeWithRealModelPassiveDemandAndThreeTextEntries() {
+        val closes = AtomicInteger()
+        val reads = CopyOnWriteArrayList<Int>()
+        Fixture(closes, pages = 4, cachedSelection = true).use { fixture ->
+            val reader = fixture.reader
+            val setInfo = ReaderModel::class.java.getDeclaredMethod("setInfo", DocumentInfo::class.java)
+                .apply { isAccessible = true }
+            main {
+                // Finish real pixel work first: this regression isolates stationary metadata
+                // convergence, not the separate visible-pixels cancellation policy.
+                fixture.session.aspect = { .25f }
+                fixture.session.renderSize = 240 to 60
+                fixture.session.pageTextRead = { index, signal ->
+                    signal.throwIfCanceled()
+                    reads += index
+                    val visible = "Attached page ${index + 1}"
+                    // Return a fresh source on every read so redundant extraction also tests
+                    // source-identity invalidation; the unmeasured tail remains selection data.
+                    PageText("$visible\nFull selection payload ${index + 1}",
+                        listOf(TextBox(0, visible.length, .1f, .1f, .9f, .3f)))
+                }
+                fixture.session.info = fixture.session.info.copy(supportsPageText = false)
+                setInfo.invoke(reader, fixture.session.info)
+                reader.setAppearance(ThemeSettings(mode = ReadingMode.ORIGINAL))
+                reader.updateCurrentPage(1)
+                reader.requestVisiblePages(0..3)
+                reader.setRenderWidth(720)
+            }
+            fixture.await { model ->
+                !model.pageLoading && (0..3).all { it in model.pageImages && model.pageAspects[it] == .25f }
+            }
+            assertTrue("Pixel warmup must not extract page text", reads.isEmpty())
+            launchReaderTestActivity().use { scenario ->
+                lateinit var pages: NativeReaderPages
+                var mounted = false
+                var collector: Job? = null
+                fun snapshot() = NativeReaderPagesState(
+                    identity = reader.documentId, count = requireNotNull(reader.info).pageCount,
+                    page = reader.anchorPage, fraction = reader.pageFraction, viewport = reader.viewport,
+                    positionRevision = reader.pagePositionRevision, images = reader.pageImages,
+                    aspects = reader.pageAspects, details = reader.pageDetails, text = reader.pageText,
+                    failedPages = reader.failedPages, searchHighlight = null, horizontal = reader.horizontalPages,
+                    active = true, accessiblePageText = requireNotNull(reader.info).supportsPageText,
+                    retainInactiveRegions = false, paper = android.graphics.Color.WHITE,
+                    leadingInset = 0, trailingInset = 0, selectionInsets = ReaderSelectionToolbarInsets(),
+                    slideGeometryRevisions = reader.slideGeometryRevisions,
+                    pageTextGeneration = reader.pageTextGeneration)
+                val projectionField = NativeReaderPages::class.java.getDeclaredField("accessibilityJob")
+                    .apply { isAccessible = true }
+                val selectingField = ReaderModel::class.java.getDeclaredField("selecting").apply { isAccessible = true }
+                val requestsField = ReaderModel::class.java.getDeclaredField("selectionRequests").apply { isAccessible = true }
+                fun idle(): Boolean {
+                    val task = selectingField.get(reader)
+                    val job = task.javaClass.getDeclaredField("job").apply { isAccessible = true }.get(task) as? Job
+                    return job?.isActive != true && (requestsField.get(reader) as Collection<*>).isEmpty() &&
+                        projectionField.get(pages) == null && !pages.isLayoutRequested && !pages.hasPendingAdapterUpdates()
+                }
+                fun allCaptions() = (0..3).all { index ->
+                    val row = pages.findViewHolderForAdapterPosition(index)?.itemView
+                    row != null && row.isAttachedToWindow && row.top >= 0 && row.bottom <= pages.height &&
+                        row.contentDescription?.toString() == "Page ${index + 1}\nPage text excerpt\nAttached page ${index + 1}"
+                }
+                try {
+                    scenario.onActivity { activity ->
+                        val pixelContext = activity.createConfigurationContext(
+                            android.content.res.Configuration(activity.resources.configuration).apply { densityDpi = 160 })
+                        pages = NativeReaderPages(pixelContext, NativeReaderPagesCallbacks(
+                            allowed = { it == reader.documentId },
+                            visiblePages = { id, range -> reader.requestVisiblePages(range, id) },
+                            measuredPageDemand = { id, range, current, displayed ->
+                                reader.requestMeasuredPageDemand(range, current, displayed, id)
+                            },
+                            position = { id, index, fraction -> reader.updatePagePosition(index, fraction, id) },
+                            viewport = { id, value -> reader.updateViewport(value, id) },
+                            gestureEnd = {}, zoomAnimation = { id, active -> reader.setZoomAnimation(active, id) },
+                            currentPage = { id, index -> reader.updateCurrentPage(index, id) },
+                            navigationSettled = {}, scrollDirection = { _, _ -> }, tap = {}, revealControls = { false },
+                            retryPage = { id, index -> reader.retryPage(index, id) }, readText = null,
+                            requestPageText = { id, index -> reader.requestPageText(index, id) }, selectPageText = null,
+                            visibleRegions = { _, _ -> }, // Base-page metadata only; no detail-render demand.
+                            requestVisiblePageText = { id, index -> reader.requestPageText(index, id, explicit = false) }))
+                        mounted = true
+                        // Four 60px rows plus three 8px gaps fit. The one-third reading probe
+                        // is at 120px, inside page index 1, so real measured demand protects it.
+                        activity.setContentView(android.widget.FrameLayout(activity).apply {
+                            addView(pages, android.widget.FrameLayout.LayoutParams(240, 360))
+                        })
+                        collector = activity.lifecycleScope.launch { reader.changes.collect { pages.bind(snapshot()) } }
+                        pages.bind(snapshot())
+                    }
+                    fixture.await {
+                        pages.isAttachedToWindow && !pages.isLayoutRequested && !pages.hasPendingAdapterUpdates() &&
+                            reader.page == 1 && (0..3).all { index ->
+                                pages.findViewHolderForAdapterPosition(index)?.itemView?.let {
+                                    it.isAttachedToWindow && it.top >= 0 && it.bottom <= pages.height
+                                } == true
+                            }
+                    }
+                    main {
+                        fixture.session.info = fixture.session.info.copy(supportsPageText = true)
+                        setInfo.invoke(reader, fixture.session.info)
+                        pages.bind(snapshot())
+                    }
+                    fixture.await {
+                        assertEquals("Stationary measured demand must keep current page 1", 1, reader.page)
+                        assertTrue("The model cache must remain bounded", reader.pageText.size <= 3)
+                        assertTrue("Four stationary slots must converge without a metadata loop: $reads", reads.size <= 12)
+                        allCaptions() && idle()
+                    }
+                    var settledReads = emptyList<Int>()
+                    var retainedRows = emptyList<android.view.View>()
+                    var absent = -1
+                    main {
+                        assertEquals(setOf(0, 1, 2, 3), reads.toSet())
+                        assertEquals("Protected current-page text must never need re-extraction", 1, reads.count { it == 1 })
+                        assertEquals(3, reader.pageText.size)
+                        assertNotNull("The real model must protect current-page text", reader.pageText[1])
+                        absent = (0..3).single { it !in reader.pageText }
+                        assertNull("Cached speech must not synthesize selection metadata", snapshot().selectionText(absent))
+                        for ((index, source) in reader.pageText) {
+                            assertEquals("Attached page ${index + 1}\nFull selection payload ${index + 1}", source.text)
+                            assertSame(source, snapshot().selectionText(index))
+                        }
+                        settledReads = reads.toList()
+                        retainedRows = (0..3).map { requireNotNull(pages.findViewHolderForAdapterPosition(it)).itemView }
+                    }
+                    repeat(20) {
+                        main {
+                            // Keep independent model passive requests and ordinary view
+                            // bind/publication wakes live; do not replace them with a fake queue.
+                            reader.requestMeasuredPageDemand(0..3, 1, true, reader.documentId)
+                            pages.bind(snapshot())
+                        }
+                        instrumentation.waitForIdleSync()
+                        fixture.await { allCaptions() && idle() }
+                        main {
+                            assertEquals("Settled slots must stop further extraction", settledReads, reads.toList())
+                            assertEquals(1, reader.page)
+                            assertEquals(3, reader.pageText.size)
+                            assertNull(reader.pageText[absent])
+                            assertNull(snapshot().selectionText(absent))
+                            retainedRows.forEachIndexed { index, row ->
+                                assertSame(row, pages.findViewHolderForAdapterPosition(index)?.itemView)
+                            }
+                        }
+                    }
+                } finally {
+                    scenario.onActivity {
+                        collector?.cancel()
+                        if (mounted) pages.dispose()
+                    }
+                }
+            }
+        }
+        assertEquals(1, closes.get())
+    }
+
+    @Test fun pageTextGenerationAdvancesOnEveryClearIncludingAnAlreadyEmptyCache() {
+        val closes = AtomicInteger()
+        val reads = AtomicInteger()
+        Fixture(closes, cachedSelection = true).use { fixture ->
+            val reader = fixture.reader
+            val pause = ReaderModel::class.java.getDeclaredMethod("pauseSelection", Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+            main {
+                fixture.session.info = fixture.session.info.copy(supportsPageText = true)
+                ReaderModel::class.java.getDeclaredMethod("setInfo", DocumentInfo::class.java)
+                    .apply { isAccessible = true }.invoke(reader, fixture.session.info)
+                fixture.session.pageTextRead = { _, signal ->
+                    signal.throwIfCanceled()
+                    val text = "Generation source ${reads.incrementAndGet()}"
+                    PageText(text, listOf(TextBox(0, text.length, .1f, .1f, .9f, .2f)))
+                }
+                reader.requestPageText(0)
+            }
+            fixture.await { 0 in it.pageText }
+            var clearedGeneration = -1L
+            main {
+                val identity = reader.documentId
+                val generation = reader.pageTextGeneration
+                val retained = reader.pageText
+                pause.invoke(reader, false)
+                assertEquals("Ordinary suspension preserves the text epoch", generation, reader.pageTextGeneration)
+                assertSame(retained, reader.pageText)
+                pause.invoke(reader, true)
+                assertEquals(generation + 1, reader.pageTextGeneration)
+                assertTrue(reader.pageText.isEmpty())
+                pause.invoke(reader, true)
+                assertEquals("An empty cache can still have attached speech to revoke", generation + 2, reader.pageTextGeneration)
+                assertTrue(reader.pageText.isEmpty())
+                pause.invoke(reader, false)
+                assertEquals(generation + 2, reader.pageTextGeneration)
+                assertEquals("Session/font invalidation does not require navigation identity", identity, reader.documentId)
+                clearedGeneration = reader.pageTextGeneration
+                reader.requestPageText(0)
+            }
+            fixture.await { it.pageText[0]?.text == "Generation source 2" }
+            main {
+                assertEquals("Successful metadata publication does not advance the epoch", clearedGeneration, reader.pageTextGeneration)
+                assertEquals(2, reads.get())
+            }
+        }
+        assertEquals(1, closes.get())
+    }
+
     @Test fun currentPageTextSurvivesOtherCompletionsWithinTheThreeEntryLimit() {
         val closes = AtomicInteger()
         Fixture(closes, pages = 5, cachedSelection = true).use { fixture ->

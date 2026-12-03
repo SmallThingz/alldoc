@@ -72,6 +72,7 @@ import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.alldoc.AllDocAppearance
 import smallthingz.ui.alldoc.AllDocSelectionHandlePainter
 import smallthingz.ui.alldoc.AllDocFlingCarry
+import java.lang.ref.WeakReference
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -336,8 +337,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         cancelAccessibilityProjection()
         for (i in 0 until childCount) {
             val page = getChildAt(i) as? PageView ?: continue
-            if (!presentationBandsExposed && value.accessiblePageText) page.contentDescription = nativePageRenderDescription(
-                page.index, hasImage = page.index in value.images, failed = page.index in value.failedPages)
+            page.refreshAccessibleExcerpt(value)
             page.refreshSelectionAccessibilityBounds()
             page.positionRetry()
             page.invalidate()
@@ -470,8 +470,23 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
     }
     private var accessibilityJob: Job? = null
     private var accessibilityProjection: Any? = null
-    private data class AccessiblePageProjection(val view: PageView, val index: Int,
-        val text: PageText?, val regions: List<RectF>)
+    private val projectAfterLayout = Runnable {
+        val value = state ?: return@Runnable
+        if (pendingPlacement != null || checkpointPlacementPending) return@Runnable
+        val first = pageLayout.findFirstVisibleItemPosition()
+        val last = pageLayout.findLastVisibleItemPosition()
+        if (first >= 0 && last >= first) projectAccessibleText(value, first..last)
+    }
+    private data class AccessiblePageExcerptKey(val identity: Long, val textGeneration: Long,
+        val index: Int, val slideRevision: Long, val geometry: NativePageGeometry, val regions: List<RectF>)
+    // One bounded spoken description per attached row, never a selection-text cache.
+    private class AccessiblePageExcerpt(val key: AccessiblePageExcerptKey) {
+        var projected = false // A processed source with no excerpt is also a completed projection.
+        var description: String? = null
+        var source: WeakReference<PageText>? = null
+    }
+    private data class AccessiblePageProjection(val view: PageView, val excerpt: AccessiblePageExcerpt,
+        val text: PageText)
     private class SearchPlacement(val identity: Long, val positionRevision: Long,
         val match: ReaderPageSearchHighlight) {
         var queued = false
@@ -1340,6 +1355,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                 next.copy(page = modePage, fraction = 0f) else next
         }
         if (!applyCheckpoint()) if (pendingPlacement != null) applyPendingPlacement()
+        refreshAccessibleExcerpts(next)
         postBindTail(next, ownedColdTail)
         scheduleSearchPlacement()
         removeCallbacks(requestDetails)
@@ -1367,6 +1383,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         selection?.close()
         setSelectionNotice(null)
         cancelAccessibilityProjection()
+        clearAccessibleExcerpts()
         scope.cancel()
         stopScroll()
         state?.let { callbacks.visibleRegions(it.identity, emptyMap()) }
@@ -1394,6 +1411,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         cancelPointerDetectors()
         removeCallbacks(requestDetails)
         cancelAccessibilityProjection()
+        clearAccessibleExcerpts()
         if (gesture && value != null) notifyZoomAnimation(value.identity, false)
         gesture = false
         selection?.setActive(false)
@@ -1478,6 +1496,12 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             preservePlacedAnchor = false
             publishPosition(true)
         }
+        // The viewport can resize/expose a different band without laying out a retained row.
+        state?.let(::refreshAccessibleExcerpts)
+        // A same-position rebind need not dispatch onScrolled. Give retired slots one
+        // coalesced layout wake after RecyclerView clears its layout/update guards.
+        removeCallbacks(projectAfterLayout)
+        if (!disposed) post(projectAfterLayout)
         presentationStep?.let { step ->
             // View clears its layout-request flag only after this override returns.
             post { if (presentationStep === step) finishPresentationStep() }
@@ -2097,9 +2121,20 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         accessibilityJob = null
     }
 
+    private fun refreshAccessibleExcerpts(value: NativeReaderPagesState) {
+        if (state !== value) return
+        for (i in 0 until childCount) (getChildAt(i) as? PageView)?.refreshAccessibleExcerpt(value)
+    }
+
+    private fun clearAccessibleExcerpts() {
+        removeCallbacks(projectAfterLayout)
+        for (i in 0 until childCount) (getChildAt(i) as? PageView)?.clearAccessibleExcerpt()
+    }
+
     private fun publishVisible() {
-        cancelAccessibilityProjection()
         val value = state ?: return
+        // Revoke stale speech even during motion or before a placement/demand early return.
+        refreshAccessibleExcerpts(value)
         val checkpoint = sourceCheckpoint
         if (checkpointPlacementPending && checkpoint != null && checkpointMatches(checkpoint, value)) {
             callbacks.visiblePages(value.identity, checkpoint.page..checkpoint.page)
@@ -2132,49 +2167,72 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
     }
 
     private fun projectAccessibleText(value: NativeReaderPagesState, visible: IntRange) {
-        if (state === value && value.accessiblePageText && value.active && !gesture && !coasting && scrollState == SCROLL_STATE_IDLE) {
-            for (index in visible) if (index !in value.text) callbacks.requestVisiblePageText(value.identity, index)
-            if (value.text.isEmpty() && state === value && !disposed && isAttachedToWindow &&
-                !gesture && !coasting && scrollState == SCROLL_STATE_IDLE &&
-                !isComputingLayout && !hasPendingAdapterUpdates()) {
-                // Fallback captions need no crop or background excerpt when the text cache is empty.
-                for (i in 0 until childCount) {
-                    val child = getChildAt(i) as? PageView ?: continue
-                    val index = child.index
-                    if (getChildAdapterPosition(child) != index) continue
-                    val description = nativePageRenderDescription(index,
-                        hasImage = index in value.images, failed = index in value.failedPages)
-                    if (child.contentDescription != description) child.contentDescription = description
-                }
-                return
+        if (state !== value) return
+        refreshAccessibleExcerpts(value)
+        if (!value.accessiblePageText || !value.active || disposed || !isAttachedToWindow ||
+            gesture || coasting || scrollState != SCROLL_STATE_IDLE ||
+            isComputingLayout || hasPendingAdapterUpdates() || accessibilityJob?.isActive == true) return
+        // Consume available metadata before asking for another page that could evict it.
+        // Ordinary text-only binds leave this batch alive; each row validates its own slot.
+        val pages = (0 until childCount).mapNotNull { i ->
+            val child = getChildAt(i) as? PageView ?: return@mapNotNull null
+            val excerpt = child.accessibleExcerpt ?: return@mapNotNull null
+            val text = value.text[child.index] ?: return@mapNotNull null
+            if (excerpt.projected) return@mapNotNull null
+            excerpt.source = WeakReference(text)
+            AccessiblePageProjection(child, excerpt, text)
+        }
+        if (pages.isEmpty()) {
+            for (i in 0 until childCount) {
+                if (state !== value) return
+                val child = getChildAt(i) as? PageView ?: continue
+                val excerpt = child.accessibleExcerpt ?: continue
+                if (child.index in visible && child.index !in value.text && !excerpt.projected)
+                    callbacks.requestVisiblePageText(value.identity, child.index)
             }
-            val pages = (0 until childCount).mapNotNull { i ->
-                val child = getChildAt(i) as? PageView ?: return@mapNotNull null
-                AccessiblePageProjection(child, child.index, value.text[child.index], child.accessibleRegions())
-            }
-            val projection = Any()
-            accessibilityProjection = projection
-            accessibilityJob = scope.launch {
+            return
+        }
+        val projection = Any()
+        accessibilityProjection = projection
+        accessibilityJob = scope.launch {
+            try {
                 val descriptions = withContext(Dispatchers.Default) {
-                    pages.mapNotNull { page ->
-                        val text = page.text ?: return@mapNotNull null
-                        nativeAccessiblePageExcerpt(text, page.regions)?.let {
-                            page.index to accessiblePageDescription(page.index, text.scope, it)
+                    pages.map { page ->
+                        nativeAccessiblePageExcerpt(page.text, page.excerpt.key.regions)?.let {
+                            accessiblePageDescription(page.excerpt.key.index, page.text.scope, it)
                         }
-                    }.toMap()
+                    }
                 }
                 val current = state
-                // A retained page can keep its index while its painted crop changes.
                 if (accessibilityProjection === projection && !disposed && isAttachedToWindow &&
-                    current != null && current.identity == value.identity && current.active && current.accessiblePageText &&
-                    !gesture && !coasting && scrollState == SCROLL_STATE_IDLE && pages.size == childCount &&
-                    pages.withIndex().all { (at, page) -> getChildAt(at) === page.view &&
-                        page.view.index == page.index && current.text[page.index] === page.text &&
-                        page.view.accessibleRegions() == page.regions }) {
-                    for (page in pages) {
-                        page.view.contentDescription = descriptions[page.index] ?: nativePageRenderDescription(
-                            page.index, hasImage = page.index in current.images, failed = page.index in current.failedPages)
+                    current != null && current.active && current.accessiblePageText &&
+                    !gesture && !coasting && scrollState == SCROLL_STATE_IDLE &&
+                    !isComputingLayout && !hasPendingAdapterUpdates()) {
+                    pages.forEachIndexed { at, page ->
+                        val child = page.view
+                        // Missing source means eviction, not changed ownership. A different
+                        // source replaces the slot synchronously, even if it is later evicted.
+                        child.refreshAccessibleExcerpt(current)
+                        if (child.accessibleExcerpt === page.excerpt &&
+                            child.accessibleExcerptKey(current) == page.excerpt.key &&
+                            (current.text[child.index] == null || current.text[child.index] === page.text)) {
+                            page.excerpt.projected = true
+                            page.excerpt.description = descriptions[at]
+                            child.refreshAccessibleExcerpt(current)
+                        }
                     }
+                }
+                if (accessibilityProjection === projection) {
+                    accessibilityProjection = null
+                    accessibilityJob = null
+                    // Drive the next finite batch/missing row after releasing this job's ownership.
+                    publishVisible()
+                }
+            } finally {
+                // A cancelled predecessor must not clear or restart a newer batch.
+                if (accessibilityProjection === projection) {
+                    accessibilityProjection = null
+                    accessibilityJob = null
                 }
             }
         }
@@ -2880,6 +2938,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         recordMotionDecision: Boolean = false) {
         for (i in 0 until childCount) {
             val child = getChildAt(i) as? PageView ?: continue
+            state?.let(child::refreshAccessibleExcerpt)
             val reuse = keepRecordedRows != null && child.canTranslateRecordedPage(keepRecordedRows, heldMove)
             if (BuildConfig.DEBUG && recordMotionDecision)
                 child.drawDiagnostic?.motionDecision(keepRecordedRows != null, reuse)
@@ -3179,6 +3238,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         override fun getItemCount() = state?.count?.coerceAtLeast(0) ?: 0
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = PageHolder(PageView(parent.context))
         override fun onViewRecycled(holder: PageHolder) {
+            holder.page.clearAccessibleExcerpt()
             holder.page.displayedBitmap = null
             holder.page.displayedPose = null
             holder.page.clearAppearanceDiagramDraw()
@@ -3187,6 +3247,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             super.onViewRecycled(holder)
         }
         override fun onBindViewHolder(holder: PageHolder, position: Int) {
+            holder.page.clearAccessibleExcerpt()
             if (holder.page.index != position) {
                 holder.page.retireSelectionAccessibility()
                 holder.page.clearAppearanceDiagramDraw()
@@ -3211,6 +3272,42 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
     private inner class PageHolder(val page: PageView) : ViewHolder(page)
     private inner class PageView(context: Context) : NativeSurface(context, normalPageSurfaceStyle) {
         var index = 0
+        var accessibleExcerpt: AccessiblePageExcerpt? = null
+
+        fun clearAccessibleExcerpt() {
+            accessibleExcerpt = null
+            val value = state
+            contentDescription = nativePageRenderDescription(index,
+                hasImage = value?.images?.containsKey(index) == true,
+                failed = value?.failedPages?.contains(index) == true)
+        }
+
+        fun accessibleExcerptKey(value: NativeReaderPagesState): AccessiblePageExcerptKey? {
+            if (state !== value || disposed || !value.active || !value.accessiblePageText || !isAttachedToWindow ||
+                parent !== this@NativeReaderPages || getChildAdapterPosition(this) != index) return null
+            val geometry = geometry() ?: return null
+            val regions = accessibleRegions()
+            if (regions.isEmpty()) return null
+            return AccessiblePageExcerptKey(value.identity, value.pageTextGeneration, index,
+                value.slideGeometryRevisions[index] ?: 0L, geometry.copy(source = RectF(geometry.source)),
+                regions.map { RectF(it) })
+        }
+
+        fun refreshAccessibleExcerpt(value: NativeReaderPagesState) {
+            if (state !== value) return
+            val key = accessibleExcerptKey(value)
+            val source = value.text[index]
+            val old = accessibleExcerpt
+            if (key == null) accessibleExcerpt = null
+            else if (old == null || old.key != key ||
+                source != null && old.source != null && old.source?.get() !== source)
+                accessibleExcerpt = AccessiblePageExcerpt(key)
+            val excerpt = accessibleExcerpt
+            val description = (if (excerpt?.projected == true) excerpt.description else null) ?: nativePageRenderDescription(
+                index, hasImage = index in value.images, failed = index in value.failedPages)
+            if (contentDescription != description) contentDescription = description
+        }
+
         val drawDiagnostic = if (BuildConfig.DEBUG) PageDrawDiagnostic() else null
         private var retryIdentity = Long.MIN_VALUE
         private var retryIndex = -1
@@ -3276,12 +3373,15 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             super.onLayout(changed, l, t, r, b)
             positionRetry()
             refreshSelectionAccessibilityBounds()
+            state?.let(::refreshAccessibleExcerpt)
         }
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
             refreshSelectionAccessibility()
+            state?.let(::refreshAccessibleExcerpt)
         }
         override fun onDetachedFromWindow() {
+            clearAccessibleExcerpt()
             if (retryTouch?.page === this || retryHandoff?.page === this || retryStarting?.page === this) cancelRetryTouch()
             retireSelectionAccessibility()
             super.onDetachedFromWindow()
@@ -3536,8 +3636,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             else if (retry.visibility == GONE) retry.visibility = VISIBLE
             positionRetry() // Chrome insets can change without changing this page's measured bounds.
             refreshSelectionAccessibility()
-            if (!value.accessiblePageText) contentDescription = nativePageRenderDescription(index,
-                hasImage = index in value.images, failed = index in value.failedPages)
+            refreshAccessibleExcerpt(value)
             val base = when {
                 index in value.failedPages -> if (index in value.images) "Detail unavailable" else "Unavailable"
                 index in value.images -> "Ready"

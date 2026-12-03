@@ -223,6 +223,9 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     internal var pageText by mutableStateOf<Map<Int, PageText>>(emptyMap())
         private set
+    // Revokes view-owned speech when text/session ownership changes, including an empty cache.
+    internal var pageTextGeneration by mutableStateOf(0L)
+        private set
     var pageAspects by mutableStateOf<Map<Int, Float>>(emptyMap())
         private set
     var pageFraction = 0f
@@ -3006,7 +3009,11 @@ class ReaderModel internal constructor(application: Application, private val sup
         selectionRequests.clear()
         selectionRequestFailures.clear()
         explicitSelections.clear()
-        if (clear) { pageText = emptyMap(); selectionFailures.clear() }
+        if (clear) {
+            pageText = emptyMap()
+            selectionFailures.clear()
+            pageTextGeneration++
+        }
     }
 
     internal suspend fun readNativePageSearch(index: Int, query: String, remaining: Int,

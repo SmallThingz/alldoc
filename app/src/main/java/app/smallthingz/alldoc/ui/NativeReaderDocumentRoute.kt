@@ -992,7 +992,8 @@ internal class NativeReaderDocumentRoute(
             appearanceDiagram = model.appearanceDiagramBitmap(appearanceDiagramOwner),
             slideGeometryRevisions = model.slideGeometryRevisions,
             canReadDocumentText = textViewAvailable && !model.loading && !model.textMode,
-            normalCutoutReclaimed = reclaimNormalCutout) else null
+            normalCutoutReclaimed = reclaimNormalCutout,
+            pageTextGeneration = model.pageTextGeneration) else null
         // Only the live Appearance bind may carry paint-only pixels across a render.
         if (destination === pages && nextPages != null) lastPages =
             if (nextPages.appearanceDiagram == null) nextPages else nextPages.copy(appearanceDiagram = null)

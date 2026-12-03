@@ -176,7 +176,7 @@ class NativeReaderPageAccessibilityTest {
                             val view = requireNotNull(pages)
                             ready = view.isAttachedToWindow && !view.isLayoutRequested &&
                                 view.findViewHolderForAdapterPosition(0)?.itemView?.contentDescription?.toString() == settled &&
-                                (jobField.get(view) as? Job)?.isCompleted == true
+                                jobField.get(view) == null
                         }
                         ready
                     }
@@ -188,8 +188,7 @@ class NativeReaderPageAccessibilityTest {
                         assertEquals(240, view.height)
                         retained = requireNotNull(view.findViewHolderForAdapterPosition(0)).itemView
                         assertTrue(requireNotNull(retained).height > view.height)
-                        assertTrue("The initial settled projection must have finished",
-                            requireNotNull(jobField.get(view) as? Job).isCompleted)
+                        assertNull("The finished worker must release its captured inputs", jobField.get(view))
                         armed.set(true)
                         // This idle movement captures the middle-band projection, which the worker holds.
                         view.scrollBy(0, view.height)
@@ -202,7 +201,8 @@ class NativeReaderPageAccessibilityTest {
                         assertSame("The gated job must remain the captured projection", delayedJob,
                             jobField.get(requireNotNull(pages)))
                         assertTrue("Capture the still-pending projection before moving", requireNotNull(delayedJob).isActive)
-                        assertEquals(settled, requireNotNull(retained).contentDescription?.toString())
+                        assertEquals("Changed source regions must revoke stale speech immediately",
+                            "Page 1, Ready", requireNotNull(retained).contentDescription?.toString())
                     }
                     pressed = true
                     send(MotionEvent.ACTION_DOWN)
@@ -226,8 +226,8 @@ class NativeReaderPageAccessibilityTest {
                     scenario.onActivity {
                         assertTrue(moving.get())
                         assertSame(retained, requireNotNull(pages).findViewHolderForAdapterPosition(0)?.itemView)
-                        assertEquals("The delayed middle excerpt must not replace settled text during motion",
-                            settled, requireNotNull(retained).contentDescription?.toString())
+                        assertEquals("The delayed middle excerpt must not publish during motion",
+                            "Page 1, Ready", requireNotNull(retained).contentDescription?.toString())
                     }
                     // A real CANCEL settles without fling; ordinary idle publication must still work.
                     send(MotionEvent.ACTION_CANCEL)

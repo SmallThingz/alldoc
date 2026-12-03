@@ -20,9 +20,9 @@ BASE_TREE = 'e78bdcfde1b4f5b33b7d2bafe941efdba260f0a2'
 # Historical overlay provenance, not a new combined-source commit.
 TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
 TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
-PROJECTION_TREE = 'cd122da0e71d208c1373b117c5bf9c1de1beaf11'
-PIN_SHA = '584fc21036f15ceb78a6b7e6fc6531b136c1a4cea7dd1e6c34c1c726efaf4053'  # Exact adopted source manifest.
-PATCH_SHA = 'e4b1d67b3c5f0f6d6fe50ce19ee68eec61114a20d7c92b24ce1db40be9db9c51'
+PROJECTION_TREE = '07064095b99084ccbf4ecf1bf0d4589cb4cffe14'
+PIN_SHA = 'ccf8bb01d1cd6a83562c1a000fa621af638b8456391564af760a560617fc6b61'  # Exact adopted source manifest.
+PATCH_SHA = 'cb31ef794ca1566100c29560bd194e109ffccc574678963f3c810e377d80dfd6'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'

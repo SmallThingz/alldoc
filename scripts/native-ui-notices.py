@@ -22,7 +22,7 @@ def generate(source,pin_bytes):
     pin=json.loads(pin_bytes)
     if (pin.get('base_commit') != '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b' or
             pin.get('source_tree') != '969273e56acc2ccbab307b29f3217a7d4c414965' or
-            pin.get('source_projection', {}).get('tree') != 'cd122da0e71d208c1373b117c5bf9c1de1beaf11' or
+            pin.get('source_projection', {}).get('tree') != '07064095b99084ccbf4ecf1bf0d4589cb4cffe14' or
             pin['source_projection'].get('commit') is not None):
         raise ValueError('Notices require the reviewed AllDoc retained overlay and source projection')
     texts=attribution.read_texts(source,pin)

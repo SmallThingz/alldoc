@@ -219,7 +219,7 @@
   "bootstrap": {
     "mode": "local-public-source-patch",
     "patch": "patches/alldoc-owned-code67.patch",
-    "patch_sha256": "e4b1d67b3c5f0f6d6fe50ce19ee68eec61114a20d7c92b24ce1db40be9db9c51",
+    "patch_sha256": "cb31ef794ca1566100c29560bd194e109ffccc574678963f3c810e377d80dfd6",
     "public_base_commit": "ddabdd6a659d7b0d075229148757d6468551173a",
     "public_base_tree": "e78bdcfde1b4f5b33b7d2bafe941efdba260f0a2"
   },
@@ -945,7 +945,7 @@
     "src/main/kotlin/smallthingz/ui/components/NativeCompactFieldRecipe.kt": "8f53cd22b75446c1547d13586d83e18c7395199ba961fdbe9f0303a86b113f4b",
     "src/main/kotlin/smallthingz/ui/components/NativeComponentLineHeight.kt": "616b26ca9633e682e28ec9a4a66ea9cb8e675941343dd603784d276f79cb60ce",
     "src/main/kotlin/smallthingz/ui/components/NativeControlRow.kt": "e364ed3d7e43b82be2cdd244a7ad50e815215b6186df536a6d1c068117e4e71f",
-    "src/main/kotlin/smallthingz/ui/components/NativeControls.kt": "0375b48627fc3d765bfefdafa6eb4159654bd289f87e037512950c7b99e1038c",
+    "src/main/kotlin/smallthingz/ui/components/NativeControls.kt": "a7e0fe635f4db84f0bf638cbd289932318185a623d38bfd76ea08d2e90a9fcdb",
     "src/main/kotlin/smallthingz/ui/components/NativeDarkSurfacePreset.kt": "88f955d8b8b0fb37c4ed2b08bb306eabdb44535da1e5e896d397d522137b497f",
     "src/main/kotlin/smallthingz/ui/components/NativeDarkSurfaceRecipe.kt": "9853ac2e8a90da8c338f3a55f76283209e281596b9f3721b97b79e80913513b6",
     "src/main/kotlin/smallthingz/ui/components/NativeDarkSurfaces.kt": "0a70e1d4b96875e23c59b06b4f725348e39af05f77ca74730c8c38f60df019c8",
@@ -6537,12 +6537,12 @@
     "kind": "public-base-plus-retained-overlay",
     "legacyIdentityRoles": "base_commit and source_tree identify the retained overlay before one patch entry was rebased. The combined source projection has its own tree identity.",
     "overlayCommitProvenance": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
-    "overlayPatchSha256": "e4b1d67b3c5f0f6d6fe50ce19ee68eec61114a20d7c92b24ce1db40be9db9c51",
+    "overlayPatchSha256": "cb31ef794ca1566100c29560bd194e109ffccc574678963f3c810e377d80dfd6",
     "overlayTreeProvenance": "969273e56acc2ccbab307b29f3217a7d4c414965",
     "publicCommit": "ddabdd6a659d7b0d075229148757d6468551173a",
     "publicTree": "e78bdcfde1b4f5b33b7d2bafe941efdba260f0a2",
     "schema": 1,
-    "tree": "cd122da0e71d208c1373b117c5bf9c1de1beaf11",
+    "tree": "07064095b99084ccbf4ecf1bf0d4589cb4cffe14",
     "treeScope": "All reconstructed regular files including 23 retained attribution files. Git metadata and the bootstrap receipt are excluded. docs/appearance-controls.md uses public-base bytes."
   },
   "source_tree": "969273e56acc2ccbab307b29f3217a7d4c414965",

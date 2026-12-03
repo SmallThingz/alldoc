@@ -9823,10 +9823,10 @@ index a831444be51e752b637b6f4102c0ba276e1d9f7b..197fcfc43798b06be18513dbeee801ad
 +    }
  }
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeControls.kt b/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
-index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe00029db7 100644
+index 4df7f0663f38a875cdc60525687adfba61bf715b..fccebec7af54a5235469977343d765d9650863b1 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
-@@ -3,8 +3,24 @@ package smallthingz.ui.components
+@@ -3,9 +3,26 @@
  import android.content.Context
  import android.content.res.ColorStateList
  import android.content.res.Configuration
@@ -9849,9 +9849,11 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
 +import android.text.style.CharacterStyle
 +import android.text.style.ParagraphStyle
  import android.graphics.Typeface
++import android.graphics.drawable.Drawable
  import android.os.Build
  import android.text.TextUtils
-@@ -190,8 +206,27 @@ open class NativeText protected constructor(
+ import android.text.InputType
+@@ -190,8 +207,27 @@
      private var extraLineSpacingPx: Float? = null
      private var inkMotion:ViewColorTransition?=null
      private var inkTargets:ColorStateList?=null
@@ -9879,7 +9881,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
          if (initializeOwnInk) applyColor()
      }
      /**
-@@ -209,7 +244,21 @@ open class NativeText protected constructor(
+@@ -209,7 +245,21 @@
      fun applyPalette(palette: ControlPalette) {
          refreshMetrics()
          if (componentPalette == palette) return
@@ -9901,7 +9903,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
          applyColor()
      }
      fun applyStyle(style: NativeTextStyle) {
-@@ -236,6 +285,49 @@ open class NativeText protected constructor(
+@@ -236,6 +286,49 @@
          if (componentMetrics.update(context, textScaleX) || force) componentTypography(componentStyle)
          restoreExtraLineSpacing()
      }
@@ -9951,7 +9953,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      private fun restoreExtraLineSpacing() {
          val extra = extraLineSpacingPx ?: return
          applyNaturalExtraLineSpacing(extra)
-@@ -269,6 +361,12 @@ open class NativeText protected constructor(
+@@ -269,6 +362,12 @@
          inkMotion?.close();inkMotion=null;inkTargets=null
          super.setTextColor(color)
      }
@@ -9964,7 +9966,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      override fun setTextColor(colors:ColorStateList?) {
          inkMotion?.close();inkMotion=null;inkTargets=null
          super.setTextColor(colors)
-@@ -286,11 +384,34 @@ open class NativeText protected constructor(
+@@ -286,17 +385,45 @@
      }
  }
  
@@ -9997,9 +9999,22 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
 +}
 +
  /** Palette changes never replace this editor, its Editable, selection, or input connection. */
- open class NativeTextField(
+-open class NativeTextField(
++open class NativeTextField protected constructor(
      context: Context,
-@@ -313,6 +434,14 @@ open class NativeTextField(
+     palette: ControlPalette,
+-    style: NativeTextFieldStyle = NativeTextFieldStyle(),
++    style: NativeTextFieldStyle,
++    private val constructionCursorArtwork: ((View, Drawable, ControlPalette) -> Drawable?)?,
+ ) : EditText(context) {
++    constructor(context: Context, palette: ControlPalette, style: NativeTextFieldStyle = NativeTextFieldStyle()) :
++        this(context, palette, style, null)
++
++    private var foregroundCursor: Drawable? = null
+     private var componentPalette = palette
+     private var componentStyle = style
+     private val componentMetrics = ComponentMetrics()
+@@ -313,6 +440,14 @@
      private var placeholderOwner: Any? = null
      private var placeholderStyleChanged: (() -> Unit)? = null
      private var placeholderRenderer: NativeTextFieldPlaceholder? = null
@@ -10014,7 +10029,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      private var placeholderPaintOwned = false
      private var savedPlaceholderHintColors: ColorStateList? = null
      internal var currentPlaceholderTextStyle: NativeTextStyle? = null
-@@ -367,6 +496,78 @@ open class NativeTextField(
+@@ -367,6 +502,78 @@
          applyGeometry()
          applyPaint()
          componentMetrics.update(context, textScaleX)
@@ -10093,7 +10108,7 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      }
  
      /** Null retains the wrapper's legacy API 28 fallback; it is not an inferred native mode. */
-@@ -472,8 +673,12 @@ open class NativeTextField(
+@@ -472,8 +679,12 @@
      override fun onDraw(canvas: Canvas) {
          synchronizePlaceholderPaint()
          if (text.isNullOrEmpty() && !hint.isNullOrEmpty()) preparePlaceholder(width)?.draw(canvas, this)
@@ -10108,15 +10123,16 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      }
      override fun performClick(): Boolean = acceptsNativeInput() && super.performClick()
      private fun refreshMetrics(force: Boolean = false) {
-@@ -551,6 +756,7 @@ open class NativeTextField(
+@@ -551,6 +762,8 @@
          val palette = componentPalette
          val style = componentStyle
          val controls = ControlStyle(context, palette)
 +        editableControlGrain?.bind(palette)
++        (foregroundCursor as? NativeForegroundArtwork)?.bind(palette)
          backgroundTintList = null
          val states=arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf(android.R.attr.state_focused),intArrayOf())
          val hasSurface = style.outlined || style.filled
-@@ -573,7 +779,11 @@ open class NativeTextField(
+@@ -573,7 +786,11 @@
          if(chrome==null) {
              tintEditorChrome(palette.accent)
              chromeMotion=ViewColorTransition(this,intArrayOf(palette.accent),{tintEditorChrome(checkNotNull(chromeMotion).color(0))})
@@ -10129,16 +10145,45 @@ index 4df7f0663f38a875cdc60525687adfba61bf715b..d8914b4e317c1e31be0a81c1644370fe
      }
      override fun drawableStateChanged() {
          super.drawableStateChanged()
-@@ -620,8 +830,6 @@ open class NativeTextField(
+@@ -619,9 +836,32 @@
+         // API 28 retains construction-theme chrome. Do not reflect into Editor or
          // force a focus/selection change to refresh visible handles on newer APIs.
          if (Build.VERSION.SDK_INT < 29) return
-         textCursorDrawable?.mutate()?.let { it.setTint(color); textCursorDrawable = it }
+-        textCursorDrawable?.mutate()?.let { it.setTint(color); textCursorDrawable = it }
 -        textSelectHandle?.mutate()?.let { it.setTint(color); setTextSelectHandle(it) }
 -        textSelectHandleLeft?.mutate()?.let { it.setTint(color); setTextSelectHandleLeft(it) }
 -        textSelectHandleRight?.mutate()?.let { it.setTint(color); setTextSelectHandleRight(it) }
+-    }
+-}
++        textCursorDrawable?.let { cursor ->
++            if (cursor === foregroundCursor) {
++                cursor.setTint(color)
++            } else {
++                val tinted = cursor.mutate()
++                tinted.setTint(color)
++                val wrap = constructionCursorArtwork
++                val wrapped = if (chromeMotion == null && wrap != null && tinted.callback == null) {
++                    // Editor caches the first assigned cursor. Keep its native drawable and geometry.
++                    val bounds = tinted.copyBounds()
++                    val state = tinted.state.copyOf()
++                    val level = tinted.level
++                    val visible = tinted.isVisible
++                    val direction = tinted.layoutDirection
++                    wrap(this, tinted, componentPalette)?.apply {
++                        setBounds(bounds)
++                        setState(state)
++                        setLevel(level)
++                        setVisible(visible, false)
++                        setLayoutDirection(direction)
++                    }
++                } else null
++                if (wrapped != null) foregroundCursor = wrapped
++                textCursorDrawable = wrapped ?: tinted
++            }
++        }
 +        tintNativeSelectionHandles(color, componentPalette)
-     }
- }
++    }
++}
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeDetailCardRow.kt b/src/main/kotlin/smallthingz/ui/components/NativeDetailCardRow.kt
 index f784ad7de6ccbecb4947d4ecb7822e3ae2ed5e46..265dcece5523fc923734968aab8b40a4fce5760a 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeDetailCardRow.kt

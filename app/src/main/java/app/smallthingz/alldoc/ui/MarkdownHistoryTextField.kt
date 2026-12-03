@@ -27,6 +27,7 @@ import android.view.inputmethod.TextAttribute
 import android.widget.Scroller
 import app.smallthingz.alldoc.R
 import app.smallthingz.alldoc.editing.MarkdownSourceCodec
+import smallthingz.ui.alldoc.AllDocAppearance
 import smallthingz.ui.components.NativeTextField
 import smallthingz.ui.components.NativeTextFieldStyle
 import smallthingz.ui.controls.ControlPalette
@@ -38,7 +39,12 @@ internal open class MarkdownHistoryTextField(
     context: Context,
     palette: ControlPalette,
     style: NativeTextFieldStyle,
-) : NativeTextField(ContextThemeWrapper(context, R.style.AllDocMarkdownHistoryTheme), palette, style) {
+) : NativeTextField(
+    ContextThemeWrapper(context, R.style.AllDocMarkdownHistoryTheme),
+    palette,
+    style,
+    AllDocAppearance::foregroundIcon,
+) {
     enum class MergeHint { NONE, INSERT, BACKSPACE, FORWARD_DELETE }
     data class Selection(val start: Int, val end: Int)
     data class Mutation(val beforeLength: Int, val start: Int, val removed: String,

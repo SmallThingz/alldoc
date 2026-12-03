@@ -1,10 +1,19 @@
 package app.smallthingz.alldoc.ui
 
+import android.animation.ValueAnimator
+import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.DrawableWrapper
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -13,22 +22,40 @@ import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.KeyEvent
+import android.view.PixelCopy
+import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.widget.FrameLayout
 import android.widget.Scroller
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.R
+import app.smallthingz.alldoc.ReaderTestActivity
 import app.smallthingz.alldoc.editing.MarkdownNewline
 import app.smallthingz.alldoc.editing.MarkdownSourceCodec
+import app.smallthingz.alldoc.state.AppAppearance
+import app.smallthingz.alldoc.state.AppTheme
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import smallthingz.ui.alldoc.AllDocAppearance
+import smallthingz.ui.components.NativeGrainPreset
 import smallthingz.ui.components.NativeTextField
 import smallthingz.ui.components.NativeTextFieldStyle
 import smallthingz.ui.controls.ControlPalette
+import smallthingz.ui.graphics.NoiseDrawable
+import smallthingz.ui.graphics.NoiseTexture
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.math.abs
 
-/** Real Editable/InputConnection integration. No providers, files, clipboard, or app launches. */
+/** Real Editable, InputConnection and caret integration in local component fixtures. */
 @RunWith(AndroidJUnit4::class)
 class MarkdownHistoryTextFieldTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
@@ -475,6 +502,493 @@ class MarkdownHistoryTextFieldTest {
         }
     }
 
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun nativeMarkdownCaretRetainsArtworkAndLiveInputAcrossPaletteBinds() {
+        awaitCaretGrainShader()
+        val flat = caretPalette()
+        val grain = flat.copy(surfacePreset = NativeGrainPreset(0f, 1f))
+        val paper = grain.copy(surfacePreset = NativeGrainPreset(1f, 1f))
+        val accent = flat.copy(accent = 0xff245ac4.toInt())
+        launchReaderTestActivity().use { scenario ->
+            lateinit var fixture: Fixture
+            lateinit var editor: CountingField
+            lateinit var original: InputConnection
+            lateinit var native: CaretPixels
+            lateinit var assertRetained: () -> Unit
+            var originalConnections = 0
+            var accentProbe = 0
+            scenario.onActivity { activity ->
+                fixture = Fixture(windowContext = activity, palette = flat, style = caretStyle())
+                fixture.admit("caret-palette", CARET_SOURCE)
+                editor = fixture.field
+                val expectedClass = requireNotNull(
+                    AllDocAppearance.foregroundIcon(editor, ColorDrawable(Color.GRAY), flat),
+                ).javaClass
+                val cursor = requireNotNull(editor.textCursorDrawable)
+                assertEquals(expectedClass, cursor.javaClass)
+                val wrapper = cursor as DrawableWrapper
+                val child = requireNotNull(wrapper.drawable)
+                assertSame(wrapper, child.callback)
+
+                val app = AppAppearance(AppTheme.LIGHT, paper = false, tint = false)
+                assertEquals(
+                    NativeControlStyle(NativeReaderTheme.palette(activity, app)).palette,
+                    NativeControlStyle(NativeReaderTheme.palette(activity, app.copy(paper = true))).palette,
+                )
+                mountCaret(activity, editor)
+            }
+            assertTrue("The focused, admitted Markdown editor must receive its startup input connection",
+                awaitCaretFocus(scenario, editor) { editor.latestReturnedConnection != null })
+
+            scenario.onActivity {
+                assertTrue(caretWindowReady(editor))
+                val owner = fixture.owner
+                val editable = editor.text
+                val layout = editor.layout
+                val cursor = editor.textCursorDrawable as DrawableWrapper
+                val child = requireNotNull(cursor.drawable)
+                original = requireNotNull(editor.latestReturnedConnection)
+                originalConnections = editor.returnedConnections
+                assertTrue(editor.historySettled)
+
+                native = controlledCaretPixels(editor)
+                val ink = native.caretIndices()
+                assertTrue("The focused native editor must draw a caret on the empty second line", ink.isNotEmpty())
+                val line = layout.getLineForOffset(CARET_SOURCE.length)
+                assertEquals(1, line)
+                val lineTop = layout.getLineTop(line) + editor.extendedPaddingTop - editor.scrollY
+                val lineBottom = layout.getLineBottom(line) + editor.extendedPaddingTop - editor.scrollY
+                assertTrue("The caret mask must overlap the positioned second line",
+                    ink.any { it / editor.width in lineTop until lineBottom })
+                accentProbe = ink.maxByOrNull { Color.alpha(native.visible[it]) }!!
+                assertTrue("The caret must expose a core pixel for the accent endpoint",
+                    Color.alpha(native.visible[accentProbe]) >= 128)
+                assertTrue("The flat cursor uses the original gray accent", matchesAccent(native.visible[accentProbe], flat.accent))
+                val bounds = cursor.copyBounds()
+                assertFalse("Native Editor must position the cached caret", bounds.isEmpty)
+                val padding = Rect()
+                val hasPadding = cursor.getPadding(padding)
+                val intrinsic = cursor.intrinsicWidth to cursor.intrinsicHeight
+                val state = cursor.state.copyOf()
+                val level = cursor.level
+                val visible = cursor.isVisible
+                val direction = cursor.layoutDirection
+                assertRetained = {
+                    assertSame(cursor, editor.textCursorDrawable)
+                    assertSame(child, cursor.drawable)
+                    assertSame(cursor, child.callback)
+                    assertEquals(bounds, cursor.bounds)
+                    assertEquals(bounds, child.bounds)
+                    val currentPadding = Rect()
+                    assertEquals(hasPadding, cursor.getPadding(currentPadding))
+                    assertEquals(padding, currentPadding)
+                    assertEquals(intrinsic, cursor.intrinsicWidth to cursor.intrinsicHeight)
+                    assertArrayEquals(state, cursor.state)
+                    assertEquals(level, cursor.level)
+                    assertEquals(visible, cursor.isVisible)
+                    assertEquals(direction, cursor.layoutDirection)
+                    assertSame(editable, editor.text)
+                    assertSame(layout, editor.layout)
+                    assertEquals(CARET_SOURCE.length, editor.selectionStart)
+                    assertEquals(CARET_SOURCE.length, editor.selectionEnd)
+                    assertEquals(CARET_SOURCE, fixture.retained)
+                    assertEquals(owner, fixture.owner)
+                    assertEquals(0L, fixture.version)
+                    assertTrue(caretWindowReady(editor))
+                }
+
+                editor.isCursorVisible = false
+                editor.applyPalette(grain)
+                assertFalse("A grain bind must preserve the hidden cursor", editor.isCursorVisible)
+                val textured = controlledCaretPixels(editor)
+                assertRetained()
+                assertArrayEquals("Text and backdrop stay flat while the caret is hidden", native.hidden, textured.hidden)
+                assertCaretCoverage(native, textured)
+                assertTrue("Foreground grain must change RGB in the actual native caret",
+                    ink.any { (native.visible[it] and 0xffffff) != (textured.visible[it] and 0xffffff) })
+
+                editor.applyPalette(paper)
+                assertFalse(editor.isCursorVisible)
+                val withPaper = controlledCaretPixels(editor)
+                assertRetained()
+                assertArrayEquals("Background grain alone must leave the foreground caret unchanged",
+                    textured.visible, withPaper.visible)
+                assertArrayEquals(textured.hidden, withPaper.hidden)
+
+                editor.applyPalette(flat)
+                assertFalse(editor.isCursorVisible)
+                val recovered = controlledCaretPixels(editor)
+                assertRetained()
+                assertArrayEquals("Turning foreground grain off must recover the native caret", native.visible, recovered.visible)
+                assertArrayEquals(native.hidden, recovered.hidden)
+
+                editor.applyPalette(accent)
+                assertFalse("An accent bind must preserve the hidden cursor", editor.isCursorVisible)
+            }
+
+            val rebound = awaitCaretAccent(scenario, editor, accentProbe, accent.accent)
+            scenario.onActivity {
+                assertCaretCoverage(native, rebound)
+                assertArrayEquals(native.hidden, rebound.hidden)
+                assertRetained()
+                assertSame("The platform must keep the captured connection", original, editor.latestReturnedConnection)
+                assertEquals("Palette binds must retain the original input connection",
+                    originalConnections, editor.returnedConnections)
+                assertTrue("The original connection must still commit after all palette binds", original.commitText("kept", 1))
+                val finalText = CARET_SOURCE + "kept"
+                assertEquals(finalText, editor.text.toString())
+                assertEquals(finalText, fixture.retained)
+                assertEquals(finalText.length, editor.selectionStart)
+                assertEquals(finalText.length, editor.selectionEnd)
+                assertEquals(1L, fixture.version)
+                assertTrue(editor.historySettled)
+                val edit = requireNotNull(fixture.lastMutation)
+                assertEquals(CARET_SOURCE.length, edit.beforeLength)
+                assertEquals(CARET_SOURCE.length, edit.start)
+                assertEquals("", edit.removed)
+                assertEquals("kept", edit.inserted)
+                assertEquals(MarkdownHistoryTextField.Selection(CARET_SOURCE.length, CARET_SOURCE.length), edit.beforeSelection)
+                assertEquals(MarkdownHistoryTextField.Selection(finalText.length, finalText.length), edit.afterSelection)
+                assertEquals(1, fixture.history.groupCount)
+                assertTrue(original.performContextMenuAction(android.R.id.undo))
+                assertEquals(CARET_SOURCE, editor.text.toString())
+                assertEquals(CARET_SOURCE, fixture.retained)
+                assertEquals(CARET_SOURCE.length, editor.selectionStart)
+                assertEquals(CARET_SOURCE.length, editor.selectionEnd)
+                assertTrue(original.performContextMenuAction(android.R.id.redo))
+                assertEquals(finalText, editor.text.toString())
+                assertEquals(finalText, fixture.retained)
+                assertEquals(finalText.length, editor.selectionStart)
+                assertEquals(finalText.length, editor.selectionEnd)
+                assertTrue(fixture.invalidations.isEmpty())
+                assertTrue(fixture.rejections.isEmpty())
+            }
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun publicNativeTextFieldConstructorsKeepStockCaretPaletteBehavior() {
+        awaitCaretGrainShader()
+        val flat = caretPalette()
+        val grain = flat.copy(surfacePreset = NativeGrainPreset(0f, 1f))
+        val accent = grain.copy(accent = 0xff245ac4.toInt())
+        launchReaderTestActivity().use { scenario ->
+            lateinit var peers: List<NativeTextField>
+            lateinit var wrapperClass: Class<out android.graphics.drawable.Drawable>
+            scenario.onActivity { activity ->
+                val context = ContextThemeWrapper(activity, R.style.AllDocMarkdownHistoryTheme)
+                val default = NativeTextField(context, flat)
+                val explicit = NativeTextField(context, flat, caretStyle())
+                wrapperClass = requireNotNull(
+                    AllDocAppearance.foregroundIcon(default, ColorDrawable(Color.GRAY), flat),
+                ).javaClass
+                default.applyStyle(caretStyle())
+                peers = listOf(default, explicit)
+            }
+            for (stock in peers) {
+                scenario.onActivity { activity -> mountCaret(activity, stock) }
+                assertTrue("The public stock field must have window focus", awaitCaretFocus(scenario, stock))
+                lateinit var cursor: android.graphics.drawable.Drawable
+                lateinit var native: CaretPixels
+                var probe = 0
+                scenario.onActivity {
+                    cursor = requireNotNull(stock.textCursorDrawable)
+                    assertNotEquals("Ordinary fields keep stock caret artwork", wrapperClass, cursor.javaClass)
+                    native = controlledCaretPixels(stock)
+                    val ink = native.caretIndices()
+                    assertTrue("The stock peer must have positive native caret coverage", ink.isNotEmpty())
+                    probe = ink.maxByOrNull { Color.alpha(native.visible[it]) }!!
+                    assertTrue("The stock cursor uses the original accent", matchesAccent(native.visible[probe], flat.accent))
+                    stock.isCursorVisible = false
+
+                    stock.applyPalette(grain)
+                    assertFalse(stock.isCursorVisible)
+                    val withGrain = controlledCaretPixels(stock)
+                    assertArrayEquals("The stock caret stays flat when foreground grain turns on", native.visible, withGrain.visible)
+                    assertArrayEquals(native.hidden, withGrain.hidden)
+                    assertSame(cursor, stock.textCursorDrawable)
+
+                    stock.applyPalette(accent)
+                    assertFalse(stock.isCursorVisible)
+                }
+                val rebound = awaitCaretAccent(scenario, stock, probe, accent.accent)
+                scenario.onActivity {
+                    assertCaretCoverage(native, rebound)
+                    assertArrayEquals(native.hidden, rebound.hidden)
+                    assertSame(cursor, stock.textCursorDrawable)
+                }
+            }
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun nativeMarkdownCaretBlinkFollowsStockInCommittedWindowFrames() {
+        awaitCaretGrainShader()
+        val palette = caretPalette().copy(surfacePreset = NativeGrainPreset(0f, 1f))
+        launchReaderTestActivity().use { scenario ->
+            lateinit var editor: MarkdownHistoryTextField
+            lateinit var stock: NativeTextField
+            scenario.onActivity { activity ->
+                editor = MarkdownHistoryTextField(activity, palette, caretStyle())
+                stock = NativeTextField(editor.context, palette, caretStyle())
+                mountCaret(activity, stock)
+            }
+            val stockBlinked = observeCommittedCaretBlink(scenario, stock)
+            scenario.onActivity { activity -> mountCaret(activity, editor) }
+            val markdownBlinked = observeCommittedCaretBlink(scenario, editor)
+            val environment = "API ${Build.VERSION.SDK_INT}, " +
+                "animators enabled=${ValueAnimator.areAnimatorsEnabled()}, Markdown phases=$markdownBlinked"
+            assumeTrue("Autonomous blink comparison unverified. The stock control did not demonstrate phases ($environment)",
+                stockBlinked)
+            assertTrue("The Markdown caret must blink when the matched stock caret blinks", markdownBlinked)
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 28, maxSdkVersion = 28)
+    @Test fun markdownCaretKeepsApi28ConstructionThemeInkAcrossPaletteBinds() {
+        val flat = caretPalette()
+        launchReaderTestActivity().use { scenario ->
+            lateinit var editor: MarkdownHistoryTextField
+            lateinit var stock: NativeTextField
+            lateinit var stockPixels: CaretPixels
+            scenario.onActivity { activity ->
+                editor = MarkdownHistoryTextField(activity, flat, caretStyle())
+                stock = NativeTextField(editor.context, flat, caretStyle())
+                mountCaret(activity, stock)
+            }
+            assertTrue("The API 28 stock control must be focused", awaitCaretFocus(scenario, stock))
+            scenario.onActivity { activity ->
+                stockPixels = controlledCaretPixels(stock)
+                assertTrue("The API 28 stock cursor must be visibly drawn", stockPixels.caretIndices().isNotEmpty())
+                mountCaret(activity, editor)
+            }
+            assertTrue("The API 28 Markdown field must be focused", awaitCaretFocus(scenario, editor))
+            scenario.onActivity {
+                val attributes = editor.context.obtainStyledAttributes(
+                    null, intArrayOf(android.R.attr.textCursorDrawable), android.R.attr.editTextStyle, 0,
+                )
+                try {
+                    assertNotEquals("API 28 uses the construction theme cursor", 0, attributes.getResourceId(0, 0))
+                } finally {
+                    attributes.recycle()
+                }
+                val native = controlledCaretPixels(editor)
+                assertArrayEquals(stockPixels.visible, native.visible)
+                assertArrayEquals(stockPixels.hidden, native.hidden)
+                val grain = flat.copy(surfacePreset = NativeGrainPreset(0f, 1f))
+                editor.isCursorVisible = false
+                for (palette in listOf(grain, grain.copy(accent = 0xff245ac4.toInt()), flat)) {
+                    editor.applyPalette(palette)
+                    assertFalse(editor.isCursorVisible)
+                    val rebound = controlledCaretPixels(editor)
+                    assertArrayEquals(native.visible, rebound.visible)
+                    assertArrayEquals(native.hidden, rebound.hidden)
+                }
+            }
+        }
+    }
+
+    private fun caretPalette() = ControlPalette(Color.WHITE, Color.WHITE, Color.BLACK, Color.DKGRAY,
+        Color.GRAY, Color.WHITE, Color.LTGRAY, Color.GRAY)
+
+    private fun caretStyle() = NativeTextFieldStyle(radiusDp = 0f, outlined = false)
+
+    private fun mountCaret(activity: ReaderTestActivity, editor: NativeTextField) {
+        val multiline = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        if (editor.inputType != multiline) {
+            editor.setSingleLine(false)
+            editor.inputType = multiline
+        }
+        editor.gravity = Gravity.TOP or Gravity.START
+        editor.setHorizontallyScrolling(false)
+        editor.showSoftInputOnFocus = false
+        editor.isHorizontalScrollBarEnabled = false
+        editor.isVerticalScrollBarEnabled = false
+        if (editor.text?.toString() != CARET_SOURCE) editor.setText(CARET_SOURCE)
+        editor.setSelection(CARET_SOURCE.length)
+        activity.setContentView(FrameLayout(activity).apply {
+            setBackgroundColor(Color.WHITE)
+            addView(editor, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        })
+        editor.requestFocus()
+    }
+
+    private fun caretWindowReady(editor: NativeTextField): Boolean =
+        editor.isAttachedToWindow && editor.isShown && editor.isLaidOut && !editor.isLayoutRequested &&
+            editor.width > 0 && editor.height > 0 && editor.layout != null && editor.isFocused && editor.hasWindowFocus()
+
+    private fun awaitCaretFocus(
+        scenario: ActivityScenario<ReaderTestActivity>,
+        editor: NativeTextField,
+        readyForInput: () -> Boolean = { true },
+    ): Boolean {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        do {
+            var ready = false
+            scenario.onActivity { ready = caretWindowReady(editor) && readyForInput() }
+            if (ready) return true
+            SystemClock.sleep(16)
+        } while (SystemClock.uptimeMillis() < deadline)
+        return false
+    }
+
+    private fun awaitCaretGrainShader() {
+        NoiseTexture.prepare()
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (NoiseTexture.shader(NoiseDrawable.SEED_BACKGROUND) == null && SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(16)
+        }
+        assertNotNull("Shared foreground shader must be ready", NoiseTexture.shader(NoiseDrawable.SEED_BACKGROUND))
+    }
+
+    private data class CaretPixels(val hidden: IntArray, val visible: IntArray) {
+        fun caretIndices(): List<Int> = visible.indices.filter {
+            Color.alpha(hidden[it]) == 0 && Color.alpha(visible[it]) > 0
+        }
+    }
+
+    private fun controlledCaretPixels(editor: NativeTextField): CaretPixels {
+        val wasVisible = editor.isCursorVisible
+        return try {
+            editor.isCursorVisible = false
+            val hidden = drawEditorPixels(editor)
+            editor.isCursorVisible = true
+            CaretPixels(hidden, drawEditorPixels(editor))
+        } finally {
+            editor.isCursorVisible = wasVisible
+        }
+    }
+
+    private fun drawEditorPixels(editor: NativeTextField): IntArray {
+        val bitmap = Bitmap.createBitmap(editor.width, editor.height, Bitmap.Config.ARGB_8888)
+        return try {
+            editor.draw(Canvas(bitmap))
+            IntArray(bitmap.width * bitmap.height).also {
+                bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun assertCaretCoverage(flat: CaretPixels, rebound: CaretPixels) {
+        assertEquals("Caret silhouette", flat.caretIndices(), rebound.caretIndices())
+        assertTrue("Caret alpha must remain within one raster rounding step",
+            flat.visible.indices.all { abs(Color.alpha(flat.visible[it]) - Color.alpha(rebound.visible[it])) <= 1 })
+    }
+
+    private fun awaitCaretAccent(
+        scenario: ActivityScenario<ReaderTestActivity>,
+        editor: NativeTextField,
+        probe: Int,
+        accent: Int,
+    ): CaretPixels {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        do {
+            var match: CaretPixels? = null
+            scenario.onActivity {
+                assertTrue(caretWindowReady(editor))
+                assertFalse(editor.isCursorVisible)
+                val pixels = controlledCaretPixels(editor)
+                if (matchesAccent(pixels.visible[probe], accent)) match = pixels
+            }
+            match?.let { return it }
+            SystemClock.sleep(16)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("The retained native caret did not reach the rebound accent")
+    }
+
+    private fun matchesAccent(pixel: Int, accent: Int): Boolean =
+        Color.alpha(pixel) >= 128 && abs(Color.red(pixel) - Color.red(accent)) <= 2 &&
+            abs(Color.green(pixel) - Color.green(accent)) <= 2 && abs(Color.blue(pixel) - Color.blue(accent)) <= 2
+
+    private fun observeCommittedCaretBlink(scenario: ActivityScenario<ReaderTestActivity>, editor: NativeTextField): Boolean {
+        assumeTrue("Unqualified blink observation: the field never acquired stable window focus", awaitCaretFocus(scenario, editor))
+        var crop: Rect? = null
+        lateinit var observer: ViewTreeObserver
+        var focusChanged = false
+        val windowFocus = ViewTreeObserver.OnWindowFocusChangeListener { if (!it) focusChanged = true }
+        val fieldFocus = ViewTreeObserver.OnGlobalFocusChangeListener { _, next -> if (next !== editor) focusChanged = true }
+        scenario.onActivity {
+            val baseline = controlledCaretPixels(editor)
+            val offset = baseline.caretIndices().maxByOrNull { Color.alpha(baseline.visible[it]) }
+                ?: return@onActivity
+            val location = IntArray(2).also(editor::getLocationInWindow)
+            val x = offset % editor.width
+            val y = offset / editor.width
+            crop = Rect(maxOf(0, x - 1) + location[0], y + location[1],
+                minOf(editor.width, x + 2) + location[0], y + 1 + location[1])
+            observer = editor.viewTreeObserver
+            observer.addOnWindowFocusChangeListener(windowFocus)
+            observer.addOnGlobalFocusChangeListener(fieldFocus)
+        }
+        assumeTrue("Unqualified blink observation: no positioned caret probe", crop != null)
+        val region = requireNotNull(crop)
+        try {
+            // Qualify one initial frame before sampling. All subsequent captures are passive.
+            try {
+                copyOwnedCommittedReaderWindow(scenario, editor, "initial caret frame", { it }) {
+                    Rect(region)
+                }.recycle()
+            } catch (_: TimeoutException) {
+                assumeTrue("Unqualified blink observation: no stable initial committed frame", false)
+            }
+            val deadline = SystemClock.uptimeMillis() + 4_000
+            var sawVisible = false
+            var sawHiddenAfterVisible = false
+            var blinked = false
+            do {
+                val result = CompletableFuture<Boolean?>()
+                var focused = false
+                scenario.onActivity { activity ->
+                    focused = !focusChanged && caretWindowReady(editor) && editor.isCursorVisible
+                    if (!focused) return@onActivity
+                    val bitmap = Bitmap.createBitmap(region.width(), region.height(), Bitmap.Config.ARGB_8888)
+                    try {
+                        PixelCopy.request(activity.window, region, bitmap, { status ->
+                            try {
+                                val present = if (status == PixelCopy.SUCCESS) {
+                                    (0 until bitmap.width).any { x -> bitmap.getPixel(x, 0) != Color.WHITE }
+                                } else null
+                                result.complete(present)
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }, Handler(Looper.getMainLooper()))
+                    } catch (failure: RuntimeException) {
+                        bitmap.recycle()
+                        throw failure
+                    }
+                }
+                assumeTrue("Unqualified blink observation: window or field focus changed", focused)
+                val present = try { result.get(1, TimeUnit.SECONDS) } catch (_: TimeoutException) { null }
+                assumeTrue("Unqualified blink observation: PixelCopy produced no committed caret sample", present != null)
+                if (present == true) {
+                    blinked = sawHiddenAfterVisible
+                    sawVisible = true
+                } else if (sawVisible) {
+                    sawHiddenAfterVisible = true
+                }
+                if (!blinked) SystemClock.sleep(32)
+            } while (!blinked && SystemClock.uptimeMillis() < deadline)
+            var stable = false
+            scenario.onActivity { stable = !focusChanged && caretWindowReady(editor) && editor.isCursorVisible }
+            assumeTrue("Unqualified blink observation: window or field focus changed", stable)
+            return blinked
+        } finally {
+            scenario.onActivity {
+                if (observer.isAlive) {
+                    observer.removeOnWindowFocusChangeListener(windowFocus)
+                    observer.removeOnGlobalFocusChangeListener(fieldFocus)
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val CARET_SOURCE = "Markdown\n"
+    }
+
     private fun layoutForReveal(field: NativeTextField, offset: Int, horizontal: Boolean = false, shorten: Boolean = false) {
         field.gravity = Gravity.TOP or Gravity.START
         field.setHorizontallyScrolling(horizontal)
@@ -515,16 +1029,20 @@ class MarkdownHistoryTextFieldTest {
 
     private fun onMain(block: () -> Unit) = instrumentation.runOnMainSync { block() }
 
-    private class Fixture(night: Boolean = false) {
+    private class Fixture(
+        night: Boolean = false,
+        windowContext: Context? = null,
+        private val palette: ControlPalette = ControlPalette(Color.BLACK, Color.DKGRAY, Color.WHITE, Color.LTGRAY,
+            Color.CYAN, Color.BLACK, Color.BLUE, Color.GRAY),
+        style: NativeTextFieldStyle = NativeTextFieldStyle(),
+    ) {
         private val app = InstrumentationRegistry.getInstrumentation().targetContext
         private val configuration = Configuration(app.resources.configuration).apply {
             uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
                 if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
         }
-        private val context = ContextThemeWrapper(app.createConfigurationContext(configuration), R.style.Theme_AllDoc)
-        private val palette = ControlPalette(Color.BLACK, Color.DKGRAY, Color.WHITE, Color.LTGRAY,
-            Color.CYAN, Color.BLACK, Color.BLUE, Color.GRAY)
-        val field = CountingField(context, palette).apply {
+        private val context = ContextThemeWrapper(windowContext ?: app.createConfigurationContext(configuration), R.style.Theme_AllDoc)
+        val field = CountingField(context, palette, style).apply {
             setSingleLine(false)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
@@ -603,12 +1121,14 @@ class MarkdownHistoryTextFieldTest {
         }
     }
 
-    private class CountingField(context: android.content.Context, palette: ControlPalette) :
-        MarkdownHistoryTextField(context, palette, NativeTextFieldStyle()) {
+    private class CountingField(context: Context, palette: ControlPalette, style: NativeTextFieldStyle) :
+        MarkdownHistoryTextField(context, palette, style) {
         private var initialized = false
         var endCalls = 0
         var batchEndSignals = 0
         var returnedConnections = 0
+        var latestReturnedConnection: InputConnection? = null
+            private set
         var detachReturned = false
         var endFailure: Throwable? = null
         val endedBuffers = mutableListOf<Editable?>()
@@ -628,8 +1148,13 @@ class MarkdownHistoryTextFieldTest {
             if (initialized) batchEndSignals++
         }
 
-        override fun onCreateInputConnection(outAttrs: EditorInfo): android.view.inputmethod.InputConnection? =
-            super.onCreateInputConnection(outAttrs).also { if (initialized && it != null) returnedConnections++ }
+        override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? =
+            super.onCreateInputConnection(outAttrs).also {
+                if (initialized && it != null) {
+                    latestReturnedConnection = it
+                    returnedConnections++
+                }
+            }
 
         fun dispatchDetachForFixture() {
             super.onDetachedFromWindow()

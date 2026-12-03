@@ -1062,7 +1062,6 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         if (tapRevealed) callbacks.restoreAfterDoubleTap(value.identity)
         tapRevealed = false
         if (state?.identity != value.identity || state?.active != true || !callbacks.allowed(value.identity)) return false
-        selection?.clear()
         val target = if (pose.zoom > 1.5f) 1f else 2f
         animateZoom(x, y, target)
         return true

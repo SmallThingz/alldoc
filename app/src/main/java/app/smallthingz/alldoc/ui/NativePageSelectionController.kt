@@ -192,6 +192,11 @@ internal class NativePageSelectionController(
         }
     }
 
+    private fun NativeReaderPageSelection.fixedBoundary(atStart: Boolean): PointF {
+        val tip = if (atStart) start else end
+        return if (queried) PointF(tip.x, if (atStart) startQueryY else endQueryY) else tip
+    }
+
     fun beginHandle(handle: NativeReaderSelectionHandle, point: PointF, distanceScale: PointF): Boolean {
         if (!valid()) return false
         val endpointPage = if (handle == NativeReaderSelectionHandle.Start) pageRanges.keys.firstOrNull() else pageRanges.keys.lastOrNull()
@@ -201,10 +206,11 @@ internal class NativePageSelectionController(
         fixedPage = (if (handle == NativeReaderSelectionHandle.Start) pageRanges.keys.lastOrNull() else pageRanges.keys.firstOrNull()) ?: selected.page
         val fixedRange = rangeOn(fixedPage) ?: return false
         originalWord = fixedRange
-        fixedPoint = if (handle == NativeReaderSelectionHandle.Start) fixedRange.end else fixedRange.start
+        val fixedAtStart = handle == NativeReaderSelectionHandle.End
+        fixedPoint = fixedRange.fixedBoundary(fixedAtStart)
         cancelQuery()
         retirePending()
-        val fixed = if (handle == NativeReaderSelectionHandle.Start) selected.end else selected.start
+        val fixed = selected.fixedBoundary(fixedAtStart)
         val current = NativeReaderSelectionDrag(selected.page, copy(fixed), handle, selected.queried,
             initialSelection = selected, initialPoint = copy(point), distanceScale = copy(distanceScale))
         drag = current
@@ -238,7 +244,7 @@ internal class NativePageSelectionController(
         val original = dragRanges[anchorPage] ?: originalWord ?: rangeOn(anchorPage)
         val fixedAtStart = if (current.isHandleDrag) current.moving == NativeReaderSelectionHandle.End else forward
         val anchor = if (current.isHandleDrag) fixedPoint else
-            (if (fixedAtStart) original?.start else original?.end) ?: current.anchor
+            original?.fixedBoundary(fixedAtStart) ?: current.anchor
         val anchorOffset = if (fixedAtStart) original?.startOffset else original?.endOffset
         val tip = if (page == current.page) current.movingEndpoint(point) else point
         val endpoint = PointF(tip.x.coerceIn(0f, 1f), tip.y.coerceIn(0f, 1f))

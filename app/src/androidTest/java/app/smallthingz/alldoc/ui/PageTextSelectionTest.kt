@@ -121,6 +121,90 @@ class PageTextSelectionTest {
         }
     }
 
+    @Test fun doubleTapZoomRetainsSelectionUntilASeparateConfirmedSingleTap() {
+        val word = TextBox(5, 10, .40f, .30f, .55f, .42f)
+        val text = PageText("skip Title tail", listOf(TextBox(0, 4, .12f, .30f, .27f, .42f),
+            word, TextBox(11, 15, .58f, .30f, .72f, .42f)))
+        Fixture(782L, 320, text = mapOf(0 to text)).use { fixture ->
+            val pages = fixture.pages
+            lateinit var originalDecor: View
+            fixture.ui { originalDecor = it.window.decorView }
+            fun checkCopy() = fixture.ui { activity ->
+                check(pages.hasActiveSelection(782L))
+                nativeTestCopyCrossElement(pages, "Title", onRestored = {}) {
+                    activity.verifyTestDisplay()
+                    check(pages.context === activity && !activity.isFinishing && !activity.isDestroyed &&
+                        activity.lifecycle.currentState == Lifecycle.State.RESUMED)
+                    check(activity.window.decorView === originalDecor && pages.rootView === originalDecor &&
+                        pages.isAttachedToWindow && originalDecor.hasWindowFocus())
+                }
+            }
+            fun artwork(): PointF {
+                var toolbar: RectF? = null
+                fixture.ui { activity ->
+                    toolbar = nativeTestViews(activity.window.decorView)
+                        .firstOrNull { it.isShown && it.accessibilityPaneTitle?.toString() == "Text selection actions" }
+                        ?.let(::nativeTestBounds)
+                }
+                val grips = listOf(fixture.handle(0, true), fixture.handle(0, false))
+                return listOf(.62f to .68f, .62f to .18f, .24f to .68f, .24f to .18f)
+                    .map { (x, y) -> fixture.point(0, x, y) }.first { point ->
+                        fixture.contains(point) && toolbar?.contains(point.x, point.y) != true &&
+                            grips.all { hypot(it.x - point.x, it.y - point.y) > 48f * fixture.density }
+                    }
+            }
+            fun tap(point: PointF) {
+                fixture.touch.send(MotionEvent.ACTION_DOWN, point)
+                fixture.touch.send(MotionEvent.ACTION_UP, point)
+            }
+
+            fixture.ui { assertEquals(1f, requireNotNull(fixture.pages.displayedPagePose(0)).zoom, 0f) }
+            fixture.touch.longPress(fixture.point(0, .47f, .36f))
+            fixture.await("The released word must offer Copy") { fixture.selected(0) && fixture.hasAction("Copy selected text") }
+            fixture.frames()
+            // Node bounds center on the platform grip artwork, whose hotspot is at the caret.
+            val grips = listOf(true to word.left, false to word.right).map { (start, x) ->
+                Triple(start, fixture.point(0, x, word.bottom), fixture.handle(0, start))
+            }
+            checkCopy()
+
+            val pivot = artwork()
+            val gestures = fixture.gestureEnds.get()
+            tap(pivot)
+            SystemClock.sleep(80)
+            tap(pivot)
+            fixture.await("Double-tapping the page must settle at displayed 2× zoom") {
+                var settled = false
+                fixture.ui { settled = !fixture.zoomActive && !fixture.pages.isLayoutRequested &&
+                    fixture.pages.displayedPagePose(0)?.zoom == 2f && fixture.gestureEnds.get() > gestures }
+                settled
+            }
+            fixture.frames()
+            for ((start, oldTip, oldGrip) in grips) {
+                val tip = fixture.point(0, if (start) word.left else word.right, word.bottom)
+                val dx = tip.x - oldTip.x
+                val dy = tip.y - oldTip.y
+                assertTrue("Zoom must move the measured endpoint", hypot(dx, dy) > 2f)
+                assertTrue("Grip must follow the same source endpoint at displayed 2×",
+                    fixture.handleNear(0, start, oldGrip.plus(dx, dy)))
+            }
+            checkCopy()
+
+            SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong() + 50)
+            val taps = fixture.taps.get()
+            tap(artwork())
+            fixture.await("A confirmed single tap dismisses the retained range") {
+                !fixture.selected(0) && !fixture.hasAction("Copy selected text")
+            }
+            fixture.ui {
+                val page = requireNotNull(fixture.pages.layoutManager?.findViewByPosition(0))
+                assertNull(nativeTestSelectionHandleProvider(page))
+                assertEquals(2f, requireNotNull(fixture.pages.displayedPagePose(0)).zoom, 0f)
+            }
+            assertEquals("Dismissing a selection consumes the single tap", taps, fixture.taps.get())
+        }
+    }
+
     @Test fun stationaryBottomWordRevealsItsRealGripsOnlyOnRelease() {
         for (finish in listOf(MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP)) {
             Fixture(778L, 1600).use { fixture ->

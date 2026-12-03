@@ -582,6 +582,164 @@ class NativePageSelectionControllerTest {
         }
     }
 
+    private fun touchingLineContext(prior: TextBox = TextBox(0, 5, .1f, .03f, .4f, .09f), bodyTop: Float = .3f): PageSelectionContext {
+        val bodyBottom = bodyTop + .1f
+        val words = listOf(prior,
+            TextBox(6, 11, .1f, .1f, .4f, .3f),
+            TextBox(12, 16, .1f, bodyTop, .26f, bodyBottom),
+            TextBox(17, 21, .3f, bodyTop, .46f, bodyBottom))
+        val glyphs = words.flatMap { word ->
+            val step = (word.right - word.left) / (word.end - word.start)
+            (word.start until word.end).map { index ->
+                word.copy(start = index, end = index + 1, left = word.left + (index - word.start) * step,
+                    right = word.left + (index - word.start + 1) * step)
+            }
+        }
+        val page = PageText("Prior\nTitle\nBody tail", words, glyphs = glyphs)
+        return requireNotNull(PageSelectionContext.fromPage(page, 612f, 792f))
+    }
+
+    @Test fun queriedFixedBoundariesSurviveAnEmptyPageAndRegrabInBothDirections() = checkedMain {
+        val origin = touchingLineContext()
+        val press = PointF(.25f, .2f)
+        val title = requireNotNull(origin.selection(press.x, press.y, press.x, press.y))
+        val painted = requireNotNull(origin.selection(title.start.x, title.start.y, 1f, 1f))
+        assertEquals(12, painted.start.index)
+        assertEquals("Body tail", painted.text)
+        val fixedStart = PointF(.1f, .2f)
+        assertEquals(6, requireNotNull(origin.selection(fixedStart.x, fixedStart.y, 1f, 1f)).start.index)
+
+        // The next RTL line touches the painted end of bet. Its center is nearer at the seam.
+        val glyphs = listOf(TextBox(0, 1, .625f, .125f, .75f, .375f),
+            TextBox(1, 2, .5f, .125f, .625f, .375f), TextBox(3, 4, .5f, .375f, .5625f, .4375f),
+            TextBox(4, 5, .4375f, .375f, .5f, .4375f))
+        val rtl = requireNotNull(PageSelectionContext.fromPage(PageText("אב גד", glyphs, glyphs = glyphs), 612f, 792f))
+        val rtlStart = PointF(.75f, .25f)
+        val pointer = PointF(.51f, .25f)
+        val scale = PointF(1f, 1.3f)
+        val requests = mutableListOf<Triple<Int, PointF, PointF>>()
+        val middle = Triple(1, PointF(), PointF(1f, 1f))
+        val reads = mutableListOf<Pair<Int, Int>>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val control = NativePageSelectionController(scope, 42, { it == 42L }, { null }, { _, _ -> }, { _, page, start, end ->
+            requests += Triple(page, start, end)
+            when (page) {
+                0 -> origin.selection(start.x, start.y, end.x, end.y)
+                1 -> null
+                2 -> {
+                    // A backend logical page-start sentinel denotes the leading edge, on the right here.
+                    val first = if (start == PointF()) rtlStart else start
+                    rtl.selection(first.x, first.y, end.x, end.y)
+                }
+                else -> error("Unexpected page $page")
+            }
+        }, {}, {}, readPage = { _, page ->
+            reads += page to requests.size
+            PageText("", emptyList(), scope = PageTextScope.WHOLE_PAGE)
+        })
+        try {
+            for (regrab in listOf(false, true)) {
+                assertTrue(control.beginWord(0, press, PointF(), scale))
+                val word = requireNotNull(control.selection)
+                assertEquals("Title", word.text)
+                assertEquals(PointF(.1f, .3f), word.start)
+                if (regrab) {
+                    control.endStationaryWord()
+                    assertTrue(control.beginHandle(NativeReaderSelectionHandle.End, word.end, scale))
+                }
+                requests.clear()
+                reads.clear()
+                var side: NativeReaderSelectionHandle? = null
+                control.moveTo(2, pointer, scale, release = true) { side = it }
+                assertEquals(listOf(Triple(0, fixedStart, PointF(1f, 1f)), middle, Triple(2, PointF(), pointer)), requests)
+                assertEquals("Read page 1 after its query miss", listOf(1 to 2), reads)
+                assertEquals(NativeReaderSelectionHandle.End, side)
+                assertEquals("Title\nBody tail\nאב", control.copyText)
+                val first = requireNotNull(control.rangeOn(0))
+                assertEquals(6, first.startOffset)
+                assertEquals(word.start, first.start)
+                assertNull(control.rangeOn(1))
+                assertTrue(control.showsHandle(0, true))
+                assertFalse(control.showsHandle(0, false))
+                assertFalse(control.showsHandle(2, true))
+                assertTrue(control.showsHandle(2, false))
+                val last = requireNotNull(control.rangeOn(2))
+                assertEquals("אב", last.text)
+                assertEquals(2, last.endOffset)
+                assertTrue(last.startRtl && last.endRtl)
+                assertEquals(.75f, last.start.x, 0f)
+                assertEquals(PointF(.5f, .375f), last.end)
+                assertEquals(.25f, last.endQueryY, 0f)
+            }
+            val start = requireNotNull(control.rangeOn(0)).start
+            assertTrue(control.beginHandle(NativeReaderSelectionHandle.Start, start, scale))
+            control.moveTo(0, PointF(.101f, .35f), scale, release = true)
+            assertEquals(Triple(2, PointF(), PointF(.5f, .25f)), requests.last())
+            assertEquals("Body tail\nאב", control.copyText)
+
+            // Same-page grip moves use the drag anchor instead of the cross-page fixed point.
+            assertTrue(control.beginWord(0, press, PointF(), scale))
+            control.endStationaryWord()
+            val word = requireNotNull(control.selection)
+            assertTrue(control.beginHandle(NativeReaderSelectionHandle.Start, word.start, scale))
+            control.moveTo(0, PointF(.101f, .06f), scale, release = true)
+            assertEquals(PointF(word.end.x, .2f), requests.last().third)
+            assertEquals("Prior\nTitle", control.copyText)
+        } finally { control.close(); scope.cancel() }
+    }
+
+    @Test fun queriedMiddleMissRequiresCompleteBlankMetadataFromTheCurrentOwner() = checkedMain {
+        val origin = touchingLineContext()
+        val blank = PageText("", emptyList(), scope = PageTextScope.WHOLE_PAGE)
+        val scale = PointF(1f, 1.3f)
+        val press = PointF(.25f, .2f)
+        val requests = mutableListOf<Int>()
+        val reads = mutableListOf<Int>()
+        val delayed = CompletableDeferred<PageText>()
+        var metadata: PageText? = blank
+        var returnedAfterCancellation = false
+        var released = false
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val control = NativePageSelectionController(scope, 42, { it == 42L }, { null }, { _, _ -> }, { _, page, start, end ->
+            requests += page
+            if (page == 0) origin.selection(start.x, start.y, end.x, end.y) else null
+        }, {}, {}, readPage = { _, page ->
+            reads += page
+            metadata ?: withContext(NonCancellable) { delayed.await() }.also { returnedAfterCancellation = true }
+        })
+        try {
+            fun extend() {
+                requests.clear()
+                reads.clear()
+                assertTrue(control.beginWord(0, press, PointF(), scale))
+                control.moveTo(2, PointF(.51f, .25f), scale, release = true) { released = true }
+                assertEquals(listOf(0, 0, 1), requests)
+                assertEquals(listOf(1), reads)
+            }
+            for (unconfirmed in listOf(blank.copy(complete = false), blank.copy(text = "unmeasured"))) {
+                metadata = unconfirmed
+                extend()
+                assertEquals("Title", control.copyText)
+                assertNull(control.rangeOn(1))
+                assertNull(control.rangeOn(2))
+                assertFalse(released)
+            }
+            metadata = null
+            extend()
+            assertNull(control.copyText)
+            assertTrue(control.beginWord(0, PointF(.12f, .06f), PointF(), scale))
+            control.endStationaryWord()
+            assertEquals("Prior", control.copyText)
+            delayed.complete(blank)
+            assertTrue(returnedAfterCancellation)
+            assertEquals(listOf(0, 0, 1, 0), requests)
+            assertEquals("Prior", control.copyText)
+            assertNull(control.rangeOn(1))
+            assertNull(control.rangeOn(2))
+            assertFalse(released)
+        } finally { control.close(); delayed.complete(blank); scope.cancel() }
+    }
+
     @Test fun queriedWordDragKeepsTheHeldWordAcrossTouchingLineBands() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val firstWordReady = CompletableDeferred<Unit>()
@@ -589,30 +747,14 @@ class NativePageSelectionControllerTest {
         val bodyEnd = PointF(.259f, .35f)
         val priorStart = PointF(.101f, .06f)
         val scale = PointF(1f, 1.3f)
-        fun context(prior: TextBox, bodyTop: Float): PageSelectionContext {
-            val bodyBottom = bodyTop + .1f
-            val words = listOf(prior,
-                TextBox(6, 11, .1f, .1f, .4f, .3f),
-                TextBox(12, 16, .1f, bodyTop, .26f, bodyBottom),
-                TextBox(17, 21, .3f, bodyTop, .46f, bodyBottom))
-            val glyphs = words.flatMap { word ->
-                val step = (word.right - word.left) / (word.end - word.start)
-                (word.start until word.end).map { index ->
-                    word.copy(start = index, end = index + 1, left = word.left + (index - word.start) * step,
-                        right = word.left + (index - word.start + 1) * step)
-                }
-            }
-            val page = PageText("Prior\nTitle\nBody tail", words, glyphs = glyphs)
-            return requireNotNull(PageSelectionContext.fromPage(page, 612f, 792f))
-        }
-        var measured = context(TextBox(0, 5, .1f, .03f, .4f, .09f), .3f)
-        val overlap = context(TextBox(0, 5, .1f, .15f, .175f, .25f), .31f)
+        var measured = touchingLineContext()
+        val overlap = touchingLineContext(TextBox(0, 5, .1f, .15f, .175f, .25f), .31f)
         val overlapEnd = PointF(.259f, .36f)
         val edgeRange = requireNotNull(overlap.selection(.1f, .3f, overlapEnd.x, overlapEnd.y))
         val centerRange = requireNotNull(overlap.selection(.1f, .2f, overlapEnd.x, overlapEnd.y))
         assertEquals(6, edgeRange.start.index)
         assertEquals(0, centerRange.start.index)
-        val noSafeAlternative = context(TextBox(0, 5, .1f, .1f, .175f, .3f), .31f)
+        val noSafeAlternative = touchingLineContext(TextBox(0, 5, .1f, .1f, .175f, .3f), .31f)
         val obscuredWord = requireNotNull(noSafeAlternative.selection(press.x, press.y, press.x, press.y))
         assertEquals("Title", obscuredWord.text)
         assertEquals("An interior that resolves to a different word must be rejected",

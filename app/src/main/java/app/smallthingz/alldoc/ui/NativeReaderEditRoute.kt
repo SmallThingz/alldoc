@@ -510,7 +510,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
         val canSave = canAct && !state.readOnly && !state.preparingCopy && state.pendingCopy == null && !state.writingCopy && !leaving && !needsReview &&
             !state.copyReceiptPending && state.returnedPicker == null && !state.retiringReturnedPicker
         saveButton.bindReaderAction(palette, enabled = canSave, primary = true, container = palette.selection,
-            ink = if (canSave) palette.accent else palette.muted)
+            ink = if (canSave) colors.colorScheme.onPrimaryContainer else palette.muted)
         val busy = state.recoveryChecking || state.loading || state.previewLoading || state.checkpointing || state.preparingCopy || state.writingCopy || state.retiringReturnedPicker || externalResult != null && leaving
         progressSlot.show(progress.takeIf { allowed() && busy })
         if (draft != null && (boundDraft != draft.id || boundAdmission != state.editorAdmission)) {

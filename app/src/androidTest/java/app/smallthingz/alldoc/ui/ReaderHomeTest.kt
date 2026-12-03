@@ -323,6 +323,10 @@ class ReaderHomeTest {
             DocumentMetadata("Return %02d.md".format(id), "text/markdown", 128), DocumentState(), id.toLong()) }
         val library = (1L..30L).map { id -> LibraryDocument(id, null, "Anchor %02d.pdf".format(id),
             "application/pdf", 1024, "content://recent-return/$id", 1, 1) }
+        // Card accessibility merges the full filename and document kind; covers omit the suffix visually.
+        val recentLabel = "${documents[3].title}, Markdown document"
+        val promotedLabel = "$recentLabel, Page 8 of 12"
+        val libraryLabel = "${library.first().title}, PDF document"
         val opened = AtomicReference<String?>()
         withHomeActivity { scenario ->
             lateinit var home: NativeReaderHome
@@ -396,8 +400,8 @@ class ReaderHomeTest {
                 }
                 ready
             }
-            awaitHome { firstFullyVisible(documents.first().title) && count(documents[3].title) > 0 }
-            clickLabel(documents[3].title)
+            awaitHome { firstFullyVisible(documents.first().title) && count(recentLabel) == 1 }
+            clickLabel(recentLabel)
             try { awaitHome { opened.get() == documents[3].hash && !state.active } }
             catch (failure: AssertionError) {
                 var detail = ""
@@ -412,7 +416,7 @@ class ReaderHomeTest {
                 recent = listOf(documents[3]) + documents.filterNot { it == documents[3] }); home.render(state) }
             scenario.onActivity { state = state.copy(active = true); home.render(state) }
             awaitHome { firstFullyVisible(documents[3].title) }
-            assertEquals("The promoted current document is represented once", 1, count(documents[3].title))
+            assertEquals("The promoted current document is represented once", 1, count(promotedLabel))
 
             val browsed = scrollAndSettle(false)
             scenario.onActivity { state = state.copy(active = false); home.render(state) }
@@ -433,7 +437,7 @@ class ReaderHomeTest {
             assertEquals("Restoring an existing current document must not jump to the top", browsed, requireNotNull(position(false)), 1f)
 
             clickLabel("Library"); awaitTab(1)
-            awaitHome { position(true) != null && count(library.first().title) > 0 }
+            awaitHome { position(true) != null && count(libraryLabel) == 1 }
             val libraryPosition = scrollAndSettle(true)
             scenario.onActivity { state = state.copy(active = false); home.render(state) }
             scenario.onActivity { state = state.copy(currentTitle = documents[8].title, currentHash = documents[8].hash,
@@ -450,6 +454,9 @@ class ReaderHomeTest {
     @Test fun confirmedMissingCurrentIsHiddenUntilItsSourceRecovers() {
         val current = StoredDocument("d".repeat(64), DocumentMetadata("Deleted.pdf", "application/pdf", 2048), DocumentState(), 2)
         val other = StoredDocument("e".repeat(64), DocumentMetadata("Available.pdf", "application/pdf", 1024), DocumentState(), 1)
+        val currentLabel = "${current.title}, PDF document, Page 2 of 5"
+        val otherLabel = "${other.title}, PDF document"
+        val currentPageState = "Page 2 of 5, Continue reading"
         val reopened = AtomicReference<String?>()
         val resumed = AtomicInteger()
         withHomeActivity { scenario ->
@@ -469,16 +476,36 @@ class ReaderHomeTest {
                     addView(home, android.widget.FrameLayout.LayoutParams((360 * density).toInt(), (360 * density).toInt()))
                 })
             }
-            awaitHome { count(current.title) == 1 && count("2 / 5") == 1 }
+            fun currentPageStateCount(): Int {
+                var matches = 0
+                visit { node ->
+                    if (node.isVisibleToUser && node.className?.toString() == "android.widget.Button" &&
+                        node.contentDescription?.toString() == currentLabel &&
+                        AccessibilityNodeInfoCompat.wrap(node).stateDescription?.toString() == currentPageState) matches++
+                    false
+                }
+                return matches
+            }
+            fun visibleCurrentRows(): Int {
+                var rows = 0
+                scenario.onActivity {
+                    rows = nativeTestViews(home).count {
+                        it.tooltipText?.toString() == current.title && nativeHomeBounds(it) != null
+                    }
+                }
+                return rows
+            }
+            awaitHome { count(currentLabel) == 1 && currentPageStateCount() == 1 }
             scenario.onActivity { state = state.copy(recent = listOf(other), currentAvailable = false); home.render(state) }
-            awaitHome { count(current.title) == 0 && count("2 / 5") == 0 && count(other.title) == 1 }
-            clickLabel(other.title)
+            awaitHome { visibleCurrentRows() == 0 && currentPageStateCount() == 0 && count(otherLabel) == 1 }
+            clickLabel(otherLabel)
             awaitHome { reopened.get() == other.hash }
             assertEquals("The surviving history row must not resume the missing snapshot", 0, resumed.get())
             scenario.onActivity { state = state.copy(recent = listOf(current, other), currentAvailable = true); home.render(state) }
-            awaitHome { count(current.title) == 1 && count(other.title) == 1 && count("2 / 5") == 1 }
-            clickLabel(current.title)
+            awaitHome { count(currentLabel) == 1 && count(otherLabel) == 1 && currentPageStateCount() == 1 }
+            clickLabel(currentLabel)
             awaitHome { resumed.get() == 1 }
+            assertEquals("Resuming the recovered current row must not reopen another document", other.hash, reopened.get())
             scenario.onActivity { home.release() }
         }
     }

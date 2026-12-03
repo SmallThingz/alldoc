@@ -99,7 +99,11 @@ class MarkdownReturnEditsRecoveryTest {
                         assertFalse(undo.isEnabled)
                         assertFalse(redo.isEnabled)
                         field.setSelection(10, 6)
+                        assertEquals("Ordered selection before opening the input connection",
+                            10 to 6, field.selectionStart to field.selectionEnd)
                         val input = requireNotNull(field.onCreateInputConnection(EditorInfo()))
+                        assertEquals("Ordered selection immediately before the IME commit",
+                            10 to 6, field.selectionStart to field.selectionEnd)
                         assertTrue(input.commitText("amber", 1))
                         field.setSelection(11, 6)
                         assertEquals(edited, field.text.toString())
@@ -141,8 +145,8 @@ class MarkdownReturnEditsRecoveryTest {
                         assertTrue(undo.performClick())
                         assertEquals(original, field.text.toString())
                         assertEquals(original, fixture.model.state.value.text)
-                        assertEquals(10, field.selectionStart)
-                        assertEquals(6, field.selectionEnd)
+                        assertEquals("Ordered selection after Undo (model can Redo: ${fixture.model.canRedoEditorHistory})",
+                            10 to 6, field.selectionStart to field.selectionEnd)
                         assertFalse(undo.isEnabled)
                         assertTrue(redo.isEnabled)
                         assertTrue(redo.performClick())

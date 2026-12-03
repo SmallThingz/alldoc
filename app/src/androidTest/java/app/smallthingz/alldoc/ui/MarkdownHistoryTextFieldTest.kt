@@ -733,14 +733,18 @@ class MarkdownHistoryTextFieldTest {
                 stock = NativeTextField(editor.context, palette, caretStyle())
                 mountCaret(activity, stock)
             }
-            val stockBlinked = observeCommittedCaretBlink(scenario, stock)
+            val stockObservation = observeCommittedCaretBlink(scenario, stock)
             scenario.onActivity { activity -> mountCaret(activity, editor) }
-            val markdownBlinked = observeCommittedCaretBlink(scenario, editor)
+            val markdownObservation = observeCommittedCaretBlink(scenario, editor, requireNativeCaret = true)
+            assumeTrue("Unqualified blink comparison: no visible stock caret in committed samples",
+                stockObservation.sawVisible)
+            assertTrue("The Markdown caret must appear in committed samples when the matched stock caret does",
+                markdownObservation.sawVisible)
             val environment = "API ${Build.VERSION.SDK_INT}, " +
-                "animators enabled=${ValueAnimator.areAnimatorsEnabled()}, Markdown phases=$markdownBlinked"
+                "animators enabled=${ValueAnimator.areAnimatorsEnabled()}, Markdown phases=${markdownObservation.blinked}"
             assumeTrue("Autonomous blink comparison unverified. The stock control did not demonstrate phases ($environment)",
-                stockBlinked)
-            assertTrue("The Markdown caret must blink when the matched stock caret blinks", markdownBlinked)
+                stockObservation.blinked)
+            assertTrue("The Markdown caret must blink when the matched stock caret blinks", markdownObservation.blinked)
         }
     }
 
@@ -902,14 +906,30 @@ class MarkdownHistoryTextFieldTest {
         Color.alpha(pixel) >= 128 && abs(Color.red(pixel) - Color.red(accent)) <= 2 &&
             abs(Color.green(pixel) - Color.green(accent)) <= 2 && abs(Color.blue(pixel) - Color.blue(accent)) <= 2
 
-    private fun observeCommittedCaretBlink(scenario: ActivityScenario<ReaderTestActivity>, editor: NativeTextField): Boolean {
+    private data class CaretBlinkObservation(val sawVisible: Boolean, val blinked: Boolean)
+
+    private fun observeCommittedCaretBlink(
+        scenario: ActivityScenario<ReaderTestActivity>,
+        editor: NativeTextField,
+        requireNativeCaret: Boolean = false,
+    ): CaretBlinkObservation {
         assumeTrue("Unqualified blink observation: the field never acquired stable window focus", awaitCaretFocus(scenario, editor))
         var crop: Rect? = null
         lateinit var observer: ViewTreeObserver
         var focusChanged = false
         val windowFocus = ViewTreeObserver.OnWindowFocusChangeListener { if (!it) focusChanged = true }
         val fieldFocus = ViewTreeObserver.OnGlobalFocusChangeListener { _, next -> if (next !== editor) focusChanged = true }
+
+        fun qualifiedWindow(): Boolean {
+            if (focusChanged || !caretWindowReady(editor)) return false
+            assertTrue("The focused field must keep its cursor requested visible", editor.isCursorVisible)
+            return true
+        }
+
+        var readyForProbe = false
         scenario.onActivity {
+            readyForProbe = qualifiedWindow()
+            if (!readyForProbe) return@onActivity
             val baseline = controlledCaretPixels(editor)
             val offset = baseline.caretIndices().maxByOrNull { Color.alpha(baseline.visible[it]) }
                 ?: return@onActivity
@@ -922,7 +942,12 @@ class MarkdownHistoryTextFieldTest {
             observer.addOnWindowFocusChangeListener(windowFocus)
             observer.addOnGlobalFocusChangeListener(fieldFocus)
         }
-        assumeTrue("Unqualified blink observation: no positioned caret probe", crop != null)
+        assumeTrue("Unqualified blink observation: window focus or layout changed before the caret probe", readyForProbe)
+        if (requireNativeCaret) {
+            assertNotNull("The focused Markdown field constructed with grain must draw a positioned native caret", crop)
+        } else {
+            assumeTrue("Unqualified blink observation: no positioned stock caret probe", crop != null)
+        }
         val region = requireNotNull(crop)
         try {
             // Qualify one initial frame before sampling. All subsequent captures are passive.
@@ -941,7 +966,7 @@ class MarkdownHistoryTextFieldTest {
                 val result = CompletableFuture<Boolean?>()
                 var focused = false
                 scenario.onActivity { activity ->
-                    focused = !focusChanged && caretWindowReady(editor) && editor.isCursorVisible
+                    focused = qualifiedWindow()
                     if (!focused) return@onActivity
                     val bitmap = Bitmap.createBitmap(region.width(), region.height(), Bitmap.Config.ARGB_8888)
                     try {
@@ -962,6 +987,8 @@ class MarkdownHistoryTextFieldTest {
                 }
                 assumeTrue("Unqualified blink observation: window or field focus changed", focused)
                 val present = try { result.get(1, TimeUnit.SECONDS) } catch (_: TimeoutException) { null }
+                scenario.onActivity { focused = qualifiedWindow() }
+                assumeTrue("Unqualified blink observation: window or field focus changed during capture", focused)
                 assumeTrue("Unqualified blink observation: PixelCopy produced no committed caret sample", present != null)
                 if (present == true) {
                     blinked = sawHiddenAfterVisible
@@ -972,9 +999,9 @@ class MarkdownHistoryTextFieldTest {
                 if (!blinked) SystemClock.sleep(32)
             } while (!blinked && SystemClock.uptimeMillis() < deadline)
             var stable = false
-            scenario.onActivity { stable = !focusChanged && caretWindowReady(editor) && editor.isCursorVisible }
+            scenario.onActivity { stable = qualifiedWindow() }
             assumeTrue("Unqualified blink observation: window or field focus changed", stable)
-            return blinked
+            return CaretBlinkObservation(sawVisible, blinked)
         } finally {
             scenario.onActivity {
                 if (observer.isAlive) {

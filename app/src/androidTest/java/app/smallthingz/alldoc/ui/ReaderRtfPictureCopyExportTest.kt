@@ -57,7 +57,7 @@ class ReaderRtfPictureCopyExportTest {
         val report = JSONObject().put("schema", 1).put("nonce", nonce).put("status", "incomplete")
             .put("selector", "ReaderRtfPictureCopyExportTest#normalRangeAcrossPictureMatchesTextExport")
             .put("asset", ASSET).put("sourceSha256", SOURCE_SHA).put("sourceBytes", bytes.size)
-            .put("expectedCopy", EXPECTED_RANGE).put("expectedBodyPrefix", EXPECTED_BODY_PREFIX)
+            .put("expectedCopy", EXPECTED_RANGE).put("expectedBodyPrefix", EXPECTED_EXPORT_PREFIX)
             .put("documentFormat", "RTF").put("embeddedFormat", "PNG").put("appearance", "Original")
             .put("zoom", 1).put("exportKind", "TEXT")
         var failure: Throwable? = null
@@ -141,7 +141,7 @@ class ReaderRtfPictureCopyExportTest {
                     val exportedBytes = destination.readBytes()
                     val exported = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                         .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(exportedBytes)).toString()
-                    assertTrue("Independent authored body must survive destination writing", exported.startsWith(EXPECTED_BODY_PREFIX))
+                    assertExactPrefix("TEXT export", EXPECTED_EXPORT_PREFIX, exported)
                     val start = exported.indexOf(EXPECTED_RANGE)
                     assertTrue(start >= 0)
                     assertEquals("The fixture has exactly one such range", start, exported.lastIndexOf(EXPECTED_RANGE))
@@ -274,7 +274,7 @@ class ReaderRtfPictureCopyExportTest {
                 measuredFrame = requireNotNull(frame(activity, source, identity)); p = pages(activity)
                 assertNull(nativeTestAction(p, "Copy selected text"))
                 val text = requireNotNull(model(activity).pageText[0])
-                assertTrue(text.text.startsWith(EXPECTED_BODY_PREFIX))
+                assertExactPrefix("Page text before selection", EXPECTED_PAGE_PREFIX, text.text)
                 val start = text.text.indexOf(EXPECTED_RANGE)
                 assertTrue(start >= 0); assertEquals(start, text.text.lastIndexOf(EXPECTED_RANGE))
                 val boxes = text.selectionBoxes.filter { it.end > start && it.start < start + "Normal".length }
@@ -366,6 +366,13 @@ class ReaderRtfPictureCopyExportTest {
         throw AssertionError("Timed out: $name")
     }
 
+    private fun assertExactPrefix(label: String, expected: String, actual: String) {
+        // Only this hash-pinned fixture is read here; keep mismatch output finite and escaped.
+        assertTrue("$label prefix mismatch: expected=${JSONObject.quote(expected)}; " +
+            "actualPrefix=${JSONObject.quote(actual.take(expected.length + 64))}; actualLength=${actual.length}",
+            actual.startsWith(expected))
+    }
+
     private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
 
     private companion object {
@@ -373,6 +380,10 @@ class ReaderRtfPictureCopyExportTest {
         const val SOURCE_SHA = "69cfe8f4fc84818f39ec258e01a0509f7031b42a6cc8e3fc1232f28146df79eb"
         // Independent authored literals; never derived from selection, clipboard, or export output.
         const val EXPECTED_RANGE = "Normal view scrolls vertically.\n\nPresent"
-        const val EXPECTED_BODY_PREFIX = "AllDoc field guide\nNormal view scrolls vertically.\n\nPresent view shows one page at a time."
+        const val EXPECTED_AUTHORED_BODY_PREFIX = "AllDoc field guide\nNormal view scrolls vertically.\n\nPresent view shows one page at a time."
+        // RTF's semantic section title is generated, not authored fixture text. Both current
+        // styled page text and TEXT export preserve that title (DocumentParserTest's contract).
+        const val EXPECTED_PAGE_PREFIX = "Document\n" + EXPECTED_AUTHORED_BODY_PREFIX
+        const val EXPECTED_EXPORT_PREFIX = "Document\n" + EXPECTED_AUTHORED_BODY_PREFIX
     }
 }

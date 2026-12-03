@@ -371,12 +371,6 @@ internal class NativeReaderPanels(
                 return super.performAccessibilityAction(host, action, args)
             }
         }
-        next.setOnKeyListener { _, key, event ->
-            if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_ESCAPE) {
-                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled && owns(token)) close()
-                true
-            } else false
-        }
         dialogEntry?.close()
         dialogEntry = null
         dialogMotion?.dispose()
@@ -579,6 +573,7 @@ internal class NativeReaderPanels(
             NativeSurfaceStyle(colors().muted, cornerRadiusDp = modals.sheet.handleHeightDp / 2f)).apply {
                 AllDocAppearance.bindSurface(this, colors(), NativeSurfaceStyle(colors().muted, cornerRadiusDp = modals.sheet.handleHeightDp / 2f))
             } else null
+        private var dismissKey: KeyEvent? = null
         private val touchSlop = ViewConfiguration.get(this@NativeReaderPanels.context).scaledTouchSlop
         private val panelWindow = object : FrameLayout(this@NativeReaderPanels.context) {
             private var downX = 0f
@@ -687,6 +682,7 @@ internal class NativeReaderPanels(
         }
 
         fun retireInput() {
+            dismissKey = null
             contentRoot.animate().cancel()
             contentRoot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             appearanceControls?.close()
@@ -709,6 +705,7 @@ internal class NativeReaderPanels(
 
         override fun cancel() { if (owns(token)) close() }
         override fun dismiss() {
+            dismissKey = null
             appearanceControls?.close()
             super.dismiss()
         }
@@ -725,9 +722,32 @@ internal class NativeReaderPanels(
             if (dialog === this) dialogEntry?.finish()
             return super.dispatchGenericMotionEvent(event)
         }
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+            super.onWindowFocusChanged(hasFocus)
+            if (!hasFocus) dismissKey = null
+        }
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-            if (event.keyCode != KeyEvent.KEYCODE_BACK && event.keyCode != KeyEvent.KEYCODE_ESCAPE && dialog === this)
-                dialogEntry?.finish()
+            if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                if (!owns(token) || dialog !== this || !isShowing) {
+                    dismissKey = null
+                    return true
+                }
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                        dismissKey = if (event.isCanceled) null else KeyEvent(event)
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        val held = dismissKey
+                        dismissKey = null
+                        if (!event.isCanceled && held != null && held.keyCode == event.keyCode &&
+                            held.deviceId == event.deviceId && held.downTime == event.downTime) close()
+                    }
+                    else -> dismissKey = null
+                }
+                // A release not owned by this dialog must not reach Dialog's default Back handler.
+                return true
+            }
+            if (dialog === this) dialogEntry?.finish()
             return super.dispatchKeyEvent(event)
         }
     }

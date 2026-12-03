@@ -3,6 +3,9 @@ package app.smallthingz.alldoc.ui
 import android.net.Uri
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.KeyCharacterMap
+import android.view.InputDevice
+import android.view.WindowManager
 import android.view.View
 import android.view.ViewGroup
 import smallthingz.ui.components.NativeSettingsRow
@@ -83,4 +86,95 @@ class NativeReaderPanelFocusTest {
         }
         Unit
     }
+
+    @Test fun replacementPanelRejectsRetiredDismissKeysButAcceptsItsOwnFreshPress(): Unit =
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            fixture.launch(width = 0)
+            fixture.await { it.compoundSettingsReady }
+            launchReaderTestActivity().use { scenario ->
+                lateinit var panels: NativeReaderPanels
+                var dismissals = 0
+                scenario.onActivity { activity ->
+                    activity.setContentView(android.widget.FrameLayout(activity))
+                    panels = NativeReaderPanels(activity, fixture.reader, fixture.reader.documentId,
+                        { dismissals++ }, {}, {}, {})
+                }
+                var nextDown = SystemClock.uptimeMillis()
+                fun key(down: Long, code: Int, action: Int, repeat: Int = 0, flags: Int = 0) =
+                    KeyEvent(down, maxOf(down, SystemClock.uptimeMillis()), action, code, repeat, 0,
+                        KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags, InputDevice.SOURCE_KEYBOARD)
+                fun await(message: String, ready: () -> Boolean) {
+                    val deadline = SystemClock.uptimeMillis() + 5000
+                    while (SystemClock.uptimeMillis() < deadline) {
+                        var complete = false
+                        scenario.onActivity { complete = ready() }
+                        if (complete) return
+                        SystemClock.sleep(20)
+                    }
+                    scenario.onActivity { assertTrue(message, ready()) }
+                }
+                fun assertOpen(current: NativeReaderPanels.ReaderPanelDialog, expectedDismissals: Int) {
+                    assertSame(current, panels.currentDialog)
+                    assertTrue(current.isShowing)
+                    // close() keeps currentDialog during its exit animation. This immediate
+                    // flag assertion detects a wrongly accepted close before that animation ends.
+                    assertEquals("A stale release must not begin dismissing the replacement", 0,
+                        requireNotNull(current.window).attributes.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                    assertEquals(expectedDismissals, dismissals)
+                }
+                try {
+                    for ((expectedDismissals, code) in listOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE).withIndex()) {
+                        lateinit var retired: NativeReaderPanels.ReaderPanelDialog
+                        lateinit var current: NativeReaderPanels.ReaderPanelDialog
+                        val heldDown = ++nextDown
+                        scenario.onActivity {
+                            panels.show("appearance")
+                            retired = requireNotNull(panels.currentDialog)
+                        }
+                        await("Initial panel must own its window") { retired.window?.decorView?.hasWindowFocus() == true }
+                        scenario.onActivity {
+                            assertTrue(retired.dispatchKeyEvent(key(heldDown, code, KeyEvent.ACTION_DOWN)))
+                            panels.show("about")
+                            current = requireNotNull(panels.currentDialog)
+                            assertNotSame(retired, current)
+                        }
+                        await("Replacement panel must own its window") { current.window?.decorView?.hasWindowFocus() == true }
+                        scenario.onActivity {
+                            assertOpen(current, expectedDismissals)
+                            current.dispatchKeyEvent(key(heldDown, code, KeyEvent.ACTION_UP))
+                            assertOpen(current, expectedDismissals)
+                            // A held repeat cannot arm the new dialog either.
+                            current.dispatchKeyEvent(key(heldDown, code, KeyEvent.ACTION_DOWN, repeat = 1))
+                            current.dispatchKeyEvent(key(heldDown, code, KeyEvent.ACTION_UP))
+                            assertOpen(current, expectedDismissals)
+                            retired.dispatchKeyEvent(key(heldDown, code, KeyEvent.ACTION_UP))
+                            assertOpen(current, expectedDismissals)
+
+                            val cancelled = ++nextDown
+                            current.dispatchKeyEvent(key(cancelled, code, KeyEvent.ACTION_DOWN))
+                            current.dispatchKeyEvent(key(cancelled, code, KeyEvent.ACTION_UP, flags = KeyEvent.FLAG_CANCELED))
+                            current.dispatchKeyEvent(key(cancelled, code, KeyEvent.ACTION_UP))
+                            assertOpen(current, expectedDismissals)
+                            val mismatched = ++nextDown
+                            current.dispatchKeyEvent(key(mismatched, code, KeyEvent.ACTION_DOWN))
+                            current.dispatchKeyEvent(key(mismatched + 1, code, KeyEvent.ACTION_UP))
+                            assertOpen(current, expectedDismissals)
+
+                            val fresh = ++nextDown
+                            current.dispatchKeyEvent(key(fresh, code, KeyEvent.ACTION_DOWN))
+                            current.dispatchKeyEvent(key(fresh, code, KeyEvent.ACTION_DOWN, repeat = 1))
+                            current.dispatchKeyEvent(key(fresh, code, KeyEvent.ACTION_UP))
+                        }
+                        await("A fresh paired press must dismiss exactly once") {
+                            panels.currentDialog == null && dismissals == expectedDismissals + 1
+                        }
+                        scenario.onActivity {
+                            current.dispatchKeyEvent(key(heldDown, code, KeyEvent.ACTION_UP))
+                            assertEquals(expectedDismissals + 1, dismissals)
+                        }
+                    }
+                } finally { scenario.onActivity { panels.dispose() } }
+            }
+            Unit
+        }
 }

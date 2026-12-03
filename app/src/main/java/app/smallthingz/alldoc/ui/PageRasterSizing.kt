@@ -18,10 +18,13 @@ internal inline fun cappedPageFitMatches(widthLimit: Int?, zoom: Float, hasLabel
 }
 
 internal inline fun needsPageRaster(bytes: Int, budget: Long, renderedWidth: Int, fitMatches: Boolean?,
+    sameRaster: (Int) -> Boolean = { false },
     targetWidth: () -> Int): Boolean {
     if (bytes > budget) return true
     if (fitMatches != null) return !fitMatches
-    return bytes < budget * .7 && renderedWidth < targetWidth() * .8
+    if (bytes >= budget * .7) return false
+    val target = targetWidth()
+    return renderedWidth < target * .8 && !sameRaster(target)
 }
 
 /** Layout geometry comes from the document, independently of raster pixel rounding. */

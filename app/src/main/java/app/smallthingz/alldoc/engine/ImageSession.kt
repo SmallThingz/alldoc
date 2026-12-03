@@ -24,7 +24,8 @@ import kotlin.math.floor
 
 /** Internal saved-image previews for document containers, never standalone image admission. */
 internal class ImageSession(private val file: File, name: String, mime: String, signal: CancellationSignal, warnings: List<String> = emptyList()) : DocumentSession {
-    private var closed = false
+    @Volatile private var closed = false
+    @Volatile private var cappedRaster: SavedImageRaster<Bitmap>? = null
     private var aspect: Float? = null
     private var regions: List<RasterRegion>? = null
     private var regionDecoder: BitmapRegionDecoder? = null
@@ -62,18 +63,29 @@ internal class ImageSession(private val file: File, name: String, mime: String, 
         return themePage(index, decodePage(width, signal), settings, signal)
     }
     private fun decodePage(width: Int, signal: CancellationSignal): Bitmap {
+        var sourceWidth = 0
+        var sourceHeight = 0
         val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, sourceInfo, _ ->
             signal.throwIfCanceled()
             val w = sourceInfo.size.width; val h = sourceInfo.size.height
             require(w > 0 && h > 0 && w.toLong() * h <= 100_000_000) { "Image dimensions exceed preview limits" }
+            sourceWidth = w; sourceHeight = h
             aspect = h.toFloat() / w
             val target = PageSize.fit(w, h, minOf(width, w))
             decoder.setTargetSize(target.width, target.height)
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
         regions = if (bitmap.hasAlpha()) null else listOf(RasterRegion(0f, 0f, 1f, 1f))
+        // Smaller cover/export decodes must not discard the retained full-resolution proof.
+        try {
+            SavedImageRaster.atCeiling(bitmap, sourceWidth, sourceHeight, bitmap.width, bitmap.height)
+                ?.let { cappedRaster = it }
+        } catch (_: OutOfMemoryError) { /* Optional reuse must not discard a successful decode. */ }
         return bitmap
     }
+    override fun matchesCachedPageRaster(index: Int, bitmap: Bitmap, width: Int): Boolean =
+        index == 0 && !closed && !bitmap.isRecycled &&
+            cappedRaster?.matches(bitmap, bitmap.width, bitmap.height, width) == true
     @Synchronized override fun themePage(index: Int, bitmap: Bitmap, settings: ThemeSettings, signal: CancellationSignal): Bitmap {
         try {
             ready(signal); require(index == 0) { "Invalid page" }
@@ -140,7 +152,7 @@ internal class ImageSession(private val file: File, name: String, mime: String, 
         } finally { output?.recycle(); if (!decoded.isRecycled) decoded.recycle() }
     }
     private fun ready(signal: CancellationSignal) { signal.throwIfCanceled(); check(!closed) { "Document is closed" } }
-    @Synchronized override fun close() { closed = true; regions = null; regionDecoder?.recycle(); regionDecoder = null }
+    @Synchronized override fun close() { closed = true; cappedRaster = null; regions = null; regionDecoder?.recycle(); regionDecoder = null }
 }
 
 private fun imageOrientation(width: Int, height: Int, orientation: Int) = Matrix().apply {

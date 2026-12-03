@@ -3457,7 +3457,11 @@ class ReaderModel internal constructor(application: Application, private val sup
             pageAspects[index]?.let { renderWidth(it, budget) }
         }
         val bytes = image.bitmap.allocationByteCount
-        val needsRaster = needsPageRaster(bytes, budget, image.renderWidth, fitMatches) {
+        val needsRaster = needsPageRaster(bytes, budget, image.renderWidth, fitMatches,
+            sameRaster = { width ->
+                !hideMargins && image.crop == null && image.renderedLabels == null &&
+                    current?.session?.matchesCachedPageRaster(index, image.bitmap, width) == true
+            }) {
             renderWidth(image.bitmap.height.toFloat() / image.bitmap.width, budget, crop = image.crop)
         }
         if (!needsRaster || bytes > budget || fitMatches != null || !image.unscaledAuthoredPdf ||

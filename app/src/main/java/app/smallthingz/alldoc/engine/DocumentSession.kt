@@ -58,6 +58,8 @@ interface DocumentSession : Closeable {
     val info: DocumentInfo
     /** When set, a settled reader fit uses the requested width up to this renderer's limit. */
     val fittedPageRasterWidthLimit: Int? get() = null
+    /** Cache-only, nonblocking proof that this owned bitmap already matches a larger page request. */
+    fun matchesCachedPageRaster(index: Int, bitmap: Bitmap, width: Int): Boolean = false
     /** An uncropped page can draw its final appearance directly from semantic content. */
     val rendersPageAppearanceDirectly: Boolean get() = false
     /** Direct bounded detail for PAGE exports; no full-page enlargement substitute. */

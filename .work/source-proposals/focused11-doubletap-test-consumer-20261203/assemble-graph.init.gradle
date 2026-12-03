@@ -1,0 +1,358 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.lang.management.ManagementFactory
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import org.gradle.api.tasks.AbstractExecTask
+import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.JavaExec
+
+def control = '/workspace/alldoc'
+def checkout = '/dev/shm/alldoc-control8a-build-c64cc5a/app-only-selection-f8e9246'
+def phasePath = new JsonSlurper().parse(new File('/workspace/alldoc/.work/source-proposals/focused11-doubletap-test-consumer-20261203/BINDINGS.json')).phase as String
+def phase = new File(phasePath)
+def tracePhase = phase
+def ui = '/dev/shm/alldoc-control8a-build-c64cc5a/app-build/alldoc-ui-latest-integration/projected-source-r6-88484a3e-20261203'
+def projectionTree = '0ec232da4a34e6a359d91ee00463ce04a1cef7db'
+def unsignedDsl = false
+
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.extensions.getByName('androidComponents').finalizeDsl { android ->
+                android.buildTypes.getByName('debug').signingConfig = null
+                def debug = android.signingConfigs.getByName('debug')
+                debug.storeFile = null
+                debug.enableV1Signing = false
+                debug.enableV2Signing = false
+                debug.enableV3Signing = false
+                debug.enableV4Signing = false
+                unsignedDsl = android.buildTypes.getByName('debug').signingConfig == null &&
+                    debug.storeFile == null
+            }
+        }
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def root = gradle.rootProject
+    def parameters = gradle.startParameter
+    def required = [':app:assembleDebugAndroidTest']
+    // The launcher pins the actual successful predecessor log before Gradle starts.
+    def historicalLog = new File(control, '.work/qualification/held-save-keyboard-fixture-test-only-guard-corrected-20261203/command.log')
+    def graphLines = historicalLog.readLines('UTF-8').findAll { it.startsWith('Tasks to be executed: ') }
+    def historical = graphLines.size() == 1 ?
+        (graphLines[0] =~ /task '(:[^']+)'/).collect { it[1] } : []
+    def validation = [':app:validateSigningDebugAndroidTest']
+    def signingVersions = [':app:writeDebugAndroidTestSigningConfigVersions']
+    def known = historical.toSet() - validation
+    def types = graph.allTasks.collect { [path: it.path, type: it.class.name] }
+    def paths = types*.path
+    def unexpected = types.findAll { !(it.path in known) }
+    def missing = historical.findAll { !(it in paths) }
+    // The reviewed focused packet has no TEST AIDL; the predecessor AIDL task was NO-SOURCE.
+    // setSource also removes the full-suite Kotlin selector producer.
+    def requiredMissing = missing - validation - signingVersions -
+        [':app:projectScrollPainterSelector', ':app:compileDebugAndroidTestAidl']
+    def signingInputs = [':app:packageDebugAndroidTest'].collectEntries { path ->
+        def task = graph.allTasks.find { it.path == path }
+        def input
+        try {
+            // This AGP 9.5.0 accessor returns SigningConfigDataProvider directly.
+            // An empty collection and absent store establish unsigned output without resolving credentials.
+            def data = task.class.getMethod('getSigningConfigData$gradle_core').invoke(task)
+            input = [fileCollectionEmpty: data.getSigningConfigFileCollection().isEmpty(),
+                     storeAbsent: !data.getStoreFile().isPresent()]
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            input = [verificationError: error.class.name]
+        }
+        [(path): input]
+    }
+
+    def svg = checkout + '/third_party/androidsvg'
+    def noticeInputs = checkout + '/third_party/native-ui'
+    def expectedExecs = [
+        ':androidsvg:prepareAndroidSvgSource': [cwd: svg, command: [
+            'python3', svg + '/prepare-source.py', '--root', checkout,
+            '--output', svg + '/build/generated/androidsvg']],
+        ':app:verifyNativeUiNotices': [cwd: checkout + '/app', command: [
+            'python3', checkout + '/scripts/native-ui-notices.py', '--source', ui,
+            '--pin', noticeInputs + '/source.json', '--output', noticeInputs + '/assets/native-ui-notices.txt', '--check']],
+        ':native-ui:verifyReverbBrandPlate': [cwd: ui, command: [
+            'python3', '-B', ui + '/applications/reverb/scripts/generate_reverb_brand_plate.py', '--check']],
+    ]
+    def execs = graph.allTasks.findAll { it instanceof AbstractExecTask || it instanceof JavaExec }
+    def badExecs = graph.allTasks.findAll { task ->
+        def expected = expectedExecs[task.path]
+        if (expected == null) return task instanceof AbstractExecTask || task instanceof JavaExec
+        !(task instanceof Exec) || task.ignoreExitValue || !task.argumentProviders.isEmpty() ||
+            task.workingDir.absolutePath != expected.cwd || task.commandLine != expected.command
+    }*.path
+    def commands = execs.findAll { it instanceof Exec }.collectEntries { task ->
+        [(task.path): [cwd: task.workingDir.absolutePath, command: task.commandLine]]
+    }
+
+    // verifyNativeReaders in the pinned app/build.gradle reads files, JSON and SHA-256.
+    // The historical AGP resource and JNI merge/copy/strip tasks consume existing inputs.
+    def nativeProducersOrProbes = graph.allTasks.findAll { task ->
+        task.name ==~ /(?i).*(?:cargo|rustc|rustup|externalNativeBuild|cmake|ndk|buildRenderer|compile.*(?:Cpp|Cxx|Native|Rust)|native.*probe|probe.*native|rustHost|link.*(?:Cpp|Cxx|Rust)).*/ ||
+            task.class.name ==~ /(?i).*(?:Cmake|NdkBuild|ExternalNativeBuild|NativeProbe|CppCompile|CxxCompile|RustCompile).*/
+    }*.path
+    // AGP signing-version metadata may still be generated for unsigned packaging.
+    def forbidden = graph.allTasks.findAll { task ->
+        task.path in validation || task.path in [':app:assembleDebug', ':app:packageDebug'] ||
+            task.name ==~ /(?i)(?:.*Release.*|test.*|connected.*|device.*|install.*|uninstall.*|.*download.*|publish.*|clean.*|sign.*)/
+    }*.path
+
+    def sdk = new File('/workspace/android-sdk')
+    def local = new Properties()
+    def localFile = root.file('local.properties')
+    if (localFile.isFile()) localFile.withInputStream { local.load(it) }
+    def appAndroid = root.project(':app').extensions.getByName('android')
+    def noNdk = local.getProperty('sdk.dir') == sdk.path && !local.containsKey('ndk.dir') &&
+        !appAndroid.ndkPath && !new File(sdk, 'ndk').exists() && !new File(sdk, 'ndk-bundle').exists() &&
+        !['ANDROID_NDK_HOME', 'ANDROID_NDK_ROOT', 'ANDROID_NDK', 'NDK_HOME', 'NDK_ROOT',
+           'ANDROID_HOME', 'ANDROID_SDK_ROOT'].any { System.getenv(it) }
+    def expectedProperties = [
+        nativeUiDir: ui,
+        'android.builder.sdkDownload': 'false',
+        alldocAbis: 'arm64-v8a',
+        alldocReaderTiming: 'false',
+        alldocQualifiedPdfPaperWorkerSha256: 'a24e3407ca008fbfcf2069be7f3ef5149e2fd7a97b3abbf857cfa7a36a463bdb',
+        alldocNativeHostTests: 'false',
+        alldocScrollPainterQa: 'true',
+        'kotlin.compiler.execution.strategy': 'in-process',
+    ]
+    def effectiveProperties = expectedProperties.collectEntries { name, value ->
+        [(name): root.providers.gradleProperty(name).orNull]
+    }
+    def exactProjectArguments = parameters.projectProperties == expectedProperties
+    def sdkDownloadArgument = parameters.projectProperties['android.builder.sdkDownload']
+    def sdkDownloadProperty = effectiveProperties['android.builder.sdkDownload']
+    def noSdkDownload = sdkDownloadArgument == 'false' && sdkDownloadProperty == 'false'
+
+    // Read the configured project directory through Project during graph readiness.
+    // The settings script has already checked the actual build inputs against the source pin.
+    def uiDirectory = root.findProject(':native-ui')?.projectDir
+    def projectionPin = root.file('third_party/native-ui/source.json')
+    def pinnedTree = projectionPin.isFile() ? new JsonSlurper().parse(projectionPin)?.source_projection?.tree : null
+    def projectionMatches = uiDirectory?.absolutePath == ui && uiDirectory.canonicalPath == ui &&
+        uiDirectory.isDirectory() && pinnedTree == projectionTree
+
+    def noNativeInitPath = '/dev/shm/alldoc-defb054-sequential-build-qq1hdpmc/package/no-native-compile.init.gradle'
+    def sharedTrace = new File(control, 'scripts/native-ui-compile-trace.init.gradle')
+    def traceSha256 = sharedTrace.isFile() ?
+        MessageDigest.getInstance('SHA-256').digest(Files.readAllBytes(sharedTrace.toPath())).encodeHex().toString() : null
+    def stableTraceMatches = traceSha256 == '9a9491170da03f640912c09f15744a9bcb7012437ceb0b62d89bc331b2a1d079'
+    def expectedInits = [
+        control + '/.work/storage/source109-app-uiqa-build01/uiqa.init.gradle',
+        noNativeInitPath,
+        sharedTrace.absolutePath,
+        '/workspace/alldoc/.work/source-proposals/focused11-doubletap-test-consumer-20261203/source-set.init.gradle',
+        '/workspace/alldoc/.work/source-proposals/focused11-doubletap-test-consumer-20261203/assemble-graph.init.gradle',
+    ]
+    def initScripts = parameters.allInitScripts*.absolutePath
+    def noNativeInit = initScripts.contains(noNativeInitPath)
+    def initOrderMatches = parameters.initScripts*.absolutePath == expectedInits && initScripts == expectedInits
+    def traceDir = System.getenv('ALLDOC_NATIVE_UI_TRACE_DIR')
+    def checkoutMatches = root.projectDir.absolutePath == checkout && root.projectDir.canonicalPath == checkout &&
+        parameters.currentDir?.canonicalPath == checkout
+    def phaseMatches = traceDir == tracePhase.absolutePath && tracePhase.isDirectory() &&
+        tracePhase.canonicalPath == tracePhase.absolutePath &&
+        phase.isDirectory() && phase.canonicalPath == phase.absolutePath
+
+    // The launcher holds the shared build lock and verifies prior output custody.
+    def expectedBuildDirs = [
+        ':': 'build', ':app': 'app/build', ':api': 'api/build', ':oacp-sdk': 'oacp-sdk/build',
+        ':androidsvg': 'third_party/androidsvg/build', ':native-ui': 'build/native-ui',
+    ].collectEntries { path, dir -> [(path): checkout + '/' + dir] }
+    def sharedBuildDirs = [
+        ':app': '/dev/shm/alldoc-control8a-build-c64cc5a/app-build',
+        ':native-ui': '/workspace/alldoc/.work/qualification/r6-app-only-consumer-20261203/native-ui-build',
+    ]
+    def buildDirs = expectedBuildDirs.collectEntries { path, dir ->
+        def project = path == ':' ? root : root.findProject(path)
+        [(path): project?.layout?.buildDirectory?.orNull?.asFile]
+    }
+    def resolvedBuildDirs = buildDirs.collectEntries { path, dir -> [(path): dir?.canonicalPath] }
+    def buildDirsMatch = expectedBuildDirs.every { path, dir ->
+        def actual = buildDirs[path]
+        if (actual?.absolutePath != dir || actual.parentFile.canonicalPath != actual.parentFile.absolutePath) {
+            return false
+        }
+        def location = actual.toPath()
+        def shared = sharedBuildDirs[path]
+        if (shared == null) {
+            return resolvedBuildDirs[path] == dir && !Files.isSymbolicLink(location)
+        }
+        Files.isSymbolicLink(location) && Files.readSymbolicLink(location).toString() == shared &&
+            resolvedBuildDirs[path] == shared && actual.isDirectory()
+    }
+
+    def kotlinTasks = graph.allTasks.findAll { it.path in known && it.path.endsWith('Kotlin') }
+    def kotlinUi = kotlinTasks.find { it.path == ':native-ui:compileDebugKotlin' }
+    // The shared trace alone configures this value and owns the Kotlin task action.
+    def nonIncrementalUi = kotlinUi?.hasProperty('incremental') && kotlinUi.incremental == false
+    def compilerStrategies = kotlinTasks.collectEntries { task ->
+        def strategy = task.hasProperty('compilerExecutionStrategy') ?
+            task.compilerExecutionStrategy.orNull?.propertyValue : null
+        [(task.path): strategy]
+    }
+    def inProcess = compilerStrategies.values().every { it == 'in-process' }
+
+    def expectedJvmArgs = ['-Xmx1280m', '-XX:MaxMetaspaceSize=512m',
+                           '-XX:ActiveProcessorCount=2', '-Dfile.encoding=UTF-8']
+    def jvmArgument = parameters.systemPropertiesArgs['org.gradle.jvmargs']
+    def effectiveJvmArgs = ManagementFactory.runtimeMXBean.inputArguments.findAll { arg ->
+        arg.startsWith('-Xmx') || arg.startsWith('-XX:MaxMetaspaceSize=') ||
+            arg.startsWith('-XX:ActiveProcessorCount=') || arg.startsWith('-Dfile.encoding=')
+    }
+    def jvmMatches = jvmArgument == expectedJvmArgs.join(' ') &&
+        effectiveJvmArgs.toSorted() == expectedJvmArgs.toSorted() && System.getProperty('file.encoding') == 'UTF-8'
+
+    def fileSha = { File file ->
+        def digest = MessageDigest.getInstance('SHA-256')
+        file.withInputStream { stream ->
+            byte[] buffer = new byte[65536]
+            int count
+            while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+        }
+        digest.digest().encodeHex().toString()
+    }
+    def bindingFile = new File('/workspace/alldoc/.work/source-proposals/focused11-doubletap-test-consumer-20261203/BINDINGS.json')
+    def bindings = new JsonSlurper().parse(bindingFile)
+    def sourceSha = '5b9789e12c965f3604bedaed4ab92e7f9005d3c4c6b5e22c2ba07c832ddfd707'
+    def source = new JsonSlurper().parse(new File(bindings.appSourcePins.path as String))
+    def bindingsMatch = fileSha(bindingFile) == '821d1b076128d1195d1326b4d04e20e915c05d9fab6954d30045cf68ff38e051' &&
+        fileSha(new File(bindings.sourcePins.path as String)) == sourceSha &&
+        fileSha(new File(bindings.appSourcePins.path as String)) == bindings.appSourcePins.sha256 &&
+        fileSha(new File(checkout, 'SCOPED-INPUTS.json')) == bindings.appScopedInputs.sha256 &&
+        bindings.checkout == checkout && bindings.phase == phase.absolutePath &&
+        source.publishedCommit == 'f8e924662a50a14834f31ce77b688e803d82f128'
+
+    def allowed = historical.size() == 163 && historical.toSet().size() == 163 && known.size() == 162 &&
+        paths.size() == paths.toSet().size() &&
+        parameters.taskNames == required && !parameters.excludedTaskNames && !parameters.dryRun &&
+        !unexpected && !requiredMissing && !badExecs && !nativeProducersOrProbes && !forbidden &&
+        unsignedDsl && signingInputs.values().every { it.fileCollectionEmpty && it.storeAbsent } &&
+        noNdk && noSdkDownload && parameters.offline &&
+        !parameters.buildCacheEnabled && !parameters.configurationCacheRequested &&
+        parameters.maxWorkerCount == 1 && !parameters.parallelProjectExecutionEnabled &&
+        exactProjectArguments && effectiveProperties == expectedProperties && projectionMatches &&
+        noNativeInit && initOrderMatches && stableTraceMatches && checkoutMatches && phaseMatches &&
+        buildDirsMatch && nonIncrementalUi && inProcess && jvmMatches && bindingsMatch
+
+    // Evaluate after this task's dependency producers, including generateDebugRFile.
+    // The immutable trace action remains registered and does not run for verified reuse.
+    def uiProducer = source.uiProducer
+    kotlinUi.onlyIf('verified current R6 source/output/dependency equality') { compileTask ->
+        def exactPin = { row ->
+            def file = new File(row.path as String)
+            file.isFile() && file.length() == row.bytes && fileSha(file) == row.sha256
+        }
+        def producerPinsMatch = [uiProducer.raw, uiProducer.outputs, uiProducer.result, uiProducer.abi].every { exactPin(it) }
+        if (!producerPinsMatch) throw new GradleException('Current R6 producer receipt bytes changed')
+        def uiRaw = new JsonSlurper().parse(new File(uiProducer.raw.path as String))
+        def uiOutputs = new JsonSlurper().parse(new File(uiProducer.outputs.path as String))
+        def actualKotlin = compileTask.sources.asFileTree.files.collect { it.absolutePath }.sort()
+        def actualJava = compileTask.javaSources.files.collect { it.absolutePath }.sort()
+        def sourcesMatch = actualKotlin == uiOutputs.sources.kotlinSources*.path.sort() &&
+            actualJava == uiOutputs.sources.javaSources*.path.sort() &&
+            (uiOutputs.sources.kotlinSources + uiOutputs.sources.javaSources).every { exactPin(it) }
+        def args = compileTask.createCompilerArgs()
+        compileTask.setupCompilerArgs(args, false, false)
+
+        // KGP 2.4.21's legacy snapshot precedes the Sources contributor.
+        // Resolve the stable flag from a fresh bean and keep the CLI list in memory.
+        def argsType = args.getClass()
+        def argsLoader = argsType.getClassLoader()
+        def commonArgsType = argsLoader.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments')
+        def argumentUtils = argsLoader.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils')
+        def cliParser = argsLoader.loadClass('org.jetbrains.kotlin.cli.common.arguments.ParseCommandLineArgumentsKt')
+        def parsedArgs = argsType.getConstructor().newInstance()
+        def cli = argumentUtils.getMethod('convertArgumentsToStringList', commonArgsType).invoke(null, args)
+        def parseCommandLine = cliParser.getMethod('parseCommandLineArguments', List.class, commonArgsType, Boolean.TYPE)
+        parseCommandLine.invoke(null, cli, parsedArgs, false)
+        def libraries = compileTask.libraries.toList()
+        def options = compileTask.compilerOptions
+        // Kotlin 2.4.21's dependencyClasspath contributor iterates these
+        // libraries in order and drops nonexistent paths.
+
+        def effectiveOptions = [languageVersion: options.languageVersion.orNull?.version,
+            apiVersion: options.apiVersion.orNull?.version, jvmTarget: options.jvmTarget.orNull?.target,
+            preSourceEffectiveFreeCompilerArgs: new ArrayList(args.getFreeArgs()),
+            jvmDefaultStable: parsedArgs.getJvmDefaultStable()]
+        def actualLibraries = libraries.collect { it.absolutePath }
+        def dependencyRows = uiOutputs.libraries
+        def dependenciesMatch = actualLibraries.size() == dependencyRows.size() &&
+            (0..<actualLibraries.size()).every { index ->
+                def actual = new File(actualLibraries[index])
+                def expected = dependencyRows[index]
+                def original = new File(expected.path as String)
+                actual.canonicalPath == original.canonicalPath &&
+                    (expected.absent == true ? !actual.exists() && !original.exists() :
+                        exactPin(expected) && actual.isFile() && actual.length() == expected.bytes && fileSha(actual) == expected.sha256)
+            }
+        def destination = compileTask.destinationDirectory.get().asFile
+        def physicalDestination = new File(uiProducer.physicalDestination as String)
+        def outputNames = physicalDestination.isDirectory() ? root.fileTree(physicalDestination).files.collect {
+            physicalDestination.toPath().relativize(it.toPath()).toString().replace('\\', '/')
+        }.sort() : []
+        def outputsMatch = destination.canonicalPath == physicalDestination.absolutePath &&
+            outputNames == uiOutputs.destination.files*.relativePath.sort() &&
+            uiOutputs.destination.files.every { row ->
+                def file = new File(physicalDestination, row.relativePath as String)
+                file.isFile() && file.canonicalPath == file.absolutePath &&
+                    file.length() == row.bytes && fileSha(file) == row.sha256
+            }
+        def configurationMatches = compileTask.incremental == uiRaw.incremental &&
+            effectiveOptions == uiRaw.compilerOptions &&
+            compileTask.compilerExecutionStrategy.orNull?.propertyValue == uiRaw.compilerExecutionStrategy &&
+            compileTask.useDaemonFallbackStrategy.orNull == uiRaw.useDaemonFallbackStrategy &&
+            args.classpath == uiRaw.nullableLegacyClasspath
+        def reuseAllowed = sourcesMatch && dependenciesMatch && outputsMatch && configurationMatches
+        def reuseReceipt = [allowed: reuseAllowed, task: compileTask.path,
+            outcome: 'SKIPPED_VERIFIED_CURRENT_R6_REUSE', sourcePinsSha256: sourceSha,
+            producer: uiProducer, sourcesMatch: sourcesMatch, dependenciesMatch: dependenciesMatch,
+            outputsMatch: outputsMatch, configurationMatches: configurationMatches,
+            logicalDestination: destination.absolutePath, physicalDestination: destination.canonicalPath,
+            orderedTaskLibraries: actualLibraries, compilerOptions: effectiveOptions,
+            dependencyProducersComplete: true]
+        def reuseReport = new File(phase, 'NATIVE-UI-REUSE.json')
+        Files.writeString(reuseReport.toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(reuseReceipt)) + '\n',
+            StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+        if (!reuseAllowed) throw new GradleException('Current R6 producer reuse equality differs; see ' + reuseReport)
+        false
+    }
+
+
+    def report = new File(phase, 'TASK-GRAPH.json')
+    def receipt = [
+        allowed: allowed, bindingsMatch: bindingsMatch, sourcePinsSha256: sourceSha, requested: parameters.taskNames, excluded: parameters.excludedTaskNames.toList(),
+        historicalTaskCount: historical.size(), allowedTaskCount: known.size(), tasks: types, missingHistoricalPaths: missing,
+        missingRequiredPaths: requiredMissing, unexpectedTasks: unexpected, execTasks: commands,
+        unexpectedExecs: badExecs, signingInputs: signingInputs, unsignedDsl: unsignedDsl,
+        nativeProducersOrProbes: nativeProducersOrProbes, forbiddenTasks: forbidden,
+        noNdk: noNdk, offline: parameters.offline, projectProperties: effectiveProperties,
+        sdkDownloadArgument: sdkDownloadArgument, sdkDownloadProperty: sdkDownloadProperty,
+        noSdkDownload: noSdkDownload, noNativeInit: noNativeInit, nonIncrementalUi: nonIncrementalUi,
+        exactProjectArguments: exactProjectArguments, projectedSource: uiDirectory?.absolutePath,
+        projectionTree: pinnedTree, projectionMatches: projectionMatches,
+        initScripts: initScripts, initOrderMatches: initOrderMatches,
+        checkout: root.projectDir.absolutePath, currentDir: parameters.currentDir?.absolutePath,
+        checkoutMatches: checkoutMatches, traceDir: traceDir, phaseMatches: phaseMatches,
+        traceSha256: traceSha256, stableTraceMatches: stableTraceMatches,
+        buildDirs: buildDirs.collectEntries { path, dir -> [(path): dir?.absolutePath] },
+        resolvedBuildDirs: resolvedBuildDirs, sharedBuildDirs: sharedBuildDirs, buildDirsMatch: buildDirsMatch,
+        maxWorkerCount: parameters.maxWorkerCount, parallel: parameters.parallelProjectExecutionEnabled,
+        dryRun: parameters.dryRun, buildCache: parameters.buildCacheEnabled,
+        configurationCache: parameters.configurationCacheRequested,
+        compilerStrategies: compilerStrategies, inProcess: inProcess,
+        jvmArgument: jvmArgument, effectiveJvmArgs: effectiveJvmArgs, jvmMatches: jvmMatches,
+    ]
+    // Preserve the first decision, including refusals, before any task can act.
+    Files.writeString(report.toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(receipt)) + '\n',
+        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+    if (!allowed) throw new GradleException('TEST-only assembly graph outside the reviewed scope; see ' + report)
+}

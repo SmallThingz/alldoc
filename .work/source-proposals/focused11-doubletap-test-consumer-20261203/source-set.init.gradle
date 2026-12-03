@@ -1,0 +1,137 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+
+// Proposal only. Select exact APP AndroidTest compiler inputs; leave APP/UI tasks unchanged.
+def proposal = new File('/workspace/alldoc/.work/source-proposals/focused11-doubletap-test-consumer-20261203')
+def bindingFile = new File(proposal, 'BINDINGS.json')
+def phase = new File(new JsonSlurper().parse(bindingFile).phase as String)
+def checkout = phase.parentFile.parentFile.parentFile
+def bindingSha256 = '821d1b076128d1195d1326b4d04e20e915c05d9fab6954d30045cf68ff38e051'
+def sourcePins = new File('/workspace/alldoc/.work/source-proposals/selection-return-pdf-focused11-doubletap-successor-20261203/SOURCE-PINS.json')
+def sourcePinsSha256 = '5b9789e12c965f3604bedaed4ab92e7f9005d3c4c6b5e22c2ba07c832ddfd707'
+def sha256 = { byte[] bytes -> MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() }
+def requireFocused = { boolean condition, String reason ->
+    if (!condition) throw new GradleException('Focused TEST source refusal: ' + reason)
+}
+requireFocused(sha256(Files.readAllBytes(bindingFile.toPath())) == bindingSha256, 'BINDINGS changed')
+def bindings = new JsonSlurper().parse(bindingFile)
+def raw = Files.readAllBytes(sourcePins.toPath())
+requireFocused(sha256(raw) == sourcePinsSha256, 'SOURCE-PINS bytes differ')
+def pins = new JsonSlurper().parse(raw)
+requireFocused(pins.phase == '/workspace/alldoc/.work/source-proposals/selection-return-pdf-focused11-doubletap-successor-20261203' && pins.checkout == '/workspace/alldoc' &&
+    pins.scope == 'SELECTION8_RETURN2_PDF1_REDUCED_TEST' && pins.sourceFileCount == 18 &&
+    pins.expectedOwnedTestAnnotations == 11, 'packet identity or source count differs')
+def verifyRow = { row ->
+    def file = new File(row.path as String)
+    requireFocused(file.isFile() && file.canonicalPath == file.absolutePath, 'non-real source: ' + row.path)
+    byte[] bytes = Files.readAllBytes(file.toPath())
+    requireFocused(bytes.length == (row.bytes as long) && sha256(bytes) == row.sha256,
+        'source bytes differ: ' + row.path)
+}
+def kotlinRows = pins.kotlinSources
+def javaRows = pins.javaSources
+def generated = bindings.generatedTestBuildConfig
+def kotlinPaths = kotlinRows*.path.sort()
+def javaPacketPaths = javaRows*.path.sort()
+def javaPaths = (javaPacketPaths + [generated.path]).sort()
+def kotlinTask
+def javaTask
+def buildConfigTask
+def emit = { String name, value ->
+    Files.writeString(new File(phase, name).toPath(),
+        JsonOutput.prettyPrint(JsonOutput.toJson(value)) + '\n',
+        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+}
+def auditSources = { boolean atCompile ->
+    requireFocused(sha256(Files.readAllBytes(sourcePins.toPath())) == sourcePinsSha256,
+        'SOURCE-PINS changed after configuration')
+    (kotlinRows + javaRows + [pins.manifest, pins.serviceRegistration]).each { verifyRow(it) }
+    // APP manifest and TEST resources retain their original Gradle wiring and exact bytes.
+    [pins.manifest, pins.serviceRegistration].each { row ->
+        def staged = row.path == pins.manifest.path ? bindings.stagedManifest : bindings.stagedServiceRegistration
+        verifyRow(staged)
+        requireFocused(staged.bytes == row.bytes && staged.sha256 == row.sha256,
+            'staged manifest/service copy differs')
+    }
+    def actualKotlin = kotlinTask.sources.files.collect { it.absolutePath }.sort()
+    def actualKotlinJava = kotlinTask.javaSources.files.collect { it.absolutePath }.sort()
+    def actualJavac = javaTask.source.files.collect { it.absolutePath }.sort()
+    requireFocused(actualKotlin == kotlinPaths, 'Kotlin task sources outside exact packet')
+    // BuildConfig is generated later; before tasks it can be absent from a FileTree.
+    [actualKotlinJava, actualJavac].each { paths ->
+        requireFocused(paths.toSet().containsAll(javaPacketPaths) &&
+            javaPaths.containsAll(paths) && paths.size() == paths.toSet().size(),
+            'Java sources outside packet plus generated TEST BuildConfig')
+        if (atCompile) requireFocused(paths == javaPaths, 'fresh generated TEST BuildConfig missing')
+    }
+    def appJar = new File(bindings.appCompileJar as String)
+    def libraries = kotlinTask.libraries.files.collect { it.absolutePath }
+    def compilerArgs = null
+    if (atCompile) {
+        verifyRow(generated)
+        requireFocused(appJar.isFile() && kotlinTask.libraries.files.any { it.canonicalPath == appJar.canonicalPath },
+            'ordinary APP compile jar absent from TEST libraries')
+        compilerArgs = kotlinTask.createCompilerArgs()
+        kotlinTask.setupCompilerArgs(compilerArgs, false, false)
+    }
+    def appJarPin = appJar.isFile() ? [path: appJar.canonicalPath, bytes: appJar.length(),
+        sha256: sha256(Files.readAllBytes(appJar.toPath()))] : null
+    [
+        allowed: true, scope: pins.scope,
+        appCompileJar: appJarPin, orderedTestLibraries: libraries,
+        nullableLegacyFriendPaths: compilerArgs?.getFriendPaths()?.toList(), sourcePins: sourcePins.absolutePath,
+        sourcePinsSha256: sourcePinsSha256, atCompile: atCompile,
+        expectedKotlinSources: kotlinPaths, expectedJavaSources: javaPaths,
+        kotlinSources: actualKotlin, kotlinJavaSources: actualKotlinJava, javacSources: actualJavac,
+        generatedTestBuildConfig: generated, manifest: pins.manifest,
+        serviceRegistration: pins.serviceRegistration, expectedOwnedTestAnnotations: 11,
+        expectedOwnedTestAnnotationsByClass: pins.expectedOwnedTestAnnotationsByClass,
+        selectedMethods: pins.testMethods.collect { [className: it.className, method: it.method, sha256: it.sha256] },
+    ]
+}
+
+gradle.projectsEvaluated {
+    requireFocused(gradle.parent == null && gradle.rootProject.projectDir.absolutePath == checkout.absolutePath &&
+        gradle.rootProject.projectDir.canonicalPath == checkout.absolutePath, 'isolated checkout differs')
+    requireFocused(System.getenv('ALLDOC_NATIVE_UI_TRACE_DIR') == phase.absolutePath,
+        'trace must use this real phase')
+    def app = gradle.rootProject.project(':app')
+    kotlinTask = app.tasks.named('compileDebugAndroidTestKotlin').get()
+    javaTask = app.tasks.named('compileDebugAndroidTestJavaWithJavac').get()
+    // Pinned KGP 2.4.21 exposes public setSource(Object[]), sources and javaSources.
+    // Replacing task inputs covers legacy Java-fed .kt, headless and generated variant roots.
+    kotlinTask.setSource(app.files(kotlinPaths + javaPaths))
+    javaTask.setSource(app.files(javaPaths))
+    buildConfigTask = app.tasks.named('generateDebugAndroidTestBuildConfig').get()
+    kotlinTask.dependsOn(buildConfigTask)
+    javaTask.dependsOn(buildConfigTask)
+    kotlinTask.doFirst { emit('FOCUSED-KOTLIN-SOURCES.json', auditSources(true)) }
+    javaTask.doFirst { emit('FOCUSED-JAVA-SOURCES.json', auditSources(true)) }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    requireFocused(gradle.startParameter.taskNames == [':app:assembleDebugAndroidTest'] &&
+        !gradle.startParameter.excludedTaskNames && !gradle.startParameter.dryRun,
+        'require the ordinary TEST assembly task only')
+    requireFocused(graph.hasTask(kotlinTask) && graph.hasTask(javaTask), 'both TEST compiler tasks required')
+    def kotlinDependencies = kotlinTask.taskDependencies.getDependencies(kotlinTask).collect { it.path }.sort()
+    def javaDependencies = javaTask.taskDependencies.getDependencies(javaTask).collect { it.path }.sort()
+    def orderedPaths = graph.allTasks.collect { it.path }
+    def producerIndex = orderedPaths.indexOf(buildConfigTask.path)
+    def kotlinIndex = orderedPaths.indexOf(kotlinTask.path)
+    def javaIndex = orderedPaths.indexOf(javaTask.path)
+    requireFocused(graph.hasTask(buildConfigTask) && producerIndex >= 0 &&
+        kotlinDependencies.contains(buildConfigTask.path) && javaDependencies.contains(buildConfigTask.path) &&
+        producerIndex < kotlinIndex && producerIndex < javaIndex,
+        'TEST BuildConfig producer must be a dependency preceding both TEST compilers')
+    def report = auditSources(false)
+    report.buildConfigProducer = [task: buildConfigTask.path, generatedSource: generated.path,
+        kotlinDependencies: kotlinDependencies, javaDependencies: javaDependencies,
+        producerGraphIndex: producerIndex, kotlinGraphIndex: kotlinIndex, javaGraphIndex: javaIndex,
+        dependencyAndOrderVerified: true]
+    gradle.ext.alldocFocusedTestSources = report
+    emit('FOCUSED-SOURCES.json', report)
+}

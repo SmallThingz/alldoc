@@ -26,6 +26,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import app.smallthingz.alldoc.ReaderTestActivity
+import app.smallthingz.alldoc.core.MarkdownDocument
 import app.smallthingz.alldoc.core.MarkdownKind
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
@@ -76,6 +77,8 @@ class ReaderMarkdownRenderedSearchWindowTest {
                         lateinit var row: TextView
                         lateinit var scroller: HorizontalScrollView
                         var epoch = -1L
+                        lateinit var richDocument: MarkdownDocument
+                        var textFindOpened = false
                         var mountedFailure: Throwable? = null
                         fun owner(activity: ReaderTestActivity) {
                             activity.verifyTestDisplay()
@@ -83,7 +86,25 @@ class ReaderMarkdownRenderedSearchWindowTest {
                             assertNull(model.error)
                             assertEquals(sourceHash, model.documentHash)
                             assertEquals(epoch, model.documentId)
-                            assertTrue(model.readerVisible && !model.loading && !model.textLoading && !model.textMode)
+                            report.put("lastOwnerState", JSONObject()
+                                .put("phase", if (textFindOpened) "text-find" else "before-find")
+                                .put("expectedTextMode", textFindOpened)
+                                .put("sameRichModel", model.markdown === richDocument)
+                                .put("readerVisible", model.readerVisible).put("loading", model.loading)
+                                .put("textLoading", model.textLoading).put("textMode", model.textMode)
+                                .put("windowFocused", decor.hasWindowFocus())
+                                .put("documentId", model.documentId).put("documentHash", model.documentHash)
+                                .put("richMarkdownPresent", model.markdown != null)
+                                .put("markdownPlainTextMatches", model.markdown?.plainText == CODE)
+                                .put("bodyTextMatches", model.text == CODE))
+                            assertTrue("Owned reader must remain visible", model.readerVisible)
+                            assertFalse("Document loading must have completed", model.loading)
+                            assertFalse("Text loading must have completed", model.textLoading)
+                            // Find temporarily enables textMode without replacing ordinary rich Markdown.
+                            // This phase is advanced only by the real Find action, never by model readback.
+                            assertEquals("Text mode must match the actual Find phase", textFindOpened, model.textMode)
+                            assertSame("Find must retain the identical rich Markdown model", richDocument, model.markdown)
+                            assertEquals(MarkdownKind.CODE, richDocument.blocks.single().kind)
                             assertEquals(CODE, model.markdown?.plainText)
                             assertEquals(CODE, model.text)
                             assertEquals(1f, model.textPosition.zoom, 0f)
@@ -168,6 +189,7 @@ class ReaderMarkdownRenderedSearchWindowTest {
                                 val horizontal = text.parent as? HorizontalScrollView ?: return@await false
                                 if (horizontal.isLayoutRequested || horizontal.width <= 0 || text.width <= horizontal.width) return@await false
                                 list = found; row = text; scroller = horizontal; epoch = model.documentId
+                                richDocument = requireNotNull(model.markdown)
                                 owner(activity)
                                 assertEquals(MarkdownKind.CODE, requireNotNull(model.markdown).blocks.single().kind)
                                 assertEquals("md", requireNotNull(model.info).format)
@@ -178,12 +200,15 @@ class ReaderMarkdownRenderedSearchWindowTest {
                                 val find = nativeTestViews(requireNotNull(app).view).firstOrNull {
                                     it.isShown && it.isEnabled && it.contentDescription?.toString() == "Find"
                                 } ?: return@await false
-                                find.performClick()
+                                if (!find.performClick()) return@await false
+                                textFindOpened = true
+                                owner(activity)
+                                true
                             }
                             await(scenario, deadline, "Find editor") { activity ->
                                 owner(activity)
                                 val editor = nativeTestViews(requireNotNull(app).view).filterIsInstance<EditText>()
-                                    .singleOrNull { it.isShown && it.contentDescription?.toString() == "Find in document" }
+                                    .singleOrNull { it.isShown && it.contentDescription?.toString() == "Find in text" }
                                     ?: return@await false
                                 editor.setText(EXPECTED)
                                 true

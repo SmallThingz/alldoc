@@ -15,18 +15,18 @@ import stat
 import subprocess
 import sys
 
-BASE = 'ddabdd6a659d7b0d075229148757d6468551173a'
-BASE_TREE = 'e78bdcfde1b4f5b33b7d2bafe941efdba260f0a2'
+BASE = '88484a3e5e65c53e693f870ac7452d5ff2d2831c'
+BASE_TREE = 'aae849eb4292b878a3728f019b0f8a4772af8c3a'
 # Historical overlay provenance, not a new combined-source commit.
 TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
 TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
-PROJECTION_TREE = 'a03bb64722d0b174eaff5e96b3fed1129c8fd56e'
-PIN_SHA = '4a62c3201acd306b254b182167872dfc83b6cfbb2ceaea50ef38069c5f683043'  # Exact adopted source manifest.
+PROJECTION_TREE = '0ec232da4a34e6a359d91ee00463ce04a1cef7db'
+PIN_SHA = 'c5e7988e08e750c5c59123db2b5854ab26dd1913b17798d4c109248faf24b97f'  # Exact adopted source manifest.
 PATCH_SHA = '7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
-ATTRIBUTION_HELPER_SHA = 'e4382753978c25242147ba29c7d3b58997ea08355f487fa49f2aab4290c09b48'
+ATTRIBUTION_HELPER_SHA = '71029aba0b6a1fb32ccca5551374124e0ea2d7d05467b2153c4d3b1b32546660'
 def load_attribution():
     path=Path(__file__).resolve().with_name('native-ui-attribution.py')
     data=path.read_bytes()

@@ -400,7 +400,23 @@ class ReaderHomeTest {
                 }
                 ready
             }
-            awaitHome { firstFullyVisible(documents.first().title) && count(recentLabel) == 1 }
+            awaitHome(detail = { "Initial featured card must be fully visible at scroll zero" }) {
+                firstFullyVisible(documents.first().title)
+            }
+            scenario.onActivity { activity ->
+                val collection = requireNotNull(activity.nativeHomeCollection(false))
+                // The fourth document need not fit beside the initial featured card in this viewport.
+                val target = collection.committedItems.withIndex().filter { (_, item) ->
+                    item.kind == NativeHomeKind.RECENT && item.key == documents[3].hash
+                }.single()
+                assertEquals(documents[3].title, target.value.title)
+                assertFalse("The requested document must be a noncurrent Recent", target.value.featured)
+                collection.scrollToPosition(target.index)
+            }
+            awaitHome(detail = { "The requested nonleading Recent must be exposed before clicking" }) {
+                count(recentLabel) == 1
+            }
+            assertNull("Revealing a Recent must not open it", opened.get())
             clickLabel(recentLabel)
             try { awaitHome { opened.get() == documents[3].hash && !state.active } }
             catch (failure: AssertionError) {

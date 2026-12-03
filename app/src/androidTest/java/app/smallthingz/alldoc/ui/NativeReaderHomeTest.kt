@@ -6849,8 +6849,59 @@ class NativeReaderHomeTest {
                     })
                 }
                 awaitView(scenario) { ready() && manager.spanCount > 1 && library.committedItems.size == browse.entries.size && library.childCount > 0 }
-                scenario.onActivity { manager.scrollToPositionWithOffset(12, -home.context.readerDp(18)) }
-                awaitView(scenario) { ready() && home.saveHomeState().getInt("libraryIndex") >= 10 }
+                if (doubleFont) {
+                    // Failure-only observations of the same single seed; never repair its scroll.
+                    fun seedSnapshot(label: String): String = try {
+                        val saved = home.saveHomeState()
+                        val focus = home.rootView.findFocus()
+                        val bounds = android.graphics.Rect()
+                        val globallyVisible = library.getGlobalVisibleRect(bounds)
+                        val children = (0 until minOf(library.childCount, 16)).map { index ->
+                            val child = library.getChildAt(index)
+                            val position = library.getChildAdapterPosition(child)
+                            val row = library.committedItems.getOrNull(position)
+                            "$position:${row?.key}:[${child.left},${child.top},${child.right},${child.bottom}]" +
+                                ":shown=${child.isShown}:focused=${child.hasFocus()}"
+                        }
+                        "$label windowFocus=${home.hasWindowFocus()} shown=${library.isShown} " +
+                            "input=${library.isPointerInputAdmitted} adapterPending=${library.hasPendingAdapterUpdates()} " +
+                            "homeLayout=${home.isLayoutRequested} listLayout=${library.isLayoutRequested} " +
+                            "computing=${library.isComputingLayout} scrollState=${library.scrollState} " +
+                            "saved=${saved.getInt("libraryIndex")}/${saved.getInt("libraryOffset")} " +
+                            "firstBySpan=${manager.findFirstVisibleItemPositions(null).contentToString()} " +
+                            "spans=${manager.spanCount} items=${library.committedItems.size} " +
+                            "home=${home.width}x${home.height} list=${library.width}x${library.height} " +
+                            "padding=${library.paddingLeft},${library.paddingTop},${library.paddingRight},${library.paddingBottom} " +
+                            "globalVisible=$globallyVisible globalBounds=$bounds " +
+                            "font=${home.resources.configuration.fontScale}/${library.resources.configuration.fontScale} " +
+                            "applicationUnchanged=${applicationConfiguration == application!!.resources.configuration} " +
+                            "touchMode=${home.isInTouchMode} focus=${focus?.javaClass?.simpleName}:${focus?.tag} " +
+                            "children=${library.childCount} sampledFirst16=$children"
+                    } catch (failure: Exception) {
+                        "$label diagnosticError=${failure.javaClass.name}"
+                    }
+                    var beforeSeed = "not-sampled"
+                    var afterIssue = "not-sampled"
+                    var lastUnsettled = "not-sampled"
+                    var polls = 0
+                    scenario.onActivity {
+                        beforeSeed = seedSnapshot("before-seed")
+                        manager.scrollToPositionWithOffset(12, -home.context.readerDp(18))
+                        afterIssue = seedSnapshot("after-seed-issued")
+                    }
+                    awaitView(scenario, timeoutMessage = {
+                        "Native home did not settle after the single Library seed; target=12 offset=-18dp polls=$polls; " +
+                            "$beforeSeed; $afterIssue; $lastUnsettled"
+                    }) {
+                        polls++
+                        val accepted = ready() && home.saveHomeState().getInt("libraryIndex") >= 10
+                        if (!accepted) lastUnsettled = seedSnapshot("last-unsettled")
+                        accepted
+                    }
+                } else {
+                    scenario.onActivity { manager.scrollToPositionWithOffset(12, -home.context.readerDp(18)) }
+                    awaitView(scenario) { ready() && home.saveHomeState().getInt("libraryIndex") >= 10 }
+                }
                 lateinit var expected: LibraryEntry.Document
                 var oldOffset = 0
                 lateinit var before: Map<Long, android.graphics.Rect>

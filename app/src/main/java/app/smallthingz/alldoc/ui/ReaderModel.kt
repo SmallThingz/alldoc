@@ -1065,7 +1065,8 @@ class ReaderModel internal constructor(application: Application, private val sup
     // A recovered full may itself expire before its first detail. Bound automatic
     // recovery to one full per outstanding viewport demand, across base identities.
     private val slideRecovery = HashMap<Int, PageRegion>()
-    private var detailRequests = emptyMap<Int, PageRegion>()
+    // Main replaces these maps wholesale. The PDF worker samples one snapshot under renderLock.
+    @Volatile private var detailRequests = emptyMap<Int, PageRegion>()
     private val attemptedDetails = HashMap<Int, PageRegion>()
     private var detailGeneration = 0L
     private val extracting = Task { textLoading = false }
@@ -3248,8 +3249,9 @@ class ReaderModel internal constructor(application: Application, private val sup
                     val base = pageImages.getValue(index)
                     val baseGeneration = renderGeneration
                     val context = base.themeContext
-                    val budget = pageDetailBudget(detailRequests.size)
-                    val region = pageDetailHalo(wanted, detailRequests.size)
+                    val requestCount = detailRequests.size
+                    val budget = pageDetailBudget(requestCount)
+                    val region = pageDetailHalo(wanted, requestCount)
                     var result: Bitmap? = null
                     var renderWarnings: List<String> = emptyList()
                     var superseded = false
@@ -3278,6 +3280,14 @@ class ReaderModel internal constructor(application: Application, private val sup
                                     return@withLock
                                 }
                                 result = if (base.pdfSource != null) {
+                                    val latest = detailRequests
+                                    val currentWanted = latest[index]
+                                    // Successive pans can each fit the preceding halo but leave this queued halo.
+                                    if (currentWanted == null || (currentWanted != wanted || latest.size != requestCount) &&
+                                        !pageDetailCovers(region, currentWanted, latest.size)) {
+                                        superseded = true
+                                        return@withLock
+                                    }
                                     checkNotNull(owner.session.pdfReaderDisplay).readerDetail(base.pdfSource, region, signal)
                                 } else if (base.wordBase != null) {
                                     val display = checkNotNull((owner.session as DocumentFontPageRenderingSession).officeDisplayRenderer)

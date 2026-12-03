@@ -33,6 +33,7 @@ import app.smallthingz.alldoc.theme.DocumentColors
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -2192,6 +2193,267 @@ class ReaderPdfSourceStateTest {
         }
     }
 
+    @Test fun unchangedQueuedPdfDetailDrawsItsOriginalHalo() =
+        checkQueuedPdfDetail(emptyList(), panA)
+
+    @Test fun coveredQueuedPdfDetailUsesOriginalHaloForLatestDemand() =
+        checkQueuedPdfDetail(listOf(panB), panA)
+
+    @Test fun queuedPdfDetailSkipsHaloLeftBySuccessiveCoveredPans() =
+        checkQueuedPdfDetail(listOf(panB, panC), panC)
+
+    private fun checkQueuedPdfDetail(successors: List<PageRegion>, expectedDraw: PageRegion) {
+        val session = DetailEntrySession()
+        Harness(session).use { h ->
+            h.start()
+            val original = session.bases.single()
+            lateinit var base: ReaderPageImage
+            lateinit var owner: DetailOwner
+            h.act { reader ->
+                base = reader.pageImages.getValue(0)
+                assertSame(original.source, base.pdfSource)
+                withHeldRenderLock(reader) {
+                    owner = startPanDetail(reader)
+                    owner.submit(reader, successors)
+                    assertTrue(session.entries.isEmpty())
+                }
+            }
+            owner.awaitCompletion()
+            h.act { reader ->
+                assertTrue(idle(reader))
+                assertFalse(owner.job.isCancelled)
+                val entry = session.entries.single()
+                assertEquals(pageDetailHalo(expectedDraw, 1), entry.region)
+                assertSame(owner.signal, entry.signal)
+                assertSame(original.source, entry.source)
+                assertSame(base, reader.pageImages[0])
+                assertSame(original, session.bases.single())
+                assertPublishedDetail(reader, original, session.details.single(), entry.region, successors.lastOrNull() ?: panA)
+            }
+        }
+    }
+
+    @Test fun replacedPdfSourceCannotDispatchItsQueuedDetail() {
+        val session = DetailEntrySession()
+        Harness(session).use { h ->
+            h.start()
+            val original = session.bases.single()
+            val replacing = h.gate()
+            session.afterBase = { if (it.ordinal == 2) replacing.block() }
+            lateinit var retired: DetailOwner
+            h.act { reader ->
+                withHeldRenderLock(reader) {
+                    retired = startPanDetail(reader)
+                    retired.submit(reader, listOf(panB, panC))
+                    reader.setAppearance(ThemeSettings(ReadingMode.SEPIA))
+                    assertTrue(retired.job.isCancelled)
+                    assertTrue(retired.signal.isCanceled)
+                    assertTrue(session.entries.isEmpty())
+                }
+            }
+            replacing.awaitEntered()
+            retired.awaitCompletion()
+            h.act { reader ->
+                assertTrue(session.entries.isEmpty())
+                assertTrue(reader.pageDetails.isEmpty())
+                assertNull(reader.pageImages[0])
+            }
+            replacing.open()
+            h.await { it.pageDetails[0] != null && idle(it) }
+            h.act { reader ->
+                assertEquals(2, session.bases.size)
+                val replacement = session.bases.last()
+                assertNotSame(original.source, replacement.source)
+                val entry = session.entries.single()
+                assertSame(replacement.source, entry.source)
+                assertNotSame(retired.signal, entry.signal)
+                assertEquals(pageDetailHalo(panC, 1), entry.region)
+                assertPublishedDetail(reader, replacement, session.details.single(), entry.region, panC)
+            }
+        }
+    }
+
+    @Test fun latestQueuedPdfDetailWithExpiredSourceReacquiresAndPublishes() {
+        val session = DetailEntrySession()
+        Harness(session).use { h ->
+            h.start()
+            val original = session.bases.single()
+            val reacquiring = h.gate()
+            session.afterBase = { if (it.ordinal == 2) reacquiring.block() }
+            lateinit var owner: DetailOwner
+            h.act { reader ->
+                withHeldRenderLock(reader) {
+                    owner = startPanDetail(reader)
+                    owner.submit(reader, listOf(panB, panC))
+                    session.evicted = original.source
+                    assertTrue(session.entries.isEmpty())
+                }
+            }
+            reacquiring.awaitEntered()
+            owner.awaitCompletion()
+            val halo = pageDetailHalo(panC, 1)
+            h.act { reader ->
+                val entry = session.entries.single()
+                assertSame(original.source, entry.source)
+                assertSame(owner.signal, entry.signal)
+                assertEquals(halo, entry.region)
+                val expired = session.details.single()
+                assertSame(original.source, expired.source)
+                assertTrue(expired.returned)
+                assertNull(expired.image)
+                val retained = reader.pageImages.getValue(0)
+                assertSame(original.image, retained.bitmap)
+                assertNull(retained.pdfSource)
+                assertTrue(retained.missingThemeContext)
+                assertTrue(reader.pageDetails.isEmpty())
+            }
+            reacquiring.open()
+            h.await { it.pageDetails[0] != null && idle(it) }
+            h.act { reader ->
+                assertEquals(2, session.bases.size)
+                val recovered = session.bases.last()
+                assertNotSame(original.source, recovered.source)
+                assertEquals(listOf(halo, halo), session.entries.map { it.region })
+                assertSame(recovered.source, session.entries.last().source)
+                assertEquals(2, session.details.size)
+                assertPublishedDetail(reader, recovered, session.details.last(), halo, panC)
+                reader.requestVisibleRegions(mapOf(0 to panC))
+                assertTrue(idle(reader))
+            }
+        }
+    }
+
+    @Test fun alreadyEnteredPdfDetailIsDiscardedBeforeSameJobPublishesLatestHalo() {
+        val session = DetailEntrySession()
+        Harness(session).use { h ->
+            h.start()
+            val original = session.bases.single()
+            val holdingA = h.gate()
+            val enteringC = h.gate()
+            session.afterDetail = { if (it.ordinal == 1) holdingA.block() }
+            session.onEntry = { if (session.entries.size == 2) enteringC.block() }
+            lateinit var base: ReaderPageImage
+            lateinit var owner: DetailOwner
+            h.act { reader ->
+                base = reader.pageImages.getValue(0)
+                owner = startPanDetail(reader)
+            }
+            holdingA.awaitEntered()
+            val stale = session.details.single()
+            val staleBitmap = requireNotNull(stale.image)
+            h.act { reader ->
+                assertSame(original.source, stale.source)
+                assertSame(owner.signal, stale.signal)
+                assertFalse(staleBitmap.isRecycled)
+                owner.submit(reader, listOf(panB, panC))
+                assertEquals(pageDetailHalo(panA, 1), session.entries.single().region)
+            }
+            holdingA.open()
+            enteringC.awaitEntered()
+            val expectedRegions = listOf(pageDetailHalo(panA, 1), pageDetailHalo(panC, 1))
+            h.act { reader ->
+                owner.assertCurrent(reader)
+                assertEquals(expectedRegions, session.entries.map { it.region })
+                for (entry in session.entries) {
+                    assertSame(original.source, entry.source)
+                    assertSame(owner.signal, entry.signal)
+                }
+                assertTrue(stale.returned)
+                assertTrue(staleBitmap.isRecycled)
+                assertSame(stale, session.details.single())
+                assertTrue(reader.pageDetails.isEmpty())
+                assertSame(base, reader.pageImages[0])
+                assertSame(original.image, reader.bitmap)
+            }
+            enteringC.open()
+            owner.awaitCompletion()
+            h.act { reader ->
+                assertTrue(idle(reader))
+                assertFalse(owner.job.isCancelled)
+                assertSame(original, session.bases.single())
+                assertSame(base, reader.pageImages[0])
+                assertEquals(expectedRegions, session.entries.map { it.region })
+                assertEquals(2, session.details.size)
+                assertPublishedDetail(reader, original, session.details.last(), expectedRegions.last(), panC)
+            }
+        }
+    }
+
+    // Observe the method boundary even for a cancelled call or a genuine null source lookup.
+    private class DetailEntrySession : Session() {
+        data class Entry(val source: PdfReaderSource, val region: PageRegion, val signal: CancellationSignal)
+        val entries = CopyOnWriteArrayList<Entry>()
+        @Volatile var onEntry: () -> Unit = {}
+
+        override fun readerDetail(source: PdfReaderSource, region: PageRegion, signal: CancellationSignal): Bitmap? {
+            entries.add(Entry(source, region, signal))
+            onEntry()
+            return super.readerDetail(source, region, signal)
+        }
+    }
+
+    private fun withHeldRenderLock(reader: ReaderModel, block: () -> Unit) {
+        val lock = ReaderModel::class.java.getDeclaredField("renderLock").apply { isAccessible = true }.get(reader) as Mutex
+        val owner = Any()
+        assertTrue("Expected an idle, warm reader", lock.tryLock(owner))
+        try { block() } finally { lock.unlock(owner) }
+    }
+
+    private fun startPanDetail(reader: ReaderModel): DetailOwner {
+        assertTrue(idle(reader))
+        assertTrue(reader.pageDetails.isEmpty())
+        val a = pageDetailHalo(panA, 1)
+        assertTrue(pageDetailCovers(a, panB, 1))
+        assertTrue(pageDetailCovers(pageDetailHalo(panB, 1), panC, 1))
+        assertFalse(pageDetailCovers(a, panC, 1))
+        reader.requestVisibleRegions(mapOf(0 to panA))
+        // Task.start enters undispatched. With no base upgrade pending, A is captured before the IO hop.
+        val task = ReaderModel::class.java.getDeclaredField("detailing").apply { isAccessible = true }.get(reader)
+        val signal = task.javaClass.getDeclaredField("signal").apply { isAccessible = true }.get(task) as CancellationSignal
+        return DetailOwner(requireNotNull(taskJob(reader, "detailing")), signal).also { it.assertCurrent(reader) }
+    }
+
+    private class DetailOwner(val job: Job, val signal: CancellationSignal) {
+        fun assertCurrent(reader: ReaderModel) {
+            assertSame(job, taskJob(reader, "detailing"))
+            assertTrue(job.isActive)
+            assertFalse(signal.isCanceled)
+        }
+
+        fun submit(reader: ReaderModel, successors: List<PageRegion>) {
+            for (region in successors) {
+                reader.requestVisibleRegions(mapOf(0 to region))
+                assertCurrent(reader)
+            }
+        }
+
+        fun awaitCompletion() {
+            val done = CountDownLatch(1)
+            val handle = job.invokeOnCompletion { done.countDown() }
+            try { assertTrue("PDF detail job did not retire", done.await(5, TimeUnit.SECONDS)) }
+            finally { handle.dispose() }
+        }
+    }
+
+    private fun assertPublishedDetail(reader: ReaderModel, base: BaseCall, call: DetailCall,
+        halo: PageRegion, demand: PageRegion) {
+        assertTrue(call.returned)
+        assertFalse(call.signal.isCanceled)
+        assertSame(base.source, call.source)
+        assertEquals(halo, call.region)
+        val published = reader.pageDetails.getValue(0)
+        val image = requireNotNull(call.image)
+        assertSame(image, published.bitmap)
+        assertFalse(image.isRecycled)
+        assertEquals(halo, published.region)
+        assertTrue(pageDetailCovers(published.region, demand, 1))
+        val displayed = reader.pageImages.getValue(0)
+        assertSame(base.source, displayed.pdfSource)
+        assertSame(base.image, displayed.bitmap)
+        assertSame(base.image, reader.bitmap)
+        assertTrue(reader.failedPages.isEmpty())
+    }
+
     private fun Harness.narrowWarmPdfWindow() {
         start(0..1)
         act { it.requestMeasuredPageDemand(0..0, 0, true, it.documentId) }
@@ -2359,6 +2621,9 @@ class ReaderPdfSourceStateTest {
     }
 
     companion object {
+        private val panA = PageRegion(.25f, .25f, .5f, .5f, 768, 768)
+        private val panB = panA.copy(left = .28125f, right = .53125f)
+        private val panC = panA.copy(left = .3125f, right = .5625f)
         private val near = PageRegion(.05f, .05f, .25f, .25f, 128, 128)
         private val far = PageRegion(.75f, .75f, .95f, .95f, 128, 128)
         private fun taskJob(reader: ReaderModel, name: String): Job? {

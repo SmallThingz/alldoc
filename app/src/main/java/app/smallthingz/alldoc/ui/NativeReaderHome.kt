@@ -2199,7 +2199,12 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
                     query.isNotBlank() || state.hiddenTypes.isNotEmpty()) return false
                 if (state.libraryAccessGranted) onOpen() else onLibraryAccess()
             }
-            "library-prepend-error", "library-append-error" -> onRetry()
+            "library-prepend-error", "library-append-error" -> {
+                if (action != NativeHomeCollectionView.OPEN) return false
+                val loadState = if (item.key == "library-prepend-error") state.prepend else state.append
+                if (loadState !is LoadState.Error) return false
+                onRetry()
+            }
             else -> {
                 val entry = state.entries.getOrNull(item.pagingIndex) as? LibraryEntry.Document ?: return false
                 if (entry.key != item.key || entry.value.revision != item.revision ||

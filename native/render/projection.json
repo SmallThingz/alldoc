@@ -366,6 +366,7 @@
     ],
     "patched": [
       "Cargo.toml",
+      "crates/doc/src/missing.rs",
       "crates/doc/src/resolve.rs",
       "crates/doc/src/styles.rs",
       "crates/docx/src/crypt/tests.rs",

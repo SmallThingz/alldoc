@@ -392,6 +392,58 @@ fn authored_word_contract(input: &[u8], points: [[f64; 2]; 2]) -> AuthoredWordCo
 }
 
 #[test]
+fn unresolved_docx_gradient_declines_blank_detail_and_fit() {
+    let gradient = r##"<w:background w:color="auto"><v:background xmlns:v="urn:schemas-microsoft-com:vml" fillcolor="#336699">
+        <v:fill type="gradient" color2="#eecc66"/></v:background></w:background>"##;
+    for (background, eligible) in [(gradient, false), ("", true)] {
+        let input = fixture("", background);
+        let points = word_contract_points(&input);
+        let before = authored_word_contract(&input, points);
+        assert!(!before.print_text.as_ref().expect("Print text receipt").is_empty());
+        let detail = render_word_region_display(&input, 0, word_contract_region(), palette(), || false).unwrap();
+        let full = render_word_display(&input, 0, 1584, palette(), || false).unwrap();
+        assert_eq!(detail.semantic_applied, eligible);
+        assert_eq!(full.semantic_applied, eligible);
+        let original_detail = image::load_from_memory(&before.region_png).unwrap().into_rgba8();
+        let original_full = image::load_from_memory(&before.png).unwrap().into_rgba8();
+        let tile = rgba(&detail.page);
+        let fit = rgba(&full.page);
+        assert_eq!(tile.dimensions(), original_detail.dimensions());
+        assert_eq!(fit.dimensions(), original_full.dimensions());
+        assert!(original_detail.pixels().all(|pixel| pixel.0 == [255; 4]));
+        if eligible {
+            assert!(tile.pixels().all(|pixel| pixel.0 == [0, 0, 0, 255]));
+            assert_eq!(fit.get_pixel(8, 8).0, [0, 0, 0, 255]);
+            let (x, y, _) = original_full.enumerate_pixels().find(|(_, _, p)| p.0 == [0, 0, 0, 255])
+                .expect("An opaque authored glyph pixel");
+            assert_eq!(fit.get_pixel(x, y).0, [238, 238, 238, 255]);
+        } else {
+            assert_exact_pixels(tile.as_raw(), original_detail.as_raw(), "gradient blank detail");
+            assert_exact_pixels(fit.as_raw(), original_full.as_raw(), "gradient fit");
+        }
+        assert_eq!(selection::wire(Ok(full.page.page_text.unwrap()), 0, full.page.pages), before.page_text);
+        assert!(authored_word_contract(&input, points) == before, "Authored raster/print/text/selection changed");
+    }
+}
+
+#[test]
+fn docx_background_distinguishes_explicit_white_from_default_and_disabled_fill() {
+    for (vml, unresolved) in [
+        ("", false),
+        ("<v:background><v:fill/></v:background>", false),
+        (r#"<v:background><v:fill type="solid"/></v:background>"#, false),
+        (r##"<v:background><v:fill color="#fff"/></v:background>"##, true),
+        (r#"<v:background filled=" F "><v:fill type="gradient"/></v:background>"#, false),
+        (r#"<v:background><v:fill on=" FaLsE " type="gradient"/></v:background>"#, false),
+        (r#"<v:background><v:fill on="0" type="gradient"/></v:background>"#, false),
+    ] {
+        let background = format!(r#"<w:background w:color="auto" xmlns:v="urn:schemas-microsoft-com:vml">{vml}</w:background>"#);
+        let doc = wordcraft_docx::read_for_rendering(&fixture("", &background)).unwrap();
+        assert_eq!(doc.missing_pictures.unresolved_docx_background_fill, unresolved, "{vml}");
+    }
+}
+
+#[test]
 fn word_semantic_palette_order_and_cancellation_preserve_authored_export_and_selection() {
     let input = fixture("", "");
     let points = word_contract_points(&input);

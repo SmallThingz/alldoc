@@ -2370,6 +2370,126 @@ class NativeReaderHomeTest {
         } }
     }
 
+    @Test fun libraryPrependRetryChecksItsErrorOnEnter() =
+        checkLibraryPagingRetry(prepend = true, keyboard = true)
+
+    @Test fun libraryAppendRetryChecksItsErrorOnEnter() =
+        checkLibraryPagingRetry(prepend = false, keyboard = true)
+
+    @Test fun libraryPrependRetryChecksItsErrorOnAccessibilityClick() =
+        checkLibraryPagingRetry(prepend = true, keyboard = false)
+
+    @Test fun libraryAppendRetryChecksItsErrorOnAccessibilityClick() =
+        checkLibraryPagingRetry(prepend = false, keyboard = false)
+
+    private fun checkLibraryPagingRetry(prepend: Boolean, keyboard: Boolean) {
+        val earlier = "library-prepend-error"
+        val later = "library-append-error"
+        val target = if (prepend) earlier else later
+        val opposite = if (prepend) later else earlier
+        val name = if (prepend) "Retry earlier documents" else "Retry loading more documents"
+        val document = LibraryEntry.Document(LibraryDocument(1, "guide", "Guide.pdf", "application/pdf",
+            10, "content://test/guide", 1, 1))
+        val failure = LoadState.Error(IllegalStateException("Page failed"))
+        val initial = NativeReaderHomeState(entries = listOf(document), prepend = failure, append = failure,
+            libraryAccessGranted = true, colors = NativeHomeColors(Color.BLACK, Color.DKGRAY, Color.BLUE,
+                Color.WHITE, Color.LTGRAY, Color.GRAY, Color.WHITE))
+        val initialKeys = listOf(earlier, document.key, later)
+        launchReaderTestActivity().use { scenario ->
+            lateinit var home: NativeReaderHome
+            lateinit var library: NativeHomeCollectionView
+            var retries = 0
+            scenario.onActivity { activity -> home = NativeReaderHome(activity) }
+            try {
+                scenario.onActivity { activity ->
+                    home.onRetry = { retries++ }
+                    home.restoreHomeState(Bundle().apply { putInt("tab", 1) })
+                    home.render(initial)
+                    activity.setContentView(home)
+                    library = home.nativeHomeSection(1)
+                }
+                fun initialLayoutReady() = library.hasWindowFocus() && library.isPointerInputAdmitted &&
+                    nativeHomeBounds(library) != null && !home.isLayoutRequested && !library.isLayoutRequested &&
+                    !library.isComputingLayout && !library.hasPendingAdapterUpdates() &&
+                    library.scrollState == RecyclerView.SCROLL_STATE_IDLE &&
+                    library.committedItems.map { it.key } == initialKeys
+                for (own in listOf(LoadState.Loading, LoadState.NotLoading(false), failure)) {
+                    val live = own is LoadState.Error
+                    val other = if (live) LoadState.NotLoading(false) else failure
+                    val next = if (prepend) initial.copy(prepend = own, append = other)
+                        else initial.copy(prepend = other, append = own)
+                    scenario.onActivity { home.render(initial) }
+                    awaitView(scenario) { initialLayoutReady() }
+                    scenario.onActivity {
+                        val position = library.committedItems.indexOfFirst { it.key == target }
+                        library.scrollToPosition(position)
+                    }
+                    awaitView(scenario) {
+                        initialLayoutReady() &&
+                            library.findViewHolderForAdapterPosition(initialKeys.indexOf(target))?.itemView
+                                ?.findViewWithTag<View>("document-primary-action")?.let { nativeHomeBounds(it) } != null
+                    }
+                    lateinit var replacement: List<NativeHomeItem>
+                    scenario.onActivity { activity ->
+                        val original = library.committedItems
+                        val position = original.indexOfFirst { it.key == target }
+                        val item = original[position]
+                        val holder = requireNotNull(library.findViewHolderForAdapterPosition(position))
+                        val row = holder.itemView
+                        val button = requireNotNull(row.findViewWithTag<View>("document-primary-action"))
+                        assertEquals(name, button.contentDescription)
+                        assertEquals(0, retries)
+
+                        // The new projection is submitted now. Its diff cannot commit during this main turn.
+                        home.render(next)
+                        replacement = library.updatePreviews { it.bitmap }
+                        val keys = replacement.map { it.key }
+                        assertTrue(document.key in keys)
+                        assertEquals(live, target in keys)
+                        assertEquals(!live, opposite in keys)
+
+                        if (keyboard) {
+                            assertTrue(nativeTestRequestFocus(button))
+                            assertSame(button, activity.currentFocus)
+                        }
+                        assertTrue(library.isPointerInputAdmitted)
+                        assertSame(original, library.committedItems)
+                        assertEquals(position, holder.bindingAdapterPosition)
+                        assertSame(item, library.committedItems[holder.bindingAdapterPosition])
+                        assertTrue(item.enabled)
+                        assertSame(holder, library.findViewHolderForAdapterPosition(position))
+                        assertSame(row, library.findContainingItemView(button))
+                        assertEquals(target, row.tag)
+                        assertSame(button, row.findViewWithTag<View>("document-primary-action"))
+                        assertTrue(row.isEnabled && nativeHomeBounds(row) != null)
+                        assertTrue(button.isEnabled && nativeHomeBounds(button) != null)
+
+                        if (keyboard) {
+                            // Start the press after render and focus restoration, on the retained button.
+                            val down = SystemClock.uptimeMillis()
+                            fun enter(action: Int) = KeyEvent(down, SystemClock.uptimeMillis(), action,
+                                KeyEvent.KEYCODE_ENTER, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0,
+                                InputDevice.SOURCE_KEYBOARD)
+                            assertTrue(activity.dispatchKeyEvent(enter(KeyEvent.ACTION_DOWN)))
+                            assertSame(button, activity.currentFocus)
+                            assertTrue(activity.dispatchKeyEvent(enter(KeyEvent.ACTION_UP)))
+                        } else {
+                            val node = button.createAccessibilityNodeInfo()
+                            try {
+                                assertEquals(name, node.contentDescription?.toString())
+                                assertTrue(node.isEnabled && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+                            } finally { @Suppress("DEPRECATION") node.recycle() }
+                            assertTrue(button.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                        }
+                        assertEquals("$target after $own", if (live) 1 else 0, retries)
+                    }
+                    awaitView(scenario) { library.committedItems == replacement && !library.hasPendingAdapterUpdates() }
+                    scenario.onActivity { assertEquals(if (live) 1 else 0, retries) }
+                }
+            } finally { scenario.onActivity { home.release() } }
+        }
+    }
+
     @Test fun previewOnlyUpdatesKeepOtherProjectionsAndRetainedRowOwnership() {
         launchReaderTestActivity().use { scenario ->
             val colors = NativeHomeColors(Color.BLACK, Color.DKGRAY, Color.BLUE,

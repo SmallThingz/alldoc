@@ -29,7 +29,8 @@ class NativeReaderAttachedExcerptTest {
     private fun text(label: String) = PageText(label, listOf(TextBox(0, label.length, .1f, .1f, .9f, .8f)))
     private fun description(index: Int, label: String) = "Page ${index + 1}\nPage text excerpt\n$label"
 
-    private inner class Fixture(initial: Map<Int, PageText>, val count: Int = 2) : AutoCloseable {
+    private inner class Fixture(initial: Map<Int, PageText>, val count: Int = 2,
+        allowedOwner: () -> Long = { 904L }) : AutoCloseable {
         val scenario = launchReaderTestActivity()
         val bitmap = Bitmap.createBitmap(24, 6, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
         lateinit var pages: NativeReaderPages
@@ -41,7 +42,7 @@ class NativeReaderAttachedExcerptTest {
                     densityDpi = 160
                 })
                 pages = NativeReaderPages(context, NativeReaderPagesCallbacks(
-                    allowed = { it == 904L }, visiblePages = { _, _ -> }, position = { _, _, _ -> },
+                    allowed = { it == allowedOwner() }, visiblePages = { _, _ -> }, position = { _, _, _ -> },
                     viewport = { _, _ -> }, gestureEnd = {}, zoomAnimation = { _, _ -> },
                     currentPage = { _, _ -> }, navigationSettled = {}, scrollDirection = { _, _ -> }, tap = {},
                     revealControls = { false }, retryPage = { _, _ -> }, readText = null,
@@ -265,5 +266,98 @@ class NativeReaderAttachedExcerptTest {
                 } finally { gate.release.countDown() }
             }
         } finally { gate.release.countDown() }
+    }
+
+    @Test fun oldOwnerCompletionCannotPublishClearOrRestartTheNewOwnersProjection() {
+        val ownerA = Gate("Retired owner A")
+        val ownerB = Gate("Current owner B")
+        ownerA.arm()
+        ownerB.arm()
+        var admittedOwner = 904L // Read and changed on Main once the fixture is mounted.
+        var jobA: Job? = null
+        var jobB: Job? = null
+        val projectionField = NativeReaderPages::class.java.getDeclaredField("accessibilityProjection")
+            .apply { isAccessible = true }
+        try {
+            Fixture(mapOf(0 to ownerA.text), count = 1, allowedOwner = { admittedOwner }).use { fixture ->
+                try {
+                    assertTrue("Owner A must be inside the real excerpt worker",
+                        ownerA.entered.await(5, TimeUnit.SECONDS))
+                    fixture.main {
+                        jobA = requireNotNull(job())
+                        assertTrue(requireNotNull(jobA).isActive)
+                        val retiredRow = row(0)
+                        admittedOwner = 905L
+                        bind(state.copy(identity = admittedOwner, text = mapOf(0 to ownerB.text)))
+                        assertTrue("Owner replacement must cancel A before A can finish",
+                            requireNotNull(jobA).isCancelled)
+                        assertFalse("A must still be gated while B takes ownership",
+                            requireNotNull(jobA).isCompleted)
+                        // Owner change invalidates adapter positions until the next layout;
+                        // inspect the captured attached row instead of looking it up by position.
+                        assertEquals("Page 1, Ready", retiredRow.contentDescription.toString())
+                    }
+                    assertTrue("B must start without waiting for the retired A worker",
+                        ownerB.entered.await(5, TimeUnit.SECONDS))
+                    fixture.await { !pages.isLayoutRequested && !pages.hasPendingAdapterUpdates() }
+                    var projectionB: Any? = null
+                    fixture.main {
+                        jobB = requireNotNull(job())
+                        assertNotSame(jobA, jobB)
+                        assertTrue(requireNotNull(jobB).isActive)
+                        projectionB = requireNotNull(projectionField.get(pages))
+                        // Eviction leaves B's pending row valid. It also makes an accidental
+                        // publishVisible restart observable as a passive metadata request.
+                        bind(state.copy(text = emptyMap()))
+                        assertSame(jobB, job())
+                        assertTrue(requests.isEmpty())
+                    }
+                    // Finish only A. B remains held: a cleared/replaced B job or projection
+                    // token cannot hide behind a quick successful B publication.
+                    ownerA.release.countDown()
+                    join(requireNotNull(jobA))
+                    fixture.main {
+                        assertEquals(905L, state.identity)
+                        assertEquals(1L, ownerB.release.count)
+                        assertSame("A's finally must not clear or replace B's job", jobB, job())
+                        assertSame("A must not clear or replace B's publication ownership",
+                            projectionB, projectionField.get(pages))
+                        assertTrue("A must not cancel B", requireNotNull(jobB).isActive)
+                        assertEquals("A must not publish into B's row", "Page 1, Ready",
+                            row(0).contentDescription.toString())
+                        assertTrue("A must not restart visible text demand", requests.isEmpty())
+                        assertNull(state.selectionText(0))
+                    }
+                    ownerB.release.countDown()
+                    join(requireNotNull(jobB))
+                    fixture.ready("Current owner B")
+                    fixture.main {
+                        assertTrue("B must finish from its captured source without another read", requests.isEmpty())
+                        assertNull(projectionField.get(pages))
+                        assertNull(state.selectionText(0))
+                    }
+                    // Exercise posted ordinary bind tails after both completions as well.
+                    repeat(5) {
+                        fixture.main { bind(state.copy(text = emptyMap())) }
+                        SystemClock.sleep(16)
+                    }
+                    fixture.main {
+                        assertEquals(description(0, "Current owner B"), row(0).contentDescription.toString())
+                        assertNull(job())
+                        assertNull(projectionField.get(pages))
+                        assertTrue("Settled B must not be re-extracted", requests.isEmpty())
+                    }
+                    assertFalse(ownerA.timedOut.get())
+                    assertFalse(ownerB.timedOut.get())
+                } finally {
+                    ownerA.release.countDown()
+                    ownerB.release.countDown()
+                    listOfNotNull(jobA, jobB).distinct().forEach(::join)
+                }
+            }
+        } finally {
+            ownerA.release.countDown()
+            ownerB.release.countDown()
+        }
     }
 }

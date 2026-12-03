@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Bundle
+import android.os.Looper
 import android.os.PersistableBundle
 import android.os.SystemClock
 import android.view.InputDevice
@@ -29,6 +30,7 @@ import java.io.PrintWriter
 import java.io.StringWriter
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.Job
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -270,6 +272,21 @@ class ReaderOdpDarkWindowTest {
             text)
     }
 
+    /** Main-thread observation only: never cancel, join, lock or schedule model work. */
+    private fun pendingPagePublications(reader: ReaderModel): List<String> {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        fun field(owner: Any, name: String): Any? = owner.javaClass.getDeclaredField(name)
+            .apply { isAccessible = true }.get(owner)
+        val pending = listOf("rendering", "detailing").filter { name ->
+            val task = requireNotNull(field(reader, name))
+            task.javaClass.getDeclaredMethod("getRunning").apply { isAccessible = true }.invoke(task) as Boolean
+        }.toMutableList()
+        // Explicit text completion can defer optional raster work while rendering is idle.
+        if ((field(reader, "selectionResume") as Job?)?.isActive == true) pending += "selectionResume"
+        if (reader.documentFontsRefreshing) pending += "documentFontsRefreshing"
+        return pending
+    }
+
     private fun capture(scenario: ActivityScenario<MainActivity>, file: File, settings: ThemeSettings,
         pose: ViewportState, phase: String, checkPaint: Boolean = true) {
         report.put("phase", phase)
@@ -283,10 +300,19 @@ class ReaderOdpDarkWindowTest {
                 .put("sequence", ++probeSequence).put("status", "entered")
                 .put("textPresentBeforeRequest", m.pageText[page] != null)
             diagnostics.put("lastProbe", observation)
-            // A font-session replacement or bounded-cache eviction can retire a prior observation.
-            // Re-request through the ordinary model; never reuse text from a stale publication.
-            m.requestPageText(page, m.documentId)
+            // Preparation may reacquire text; strict committed-frame probes only observe it.
+            val requestText = probeStage == "preparation"
+            observation.put("textRequestIssued", requestText)
+            if (requestText) m.requestPageText(page, m.documentId)
             observation.put("textPresentAfterRequest", m.pageText[page] != null)
+            assertFalse("This positioned ODP must not publish selection-owned label rasters",
+                m.info?.supportsRenderedLabels == true)
+            val pending = pendingPagePublications(m)
+            observation.put("pendingPagePublications", JSONArray(pending))
+            if (pending.isNotEmpty()) {
+                observation.put("status", "pending").put("reason", "page-publication-work-pending")
+                return null
+            }
             val publication = stamp(activity, file, settings, pose, observation) ?: return null
             val current = publication.text
             assertEquals(expectedText, current.text)

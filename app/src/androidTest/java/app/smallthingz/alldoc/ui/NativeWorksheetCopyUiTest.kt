@@ -1340,6 +1340,21 @@ class NativeWorksheetCopyUiTest {
                                 fun dark(pixel: Int) = Color.alpha(pixel) == 255 && Color.red(pixel) < 100 && Color.green(pixel) < 100 && Color.blue(pixel) < 100
                                 fun near(a: Int, b: Int) = Color.alpha(a) == 255 && abs(Color.red(a) - Color.red(b)) <= 12 &&
                                     abs(Color.green(a) - Color.green(b)) <= 12 && abs(Color.blue(a) - Color.blue(b)) <= 12
+                                // AllDoc range fill has alpha 0x29. Foreground grain preserves that alpha
+                                // but may change any overlay RGB channel. For opaque destination d and any
+                                // overlay s in 0..255, source-over lies in [214*d,214*d+41*255]/255.
+                                // Two 8-bit levels conservatively cover premultiply/composite rounding;
+                                // this is not a tolerance selected from a captured image.
+                                fun selectionFillChannel(before: Int, after: Int): Boolean {
+                                    val low = (214 * before / 255 - 2).coerceAtLeast(0)
+                                    val high = ((214 * before + 41 * 255 + 254) / 255 + 2).coerceAtMost(255)
+                                    return after in low..high
+                                }
+                                fun selectionFillPixel(before: Int, after: Int) =
+                                    Color.alpha(before) == 255 && Color.alpha(after) == 255 &&
+                                        selectionFillChannel(Color.red(before), Color.red(after)) &&
+                                        selectionFillChannel(Color.green(before), Color.green(after)) &&
+                                        selectionFillChannel(Color.blue(before), Color.blue(after))
                                 fun authored(photo: Photo) {
                                     photo.stamp.cells.forEachIndexed { i, c ->
                                         val pixels = photo.pixels[i]
@@ -1405,12 +1420,12 @@ class NativeWorksheetCopyUiTest {
                                 assertEquals(panned.stamp.pose, selected.stamp.pose)
                                 assertEquals(panned.stamp.revision, selected.stamp.revision)
                                 val fillWitnesses = JSONArray(); report.put("selectedFillWitnesses", fillWitnesses)
+                                val inkWitnesses = JSONArray(); report.put("selectedInkWitnesses", inkWitnesses)
                                 for (i in cells.indices) {
                                     assertEquals(panned.stamp.cells[i].mapping, selected.stamp.cells[i].mapping)
                                     val before = panned.pixels[i]; val after = selected.pixels[i]
                                     if (cells[i].firstColumn == 4) assertArrayEquals("Selection must not repaint unselected E cells beyond the handle paint", before, after)
                                     else {
-                                        check(before.indices.count { dark(before[it]) && dark(after[it]) } >= before.count(::dark) * .95) { "Selection obscured numeric ink" }
                                         val cell = panned.stamp.cells[i]
                                         val interior = requireNotNull(cell.fillInteriorInRoi)
                                         assertEquals(interior, selected.stamp.cells[i].fillInteriorInRoi)
@@ -1429,6 +1444,30 @@ class NativeWorksheetCopyUiTest {
                                             .put("changedBackgroundPixels", changed))
                                         check(background.size >= maxOf(10, (area + 1) / 2)) { "Authored background missing in fixed fill interior" }
                                         check(changed >= 10) { "Logical selection has no visible interior selected fill" }
+                                        // The same predeclared geometry excludes opaque rims/rings for ink as
+                                        // well as fill. Masks are derived only from the BEFORE capture, never
+                                        // moved or selected using the result. Retain the 95% coverage requirement
+                                        // while comparing appearance-correct samples instead of RGB<100 twice.
+                                        val ink = before.indices.filter { index ->
+                                            interior.contains(index % cell.roi.width(), index / cell.roi.width()) && dark(before[index])
+                                        }
+                                        val core = ink.filter { before[it] == Color.BLACK }
+                                        val matchingInk = ink.count { selectionFillPixel(before[it], after[it]) }
+                                        val matchingCore = core.count { selectionFillPixel(before[it], after[it]) }
+                                        val matchingBackground = background.count { selectionFillPixel(before[it], after[it]) }
+                                        inkWitnesses.put(JSONObject().put("range", cell.range.toString())
+                                            .put("interiorInRoi", interior.flattenToString()).put("paintExclusionPx", cell.fillPaintExclusionPx)
+                                            .put("fillAlpha", 41).put("channelRoundingAllowance", 2)
+                                            .put("baselineDarkPixels", ink.size).put("baselineBlackCorePixels", core.size)
+                                            .put("compositeMatchingInkPixels", matchingInk).put("compositeMatchingCorePixels", matchingCore)
+                                            .put("baselineBackgroundPixels", background.size).put("compositeMatchingBackgroundPixels", matchingBackground))
+                                        check(ink.size >= 6 && core.size >= 6) { "No nonvacuous numeric ink/core in fixed interior" }
+                                        check(matchingCore == core.size && matchingInk * 100 >= ink.size * 95) {
+                                            "Selection erased or obscured numeric interior ink"
+                                        }
+                                        check(matchingBackground * 100 >= background.size * 95) {
+                                            "Selection obscured the numeric interior background"
+                                        }
                                     }
                                 }
                                 report.put("panAndVisibleSelectionPixelsPassed", true).put("selectedRange", "B6:C7").put("expectedTsv", expected)

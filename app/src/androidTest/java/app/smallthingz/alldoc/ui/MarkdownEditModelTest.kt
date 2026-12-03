@@ -1850,7 +1850,24 @@ class MarkdownEditModelTest {
                             .apply { isAccessible = true }.get(current) as Job
                         collector.cancel()
                         save = requireNotNull(button(current.view, "Save copy"))
+                    }
+                    runBlocking {
+                        withTimeout(20_000) {
+                            withContext(Dispatchers.Main) {
+                                while (!save.isAttachedToWindow || !save.isShown || !save.isLaidOut ||
+                                    save.width <= 0 || save.height <= 0) {
+                                    kotlinx.coroutines.delay(16)
+                                }
+                            }
+                        }
+                    }
+                    scenario.onActivity { activity ->
+                        assertTrue(save.isAttachedToWindow && save.isShown && save.isLaidOut)
+                        assertTrue(save.width > 0 && save.height > 0)
                         assertTrue(save.isEnabled)
+                        save.isFocusableInTouchMode = true
+                        assertTrue(save.requestFocus())
+                        assertSame(save, activity.currentFocus)
                         assertTrue(save.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)))
                         val secondBytes = second.toByteArray()
                         fixture.model.begin { MarkdownEditSource(secondBytes, "second-save-owner.md", MarkdownSourceCodec.hash(secondBytes)) }
@@ -1858,7 +1875,7 @@ class MarkdownEditModelTest {
                     fixture.await { it.draft?.id != null && it.draft.id != firstDraft.id &&
                         it.editorAdmission > admitted.editorAdmission && !it.loading && it.writesReady && !it.recoveryChecking }
                     val secondDraft = requireNotNull(fixture.model.state.value.draft)
-                    scenario.onActivity {
+                    scenario.onActivity { activity ->
                         val current = requireNotNull(route)
                         assertEquals(first, requireNotNull(editor(current.view)).text.toString())
                         assertTrue(save.isEnabled)
@@ -1866,11 +1883,13 @@ class MarkdownEditModelTest {
                         assertSame(save, button(current.view, "Save copy"))
                         assertEquals(second, requireNotNull(editor(current.view)).text.toString())
                         assertTrue(save.isEnabled)
+                        assertSame(save, activity.currentFocus)
                         save.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
                         assertTrue(pickerRequests.isEmpty())
 
                         assertTrue(save.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)))
                         current.bind(true)
+                        assertSame(save, activity.currentFocus)
                         assertTrue(save.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)))
                         assertEquals(listOf(secondDraft.id), pickerRequests)
 

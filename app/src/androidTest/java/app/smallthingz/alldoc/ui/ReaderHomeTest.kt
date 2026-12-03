@@ -155,9 +155,11 @@ class ReaderHomeTest {
     @Test fun retainedScanFailureShowsRetryAndCachedDocumentsUntilCleared() {
         val failure = "Some folders couldn’t be scanned."
         val retries = AtomicInteger()
-        val opened = AtomicBoolean()
+        val opened = AtomicReference<LibraryDocument?>()
         val document = LibraryDocument(1, null, "Cached manual.pdf", "application/pdf", 1024,
             "content://scan-recovery/1", 1, 1)
+        // The merged card speaks the full filename and kind; its visual caption omits .pdf.
+        val documentLabel = "Cached manual.pdf, PDF document"
         withHomeActivity { scenario ->
             lateinit var home: NativeReaderHome
             var state = NativeReaderHomeState(libraryAccessGranted = true, libraryScanError = failure,
@@ -171,7 +173,7 @@ class ReaderHomeTest {
                     })
                 }
                 home = NativeReaderHome(context).apply {
-                    onLibrary = { opened.set(true) }
+                    onLibrary = opened::set
                     onRefresh = { retries.incrementAndGet(); state = state.copy(libraryScanning = true); render(state) }
                     render(state)
                 }
@@ -186,26 +188,47 @@ class ReaderHomeTest {
                 }
                 return enabled
             }
+            fun cachedCardCount(): Int {
+                var matches = 0
+                visit { node ->
+                    if (node.isVisibleToUser && node.isEnabled && node.isClickable &&
+                        node.className?.toString() == "android.widget.Button" &&
+                        node.contentDescription?.toString() == documentLabel) matches++
+                    false
+                }
+                return matches
+            }
+            fun cachedCardDiagnostic(): String {
+                var detail = "No visible cached Library row"
+                scenario.onActivity { activity ->
+                    activity.nativeHomeRow(document.title, true)?.let { row ->
+                        detail = "description=${row.contentDescription}; ${nativeHomeGeometryDiagnostic(row)}"
+                    }
+                }
+                return detail
+            }
             clickLabel("Library")
             awaitHome { count(failure) > 0 && count("Retry library scan") > 0 }
             assertEquals("A failed scan is not a successful empty catalog", 0, count("No documents found"))
             clickLabel("Recents")
             clickLabel("Library")
             awaitHome { count(failure) > 0 }
+            assertEquals("An error alone must not advertise a cached document", 0, cachedCardCount())
             scenario.onActivity { state = state.copy(entries = listOf(LibraryEntry.Document(document))); home.render(state) }
-            awaitHome { count(document.title) > 0 }
-            clickLabel(document.title)
-            assertTrue("Previously indexed files remain usable after a scan failure", opened.get())
+            awaitHome(detail = ::cachedCardDiagnostic) { cachedCardCount() == 1 }
+            clickLabel(documentLabel)
+            assertEquals("The visible cached card must open the exact indexed document", document, opened.get())
             clickLabel("Retry library scan")
             awaitHome { retries.get() == 1 && retryEnabled() == false }
             assertTrue("Retry keeps the recovery state until success", count(failure) > 0)
-            assertTrue("Refreshing must retain cached documents", count(document.title) > 0)
+            assertEquals("Refreshing must retain the actionable cached document", 1, cachedCardCount())
             scenario.onActivity { state = state.copy(libraryScanning = false); home.render(state) }
             awaitHome { retryEnabled() == true }
             assertTrue("Returning idle without success must not erase the failure", count(failure) > 0)
             scenario.onActivity { state = state.copy(libraryScanError = null, entries = emptyList()); home.render(state) }
             awaitHome { count("No documents found") > 0 && count(failure) == 0 }
             assertEquals("Successful recovery removes the scan retry", 0, count("Retry library scan"))
+            assertEquals("Successful clearing must retire the cached card", 0, cachedCardCount())
             assertEquals(1, retries.get())
             scenario.onActivity { home.release() }
         }

@@ -371,9 +371,26 @@ class ReaderFormatUiEvidenceTest {
     fun adaptiveRtfBoldAndBodyKeepMeasuredInkThroughTouchZoom() =
         runEvidence("rtf", reflowZoomSha = "269af983ea0cd45ee7feefe84cbb0e795b70704538f049a8b74f6aa6dd29f12b")
 
+    // Distinct combined selectors. Existing standalone zoom selectors keep their original scope.
+    @Test(timeout = 65_000)
+    fun adaptiveEpubPictureTouchZoomThenVisibleSelectionCopyPreservesPaint() =
+        runEvidence("epub", reflowZoomSha = "9647e99b4c117d8eba5b8256ced2df9367e0390c37f82dc5d61d4b09243bf424",
+            reflowSelectionCopy = true)
+
+    @Test(timeout = 65_000)
+    fun adaptiveOdtTouchZoomThenVisibleSelectionCopyPreservesInkAndSpacing() =
+        runEvidence("odt", reflowZoomSha = "4f8182e98a4fbf49b87fc9b8db1026bb2bd901bd8a309634ffaffb3dde5c617c",
+            reflowSelectionCopy = true)
+
+    @Test(timeout = 65_000)
+    fun adaptiveRtfPictureTouchZoomThenVisibleSelectionCopyPreservesPaint() =
+        runEvidence("rtf", reflowZoomSha = "69cfe8f4fc84818f39ec258e01a0509f7031b42a6cc8e3fc1232f28146df79eb",
+            reflowSelectionCopy = true)
+
     private fun runEvidence(selectionExtension: String? = null, pptxDarkZoom: Boolean = false,
         authoredRange: AuthoredNormalRange? = null, reflowZoomSha: String? = null,
-        binaryWordTemplate: Boolean = false, requirePptxSemantic: Boolean = false) {
+        binaryWordTemplate: Boolean = false, requirePptxSemantic: Boolean = false,
+        reflowSelectionCopy: Boolean = false) {
         // Every no-extra range selector owns its own nonce. Collector selectors still
         // take the caller's explicit format options and nonce.
         val args = if (authoredRange != null) Bundle().apply {
@@ -391,6 +408,9 @@ class ReaderFormatUiEvidenceTest {
         if (selectionExtension != null) require(extension == selectionExtension) {
             "The exact selection method requires its matching bundled extension"
         }
+        if (reflowSelectionCopy) require(reflowZoomSha != null && authoredRange == null &&
+            !binaryWordTemplate && !pptxDarkZoom && extension in listOf("epub", "odt", "rtf"))
+        val pictureFixture = reflowSelectionCopy && extension in listOf("epub", "rtf")
         // The registered .dot example is Graphviz. This retained binary Word asset
         // must exercise ordinary URI/MIME admission, not example catalog dispatch.
         val example = if (binaryWordTemplate) {
@@ -399,7 +419,11 @@ class ReaderFormatUiEvidenceTest {
                 id = "retained-word-template-dot", asset = "examples/office/office-guide.dot",
                 extension = "dot", mime = "application/msword", bytes = 10_240L,
                 sha256 = "359cc470afa181ea0e81e646947ab9732884ce937c0fb7cc4bda435e5ca30af1")
-        } else examples.single { it.extension == extension }
+        } else examples.single { it.extension == extension }.let { bundled ->
+            if (!pictureFixture) bundled else bundled.copy(id = "retained-reflow-picture-$extension",
+                asset = "reflow-picture/office-guide.$extension",
+                bytes = if (extension == "epub") 1741L else 470L, sha256 = requireNotNull(reflowZoomSha))
+        }
         (authoredRange?.slideMime ?: authoredRange?.odfMime)?.let { mime ->
             assertEquals("examples/office/office-guide.$extension", example.asset)
             assertEquals(mime, example.mime)
@@ -430,6 +454,7 @@ class ReaderFormatUiEvidenceTest {
             else -> error("alldocReaderTint must be true or false")
         }
         if (reflowZoomSha != null) {
+            if (reflowSelectionCopy) require(widthDp == 360)
             require(theme == AppTheme.DARK && documentMode == ReadingMode.ADAPTIVE && !appTint && savePng)
             require(example.sha256 == reflowZoomSha)
         }
@@ -457,13 +482,14 @@ class ReaderFormatUiEvidenceTest {
                 fixture.store.saveCopySettings(CopySettings(enabled = false))
                 val appearance = AppAppearance(theme, paper = false, tint = appTint)
                 AppAppearanceStore(fixture.context).writeAppearance(appearance)
-                val source = if (binaryWordTemplate) File(fixture.context.root, example.name).also { file ->
-                    check(file.createNewFile()) { "Ordinary Word template fixture must be fresh" }
-                    instrumentation.targetContext.assets.open(example.asset).use { input ->
+                val source = if (binaryWordTemplate || pictureFixture) File(fixture.context.root, example.name).also { file ->
+                    check(file.createNewFile()) { "Ordinary URI fixture must be fresh" }
+                    val assets = if (pictureFixture) instrumentation.context.assets else instrumentation.targetContext.assets
+                    assets.open(example.asset).use { input ->
                         file.outputStream().use { output -> input.copyTo(output) }
                     }
                     assertEquals(example.bytes, file.length())
-                    assertTrue("Pinned Word template bytes required before open",
+                    assertTrue("Pinned fixture bytes required before open",
                         sourceState(file, example.sha256).getBoolean("matchesExpected"))
                     receipt.put("admission", "ordinary_uri_explicit_mime")
                         .put("sourceUri", Uri.fromFile(file).toString()).put("mimeHint", example.mime)
@@ -522,7 +548,7 @@ class ReaderFormatUiEvidenceTest {
                                 }
                             }
                             mounted.bind(true)
-                            if (binaryWordTemplate) fixture.reader.open(Uri.fromFile(source), mimeHint = example.mime)
+                            if (binaryWordTemplate || pictureFixture) fixture.reader.open(Uri.fromFile(source), mimeHint = example.mime)
                             else fixture.reader.openExample(example)
                         }
                         val mounted = requireNotNull(route)
@@ -746,7 +772,7 @@ class ReaderFormatUiEvidenceTest {
                         if (pptxDarkZoom) verifyPptxDarkZoom(scenario, fixture.reader, mounted, epoch,
                             example.sha256, deadline, receipt, directory, requirePptxSemantic)
                         else if (reflowZoomSha != null) verifyReflowTouchZoom(scenario, fixture.reader, mounted, epoch,
-                            extension, documentSettings, deadline, receipt, directory)
+                            extension, documentSettings, deadline, receipt, directory, reflowSelectionCopy, pictureFixture)
                         else if (selectionExtension != null) {
                             val crossShapeLayout = if (authoredRange != null && (extension == "pptx" || authoredRange.slideMime != null))
                                 readPptxLayout(fixture.reader, epoch, deadline, receipt, "normalCrossShape", authoredRange.sourceSha256) else null
@@ -757,9 +783,12 @@ class ReaderFormatUiEvidenceTest {
                         }
                         receipt.put("sourceAfter", sourceState(source, example.sha256))
                         assertTrue("Reading changed the bundled source", receipt.getJSONObject("sourceAfter").optBoolean("matchesExpected"))
+                        if (reflowSelectionCopy) assertEquals(receipt.getJSONObject("sourceBefore").toString(),
+                            receipt.getJSONObject("sourceAfter").toString())
                     } catch (failure: Throwable) {
                         receipt.put("status", "failed").put("failureType", failure.javaClass.name).put("failure", failure.message)
                         receipt.optJSONObject("pptxDarkZoom")?.put("status", "failed")
+                        receipt.optJSONObject("reflowZoomSelectionCopy")?.put("status", "failed")
                         // Stay inside ActivityScenario/Fixture ownership. Do not require the failing readiness gate.
                         try {
                             lateinit var target: View
@@ -811,7 +840,7 @@ class ReaderFormatUiEvidenceTest {
 
     private fun verifyReflowTouchZoom(scenario: ActivityScenario<ReaderTestActivity>, reader: ReaderModel,
         route: NativeReaderDocumentRoute, epoch: Long, extension: String, settings: ThemeSettings, deadline: Long,
-        receipt: JSONObject, directory: File) {
+        receipt: JSONObject, directory: File, combinedCopy: Boolean = false, pictureFixture: Boolean = false) {
         lateinit var pages: NativeReaderPages
         scenario.onActivity {
             pages = all(route.view).filterIsInstance<NativeReaderPages>().single { it.isShown }
@@ -838,6 +867,44 @@ class ReaderFormatUiEvidenceTest {
             word.copy(left = word.right + inset, right = next.left - inset,
                 top = word.top + verticalInset, bottom = word.bottom - verticalInset)
         }
+        val combined = if (combinedCopy) JSONObject().put("status", "pending").put("expectedCopy", "guide")
+            .put("scope", "same Adaptive Dark source: touch 2x, visible logical word selection, visible Copy, exact outside-selection probes")
+            .put("pictureFixture", pictureFixture).put("captures", JSONArray())
+            .also { receipt.put("reflowZoomSelectionCopy", it) } else null
+        var originalClip: ClipData? = null
+        var combinedWindow: Rect? = null
+        val picturePoints = mutableListOf<android.graphics.PointF>()
+        var pictureFitBase: ReaderPageImage? = null
+        // Independent authored checker literals, shared by the unchanged EPUB/RTF PNG fixtures.
+        val pictureColors = listOf(0xffe8290b.toInt(), 0xff0862ce.toInt(), 0xff0862ce.toInt(), 0xffe8290b.toInt())
+        if (combinedCopy) scenario.onActivity { activity ->
+            combinedWindow = bounds(route.view)
+            val clipboard = activity.getSystemService(ClipboardManager::class.java)
+            originalClip = clipboard.primaryClip
+            check(originalClip != null || !clipboard.hasPrimaryClip()) { "Unreadable original clipboard" }
+            check(originalClip?.let { clip -> (0 until clip.itemCount).all { i ->
+                clip.getItemAt(i).let { it.uri == null && it.intent == null && it.text != null }
+            } } != false) { "A restorable plain-text clipboard is required" }
+            if (pictureFixture) {
+                val base = requireNotNull(reader.pageImages[0]); pictureFitBase = base
+                val raster = base.bitmap
+                val colored = Rect(raster.width, raster.height, 0, 0)
+                for (y in 0 until raster.height) for (x in 0 until raster.width) {
+                    val color = raster.getPixel(x, y)
+                    if (kotlin.math.abs(Color.red(color) - Color.blue(color)) > 100) {
+                        colored.left = minOf(colored.left, x); colored.top = minOf(colored.top, y)
+                        colored.right = maxOf(colored.right, x + 1); colored.bottom = maxOf(colored.bottom, y + 1)
+                    }
+                }
+                check(colored.width() >= 20 && colored.height() >= 20) { "Authored checker missing at fit" }
+                repeat(4) { i -> picturePoints += android.graphics.PointF(
+                    (colored.left + colored.width() * if (i % 2 == 0) .25f else .75f) / raster.width,
+                    (colored.top + colored.height() * if (i < 2) .25f else .75f) / raster.height) }
+                combined!!.put("fitPictureBoundsInBase", colored.toShortString())
+                    .put("pictureSourcePoints", JSONArray(picturePoints.map { JSONArray(listOf(it.x, it.y)) }))
+            }
+        }
+        val selectedBox = if (combinedCopy) layout.boxes.single { layout.text.substring(it.start, it.end) == "guide" } else null
         val palette = DocumentColors.palette(settings)
         val observations = JSONArray().also { receipt.put("${extension}WindowZoom", it) }
         data class Sample(val epoch: Long, val scale: Float, val rects: List<Rect>, val safe: Rect, val page: Rect,
@@ -906,6 +973,17 @@ class ReaderFormatUiEvidenceTest {
                     it.offset(-root.left, -root.top)
                 }
             }
+            val extraRects = picturePoints.map { point ->
+                val atPoint = geometry.itemAt(point.x, point.y * geometry.fullHeight)
+                val x = (atPoint.x + at.left).toInt(); val y = (atPoint.y + at.top).toInt()
+                Rect(x - 1, y - 1, x + 2, y + 2)
+            } + listOfNotNull(selectedBox?.let { box ->
+                val a = geometry.itemAt(box.left, box.top * geometry.fullHeight)
+                val b = geometry.itemAt(box.right, box.bottom * geometry.fullHeight)
+                Rect(kotlin.math.floor(a.x + at.left).toInt(), kotlin.math.floor(a.y + at.top).toInt(),
+                    kotlin.math.ceil(b.x + at.left).toInt(), kotlin.math.ceil(b.y + at.top).toInt())
+            })
+            extraRects.forEach { requireExposedPageRect(route, pages, it); it.offset(-root.left, -root.top) }
             val safe = requireNotNull(clippedBounds(pages))
             check(safe.intersect(requireNotNull(clippedBounds(route.view))))
             val chrome = all(route.view).filterIsInstance<NativeDocumentChrome>().single { it.isShown }
@@ -916,10 +994,16 @@ class ReaderFormatUiEvidenceTest {
             val pageRect = Rect(at).apply { offset(-root.left, -root.top) }
             val local = listOf("geometry", "pose", "bounds", "base", "detail", "positionRevision")
                 .map { draw.get(it).toString() }
-            return Sample(drawn.getLong("publicationEpoch"), geometry.scale, rects, safe, pageRect,
+            return Sample(drawn.getLong("publicationEpoch"), geometry.scale, rects + extraRects, safe, pageRect,
                 root.left - viewport.left, root.top - viewport.top, base, bitmap.width, detail, local)
         }
-        fun sample(label: String, zoom: Float, fit: Sample? = null): Sample {
+        var zoomPixels: List<IntArray>? = null
+        // A fixed inner word region separates painted selection from endpoint grip artwork.
+        fun selectedInkRegion(rect: Rect) = Rect(rect).apply { inset(width() / 4, height() / 4) }
+        fun pixels(bitmap: Bitmap, rect: Rect) = IntArray(rect.width() * rect.height()).also {
+            bitmap.getPixels(it, 0, rect.width(), rect.left, rect.top, rect.width(), rect.height())
+        }
+        fun sample(label: String, zoom: Float, fit: Sample? = null, extraCheck: (Sample) -> Unit = {}): Sample {
             var frozen: Sample? = null
             val bitmap = capture(scenario, route.view, deadline, ready = { stamp(zoom, fit) != null }) {
                 val current = requireNotNull(stamp(zoom, fit)) { "$extension current completed frame unavailable at $label" }
@@ -929,6 +1013,14 @@ class ReaderFormatUiEvidenceTest {
                     assertSame("$extension detail changed during $label capture", it.detail, current.detail)
                     assertEquals("$extension completed draw or geometry changed during $label capture", it, current)
                 }
+                if (combinedCopy) {
+                    assertTrue(route.view.isAttachedToWindow && route.view.hasWindowFocus())
+                    assertEquals(combinedWindow, bounds(route.view))
+                    assertEquals(AppAppearance(AppTheme.DARK, paper = false, tint = false), reader.appAppearance)
+                    if (label != "selected-before-copy") assertFalse(pages.hasActiveSelection(epoch))
+                    if (label == "fit" && pictureFixture) assertSame(pictureFitBase, current.base)
+                }
+                extraCheck(current)
                 frozen = current
             }
             try {
@@ -937,10 +1029,11 @@ class ReaderFormatUiEvidenceTest {
                 png.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
                 val frame = requireNotNull(frozen)
                 val rois = JSONArray()
-                observations.put(JSONObject().put("stage", label).put("zoom", zoom.toDouble())
+                val row = JSONObject().put("stage", label).put("zoom", zoom.toDouble())
                     .put("publication", frame.epoch).put("png", png.name).put("sha256", sha(png.readBytes()))
                     .put("baseRequestedWidth", frame.base.renderWidth).put("baseBitmapWidth", frame.bitmapWidth)
-                    .put("inkArgb", palette.foreground).put("paperArgb", palette.background).put("words", rois))
+                    .put("inkArgb", palette.foreground).put("paperArgb", palette.background).put("words", rois)
+                (if (label == "fit" || label == "touch-zoom") observations else combined!!.getJSONArray("captures")).put(row)
                 for (i in words.indices) {
                     val rect = frame.rects[i]
                     val gap = frame.rects[words.size + i]
@@ -959,6 +1052,34 @@ class ReaderFormatUiEvidenceTest {
                     assertTrue("$label ${words[i]} lacks measured ink or paper: $rois", ink >= 10 && paper >= 10)
                     assertTrue("$label ${words[i]} has reversed polarity or a painted space: $rois",
                         paper > ink && gapIsPaper)
+                }
+                if (combinedCopy) {
+                    val comparisonRects = frame.rects.mapIndexed { index, rect ->
+                        if (index == frame.rects.lastIndex) selectedInkRegion(rect) else rect
+                    }
+                    row.put("probeBounds", JSONArray(comparisonRects.map { it.toShortString() }))
+                    val picture = JSONArray().also { row.put("authoredPictureSamples", it) }
+                    picturePoints.indices.forEach { i ->
+                        val rect = frame.rects[words.size * 2 + i]
+                        val actual = pixels(bitmap, rect)
+                        picture.put(JSONObject().put("bounds", rect.toShortString()).put("expectedArgb", pictureColors[i])
+                            .put("pixels", JSONArray(actual.toList())))
+                        assertTrue("$label authored checker color changed", actual.all { inOpaqueRange(it, pictureColors[i], pictureColors[i]) })
+                    }
+                    val currentPixels = comparisonRects.map { pixels(bitmap, it) }
+                    if (label == "touch-zoom") zoomPixels = currentPixels
+                    else if (label == "selected-before-copy" || label == "after-copy") {
+                        val reference = requireNotNull(zoomPixels)
+                        val counts = JSONArray().also { row.put("changedPixelsByProbe", it) }
+                        currentPixels.forEachIndexed { i, actual ->
+                            val expected = reference[i]; assertEquals(expected.size, actual.size)
+                            val changed = actual.indices.count { actual[it] != expected[it] }
+                            counts.put(changed)
+                            if (label == "selected-before-copy" && i == currentPixels.lastIndex)
+                                assertTrue("Logical selection must visibly paint the selected word", changed >= 10)
+                            else assertEquals("$label changed an unoccluded text/space/picture probe", 0, changed)
+                        }
+                    }
                 }
                 return frame
             } finally { bitmap.recycle() }
@@ -1006,6 +1127,165 @@ class ReaderFormatUiEvidenceTest {
         val spacing = { s: Sample -> s.rects[1].exactCenterY() - s.rects[0].exactCenterY() }
         check(spacing(fit) > 0)
         assertEquals("Measured heading/body displacement must scale together", spacing(fit) * 2, spacing(enlarged), 3f)
+        if (combinedCopy) {
+            val evidence = requireNotNull(combined)
+            val selectionField = NativeReaderPages::class.java.getDeclaredField("selection").apply { isAccessible = true }
+            val start = normalRangeStart(layout, "guide")
+            var selectedController: NativePageSelectionController? = null
+            var generation: Long? = null
+            fun owner(activity: ReaderTestActivity) {
+                activity.verifyTestDisplay()
+                check(activity.window.decorView.isAttachedToWindow && activity.window.decorView.hasWindowFocus())
+                assertSame(activity.window.decorView, pages.rootView)
+                assertEquals(combinedWindow, bounds(route.view))
+                assertEquals(epoch, reader.documentId); assertEquals(receipt.getString("sourceSha256"), reader.documentHash)
+                assertEquals(AppAppearance(AppTheme.DARK, paper = false, tint = false), reader.appAppearance)
+                assertEquals(settings, reader.effectiveSettings); assertNull(reader.error)
+                assertFalse(reader.textMode); assertFalse(reader.sheetMode); assertFalse(reader.horizontalPages)
+                assertEquals(2f, reader.viewport.zoom, 0f)
+            }
+            fun samePaint(current: Sample) {
+                // Each capture still requires exact before/after equality, including publication.
+                // Between captures, allow only a publication counter advance with identical paint/placement.
+                assertTrue(current.epoch >= enlarged.epoch)
+                assertSame(enlarged.base, current.base); assertSame(enlarged.detail, current.detail)
+                assertEquals(enlarged.copy(epoch = current.epoch), current)
+            }
+            fun selected(freezeIdentity: Boolean = false): Boolean {
+                val c = selectionField.get(pages) as? NativePageSelectionController ?: return false
+                val range = c.rangeOn(0) ?: return false
+                val exact = c.canCopy && !c.multiplePages && range.cachedPage === layout && range.page == 0 &&
+                    range.startOffset == start && range.endOffset == start + 5 && range.text == "guide" && c.copyText == "guide"
+                // ACTION_UP may finish a legitimate range publication; freeze only the released, captured selection.
+                if (exact && freezeIdentity && selectedController == null) { selectedController = c; generation = c.selectionGeneration }
+                return exact && (selectedController == null || c === selectedController && generation == c.selectionGeneration)
+            }
+            var pressed = false
+            var selectionDown = 0L
+            var hitX = 0f; var hitY = 0f
+            fun event(action: Int) {
+                val e = MotionEvent.obtain(selectionDown, SystemClock.uptimeMillis(), action, hitX, hitY, 0)
+                try { check(pages.dispatchTouchEvent(e)) } finally { e.recycle() }
+            }
+            var selectionFailure: Throwable? = null
+            try {
+                scenario.onActivity { activity ->
+                    owner(activity); samePaint(requireNotNull(stamp(2f, fit)))
+                    check(!pages.hasActiveSelection(epoch))
+                    val guide = enlarged.rects.last()
+                    hitX = guide.exactCenterX() + enlarged.offsetX
+                    hitY = guide.exactCenterY() + enlarged.offsetY
+                    selectionDown = SystemClock.uptimeMillis(); pressed = true; event(MotionEvent.ACTION_DOWN)
+                }
+                await(scenario, deadline, "Real long press must select the exact measured guide range", {}) { selected() }
+                scenario.onActivity { activity -> owner(activity); event(MotionEvent.ACTION_UP); pressed = false }
+            } catch (failure: Throwable) { selectionFailure = failure; throw failure }
+            finally { if (pressed) try { scenario.onActivity { event(MotionEvent.ACTION_CANCEL) } }
+                catch (cleanup: Throwable) { selectionFailure?.addSuppressed(cleanup) ?: throw cleanup } }
+            await(scenario, deadline, "Visible enabled Copy toolbar and exact logical range", {}) {
+                selected() && nativeTestTextAction(route.view.rootView, "Copy")?.let {
+                    it.isShown && it.isEnabled && it.isClickable && !it.isLayoutRequested && nativeTestBounds(it) != null
+                } == true
+            }
+            var selectionWitness: String? = null
+            var copyButton: View? = null
+            var capturedCopyBounds: Rect? = null
+            sample("selected-before-copy", 2f, fit) { frame ->
+                samePaint(frame); check(selected(freezeIdentity = true))
+                val toolbar = all(route.view.rootView).single { it.isShown &&
+                    it.accessibilityPaneTitle?.toString() == "Text selection actions" }
+                check(!toolbar.isLayoutRequested)
+                val button = requireNotNull(nativeTestTextAction(route.view.rootView, "Copy"))
+                check(button.isShown && button.isEnabled && button.isClickable && !button.isLayoutRequested)
+                copyButton?.let { assertSame(it, button) }; copyButton = button
+                val buttonBounds = requireNotNull(nativeTestBounds(button)).let { Rect().also(it::roundOut) }
+                assertEquals("Copy must be fully visible", bounds(button), buttonBounds)
+                check(bounds(route.view).contains(buttonBounds)) { "Visible Copy must be inside the captured reader" }
+                capturedCopyBounds?.let { assertEquals(it, buttonBounds) }; capturedCopyBounds = buttonBounds
+                val toolbarBounds = requireNotNull(nativeTestBounds(toolbar)).let { Rect().also(it::roundOut) }
+                val halo = kotlin.math.ceil(toolbar.elevation * 2f + 2f * toolbar.resources.displayMetrics.density).toInt()
+                toolbarBounds.inset(-halo, -halo)
+                val page = requireNotNull(pages.layoutManager?.findViewByPosition(0))
+                val provider = requireNotNull(nativeTestSelectionHandleProvider(page))
+                val screen = IntArray(2).also(page::getLocationOnScreen)
+                val window = IntArray(2).also(page::getLocationInWindow)
+                val handles = (1..2).map { id ->
+                    val node = requireNotNull(provider.createAccessibilityNodeInfo(id))
+                    try {
+                        check(node.isVisibleToUser && node.contentDescription?.toString() ==
+                            "Selection ${if (id == 1) "start" else "end"} handle")
+                        Rect().also(node::getBoundsInScreen).apply {
+                            offset(window[0] - screen[0], window[1] - screen[1]); inset(-2, -2)
+                        }
+                    } finally { @Suppress("DEPRECATION") node.recycle() }
+                }
+                val root = bounds(route.view)
+                check(handles.all { root.contains(it) }) { "Both grips must remain inside the captured reader" }
+                val occlusions = (listOf(toolbarBounds) + handles).map { Rect(it).apply { offset(-root.left, -root.top) } }
+                check(occlusions.none { Rect.intersects(it, selectedInkRegion(frame.rects.last())) }) {
+                    "The selected-word interior witness is occluded by controls"
+                }
+                frame.rects.dropLast(1).forEach { probe ->
+                    check(!Rect.intersects(probe, frame.rects.last()) && occlusions.none { Rect.intersects(it, probe) }) {
+                        "Required text/space/picture witness is occluded; never silently drop it"
+                    }
+                }
+                val witness = JSONObject().put("startUtf16", start).put("endUtf16", start + 5).put("text", "guide")
+                    .put("page", 0).put("generation", generation).put("copyBoundsInWindow", buttonBounds.toShortString())
+                    .put("selectedBoundsInCapture", frame.rects.last().toShortString())
+                    .put("selectedInkRegionInCapture", selectedInkRegion(frame.rects.last()).toShortString())
+                    .put("occlusionsInCapture", JSONArray(occlusions.map { it.toShortString() })).toString()
+                selectionWitness?.let { assertEquals("Selection controls/range changed during PixelCopy", it, witness) }
+                selectionWitness = witness
+                evidence.put("logicalSelection", JSONObject(witness))
+            }
+            scenario.onActivity { activity ->
+                owner(activity); samePaint(requireNotNull(stamp(2f, fit))); check(selected())
+                val clipboard = activity.getSystemService(ClipboardManager::class.java)
+                val current = clipboard.primaryClip
+                check(nativeTestSameRestorableClip(originalClip, current) &&
+                    originalClip?.description?.timestamp == current?.description?.timestamp &&
+                    (current != null || !clipboard.hasPrimaryClip())) { "Clipboard changed during zoom/selection before our write" }
+                // Snapshot authority only after the full phase/admission checks above.
+                // Cleanup must still restore our marked clip if the phase deadline or paint fails.
+                val copyDecor = activity.window.decorView
+                val copyWindowToken = requireNotNull(copyDecor.windowToken)
+                val copyDisplayId = requireNotNull(copyDecor.display).displayId
+                val copyTaskId = activity.taskId
+                val copyKeyguard = activity.getSystemService(android.app.KeyguardManager::class.java)
+                fun clipboardOwner() {
+                    assertSame(copyDecor, activity.window.decorView)
+                    assertSame(copyDecor, pages.rootView)
+                    check(activity.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED &&
+                        !activity.isFinishing && !activity.isDestroyed)
+                    check(activity.taskId == copyTaskId && copyDecor.isAttachedToWindow &&
+                        copyDecor.isShown && copyDecor.hasWindowFocus())
+                    assertEquals(copyDisplayId, copyDecor.display?.displayId)
+                    assertEquals(copyWindowToken, copyDecor.windowToken)
+                    check(!copyKeyguard.isDeviceLocked && !copyKeyguard.isKeyguardLocked)
+                }
+                nativeTestCopyCrossElement(pages, "guide",
+                    onRestored = {
+                        check(nativeTestSameRestorableClip(originalClip, clipboard.primaryClip) &&
+                            (originalClip != null || !clipboard.hasPrimaryClip()))
+                        evidence.put("clipboardRestored", true)
+                    }, onSentinelWritten = { evidence.put("clipboardWritten", true) },
+                    onExactCopy = { evidence.put("copied", "guide").put("exactCopyVerified", true) },
+                    copyAction = {
+                        owner(activity); samePaint(requireNotNull(stamp(2f, fit))); check(selected())
+                        val button = requireNotNull(copyButton)
+                        assertSame(button, nativeTestTextAction(route.view.rootView, "Copy"))
+                        check(button.isShown && button.isEnabled && button.isClickable && !button.isLayoutRequested)
+                        assertEquals(capturedCopyBounds, requireNotNull(nativeTestBounds(button)).let { Rect().also(it::roundOut) })
+                        button.performClick()
+                    }) { clipboardOwner() }
+                check(selected())
+                assertTrue(requireNotNull(nativeTestAction(pages, "Clear text selection"))())
+                assertFalse(pages.hasActiveSelection(epoch))
+            }
+            sample("after-copy", 2f, fit) { frame -> samePaint(frame); check(!pages.hasActiveSelection(epoch)) }
+            evidence.put("status", "passed").put("visibleCopyVerified", true)
+        }
     }
 
     private fun verifyPptxDarkZoom(scenario: ActivityScenario<ReaderTestActivity>, reader: ReaderModel,

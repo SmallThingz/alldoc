@@ -450,6 +450,374 @@ class OrdinaryMainActivityFullscreenTest {
         }
     }
 
+    /** One live authored range across actual chrome animation; not SystemUI-bar animation. */
+    @Test(timeout = 90_000)
+    @SdkSuppress(minSdkVersion = 30)
+    fun ordinaryPresentChromeMotionKeepsLiveSelectionPixelsAndVisibleCopy() {
+        OrdinaryMainActivityScope.checkAdmission()
+        val nonce = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocEvidenceNonce"))
+        require(nonce.matches(Regex("[0-9a-f]{32}")))
+        val directory = File(instrumentation.targetContext.cacheDir, "ordinary-selection-midpixels-$nonce")
+        check(directory.mkdir())
+        val evidence = WindowEvidence(directory, nonce,
+            "ordinaryPresentChromeMotionKeepsLiveSelectionPixelsAndVisibleCopy")
+        val observations = JSONObject().also { evidence.receipt.put("selectionObservations", it) }
+        val copies = JSONArray().also { evidence.receipt.put("copies", it) }
+        evidence.receipt.put("motionScope", "live selection across Present chrome/selection-clearance hide/show; not SystemUI animation")
+            .put("motionSmoothnessQualified", false).put("selectionPixelsAsserted", false)
+        var failure: Throwable? = null
+        try {
+            persistence.runOrdinaryFullscreen { scenario ->
+                val deadline = SystemClock.uptimeMillis() + 55_000
+                lateinit var home: EdgeHome
+                lateinit var environment: String
+                awaitActivity(scenario, "Actual Home/animation admission") { activity ->
+                    assertPrivateOwners(activity)
+                    home = edgeHome(activity) ?: return@awaitActivity false
+                    environment = motionEnvironment(activity)
+                    check(android.animation.ValueAnimator.areAnimatorsEnabled() &&
+                        readCachedAnimatorDurationScale(activity).let { it.isFinite() && it > 0f })
+                    true
+                }
+                // Reuse the existing real ODP asset and its authored text; no new document writer.
+                val bytes = instrumentation.targetContext.assets.open("examples/office/office-guide.odp").use { it.readBytes() }
+                val hash = "4557a10437cf64b95991351d72e89478b65ebffd96e8c423ab12012bbb85edc1"
+                val file = File(persistence.context.cacheDir, "selection-motion-$nonce.odp")
+                check(file.createNewFile()); file.writeBytes(bytes)
+                val keeper = File(directory, "fixture.odp")
+                check(keeper.createNewFile()); keeper.writeBytes(bytes)
+                assertEquals(hash, sha256(file)); assertEquals(1953, bytes.size)
+                evidence.receipt.put("sourceSha256", hash).put("sourceBytes", bytes.size).put("page", 1)
+                var bodyFailure: Throwable? = null
+                try {
+                    fun model(a: MainActivity) = ViewModelProvider(a)[ReaderModel::class.java]
+                    scenario.onActivity { model(it).open(Uri.fromFile(file), mimeHint = "application/vnd.oasis.opendocument.presentation") }
+                    motionReady(scenario, deadline, present = false)
+                    scenario.onActivity { model(it).setAppearance(ThemeSettings(ReadingMode.ORIGINAL, paper = false, tint = false)) }
+                    scenario.onActivity { a ->
+                        OrdinaryMainActivityScope.verify(a); check(safeControl(a, "View and zoom"))
+                        check(requireNotNull(control(a, "View and zoom")).performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                    }
+                    awaitActivity(scenario, "Owned visible Present choice") { a ->
+                        check(SystemClock.uptimeMillis() < deadline); OrdinaryMainActivityScope.verify(a)
+                        val sheet = mountedChrome(a).currentDialog as? smallthingz.ui.components.NativeActionSheet
+                        val choice = sheet?.takeIf { it.isShowing && it.contentView.hasWindowFocus() }?.let {
+                            nativeTestViews(it.contentView).singleOrNull { v -> v.contentDescription == "Present view" &&
+                                v.isShown && v.isEnabled && v.isClickable && nativeTestBounds(v) != null }
+                        } ?: return@awaitActivity false
+                        check(choice.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null)); true
+                    }
+                    scenario.onActivity { model(it).apply { goToPage(1, fromPageControl = true); requestPageText(1, documentId) } }
+                    lateinit var text: app.smallthingz.alldoc.engine.PageText
+                    var fitWidth = 0
+                    awaitActivity(scenario, "Authored page-one fit text") { a ->
+                        check(SystemClock.uptimeMillis() < deadline)
+                        val m = model(a)
+                        if (m.page != 1 || m.loading || m.pageLoading || frame(a, present = true) {} == null) return@awaitActivity false
+                        text = m.pageText[1] ?: return@awaitActivity false
+                        fitWidth = m.pageImages[1]?.bitmap?.width ?: return@awaitActivity false
+                        assertEquals("Read without interruption\nNormal view scrolls from top to bottom.\nAllDoc / 2 of 5", text.text)
+                        assertEquals("POSITIONED_TEXT", m.info?.fidelity)
+                        assertEquals(5, m.info?.pageCount)
+                        true
+                    }
+                    val zoom = ViewportState(zoom = 2f, centerX = .25f, centerY = .35f)
+                    scenario.onActivity { model(it).updateViewport(zoom) }
+                    var entry = emptyList<FadeProbe>()
+                    scenario.onActivity { if (control(it, "Home") == null) entry = startChromeTransition(it, "Show reading controls") }
+                    motionReady(scenario, deadline, probes = entry, shown = true)
+                    fun completed(a: MainActivity): Frame? {
+                        val m = model(a); val p = readingArea(a) ?: return null
+                        val f = frame(a, present = true) {} ?: return null
+                        if (m.page != 1 || m.viewport != zoom || m.pageText[1] !== text ||
+                            m.documentHash != hash || m.source != Uri.fromFile(file)) return null
+                        val base = m.pageImages[1] ?: return null
+                        if (p.displayedPageBitmap(1) !== base.bitmap) return null
+                        val dump = java.io.StringWriter().also { p.dumpPageFrame("", java.io.PrintWriter(it)) }.toString()
+                        val raw = JSONObject(dump.substringAfter("alldocPageFrame="))
+                        if (!readerVisibleDrawsCompleted(raw, m.documentId, listOf(1))) return null
+                        val rows = raw.getJSONArray("pages")
+                        val draw = (0 until rows.length()).map(rows::getJSONObject).single { it.getInt("page") == 1 }
+                            .getJSONObject("draw").getJSONObject("lastCompletedImageDraw")
+                        if (draw.getJSONObject("base").getInt("wrapperTag") != System.identityHashCode(base)) return null
+                        val g = f.geometry
+                        val keys = listOf("sourceLeft", "sourceTop", "sourceRight", "sourceBottom", "fullHeight", "centerX", "centerY", "scale")
+                        val values = listOf(g.source.left, g.source.top, g.source.right, g.source.bottom, g.fullHeight, g.centerX, g.centerY, g.scale)
+                        if (keys.indices.any { draw.getJSONObject("geometry").getJSONObject(keys[it]).getInt("rawBits") != values[it].toRawBits() }) return null
+                        val detail = m.pageDetails[1]; val wanted = p.pageVisibleRegion(1); val drawn = draw.optJSONObject("detail")
+                        if (wanted != null) {
+                            if (detail == null || drawn == null || !pageDetailCovers(detail.region, wanted, 1) ||
+                                drawn.getInt("wrapperTag") != System.identityHashCode(detail) ||
+                                drawn.getJSONObject("bitmap").getInt("identityTag") != System.identityHashCode(detail.bitmap) ||
+                                drawn.getJSONObject("bitmap").getInt("generationId") != detail.bitmap.generationId) return null
+                        } else if (detail != null || drawn != null || base.bitmap.width <= fitWidth) return null
+                        return f
+                    }
+                    lateinit var baseline: Frame
+                    lateinit var base: ReaderPageImage
+                    var baseGeneration = 0
+                    var detail: ReaderPageDetail? = null
+                    var detailGeneration: Int? = null
+                    var epoch = 0L
+                    awaitActivity(scenario, "Completed refined page-one publication") { a ->
+                        check(SystemClock.uptimeMillis() < deadline)
+                        baseline = completed(a) ?: return@awaitActivity false
+                        base = requireNotNull(model(a).pageImages[1]); baseGeneration = base.bitmap.generationId
+                        detail = model(a).pageDetails[1]; detailGeneration = detail?.bitmap?.generationId
+                        epoch = model(a).documentId
+                        true
+                    }
+                    fun word(value: String): RectF {
+                        val start = text.text.indexOf(value); check(start >= 0 && text.text.indexOf(value, start + 1) < 0)
+                        val boxes = text.boxes.filter { it.start < start + value.length && it.end > start }
+                        check(boxes.isNotEmpty() && boxes.all { it.left >= .053f && it.right <= .912f })
+                        return RectF(boxes.minOf { it.left }, boxes.minOf { it.top }, boxes.maxOf { it.right }, boxes.maxOf { it.bottom })
+                    }
+                    val sourceWords = listOf(word("Read"), word("bottom."))
+                    check(sourceWords[0].top >= .126f && sourceWords[0].bottom < .318f)
+                    check(sourceWords[1].top >= .380f && sourceWords[1].bottom < .700f)
+                    val normal = word("Normal")
+                    fun project(r: RectF): Rect {
+                        val g = baseline.geometry
+                        val a = g.itemAt(r.left, r.top * g.fullHeight); val b = g.itemAt(r.right, r.bottom * g.fullHeight)
+                        return Rect(kotlin.math.floor(a.x).toInt(), kotlin.math.floor(a.y).toInt(), ceil(b.x).toInt(), ceil(b.y).toInt())
+                            .apply { offset(baseline.pageBounds.left, baseline.pageBounds.top) }
+                    }
+                    val glyphs = sourceWords.map(::project)
+                    check(glyphs.all { baseline.decor.contains(it) && baseline.area.contains(it) && baseline.pageBounds.contains(it) && it.width() >= 5 && it.height() >= 5 })
+                    val point = baseline.geometry.itemAt(normal.centerX(), normal.centerY() * baseline.geometry.fullHeight)
+                    val sourcePoint = baseline.geometry.sourceAt(point.x, point.y)
+                    val screenPoint = android.graphics.PointF(point.x + baseline.pageBounds.left, point.y + baseline.pageBounds.top)
+                    // Read-only probes of the existing controller/state; never install a range or change insets.
+                    val selectionField = NativeReaderPages::class.java.getDeclaredField("selection").apply { isAccessible = true }
+                    val stateField = NativeReaderPages::class.java.getDeclaredField("state").apply { isAccessible = true }
+                    fun controller(p: NativeReaderPages) = selectionField.get(p) as NativePageSelectionController
+                    fun range(p: NativeReaderPages): String {
+                        val c = controller(p); val s = requireNotNull(c.selection)
+                        check(c.canCopy && c.copyText == "Normal" && s.page == 1 && s.text == "Normal")
+                        assertEquals(text.text.indexOf("Normal"), s.startOffset)
+                        assertEquals(s.startOffset + "Normal".length, s.endOffset)
+                        return JSONObject().put("page", s.page).put("from", s.startOffset).put("until", s.endOffset)
+                            .put("text", s.text).put("startX", s.start.x).put("startY", s.start.y)
+                            .put("endX", s.end.x).put("endY", s.end.y).put("generation", c.selectionGeneration).toString()
+                    }
+                    lateinit var selected: String
+                    lateinit var header: Rect
+                    lateinit var dock: Rect
+                    scenario.onActivity { a ->
+                        val bars = chromeSurfaces(a).map(::screenRect)
+                        header = bars.filter { it.bottom <= baseline.decor.centerY() }.maxBy { it.bottom }
+                        dock = bars.single { it.centerY() > baseline.decor.centerY() }
+                    }
+                    fun stable(a: MainActivity): JSONObject {
+                        OrdinaryMainActivityScope.verify(a); check(SystemClock.uptimeMillis() < deadline)
+                        assertEquals(environment, motionEnvironment(a))
+                        val f = requireNotNull(completed(a)); assertFramePreserved("Live range chrome transition", baseline, f)
+                        assertEquals(epoch, model(a).documentId); assertSame(base, model(a).pageImages[1])
+                        assertEquals(baseGeneration, base.bitmap.generationId)
+                        assertSame(detail, model(a).pageDetails[1]); assertEquals(detailGeneration, detail?.bitmap?.generationId)
+                        assertEquals(ReadingMode.ORIGINAL, model(a).effectiveSettings.mode)
+                        val now = f.geometry.sourceAt(screenPoint.x - f.pageBounds.left, screenPoint.y - f.pageBounds.top)
+                        assertEquals(sourcePoint.x, now.x, 0f); assertEquals(sourcePoint.y, now.y, 0f)
+                        return JSONObject().put("frame", f.toString()).put("sourcePoint", JSONArray(listOf(now.x, now.y)))
+                            .put("baseGeneration", baseGeneration).put("detailGeneration", detailGeneration ?: JSONObject.NULL)
+                    }
+                    fun unselectedState(a: MainActivity): JSONObject {
+                        val proof = stable(a); val p = requireNotNull(readingArea(a))
+                        check(!p.hasActiveSelection(epoch))
+                        assertNull("An existing logical range cannot qualify the held touch", controller(p).selection)
+                        assertNull(nativeTestAction(p, "Copy selected text"))
+                        assertNull(nativeTestTextAction(a.window.decorView, "Copy"))
+                        check(nativeTestViews(a.window.decorView).none {
+                            it.isShown && it.accessibilityPaneTitle?.toString() == "Text selection actions"
+                        }) { "Unselected baseline still exposes a selection toolbar" }
+                        return proof.put("selected", false).put("copyToolbarShown", false)
+                    }
+                    fun selectedState(a: MainActivity, label: String): JSONObject {
+                        val proof = stable(a); val p = requireNotNull(readingArea(a))
+                        assertEquals(selected, range(p)); check(p.hasActiveSelection(epoch))
+                        val toolbar = nativeTestViews(a.window.decorView).single { it.isShown && it.accessibilityPaneTitle?.toString() == "Text selection actions" }
+                        val copy = requireNotNull(nativeTestTextAction(a.window.decorView, "Copy"))
+                        check(copy.isEnabled && copy.isClickable && !copy.isLayoutRequested && !toolbar.isLayoutRequested)
+                        val hit = screenRect(copy)
+                        val visible = Rect().also { check(copy.getLocalVisibleRect(it)) }.apply {
+                            val at = IntArray(2).also(copy::getLocationOnScreen); offset(at[0], at[1])
+                        }
+                        assertEquals("Copy hit target must be wholly visible", hit, visible)
+                        val state = stateField.get(p) as NativeReaderPagesState
+                        check(state.identity == epoch && state.active)
+                        val clear = Rect(screenRect(p)).apply {
+                            left += state.selectionInsets.left; top += state.selectionInsets.top
+                            right -= state.selectionInsets.right; bottom -= state.selectionInsets.bottom
+                        }
+                        check(clear.contains(hit) && hit.width() > 0 && hit.height() > 0)
+                        check(a.window.decorView.windowToken === copy.windowToken && copy.hasWindowFocus())
+                        check(chromeSurfaces(a).filter { it.visibility == View.VISIBLE }.none { Rect.intersects(screenRect(it), hit) })
+                        val row = requireNotNull(p.layoutManager?.findViewByPosition(1))
+                        val provider = requireNotNull(nativeTestSelectionHandleProvider(row))
+                        val handles = (1..2).map { id ->
+                            val node = requireNotNull(provider.createAccessibilityNodeInfo(id))
+                            try {
+                                check(node.isVisibleToUser && node.contentDescription?.toString() == "Selection ${if (id == 1) "start" else "end"} handle")
+                                Rect().also(node::getBoundsInScreen).apply { inset(-2, -2) }
+                            } finally { @Suppress("DEPRECATION") node.recycle() }
+                        }
+                        val halo = ceil(toolbar.elevation * 2f + 2f * toolbar.resources.displayMetrics.density).toInt()
+                        val occlusions = listOf(screenRect(toolbar).apply { inset(-halo, -halo) }, project(normal).apply { inset(-2, -2) }) + handles
+                        check(glyphs.all { roi -> occlusions.none { Rect.intersects(roi, it) } })
+                        // Keep the independent chrome blend regions free of selection artwork too.
+                        check(occlusions.none { Rect.intersects(it, header) || Rect.intersects(it, dock) })
+                        observations.put(label, JSONObject().put("observedUptimeMillis", SystemClock.uptimeMillis())
+                            .put("headerOccupiedPx", mountedChrome(a).visibleOccupiedHeaderHeight)
+                            .put("dockOccupiedPx", mountedChrome(a).visibleOccupiedDockHeight)
+                            .put("range", JSONObject(selected)).put("copyHitOnScreen", hit.toShortString())
+                            .put("clearanceOnScreen", clear.toShortString()).put("selectionInsets", state.selectionInsets.toString())
+                            .put("occlusionsOnScreen", JSONArray(occlusions.map { it.toShortString() })))
+                        return proof.put("range", JSONObject(selected)) // Dynamic chrome clearances are checked separately, not frozen.
+                    }
+                    fun touch(a: MainActivity, down: Long, action: Int, at: android.graphics.PointF): Boolean {
+                        val decor = a.window.decorView; val bounds = screenRect(decor)
+                        val e = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, at.x - bounds.left, at.y - bounds.top, 0)
+                        e.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                        return try { decor.dispatchTouchEvent(e) } finally { e.recycle() }
+                    }
+                    captureWindow(scenario, evidence, "unselected", state = ::unselectedState)
+                    var held = false; val down = SystemClock.uptimeMillis()
+                    var selectionFailure: Throwable? = null
+                    try {
+                        scenario.onActivity { a -> unselectedState(a); check(touch(a, down, android.view.MotionEvent.ACTION_DOWN, screenPoint)); held = true }
+                        awaitActivity(scenario, "Actual held-word selection") { a ->
+                            check(SystemClock.uptimeMillis() < deadline)
+                            requireNotNull(readingArea(a)).hasActiveSelection(epoch)
+                        }
+                        scenario.onActivity { check(touch(it, down, android.view.MotionEvent.ACTION_UP, screenPoint)); held = false }
+                    } catch (caught: Throwable) { selectionFailure = caught; throw caught }
+                    finally {
+                        if (held) try { scenario.onActivity { touch(it, down, android.view.MotionEvent.ACTION_CANCEL, screenPoint) } }
+                        catch (cleanup: Throwable) { selectionFailure?.addSuppressed(cleanup) ?: throw cleanup }
+                    }
+                    awaitActivity(scenario, "Visible settled selection toolbar") { a ->
+                        check(SystemClock.uptimeMillis() < deadline)
+                        if (completed(a) == null || nativeTestTextAction(a.window.decorView, "Copy") == null) return@awaitActivity false
+                        selected = range(requireNotNull(readingArea(a))); true
+                    }
+                    fun copyAt(label: String) = scenario.onActivity { a ->
+                        selectedState(a, "$label-before-copy")
+                        val p = requireNotNull(readingArea(a)); val button = requireNotNull(nativeTestTextAction(a.window.decorView, "Copy"))
+                        val bounds = screenRect(button); val at = android.graphics.PointF(bounds.exactCenterX(), bounds.exactCenterY())
+                        val copyRow = JSONObject().put("phase", label).put("expected", "Normal").put("clipboardRestored", false)
+                        copies.put(copyRow)
+                        val clipboardDecor = a.window.decorView
+                        val clipboardWindow = requireNotNull(clipboardDecor.windowToken)
+                        // Cleanup must survive a failed render/range/deadline assertion. Only
+                        // current Activity/window ownership gates restoration; the existing
+                        // helper separately requires our exact clipboard marker/timestamp.
+                        fun clipboardOwner() {
+                            OrdinaryMainActivityScope.verify(a)
+                            assertSame(clipboardDecor, a.window.decorView)
+                            assertSame(clipboardWindow, clipboardDecor.windowToken)
+                            check(clipboardDecor.isAttachedToWindow && clipboardDecor.hasWindowFocus())
+                        }
+                        nativeTestCopyCrossElement(p, "Normal", onRestored = { copyRow.put("clipboardRestored", true) },
+                            onExactCopy = { copyRow.put("exactCopy", true) },
+                            afterCopyAction = { selectedState(a, "$label-after-action") }, copyAction = {
+                                selectedState(a, "$label-before-action")
+                                assertSame(button, nativeTestTextAction(a.window.decorView, "Copy"))
+                                assertEquals(bounds, screenRect(button))
+                                val start = SystemClock.uptimeMillis()
+                                val accepted = touch(a, start, android.view.MotionEvent.ACTION_DOWN, at)
+                                try { touch(a, start, android.view.MotionEvent.ACTION_UP, at) && accepted }
+                                finally { if (!accepted) touch(a, start, android.view.MotionEvent.ACTION_CANCEL, at) }
+                            }, assertOwner = ::clipboardOwner)
+                        selectedState(a, "$label-after-copy")
+                    }
+                    fun endpoint(label: String, shown: Boolean, probes: List<FadeProbe>) {
+                        motionReady(scenario, deadline, probes = probes, shown = shown)
+                        captureWindow(scenario, evidence, label) { a -> selectedState(a, label) }
+                    }
+                    copyAt("selected-shown")
+                    endpoint("selected-shown", true, entry)
+                    var observed = 0
+                    val hide = captureChromeMotion(scenario, evidence, "selected-mid-hide", false, deadline) {
+                        selectedState(it, "hide-observation-${observed++}")
+                    }
+                    endpoint("selected-hidden", false, hide); copyAt("selected-hidden")
+                    observed = 0
+                    val show = captureChromeMotion(scenario, evidence, "selected-mid-show", true, deadline) {
+                        selectedState(it, "show-observation-${observed++}")
+                    }
+                    endpoint("selected-restored", true, show); copyAt("selected-restored")
+                    val shownInsets = observations.getJSONObject("selected-shown").getString("selectionInsets")
+                    assertNotEquals("The live selection clearance must actually change", shownInsets,
+                        observations.getJSONObject("selected-hidden").getString("selectionInsets"))
+                    assertEquals(shownInsets, observations.getJSONObject("selected-restored").getString("selectionInsets"))
+                    scenario.onActivity { a -> check(requireNotNull(nativeTestAction(requireNotNull(readingArea(a)), "Clear text selection"))()) }
+                    captureWindow(scenario, evidence, "after-clear") { a ->
+                        check(!requireNotNull(readingArea(a)).hasActiveSelection(epoch)); stable(a)
+                    }
+                    val phases = listOf("unselected", "selected-shown", "selected-mid-hide", "selected-hidden", "selected-mid-show", "selected-restored", "after-clear")
+                    assertEquals(phases.size, evidence.captures.length())
+                    val regions = listOf(header, dock) + glyphs
+                    val pixels = phases.associateWith { phase ->
+                        val image = requireNotNull(android.graphics.BitmapFactory.decodeFile(File(directory, "$phase.png").path))
+                        try {
+                            check(image.width == baseline.decor.width() && image.height == baseline.decor.height())
+                            regions.map { motionPixels(image, it, baseline.decor) }
+                        } finally { image.recycle() }
+                    }
+                    val checks = JSONArray().also { evidence.receipt.put("unoccludedGlyphChecks", it) }
+                    for ((i, name) in listOf("Read", "bottom.").withIndex()) {
+                        val reference = pixels.getValue("unselected")[i + 2]
+                        val ink = if (i == 0) 0xff235d75.toInt() else 0xff202124.toInt()
+                        check(reference.all { it ushr 24 == 255 })
+                        check(reference.count { authoredPixel(it, ink) } >= maxOf(12, reference.size / 100))
+                        check(reference.count { authoredPixel(it, 0xffFFFFFF.toInt()) } >= reference.size / 5)
+                        for (phase in phases.drop(1)) {
+                            val actual = pixels.getValue(phase)[i + 2]
+                            checks.put(JSONObject().put("phase", phase).put("word", name).put("sourceRect", sourceWords[i].toString())
+                                .put("roiOnScreen", glyphs[i].toShortString()).put("pixels", reference.size)
+                                .put("changedPixels", reference.indices.count { reference[it] != actual[it] }))
+                            assertArrayEquals("$phase changed unoccluded $name", reference, actual)
+                        }
+                    }
+                    val blends = JSONArray().also { evidence.receipt.put("chromePixelChecks", it) }
+                    for (i in 0..1) {
+                        val shown = pixels.getValue("selected-shown")[i]; val hidden = pixels.getValue("selected-hidden")[i]
+                        assertArrayEquals(shown, pixels.getValue("selected-restored")[i])
+                        for (phase in listOf("selected-mid-hide", "selected-mid-show")) {
+                            val blend = qualifyMotionBlend(shown, hidden, pixels.getValue(phase)[i], regions[i].width())
+                            blends.put(JSONObject().put("phase", phase).put("region", if (i == 0) "header" else "dock")
+                                .put("samples", blend.samples).put("fittedShownAlpha", blend.alpha).put("rmsError", blend.rms))
+                        }
+                    }
+                    assertEquals(3, copies.length())
+                    check((0 until copies.length()).all { copies.getJSONObject(it).getBoolean("exactCopy") && copies.getJSONObject(it).getBoolean("clipboardRestored") })
+                    evidence.receipt.put("selectionPixelsAsserted", true).put("logicalRange", JSONObject(selected))
+                        .put("sourcePoint", JSONArray(listOf(sourcePoint.x, sourcePoint.y)))
+                    scenario.onActivity { a ->
+                        OrdinaryMainActivityScope.verify(a); check(safeControl(a, "Home"))
+                        check(requireNotNull(control(a, "Home")).performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                    }
+                    awaitActivity(scenario, "Home geometry restored") { a ->
+                        check(SystemClock.uptimeMillis() < deadline); motionEnvironment(a) == environment && edgeHome(a) == home
+                    }
+                    evidence.receipt.put("homeRestored", true)
+                } catch (caught: Throwable) { bodyFailure = caught; throw caught }
+                finally {
+                    try {
+                        assertArrayEquals(bytes, file.readBytes()); assertArrayEquals(bytes, keeper.readBytes())
+                        evidence.receipt.put("sourceAfterSha256", sha256(file)).put("sourceBytesPreserved", true)
+                    } catch (cleanup: Throwable) { bodyFailure?.addSuppressed(cleanup) ?: throw cleanup }
+                }
+            }
+            evidence.receipt.put("captureStatus", "captured")
+        } catch (caught: Throwable) { failure = caught; evidence.receipt.put("failure", caught.toString()); throw caught }
+        finally {
+            try { File(directory, "receipt.json").also { check(it.createNewFile()) }.writeText(evidence.receipt.toString(2)) }
+            catch (writeFailure: Throwable) { failure?.addSuppressed(writeFailure) ?: throw writeFailure }
+        }
+    }
+
     private fun motionEnvironment(activity: MainActivity): String {
         val accessibility = checkNotNull(activity.getSystemService(android.view.accessibility.AccessibilityManager::class.java))
         return JSONObject().put("orientation", activity.resources.configuration.orientation)

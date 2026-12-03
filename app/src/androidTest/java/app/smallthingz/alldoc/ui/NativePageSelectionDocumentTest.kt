@@ -1510,9 +1510,10 @@ internal fun nativeTestSameRestorableClip(original: ClipData?, current: ClipData
         }
 }
 
+/** Optional visible-toolbar action shares the same sentinel, ownership and restoration guard. */
 internal fun nativeTestCopyCrossElement(pages: NativeReaderPages, expected: String, onRestored: () -> Unit,
     onSentinelWritten: (ClipData?) -> Unit = {}, onExactCopy: () -> Unit = {}, afterCopyAction: () -> Unit = {},
-    assertOwner: () -> Unit) {
+    copyAction: (() -> Boolean)? = null, assertOwner: () -> Unit) {
     assertOwner()
     val clipboard = requireNotNull(pages.context.getSystemService(ClipboardManager::class.java))
     val original = clipboard.primaryClip
@@ -1521,7 +1522,7 @@ internal fun nativeTestCopyCrossElement(pages: NativeReaderPages, expected: Stri
         val item = clip.getItemAt(it)
         item.uri == null && item.intent == null && item.text != null
     } } != false) { "A restorable plain-text clipboard is required" }
-    val action = requireNotNull(nativeTestAction(pages, "Copy selected text"))
+    val action = copyAction ?: requireNotNull(nativeTestAction(pages, "Copy selected text"))
     val sentinel = "alldoc-cross-element-${UUID.randomUUID()}"
     val sentinelMarker = UUID.randomUUID().toString()
     val copyMarker = UUID.randomUUID().toString()

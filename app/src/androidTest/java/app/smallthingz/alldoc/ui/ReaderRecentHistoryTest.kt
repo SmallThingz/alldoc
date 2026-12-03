@@ -94,7 +94,15 @@ class ReaderRecentHistoryTest {
             scenario.onActivity { assertTrue(requireNotNull(it.nativeHomeRow(current.title, false)).performClick()) }
             assertEquals(1, resumed.get())
             assertNull(opened.get())
-            scrollTo(11)
+            scenario.onActivity { activity ->
+                val collection = requireNotNull(activity.nativeHomeCollection(false))
+                // Adapter positions include the Continue reading and Recent documents headers.
+                val target = collection.committedItems.withIndex().filter { (_, item) ->
+                    item.kind == NativeHomeKind.RECENT && item.key == history.last().hash
+                }.single()
+                assertEquals(history.last().title, target.value.title)
+                collection.scrollToPosition(target.index)
+            }
             await { row(history.last().title) != null && visible.get().any { it.hash == history.last().hash } }
             assertFalse("The old featured row is not a visible recovery candidate", visible.get().any { it.hash == current.hash })
             scenario.onActivity { assertTrue(requireNotNull(it.nativeHomeRow(history.last().title, false)).performClick()) }

@@ -257,7 +257,8 @@ class DiagramReaderPaintNativeTest {
 
     private data class Stamp(val epoch: Long, val image: Bitmap, val generation: Int,
         val detail: Bitmap?, val detailGeneration: Int?, val pose: ViewportState, val bounds: Rect,
-        val geometry: List<Float>, val settings: ThemeSettings)
+        val geometry: List<Float>, val settings: ThemeSettings,
+        val detailRegion: PageRegion?, val wanted: PageRegion?, val baseWidth: Int, val baseHeight: Int)
 
     private data class Capture(val raster: IntArray, val window: IntArray, val bounds: Rect)
     private fun sameCapture(message: String, a: Capture, b: Capture) {
@@ -278,6 +279,11 @@ class DiagramReaderPaintNativeTest {
         val g = p.pageGeometry(0) ?: return null
         val row = p.layoutManager?.findViewByPosition(0) ?: return null
         if (row.isLayoutRequested) return null
+        val admission = diagramPaintDetailAdmission(m, p.pageVisibleRegion(0))
+        report.put("lastReadiness", admission.json().put("baseWidth", raster.bitmap.width)
+            .put("baseHeight", raster.bitmap.height).put("scale", g.scale).put("fullHeight", g.fullHeight)
+            .put("zoom", zoom))
+        if (!admission.ready || !diagramPaintDrawMatches(p, m, raster, admission.detail, g)) return null
         val a = g.itemAt(g.source.left, g.source.top)
         val b = g.itemAt(g.source.right, g.source.bottom)
         val area = RectF(a.x + row.left, a.y + row.top, b.x + row.left, b.y + row.top)
@@ -288,9 +294,11 @@ class DiagramReaderPaintNativeTest {
         val bounds = Rect(kotlin.math.ceil(area.left).toInt(), kotlin.math.ceil(area.top).toInt(),
             kotlin.math.floor(area.right).toInt(), kotlin.math.floor(area.bottom).toInt())
         if (bounds.width() < 16 || bounds.height() < 16) return null
-        val detail = m.pageDetails[0]?.bitmap
+        val detail = admission.detail?.bitmap
         return Stamp(m.documentId, raster.bitmap, raster.bitmap.generationId, detail, detail?.generationId,
-            m.viewport, bounds, listOf(g.source.left, g.source.top, g.source.right, g.source.bottom, g.fullHeight), settings)
+            m.viewport, bounds, listOf(g.source.left, g.source.top, g.source.right, g.source.bottom,
+                g.fullHeight, g.centerX, g.centerY, g.scale), settings, admission.detail?.region, admission.wanted,
+            raster.bitmap.width, raster.bitmap.height)
     }
 
     private fun capture(scenario: ActivityScenario<MainActivity>, phase: String, file: File,
@@ -322,6 +330,10 @@ class DiagramReaderPaintNativeTest {
                 .put("bounds", JSONArray(listOf(committed.bounds.left, committed.bounds.top, committed.bounds.right, committed.bounds.bottom)))
                 .put("ink", expectedInk ?: JSONObject.NULL).put("paperPixels", count(capture, expectedPaper))
                 .put("inkPixels", expectedInk?.let { count(capture, it) } ?: 0).put("committed", true)
+                .put("baseWidth", committed.baseWidth).put("baseHeight", committed.baseHeight)
+                .put("detailGeneration", committed.detailGeneration ?: JSONObject.NULL)
+                .put("detailRegion", diagramPaintRegionJson(committed.detailRegion))
+                .put("wantedRegion", diagramPaintRegionJson(committed.wanted)).put("settledDetail", true)
                 .put("outsidePalettePixels", if (expectedPaper == paper.paper) outsidePalette(capture) else JSONObject.NULL)
             // Preserve the PNG and observed counts BEFORE assertions, including failures.
             report.getJSONArray("captures").put(row)

@@ -599,6 +599,98 @@ class ReaderAllocationTest {
         assertEquals("Region requests release their session lease", 1, closes.get())
     }
 
+    @Test fun diagramCaptureWaitsForRequestedDetailPublication() {
+        val closes = AtomicInteger()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        Fixture(closes, isolatedCache = true).use { fixture ->
+            try {
+                main {
+                    fixture.reader.setAppearance(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL))
+                    fixture.reader.setRenderWidth(720)
+                }
+                fixture.await { it.bitmap != null && !it.pageLoading }
+                val wanted = PageRegion(.25f, 0f, .75f, 1f, 512, 1024)
+                fixture.session.afterRegion = { _, _, _, _ ->
+                    entered.countDown()
+                    check(release.await(15, TimeUnit.SECONDS))
+                }
+                main {
+                    // Layout knows the zoom demand before the coalesced callback has submitted it.
+                    assertFalse(diagramPaintDetailAdmission(fixture.reader, wanted).ready)
+                    fixture.reader.requestVisibleRegions(mapOf(0 to wanted))
+                }
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                main {
+                    val observed = diagramPaintDetailAdmission(fixture.reader, wanted)
+                    assertTrue(observed.workerPending)
+                    assertNull(observed.detail)
+                    assertFalse("A displayed base cannot qualify a pending zoom tile", observed.ready)
+                }
+                release.countDown()
+                fixture.await { diagramPaintDetailAdmission(it, wanted).ready }
+                main {
+                    val observed = diagramPaintDetailAdmission(fixture.reader, wanted)
+                    assertFalse(observed.workerPending)
+                    assertTrue(pageDetailCovers(requireNotNull(observed.detail).region, wanted, 1))
+                    assertNull(fixture.reader.error)
+                }
+                assertEquals(1, fixture.session.regionCalls.size)
+            } finally { release.countDown() }
+        }
+        assertEquals(1, closes.get())
+    }
+
+    @Test fun diagramCaptureRejectsZoomDemandAndLateDetailAtFit() {
+        // Both publication orders matter: before the delayed empty callback and after its cancellation.
+        for (publishBeforeEmpty in listOf(true, false)) {
+            val closes = AtomicInteger()
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            Fixture(closes, isolatedCache = true).use { fixture ->
+                try {
+                    main {
+                        fixture.reader.setAppearance(ThemeSettings(app.smallthingz.alldoc.theme.ReadingMode.ORIGINAL))
+                        fixture.reader.setRenderWidth(720)
+                    }
+                    fixture.await { it.bitmap != null && !it.pageLoading }
+                    val zoom = PageRegion(.25f, 0f, .75f, 1f, 512, 1024)
+                    var late: Bitmap? = null
+                    fixture.session.afterRegion = { _, _, bitmap, _ ->
+                        late = bitmap
+                        entered.countDown()
+                        check(release.await(15, TimeUnit.SECONDS))
+                    }
+                    main { fixture.reader.requestVisibleRegions(mapOf(0 to zoom)) }
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    lateinit var pending: Job
+                    main {
+                        pending = requireNotNull(detailJob(fixture.reader))
+                        // Emulate the fit geometry's null demand while the callback still holds zoom.
+                        assertFalse(diagramPaintDetailAdmission(fixture.reader, null).ready)
+                        if (!publishBeforeEmpty) fixture.reader.requestVisibleRegions(emptyMap())
+                    }
+                    release.countDown()
+                    runBlocking { withTimeout(15_000) { pending.join() } }
+                    main {
+                        if (publishBeforeEmpty) {
+                            assertSame(late, fixture.reader.pageDetails[0]?.bitmap)
+                            assertFalse("A late zoom tile is not a settled fit", diagramPaintDetailAdmission(fixture.reader, null).ready)
+                            fixture.reader.requestVisibleRegions(emptyMap())
+                        } else {
+                            assertTrue("Cancelled unpublished pixels must retire", requireNotNull(late).isRecycled)
+                        }
+                        assertTrue(diagramPaintDetailAdmission(fixture.reader, null).ready)
+                        assertNull(fixture.reader.pageDetails[0])
+                        assertNull(fixture.reader.error)
+                    }
+                    assertEquals("Empty fit demand must not start another detail", 1, fixture.session.regionCalls.size)
+                } finally { release.countDown() }
+            }
+            assertEquals(1, closes.get())
+        }
+    }
+
     private fun detailJob(reader: ReaderModel): Job? {
         val task = ReaderModel::class.java.getDeclaredField("detailing").apply { isAccessible = true }.get(reader)
         return task.javaClass.getDeclaredField("job").apply { isAccessible = true }.get(task) as Job?

@@ -21,7 +21,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.PopupWindow
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import app.smallthingz.alldoc.state.AppAppearance
@@ -36,6 +35,7 @@ import smallthingz.ui.alldoc.AllDocAppearance
 import smallthingz.ui.components.NativeChip
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.reverb.ReverbDesign
+import smallthingz.ui.R as UiR
 
 @RunWith(AndroidJUnit4::class)
 class NativeLibraryFilterThemeTest {
@@ -223,10 +223,11 @@ class NativeLibraryFilterThemeTest {
                         val style = NativeControlStyle(theme)
                         val fill = ReverbDesign.appearance.modals.anchoredPanel.surfaceColor(theme.colorScheme)
                         val foreground = theme.colorScheme.surfaceContainerHigh
-                        // These tint=false DARK phases use the default AMOLED preset (white overlay).
-                        val neutral = if (theme.dark || ColorUtils.calculateLuminance(foreground) < .5) 255 else 0
-                        assertEquals("Anchored menu uses foreground plus4% neutral overlay",
-                            popupFromForeground(foreground, neutral), fill)
+                        // Resolved Light has its own popup resource override; the generic lift is not its policy.
+                        // These tint=false DARK phases keep the AMOLED 4% white-overlay oracle.
+                        val expectedFill = if (theme.dark) popupFromForeground(foreground, 255) else
+                            controls.resources.getColor(UiR.color.native_default_light_popup, controls.context.theme)
+                        assertEquals("Anchored menu uses the resolved Light popup role or AMOLED lift", expectedFill, fill)
                         assertNotEquals("Foreground and popup are distinct materials", foreground, fill)
                         if (theme.dark) assertEquals("Published AMOLED anchored-menu fill", 0xff171717.toInt(), fill)
                         expectedRange = AllDocAppearance.foregroundBackground(style.palette, fill).paintedTextSurface

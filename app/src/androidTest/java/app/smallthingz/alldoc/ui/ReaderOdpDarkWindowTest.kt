@@ -59,11 +59,14 @@ class ReaderOdpDarkWindowTest {
     private var captureDiagnostic: JSONObject? = null
     private var probes = emptyList<Probe>()
     private var darkFitWidth = 0
+    private val unoccludedProbeNames = listOf("heading-Read", "body-bottom")
+    private data class SelectionPixelReference(val stamp: Stamp, val pixels: Map<String, IntArray>)
+    private var selectionPixelReference: SelectionPixelReference? = null
     private data class Probe(val name: String, val source: RectF, val originalInk: Int?)
     private data class Stamp(val epoch: Long, val publication: Long, val base: Bitmap, val baseGeneration: Int,
         val detail: Bitmap?, val detailGeneration: Int?, val detailRegion: String?, val pose: ViewportState,
         val bounds: Rect, val rois: List<Rect>, val geometry: List<Float>, val selected: Boolean, val refinement: String,
-        val text: PageText)
+        val text: PageText, val selectionOcclusions: List<Rect>)
 
     @Test fun positionedOdpKeepsContrastingInkAtDarkFitZoomAndVisibleCopy() {
         val nonce = requireNotNull(InstrumentationRegistry.getArguments().getString("alldocEvidenceNonce"))
@@ -116,7 +119,8 @@ class ReaderOdpDarkWindowTest {
                         // Known authored frame bands from this unchanged real fixture. Never locate probes in Dark pixels.
                         probes = listOf(word("heading-Read", "Read", .126f, .318f, 0xff235d75.toInt()),
                             word("body-Normal", "Normal", .380f, .700f, 0xff202124.toInt()),
-                            Probe("paper", RectF(.06f, .33f, .16f, .35f), null))
+                            Probe("paper", RectF(.06f, .33f, .16f, .35f), null),
+                            word("body-bottom", "bottom.", .380f, .700f, 0xff202124.toInt()))
                         report.put("sourceProbes", JSONArray(probes.map { p -> JSONObject().put("name", p.name)
                             .put("rect", JSONArray(listOf(p.source.left, p.source.top, p.source.right, p.source.bottom))) }))
                         true
@@ -156,6 +160,7 @@ class ReaderOdpDarkWindowTest {
             captureDiagnostic?.let { report.put("captureDiagnostic", it) }
             throw caught
         } finally {
+            selectionPixelReference = null
             try {
                 val output = File(directory, "receipt.json")
                 check(output.createNewFile()); output.writeText(report.toString(2))
@@ -265,11 +270,40 @@ class ReaderOdpDarkWindowTest {
                     return pending("probe-outside-visible-bounds")
                 } }
         }
+        val selected = p.hasActiveSelection(m.documentId)
+        val selectionOcclusions = if (selected) {
+            // Observe actual toolbar/handle bounds in the same main-thread stamp. Their
+            // movement invalidates the helper's strict pre/post-copy equality as well.
+            val toolbar = nativeTestViews(activity.window.decorView).singleOrNull {
+                it.isShown && it.accessibilityPaneTitle?.toString() == "Text selection actions"
+            } ?: return pending("selection-toolbar-unavailable")
+            if (toolbar.isLayoutRequested) return pending("selection-toolbar-layout-pending")
+            val toolbarBounds = nativeTestBounds(toolbar)?.let { Rect().also(it::roundOut) }
+                ?: return pending("selection-toolbar-bounds-unavailable")
+            // Include a conservative shadow/AA margin, not just the surface's layout box.
+            val halo = ceil(toolbar.elevation * 2f + 2f * toolbar.resources.displayMetrics.density).toInt()
+            toolbarBounds.inset(-halo, -halo)
+            val normal = Rect(rois[probes.indexOfFirst { it.name == "body-Normal" }]).apply { inset(-2, -2) }
+            val provider = nativeTestSelectionHandleProvider(row) ?: return pending("selection-handles-unavailable")
+            val screen = IntArray(2).also(row::getLocationOnScreen)
+            val handles = (1..2).map { id ->
+                val node = provider.createAccessibilityNodeInfo(id) ?: return pending("selection-handle-unavailable")
+                try {
+                    if (!node.isVisibleToUser || node.contentDescription?.toString() !=
+                        "Selection ${if (id == 1) "start" else "end"} handle") return pending("selection-handle-not-visible")
+                    Rect().also(node::getBoundsInScreen).apply {
+                        offset(at[0] - screen[0], at[1] - screen[1])
+                        inset(-2, -2)
+                    }
+                } finally { @Suppress("DEPRECATION") node.recycle() }
+            }
+            listOf(toolbarBounds, normal) + handles
+        } else emptyList()
         observation?.put("status", "ready")
         return Stamp(m.documentId, frame.getLong("publicationEpoch"), base.bitmap, base.bitmap.generationId,
             detail?.bitmap, detail?.bitmap?.generationId, detail?.region?.toString(), pose, bounds, rois, geometry,
-            p.hasActiveSelection(m.documentId), if (pose.zoom == 1f) "fit" else if (detail != null) "drawn-detail" else "larger-base",
-            text)
+            selected, if (pose.zoom == 1f) "fit" else if (detail != null) "drawn-detail" else "larger-base",
+            text, selectionOcclusions)
     }
 
     /** Main-thread observation only: never cancel, join, lock or schedule model work. */
@@ -381,8 +415,70 @@ class ReaderOdpDarkWindowTest {
                     }
                 }
             }
-            record.put("status", if (checkPaint) "paint-and-geometry-pass" else "selection-retained-paint-unscored")
+            if (phase == "dark-zoom") {
+                assertTrue(checkPaint && !committed.selected)
+                // Baseline regions have already passed the authored ink/paper oracle above.
+                // Keep exact captured pixels, never a crop redrawn through the page painter.
+                selectionPixelReference = SelectionPixelReference(committed, unoccludedProbeNames.associateWith { name ->
+                    regionPixels(bitmap, localProbe(committed, name))
+                })
+            }
+            if (phase == "selected-before-copy") assertUnoccludedSelectionPixels(bitmap, committed, record)
+            record.put("status", if (checkPaint) "paint-and-geometry-pass" else "selection-unoccluded-text-pixel-pass")
         } finally { bitmap.recycle() }
+    }
+
+    private fun localProbe(stamp: Stamp, name: String): Rect =
+        Rect(stamp.rois[probes.indexOfFirst { it.name == name }.also { check(it >= 0) }]).apply {
+            offset(-stamp.bounds.left, -stamp.bounds.top)
+        }
+
+    private fun regionPixels(bitmap: Bitmap, region: Rect): IntArray {
+        check(region.width() > 0 && region.height() > 0 && Rect(0, 0, bitmap.width, bitmap.height).contains(region))
+        return IntArray(region.width() * region.height()).also {
+            bitmap.getPixels(it, 0, region.width(), region.left, region.top, region.width(), region.height())
+        }
+    }
+
+    private fun assertUnoccludedSelectionPixels(bitmap: Bitmap, current: Stamp, record: JSONObject) {
+        val saved = requireNotNull(selectionPixelReference) { "A scored dark-zoom baseline is required" }
+        val before = saved.stamp
+        assertFalse(before.selected); assertTrue(current.selected)
+        assertEquals(before.epoch, current.epoch)
+        assertSame("Selection must retain the comparison's base raster", before.base, current.base)
+        assertEquals(before.baseGeneration, current.baseGeneration)
+        assertSame(before.detail, current.detail)
+        assertEquals(before.detailGeneration, current.detailGeneration)
+        assertEquals(before.detailRegion, current.detailRegion)
+        assertEquals(before.pose, current.pose)
+        assertEquals(before.bounds, current.bounds)
+        assertEquals(before.geometry, current.geometry)
+        assertEquals(before.rois, current.rois)
+        assertEquals(4, current.selectionOcclusions.size)
+        // Publication epochs may differ between two captures; each capture still uses
+        // the unchanged strict equality bookends. Raster/geometry identity above is exact.
+        val results = JSONArray()
+        record.put("unoccludedSelectionPixels", results).put("outsideSelectionPixelsAsserted", false)
+            .put("selectionOcclusionsInWindow", JSONArray(current.selectionOcclusions.map {
+                JSONArray(listOf(it.left, it.top, it.right, it.bottom))
+            }))
+        for (name in unoccludedProbeNames) {
+            val roi = localProbe(current, name)
+            val windowRoi = Rect(roi).apply { offset(current.bounds.left, current.bounds.top) }
+            assertTrue("$name must be outside selection, both handles, toolbar and shadow margin",
+                current.selectionOcclusions.none { Rect.intersects(it, windowRoi) })
+            val expected = requireNotNull(saved.pixels[name])
+            val actual = regionPixels(bitmap, roi)
+            assertEquals(expected.size, actual.size)
+            val changed = expected.indices.count { expected[it] != actual[it] }
+            results.put(JSONObject().put("name", name).put("roi", JSONArray(listOf(roi.left, roi.top, roi.right, roi.bottom)))
+                .put("pixels", expected.size).put("changedPixels", changed)
+                .put("baseline", "dark-zoom").put("oracle", "exact captured ARGB equality outside observed occlusions"))
+            assertTrue("$name baseline must be opaque", expected.all { it ushr 24 == 255 })
+            assertEquals("Selection changed unoccluded $name pixels", 0, changed)
+        }
+        record.put("outsideSelectionPixelsAsserted", true)
+        selectionPixelReference = null
     }
 
     private fun delta(a: Int, b: Int): Int = (0..24 step 8).maxOf { shift ->

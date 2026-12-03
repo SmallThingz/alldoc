@@ -128,6 +128,38 @@ class NativeReaderAppearanceAdapterTest {
         }
     }
 
+    @Test fun anchoredLightPopupUsesItsOwnResourceAcrossForegroundAndPaperChanges() {
+        val recipe = ReverbDesign.appearance.modals.anchoredPanel
+        // Deliberately include a non-white popup token: a hardcoded white "fix" must fail.
+        for (popup in listOf(0xffffffff.toInt(), 0xffd7e8f9.toInt())) {
+            for (foreground in listOf(0xfffcfcfc.toInt(), 0xffc8c8c8.toInt())) {
+                for (paper in listOf(false, true)) {
+                    val reads = mutableListOf<Int>()
+                    val palette = NativeReaderTheme.resolvePalette(
+                        AppAppearance(AppTheme.LIGHT, paper = paper, tint = false), true, 37,
+                    ) { id ->
+                        reads += id
+                        when (id) {
+                            UiR.color.native_default_light_background -> 0xfff6f6f6.toInt()
+                            UiR.color.native_default_light_foreground -> foreground
+                            UiR.color.native_default_light_popup -> popup
+                            else -> error("Static Light must read only its three shared surface resources: $id")
+                        }
+                    }
+                    assertEquals(1, reads.count { it == UiR.color.native_default_light_popup })
+                    assertEquals(foreground, palette.colorScheme.surfaceContainerHigh)
+                    assertEquals("Anchored fill follows the popup token, independently of foreground and app paper",
+                        popup, recipe.surfaceColor(palette.colorScheme))
+                    assertNotEquals(foreground, recipe.surfaceColor(palette.colorScheme))
+                    assertForegroundPresetRetained(palette.colorScheme)
+                }
+            }
+        }
+        // Raw Material has no resolved popup override and still uses the generic lift.
+        val raw = NativeColorScheme.fallback(false).copy(surfaceContainerHigh = 0xfffcfcfc.toInt())
+        assertEquals(0xfff2f2f2.toInt(), recipe.surfaceColor(raw))
+    }
+
     @Test fun explicitPaletteDefaultsRetainSharedFallbackRolesAndGrainWithoutContext() {
         for (dark in listOf(false, true)) {
             val material = NativeColorScheme.fallback(dark)

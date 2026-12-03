@@ -1158,8 +1158,15 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             coastAxes?.carryEligible = false
             interruptedFling = null
         }
+        // Model-originated Normal zoom has no pointer placement. Keep the reading-probe
+        // source point on the scroll axis; the requested cross-axis center remains authoritative.
+        // Gesture/animated zoom already places its own pivot before publishing the model pose.
+        val externalNormalZoom = old != null && !changedOwner && !orientationChanged && !next.horizontal &&
+            old.active && next.active && !gesture && !coasting && activeZoom == null &&
+            old.viewport.rotation == next.viewport.rotation && old.aspects == next.aspects &&
+            old.count == next.count && old.viewport.zoom != next.viewport.zoom && pose.zoom != next.viewport.zoom
         val geometryChanged = old != null && (orientationChanged || old.aspects != next.aspects ||
-            old.viewport.rotation != next.viewport.rotation)
+            old.viewport.rotation != next.viewport.rotation || externalNormalZoom)
         val highlight = currentHighlight(next)
         val search = pendingSearchPlacement
         if (search != null && (search.identity != next.identity || search.positionRevision != next.positionRevision ||
@@ -1220,8 +1227,9 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         val canRestoreSource = !keepCheckpoint && !changedOwner && geometryChanged && presentationStep == null &&
             pendingPlacement == null && pendingSearchPlacement == null && revision == next.positionRevision
         val sourceAnchor = if (canRestoreSource && returnCheckpoint == null)
-            (pendingSourceAnchor ?: captureSourceAnchor(preferredPage = modePage))?.takeIf { anchor ->
-                orientationChanged || old?.viewport?.rotation != next.viewport.rotation ||
+            (pendingSourceAnchor ?: captureSourceAnchor(preferredPage = modePage,
+                readingProbe = externalNormalZoom))?.takeIf { anchor ->
+                externalNormalZoom || orientationChanged || old?.viewport?.rotation != next.viewport.rotation ||
                     old?.aspects?.get(anchor.page) != next.aspects[anchor.page] ||
                     // A preceding visible row can move this reading point without changing its own page geometry.
                     !next.horizontal && old != null && height > paddingTop + paddingBottom &&
@@ -1342,7 +1350,8 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                 pendingSourceAnchor = it.copy(awaitFrame = true)
                 requestLayout()
                 true
-            } else restoreSourceAnchor(it, next)
+            } else restoreSourceAnchor(it, next, publishViewport = !externalNormalZoom,
+                preserveCrossCenter = externalNormalZoom)
         } == true
         if (restoredSource && !gesture && !coasting) pendingModeSettlement = next.identity
         if (changedOwner || orientationChanged || old?.count != next.count || old?.aspects != next.aspects ||
@@ -2039,12 +2048,13 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             originY = if (horizontal) presentationFitTop.toFloat() else 0f)
     }
 
-    private fun captureSourceAnchor(viewWidth: Int = width, viewHeight: Int = height, preferredPage: Int? = null): SourceAnchor? {
+    private fun captureSourceAnchor(viewWidth: Int = width, viewHeight: Int = height, preferredPage: Int? = null,
+        readingProbe: Boolean = false): SourceAnchor? {
         val value = state ?: return null
         val pivot = activeZoom?.pivot
         val x = pivot?.x ?: if (gesture) lastX else viewWidth / 2f
         val y = pivot?.y ?: if (gesture) lastY else if (value.horizontal) presentationFitTop + fitHeight(viewHeight) / 2f
-            else paddingTop + (viewHeight - paddingTop - paddingBottom) / 2f
+            else paddingTop + (viewHeight - paddingTop - paddingBottom) / (if (readingProbe) 3f else 2f)
         val child = preferredPage?.let { pageLayout.findViewByPosition(it) as? PageView }
             ?: (0 until childCount).mapNotNull { getChildAt(it) as? PageView }.minByOrNull {
             if (value.horizontal) maxOf(it.left - x, x - it.right, 0f) else maxOf(it.top - y, y - it.bottom, 0f)
@@ -2057,25 +2067,28 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
     }
 
     /** Reproject the actual visible source point before changing layout geometry. */
-    private fun restoreSourceAnchor(anchor: SourceAnchor, value: NativeReaderPagesState, publishViewport: Boolean = true): Boolean {
+    private fun restoreSourceAnchor(anchor: SourceAnchor, value: NativeReaderPagesState, publishViewport: Boolean = true,
+        preserveCrossCenter: Boolean = false): Boolean {
         if (anchor.page !in 0 until value.count || width <= 0 || height <= 0) return false
         val extent = pageExtent(anchor.page, value).roundToInt().toFloat()
         val before = projectedPageGeometry(anchor.page, value) ?: return false
         val sourcePoint = PointF(anchor.point.x, anchor.point.y * before.fullHeight)
-        val projected = before.itemAt(sourcePoint.x, sourcePoint.y)
-        val crossRotation = (pose.rotation + if (value.horizontal) 3 else 0) % 4
-        val axis = if (value.horizontal) fitHeight(height).toFloat() else width.toFloat()
-        val rotatedSide = if ((pose.rotation % 2 != 0) == value.horizontal) before.source.width() else before.source.height()
-        val crossExtent = rotatedSide * before.scale
-        val half = min(.5f, axis / (2f * crossExtent))
-        val current = nativePageCrossCenter(pose, crossRotation).coerceIn(half, 1f - half)
-        val displacement = if (value.horizontal) projected.y - anchor.focusY else projected.x - anchor.focusX
-        val next = (current + displacement / crossExtent).coerceIn(half, 1f - half)
-        pose = when (crossRotation) {
-            1 -> pose.copy(centerY = 1f - next)
-            2 -> pose.copy(centerX = 1f - next)
-            3 -> pose.copy(centerY = next)
-            else -> pose.copy(centerX = next)
+        if (!preserveCrossCenter) {
+            val projected = before.itemAt(sourcePoint.x, sourcePoint.y)
+            val crossRotation = (pose.rotation + if (value.horizontal) 3 else 0) % 4
+            val axis = if (value.horizontal) fitHeight(height).toFloat() else width.toFloat()
+            val rotatedSide = if ((pose.rotation % 2 != 0) == value.horizontal) before.source.width() else before.source.height()
+            val crossExtent = rotatedSide * before.scale
+            val half = min(.5f, axis / (2f * crossExtent))
+            val current = nativePageCrossCenter(pose, crossRotation).coerceIn(half, 1f - half)
+            val displacement = if (value.horizontal) projected.y - anchor.focusY else projected.x - anchor.focusX
+            val next = (current + displacement / crossExtent).coerceIn(half, 1f - half)
+            pose = when (crossRotation) {
+                1 -> pose.copy(centerY = 1f - next)
+                2 -> pose.copy(centerX = 1f - next)
+                3 -> pose.copy(centerY = next)
+                else -> pose.copy(centerX = next)
+            }
         }
         val mapped = (projectedPageGeometry(anchor.page, value) ?: return false).itemAt(sourcePoint.x, sourcePoint.y)
         var origin = if (value.horizontal) (anchor.focusX - mapped.x).toDouble() else (anchor.focusY - mapped.y).toDouble()

@@ -173,6 +173,144 @@ class NativePageAnchorClampTest {
         } finally { bitmap.recycle() }
     }
 
+    @Test fun externalNormalZoomKeepsReadingProbeAndRequestedPoseUntilNewNavigation() {
+        val bitmap = Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888)
+        val replacement = Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888)
+        try {
+            launchReaderTestActivity().use { scenario ->
+                lateinit var pages: NativeReaderPages
+                val anchor = AtomicReference(0 to 0f)
+                val current = AtomicInteger(-1)
+                val viewportWrites = AtomicInteger()
+                var viewport = ViewportState()
+                var revision = 0L
+                var images = (0..4).associateWith { ReaderPageImage(bitmap) }
+                fun state() = NativeReaderPagesState(1, 5, anchor.get().first, anchor.get().second,
+                    viewport, revision, images, (0..4).associateWith { .5625f }, emptyMap(), emptyMap(),
+                    emptySet(), null, false, true, false, false, Color.WHITE, 0, 0,
+                    ReaderSelectionToolbarInsets(), explicitJump = revision > 0)
+                scenario.onActivity { activity ->
+                    pages = NativeReaderPages(activity, NativeReaderPagesCallbacks(
+                        allowed = { true }, visiblePages = { _, _ -> },
+                        position = { _, p, f -> anchor.set(p to f) },
+                        viewport = { _, pose -> viewportWrites.incrementAndGet(); viewport = pose },
+                        gestureEnd = {}, zoomAnimation = { _, _ -> }, currentPage = { _, p -> current.set(p) },
+                        navigationSettled = {}, scrollDirection = { _, _ -> }, tap = {}, revealControls = { false },
+                        retryPage = { _, _ -> }, readText = null, requestPageText = { _, _ -> },
+                        selectPageText = null, visibleRegions = { _, _ -> }))
+                    activity.setContentView(FrameLayout(activity).apply {
+                        addView(pages, FrameLayout.LayoutParams(320, 600))
+                    })
+                    pages.bind(state())
+                }
+                try {
+                    await { current.get() >= 0 }
+                    // Same contract as model.goToPage followed by route binding: only this
+                    // explicit navigation increments the revision. Position callbacks persist
+                    // the first visible row, which is allowed to differ from the reading page.
+                    scenario.onActivity {
+                        anchor.set(1 to 0f); revision++
+                        pages.bind(state())
+                    }
+                    await {
+                        var ready = false
+                        scenario.onActivity {
+                            val first = pages.findViewHolderForAdapterPosition(0)?.itemView
+                            val row = pages.findViewHolderForAdapterPosition(1)?.itemView
+                            ready = first != null && row != null && first.top < pages.paddingTop &&
+                                first.bottom > pages.paddingTop && row.top > pages.paddingTop &&
+                                row.bottom < pages.height - pages.paddingBottom && anchor.get().first == 0 &&
+                                current.get() == 1 && !pages.isLayoutRequested && !pages.hasPendingAdapterUpdates() &&
+                                pages.displayedPagePose(1) == viewport
+                        }
+                        ready
+                    }
+                    var probe = 0f
+                    var sourceFraction = 0f
+                    var fitTop = 0
+                    var fitHeight = 0
+                    var writesBefore = 0
+                    scenario.onActivity {
+                        val row = requireNotNull(pages.findViewHolderForAdapterPosition(1)).itemView
+                        probe = pages.paddingTop + (pages.height - pages.paddingTop - pages.paddingBottom) / 3f
+                        // Independent oracle for uncropped, unrotated rows: normalized vertical
+                        // position within the measured row, not the production anchor helper.
+                        sourceFraction = (probe - row.top) / row.height
+                        assertTrue(sourceFraction > .4f && sourceFraction < .6f)
+                        fitTop = row.top; fitHeight = row.height
+                        writesBefore = viewportWrites.get()
+                    }
+                    val zoom = ViewportState(zoom = 2f, centerX = .25f, centerY = .35f)
+                    scenario.onActivity {
+                        viewport = zoom
+                        pages.bind(state()) // External viewport only: no touch, Go, or revision change.
+                    }
+                    fun awaitPaintedPose(target: Int, pose: ViewportState, expectedHeight: Int) = await {
+                        var ready = false
+                        scenario.onActivity {
+                            val row = pages.findViewHolderForAdapterPosition(target)?.itemView
+                            ready = row != null && abs(row.height - expectedHeight) <= 1 &&
+                                !pages.isLayoutRequested && !pages.hasPendingAdapterUpdates() &&
+                                pages.displayedPagePose(target) == pose
+                        }
+                        ready
+                    }
+                    awaitPaintedPose(1, zoom, fitHeight * 2)
+                    var zoomTop = 0
+                    scenario.onActivity {
+                        val row = requireNotNull(pages.findViewHolderForAdapterPosition(1)).itemView
+                        assertEquals("The original source point stays at the reading probe",
+                            probe, row.top + sourceFraction * row.height, 1.5f)
+                        assertEquals("Zoom cannot substitute the preceding reading page", 1, current.get())
+                        assertEquals("External cross-axis intent must not be rewritten", zoom, viewport)
+                        assertEquals(zoom, pages.displayedPagePose(1))
+                        assertEquals("No viewport echo for a model-originated pose", writesBefore, viewportWrites.get())
+                        assertEquals(1L, revision)
+                        zoomTop = row.top
+                        // Ordinary image publication at the same aspect/pose must not apply
+                        // another zoom placement or change the external viewport intent.
+                        images = (0..4).associateWith { ReaderPageImage(replacement) }
+                        pages.bind(state())
+                    }
+                    await {
+                        var drawn = false
+                        scenario.onActivity { drawn = pages.displayedPageBitmap(1) === replacement }
+                        drawn
+                    }
+                    scenario.onActivity {
+                        assertEquals(zoomTop, requireNotNull(pages.findViewHolderForAdapterPosition(1)).itemView.top)
+                        assertEquals(zoom, viewport)
+                        assertEquals(writesBefore, viewportWrites.get())
+                        viewport = ViewportState() // The production Reset view API uses this pose.
+                        pages.bind(state())
+                    }
+                    awaitPaintedPose(1, ViewportState(), fitHeight)
+                    scenario.onActivity {
+                        val row = requireNotNull(pages.findViewHolderForAdapterPosition(1)).itemView
+                        assertEquals("Reset view restores the same source position", fitTop.toFloat(), row.top.toFloat(), 1.5f)
+                        assertEquals(probe, row.top + sourceFraction * row.height, 1.5f)
+                        assertEquals(1, current.get())
+                        assertEquals(ViewportState(), viewport)
+                        assertEquals(writesBefore, viewportWrites.get())
+                        // A newer explicit navigation owns placement even if it also changes zoom.
+                        anchor.set(3 to 0f); revision++
+                        viewport = zoom
+                        pages.bind(state())
+                    }
+                    awaitPaintedPose(3, zoom, fitHeight * 2)
+                    await { current.get() == 3 }
+                    scenario.onActivity {
+                        val row = requireNotNull(pages.findViewHolderForAdapterPosition(3)).itemView
+                        assertTrue("The newer target must actually be visible", row.top >= pages.paddingTop &&
+                            row.bottom <= pages.height - pages.paddingBottom)
+                        assertEquals("Navigation keeps its requested pose", zoom, viewport)
+                        assertEquals(writesBefore, viewportWrites.get())
+                    }
+                } finally { scenario.onActivity { pages.dispose() } }
+            }
+        } finally { replacement.recycle(); bitmap.recycle() }
+    }
+
     @Test fun shortFinalPageReportsCompletionWithoutReplacingViewportAnchor() {
         val bitmap = Bitmap.createBitmap(16, 48, Bitmap.Config.ARGB_8888)
         try {

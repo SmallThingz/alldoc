@@ -387,6 +387,18 @@ class ReaderFormatUiEvidenceTest {
         runEvidence("rtf", reflowZoomSha = "69cfe8f4fc84818f39ec258e01a0509f7031b42a6cc8e3fc1232f28146df79eb",
             reflowSelectionCopy = true)
 
+    private fun reflowHandlesAvailable(root: Rect, complete: List<Boolean>,
+        artwork: List<Rect>, hits: List<Rect>): Boolean =
+        complete.size == 2 && complete.all { it } && artwork.size == 2 && hits.size == 2 &&
+            (artwork + hits).all { !it.isEmpty && root.contains(it) }
+
+    private fun reflowVisibleHandleEnvelope(artwork: Rect, root: Rect): Rect =
+        Rect(artwork).apply {
+            inset(-2, -2)
+            // The extra occlusion margin is not artwork and cannot paint outside the capture.
+            if (!intersect(root)) setEmpty()
+        }
+
     private fun reflowControlGeometry(selected: Rect, interior: Rect, outside: List<Rect>,
         toolbarBody: Rect, toolbarShadow: Rect, paintedHandles: List<Rect>, hitHandles: List<Rect>): JSONObject {
         require(paintedHandles.size == 2 && hitHandles.size == 2)
@@ -447,6 +459,27 @@ class ReaderFormatUiEvidenceTest {
         val imageCovered = reflowControlGeometry(selected, interior, listOf(Rect(258, 619, 261, 622)),
             Rect(192, 568, 673, 694), Rect(166, 542, 699, 720), paint, hit)
         assertTrue("Actual RTF picture obstruction must still fail", imageCovered.getJSONArray("blockingIntersections").length() > 0)
+        // Exact EPUB failure geometry: raw end bounds meet x=947; only the test's margin crossed it.
+        val edgeRoot = Rect(0, 0, 947, 2400)
+        val edgeArtwork = listOf(Rect(537, 562, 654, 621), Rect(831, 562, 947, 621))
+        val edgeHits = listOf(Rect(532, 528, 659, 655), Rect(825, 528, 947, 655))
+        assertTrue("Complete edge-fitted artwork and exact accessible targets remain available",
+            reflowHandlesAvailable(edgeRoot, listOf(true, true), edgeArtwork, edgeHits))
+        assertEquals("Keep the full two-pixel visible occlusion margin", Rect(829, 560, 947, 623),
+            reflowVisibleHandleEnvelope(edgeArtwork[1], edgeRoot))
+        assertFalse("An incomplete drawable must still fail",
+            reflowHandlesAvailable(edgeRoot, listOf(true, false), edgeArtwork, edgeHits))
+        assertFalse("A real artwork overflow must still fail even though its margin is intersected",
+            reflowHandlesAvailable(edgeRoot, listOf(true, true),
+                listOf(edgeArtwork[0], Rect(831, 562, 948, 621)), edgeHits))
+        assertFalse("A real accessible target overflow must still fail",
+            reflowHandlesAvailable(edgeRoot, listOf(true, true), edgeArtwork,
+                listOf(edgeHits[0], Rect(825, 528, 948, 655))))
+        val paddedEdge = reflowControlGeometry(selected, interior, listOf(Rect(829, 560, 830, 561)),
+            Rect(80, 60, 180, 90), Rect(70, 50, 190, 103),
+            edgeArtwork.map { reflowVisibleHandleEnvelope(it, edgeRoot) }, edgeHits)
+        assertTrue("Even a probe in the retained two-pixel margin must still be blocked",
+            paddedEdge.getJSONArray("blockingIntersections").length() > 0)
     }
 
     private fun runEvidence(selectionExtension: String? = null, pptxDarkZoom: Boolean = false,
@@ -1391,26 +1424,35 @@ class ReaderFormatUiEvidenceTest {
                         check(node.isVisibleToUser && node.contentDescription?.toString() ==
                             "Selection ${if (id == 1) "start" else "end"} handle")
                         Rect().also(node::getBoundsInScreen).apply {
-                            offset(window[0] - screen[0], window[1] - screen[1]); inset(-2, -2)
+                            offset(window[0] - screen[0], window[1] - screen[1])
                         }
                     } finally { @Suppress("DEPRECATION") node.recycle() }
                 }
                 val root = bounds(route.view)
                 val grips = page.javaClass.getDeclaredField("handles").apply { isAccessible = true }.get(page) as ReaderSelectionGrips
                 val artworkComplete = mutableListOf<Boolean>()
-                val paintedHandles = NativeReaderSelectionHandle.entries.map { endpoint ->
+                val rawPaintedHandles = NativeReaderSelectionHandle.entries.map { endpoint ->
                     val painted = android.graphics.RectF()
                     artworkComplete += grips.copyCompleteArtworkBounds(endpoint, painted)
-                    Rect().also(painted::roundOut).apply { offset(window[0], window[1]); inset(-2, -2) }
+                    Rect().also(painted::roundOut).apply { offset(window[0], window[1]) }
                 }
                 fun inCapture(rect: Rect) = Rect(rect).apply { offset(-root.left, -root.top) }
+                val paintedHandles = rawPaintedHandles.map { reflowVisibleHandleEnvelope(it, root) }
+                // Retain unpadded geometry before admission; clipping a margin must never conceal clipped artwork.
+                evidence.put("selectionHandleAdmission", JSONObject().put("coordinateSpace", "reader-capture")
+                    .put("captureBounds", inCapture(root).toShortString()).put("paintMarginPx", 2)
+                    .put("rawArtworkBounds", JSONArray(rawPaintedHandles.map { inCapture(it).toShortString() }))
+                    .put("rawHitBounds", JSONArray(handleTouches.map { inCapture(it).toShortString() }))
+                    .put("artworkComplete", JSONArray(artworkComplete))
+                    .put("rawArtworkInside", JSONArray(rawPaintedHandles.map { !it.isEmpty && root.contains(it) }))
+                    .put("rawHitsInside", JSONArray(handleTouches.map { !it.isEmpty && root.contains(it) })))
                 val geometry = reflowControlGeometry(frame.rects.last(), selectedInkRegion(frame.rects.last()),
                     frame.rects.dropLast(1), inCapture(toolbarBody), inCapture(toolbarShadow),
                     paintedHandles.map(::inCapture), handleTouches.map(::inCapture))
                     .put("artworkComplete", JSONArray(artworkComplete)).put("copyBoundsInWindow", buttonBounds.toShortString())
                 // Serialize named control/probe intersections before asserting, including failed admission.
                 evidence.put("selectionControlGeometry", geometry)
-                check(artworkComplete.all { it } && handleTouches.all { root.contains(it) }) {
+                check(reflowHandlesAvailable(root, artworkComplete, rawPaintedHandles, handleTouches)) {
                     "Both complete painted grips and accessible hit targets must remain available"
                 }
                 check(geometry.getJSONArray("blockingIntersections").length() == 0) {

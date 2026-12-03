@@ -20,9 +20,9 @@ BASE_TREE = 'e78bdcfde1b4f5b33b7d2bafe941efdba260f0a2'
 # Historical overlay provenance, not a new combined-source commit.
 TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
 TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
-PROJECTION_TREE = '07064095b99084ccbf4ecf1bf0d4589cb4cffe14'
-PIN_SHA = 'ccf8bb01d1cd6a83562c1a000fa621af638b8456391564af760a560617fc6b61'  # Exact adopted source manifest.
-PATCH_SHA = 'cb31ef794ca1566100c29560bd194e109ffccc574678963f3c810e377d80dfd6'
+PROJECTION_TREE = 'a03bb64722d0b174eaff5e96b3fed1129c8fd56e'
+PIN_SHA = '4a62c3201acd306b254b182167872dfc83b6cfbb2ceaea50ef38069c5f683043'  # Exact adopted source manifest.
+PATCH_SHA = '7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
@@ -38,7 +38,7 @@ def load_attribution():
     return module
 attribution=load_attribution()
 
-BUILD_INPUT_COUNT = 1385  # Actual post-merge exact membership count.
+BUILD_INPUT_COUNT = 1386  # Actual post-merge exact membership count.
 CHUNK = 65536
 DEST_CAP = 32 * 1024**2
 RECEIPT = 'VERIFIED_BUILD_INPUTS.json'
@@ -451,7 +451,7 @@ def load_bound_inputs(pin_path, patch_path):
     for name in set(pin['files']) | set(pin['notice_sources']):
         safe_name(name)
     patches = parse_patch(patch_data)
-    require(len(patches) == 67 and all(p['path'] in pin['files'] for p in patches), 'code67 scope')
+    require(len(patches) == 69 and all(p['path'] in pin['files'] for p in patches), 'code69 scope')
     return pin, patches
 
 
@@ -521,7 +521,7 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
         fullTargetTreeProvenance=TARGET_TREE, exactFullTreeClaim=False, reconstructedCommitClaim=False,
         omittedDocumentationDelta=EXCLUDED, omittedDocumentationBaseSha256=EXCLUDED_BASE_SHA,
         omittedDocumentationTargetBlob=EXCLUDED_TARGET_BLOB,
-        sourcePinSha256=PIN_SHA, codePatchSha256=PATCH_SHA, changedCodePaths=67,
+        sourcePinSha256=PIN_SHA, codePatchSha256=PATCH_SHA, changedCodePaths=69,
         historicalAttributionCommit=attribution.HISTORICAL_COMMIT,
         historicalAttributionFiles=sorted(historical), historicalAttributionPaths=23,
         currentPublicAttributionFiles=sorted(attribution.CURRENT_NAMES),

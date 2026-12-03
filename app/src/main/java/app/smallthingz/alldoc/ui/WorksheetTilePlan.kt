@@ -142,6 +142,23 @@ private fun worksheetTileGrid(request: SheetViewport, sheetWidth: Double, sheetH
         ceil(right / WORKSHEET_TILE_EDGE).toLong() - 1, ceil(bottom / WORKSHEET_TILE_EDGE).toLong() - 1)
 }
 
+internal fun worksheetUpperTiles(geometry: SheetGeometry, panes: List<SheetViewport>,
+    ordinary: Set<WorksheetTileKey>): List<WorksheetTile> {
+    val width = geometry.sheet.width
+    val height = geometry.sheet.height
+    val seen = HashSet<WorksheetTileKey>()
+    val tiles = ArrayList<WorksheetTile>()
+    for (pane in panes) {
+        validateWorksheetTilePlan(pane, width, height, dx = 0.0, dy = 0.0, fringeByteAllowance = 0L)
+        val grid = worksheetTileGrid(pane, width, height) ?: continue
+        for (y in grid.firstY..grid.lastY) for (x in grid.firstX..grid.lastX) {
+            val key = grid.key(x, y)
+            if (key !in ordinary && seen.add(key)) tiles.add(grid.tile(key))
+        }
+    }
+    return tiles
+}
+
 private fun worksheetRing(request: SheetViewport, sheetWidth: Double, sheetHeight: Double,
     dx: Double, dy: Double, fringeByteAllowance: Long, cachedKeys: Set<WorksheetTileKey>,
     visible: MutableList<WorksheetTile>?): List<WorksheetTile> {

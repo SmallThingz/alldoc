@@ -124,7 +124,15 @@ class BoundInputsTests(unittest.TestCase):
         self.assertNotIn(public_path, patched_paths)
         self.assertEqual('baa9e35717e3c49d77ff07e933c9869b6331f5d347e42712e2cb37668a6eca02', pin['files']['applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt'])
         self.assertEqual('36cd0d4f2684a9e9481565e84c577ae04f04060238cd341569a8dd7e26a82f33', pin['files']['applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt'])
-        self.assertEqual(67, len(patches))
+        self.assertEqual(69, len(patches))
+        caret_inputs = {
+            'src/main/kotlin/smallthingz/ui/components/LegacyNativeCursorBinding.kt':
+                '9568e021b6af0eaa280398e1782d714ec18c158acfa68ae375711f578f40c188',
+            'applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocApi28MarkdownCaret.kt':
+                'e16bc8dcbb4314df271981aa3987906ce03a146b5bb575051fd00e47f4ac5ee2',
+        }
+        self.assertTrue(caret_inputs.keys() <= patched_paths)
+        self.assertEqual(caret_inputs, {name: pin['files'][name] for name in caret_inputs})
         self.assertNotIn(b.EXCLUDED, {p['path'] for p in patches})
         self.assertEqual(26, len(pin['notice_sources']))
         b.attribution.validate(pin)

@@ -2,6 +2,7 @@ package app.smallthingz.alldoc.ui
 
 import android.annotation.TargetApi
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -9,7 +10,6 @@ import android.os.CancellationSignal
 import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -27,6 +27,7 @@ import android.view.inputmethod.TextAttribute
 import android.widget.Scroller
 import app.smallthingz.alldoc.R
 import app.smallthingz.alldoc.editing.MarkdownSourceCodec
+import smallthingz.ui.alldoc.AllDocApi28MarkdownCaret
 import smallthingz.ui.alldoc.AllDocAppearance
 import smallthingz.ui.components.NativeTextField
 import smallthingz.ui.components.NativeTextFieldStyle
@@ -40,7 +41,9 @@ internal open class MarkdownHistoryTextField(
     palette: ControlPalette,
     style: NativeTextFieldStyle,
 ) : NativeTextField(
-    ContextThemeWrapper(context, R.style.AllDocMarkdownHistoryTheme),
+    AllDocApi28MarkdownCaret.historyContext(
+        context, R.style.AllDocMarkdownHistoryTheme, R.style.AllDocMarkdownHistoryCaretTheme,
+    ),
     palette,
     style,
     AllDocAppearance::foregroundIcon,
@@ -90,6 +93,7 @@ internal open class MarkdownHistoryTextField(
     private var suppliedScroller = false
     private var revealMinimumY = 0
     private var revealMaximumY = -1
+    private val api28Caret = AllDocApi28MarkdownCaret.attach(this, palette)
 
     val nativeHistoryDisabled: Boolean = this.context.obtainStyledAttributes(
         null, intArrayOf(android.R.attr.allowUndo), android.R.attr.editTextStyle, 0,
@@ -228,6 +232,16 @@ internal open class MarkdownHistoryTextField(
             lastSelection = selection()
             boundary()
         }
+    }
+
+    fun bindMarkdownAppearance(palette: ControlPalette) {
+        api28Caret?.bind(palette)
+        applyPalette(palette)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        api28Caret?.syncConfiguration()
+        super.onConfigurationChanged(newConfig)
     }
 
     fun breakHistoryCoalescing() = boundary()

@@ -478,7 +478,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
             listOf(title, draftStatus, status, errorText).forEach { it.applyPalette(palette) }
             commandButtons.forEach { it.bindReaderAction(palette) }
             editButton.applyPalette(palette); previewButton.applyPalette(palette)
-            editor.applyPalette(palette)
+            editor.bindMarkdownAppearance(palette)
             AllDocAppearance.bindProgress(progress, palette)
             progress.bindColors(palette.accent, palette.outline, activity.resources.displayMetrics.density)
             AllDocAppearance.bindSurface(body, palette, NativeSurfaceStyle(colors.field, cornerRadiusDp = 0f))

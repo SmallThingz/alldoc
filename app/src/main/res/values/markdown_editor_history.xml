@@ -5,4 +5,10 @@
     <style name="AllDocMarkdownHistoryEditText" parent="android:style/Widget.Material.Light.EditText">
         <item name="android:allowUndo">false</item>
     </style>
+    <style name="AllDocMarkdownHistoryCaretTheme" parent="@style/AllDocMarkdownHistoryTheme">
+        <item name="android:editTextStyle">@style/AllDocMarkdownHistoryCaretEditText</item>
+    </style>
+    <style name="AllDocMarkdownHistoryCaretEditText" parent="@style/AllDocMarkdownHistoryEditText">
+        <item name="android:textCursorDrawable">@drawable/native_editable_cursor</item>
+    </style>
 </resources>

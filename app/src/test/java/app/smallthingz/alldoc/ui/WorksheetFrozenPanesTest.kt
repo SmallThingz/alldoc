@@ -102,11 +102,82 @@ class WorksheetFrozenPanesTest {
         assertTrue(union.containsAll(retained))
         val missing = union - retained.toSet()
         assertEquals(8, missing.size)
+        val crops = worksheetUpperCrops(geometry, visible, body.height.toDouble(),
+            retained.mapTo(HashSet()) { it.key }, frozen = false)
+        assertEquals(missing, crops.map { it.tile })
+        assertEquals((0..7).map { column ->
+            // The final column includes the sampling pixel just beyond the 3840-pixel view.
+            SheetViewport(0, column * 512.0, 940.0, 1.0, if (column == 7) 257 else 512, 84)
+        }, crops.map { it.viewport })
         val patches = worksheetRequiredTilePatches(missing, request)
         assertEquals(missing, patches.flatMap { it.tiles })
         assertTrue(patches.all { it.viewport.scale == request.scale &&
             it.viewport.width.toLong() * it.viewport.height <= request.width.toLong() * request.height })
         assertEquals(0.0, worksheetUpperLiftLimit(160, 2000f, 4000, 1.0), 0.0)
+    }
+
+    @Test fun upperCropsFollowTheCurrentPoseAndOrdinaryKeysAcrossAReversal() {
+        val seam = SheetViewport(0, 0.0, 960.0, 1.0, 512, 576)
+        val rowOne = WorksheetTileKey(0, 1.0, 0, 1)
+        val rowTwo = rowOne.copy(gridY = 2)
+        val donor = WorksheetTile(rowOne, 0, 512, seam.copy(y = 512.0, height = 512))
+        val expected = listOf(WorksheetUpperCrop(donor, seam.copy(y = 959.0, height = 65)))
+        fun planSeam(ordinary: Set<WorksheetTileKey>) =
+            worksheetUpperCrops(geometry, seam, 512.0, ordinary, frozen = false)
+        val first = planSeam(setOf(rowTwo))
+        assertEquals(expected, first)
+
+        // A 64-pixel lift from y=640 stays inside the same two ordinary grid tiles.
+        val sameRow = SheetViewport(0, 0.0, 576.0, 1.0, 1024, 448)
+        val covered = setOf(rowOne, rowOne.copy(gridX = 1))
+        assertTrue(worksheetUpperCrops(geometry, sameRow, 384.0, covered, frozen = false).isEmpty())
+        assertEquals(expected, first)
+
+        val swapped = planSeam(setOf(rowOne))
+        val full = seam.copy(y = 1024.0, height = 512)
+        val expectedSwapped = listOf(WorksheetUpperCrop(WorksheetTile(rowTwo, 0, 1024, full), full))
+        assertEquals(expectedSwapped, swapped)
+        assertEquals(expected, first)
+        assertEquals(expected, planSeam(setOf(rowTwo)))
+        assertEquals(expectedSwapped, swapped)
+    }
+
+    @Test fun fourOverlappingPanesExtendOneUpperCropToIncludeThePinnedBands() {
+        val request = SheetViewport(0, 32.0, 96.0, 1.0, 320, 200)
+        val crop = worksheetUpperCrops(geometry, request, 200.0, emptySet(), frozen = true).single()
+        val key = WorksheetTileKey(0, 1.0, 0, 0)
+        assertEquals(WorksheetTile(key, 0, 0, SheetViewport(0, 0.0, 0.0, 1.0, 512, 512)), crop.tile)
+        // The body begins at (152,152). Later panes extend the union back to both sheet axes.
+        assertEquals(SheetViewport(0, 0.0, 0.0, 1.0, 353, 297), crop.viewport)
+    }
+
+    @Test fun aPinnedPaneCanContributeASamplingPixelOutsideItsOwnVisibleTileKeys() {
+        val sheet = SheetGeometry(geometry.sheet.copy(freezeColumns = 10, freezeRows = 0))
+        val request = SheetViewport(0, 64.0, 100.0, 1.0, 1024, 128)
+        val key = WorksheetTileKey(0, 1.0, 1, 0)
+        val ordinary = setOf(key.copy(gridX = 0), key.copy(gridX = 2))
+        val crop = worksheetUpperCrops(sheet, request, 128.0, ordinary, frozen = true).single()
+        // The pinned pane ends at x=512. Its sampling pixel reaches the body's tile before x=576.
+        assertEquals(key, crop.tile.key)
+        assertEquals(SheetViewport(0, 512.0, 99.0, 1.0, 512, 130), crop.viewport)
+    }
+
+    @Test fun fractionalUpperCropsKeepPaneOrderAndClipToPartialSheetEdges() {
+        val sheet = SheetGeometry(geometry.sheet.copy(width = 550.25, height = 525.5))
+        val request = SheetViewport(0, 360.25, 352.5, 1.5, 480, 360)
+        val crops = worksheetUpperCrops(sheet, request, 80.0, emptySet(), frozen = true)
+        fun viewport(x: Int, y: Int, width: Int, height: Int) =
+            SheetViewport(0, x / 1.5, y / 1.5, 1.5, width, height)
+        val body = WorksheetTileKey(0, 1.5, 1, 1)
+        assertEquals(listOf(body, body.copy(gridY = 0), body.copy(gridX = 0),
+            body.copy(gridX = 0, gridY = 0)), crops.map { it.tile.key })
+        // The raster sheet ends at (826,789). The safe height caps the pinned rows at 60 pixels.
+        assertEquals(listOf(viewport(512, 512, 314, 277), viewport(512, 0, 314, 512),
+            viewport(0, 512, 512, 277), viewport(0, 0, 512, 512)), crops.map { it.tile.viewport })
+        assertEquals(listOf(viewport(719, 587, 107, 202), viewport(719, 0, 107, 61),
+            viewport(0, 587, 181, 202), viewport(0, 0, 181, 61)), crops.map { it.viewport })
+        assertTrue(worksheetUpperCrops(sheet, request.copy(y = 600.0), 80.0,
+            emptySet(), frozen = false).isEmpty())
     }
 
     @Test fun optionalUpperCannotRaiseTheOrdinaryResidentFloorOrTheFallbackCharge() {

@@ -28,11 +28,8 @@ internal data class WorksheetUpperCrop(val tile: WorksheetTile, val viewport: Sh
 internal fun worksheetUpperCrops(geometry: SheetGeometry, request: SheetViewport, safeHeight: Double?,
     ordinary: Set<WorksheetTileKey>, frozen: Boolean): List<WorksheetUpperCrop> {
     val panes = worksheetPaneRequests(geometry, request, frozen, safeHeight)
-    val tiles = panes.flatMap { planWorksheetTiles(it, geometry.sheet.width, geometry.sheet.height).visible }
-        .distinctBy { it.key }
     val result = ArrayList<WorksheetUpperCrop>()
-    for (tile in tiles) {
-        if (tile.key in ordinary) continue
+    for (tile in worksheetUpperTiles(geometry, panes, ordinary)) {
         val scale = request.scale
         val right = tile.pixelLeft + tile.viewport.width
         val bottom = tile.pixelTop + tile.viewport.height

@@ -23,6 +23,7 @@ import app.smallthingz.alldoc.state.CopySettings
 import app.smallthingz.alldoc.state.ViewportState
 import app.smallthingz.alldoc.theme.ReadingMode
 import app.smallthingz.alldoc.theme.ThemeSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.collect
@@ -87,7 +88,7 @@ class PdfCrossPageScanPinchTest {
                     }
                 }
                 val deadline = SystemClock.elapsedRealtime() + 70_000L
-                fun await(label: String, ready: () -> Boolean) {
+                fun await(label: String, timeoutDetail: (() -> String)? = null, ready: () -> Boolean) {
                     val end = minOf(deadline, SystemClock.elapsedRealtime() + 15_000L)
                     do {
                         var done = false
@@ -95,7 +96,15 @@ class PdfCrossPageScanPinchTest {
                         if (done) return
                         SystemClock.sleep(16)
                     } while (SystemClock.elapsedRealtime() < end)
-                    throw AssertionError("Timed out: $label")
+                    val failure = AssertionError("Timed out: $label")
+                    if (timeoutDetail != null) {
+                        try {
+                            failure.addSuppressed(AssertionError("Release diagnostics: ${timeoutDetail()}"))
+                        } catch (diagnosticFailure: Throwable) {
+                            failure.addSuppressed(diagnosticFailure)
+                        }
+                    }
+                    throw failure
                 }
                 fun frameOnPageTwo() {
                     var traversed = false
@@ -161,6 +170,38 @@ class PdfCrossPageScanPinchTest {
                     lateinit var seed: PageTextSelection
                     lateinit var grabDelta: PointF
                     var dragEpoch = 0
+                    val releaseLandmarks = mutableListOf<ReleaseLandmark>()
+                    var seedLandmark: SeedLandmark? = null
+                    var landmarkFailures = 0
+                    var lastReleasePollTime: Long? = null
+                    var lastReleasePollReady: Boolean? = null
+                    fun captureRelease(phase: String, stop: PointF, finger: PointF) {
+                        try {
+                            releaseLandmarks.add(passiveLandmark(phase, pages, controller, stop, finger))
+                        } catch (_: Throwable) { landmarkFailures++ }
+                    }
+                    fun releaseFailureDetail(): String {
+                        var snapshot = "unavailable: late snapshot not captured"
+                        var current = "unavailable"
+                        var callbacks = "unavailable"
+                        var input = "unavailable"
+                        try {
+                            ui {
+                                snapshot = observation { releaseState(pages, reader, controller) }
+                                current = observation {
+                                    "identityHint=${System.identityHashCode(trace.controller)} same=${trace.controller === controller}"
+                                }
+                                callbacks = observation(64000) { trace.diagnostics(seed, controller) }
+                                input = observation { touch.diagnostics() }
+                            }
+                        } catch (failure: Throwable) {
+                            snapshot = "unavailable: ${failure.javaClass.name} ${textSummary(failure.message)}"
+                        }
+                        return "lastOriginalPoll(time=$lastReleasePollTime,ready=$lastReleasePollReady) " +
+                            "timeout=$snapshot currentController=($current) " +
+                            "seed=$seedLandmark passiveLandmarks(cap=3,failures=$landmarkFailures)=$releaseLandmarks " +
+                            "input=$input callbacks=$callbacks"
+                    }
                     ui {
                         controller = trace.controller
                         assertEquals(0, trace.starts)
@@ -183,6 +224,10 @@ class PdfCrossPageScanPinchTest {
                         } }.first { !start.contains(it.x.toInt(), it.y.toInt()) }
                         val tip = point(pages, 0, seed.end.x, seed.end.y)
                         grabDelta = PointF(grab.x - tip.x, grab.y - tip.y)
+                        try {
+                            seedLandmark = SeedLandmark(Rect(end), Rect(start), PointF(grab.x, grab.y),
+                                PointF(tip.x, tip.y), PointF(grabDelta.x, grabDelta.y))
+                        } catch (_: Throwable) { landmarkFailures++ }
                         dragEpoch = trace.starts
                         assertRow(pages, 0, grab)
                         touch.one(MotionEvent.ACTION_DOWN, grab)
@@ -226,15 +271,21 @@ class PdfCrossPageScanPinchTest {
                             val safe = finger.y in pages.height * .16f..pages.height * .62f ||
                                 !pages.canScrollVertically(1) && finger.y in pages.height * .12f..pages.height * .84f
                             if (!safe || rowAt(pages, finger) != 2 || rowAt(pages, stop) != 2) false else {
+                                captureRelease("before MOVE", stop, finger)
                                 touch.one(MotionEvent.ACTION_MOVE, finger)
+                                captureRelease("after MOVE", stop, finger)
                                 touch.one(MotionEvent.ACTION_UP, finger)
+                                captureRelease("after UP (view target normally cleared)", stop, finger)
                                 true
                             }
                         }
                     }
-                    await("released queried end and exact copyable range") {
-                        reader.page == 2 && reader.anchorPage == 2 && controller.canCopy && controller.rangeOn(2)?.text == "אב" &&
+                    await("released queried end and exact copyable range", timeoutDetail = ::releaseFailureDetail) {
+                        val ready = reader.page == 2 && reader.anchorPage == 2 && controller.canCopy && controller.rangeOn(2)?.text == "אב" &&
                             grip(pages, 2, 2) != null && stable(pages, reader, 2)
+                        lastReleasePollTime = SystemClock.uptimeMillis()
+                        lastReleasePollReady = ready
+                        ready
                     }
                     lateinit var firstRange: NativeReaderPageSelection
                     lateinit var endRange: NativeReaderPageSelection
@@ -345,6 +396,13 @@ class PdfCrossPageScanPinchTest {
         }
     }
 
+    private data class SeedLandmark(val endGrip: Rect, val startGrip: Rect, val grab: PointF,
+        val tip: PointF, val fingerMinusTip: PointF)
+    private data class ReleaseLandmark(val phase: String, val time: Long, val generation: Long,
+        val originPage: Int?, val viewTipMinusFinger: PointF?, val observedTargetIndex: Int?,
+        val observedTargetPoint: PointF?, val authoredProjectedStop: PointF, val finger: PointF)
+    private data class GripObservation(val present: Boolean?, val detail: String, val bounds: Rect? = null)
+
     private data class Query(val serial: Int, val id: Long, val job: Job, val page: Int,
         val from: PointF, val to: PointF, val published: PageText?, val result: PageTextSelection?)
     private data class Read(val id: Long, val job: Job, val page: Int, val metadata: PageText?)
@@ -358,6 +416,16 @@ class PdfCrossPageScanPinchTest {
         val queries = mutableListOf<Query>()
         val zoom = mutableListOf<Pair<Long, Boolean>>()
         private val reads = mutableListOf<Read>()
+        private val operations = mutableListOf<String>()
+        private val navigation = mutableListOf<String>()
+        private val inFlight = linkedMapOf<String, String>()
+        private var operationsDropped = 0
+        private var navigationDropped = 0
+        private var inFlightDropped = 0
+        private val jobs = mutableListOf<Job>()
+        private var firstJobNumber = 1
+        private var readStarts = 0
+        private var observationFailures = 0
         var starts = 0
             private set
         private val original = callbacks.get(pages) as NativeReaderPagesCallbacks
@@ -367,16 +435,60 @@ class PdfCrossPageScanPinchTest {
             selectPageText = { id, index, from, to ->
                 val serial = ++starts // Count even an interrupted or subsequently discarded query.
                 val job = requireNotNull(currentCoroutineContext()[Job])
+                val number = jobNumber(job)
                 val a = PointF(from.x, from.y)
                 val b = PointF(to.x, to.y)
                 val published = (state.get(pages) as NativeReaderPagesState).selectionText(index)
-                select(id, index, from, to).also {
-                    queries.add(Query(serial, id, job, index, a, b, published, it))
+                val key = "query#$serial"
+                enter(key) { "id=$id job#$number page=$index from=$a to=$b " +
+                    "published=${metadataSummary(published)}" }
+                try {
+                    select(id, index, from, to).also {
+                        queries.add(Query(serial, id, job, index, a, b, published, it))
+                        recordOperation { "$key return job#$number " +
+                            "page=$index result=${selectionSummary(it)}" }
+                    }
+                } catch (failure: Throwable) {
+                    recordOperation { "$key ${if (failure is CancellationException) "cancel" else "throw"} " +
+                        "job#$number page=$index " +
+                        "${failure.javaClass.name} ${textSummary(failure.message)}" }
+                    throw failure
+                } finally {
+                    note { inFlight.remove(key) }
                 }
             },
             readSelectionPage = { id, index ->
                 val job = requireNotNull(currentCoroutineContext()[Job])
-                read(id, index).also { reads.add(Read(id, job, index, it)) }
+                val number = jobNumber(job)
+                val serial = ++readStarts
+                val key = "read#$serial"
+                enter(key) { "id=$id job#$number page=$index" }
+                try {
+                    read(id, index).also {
+                        reads.add(Read(id, job, index, it))
+                        recordOperation { "$key return job#$number " +
+                            "page=$index metadata=${metadataSummary(it)}" }
+                    }
+                } catch (failure: Throwable) {
+                    recordOperation { "$key ${if (failure is CancellationException) "cancel" else "throw"} " +
+                        "job#$number page=$index " +
+                        "${failure.javaClass.name} ${textSummary(failure.message)}" }
+                    throw failure
+                } finally {
+                    note { inFlight.remove(key) }
+                }
+            },
+            position = { id, index, fraction ->
+                original.position(id, index, fraction)
+                recordNavigation { "position id=$id page=$index fraction=$fraction" }
+            },
+            currentPage = { id, index ->
+                original.currentPage(id, index)
+                recordNavigation { "currentPage id=$id page=$index" }
+            },
+            pendingCurrentPage = { id, index ->
+                original.pendingCurrentPage(id, index)
+                recordNavigation { "pendingCurrentPage id=$id page=$index" }
             },
             zoomAnimation = { id, active ->
                 original.zoomAnimation(id, active)
@@ -384,6 +496,98 @@ class PdfCrossPageScanPinchTest {
             },
         )
         init { callbacks.set(pages, observing) }
+
+        private fun note(action: () -> Unit) {
+            try { action() } catch (_: Throwable) { observationFailures++ }
+        }
+
+        private fun jobNumber(job: Job): Int? = try {
+            val index = jobs.indexOfFirst { it === job }
+            if (index >= 0) firstJobNumber + index else {
+                if (jobs.size == 32) {
+                    jobs.removeAt(0)
+                    firstJobNumber++
+                }
+                jobs.add(job)
+                firstJobNumber + jobs.lastIndex
+            }
+        } catch (_: Throwable) { observationFailures++; null }
+
+        private fun enter(key: String, detail: () -> String) = note {
+            val entry = "${SystemClock.uptimeMillis()} $key enter ${observation(1200, detail)}"
+            if (inFlight.size == 8) {
+                inFlight.remove(inFlight.keys.first())
+                inFlightDropped++
+            }
+            inFlight[key] = entry
+            recordOperation { entry }
+        }
+
+        private fun recordOperation(detail: () -> String) = note {
+            if (operations.size == 24) {
+                operations.removeAt(0)
+                operationsDropped++
+            }
+            operations.add("${SystemClock.uptimeMillis()} ${observation(1200, detail)}")
+        }
+
+        private fun recordNavigation(detail: () -> String) = note {
+            if (navigation.size == 8) {
+                navigation.removeAt(0)
+                navigationDropped++
+            }
+            navigation.add("${SystemClock.uptimeMillis()} ${observation(256, detail)}")
+        }
+
+        private fun selectedHistory(seed: PageTextSelection, owner: NativePageSelectionController): String {
+            val first = owner.rangeOn(0)
+            val last = owner.rangeOn(2)
+            val initial = queries.firstOrNull { it.result != null && it.result.boxes === seed.boxes }
+            val suffix = queries.lastOrNull { it.page == 0 && it.result != null && it.result.boxes === first?.boxes }
+                ?: queries.lastOrNull { it.page == 0 && it.from != it.to && it.to == PointF(1f, 1f) }
+            val prefix = queries.lastOrNull { it.page == 2 && it.result != null && it.result.boxes === last?.boxes }
+                ?: queries.lastOrNull { it.page == 2 }
+            fun fullScan(q: Query) = q.page == 1 && q.from == PointF() && q.to == PointF(1f, 1f)
+            val firstScan = queries.firstOrNull { fullScan(it) && it.result == null }
+                ?: queries.firstOrNull(::fullScan)
+            val linkedScan = queries.lastOrNull { fullScan(it) && it.job === prefix?.job }
+                ?: queries.lastOrNull(::fullScan)
+            val recentEnds = queries.asReversed().asSequence().filter { it.page == 2 }.take(3).toList().asReversed()
+            val selected = (listOfNotNull(initial, suffix, firstScan, linkedScan, prefix) + recentEnds).distinctBy { it.serial }
+            val selectedReads = mutableListOf<Read>()
+            for (scan in selected.filter(::fullScan)) {
+                val result = reads.lastOrNull { it.page == 1 && it.id == scan.id && it.job === scan.job }
+                if (result != null && selectedReads.none { it === result }) selectedReads.add(result)
+            }
+            val historyJobs = mutableListOf<Job>()
+            fun job(job: Job): Int {
+                val index = historyJobs.indexOfFirst { it === job }
+                if (index >= 0) return index + 1
+                historyJobs.add(job)
+                return historyJobs.size
+            }
+            val queryText = selected.map { q ->
+                "query#${q.serial} id=${q.id} historyJob#${job(q.job)} page=${q.page} from=${q.from} to=${q.to} " +
+                    "seedBoxes=${q.result != null && q.result.boxes === seed.boxes} " +
+                    "accepted0Boxes=${q.result != null && q.result.boxes === first?.boxes} " +
+                    "accepted2Boxes=${q.result != null && q.result.boxes === last?.boxes} " +
+                    "published=${metadataSummary(q.published)} result=${selectionSummary(q.result)}"
+            }
+            val readText = selectedReads.map {
+                "read id=${it.id} historyJob#${job(it.job)} page=${it.page} metadata=${metadataSummary(it.metadata)}"
+            }
+            return "selectedOriginalReturns(eventTimes=not retained,queryCap=8,shown=${selected.size}," +
+                "omitted=${queries.size - selected.size},readCap=2,shownReads=${selectedReads.size}," +
+                "omittedReads=${reads.size - selectedReads.size},jobs=actual-reference-local) queries=$queryText reads=$readText"
+        }
+
+        fun diagnostics(seed: PageTextSelection, owner: NativePageSelectionController): String =
+            "queriesEntered=$starts queriesReturned=${queries.size} readsEntered=$readStarts readsReturned=${reads.size} " +
+                "observationFailures=$observationFailures ${selectedHistory(seed, owner)} " +
+                "jobNumbers(actual-reference,cap=32,evicted=${firstJobNumber - 1}) " +
+                "inFlight(cap=8,dropped=$inFlightDropped)=$inFlight " +
+                "operations(newest-first,cap=24,dropped=$operationsDropped)=${operations.asReversed()} " +
+                "navigation(cap=8,dropped=$navigationDropped)=$navigation"
 
         fun accepted(id: Long, mark: Int, first: NativeReaderPageSelection, last: NativeReaderPageSelection,
             seed: PageTextSelection): PageTextSelection {
@@ -426,7 +630,11 @@ class PdfCrossPageScanPinchTest {
     private class Touch(private val pages: NativeReaderPages) {
         private var down = 0L
         private var contacts = emptyList<PointF>()
+        private val events = mutableListOf<String>()
+        private var eventsDropped = 0
+        private var eventFailures = 0
         val last get() = contacts.first()
+        fun diagnostics() = "contacts=$contacts downTime=$down events(cap=6,dropped=$eventsDropped,failures=$eventFailures)=$events"
         fun edge() = one(MotionEvent.ACTION_MOVE, PointF(pages.width * .5f, pages.height - 2f))
         fun one(action: Int, point: PointF) = send(action, listOf(point))
         fun send(action: Int, points: List<PointF>) {
@@ -452,6 +660,16 @@ class PdfCrossPageScanPinchTest {
                 val handled = pages.dispatchTouchEvent(event)
                 if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) contacts = listOf(points.first())
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) contacts = emptyList()
+                try {
+                    if (events.size == 6) {
+                        events.removeAt(0)
+                        eventsDropped++
+                    }
+                    events.add(observation(600) {
+                        "action=${MotionEvent.actionToString(event.action)} time=${event.eventTime} " +
+                            "downTime=${event.downTime} points=$points handled=$handled"
+                    })
+                } catch (_: Throwable) { eventFailures++ }
                 if (action != MotionEvent.ACTION_CANCEL) assertTrue("Reader must handle action $action", handled)
             } finally { event.recycle() }
         }
@@ -508,6 +726,123 @@ class PdfCrossPageScanPinchTest {
     }
 
     private companion object {
+        fun observation(limit: Int = 6000, detail: () -> String): String {
+            val value = try {
+                detail()
+            } catch (failure: Throwable) {
+                "unavailable ${failure.javaClass.name} ${failure.message?.take(120)}"
+            }
+            return if (value.length <= limit) value else
+                value.take(limit) + " [truncated ${value.length - limit} chars]"
+        }
+
+        fun textSummary(text: String?): String {
+            if (text == null) return "null"
+            val prefix = text.take(64)
+            val sample = prefix.replace("\\", "\\\\").replace("\r", "\\r")
+                .replace("\n", "\\n").replace("\t", "\\t").replace("\"", "\\\"")
+            val units = prefix.map { it.code.toString(16).padStart(4, '0') }.joinToString(" ")
+            return "\"$sample\" length=${text.length} utf16=[$units] omitted=${text.length - prefix.length}"
+        }
+
+        fun metadataSummary(text: PageText?): String = if (text == null) "null" else
+            "text=${textSummary(text.text)} complete=${text.complete} scope=${text.scope} " +
+                "sourceStart=${text.sourceStart} boxes=${text.boxes.size} glyphs=${text.glyphs.size}"
+
+        fun selectionSummary(selection: PageTextSelection?): String = if (selection == null) "null" else
+            "text=${textSummary(selection.text)} boxes=${selection.boxes.size} " +
+                "boxIdentityHint=${System.identityHashCode(selection.boxes)} start=${selection.start} end=${selection.end}"
+
+        fun rangeSummary(range: NativeReaderPageSelection?): String = if (range == null) "null" else
+            "page=${range.page} text=${textSummary(range.text)} queried=${range.queried} " +
+                "offsets=${range.startOffset}..${range.endOffset} boxes=${range.boxes.size} " +
+                "boxIdentityHint=${System.identityHashCode(range.boxes)} start=${range.start} end=${range.end} " +
+                "rtl=${range.startRtl}/${range.endRtl} queryY=${range.startQueryY}/${range.endQueryY}"
+
+        fun passiveLandmark(phase: String, pages: NativeReaderPages, controller: NativePageSelectionController,
+            stop: PointF, finger: PointF): ReleaseLandmark {
+            val type = NativeReaderPages::class.java
+            val target = field(type, "lastSelectionTarget").get(pages)
+            val offset = field(type, "selectionGrabOffset").get(pages) as? PointF
+            val targetPoint = target?.let { field(it.javaClass, "point").get(it) as? PointF }
+            return ReleaseLandmark(phase, SystemClock.uptimeMillis(), controller.selectionGeneration,
+                field(type, "selectionPage").get(pages) as? Int,
+                offset?.let { PointF(it.x, it.y) },
+                target?.let { field(it.javaClass, "index").get(it) as? Int },
+                targetPoint?.let { PointF(it.x, it.y) },
+                PointF(stop.x, stop.y), PointF(finger.x, finger.y))
+        }
+
+        // Called only by the timeout-detail callback, after the original gate has failed.
+        fun releaseState(pages: NativeReaderPages, reader: ReaderModel, controller: NativePageSelectionController): String {
+            val row = pages.layoutManager?.findViewByPosition(2)
+            val geometry = pages.pageGeometry(2)
+            val displayed = pages.displayedPageBitmap(2)
+            val retained = reader.pageImages[2]?.bitmap
+            val displayedPose = pages.displayedPagePose(2)
+            val end = controller.rangeOn(2)
+            val handle = inspectGrip(pages, 2, 2)
+            val work = observation {
+                val type = NativePageSelectionController::class.java
+                val job = field(type, "job").get(controller) as? Job
+                val drag = field(type, "drag").get(controller) as? NativeReaderSelectionDrag
+                "active=${field(type, "active").get(controller)} closed=${field(type, "closed").get(controller)} " +
+                    "request=${field(type, "request").get(controller) != null} " +
+                    "pending=${field(type, "pending").get(controller) != null} " +
+                    "cross=${field(type, "pendingCrossPages").get(controller)} " +
+                    "next=${field(type, "nextCrossSample").get(controller) != null} " +
+                    "dragPage=${drag?.page} handle=${drag?.isHandleDrag} " +
+                    "jobActive=${job?.isActive} jobCancelled=${job?.isCancelled}"
+            }
+            val projected = observation { end?.let { point(pages, 2, it.end.x, it.end.y) }.toString() }
+            val visible = Rect()
+            val hasVisible = pages.getLocalVisibleRect(visible)
+            return "time=${SystemClock.uptimeMillis()} " +
+                "cells(page2=${reader.page == 2},anchor2=${reader.anchorPage == 2},copy=${controller.canCopy}," +
+                "hebrew=${end?.text == "אב"},grip=${handle.present},stable=${stable(pages, reader, 2)}) " +
+                "page=${reader.page} anchor=${reader.anchorPage} viewport=${reader.viewport} " +
+                "gripBounds=${handle.bounds} gripDetails=${handle.detail} " +
+                "layoutStable=${stableLayout(pages, 2)} geometryPresent=${geometry != null} " +
+                "row=${row?.let { "${it.left},${it.top},${it.right},${it.bottom} " +
+                    "position=${pages.getChildAdapterPosition(it)} requested=${it.isLayoutRequested}" }} " +
+                "layoutRequested=${pages.isLayoutRequested} computing=${pages.isComputingLayout} " +
+                "adapterPending=${pages.hasPendingAdapterUpdates()} scroll=${pages.scrollState} " +
+                "displayedBitmap=${displayed?.let { "${it.width}x${it.height} recycled=${it.isRecycled}" }} " +
+                "retainedBitmap=${retained?.let { "${it.width}x${it.height} recycled=${it.isRecycled}" }} " +
+                "bitmapSame=${displayed != null && displayed === retained} " +
+                "displayedPose=$displayedPose poseSame=${displayedPose == reader.viewport} " +
+                "controllerIdentityHint=${System.identityHashCode(controller)} generation=${controller.selectionGeneration} " +
+                "primaryPage=${controller.selection?.page} multiplePages=${controller.multiplePages} work=($work) " +
+                "projectedAcceptedEnd=$projected geometry=$geometry " +
+                "pagesSize=${pages.width}x${pages.height} visible=$hasVisible/$visible " +
+                "loading=${reader.loading}/${reader.pageLoading} error=${textSummary(reader.error)} " +
+                "copyText=${textSummary(controller.copyText)} ranges=${(0..2).map { rangeSummary(controller.rangeOn(it)) }}"
+        }
+
+        fun inspectGrip(pages: NativeReaderPages, index: Int, id: Int): GripObservation = try {
+            val row = pages.layoutManager?.findViewByPosition(index)
+            val provider = row?.let { nativeTestSelectionHandleProvider(it) }
+            val node = provider?.createAccessibilityNodeInfo(id)
+            if (node == null) {
+                val reason = when {
+                    row == null -> "row absent"
+                    provider == null -> "provider absent"
+                    else -> "node absent"
+                }
+                GripObservation(false, reason)
+            } else try {
+                val location = IntArray(2).also(pages::getLocationOnScreen)
+                val bounds = Rect().also { node.getBoundsInScreen(it); it.offset(-location[0], -location[1]) }
+                val label = if (id == 2) "Selection end handle" else "Selection start handle"
+                val present = node.isVisibleToUser && node.isEnabled && node.contentDescription?.toString() == label && !bounds.isEmpty
+                GripObservation(present, "visible=${node.isVisibleToUser} enabled=${node.isEnabled} " +
+                    "label=${textSummary(node.contentDescription?.toString())} bounds=$bounds empty=${bounds.isEmpty}",
+                    bounds)
+            } finally { @Suppress("DEPRECATION") node.recycle() }
+        } catch (failure: Throwable) {
+            GripObservation(null, "unavailable ${failure.javaClass.name} ${textSummary(failure.message)}")
+        }
+
         fun field(type: Class<*>, name: String) = type.getDeclaredField(name).apply { isAccessible = true }
         fun stableLayout(pages: NativeReaderPages, page: Int): Boolean {
             val row = pages.layoutManager?.findViewByPosition(page) ?: return false

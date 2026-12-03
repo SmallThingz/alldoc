@@ -6961,16 +6961,109 @@ class NativeReaderHomeTest {
                     }
                 }
                 val restoredKey = "return:document:${expected.value.id}"
-                awaitView(scenario) { ready() && manager.spanCount == 1 && returnedRowTop(restoredKey) == 0 }
+                // Failure-only cached observations shared by the two existing return waits.
+                fun diagnosticField(value: Any?, name: String, type: Class<*>? = null): Any? =
+                    value?.let { (type ?: it.javaClass).getDeclaredField(name).apply { isAccessible = true }.get(it) }
+                fun libraryReturnSnapshot(label: String): String = try {
+                    val saved = home.saveHomeState()
+                    val scroll = diagnosticField(home, "libraryState") as NativeLibraryScrollState
+                    val anchor = diagnosticField(home, "libraryBrowseAnchor")
+                    val anchorRequest = diagnosticField(anchor, "request") as? LibraryBrowseReturn
+                    val pending = diagnosticField(scroll, "pendingPosition", NativeHomeScrollState::class.java)
+                    val rendered = diagnosticField(home, "state") as NativeReaderHomeState
+                    val position = library.committedItems.indexOfFirst { it.key == restoredKey }
+                    val row = if (position < 0) null else manager.findViewByPosition(position)
+                    val entry = rendered.entries.filterIsInstance<LibraryEntry.Document>()
+                        .firstOrNull { it.value.id == expected.value.id }
+                    val firstEntry = rendered.entries.firstOrNull() as? LibraryEntry.Document
+                    val focus = home.rootView.findFocus()
+                    val editor = home.editText()
+                    val currentBounds = visibleBounds()
+                    val children = (0 until minOf(library.childCount, 16)).map { index ->
+                        val child = library.getChildAt(index)
+                        val at = library.getChildAdapterPosition(child)
+                        "$at:${library.committedItems.getOrNull(at)?.key}:" +
+                            "[${child.left},${child.top},${child.right},${child.bottom}]:focused=${child.hasFocus()}"
+                    }
+                    "$label windowFocus=${home.hasWindowFocus()} shown=${library.isShown} input=${library.isPointerInputAdmitted} " +
+                        "adapterPending=${library.hasPendingAdapterUpdates()} homeLayout=${home.isLayoutRequested} " +
+                        "listLayout=${library.isLayoutRequested} computing=${library.isComputingLayout} " +
+                        "pointer=${library.isPointerSequenceActive} scrollState=${library.scrollState} " +
+                        "spans=${manager.spanCount} pendingColumns=${library.hasPendingCompactLibraryColumns} " +
+                        "key=$restoredKey position=$position rowTop=${returnedRowTop(restoredKey)} rowShown=${row?.isShown} " +
+                        "saved=${saved.getInt("libraryIndex")}/${saved.getInt("libraryOffset")} " +
+                        "firstBySpan=${manager.findFirstVisibleItemPositions(null).contentToString()} " +
+                        "publication=${scroll.changes.value} published=${scroll.firstVisibleItemIndex}/${scroll.firstVisibleItemScrollOffset} " +
+                        "publishedFirst=${scroll.layoutInfo.visibleItemsInfo.firstOrNull()?.let { "${it.index}:${it.key}:${it.topOffset}" }} " +
+                        "scrollOwnerMatches=${diagnosticField(scroll, "owner", NativeHomeScrollState::class.java) === library} " +
+                        "scheduled=${diagnosticField(scroll, "scheduled", NativeHomeScrollState::class.java)} " +
+                        "pending=${pending != null}:${diagnosticField(pending, "index")}/${diagnosticField(pending, "offset")}:" +
+                        "automatic=${diagnosticField(pending, "admit") != null} " +
+                        "anchor=${anchor != null}:compact=${diagnosticField(anchor, "compact")}:" +
+                        "applied=${diagnosticField(anchor, "appliedCompact")}:offset=${diagnosticField(anchor, "offset")}:" +
+                        "width=${diagnosticField(anchor, "width")}:requestPresent=${anchorRequest != null}:" +
+                        "requestMatches=${anchorRequest != null && anchorRequest === returned} " +
+                        "returnedFound=${returned?.found} returnLive=${returned?.let { it.seeks(it.target.initialKey) }} " +
+                        "targetEntry=${entry?.key}:${entry?.browseRow?.sourcePosition}:requestMatches=${entry?.browseRow?.request === returned} " +
+                        "firstRequestMatches=${firstEntry?.browseRow?.request === returned} " +
+                        "refresh=${rendered.refresh} items=${library.committedItems.size}/${rendered.entries.size} " +
+                        "compact=${diagnosticField(home, "compactLibraryRows")} ime=${diagnosticField(home, "searchImeVisible")} " +
+                        "reconcilePending=${diagnosticField(home, "reconciliationPending")} tabMotion=${diagnosticField(home, "tabMotion") != null} " +
+                        "collectorActive=${(diagnosticField(home, "libraryViewportObservation") as? kotlinx.coroutines.Job)?.isActive} " +
+                        "query=${saved.getString("query")} editorSame=${editor === retainedEditor} bufferSame=${editor?.text === retainedBuffer} " +
+                        "editorFocused=${editor?.isFocused} focus=${focus?.javaClass?.simpleName}:${focus?.tag} " +
+                        "home=${home.width}x${home.height} list=${library.width}x${library.height} " +
+                        "padding=${library.paddingLeft},${library.paddingTop},${library.paddingRight},${library.paddingBottom} " +
+                        "originalOffset=$oldOffset boundsRequired=${!insertBefore} boundsEqual=${currentBounds == before} " +
+                        "visibleBounds=${currentBounds.size}:${currentBounds.entries.take(16)} " +
+                        "expectedBounds=${before.size}:${before.entries.take(16)} " +
+                        "font=${home.resources.configuration.fontScale}/${library.resources.configuration.fontScale} " +
+                        "children=${library.childCount} sampledFirst16=$children"
+                } catch (failure: Exception) {
+                    "$label diagnosticError=${failure.javaClass.name}"
+                }
+                fun awaitLibraryReturn(stage: String, expectedSpans: Int, expectedTop: Int, condition: () -> Boolean) {
+                    var firstUnsettledReturn = "not-sampled"
+                    var lastUnsettledReturn = "not-sampled"
+                    var returnPolls = 0
+                    awaitView(scenario, timeoutMessage = {
+                        "Native home did not settle at the $stage Library return; key=$restoredKey " +
+                            "expectedSpans=$expectedSpans expectedTop=$expectedTop polls=$returnPolls; " +
+                            "$firstUnsettledReturn; $lastUnsettledReturn"
+                    }) {
+                        returnPolls++
+                        val accepted = condition()
+                        if (!accepted) {
+                            val sample = libraryReturnSnapshot("$stage-unsettled-$returnPolls")
+                            if (firstUnsettledReturn == "not-sampled") firstUnsettledReturn = sample
+                            lastUnsettledReturn = sample
+                        }
+                        accepted
+                    }
+                }
+                if (doubleFont) {
+                    awaitLibraryReturn("compact", 1, 0) {
+                        ready() && manager.spanCount == 1 && returnedRowTop(restoredKey) == 0
+                    }
+                } else {
+                    awaitView(scenario) { ready() && manager.spanCount == 1 && returnedRowTop(restoredKey) == 0 }
+                }
                 scenario.onActivity { activity ->
                     assertLargeFontGeometry(activity)
                     assertRetainedEditor()
                     assertTrue(requireNotNull(home.editText()).isFocused)
                     dispatchIme(false)
                 }
-                awaitView(scenario) {
-                    ready() && manager.spanCount == columns && returnedRowTop(restoredKey) == -oldOffset &&
-                        (insertBefore || visibleBounds() == before)
+                if (doubleFont) {
+                    awaitLibraryReturn("grid", columns, -oldOffset) {
+                        ready() && manager.spanCount == columns && returnedRowTop(restoredKey) == -oldOffset &&
+                            (insertBefore || visibleBounds() == before)
+                    }
+                } else {
+                    awaitView(scenario) {
+                        ready() && manager.spanCount == columns && returnedRowTop(restoredKey) == -oldOffset &&
+                            (insertBefore || visibleBounds() == before)
+                    }
                 }
                 if (doubleFont) scenario.onActivity { activity ->
                     assertLargeFontGeometry(activity)

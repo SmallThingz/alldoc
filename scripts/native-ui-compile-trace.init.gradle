@@ -26,6 +26,18 @@ gradle.projectsEvaluated {
 
         def args = compileTask.createCompilerArgs()
         compileTask.setupCompilerArgs(args, false, false)
+
+        // KGP 2.4.21's legacy snapshot precedes the Sources contributor.
+        // Resolve the stable flag from a fresh bean and keep the CLI list in memory.
+        def argsType = args.getClass()
+        def argsLoader = argsType.getClassLoader()
+        def commonArgsType = argsLoader.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments')
+        def argumentUtils = argsLoader.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils')
+        def cliParser = argsLoader.loadClass('org.jetbrains.kotlin.cli.common.arguments.ParseCommandLineArgumentsKt')
+        def parsedArgs = argsType.getConstructor().newInstance()
+        def cli = argumentUtils.getMethod('convertArgumentsToStringList', commonArgsType).invoke(null, args)
+        def parseCommandLine = cliParser.getMethod('parseCommandLineArguments', List.class, commonArgsType, Boolean.TYPE)
+        parseCommandLine.invoke(null, cli, parsedArgs, false)
         def libraries = compileTask.libraries.toList()
         def options = compileTask.compilerOptions
         // Kotlin 2.4.21's dependencyClasspath contributor iterates these
@@ -43,6 +55,8 @@ gradle.projectsEvaluated {
                 languageVersion: options.languageVersion.orNull?.version,
                 apiVersion: options.apiVersion.orNull?.version,
                 jvmTarget: options.jvmTarget.orNull?.target,
+                preSourceEffectiveFreeCompilerArgs: new ArrayList(args.getFreeArgs()),
+                jvmDefaultStable: parsedArgs.getJvmDefaultStable(),
             ],
             compilerExecutionStrategy: compileTask.compilerExecutionStrategy.orNull?.propertyValue,
             useDaemonFallbackStrategy: compileTask.useDaemonFallbackStrategy.orNull,

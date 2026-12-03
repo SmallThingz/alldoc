@@ -1179,6 +1179,7 @@ class NativeWorksheetCopyUiTest {
                 var sourceFailure: Throwable? = null
                 try {
                     fixture.await { !it.loading && it.sheetMode && it.sheetGeometry != null }
+                    WorksheetRotationCallerWitness.guard(args, nonce, report) {
                     isolation.use({ report.put("fixtureIsolation", it) }) { scenario ->
                         worksheetLandscape(scenario, report) {
                             var host: NativeWorksheetHost? = null
@@ -1479,6 +1480,7 @@ class NativeWorksheetCopyUiTest {
                                 catch (cleanup: Throwable) { mountedFailure?.addSuppressed(cleanup) ?: throw cleanup }
                             }
                         }
+                    }
                     }
                 } catch (caught: Throwable) { sourceFailure = caught; throw caught }
                 finally {

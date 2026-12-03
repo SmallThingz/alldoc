@@ -18,6 +18,16 @@ internal object WorksheetRotationCallerWitness {
     private const val CLOCK = "com.android.deskclock"
     private const val COMPONENT = "com.android.deskclock.worldclock.CitySelectionActivity"
     private val portrait = Rect(0, 0, 1080, 2400)
+    // Fixed diagnostic vocabulary only; no node values or exception messages.
+    private enum class Stage {
+        SNAPSHOT_START, SERVICE_FLAGS_BEFORE, ACTIVE_ROOT, SNAPSHOT_SETUP, ROOT_ID,
+        NODE_LIMITS, NODE_OWNERSHIP_REFRESH, NODE_PASSWORD, NODE_TEXT_SELECTION,
+        EDITABLE_SELECTION, SCROLL_POSITION_METADATA, NODE_FIELDS, NODE_GEOMETRY,
+        NODE_ACTIONS, NODE_RANGE, NODE_COLLECTION, NODE_COLLECTION_ITEM,
+        CHILD_ACQUISITION, CHILD_POSITION, VISIBLE_COLLECTION_POSITION,
+        ROOT_GEOMETRY, SERVICE_FLAGS_AFTER, DIGEST_FINALIZATION, CLEANUP, SNAPSHOT_EQUALITY
+    }
+    private class Diagnostic(var sample: Int = 0, var stage: Stage = Stage.SNAPSHOT_START)
     private data class Binding(val nonce: String, val windowId: Int, val windowBounds: Rect, val sha: String)
     private data class Snapshot(val digest: String, val windowId: Int, val bounds: Rect,
         val nodes: Int, val editable: Int, val scrollable: Int) {
@@ -37,7 +47,7 @@ internal object WorksheetRotationCallerWitness {
         val automation = InstrumentationRegistry.getInstrumentation()
             .getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         val flags = checkNotNull(automation.serviceInfo).flags
-        val before = stable(automation, binding, flags, binding.windowId)
+        val before = stable(automation, binding, flags, binding.windowId, evidence, "before")
         evidence.put("before", before.json()).put("status", "captured-before")
         var primary: Throwable? = null
         try { body() }
@@ -45,7 +55,7 @@ internal object WorksheetRotationCallerWitness {
         finally {
             try {
                 // After scenario.close; a new root window ID is allowed only for the host to rejoin.
-                val after = stable(automation, binding, flags, null)
+                val after = stable(automation, binding, flags, null, evidence, "after")
                 evidence.put("after", after.json())
                 check(before.digest == after.digest && before.bounds == after.bounds &&
                     before.nodes == after.nodes && before.editable == after.editable &&
@@ -81,22 +91,35 @@ internal object WorksheetRotationCallerWitness {
             .digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) })
     }
 
-    private fun stable(automation: UiAutomation, binding: Binding, flags: Int, expectedId: Int?): Snapshot {
+    private fun stable(automation: UiAutomation, binding: Binding, flags: Int, expectedId: Int?,
+        evidence: JSONObject, endpoint: String): Snapshot {
+        val diagnostic = Diagnostic()
         try {
-            val first = snapshot(automation, binding, flags, expectedId)
-            val second = snapshot(automation, binding, flags, expectedId)
+            diagnostic.sample = 1
+            val first = snapshot(automation, binding, flags, expectedId, diagnostic)
+            diagnostic.sample = 2
+            val second = snapshot(automation, binding, flags, expectedId, diagnostic)
+            diagnostic.stage = Stage.SNAPSHOT_EQUALITY
             check(first == second) { "Caller subtree is not stable" }
             return second
         } catch (failure: Throwable) {
+            evidence.put("failureDiagnostic", JSONObject().put("schema", 1)
+                .put("endpoint", endpoint).put("sample", diagnostic.sample)
+                .put("stage", diagnostic.stage.name))
+            // Stage identifies the operation, not whether its API call or predicate threw.
             // An unavailable traversal never emits raw node text through instrumentation exceptions.
             throw AssertionError("Caller subtree unavailable: ${failure.javaClass.simpleName}")
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun snapshot(automation: UiAutomation, binding: Binding, flags: Int, expectedId: Int?): Snapshot {
+    private fun snapshot(automation: UiAutomation, binding: Binding, flags: Int, expectedId: Int?,
+        diagnostic: Diagnostic): Snapshot {
+        diagnostic.stage = Stage.SERVICE_FLAGS_BEFORE
         check(checkNotNull(automation.serviceInfo).flags == flags) { "Accessibility service flags changed" }
+        diagnostic.stage = Stage.ACTIVE_ROOT
         val root = checkNotNull(automation.rootInActiveWindow) { "Caller active root unavailable" }
+        diagnostic.stage = Stage.SNAPSHOT_SETUP
         val allocated = ArrayList<AccessibilityNodeInfo>()
         val seen = HashSet<AccessibilityNodeInfo>()
         val digest = MessageDigest.getInstance("SHA-256")
@@ -116,29 +139,37 @@ internal object WorksheetRotationCallerWitness {
             output.writeInt(value.left); output.writeInt(value.top)
             output.writeInt(value.right); output.writeInt(value.bottom)
         }
+        diagnostic.stage = Stage.ROOT_ID
         val rootId = root.windowId
         val rootBounds = Rect()
         fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            diagnostic.stage = Stage.NODE_LIMITS
             allocated.add(node)
             check(depth <= 64 && allocated.size <= 4096 && seen.add(node)) { "Incomplete or cyclic caller subtree" }
+            diagnostic.stage = Stage.NODE_OWNERSHIP_REFRESH
             check(node.refresh() && node.packageName?.toString() == CLOCK && node.windowId == rootId) {
                 "Caller subtree ownership or freshness unavailable"
             }
+            diagnostic.stage = Stage.NODE_PASSWORD
             check(!node.isPassword) { "Masked caller content cannot be qualified" }
+            diagnostic.stage = Stage.NODE_TEXT_SELECTION
             val content = node.text
             val start = node.textSelectionStart; val end = node.textSelectionEnd
             if (node.isEditable) {
+                diagnostic.stage = Stage.EDITABLE_SELECTION
                 editable++
                 check(content != null && start in 0..content.length && end in 0..content.length) {
                     "Editable caller text or selection unavailable"
                 }
             }
             if (node.isScrollable) {
+                diagnostic.stage = Stage.SCROLL_POSITION_METADATA
                 scrollable++
                 check(node.childCount > 0 && (node.collectionInfo != null || node.rangeInfo != null)) {
                     "Scrollable caller position metadata unavailable"
                 }
             }
+            diagnostic.stage = Stage.NODE_FIELDS
             output.writeInt(depth); output.writeInt(node.childCount)
             text(node.packageName); text(node.className); text(node.viewIdResourceName)
             text(content); text(node.contentDescription); text(node.hintText); text(node.error)
@@ -149,12 +180,15 @@ internal object WorksheetRotationCallerWitness {
                 node.isClickable, node.isLongClickable, node.isScrollable, node.isMultiLine,
                 node.isDismissable, node.isContextClickable, node.isHeading, node.isShowingHintText,
                 node.isContentInvalid)) output.writeBoolean(flag)
+            diagnostic.stage = Stage.NODE_GEOMETRY
             val screen = Rect().also(node::getBoundsInScreen)
             rect(screen); rect(Rect().also(node::getBoundsInParent))
             if (depth == 0) rootBounds.set(screen)
+            diagnostic.stage = Stage.NODE_ACTIONS
             val actions = node.actionList.sortedBy { it.id }
             output.writeInt(actions.size)
             for (action in actions) { output.writeInt(action.id); text(action.label) }
+            diagnostic.stage = Stage.NODE_RANGE
             val range = node.rangeInfo
             output.writeBoolean(range != null)
             if (range != null) {
@@ -163,12 +197,14 @@ internal object WorksheetRotationCallerWitness {
                 output.writeInt(range.type); output.writeFloat(range.min)
                 output.writeFloat(range.max); output.writeFloat(range.current)
             }
+            diagnostic.stage = Stage.NODE_COLLECTION
             val collection = node.collectionInfo
             output.writeBoolean(collection != null)
             if (collection != null) {
                 output.writeInt(collection.rowCount); output.writeInt(collection.columnCount)
                 output.writeBoolean(collection.isHierarchical); output.writeInt(collection.selectionMode)
             }
+            diagnostic.stage = Stage.NODE_COLLECTION_ITEM
             val item = node.collectionItemInfo
             output.writeBoolean(item != null)
             if (item != null) {
@@ -178,14 +214,17 @@ internal object WorksheetRotationCallerWitness {
             }
             var visiblePositionedChildren = 0
             for (index in 0 until node.childCount) {
+                diagnostic.stage = Stage.CHILD_ACQUISITION
                 val child = checkNotNull(node.getChild(index)) { "Caller child unavailable" }
                 // No invented getScrollX/Y API: require exposed item indices for collections.
                 // Read after visit refreshes the child; wrappers stay alive until the whole snapshot closes.
                 visit(child, depth + 1)
+                diagnostic.stage = Stage.CHILD_POSITION
                 val position = child.collectionItemInfo
                 if (child.isVisibleToUser && position != null && position.rowIndex >= 0 && position.columnIndex >= 0)
                     visiblePositionedChildren++
             }
+            diagnostic.stage = Stage.VISIBLE_COLLECTION_POSITION
             if (node.isScrollable && collection != null) {
                 check(collection.rowCount >= 0 && collection.columnCount >= 0 && visiblePositionedChildren > 0) {
                     "Visible caller collection position unavailable"
@@ -193,19 +232,28 @@ internal object WorksheetRotationCallerWitness {
             }
         }
         try {
+            diagnostic.stage = Stage.ROOT_ID
             check(rootId > 0 && (expectedId == null || rootId == expectedId)) { "Caller active window differs" }
             text("worksheet-caller-exposed-v1"); text(binding.nonce)
             visit(root, 0)
+            diagnostic.stage = Stage.ROOT_GEOMETRY
             check(!rootBounds.isEmpty && portrait.contains(rootBounds) &&
                 Rect.intersects(binding.windowBounds, rootBounds)) { "Caller root geometry differs" }
+            diagnostic.stage = Stage.SERVICE_FLAGS_AFTER
             check(checkNotNull(automation.serviceInfo).flags == flags) { "Accessibility service flags changed" }
+            diagnostic.stage = Stage.DIGEST_FINALIZATION
             output.flush()
             return Snapshot(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) },
                 rootId, Rect(rootBounds), allocated.size, editable, scrollable)
         } finally {
-            if (allocated.isEmpty()) root.recycle()
-            else allocated.forEach { it.recycle() }
-            output.close()
+            try {
+                if (allocated.isEmpty()) root.recycle()
+                else allocated.forEach { it.recycle() }
+                output.close()
+            } catch (failure: Throwable) {
+                diagnostic.stage = Stage.CLEANUP
+                throw failure
+            }
         }
     }
 }

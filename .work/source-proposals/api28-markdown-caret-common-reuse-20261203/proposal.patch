@@ -1,0 +1,246 @@
+diff --git a/native-ui/src/main/kotlin/smallthingz/ui/components/LegacyNativeCursorBinding.kt b/native-ui/src/main/kotlin/smallthingz/ui/components/LegacyNativeCursorBinding.kt
+--- a/native-ui/src/main/kotlin/smallthingz/ui/components/LegacyNativeCursorBinding.kt
++++ b/native-ui/src/main/kotlin/smallthingz/ui/components/LegacyNativeCursorBinding.kt
+@@ -13,18 +13,22 @@
+ 
+ internal class LegacyNativeCursorBinding(base: Context, thicknessPx: Float, color: Int) {
+     val cursor = NativeEditableCursorDrawable(thicknessPx, color)
++    private val cursorContext = LegacyNativeCursorContext(base, cursor)
++    val context: Context = cursorContext
++
++    fun bind(thicknessPx: Float, color: Int) {
++        cursorContext.syncConfiguration()
++        cursor.bind(thicknessPx, color)
++    }
++}
++
++// Keep the base theme and services. Only this editor's dedicated cursor resource is intercepted.
++internal class LegacyNativeCursorContext(base: Context, val cursor: Drawable) : ContextWrapper(base) {
+     private val cursorResources = CursorResources(base.resources, cursor)
+ 
+-    // ContextWrapper retains the original theme, services, package, configuration-context access
+-    // and styled-attribute resolution. Only this editor's dedicated cursor resource is intercepted.
+-    val context: Context = object : ContextWrapper(base) {
+-        override fun getResources(): Resources = cursorResources.also { it.syncConfiguration() }
+-    }
++    override fun getResources(): Resources = cursorResources.also { it.syncConfiguration() }
+ 
+-    fun bind(thicknessPx: Float, color: Int) {
+-        cursorResources.syncConfiguration()
+-        cursor.bind(thicknessPx, color)
+-    }
++    fun syncConfiguration() = cursorResources.syncConfiguration()
+ }
+ 
+ @Suppress("DEPRECATION")
+diff --git a/native-ui/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocApi28MarkdownCaret.kt b/native-ui/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocApi28MarkdownCaret.kt
+new file mode 100644
+--- /dev/null
++++ b/native-ui/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocApi28MarkdownCaret.kt
+@@ -0,0 +1,117 @@
++package smallthingz.ui.alldoc
++
++import android.content.Context
++import android.content.res.Resources
++import android.graphics.Canvas
++import android.graphics.drawable.Drawable
++import android.graphics.drawable.DrawableWrapper
++import android.os.Build
++import android.util.TypedValue
++import android.view.ContextThemeWrapper
++import android.view.View
++import androidx.annotation.StyleRes
++import smallthingz.ui.R
++import smallthingz.ui.components.LegacyNativeCursorContext
++import smallthingz.ui.components.NativeForegroundGrain
++import smallthingz.ui.controls.ControlPalette
++
++/** Markdown caret artwork for the native Android 9 editor. */
++class AllDocApi28MarkdownCaret private constructor(
++    private val context: LegacyNativeCursorContext,
++    private val view: View,
++    palette: ControlPalette,
++) {
++    private val grain = NativeForegroundGrain { view.invalidate() }.apply { bind(palette) }
++
++    fun bind(palette: ControlPalette) {
++        syncConfiguration()
++        grain.bind(palette)
++    }
++
++    fun syncConfiguration() = context.syncConfiguration()
++
++    companion object {
++        private val cursorAttribute = intArrayOf(android.R.attr.textCursorDrawable)
++        private val undoAttribute = intArrayOf(android.R.attr.allowUndo)
++
++        fun historyContext(context: Context, @StyleRes base: Int, @StyleRes overlay: Int): Context {
++            val original = ContextThemeWrapper(context, base)
++            if (Build.VERSION.SDK_INT != 28) return original
++            val marker = R.drawable.native_editable_cursor
++            return try {
++                val resource = cursorResource(original.theme)
++                if (resource == 0 || resource == marker) return original
++                val nativeValue = TypedValue()
++                val markerValue = TypedValue()
++                original.resources.getValue(resource, nativeValue, true)
++                original.resources.getValue(marker, markerValue, true)
++                if (nativeValue.assetCookie == markerValue.assetCookie && nativeValue.string == markerValue.string) {
++                    return original
++                }
++                val stock = original.getDrawable(resource)?.mutate() ?: return original
++                if (stock.intrinsicWidth <= 0 || stock.callback != null) return original
++
++                val overlayContext = ContextThemeWrapper(original, overlay)
++                val artwork = MarkdownCursorArtwork(stock)
++                val bound = LegacyNativeCursorContext(overlayContext, artwork)
++                val theme = bound.theme
++                if (theme === overlayContext.theme && cursorResource(theme) == marker &&
++                    !allowsUndo(theme) && bound.getDrawable(marker) === artwork
++                ) bound else original
++            } catch (_: Resources.NotFoundException) {
++                original
++            }
++        }
++
++        fun attach(view: View, palette: ControlPalette): AllDocApi28MarkdownCaret? {
++            if (Build.VERSION.SDK_INT != 28) return null
++            val context = view.context as? LegacyNativeCursorContext ?: return null
++            val artwork = context.cursor as? MarkdownCursorArtwork ?: return null
++            return AllDocApi28MarkdownCaret(context, view, palette).also { artwork.owner = it }
++        }
++
++        private fun cursorResource(theme: Resources.Theme): Int {
++            val attrs = theme.obtainStyledAttributes(null, cursorAttribute, android.R.attr.editTextStyle, 0)
++            return try {
++                attrs.getResourceId(0, 0)
++            } finally {
++                attrs.recycle()
++            }
++        }
++
++        private fun allowsUndo(theme: Resources.Theme): Boolean {
++            val attrs = theme.obtainStyledAttributes(null, undoAttribute, android.R.attr.editTextStyle, 0)
++            return try {
++                attrs.getBoolean(0, true)
++            } finally {
++                attrs.recycle()
++            }
++        }
++    }
++
++    private class MarkdownCursorArtwork(child: Drawable) : DrawableWrapper(null) {
++        var owner: AllDocApi28MarkdownCaret? = null
++
++        init {
++            // The Pie setter takes ownership of the child and copies these wrapper values into it.
++            setBounds(child.copyBounds())
++            setState(child.state.copyOf())
++            setLevel(child.level)
++            setVisible(child.isVisible, false)
++            setLayoutDirection(child.layoutDirection)
++            setDrawable(child)
++        }
++
++        override fun getConstantState(): Drawable.ConstantState? = null
++
++        override fun getChangingConfigurations(): Int =
++            if (drawable == null) 0 else super.getChangingConfigurations()
++
++        override fun draw(canvas: Canvas) {
++            val child = drawable ?: return
++            val field = owner
++            if (field == null) child.draw(canvas)
++            else field.grain.drawArtwork(canvas, field.view, child)
++        }
++    }
++}
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/MarkdownHistoryTextField.kt b/app/src/main/java/app/smallthingz/alldoc/ui/MarkdownHistoryTextField.kt
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/MarkdownHistoryTextField.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/MarkdownHistoryTextField.kt
+@@ -2,6 +2,7 @@
+ 
+ import android.annotation.TargetApi
+ import android.content.Context
++import android.content.res.Configuration
+ import android.graphics.Rect
+ import android.os.Build
+ import android.os.Bundle
+@@ -9,7 +10,6 @@
+ import android.os.SystemClock
+ import android.text.Editable
+ import android.text.TextWatcher
+-import android.view.ContextThemeWrapper
+ import android.view.Gravity
+ import android.view.KeyEvent
+ import android.view.MotionEvent
+@@ -27,6 +27,7 @@
+ import android.widget.Scroller
+ import app.smallthingz.alldoc.R
+ import app.smallthingz.alldoc.editing.MarkdownSourceCodec
++import smallthingz.ui.alldoc.AllDocApi28MarkdownCaret
+ import smallthingz.ui.alldoc.AllDocAppearance
+ import smallthingz.ui.components.NativeTextField
+ import smallthingz.ui.components.NativeTextFieldStyle
+@@ -40,7 +41,9 @@
+     palette: ControlPalette,
+     style: NativeTextFieldStyle,
+ ) : NativeTextField(
+-    ContextThemeWrapper(context, R.style.AllDocMarkdownHistoryTheme),
++    AllDocApi28MarkdownCaret.historyContext(
++        context, R.style.AllDocMarkdownHistoryTheme, R.style.AllDocMarkdownHistoryCaretTheme,
++    ),
+     palette,
+     style,
+     AllDocAppearance::foregroundIcon,
+@@ -90,6 +93,7 @@
+     private var suppliedScroller = false
+     private var revealMinimumY = 0
+     private var revealMaximumY = -1
++    private val api28Caret = AllDocApi28MarkdownCaret.attach(this, palette)
+ 
+     val nativeHistoryDisabled: Boolean = this.context.obtainStyledAttributes(
+         null, intArrayOf(android.R.attr.allowUndo), android.R.attr.editTextStyle, 0,
+@@ -230,6 +234,16 @@
+         }
+     }
+ 
++    fun bindMarkdownAppearance(palette: ControlPalette) {
++        api28Caret?.bind(palette)
++        applyPalette(palette)
++    }
++
++    override fun onConfigurationChanged(newConfig: Configuration) {
++        api28Caret?.syncConfiguration()
++        super.onConfigurationChanged(newConfig)
++    }
++
+     fun breakHistoryCoalescing() = boundary()
+ 
+     private fun observing() = ready && bindingDepth == 0 && replayDepth == 0 && sessionMatches()
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderEditRoute.kt b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderEditRoute.kt
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderEditRoute.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderEditRoute.kt
+@@ -478,7 +478,7 @@
+             listOf(title, draftStatus, status, errorText).forEach { it.applyPalette(palette) }
+             commandButtons.forEach { it.bindReaderAction(palette) }
+             editButton.applyPalette(palette); previewButton.applyPalette(palette)
+-            editor.applyPalette(palette)
++            editor.bindMarkdownAppearance(palette)
+             AllDocAppearance.bindProgress(progress, palette)
+             progress.bindColors(palette.accent, palette.outline, activity.resources.displayMetrics.density)
+             AllDocAppearance.bindSurface(body, palette, NativeSurfaceStyle(colors.field, cornerRadiusDp = 0f))
+diff --git a/app/src/main/res/values/markdown_editor_history.xml b/app/src/main/res/values/markdown_editor_history.xml
+--- a/app/src/main/res/values/markdown_editor_history.xml
++++ b/app/src/main/res/values/markdown_editor_history.xml
+@@ -5,4 +5,10 @@
+     <style name="AllDocMarkdownHistoryEditText" parent="android:style/Widget.Material.Light.EditText">
+         <item name="android:allowUndo">false</item>
+     </style>
++    <style name="AllDocMarkdownHistoryCaretTheme" parent="@style/AllDocMarkdownHistoryTheme">
++        <item name="android:editTextStyle">@style/AllDocMarkdownHistoryCaretEditText</item>
++    </style>
++    <style name="AllDocMarkdownHistoryCaretEditText" parent="@style/AllDocMarkdownHistoryEditText">
++        <item name="android:textCursorDrawable">@drawable/native_editable_cursor</item>
++    </style>
+ </resources>

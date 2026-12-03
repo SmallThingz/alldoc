@@ -106,15 +106,15 @@ class BoundInputsTests(unittest.TestCase):
         pin, patches = b.load_bound_inputs(self.pin, self.patch)
         path = 'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'
         self.assertEqual('1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b', pin['base_commit'])
-        self.assertEqual('c337da027e385bfa3d42523c822d0a35b3f414a0', pin['upstream_commit'])
+        self.assertEqual('e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6', pin['upstream_commit'])
         self.assertEqual(['a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35'], pin['source_overlay']['actualParents'])
         self.assertEqual(b.BASE_TREE, pin['latest_shared_ui_observation']['tree'])
         self.assertIs(type(b.BUILD_INPUT_COUNT), int)
         self.assertEqual(b.BUILD_INPUT_COUNT, len(pin['files']))
         self.assertEqual('969273e56acc2ccbab307b29f3217a7d4c414965', pin['source_tree'])
         self.assertEqual('35975569c9482da048695684193076d1c69ec43ac56c1645759af3339e010bae', pin['files'][path])
-        self.assertEqual('c337da027e385bfa3d42523c822d0a35b3f414a0', b.BASE)
-        self.assertEqual('6dd2072a3d377653e17bdce279c3c39417a46169', b.BASE_TREE)
+        self.assertEqual('e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6', b.BASE)
+        self.assertEqual('604f2f368f4592407c9e2d5ac7d91c75e6e8ab42', b.BASE_TREE)
         patched_paths = {entry['path'] for entry in patches}
         public_path = 'applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryLooksScrollViewIntegrationTest.kt'
         self.assertEqual('721fec36e0d5693e1eca8496d7632d3543edf08e4592271681072d5293964d75', pin['files'][public_path])
@@ -134,6 +134,35 @@ class BoundInputsTests(unittest.TestCase):
         self.assertEqual(('6779f0772f6157d03119aaf96519ab4f38ff253d',
                           '3752ca3d9d554f622d607cbda9e1dbd21c83ecae', '100644'),
                          (replacement['old'], replacement['new'], replacement['mode']))
+
+    def test_source_projection_is_not_a_fabricated_overlay_commit(self):
+        pin, patches = b.load_bound_inputs(self.pin, self.patch)
+        projection = pin['source_projection']
+        self.assertIsNone(projection['commit'])
+        self.assertFalse(projection['commitAncestryClaim'])
+        self.assertEqual(b.PROJECTION_TREE, projection['tree'])
+        self.assertEqual(b.BASE, projection['publicCommit'])
+        self.assertEqual(b.BASE_TREE, projection['publicTree'])
+        self.assertEqual(b.TARGET, projection['overlayCommitProvenance'])
+        self.assertEqual(b.TARGET_TREE, projection['overlayTreeProvenance'])
+        self.assertEqual(b.PATCH_SHA, projection['overlayPatchSha256'])
+        changed = {
+            'applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryHealControlsStyle.kt':
+                'e07e7eca7121192fdc3ef225022912845507adf384761ff29421ca07f119b879',
+            'applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryHealControlsStyleIntegrationTest.kt':
+                'f1eb469402ed0c29ef57ed39253cb501de5359f2af53e9a67a695c9af76348e3',
+        }
+        self.assertEqual(changed, {name: pin['files'][name] for name in changed})
+        self.assertFalse(set(changed) & {p['path'] for p in patches})
+
+    def test_projection_tree_has_no_commit_side_effect_and_distinguishes_modes(self):
+        self.assertEqual('4b825dc642cb6eb9a060e54bf8d69288fbee4904', b.projection_tree({}))
+        entry = {'mode': '100644', 'blob': b.blob_id(b'hello\n')}
+        rows = {'a/z': entry, 'a.c': entry, 'b': entry}
+        self.assertEqual(b.projection_tree(rows), b.projection_tree(dict(reversed(list(rows.items())))))
+        self.assertNotEqual(b.projection_tree(rows), b.projection_tree({**rows, 'b': {**entry, 'mode': '100755'}}))
+        with self.assertRaisesRegex(ValueError, 'collision'):
+            b.projection_tree({'a': entry, 'a/z': entry})
 
     def test_native_dark_diagnostic_preserves_its_reviewed_input_history(self):
         pin, patches = b.load_bound_inputs(self.pin, self.patch)
@@ -303,17 +332,28 @@ class FileTests(unittest.TestCase):
         self.assertEqual(b'a',(dest.root/'a').read_bytes())
         self.assertFalse((dest.root/b.RECEIPT).exists())
 
-    def test_floors_are_independent(self):
+    def test_capacity_checks_actual_shm_request_without_root_floor(self):
         old=b.free
+        old_usage=b.resource.getrusage
         try:
-            b.free=lambda path: b.ROOT_FLOOR-1 if path!='/dev/shm' else b.SHM_FLOOR+99999999
-            with self.assertRaisesRegex(ValueError,'ROOT'):
-                b.space_guard()
-            b.free=lambda path: b.ROOT_FLOOR if path!='/dev/shm' else b.SHM_FLOOR+4095
-            with self.assertRaisesRegex(ValueError,'SHM'):
-                b.space_guard(4096)
+            # Peak RSS (including inherited history) must never gate source admission.
+            def rss_must_not_be_read(who):
+                raise AssertionError('RSS observation used as admission')
+            b.resource.getrusage=rss_must_not_be_read
+            paths=[]
+            def available(path):
+                paths.append(path)
+                return 4096 if path == '/dev/shm' else 0
+            b.free=available
+            b.space_guard(4096)
+            self.assertEqual(['/dev/shm'], paths)
+            with self.assertRaisesRegex(ValueError,'SHM allocation unavailable'):
+                b.space_guard(4097)
+            with self.assertRaisesRegex(ValueError,'invalid SHM reservation'):
+                b.space_guard(-1)
         finally:
             b.free=old
+            b.resource.getrusage=old_usage
 
 
 class ProducerTests(unittest.TestCase):

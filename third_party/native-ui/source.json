@@ -4,9 +4,9 @@
       "LICENSE.txt": {
         "blob": "d645695673349e3947e8e5ae42332d0ac3164cd7",
         "bytes": 11358,
-        "commit": "c337da027e385bfa3d42523c822d0a35b3f414a0",
+        "commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
         "mode": "100644",
-        "origin": "current-public-c337",
+        "origin": "current-public-e664",
         "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
       },
       "ORIGIN.json": {
@@ -156,17 +156,17 @@
       "docs/icons.md": {
         "blob": "e18c5b43abe58fb269feedcfeacc08845b6c0707",
         "bytes": 3140,
-        "commit": "c337da027e385bfa3d42523c822d0a35b3f414a0",
+        "commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
         "mode": "100644",
-        "origin": "current-public-c337",
+        "origin": "current-public-e664",
         "sha256": "3bd7d7cbe1350ff11e31c564c6f02dd9958229992681e2d88f330790c2ea2993"
       },
       "docs/provenance.md": {
         "blob": "bd507f5c8dac0058f98e693b95e26c06467fcc53",
         "bytes": 1586,
-        "commit": "c337da027e385bfa3d42523c822d0a35b3f414a0",
+        "commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
         "mode": "100644",
-        "origin": "current-public-c337",
+        "origin": "current-public-e664",
         "sha256": "617a7d85c1cff97f1dcbf619cac26f0a13a1b204d318b8b75704f068cc575934"
       },
       "docs/resource-provenance/reverb-icons/APACHE-2.0.txt": {
@@ -212,7 +212,7 @@
     },
     "historicalCommit": "b6320a24b117922edf992293c37207d23f2371d1",
     "kind": "alldoc-retained-historical-attribution",
-    "publicCommit": "c337da027e385bfa3d42523c822d0a35b3f414a0",
+    "publicCommit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
     "schema": 1
   },
   "base_commit": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
@@ -220,8 +220,8 @@
     "mode": "local-public-source-patch",
     "patch": "patches/alldoc-owned-code67.patch",
     "patch_sha256": "6a86ef7bcc17c2548d9bcd7d38cc827716525e25aa2202885e73fbbec642e264",
-    "public_base_commit": "c337da027e385bfa3d42523c822d0a35b3f414a0",
-    "public_base_tree": "6dd2072a3d377653e17bdce279c3c39417a46169"
+    "public_base_commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
+    "public_base_tree": "604f2f368f4592407c9e2d5ac7d91c75e6e8ab42"
   },
   "files": {
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeActionsIntegrationTest.kt": "d36a18b0cd4fc352eaad15b6ce94c62106712ae39526a2fdd88e244d47bf3d90",
@@ -260,7 +260,7 @@
     "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryEditorChoicesIntegrationTest.kt": "40f1c7d061a13715a33755313049be18a383adee89ebe564f8ab2ea4ff91998d",
     "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryFilenameTextIntegrationTest.kt": "d99ebe0ee8fdd9ece4dbcbd4144d6251bcd2583970c5c3356918ea9a31183220",
     "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryFolderStripIntegrationTest.kt": "e82a6387113ebb1a8fbe9bf01fdc755ccc8b7ddc14736157b4d4872dd2de8a79",
-    "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryHealControlsStyleIntegrationTest.kt": "f17bbcb570a2bc1e754a8c2aa3d753eaf67633130e7c85b13da17abf85a7cc53",
+    "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryHealControlsStyleIntegrationTest.kt": "f1eb469402ed0c29ef57ed39253cb501de5359f2af53e9a67a695c9af76348e3",
     "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryHealReservedDecisionLayoutIntegrationTest.kt": "d169e3ca241917a22ab98d5c804d8ef4ccbf4a47eb6fa6b86aa7f6ed442cb920",
     "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryHealStatusRowIntegrationTest.kt": "4ccd9c1d5962a16863975f66f6a06804aae7b36e270012fc299701a2d05f12d8",
     "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryLibraryChromeLayoutIntegrationTest.kt": "b2381b462bf98563ecbcb249f387ab2987b55b922b09204916748e3a7eee0de2",
@@ -286,7 +286,7 @@
     "applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryFilenameText.kt": "48046b65909b810878e11aee6a9650f20aa01a93443da12e8a45bdb4bb607f1b",
     "applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryFolderStrip.kt": "7e4a86ae6c051a438df178580d445bc486b302ff30dc46c9b0cba89ab50df789",
     "applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryHealControlsLayout.kt": "25da2517696102e18ba4ba1ebd808e8d1a7f273ba451d3fd01ac8a2766ea2f04",
-    "applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryHealControlsStyle.kt": "eff8e8e810dc5d2fb3030ad0bfda37d24eb3113095d48f1838bbada527368e40",
+    "applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryHealControlsStyle.kt": "e07e7eca7121192fdc3ef225022912845507adf384761ff29421ca07f119b879",
     "applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryHealStatusRow.kt": "2f1e9585e246b22abf371f1a5c5c9b13c202ae54be878b264989e2a95dd4a84f",
     "applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryInspectControls.kt": "1fdecb59f5957ac064e6402d859766f9747f286de5f79378376b463ecdd8078b",
     "applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryLibraryChromeLayout.kt": "bf39643fa9100f46f2ffb16aed34c911777ef190004b05091c55a5311b61969d",
@@ -1911,6 +1911,14 @@
     },
     "reference": "refs/heads/main",
     "source": "Retained ordinary read-only ref observation; exact one isolated source fetch; no repeated lookup during generation."
+  },
+  "historical_shared_ui_observation_before_e664": {
+    "commit": "c337da027e385bfa3d42523c822d0a35b3f414a0",
+    "observationScope": "Exact commit supplied by parent; no fresh remote read by this worker.",
+    "parentReportedFetch": "1eb6aa/0",
+    "parentReportedRemoteRead": "d7d822",
+    "reference": "refs/heads/main",
+    "tree": "6dd2072a3d377653e17bdce279c3c39417a46169"
   },
   "historical_shared_ui_observation_before_public454": {
     "commit": "dcf301658262091dd76a5fea3118204e42e3d838",
@@ -4732,14 +4740,14 @@
     "local_delta": true,
     "local_overlay_commit": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
     "merge_commit": "a7634e58ed37c00f980afc2b1efc476f41189d14",
-    "mode": "local-source-overlay",
+    "mode": "public-source-projection-with-retained-overlay",
     "mounted_settings_android_test_commit": "6a5bf5a05494ce5276567e6d9ec89fb208ded0e5",
     "namespace": "smallthingz.ui.alldoc",
     "previous_pin": "a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35",
     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
     "production_base_commit": "a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35",
-    "published_upstream": "c337da027e385bfa3d42523c822d0a35b3f414a0",
-    "purpose": "Integrate the reviewed test-only AllDoc UIQA window recording join. Build and runtime qualification are pending.",
+    "published_upstream": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
+    "purpose": "Use exact public e664 Gallery source additions with the unchanged retained AllDoc code67 overlay; no new overlay commit or build/runtime qualification is claimed.",
     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
@@ -4806,12 +4814,13 @@
     "status": "SOURCE_PROPOSAL_NOT_CANONICALLY_ADOPTED_NOT_BUILT"
   },
   "latest_shared_ui_observation": {
-    "commit": "c337da027e385bfa3d42523c822d0a35b3f414a0",
-    "observationScope": "Exact commit supplied by parent; no fresh remote read by this worker.",
-    "parentReportedFetch": "1eb6aa/0",
-    "parentReportedRemoteRead": "d7d822",
+    "acquisitionReceipt": "/dev/shm/alldoc-ui-e664-acquire-jsztc248/RESULT.json",
+    "acquisitionReceiptSha256": "506f0dfd86d2e8e35ee9592659f54a82adf6499bed3ee59685a007f101f5db56",
+    "commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
+    "observationScope": "Exact public commit and tree acquired in isolated AllDoc-owned scratch; direct parent c337 verified; source-only, no build/runtime credit.",
+    "ownerQaStatus": "Requests51188/51208/latest51209 remain evidence requests, not dependency acquisition permission gates; no QA supplied by this source proposal.",
     "reference": "refs/heads/main",
-    "tree": "6dd2072a3d377653e17bdce279c3c39417a46169"
+    "tree": "604f2f368f4592407c9e2d5ac7d91c75e6e8ab42"
   },
   "library_settling_adoption_proposal": {
     "actualFailure": "11329917->29946/1; strictclosure29982/0 separately",
@@ -6507,6 +6516,20 @@
       "scope": "Texture selection fill and borders with existing shared foreground artwork masks; preserve opacity, clipping and document pixels. Two bitmap painter regressions added."
     }
   },
+  "source_projection": {
+    "commit": null,
+    "commitAncestryClaim": false,
+    "kind": "public-base-plus-retained-overlay",
+    "legacyIdentityRoles": "base_commit and source_tree identify retained overlay provenance only, not the combined projection or an e664 descendant commit.",
+    "overlayCommitProvenance": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
+    "overlayPatchSha256": "6a86ef7bcc17c2548d9bcd7d38cc827716525e25aa2202885e73fbbec642e264",
+    "overlayTreeProvenance": "969273e56acc2ccbab307b29f3217a7d4c414965",
+    "publicCommit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6",
+    "publicTree": "604f2f368f4592407c9e2d5ac7d91c75e6e8ab42",
+    "schema": 1,
+    "tree": "0323c2f3aeb0ef5facd75588f827e9d7ef439579",
+    "treeScope": "All reconstructed regular source files including 23 retained attribution files; excludes receipt and Git metadata; docs/appearance-controls.md remains public-base bytes."
+  },
   "source_tree": "969273e56acc2ccbab307b29f3217a7d4c414965",
-  "upstream_commit": "c337da027e385bfa3d42523c822d0a35b3f414a0"
+  "upstream_commit": "e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6"
 }

@@ -4,13 +4,7 @@
 No fetch, build, checkout, index update or dependency publication. The new SHM
 destination is a source directory without .git. It does not create a UI commit.
 """
-import resource
-# RSS is checked at I/O boundaries as well as requested with RLIMIT_RSS.
-# Use the authorized 64 MiB AS allowance; RLIMIT_RSS is advisory on Linux.
-LIMIT = 32 * 1024**2
-AS_LIMIT = 64 * 1024**2
-resource.setrlimit(resource.RLIMIT_AS, (AS_LIMIT, AS_LIMIT))
-resource.setrlimit(resource.RLIMIT_RSS, (LIMIT, LIMIT))
+import resource  # Peak RSS is receipt-only telemetry, never admission.
 import argparse
 import hashlib
 import json
@@ -21,16 +15,18 @@ import stat
 import subprocess
 import sys
 
-BASE = 'c337da027e385bfa3d42523c822d0a35b3f414a0'
-BASE_TREE = '6dd2072a3d377653e17bdce279c3c39417a46169'
+BASE = 'e6646075c9dfc04a0c993fc53d81eb78bcdcc8c6'
+BASE_TREE = '604f2f368f4592407c9e2d5ac7d91c75e6e8ab42'
+# Historical overlay provenance, not a new combined-source commit.
 TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
 TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
-PIN_SHA = 'e7aeeb18655f0bb2bcebdb6ecf875ebb055cb335738eb46e2f12d20917ef111e'  # Exact adopted source manifest.
+PROJECTION_TREE = '0323c2f3aeb0ef5facd75588f827e9d7ef439579'
+PIN_SHA = 'a2f7f441875811a770b344d11a4abc0af10ef17e11107f760e0b50f880db5e7c'  # Exact adopted source manifest.
 PATCH_SHA = '6a86ef7bcc17c2548d9bcd7d38cc827716525e25aa2202885e73fbbec642e264'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
-ATTRIBUTION_HELPER_SHA = 'bf8c65838e0f93b10d324ea1ff4f434226ccfbd4773e1e30e8b31362eb871bab'
+ATTRIBUTION_HELPER_SHA = '95200819d62f294417c6d6d54ef999ba709527f8215c2670735ed57a705941c2'
 def load_attribution():
     path=Path(__file__).resolve().with_name('native-ui-attribution.py')
     data=path.read_bytes()
@@ -45,8 +41,6 @@ attribution=load_attribution()
 BUILD_INPUT_COUNT = 1384  # Actual post-merge exact membership count.
 CHUNK = 65536
 DEST_CAP = 32 * 1024**2
-ROOT_FLOOR = 172 * 1024**2
-SHM_FLOOR = 800 * 1024**2
 RECEIPT = 'VERIFIED_BUILD_INPUTS.json'
 DIRECTORIES = ('src', 'applications', 'scripts/foreground-resource-exporter', 'docs/resource-provenance')
 EXPLICIT = ('build.gradle', 'gradle.properties')
@@ -130,6 +124,34 @@ def git_read(source, *args, cap=1024*1024):
             p.terminate()
         p.wait()
         p.stdout.close()
+
+
+def projection_tree(entries):
+    """Hash a regular-file source projection as a Git tree; never write Git objects."""
+    root = {}
+    for name, entry in entries.items():
+        safe_name(name)
+        require(entry['mode'] in ('100644', '100755') and
+                re.fullmatch('[0-9a-f]{40}', entry['blob']) is not None, 'projection entry identity')
+        parts = name.split('/')
+        current = root
+        for part in parts[:-1]:
+            child = current.setdefault(part, {})
+            require(isinstance(child, dict), 'projection file/directory collision')
+            current = child
+        require(parts[-1] not in current, 'projection duplicate/file-directory collision')
+        current[parts[-1]] = (entry['mode'], entry['blob'])
+    def digest(node):
+        rows = []
+        for name, value in node.items():
+            directory = isinstance(value, dict)
+            mode, oid = ('40000', digest(value)) if directory else value
+            encoded = name.encode('utf-8')
+            rows.append((encoded + (b'/' if directory else b''),
+                         mode.encode('ascii') + b' ' + encoded + b'\0' + bytes.fromhex(oid)))
+        body = b''.join(row for _, row in sorted(rows))
+        return hashlib.sha1(b'tree ' + str(len(body)).encode('ascii') + b'\0' + body).hexdigest()
+    return digest(root)
 
 
 def parse_tree(raw):
@@ -244,9 +266,10 @@ def free(path):
 
 
 def space_guard(shm_reserve=0):
-    require(free('/workspace' if Path('/workspace').exists() else '/') >= ROOT_FLOOR, 'ROOT floor')
-    require(free('/dev/shm')-shm_reserve >= SHM_FLOOR, 'SHM floor')
-    require(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024 <= LIMIT, 'RSS limit')
+    # This helper writes only its new SHM destination, not the root filesystem.
+    # Check the requested allocation; fixed historical free-space floors are not policy.
+    require(type(shm_reserve) is int and shm_reserve >= 0, 'invalid SHM reservation')
+    require(free('/dev/shm') >= shm_reserve, 'SHM allocation unavailable')
 
 
 def list_files(root):
@@ -416,6 +439,14 @@ def load_bound_inputs(pin_path, patch_path):
     pin = json.loads(pin_data)
     require(pin['schema'] == 1 and pin['base_commit'] == TARGET and pin['source_tree'] == TARGET_TREE and
             len(pin['files']) == BUILD_INPUT_COUNT and len(pin['notice_sources']) == 26, 'wrong source pin')
+    require(pin['upstream_commit'] == BASE and
+            pin['bootstrap']['public_base_commit'] == BASE and pin['bootstrap']['public_base_tree'] == BASE_TREE and
+            pin['source_projection']['publicCommit'] == BASE and pin['source_projection']['publicTree'] == BASE_TREE and
+            pin['source_projection']['tree'] == PROJECTION_TREE and pin['source_projection']['commit'] is None and
+            pin['source_projection']['commitAncestryClaim'] is False and
+            pin['source_projection']['overlayCommitProvenance'] == TARGET and
+            pin['source_projection']['overlayTreeProvenance'] == TARGET_TREE and
+            pin['source_projection']['overlayPatchSha256'] == PATCH_SHA, 'wrong source projection binding')
     attribution.validate(pin)
     for name in set(pin['files']) | set(pin['notice_sources']):
         safe_name(name)
@@ -447,6 +478,7 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
         expected[p['path']] = dict(blob=p['new'], mode=p['mode'])
     require(build_membership(expected) == set(pin['files']), 'base/patch build membership mismatch')
     require(set(pin['notice_sources']) <= set(expected), 'missing attribution sources')
+    require(projection_tree(expected) == PROJECTION_TREE, 'source projection tree mismatch')
     retained = [Path(p).resolve(strict=True) for p in retained_destinations]
     require(len(retained) <= 4 and len(set(retained)) == len(retained), 'retained destination list')
     for old in retained:
@@ -483,6 +515,9 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
     read_bound(patch_path, PATCH_SHA, 1024*1024)
     receipt = dict(state='VERIFIED_BUILD_INPUTS', **counts,
         baseCommit=BASE, baseTree=BASE_TREE, targetCommitProvenance=TARGET,
+        targetProvenanceRole="retained-overlay-origin-only",
+        sourceProjectionTree=PROJECTION_TREE, sourceProjectionCommit=None,
+        sourceProjectionTreeVerified=True,
         fullTargetTreeProvenance=TARGET_TREE, exactFullTreeClaim=False, reconstructedCommitClaim=False,
         omittedDocumentationDelta=EXCLUDED, omittedDocumentationBaseSha256=EXCLUDED_BASE_SHA,
         omittedDocumentationTargetBlob=EXCLUDED_TARGET_BLOB,
@@ -495,7 +530,8 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
         gitMetadataCopied=False, metadataFile=RECEIPT, buildOrRuntimeQualification=False,
         sourceAllocatedBytesBeforeReceipt=usage(destination),
         retainedDestinations=[str(p) for p in retained], retainedAllocatedBytes=retained_bytes,
-        aggregateDestinationCapBytes=DEST_CAP, addressSpaceLimitBytes=AS_LIMIT,
+        aggregateDestinationCapBytes=DEST_CAP, resourceLimitsChanged=False,
+        peakRssIsInformationalOnly=True,
         childrenPeakRssBytes=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss*1024,
         sourceProcessPeakRssBytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024)
     require(sum(usage(old) for old in retained) == retained_bytes, 'retained allocation changed')

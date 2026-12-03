@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-ATTRIBUTION_HELPER_SHA = 'bf8c65838e0f93b10d324ea1ff4f434226ccfbd4773e1e30e8b31362eb871bab'
+ATTRIBUTION_HELPER_SHA = '95200819d62f294417c6d6d54ef999ba709527f8215c2670735ed57a705941c2'
 def load_attribution():
     path=Path(__file__).resolve().with_name('native-ui-attribution.py')
     data=path.read_bytes()
@@ -21,8 +21,10 @@ attribution=load_attribution()
 def generate(source,pin_bytes):
     pin=json.loads(pin_bytes)
     if (pin.get('base_commit') != '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b' or
-            pin.get('source_tree') != '969273e56acc2ccbab307b29f3217a7d4c414965'):
-        raise ValueError('Notices require the reviewed AllDoc UI commit and tree')
+            pin.get('source_tree') != '969273e56acc2ccbab307b29f3217a7d4c414965' or
+            pin.get('source_projection', {}).get('tree') != '0323c2f3aeb0ef5facd75588f827e9d7ef439579' or
+            pin['source_projection'].get('commit') is not None):
+        raise ValueError('Notices require the reviewed AllDoc retained overlay and source projection')
     texts=attribution.read_texts(source,pin)
     records=pin['notice_sources']
     build=(source/'build.gradle').read_bytes()
@@ -41,7 +43,8 @@ def generate(source,pin_bytes):
     icon_notice=icon_text.split('*/',1)[0]+'*/'
     parts=[f'smallthingz.ui {version}',
         'Apache License 2.0; retained Reverb domain artwork GPL-3.0 (see provenance)', '',pin['repository'],
-        'Base revision: '+pin['base_commit'],
+        'Retained overlay revision (provenance only): '+pin['base_commit'],
+        'Source projection tree (no new commit): '+pin['source_projection']['tree'],
         'Public UI revision: '+attribution.PUBLIC_COMMIT,
         'Historical Reverb UI gitlink: '+pin['reverb_gitlink_commit'],
         'Source manifest SHA-256: '+hashlib.sha256(pin_bytes).hexdigest(), '',

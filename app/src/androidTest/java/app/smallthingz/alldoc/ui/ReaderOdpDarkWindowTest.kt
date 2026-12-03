@@ -54,6 +54,7 @@ class ReaderOdpDarkWindowTest {
     private lateinit var directory: File
     private lateinit var report: JSONObject
     private lateinit var reference: PageText
+    private var captureDiagnostic: JSONObject? = null
     private var probes = emptyList<Probe>()
     private var darkFitWidth = 0
     private data class Probe(val name: String, val source: RectF, val originalInk: Int?)
@@ -147,7 +148,10 @@ class ReaderOdpDarkWindowTest {
             assertEquals("Normal", report.getString("copiedText"))
             report.put("status", "pass")
         } catch (caught: Throwable) {
-            failure = caught; report.put("failure", "${caught.javaClass.name}: ${caught.message}"); throw caught
+            failure = caught
+            report.put("failure", "${caught.javaClass.name}: ${caught.message}")
+            captureDiagnostic?.let { report.put("captureDiagnostic", it) }
+            throw caught
         } finally {
             try {
                 val output = File(directory, "receipt.json")
@@ -175,52 +179,90 @@ class ReaderOdpDarkWindowTest {
         throw AssertionError("Timed out: $name")
     }
 
-    private fun stamp(activity: MainActivity, file: File, settings: ThemeSettings, pose: ViewportState): Stamp? {
+    private fun stamp(activity: MainActivity, file: File, settings: ThemeSettings, pose: ViewportState,
+        observation: JSONObject? = null): Stamp? {
+        fun pending(reason: String): Stamp? {
+            observation?.put("status", "pending")?.put("reason", reason)
+            return null
+        }
         val m = model(activity)
+        observation?.put("documentId", m.documentId)?.put("loading", m.loading)?.put("pageLoading", m.pageLoading)
+            ?.put("page", m.page)?.put("settingsMatch", m.effectiveSettings == settings)?.put("poseMatch", m.viewport == pose)
+            ?.put("textPresent", m.pageText[page] != null)?.put("basePresent", m.pageImages[page] != null)
         check(m.source == Uri.fromFile(file) && m.readerVisible && !m.textMode && !m.horizontalPages)
         check(m.documentHash == sourceSha && m.info?.fidelity == "POSITIONED_TEXT" && m.info?.pageCount == 5)
-        if (m.loading || m.pageLoading || m.page != page || m.effectiveSettings != settings || m.viewport != pose) return null
+        if (m.loading || m.pageLoading || m.page != page || m.effectiveSettings != settings || m.viewport != pose) return pending("model-not-ready")
         val p = nativeTestViews(activity.window.decorView).filterIsInstance<NativeReaderPages>()
-            .singleOrNull { it.isShown && it.hasWindowFocus() } ?: return null
-        if (p.hasPendingAdapterUpdates() || p.isLayoutRequested || p.isComputingLayout) return null
-        val base = m.pageImages[page] ?: return null
-        val text = m.pageText[page] ?: return null
-        val g = p.pageGeometry(page) ?: return null
-        if (g.rotation != 0 || p.displayedPageBitmap(page) !== base.bitmap || p.displayedPagePose(page) != pose) return null
+            .singleOrNull { it.isShown && it.hasWindowFocus() } ?: return pending("focused-pages-unavailable")
+        observation?.put("pendingAdapterUpdates", p.hasPendingAdapterUpdates())
+            ?.put("pagesLayoutRequested", p.isLayoutRequested)?.put("computingLayout", p.isComputingLayout)
+        if (p.hasPendingAdapterUpdates() || p.isLayoutRequested || p.isComputingLayout) return pending("pages-layout-pending")
+        val base = m.pageImages[page] ?: return pending("base-unavailable")
+        val text = m.pageText[page] ?: return pending("text-unavailable")
+        val g = p.pageGeometry(page) ?: return pending("geometry-unavailable")
+        observation?.put("rotation", g.rotation)?.put("baseWrapper", System.identityHashCode(base))
+            ?.put("baseBitmap", System.identityHashCode(base.bitmap))?.put("baseGeneration", base.bitmap.generationId)
+            ?.put("displayedBaseMatches", p.displayedPageBitmap(page) === base.bitmap)
+            ?.put("displayedPoseMatches", p.displayedPagePose(page) == pose)
+        if (g.rotation != 0 || p.displayedPageBitmap(page) !== base.bitmap || p.displayedPagePose(page) != pose)
+            return pending("displayed-base-or-pose-mismatch")
         assertEquals(9f / 16f, g.fullHeight, .001f)
         val raw = StringWriter().also { p.dumpPageFrame("", PrintWriter(it)) }.toString()
-        if (!raw.startsWith("alldocPageFrame=")) return null
+        if (!raw.startsWith("alldocPageFrame=")) return pending("draw-diagnostics-unavailable")
         val frame = JSONObject(raw.substringAfter('='))
-        if (!readerVisibleDrawsCompleted(frame, m.documentId, listOf(page))) return null
+        if (observation != null) {
+            val diagnosticRows = frame.getJSONArray("pages")
+            val matchingRows = (0 until diagnosticRows.length()).map(diagnosticRows::getJSONObject)
+                .filter { it.getInt("page") == page }
+            // Finite last observation only: one page row, not a growing event log or bitmap/text payload.
+            observation.put("frame", JSONObject().put("documentEpoch", frame.opt("documentEpoch"))
+                .put("publicationEpoch", frame.opt("publicationEpoch")).put("disposed", frame.opt("disposed"))
+                .put("shown", frame.opt("shown")).put("attached", frame.opt("attached"))
+                .put("matchingPageRows", matchingRows.size)
+                .put("pageRow", matchingRows.firstOrNull() ?: JSONObject.NULL))
+        }
+        if (!readerVisibleDrawsCompleted(frame, m.documentId, listOf(page))) return pending("current-completed-draw-unavailable")
         val rows = frame.getJSONArray("pages")
         val drawn = (0 until rows.length()).map(rows::getJSONObject).single { it.getInt("page") == page }
             .getJSONObject("draw").getJSONObject("lastCompletedImageDraw")
-        if (drawn.getJSONObject("base").getInt("wrapperTag") != System.identityHashCode(base)) return null
+        if (drawn.getJSONObject("base").getInt("wrapperTag") != System.identityHashCode(base)) return pending("completed-base-wrapper-mismatch")
         val placed = drawn.getJSONObject("geometry")
         val geometry = listOf(g.source.left, g.source.top, g.source.right, g.source.bottom,
             g.fullHeight, g.centerX, g.centerY, g.scale)
         val keys = listOf("sourceLeft", "sourceTop", "sourceRight", "sourceBottom", "fullHeight", "centerX", "centerY", "scale")
-        if (keys.indices.any { placed.getJSONObject(keys[it]).getInt("rawBits") != geometry[it].toRawBits() }) return null
+        observation?.put("geometryBits", JSONArray(geometry.map { it.toRawBits() }))
+        if (keys.indices.any { placed.getJSONObject(keys[it]).getInt("rawBits") != geometry[it].toRawBits() }) return pending("completed-geometry-mismatch")
         val wanted = p.pageVisibleRegion(page)
         val detail = m.pageDetails[page]
         val tile = drawn.optJSONObject("detail")
+        observation?.put("wantedRegion", wanted?.toString() ?: JSONObject.NULL)
+            ?.put("detailRegion", detail?.region?.toString() ?: JSONObject.NULL)
+            ?.put("detailWrapper", detail?.let(System::identityHashCode) ?: JSONObject.NULL)
+            ?.put("detailBitmap", detail?.bitmap?.let(System::identityHashCode) ?: JSONObject.NULL)
+            ?.put("detailGeneration", detail?.bitmap?.generationId ?: JSONObject.NULL)
+            ?.put("baseWidth", base.bitmap.width)?.put("darkFitWidth", darkFitWidth)
         if (wanted != null) {
             if (detail == null || tile == null || !pageDetailCovers(detail.region, wanted, 1) ||
                 tile.getInt("wrapperTag") != System.identityHashCode(detail) ||
                 tile.getJSONObject("bitmap").getInt("identityTag") != System.identityHashCode(detail.bitmap) ||
-                tile.getJSONObject("bitmap").getInt("generationId") != detail.bitmap.generationId) return null
-        } else if (detail != null || tile != null) return null
-        if (pose.zoom > 1f && detail == null && base.bitmap.width <= darkFitWidth) return null
-        val row = p.layoutManager?.findViewByPosition(page) ?: return null
-        if (row.isLayoutRequested) return null
+                tile.getJSONObject("bitmap").getInt("generationId") != detail.bitmap.generationId) return pending("required-detail-mismatch")
+        } else if (detail != null || tile != null) return pending("unexpected-detail")
+        if (pose.zoom > 1f && detail == null && base.bitmap.width <= darkFitWidth) return pending("zoom-refinement-unavailable")
+        val row = p.layoutManager?.findViewByPosition(page) ?: return pending("page-row-unavailable")
+        if (row.isLayoutRequested) return pending("page-row-layout-pending")
         val at = IntArray(2).also(row::getLocationInWindow)
-        val bounds = Rect().also { if (!row.getLocalVisibleRect(it)) return null }.apply { offset(at[0], at[1]) }
+        val bounds = Rect().also { if (!row.getLocalVisibleRect(it)) return pending("visible-bounds-unavailable") }.apply { offset(at[0], at[1]) }
+        observation?.put("bounds", bounds.toShortString())
         val rois = probes.map { probe ->
             val a = g.itemAt(probe.source.left, probe.source.top * g.fullHeight)
             val b = g.itemAt(probe.source.right, probe.source.bottom * g.fullHeight)
             Rect(floor(at[0] + a.x).toInt(), floor(at[1] + a.y).toInt(), ceil(at[0] + b.x).toInt(), ceil(at[1] + b.y).toInt())
-                .also { if (it.width() < 5 || it.height() < 5 || !bounds.contains(it)) return null }
+                .also { if (it.width() < 5 || it.height() < 5 || !bounds.contains(it)) {
+                    observation?.put("rejectedProbe", probe.name)?.put("rejectedRoi", it.toShortString())
+                    return pending("probe-outside-visible-bounds")
+                } }
         }
+        observation?.put("status", "ready")
         return Stamp(m.documentId, frame.getLong("publicationEpoch"), base.bitmap, base.bitmap.generationId,
             detail?.bitmap, detail?.bitmap?.generationId, detail?.region?.toString(), pose, bounds, rois, geometry,
             p.hasActiveSelection(m.documentId), if (pose.zoom == 1f) "fit" else if (detail != null) "drawn-detail" else "larger-base",
@@ -230,12 +272,21 @@ class ReaderOdpDarkWindowTest {
     private fun capture(scenario: ActivityScenario<MainActivity>, file: File, settings: ThemeSettings,
         pose: ViewportState, phase: String, checkPaint: Boolean = true) {
         report.put("phase", phase)
+        val diagnostics = JSONObject().put("phase", phase).put("helperReturned", false)
+        captureDiagnostic = diagnostics // Published only on failure; successful report schema is unchanged.
+        var probeStage = "preparation"
+        var probeSequence = 0
         fun ready(activity: MainActivity): Stamp? {
             val m = model(activity)
+            val observation = JSONObject().put("phase", phase).put("stage", probeStage)
+                .put("sequence", ++probeSequence).put("status", "entered")
+                .put("textPresentBeforeRequest", m.pageText[page] != null)
+            diagnostics.put("lastProbe", observation)
             // A font-session replacement or bounded-cache eviction can retire a prior observation.
             // Re-request through the ordinary model; never reuse text from a stale publication.
             m.requestPageText(page, m.documentId)
-            val publication = stamp(activity, file, settings, pose) ?: return null
+            observation.put("textPresentAfterRequest", m.pageText[page] != null)
+            val publication = stamp(activity, file, settings, pose, observation) ?: return null
             val current = publication.text
             assertEquals(expectedText, current.text)
             assertEquals("Theme/zoom must preserve measured source word geometry", reference.boxes, current.boxes)
@@ -250,9 +301,15 @@ class ReaderOdpDarkWindowTest {
             assertTrue("Committed-window regression requires hardware acceleration", root.isHardwareAccelerated)
             true
         }
+        probeStage = "pre-copy"
         val bitmap = copyOwnedCommittedWindow(scenario, root, phase, { value: Stamp ->
-            committed = value; Rect(value.bounds)
+            committed = value
+            // This callback follows the helper's strict pre-request equality check.
+            diagnostics.put("acceptedProbe", diagnostics.getJSONObject("lastProbe"))
+            probeStage = "post-copy"
+            Rect(value.bounds)
         }, SystemClock.uptimeMillis() + 10_000, OrdinaryMainActivityScope::verify, stamp = ::ready)
+        diagnostics.put("helperReturned", true)
         try {
             val output = File(directory, "$phase.png")
             check(output.createNewFile()); output.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }

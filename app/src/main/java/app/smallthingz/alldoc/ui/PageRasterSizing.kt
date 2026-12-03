@@ -1,5 +1,10 @@
 package app.smallthingz.alldoc.ui
 
+import app.smallthingz.alldoc.engine.PageBaseObservation
+import app.smallthingz.alldoc.engine.PageBaseObservation.Kind
+import app.smallthingz.alldoc.engine.PageBaseObservation.Reason
+import app.smallthingz.alldoc.engine.observePageBase
+
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -19,12 +24,27 @@ internal inline fun cappedPageFitMatches(widthLimit: Int?, zoom: Float, hasLabel
 
 internal inline fun needsPageRaster(bytes: Int, budget: Long, renderedWidth: Int, fitMatches: Boolean?,
     sameRaster: (Int) -> Boolean = { false },
-    targetWidth: () -> Int): Boolean {
-    if (bytes > budget) return true
-    if (fitMatches != null) return !fitMatches
-    if (bytes >= budget * .7) return false
+    observation: PageBaseObservation? = null, targetWidth: () -> Int): Boolean {
+    if (bytes > budget) {
+        observePageBase(observation) { it.add(Kind.REUSE, Reason.OVER_BUDGET, budget = budget, charged = bytes.toLong(), result = true) }
+        return true
+    }
+    if (fitMatches != null) {
+        observePageBase(observation) { it.add(Kind.REUSE, if (fitMatches) Reason.FIT_MATCH else Reason.FIT_MISMATCH, result = !fitMatches) }
+        return !fitMatches
+    }
+    if (bytes >= budget * .7) {
+        observePageBase(observation) { it.add(Kind.REUSE, Reason.BUDGET_SUFFICIENT, budget = budget, charged = bytes.toLong(), result = false) }
+        return false
+    }
     val target = targetWidth()
-    return renderedWidth < target * .8 && !sameRaster(target)
+    if (renderedWidth >= target * .8) {
+        observePageBase(observation) { it.add(Kind.REUSE, Reason.WIDTH_SUFFICIENT, result = false, width = target) }
+        return false
+    }
+    val same = sameRaster(target)
+    observePageBase(observation) { it.add(Kind.REUSE, if (same) Reason.SAME_RASTER else Reason.WIDTH_UPGRADE, result = !same, width = target) }
+    return !same
 }
 
 /** Layout geometry comes from the document, independently of raster pixel rounding. */

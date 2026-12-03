@@ -3342,4 +3342,137 @@ class ReaderAllocationTest {
         override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences(root.name + "-" + name, mode)
         fun clear() { super.deleteSharedPreferences(root.name + "-reader"); root.deleteRecursively() }
     }
+
+    @Test fun observedBaseRemovalAndReadmissionMatchUnobservedModelRequests() {
+        // Both variants exercise the model; only the opted-in variant qualifies event evidence.
+        val enabled = app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING
+        data class Outcome(val calls: List<Int>, val widths: List<Int>, val order: List<Int>)
+        fun exercise(observed: Boolean): Outcome {
+            val closes = AtomicInteger()
+            lateinit var outcome: Outcome
+            Fixture(closes, pages = 3).use { fixture ->
+                fixture.session.renderSize = 720 to 1080
+                main {
+                    fixture.reader.setAppearance(ThemeSettings(ReadingMode.ORIGINAL))
+                    fixture.reader.requestVisiblePages(0..1); fixture.reader.setRenderWidth(720)
+                }
+                val task = ReaderModel::class.java.getDeclaredField("rendering").apply { isAccessible = true }.get(fixture.reader)
+                val job = task.javaClass.getDeclaredField("job").apply { isAccessible = true }
+                fun settle() = fixture.await { it.pageImages.keys == setOf(0, 1, 2) && (job.get(task) as? Job)?.isActive != true }
+                settle()
+                var probe: app.smallthingz.alldoc.engine.PageBaseObservation? = null
+                lateinit var old: Bitmap
+                main {
+                    if (observed) {
+                        probe = fixture.reader.beginPageBaseObservation(2)
+                        assertEquals("Attachment obeys the actual build variant", enabled, probe != null)
+                    }
+                    old = fixture.reader.pageImages.getValue(2).bitmap
+                    fixture.reader.setAppVisible(false)
+                    assertEquals(setOf(0, 1), fixture.reader.pageImages.keys)
+                    fixture.reader.setAppVisible(true)
+                }
+                settle()
+                main {
+                    assertNotSame(old, fixture.reader.pageImages.getValue(2).bitmap)
+                    assertFalse(old.isRecycled)
+                    outcome = Outcome(fixture.session.pages.toList(), fixture.session.widths.toList(), fixture.reader.pageImages.keys.toList())
+                    probe?.let { recorder ->
+                        val snap = recorder.snapshot(); assertTrue(snap.complete)
+                        val removal = snap.events.first { it.kind == app.smallthingz.alldoc.engine.PageBaseObservation.Kind.MAP_WRITE && it.before != null && it.after == null }
+                        val request = snap.events.first { it.kind == app.smallthingz.alldoc.engine.PageBaseObservation.Kind.REQUEST }
+                        val publish = snap.events.first { it.kind == app.smallthingz.alldoc.engine.PageBaseObservation.Kind.MAP_WRITE && it.before == null && it.after != null }
+                        assertTrue(removal.sequence < request.sequence && request.sequence < publish.sequence)
+                        assertEquals(app.smallthingz.alldoc.engine.PageBaseObservation.Reason.ADMITTED_ABSENT, request.reason)
+                        assertNull(request.before); assertEquals(listOf(0, 1, 2), request.wanted)
+                        assertTrue(removal.before!!.bitmap != publish.after!!.bitmap)
+                        assertTrue(snap.events.any { it.kind == app.smallthingz.alldoc.engine.PageBaseObservation.Kind.RETENTION && it.reason == app.smallthingz.alldoc.engine.PageBaseObservation.Reason.SELECTED })
+                        recorder.close()
+                    }
+                }
+            }
+            assertEquals(1, closes.get());return outcome
+        }
+        val off = exercise(false);val on = exercise(true)
+        assertEquals(listOf(0, 1, 2, 2), on.calls);assertEquals(off, on)
+    }
+
+    @Test fun observedContextRebuildIsRetainedBaseDemandNotAbsentBaseDemand() {
+        val enabled = app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING
+        Fixture(AtomicInteger(), pages = 3).use { fixture ->
+            fixture.session.trackThemeContexts = true
+            var probe: app.smallthingz.alldoc.engine.PageBaseObservation? = null
+            main {
+                fixture.reader.setAppearance(ThemeSettings(ReadingMode.ADAPTIVE))
+                fixture.reader.requestVisiblePages(0..2);fixture.reader.setRenderWidth(720)
+                probe = fixture.reader.beginPageBaseObservation(2)
+                assertEquals("Attachment obeys the actual build variant", enabled, probe != null)
+            }
+            fixture.await { it.pageImages.keys.containsAll(listOf(0, 1, 2)) }
+            main {
+                assertTrue(fixture.reader.pageImages.getValue(2).missingThemeContext)
+                probe?.let { recorder -> assertTrue(recorder.snapshot().events.any {
+                    it.reason == app.smallthingz.alldoc.engine.PageBaseObservation.Reason.CONTEXT_NOT_PRIORITIZED }) }
+                val region = PageRegion(.1f, .1f, .6f, .6f, 128, 128)
+                fixture.reader.requestVisibleRegions(mapOf(2 to region))
+            }
+            fixture.await { it.pageDetails.containsKey(2) && detailJob(it)?.isActive != true }
+            main {
+                assertFalse(fixture.reader.pageImages.getValue(2).missingThemeContext)
+                assertEquals(listOf(0, 1, 2, 2), fixture.session.pages.toList())
+                probe?.let { recorder ->
+                    val snapshot = recorder.snapshot();assertTrue(snapshot.complete)
+                    val missing = snapshot.events.first { it.reason == app.smallthingz.alldoc.engine.PageBaseObservation.Reason.MISSING_CONTEXT }
+                    val request = snapshot.events.first { it.kind == app.smallthingz.alldoc.engine.PageBaseObservation.Kind.REQUEST && it.sequence > missing.sequence }
+                    assertEquals(app.smallthingz.alldoc.engine.PageBaseObservation.Reason.ADMITTED_RETAINED, request.reason)
+                    assertNotNull(request.before)
+                    recorder.close()
+                }
+            }
+        }
+    }
+
+
+    @Test fun cancelledLoadingInvalidatesBaseObservationWithoutAnotherLookup() {
+        val enabled = app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING
+        for (transition in listOf("cancel", "width")) {
+            Fixture(AtomicInteger()).use { fixture ->
+                main {
+                    val reader = fixture.reader
+                    reader.openPreparedDocument(null) { _, _ -> kotlinx.coroutines.awaitCancellation() }
+                    assertTrue(reader.loading)
+                    val epoch = reader.documentId
+                    val probe = reader.beginPageBaseObservation(0)
+                    assertEquals(enabled, probe != null)
+                    val before = probe?.snapshot()
+                    before?.let { assertTrue(it.complete); assertTrue(it.events.isEmpty()) }
+                    reader.cancelLoading(epoch - 1)
+                    assertTrue(reader.loading); assertEquals(epoch, reader.documentId)
+                    probe?.let { assertTrue(it.snapshot().complete) }
+                    // Same main-thread turn, before posted work; snapshot itself never calls matching().
+                    if (transition == "cancel") {
+                        reader.cancelLoading(epoch)
+                        assertEquals(epoch + 1, reader.documentId)
+                        assertFalse(reader.loading)
+                    } else {
+                        reader.setRenderWidth(720)
+                        assertEquals(epoch, reader.documentId)
+                        assertTrue(reader.loading)
+                    }
+                    probe?.let { recorder ->
+                        val after = recorder.snapshot()
+                        assertTrue("The transition itself retires observation scope", after.scopeChanged)
+                        assertFalse(after.complete)
+                        assertEquals(before!!.events, after.events)
+                        assertEquals(before.document, after.document)
+                        assertEquals(before.generation, after.generation)
+                        recorder.close()
+                    }
+                    if (reader.loading) reader.cancelLoading(reader.documentId)
+                    assertFalse(reader.loading)
+                }
+            }
+        }
+    }
+
 }

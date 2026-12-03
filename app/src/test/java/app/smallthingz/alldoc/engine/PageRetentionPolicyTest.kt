@@ -141,4 +141,58 @@ class PageRetentionPolicyTest {
         assertEquals(mapOf(2 to Long.MAX_VALUE), retainPageImages(wanted, candidates, 2, 3) { it })
         assertEquals(emptyMap<Int, Long>(), retainPageImages(wanted, candidates, 2, 0) { it })
     }
+
+    @Test fun observedCapacityAndHistoryReasonsPreservePreparationOrderAndMap() {
+        val enabled = app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING
+        val candidates = linkedMapOf(0 to 6L, 1 to 5L, 9 to 2L)
+        val calls = mutableListOf<Int>()
+        fun select(probe: PageBaseObservation?) = retainRecentPageImages(listOf(0, 1), listOf(0),
+            candidates, listOf(9), 8L, retainedBytes = { it }, observation = probe,
+            prepare = { index, value -> calls += index; value })
+        val off = select(null); val offCalls = calls.toList(); calls.clear()
+        val probe = PageBaseObservation(7, 3, 1)
+        val on = select(probe)
+        assertEquals(listOf(0, 9), on.keys.toList()); assertEquals(off, on)
+        assertEquals(listOf(0, 1, 9), offCalls); assertEquals(offCalls, calls)
+        if (enabled) {
+            val decision = probe.snapshot().events.first()
+            assertEquals(PageBaseObservation.Reason.CAPACITY, decision.reason)
+            assertEquals(5L, decision.charged); assertEquals(2L, decision.remaining)
+            assertEquals(listOf(0), decision.order)
+            val end = probe.snapshot().events.last()
+            assertEquals(listOf(0, 1), end.wanted); assertEquals(listOf(9), end.history)
+            assertEquals(listOf(0, 9), end.order); assertEquals(false, end.result)
+        } else assertTrue(probe.snapshot().events.isEmpty())
+        val history = PageBaseObservation(7, 3, 15)
+        val large = (0..15).associateWith { 1L }
+        val kept = retainRecentPageImages(listOf(0), listOf(0), large, (1..15).toList(),
+            100L, retainedBytes = { it }, observation = history)
+        assertEquals((0..12).toList(), kept.keys.toList())
+        if (enabled) assertEquals(PageBaseObservation.Reason.HISTORY_LIMIT, history.snapshot().events.single().reason)
+        else assertTrue(history.snapshot().events.isEmpty())
+        val oversized = PageBaseObservation(7, 3, 0)
+        assertEquals(mapOf(0 to 6L), retainRecentPageImages(listOf(0), listOf(0), mapOf(0 to 6L),
+            emptyList(), 2L, retainedBytes = { it }, observation = oversized))
+        if (enabled) assertEquals(PageBaseObservation.Reason.FIRST_OVER_BUDGET, oversized.snapshot().events.first().reason)
+    }
+
+    @Test fun boundedObservationDoesNotRetainStrongIdentitiesOrClaimChangedScopeComplete() {
+        val probe = PageBaseObservation(7, 3, 1, capacity = 2)
+        val image = Any(); val first = Any(); val second = Any()
+        val a = requireNotNull(probe.capture { probe.base(first, image, null, 8, 0) })
+        val b = requireNotNull(probe.capture { probe.base(second, image, null, 8, 0) })
+        assertTrue(a.wrapper != b.wrapper); assertEquals(a.bitmap, b.bitmap)
+        probe.capture { probe.add(PageBaseObservation.Kind.MAP_WRITE, PageBaseObservation.Reason.MAP_REPLACEMENT, before = a, after = b) }
+        probe.capture { probe.add(PageBaseObservation.Kind.REUSE, PageBaseObservation.Reason.WIDTH_SUFFICIENT) }
+        probe.capture { probe.add(PageBaseObservation.Kind.REUSE, PageBaseObservation.Reason.WIDTH_SUFFICIENT) }
+        assertEquals(2, probe.snapshot().events.size); assertTrue(probe.snapshot().overflow)
+        assertTrue(!probe.snapshot().complete)
+        val changed = PageBaseObservation(7, 3, 1)
+        assertEquals(null, changed.matching(7, 4)); assertTrue(changed.snapshot().scopeChanged)
+        val failed = PageBaseObservation(7, 3, 1)
+        assertEquals(null, failed.capture<Int> { throw IllegalStateException("injected observer failure") })
+        assertTrue(failed.snapshot().failed); assertTrue(!failed.snapshot().complete)
+        assertEquals(null, failed.matching(7, 3))
+    }
+
 }

@@ -75,4 +75,31 @@ class SavedImageRasterTest {
             if (size.width != size.height) assertFalse(proof.matches(bitmap, size.height, size.width, 4096))
         }
     }
+
+    @Test fun observationPreservesReuseShortCircuitAndCallbackCounts() {
+        val enabled = app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING
+        data class Case(val bytes: Int, val budget: Long, val width: Int, val fit: Boolean?,
+            val same: Boolean, val result: Boolean, val targets: Int, val matches: Int,
+            val reason: PageBaseObservation.Reason)
+        val cases = listOf(
+            Case(11, 10, 1, null, false, true, 0, 0, PageBaseObservation.Reason.OVER_BUDGET),
+            Case(1, 10, 1, true, false, false, 0, 0, PageBaseObservation.Reason.FIT_MATCH),
+            Case(1, 10, 1, false, false, true, 0, 0, PageBaseObservation.Reason.FIT_MISMATCH),
+            Case(7, 10, 1, null, false, false, 0, 0, PageBaseObservation.Reason.BUDGET_SUFFICIENT),
+            Case(1, 10, 100, null, false, false, 1, 0, PageBaseObservation.Reason.WIDTH_SUFFICIENT),
+            Case(1, 10, 1, null, true, false, 1, 1, PageBaseObservation.Reason.SAME_RASTER),
+            Case(1, 10, 1, null, false, true, 1, 1, PageBaseObservation.Reason.WIDTH_UPGRADE))
+        for (case in cases) for (observed in listOf(false, true)) {
+            val probe = if (observed) PageBaseObservation(7, 3, 1) else null
+            var targets = 0; var matches = 0
+            val result = needsPageRaster(case.bytes, case.budget, case.width, case.fit,
+                sameRaster = { matches++; case.same }, observation = probe) { targets++; 100 }
+            assertEquals(case.result, result); assertEquals(case.targets, targets); assertEquals(case.matches, matches)
+            if (probe != null) {
+                if (enabled) assertEquals(case.reason, probe.snapshot().events.single().reason)
+                else assertTrue(probe.snapshot().events.isEmpty())
+            }
+        }
+    }
+
 }

@@ -32,6 +32,10 @@ import app.smallthingz.alldoc.state.SheetPosition
 import kotlinx.coroutines.CompletableDeferred
 import app.smallthingz.alldoc.engine.DocumentSession
 import app.smallthingz.alldoc.engine.WorksheetRequestTiming
+import app.smallthingz.alldoc.engine.PageBaseObservation
+import app.smallthingz.alldoc.engine.PageBaseObservation.Kind as BaseKind
+import app.smallthingz.alldoc.engine.PageBaseObservation.Reason as BaseReason
+import app.smallthingz.alldoc.engine.observePageBase
 import app.smallthingz.alldoc.engine.WorksheetRequestTiming.Stage as WorksheetStage
 import app.smallthingz.alldoc.engine.WorksheetRequestTiming.Outcome as WorksheetOutcome
 import app.smallthingz.alldoc.engine.ReaderTiming
@@ -276,6 +280,37 @@ class ReaderModel internal constructor(application: Application, private val sup
         private set
     // Installed only by the owned timing fixture; never shared between readers.
     internal var worksheetRequestTiming: WorksheetRequestTiming? = null
+    private var pageBaseObservation: PageBaseObservation? = null
+    internal fun beginPageBaseObservation(index: Int, capacity: Int = 128): PageBaseObservation? {
+        if (!app.smallthingz.alldoc.BuildConfig.DEBUG || !app.smallthingz.alldoc.BuildConfig.READER_TIMING) return null
+        pageBaseObservation?.close()
+        return PageBaseObservation(documentId, renderGeneration, index, capacity).also { pageBaseObservation = it }
+    }
+    private inline fun baseObservation(index: Int = -1): PageBaseObservation? =
+        if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+            pageBaseObservation?.let { it.matching(documentId, renderGeneration, if (index < 0) it.page else index) } else null
+    private fun observedBase(probe: PageBaseObservation, image: ReaderPageImage?): PageBaseObservation.Base? =
+        probe.base(image, image?.bitmap, image?.themeContext, image?.retainedBytes ?: 0L,
+            image?.themeContext?.byteCount ?: 0L)
+    private inline fun writeObservedBaseMap(next: Map<Int, ReaderPageImage>, reason: BaseReason) {
+        val probe = baseObservation()
+        val before = if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+            probe?.capture {
+                check(!probe.writeInProgress)
+                probe.writeInProgress = true
+                observedBase(probe, pageImages[probe.page])
+            } else null
+        pageImages = next
+        observePageBase(probe) { active ->
+            if (active.matching(documentId, renderGeneration) != null)
+                active.add(BaseKind.MAP_WRITE, reason, before = before,
+                    after = observedBase(active, pageImages[active.page]),
+                    charged = chargedPageBytes(pageImages), order = pageImages.keys.toList(),
+                    result = pageImages === next)
+            active.writeInProgress = false
+        }
+    }
+
     var sheetFrame by mutableStateOf<SheetFrame?>(null)
         private set
     private var liveSheetPosition = SheetPosition()
@@ -1490,6 +1525,8 @@ class ReaderModel internal constructor(application: Application, private val sup
         setRecentPreviewsVisible(emptyList(), emptyList())
         flushDocumentState()
         openingCancelled = false
+        if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+            pageBaseObservation?.invalidateScope()
         documentId++
         documentFontInteractions.clear()
         documentFontFallbackNotice = null
@@ -1970,6 +2007,8 @@ class ReaderModel internal constructor(application: Application, private val sup
         openingCancelled = true
         passwordRetry = null
         passwordChallenge = null
+        if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+            pageBaseObservation?.invalidateScope()
         documentId++
         documentFontInteractions.clear()
         documentFontFallbackNotice = null
@@ -2597,6 +2636,8 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     private fun refinePages() {
         // Size and zoom changes keep the published page while background detail is replaced.
+        if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+            pageBaseObservation?.invalidateScope()
         renderGeneration++
         rendering.cancel()
         attemptedPages.clear()
@@ -2746,6 +2787,8 @@ class ReaderModel internal constructor(application: Application, private val sup
         attemptedDetails.clear()
         failedDetails = emptyMap()
         pageDetails = emptyMap()
+        if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+            pageBaseObservation?.invalidateScope()
         renderGeneration++
         appearanceDiagramFrame = appearanceFrame
         rendering.cancel()
@@ -3241,7 +3284,9 @@ class ReaderModel internal constructor(application: Application, private val sup
                             if (base.pdfSource != null && result == null) {
                                 // The bounded PDF cache released this source. Keep the visible bitmap
                                 // while the normal base pass reacquires it for the requested detail.
-                                pageImages = pageImages + (index to base.copy(pdfSource = null))
+                                if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+                                    writeObservedBaseMap(pageImages + (index to base.copy(pdfSource = null)), BaseReason.CONTEXT_CLEAR)
+                                else pageImages = pageImages + (index to base.copy(pdfSource = null))
                                 pageDetails = pageDetails - index
                                 attemptedPages.remove(index)
                                 attemptedDetails.remove(index)
@@ -3310,7 +3355,9 @@ class ReaderModel internal constructor(application: Application, private val sup
         if (index in failedBasePages && retained?.pdfAuthoredSource != null) {
             // Authorize one explicit recovery, never an automatic zoom/viewport retry.
             // The positive->fallback guard remains independent, including during Retry.
-            pageImages = pageImages + (index to retained.copy(pdfAuthoredRetry = true))
+            if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+                writeObservedBaseMap(pageImages + (index to retained.copy(pdfAuthoredRetry = true)), BaseReason.RETRY_SET)
+            else pageImages = pageImages + (index to retained.copy(pdfAuthoredRetry = true))
         }
         slideRecovery.remove(index)
         failedBasePages = failedBasePages - index
@@ -3345,6 +3392,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         candidates: Map<Int, ReaderPageImage>,
         order: List<Int> = pageOrder(),
     ): Map<Int, ReaderPageImage> {
+        val observation = baseObservation()
         val visible = order.filter { it == page || it in visiblePages }
         val detailPages = visible.filter { it in detailRequests }
         val contextPages = (detailPages + order).distinct().take(2)
@@ -3358,16 +3406,31 @@ class ReaderModel internal constructor(application: Application, private val sup
             val available = if (required) contextBudget else contextBudget - prefetchBytes
             // The helper can retain the first image over budget. Keep its requested context
             // with it when this would only displace speculative pages.
-            if (context.byteCount <= available || required && index == page && visibleBases.size == 1) {
+            val fits = context.byteCount <= available
+            val keep = fits || required && index == page && visibleBases.size == 1
+            observePageBase(observation) { probe -> if (index == probe.page)
+                probe.add(BaseKind.CONTEXT, if (!keep) BaseReason.CONTEXT_CAPACITY else if (fits)
+                    BaseReason.CONTEXT_FITS else BaseReason.REQUIRED_CURRENT_CONTEXT,
+                    charged = context.byteCount, remaining = available, result = keep,
+                    wanted = order, history = pageImageRecency)
+            }
+            if (keep) {
                 retainedContexts.add(index)
                 contextBudget -= context.byteCount
             }
         }
         return retainCachedPages(order, visible, candidates, pageImageRecency, pageCacheBudget,
             retainedBytes = { it.retainedBytes + (it.themeContext?.byteCount ?: 0L) },
+            observation = observation,
             prepare = { index, candidate ->
                 if (candidate.themeContext == null || index in retainedContexts) candidate
-                else candidate.copy(themeContext = null)
+                else {
+                    observePageBase(observation) { probe -> if (index == probe.page && index !in contextPages)
+                        probe.add(BaseKind.CONTEXT, BaseReason.CONTEXT_NOT_PRIORITIZED,
+                            charged = candidate.themeContext?.byteCount ?: 0L, wanted = order)
+                    }
+                    candidate.copy(themeContext = null)
+                }
             })
     }
 
@@ -3377,7 +3440,14 @@ class ReaderModel internal constructor(application: Application, private val sup
         val previous = pageRetentionDecision
         if (previous != null && previous.images.get() === images && previous.recency === recency &&
             previous.document == documentId && previous.page == page && previous.visible == visiblePages &&
-            previous.order == order && previous.details === detailRequests) return
+            previous.order == order && previous.details === detailRequests) {
+            observePageBase(baseObservation()) { probe ->
+                val base = observedBase(probe, images[probe.page])
+                probe.add(BaseKind.MEMO, BaseReason.MEMO_FIXED_POINT, before = base, after = base,
+                    wanted = order, history = recency, charged = chargedPageBytes(images))
+            }
+            return
+        }
         pageRetentionDecision = null
         val retained = retainPageImages(images, order)
         // Memoize only a fixed point, before any notifying publication. A changed result
@@ -3386,6 +3456,11 @@ class ReaderModel internal constructor(application: Application, private val sup
         if (retained == images && retained.keys.toList() == recency) {
             pageRetentionDecision = PageRetentionDecision(WeakReference(images), recency,
                 documentId, page, visiblePages, order, detailRequests)
+            observePageBase(baseObservation()) { probe ->
+                val base = observedBase(probe, images[probe.page])
+                probe.add(BaseKind.MEMO, BaseReason.FIXED_POINT, before = base, after = base,
+                    wanted = order, history = recency, charged = chargedPageBytes(images))
+            }
         } else {
             publishPageImages(retained)
         }
@@ -3409,7 +3484,9 @@ class ReaderModel internal constructor(application: Application, private val sup
             val next = retained[index]?.wordBase?.takeIf { it.full.stamp.format == OfficeReaderFormat.PPTX }
             old !== next
         }
-        pageImages = retained
+        if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+            writeObservedBaseMap(retained, BaseReason.MAP_REPLACEMENT)
+        else pageImages = retained
         if (changed.isNotEmpty()) {
             slideGeometryRevisions = slideGeometryRevisions + changed.associateWith { slideGeometryRevision(it) + 1 }
             pageText = pageText - changed
@@ -3505,7 +3582,10 @@ class ReaderModel internal constructor(application: Application, private val sup
 
     private fun nextPage(order: List<Int>, budget: Long): Int? {
         order.firstOrNull { (it == page || it in visiblePages) && missingVisiblePage(it) && it !in attemptedPages }
-            ?.let { return it }
+            ?.let { index ->
+                observePageBase(baseObservation(index)) { it.add(BaseKind.REUSE, BaseReason.ABSENT_BASE, result = true) }
+                return index
+            }
         val pending = order.firstOrNull { it !in attemptedPages && needsPage(it, budget) } ?: return null
         if (pending == page || pending in visiblePages || pending in pageImages || viewport.zoom != 1f ||
             current?.session?.pdfReaderDisplay == null) return pending
@@ -3515,8 +3595,13 @@ class ReaderModel internal constructor(application: Application, private val sup
         order.firstOrNull { index ->
             index != page && index !in visiblePages && index !in attemptedPages && index !in failedBasePages &&
                 pageImages[index]?.let { it.bitmap.allocationByteCount > budget } == true
-        }?.let { return it }
+        }?.let { index ->
+            observePageBase(baseObservation(index)) { it.add(BaseKind.REUSE, BaseReason.FORCED_BUDGET_DOWNGRADE,
+                budget = budget, charged = pageImages[index]?.bitmap?.allocationByteCount?.toLong(), result = true) }
+            return index
+        }
         if (!repeatsRejectedPdfPrefetch(pending, order, budget)) return pending
+        observePageBase(baseObservation(pending)) { it.add(BaseKind.REUSE, BaseReason.REJECTED_PREFETCH_FIXED_POINT, result = false) }
         return order.firstOrNull { it != pending && it !in attemptedPages && needsPage(it, budget) }
     }
 
@@ -3533,9 +3618,20 @@ class ReaderModel internal constructor(application: Application, private val sup
             crop?.width() ?: 1f, crop?.height() ?: 1f)
 
     private fun needsPage(index: Int, budget: Long): Boolean {
-        if (index in failedBasePages) return false
-        val image = pageImages[index] ?: return true
-        if (image.missingThemeContext && index in detailRequests) return true
+        val observation = baseObservation(index)
+        if (index in failedBasePages) {
+            observePageBase(observation) { it.add(BaseKind.REUSE, BaseReason.FAILED_BASE, result = false) }
+            return false
+        }
+        val image = pageImages[index]
+        if (image == null) {
+            observePageBase(observation) { it.add(BaseKind.REUSE, BaseReason.ABSENT_BASE, result = true) }
+            return true
+        }
+        if (image.missingThemeContext && index in detailRequests) {
+            observePageBase(observation) { it.add(BaseKind.REUSE, BaseReason.MISSING_CONTEXT, result = true) }
+            return true
+        }
         val fitMatches = if (viewport.zoom == 1f && (current?.session as? DocumentFontPageRenderingSession)?.wordFitRenderer != null)
             image.wordFit?.matches(renderWidth, viewport.rotation % 2 != 0, budget) == true
         else cappedPageFitMatches(current?.session?.fittedPageRasterWidthLimit, viewport.zoom,
@@ -3547,16 +3643,18 @@ class ReaderModel internal constructor(application: Application, private val sup
             sameRaster = { width ->
                 !hideMargins && image.crop == null && image.renderedLabels == null &&
                     current?.session?.matchesCachedPageRaster(index, image.bitmap, width) == true
-            }) {
+            }, observation = observation) {
             renderWidth(image.bitmap.height.toFloat() / image.bitmap.width, budget, crop = image.crop)
         }
         if (!needsRaster || bytes > budget || fitMatches != null || !image.unscaledAuthoredPdf ||
             hideMargins || effectiveSettings.mode != ReadingMode.ORIGINAL)
             return needsRaster
         // Larger nominal widths can resolve to the same PDF allocation and transform.
-        return current?.session?.pdfReaderDisplay?.matchesCachedAuthoredRaster(index, image.bitmap) { aspect ->
+        val upgrade = current?.session?.pdfReaderDisplay?.matchesCachedAuthoredRaster(index, image.bitmap) { aspect ->
             renderWidth(aspect, budget)
         } != true
+        observePageBase(observation) { it.add(BaseKind.REUSE, if (upgrade) BaseReason.PDF_UPGRADE else BaseReason.PDF_EQUIVALENT, result = upgrade) }
+        return upgrade
     }
 
     private fun syncPage() {
@@ -3712,6 +3810,13 @@ class ReaderModel internal constructor(application: Application, private val sup
                     capacityRejectedBases.remove(index)
                     attemptedPages.add(index)
                     renderWork = RenderWork(index, signal)
+                    observePageBase(baseObservation(index)) { probe ->
+                        probe.add(BaseKind.REQUEST, if (pageImages[index] == null) BaseReason.ADMITTED_ABSENT else BaseReason.ADMITTED_RETAINED,
+                            before = observedBase(probe, pageImages[index]), budget = budget,
+                            wanted = wanted, history = pageImageRecency,
+                            pose = listOf(pose.zoom.toRawBits(), pose.rotation, cropMargins.compareTo(false),
+                                appearance.mode.ordinal, baseWidth), triggerPage = index)
+                    }
                     var result: Bitmap? = null
                     var themeContext: RegionThemeContext? = null
                     var renderWarnings: List<String> = emptyList()
@@ -3722,7 +3827,9 @@ class ReaderModel internal constructor(application: Application, private val sup
                     val recoverAuthoredPdf = previousImage?.pdfAuthoredRetry == true
                     if (recoverAuthoredPdf && previousImage != null) {
                         // Consume before dispatch; failed/cancelled work cannot grant a later zoom.
-                        pageImages = pageImages + (index to previousImage.copy(pdfAuthoredRetry = false))
+                        if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+                            writeObservedBaseMap(pageImages + (index to previousImage.copy(pdfAuthoredRetry = false)), BaseReason.RETRY_CONSUMED)
+                        else pageImages = pageImages + (index to previousImage.copy(pdfAuthoredRetry = false))
                     }
                     var crop = if (cropMargins) previousImage?.crop else null
                     val discoverCrop = cropMargins && previousImage == null
@@ -3921,10 +4028,41 @@ class ReaderModel internal constructor(application: Application, private val sup
                                 neighbor != index && neighbor != page && neighbor !in visiblePages &&
                                     neighbor !in retained && pageImages[neighbor]?.bitmap?.isRecycled == false
                             }
-                            if (index !in retained || recentOutsideOrder != null && recentOutsideOrder !in retained ||
-                                losesCachedNeighbor || previousImage != null && pageImages.keys.any {
+                            var observedRejection: BaseReason? = null
+                            val rejected = when {
+                                index !in retained -> {
+                                    if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+                                        observedRejection = BaseReason.CANDIDATE_REJECTED
+                                    true
+                                }
+                                recentOutsideOrder != null && recentOutsideOrder !in retained -> {
+                                    if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+                                        observedRejection = BaseReason.HISTORY_PROTECTED
+                                    true
+                                }
+                                losesCachedNeighbor -> {
+                                    if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+                                        observedRejection = BaseReason.NEIGHBOR_PROTECTED
+                                    true
+                                }
+                                previousImage != null && pageImages.keys.any {
                                     (it == page || it in visiblePages) && it !in retained
-                                }) {
+                                } -> {
+                                    if (app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING)
+                                        observedRejection = BaseReason.VISIBLE_PROTECTED
+                                    true
+                                }
+                                else -> false
+                            }
+                            if (rejected) {
+                                observePageBase(baseObservation()) { probe ->
+                                    probe.add(BaseKind.PUBLICATION_REJECTED, checkNotNull(observedRejection),
+                                        before = observedBase(probe, pageImages[probe.page]),
+                                        after = observedBase(probe, retained[probe.page]),
+                                        budget = pageCacheBudget, charged = chargedPageBytes(retained),
+                                        wanted = publicationOrder, history = pageImageRecency,
+                                        result = false, triggerPage = index)
+                                }
                                 // Both PdfSession authored paths share the sizing contract. For
                                 // themed output, only an applied immutable derivative can seed it.
                                 val exactPdf = when {

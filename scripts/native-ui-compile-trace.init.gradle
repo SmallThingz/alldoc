@@ -1,0 +1,55 @@
+import groovy.json.JsonOutput
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+
+// Opt in by loading this init script before the phase-specific graph init.
+gradle.projectsEvaluated {
+    if (gradle.parent != null || gradle.rootProject.name != 'AllDoc' ||
+        !gradle.ext.has('alldocNativeUiBaseCommit')) return
+
+    def projectDir = gradle.rootProject.projectDir
+    def task = gradle.rootProject.project(':native-ui').tasks.named('compileDebugKotlin').get()
+    task.incremental = false
+    task.doFirst { compileTask ->
+        // The launcher supplies the phase directory. Read it only when collecting evidence.
+        def phaseValue = System.getenv('ALLDOC_NATIVE_UI_TRACE_DIR')
+        if (!phaseValue) {
+            throw new GradleException('ALLDOC_NATIVE_UI_TRACE_DIR is required for the native-ui compile trace.')
+        }
+        def phaseDir = Path.of(phaseValue)
+        def qualificationRoot = projectDir.toPath().toRealPath().resolve('.work/qualification')
+        if (!phaseDir.isAbsolute() || phaseDir.parent != qualificationRoot ||
+            !Files.isDirectory(phaseDir) || phaseDir.toRealPath() != phaseDir) {
+            throw new GradleException('The native-ui compile trace requires an existing real phase directory directly under .work/qualification.')
+        }
+
+        def args = compileTask.createCompilerArgs()
+        compileTask.setupCompilerArgs(args, false, false)
+        def libraries = compileTask.libraries.toList()
+        def options = compileTask.compilerOptions
+        // Kotlin 2.4.21's dependencyClasspath contributor iterates these
+        // libraries in order and drops nonexistent paths.
+        def result = [
+            task: compileTask.path,
+            incremental: compileTask.incremental,
+            kotlinSources: compileTask.sources.asFileTree.files.collect { it.absolutePath },
+            javaSources: compileTask.javaSources.files.collect { it.absolutePath },
+            orderedTaskLibraries: libraries.collect { it.absolutePath },
+            orderedCompilerDependencies: libraries.findAll { it.exists() }.collect { it.absolutePath },
+            nullableLegacyClasspath: args.classpath,
+            destinationDirectory: compileTask.destinationDirectory.get().asFile.absolutePath,
+            compilerOptions: [
+                languageVersion: options.languageVersion.orNull?.version,
+                apiVersion: options.apiVersion.orNull?.version,
+                jvmTarget: options.jvmTarget.orNull?.target,
+            ],
+            compilerExecutionStrategy: compileTask.compilerExecutionStrategy.orNull?.propertyValue,
+            useDaemonFallbackStrategy: compileTask.useDaemonFallbackStrategy.orNull,
+        ]
+        def trace = phaseDir.resolve('KOTLIN-INPUTS.json')
+        Files.writeString(trace, JsonOutput.prettyPrint(JsonOutput.toJson(result)) + '\n',
+            StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+        compileTask.logger.lifecycle('Recorded fresh Kotlin task inputs at ' + trace)
+    }
+}

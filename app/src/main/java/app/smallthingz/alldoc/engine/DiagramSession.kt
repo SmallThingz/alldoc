@@ -98,9 +98,10 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
         if (!info.supportsRenderedLabels) return null
         val paper = DiagramReaderPaper.from(appearance)
         val cohort = DiagramReaderCohort.resolve(sourceText, engine, DiagramSelectionMode.NONE, paper)
-        // A declined selected plan is already the initial fit's whole Original result.
-        // Reuse its SVG and geometry; do not turn a paint decline into unavailable Copy.
-        val request = if (cohort.paper != null) graphic(signal, appearance).retain()
+        val fitted = if (cohort.paper != null) graphic(signal, appearance) else null
+        // Declined automatic DOT paint uses the ordinary fit. Explicit Copy still requests
+        // its selected SVG and geometry, just as it does in Original appearance.
+        val request = if (fitted != null && (engine != "dot" || fitted.appliedReaderPaper != null)) fitted.retain()
             else requireNotNull(nativeDiagrams).render(sourceText, engine, signal, DiagramSelectionMode.SELECTION)
         var output: RenderedLabelPage? = null
         try {
@@ -175,7 +176,7 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
         val paper = if (renderDiagram == null) DiagramReaderPaper.from(appearance) else null
         cached?.takeIf { cachedPaper == paper }?.let { return it }
         val rendered = renderDiagram?.invoke(appContext, sourceText, engine, signal)
-            ?: requireNotNull(nativeDiagrams).render(sourceText, engine, signal, readerPaper = paper)
+            ?: automaticGraphic(signal, paper)
         try {
             ready(signal)
             if (!rendered.width.isFinite() || !rendered.height.isFinite() || rendered.width <= 0 || rendered.height <= 0)
@@ -189,6 +190,17 @@ internal class DiagramSession(context: Context, name: String, mime: String, docu
             try { rendered.close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
             throw failure
         }
+    }
+    private fun automaticGraphic(signal: CancellationSignal, paper: DiagramReaderPaper?): DiagramGraphic {
+        val native = requireNotNull(nativeDiagrams)
+        val rendered = native.render(sourceText, engine, signal, readerPaper = paper)
+        if (engine != "dot" || paper == null || rendered.appliedReaderPaper != null) return rendered
+        // Automatic dark DOT selected a glyph-outline plan before paint was declined.
+        // Retire that candidate before acquiring the ordinary authored fit/detail owner.
+        // Explicit selection requests remain untouched in renderPageWithLabels.
+        rendered.close()
+        ready(signal)
+        return native.render(sourceText, engine, signal)
     }
     private fun ready(signal: CancellationSignal) { signal.throwIfCanceled(); check(!closed) { "Document is closed" } }
     @Synchronized override fun close() {

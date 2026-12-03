@@ -350,13 +350,13 @@ class NativeWorksheetRasterTest {
                     return try { node.actionList.singleOrNull { it.label == label }?.id }
                     finally { @Suppress("DEPRECATION") node.recycle() }
                 }
-                fun enter(owner: View): Boolean {
+                fun enter(owner: View, keyCode: Int): Boolean {
                     assertTrue("The expected mounted child can take focus", owner.requestFocus())
                     assertSame(owner, root.findFocus())
                     assertSame(activity.window.decorView, root.rootView)
                     assertTrue(owner.isAttachedToWindow && owner.hasWindowFocus() && owner.isFocused)
-                    val consumed = root.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-                    root.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                    val consumed = root.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+                    root.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
                     assertSame(owner, root.findFocus())
                     return consumed
                 }
@@ -386,18 +386,22 @@ class NativeWorksheetRasterTest {
                     assertTrue(view.performAccessibilityAction(requireNotNull(action("Select first visible cell")), null))
                     assertEquals("A11y starts in the same tile after the runway", firstBodyCell, selected)
                     assertTrue(view.performAccessibilityAction(requireNotNull(action("Clear cell selection")), null))
-                    assertFalse("Enter goes to the competing focused child", enter(otherFocus))
-                    assertNull(selected)
-                    assertTrue(enter(view))
-                    assertEquals("Enter starts in the same tile after the runway", firstBodyCell, selected)
-                    assertTrue(view.performAccessibilityAction(requireNotNull(action("Clear cell selection")), null))
+                    for (keyCode in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                        assertFalse("Enter key=$keyCode goes to the competing focused child", enter(otherFocus, keyCode))
+                        assertNull(selected)
+                        assertTrue("Enter key=$keyCode selects from the focused worksheet", enter(view, keyCode))
+                        assertEquals("Enter key=$keyCode starts in the same tile after the runway", firstBodyCell, selected)
+                        assertTrue(view.performAccessibilityAction(requireNotNull(action("Clear cell selection")), null))
+                    }
 
                     bindTile(36)
                     assertEquals("The shorter fixture tile still paints the clipped probe", Color.CYAN, pixel(covered))
                     assertEquals("The shorter tile has no pixels beyond the runway", Color.WHITE, pixel(leading))
                     assertNull("Fully blocked paint must not expose an accessibility selection", action("Select first visible cell"))
-                    assertFalse("Enter must not select a cell in fully blocked paint", enter(view))
-                    assertNull(selected)
+                    for (keyCode in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                        assertFalse("Enter key=$keyCode must not select a cell in fully blocked paint", enter(view, keyCode))
+                        assertNull(selected)
+                    }
                 } finally {
                     view.release()
                     bitmaps.forEach { it.recycle() }

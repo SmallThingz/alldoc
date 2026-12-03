@@ -1471,7 +1471,7 @@ internal class NativeWorksheetView(
         val navigateSelection = selected && !selectionTextOpen
         val zoomChord = event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
         val consumed = when (keyCode) {
-            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE -> if (!selected) selectFirstVisible() else false
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_SPACE -> if (!selected) selectFirstVisible() else false
             KeyEvent.KEYCODE_DPAD_LEFT -> if (selected) navigateSelection && moveSelection(0, -1, event.isShiftPressed) else step(-64f * density, 0f)
             KeyEvent.KEYCODE_DPAD_RIGHT -> if (selected) navigateSelection && moveSelection(0, 1, event.isShiftPressed) else step(64f * density, 0f)
             KeyEvent.KEYCODE_DPAD_UP -> if (selected) navigateSelection && moveSelection(-1, 0, event.isShiftPressed) else step(0f, -48f * density)

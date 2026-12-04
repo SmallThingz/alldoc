@@ -123,7 +123,7 @@ def prepare(config):
             "Whole one-JVM filesystem/RSS bill differs")
     module = inputs["kotlinModuleName"]
     require(module == "alldoc-product-delta-diagnostic", "Expected distinct diagnostic module")
-    argv = [inputs["javaExecutable"]["path"], "-Xmx768m", "-XX:MaxMetaspaceSize=384m",
+    argv = [inputs["javaExecutable"]["path"], "-Xmx768m", "-XX:MaxMetaspaceSize=384m", "-XX:-UsePerfData",
             "-Dfile.encoding=UTF-8", f"-Djava.io.tmpdir={PHASE / 'tmp'}", f"-Duser.home={PHASE / 'home'}",
             f"-XX:ErrorFile={PHASE}/hs_err_pid%p.log", "-cp", os.pathsep.join(r["path"] for r in bootstrap),
             inputs["compilerMainClass"], "-Xallow-no-source-files", "-classpath",

@@ -70,6 +70,7 @@ import smallthingz.ui.components.NativeSurfaceStyle
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.alldoc.AllDocAppearance
+import smallthingz.ui.alldoc.AllDocHomeGroupGrain
 import smallthingz.ui.alldoc.AllDocSelectionHandlePainter
 import smallthingz.ui.alldoc.AllDocFlingCarry
 import java.lang.ref.WeakReference
@@ -3669,6 +3670,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         }
         fun applyControlPalette() {
             highlightPainter?.bind(pageControlPalette)
+            outlineGrain.bind(pageControlPalette)
             handles.bind(pageControlPalette)
             val value = state
             val retryEnabled = !disposed && value != null && value.active &&
@@ -3784,6 +3786,8 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         private val bitmapDestination = RectF()
         private val fill = Paint()
         private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val outlineBounds = RectF()
+        private val outlineGrain = AllDocHomeGroupGrain().apply { bind(pageControlPalette) }
         private var appearanceDiagramDraw: AppearanceDiagramDraw? = null
         private val diagramLocation = IntArray(2)
         private val diagramVisible = Rect()
@@ -4017,15 +4021,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                     if (BuildConfig.DEBUG) drawDiagnostic?.detail(detail)
                 }
             }
-            if (Color.alpha(pageOutlineColor) != 0) {
-                val line = resources.displayMetrics.density / geometry.scale
-                val left = source.left + line / 2f
-                val top = source.top + line / 2f
-                edge.color = pageOutlineColor
-                edge.strokeWidth = line
-                canvas.drawRect(left, top, max(left, source.right - line / 2f),
-                    max(top, source.bottom - line / 2f), edge)
-            }
+            if (Color.alpha(pageOutlineColor) != 0) drawPageOutline(canvas, geometry)
             val highlight = currentHighlight(value)?.takeIf { it.page == index }
             val currentSelection = selection?.takeUnless { it.usesChangedGeometry(::staleSelectionPage) }
             val selectedRange = currentSelection?.rangeOn(index)
@@ -4084,6 +4080,28 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             } else fitMoveDocument = Long.MIN_VALUE
             if (BuildConfig.DEBUG) drawDiagnostic?.complete(value, index, rendered, geometry, pose,
                 this, this@NativeReaderPages, diagnosticPublicationEpoch)
+        }
+
+        private fun drawPageOutline(canvas: Canvas, geometry: NativePageGeometry) {
+            val source = geometry.source
+            val scale = geometry.scale
+            val stroke = resources.displayMetrics.density
+            val inset = stroke / scale / 2f
+            val left = source.left + inset
+            val top = source.top + inset
+            outlineBounds.set(left * scale, top * scale, max(left, source.right - inset) * scale,
+                max(top, source.bottom - inset) * scale)
+            edge.color = pageOutlineColor
+            edge.strokeWidth = stroke
+            val saved = canvas.save()
+            try {
+                // Keep drawBase's source clip and quarter turn. The painter's thin mask bands
+                // and grain use pixel units, so cancel the normalized page scale for this draw.
+                canvas.scale(1f / scale, 1f / scale)
+                outlineGrain.drawOutline(canvas, this, outlineBounds, radius = 0f, paint = edge)
+            } finally {
+                canvas.restoreToCount(saved)
+            }
         }
 
         private fun drawBase(canvas: Canvas, horizontal: Boolean, paper: Int, bitmap: android.graphics.Bitmap,

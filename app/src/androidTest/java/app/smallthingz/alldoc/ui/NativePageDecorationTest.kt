@@ -9,16 +9,21 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.core.graphics.ColorUtils
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.ReaderTestActivity
+import app.smallthingz.alldoc.state.AppAppearance
+import app.smallthingz.alldoc.state.AppTheme
 import app.smallthingz.alldoc.state.ViewportState
+import app.smallthingz.alldoc.theme.PaperTexture
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import smallthingz.ui.components.NativeGrainPreset
 import smallthingz.ui.components.NativeSurface
 import kotlin.math.roundToInt
 
@@ -100,6 +105,88 @@ class NativePageDecorationTest {
         }
     }
 
+    @Test fun pageOutlineRetainsAppGrainAcrossDocumentPaperChanges() = withFixture { fixture ->
+        awaitReaderArtworkTexture()
+        fixture.bind(horizontal = true, rotation = 1, zoom = .75f, aspect = .5f)
+        fixture.awaitPage()
+        lateinit var paper: Rect
+        lateinit var page: ViewGroup
+        lateinit var retry: View
+        lateinit var geometry: NativePageGeometry
+        fixture.onMain {
+            geometry = requireNotNull(fixture.pages.pageGeometry(0))
+            paper = projectedPaper(geometry)
+            page = fixture.child() as ViewGroup
+            retry = page.getChildAt(0)
+            fixture.pages.setPageOutlineColor(OUTLINE)
+        }
+        fun setForegroundGrain(amount: Float) = fixture.onMain {
+            val requests = fixture.renderRequests
+            fixture.applyOutlineGrain(amount)
+            assertEquals(requests, fixture.renderRequests)
+            assertFalse(fixture.pages.isLayoutRequested)
+            assertFalse(page.isLayoutRequested)
+            assertSame(page, fixture.child())
+            assertSame(retry, page.getChildAt(0))
+            assertEquals(geometry, fixture.pages.pageGeometry(0))
+        }
+        val whiteFlat = fixture.pixels()
+        setForegroundGrain(.5f)
+        val whiteGrain = fixture.pixels()
+
+        val paperInk = Color.rgb(32, 32, 32)
+        val textured = Bitmap.createBitmap(IntArray(16 * 16) { index ->
+            PaperTexture.pixel(paperInk, index % 16, index / 16, 100, paperInk)
+        }, 16, 16, Bitmap.Config.ARGB_8888)
+        val texturedBare: IntArray
+        val texturedGrain: IntArray
+        try {
+            fixture.bindPaper(textured, paperInk)
+            fixture.onMain { fixture.pages.setPageOutlineColor(Color.TRANSPARENT) }
+            texturedBare = fixture.pixels()
+            fixture.onMain { fixture.pages.setPageOutlineColor(OUTLINE) }
+            texturedGrain = fixture.pixels()
+        } finally {
+            fixture.restorePaper()
+            textured.recycle()
+        }
+        assertArrayEquals("Restoring document paper restores the grained frame", whiteGrain, fixture.pixels())
+        setForegroundGrain(0f)
+        assertArrayEquals("Turning off foreground grain restores the flat frame", whiteFlat, fixture.pixels())
+
+        val width = 240
+        fun offset(x: Int, y: Int) = y * width + x
+        val middle = (paper.left + 2 until paper.right - 2).map { offset(it, paper.centerY()) }
+        assertTrue("The alternate raster must show document paper texture",
+            middle.map { texturedBare[it] }.toSet().size > 1)
+        for (index in whiteFlat.indices) {
+            val x = index % width
+            val y = index / width
+            val onFrame = paper.contains(x, y) &&
+                (x == paper.left || x == paper.right - 1 || y == paper.top || y == paper.bottom - 1)
+            if (!onFrame) {
+                assertEquals("Flat paper and letterbox pixel $x,$y", whiteFlat[index], whiteGrain[index])
+                assertEquals("Textured paper and letterbox pixel $x,$y", texturedBare[index], texturedGrain[index])
+            }
+        }
+        val horizontal = paper.left + 2 until paper.right - 2
+        val vertical = paper.top + 2 until paper.bottom - 2
+        val sides = listOf(horizontal.map { offset(it, paper.top) }, horizontal.map { offset(it, paper.bottom - 1) },
+            vertical.map { offset(paper.left, it) }, vertical.map { offset(paper.right - 1, it) })
+        for (side in sides) {
+            assertTrue("Each side acquires spatial grain", side.map { whiteGrain[it] }.toSet().size > 1)
+            assertTrue("Grain changes the existing artwork", side.any { whiteGrain[it] != whiteFlat[it] })
+            for (index in side) for (shift in listOf(0, 8, 16)) {
+                val bright = (whiteGrain[index] ushr shift) and 255
+                val texturedPixel = (texturedGrain[index] ushr shift) and 255
+                val bare = (texturedBare[index] ushr shift) and 255
+                // Changing the underlay transmits only the fraction left by the same half-alpha ink.
+                assertEquals("Only the underlay term changes at pixel $index, channel $shift",
+                    (255 - bare) * (255 - Color.alpha(OUTLINE)) / 255f, (bright - texturedPixel).toFloat(), 2f)
+            }
+        }
+    }
+
     private fun withFixture(block: (Fixture) -> Unit) {
         val supplied = InstrumentationRegistry.getArguments().getString("alldocDeadlineElapsedMs")
         val deadline = supplied?.let { requireNotNull(it.toLongOrNull()) { "Invalid supplied decoration-test deadline" } }
@@ -116,7 +203,7 @@ class NativePageDecorationTest {
     }
 
     private class Fixture(activity: ReaderTestActivity, private val scenario: ActivityScenario<ReaderTestActivity>,
-        source: Bitmap, private val deadline: Long) {
+        private val source: Bitmap, private val deadline: Long) {
         var state = NativeReaderPagesState(identity = 900L, count = 1, page = 0, fraction = 0f,
             viewport = ViewportState(), positionRevision = 0L, images = mapOf(0 to ReaderPageImage(source)),
             aspects = mapOf(0 to 1f), details = emptyMap(), text = emptyMap(), failedPages = emptySet(),
@@ -126,6 +213,7 @@ class NativePageDecorationTest {
         var renderRequests = 0
             private set
         private val pixelContext = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply { densityDpi = 160 })
+        private val appPalette = NativeReaderTheme.palette(pixelContext, AppAppearance(AppTheme.DARK, tint = false))
         val pages = NativeReaderPages(pixelContext, NativeReaderPagesCallbacks(
             allowed = { it == state.identity && state.active },
             visiblePages = { _, _ -> renderRequests++ }, visibleRegions = { _, _ -> renderRequests++ },
@@ -137,6 +225,7 @@ class NativePageDecorationTest {
         private val host = FrameLayout(activity)
         init {
             pages.setBackgroundColor(MARGIN)
+            applyOutlineGrain(0f)
             activity.setContentView(host)
             host.addView(pages, FrameLayout.LayoutParams(240, 240))
         }
@@ -151,6 +240,15 @@ class NativePageDecorationTest {
                 horizontal = horizontal, aspects = mapOf(0 to aspect))
             pages.bind(state)
         }
+        fun applyOutlineGrain(amount: Float) {
+            pages.applyPalette(appPalette.copy(colorScheme = appPalette.colorScheme.copy(
+                surfacePreset = NativeGrainPreset(backgroundGrain = 1f, foregroundGrain = amount))))
+        }
+        fun bindPaper(image: Bitmap, color: Int) = onMain {
+            state = state.copy(images = mapOf(0 to ReaderPageImage(image)), paper = color)
+            pages.bind(state)
+        }
+        fun restorePaper() = bindPaper(source, Color.WHITE)
         fun child(): View = requireNotNull(pages.findViewHolderForAdapterPosition(0)).itemView
         fun awaitPage() {
             val conditionDeadline = SystemClock.elapsedRealtime() + 5_000L
@@ -180,6 +278,14 @@ class NativePageDecorationTest {
                 image?.recycle()
                 throw failure
             }
+        }
+        fun pixels(): IntArray {
+            val image = draw()
+            try {
+                return IntArray(image.width * image.height).also {
+                    image.getPixels(it, 0, image.width, 0, 0, image.width, image.height)
+                }
+            } finally { image.recycle() }
         }
         fun close() { pages.dispose(); host.removeView(pages) }
         private fun checkDeadline() = check(SystemClock.elapsedRealtime() < deadline) { "Supplied decoration-test deadline expired" }

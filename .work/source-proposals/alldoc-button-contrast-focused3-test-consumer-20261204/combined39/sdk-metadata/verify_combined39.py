@@ -51,6 +51,47 @@ def artifact_pin(path):
     return dict(path=str(path), bytes=before.st_size, sha256=digest)
 
 
+def normalized_root(row, required_entries=()):
+    if row['kind'] == 'jar':
+        path = Path(row['path'])
+        require(artifact_pin(path) == shape(row), 'JAR artifact pin differs')
+        files = []
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+            names = [entry.filename for entry in entries]
+            require(len(names) == len(set(names)), 'Duplicate JAR entry')
+            for entry in entries:
+                name = entry.filename
+                relative = name[:-1] if entry.is_dir() else name
+                require(name == entry.orig_filename and relative and Path(relative).parts and '\\' not in relative and ':' not in relative and
+                        not Path(relative).is_absolute() and '..' not in Path(relative).parts and
+                        Path(relative).as_posix() == relative, 'Unsafe or noncanonical JAR entry')
+                if entry.is_dir():
+                    continue
+                data = archive.read(entry)
+                files.append(dict(name=name, bytes=len(data), sha256=hashlib.sha256(data).hexdigest()))
+        require(files, 'Empty JAR inventory')
+        require(artifact_pin(path) == shape(row), 'JAR artifact changed during inventory')
+        result = dict(path=row['path'], kind='jar', artifact=shape(row), files=sorted(files, key=lambda child: child['name']))
+    else:
+        require(row['kind'] == 'directory', 'Unsupported actual output root')
+        directory = Path(row['path'])
+        require(directory.is_dir() and directory.resolve(strict=True) == directory, 'Physical output directory required')
+        files = []
+        for child in row['files']:
+            relative = child.get('relativePath', child.get('name'))
+            require(relative and not Path(relative).is_absolute() and '..' not in Path(relative).parts, 'Invalid output relative path')
+            actual_child = artifact_pin(directory / relative)
+            require(all(actual_child[key] == child[key] for key in ('bytes', 'sha256')), 'Output file differs')
+            files.append(dict(name=relative, bytes=child['bytes'], sha256=child['sha256']))
+        require(sorted(p.relative_to(directory).as_posix() for p in directory.rglob('*') if p.is_file()) == sorted(row['name'] for row in files), 'Output directory inventory differs')
+        result = dict(path=str(directory), kind='directory', artifact=None, files=files)
+    for expected in required_entries:
+        require([child for child in result['files'] if child['name'] == expected['name']] == [expected],
+                'Required class/module inventory row differs: ' + expected['name'])
+    return result
+
+
 def inspect(config, report):
     actual = config['actual']
     evidence = report['inputs'] = {}
@@ -360,28 +401,16 @@ def inspect(config, report):
             elf['verify_elf'](types.SimpleNamespace(read_bytes=lambda data=data: data), 'arm64-v8a', False)
             native_report.append(dict(name=name, bytes=len(data), sha256=hashlib.sha256(data).hexdigest(), elf16KiB=True))
 
-    def normalized_root(row):
-        if row['kind'] == 'jar':
-            verify_artifact(row)
-            return dict(path=row['path'], kind='jar', artifact=shape(row), files=[])
-        require(row['kind'] == 'directory', 'Unsupported actual output root')
-        directory = Path(row['path'])
-        require(directory.is_dir() and directory.resolve(strict=True) == directory, 'Physical output directory required')
-        files = []
-        for child in row['files']:
-            relative = child.get('relativePath', child.get('name'))
-            require(relative and not Path(relative).is_absolute() and '..' not in Path(relative).parts, 'Invalid output relative path')
-            actual_child = artifact_pin(directory / relative)
-            require(all(actual_child[key] == child[key] for key in ('bytes', 'sha256')), 'Output file differs')
-            files.append(dict(name=relative, bytes=child['bytes'], sha256=child['sha256']))
-        require(sorted(p.relative_to(directory).as_posix() for p in directory.rglob('*') if p.is_file()) == sorted(row['name'] for row in files), 'Output directory inventory differs')
-        return dict(path=str(directory), kind='directory', artifact=None, files=files)
 
     byte_proof = {key: outputs[key] for key in output_names - {'uiDestination', 'appDestination'}}
     byte_proof.update({key: normalized_root(dict(path=outputs[key], kind='directory',
                       files=[dict(relativePath=name, **row) for name, row in outputs[files_key].items()]))
                       for key, files_key in [('uiDestination', 'uiFiles'), ('appDestination', 'appFiles')]})
     module = ui['moduleMetadata']
+    normalized_module = dict(name=module['relativePath'], bytes=module['bytes'], sha256=module['sha256'])
+    button = ui['buttonClass']
+    normalized_button = dict(name=button['relativePath'], bytes=button['bytes'], sha256=button['sha256'])
+    ui_root = normalized_root(ui['classpathRoot'], [normalized_module, normalized_button])
     report.update(
         source=dict(publicationCommit=source['publication']['commit'], publicationTree=source['publication']['tree'],
                     publicationEvidence=source['publication']['evidence'], sourcePins=config['sourcePins'], selectorManifest=config['selectors'],
@@ -394,8 +423,8 @@ def inspect(config, report):
         artifacts=dict(unsignedRoles=roles, signedRoles=None), app=facts['target'], tests=facts['tests'], qualifiedManifests=qualified,
         ui=dict(publicUiCommit='cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51', projectionTree='072c2d17dedabdf44f87952604f58e0bd1265538',
                 sourceEvidence=[ui['sourceEvidence']], compilerInputs=actual['uiCompilerInputs'], compilerOutputs=actual['uiCompilerOutputs'],
-                classpathRoot=normalized_root(ui['classpathRoot']), moduleMetadata=dict(name=module['relativePath'], bytes=module['bytes'], sha256=module['sha256']),
-                normalAppFriends=[normalized_root(row) for row in target['normalFriends']], uiFriendRoot=normalized_root(ui['classpathRoot']),
+                classpathRoot=ui_root, moduleMetadata=normalized_module,
+                normalAppFriends=[normalized_root(row) for row in target['normalFriends']], uiFriendRoot=ui_root,
                 argumentEvidence=[actual['sourceAudits']['kotlin'], actual['sourceAudits']['argumentsAfter']], argumentEvidenceKind='RECONSTRUCTED_ALL_KGP_CONTRIBUTORS'),
         compiler=dict(appInputs=actual['appCompilerInputs'], appOutputs=actual['appCompilerOutputs'], appCompileJar=shape(target['compileJar']),
                       testArgumentEvidence=[actual['sourceAudits']['kotlin'], actual['sourceAudits']['argumentsAfter']], actualInvocationObserved=False, outputByteProof=byte_proof),

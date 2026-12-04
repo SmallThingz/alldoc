@@ -116,6 +116,75 @@ def auditArguments = { task ->
     verifyRow(ui.producerOutputs)
     verifyRow(ui.sourceEvidence)
     def produced = new JsonSlurper().parse(new File(ui.producerOutputs.path as String))
+    if (produced.kind == 'RECOVERED_CLASSDATA') {
+        def data = produced
+        def readData = { row ->
+            verifyRow(row)
+            new JsonSlurper().parse(new File(row.path as String))
+        }
+        def root = readData(data.rootResult)
+        def provenance = readData(data.classProvenance)
+        def bytes = readData(data.outputByteProof)
+        def fresh = readData(data.freshGuardClosure)
+        def release = readData(data.release)
+        def terminal = readData(data.proofTerminal)
+        def unknown = 'UNKNOWN_ZERO_RESULT_ZERO_RELEASE_PARTIAL_GUARDS_AFTER'
+        requireFocused(root.status == 'EXISTING_CLASS_DATA_VERIFIED_AFTER_GRADLE_EXIT_1_POST_REPORT_ENOSPC' &&
+            root.gradlePassed == false && root.gradleExitCode == 1 && root.sourceBuildPassed == false &&
+            root.originalClosure == unknown && root.apkQualified == false && root.sdkQualified == false &&
+            root.runtimeVerified == false && root.nativeRebuilt == false,
+            'recovered class data is not a successful source build')
+        requireFocused(root.classProvenance == data.classProvenance &&
+            root.outputByteProof == provenance.outputByteProof && root.outputByteProof == data.outputByteProof &&
+            root.freshGuardClosure == data.freshGuardClosure &&
+            fresh.matchesFreshBefore == true && fresh.noParentPhaseWrites == true &&
+            fresh.originalCompileClosureStillUnknown == true && release.released == true &&
+            release.result == data.rootResult && release.scope == 'NEW_READ_ONLY_DATA_WINDOW_NOT_ORIGINAL_GRADLE_RELEASE' &&
+            terminal.exitCode == 0 && terminal.result == data.rootResult &&
+            terminal.freshGuardAfter == data.freshGuardClosure && terminal.newDataWindowRelease == data.release &&
+            terminal.scope == 'READ_ONLY_EXISTING_CLASS_DATA_PROOF_NOT_GRADLE_BUILD_PASS' &&
+            terminal.originalGradleExecution.exitCode == 1 && terminal.originalGradleExecution.originalClosure == unknown,
+            'recovered Root/guard/proof-only release joins differ')
+        requireFocused(root.executionFacts.actualTerminal == provenance.actualTerminal &&
+            readData(provenance.actualTerminal).exitCode == 1 &&
+            provenance.gradlePassed == false && provenance.gradleExitCode == 1 &&
+            ['parentSource','parentBindings','parentCouncil'].every { provenance[it] == data[it] },
+            'original failed execution/parent provenance differs')
+        def parent = readData(data.parentSource)
+        def parentBindings = readData(data.parentBindings)
+        def council = readData(data.parentCouncil)
+        requireFocused(parent.projectCommit == '9aac9002bf694bea50b103fb5ba82dd96a100ca5' &&
+            parent.projectTree == '1c88daa8211abb911ee8309d5dae895e6d662cbe' &&
+            parent.projectCommit == parentBindings.projectCommit && parent.projectTree == parentBindings.projectTree &&
+            parent.uiProjectionTree == '072c2d17dedabdf44f87952604f58e0bd1265538' &&
+            parentBindings.uiTree == parent.uiProjectionTree && parent.actualSourceReceipt == ui.sourceEvidence &&
+            parentBindings.actualUiSourceReceipt == ui.sourceEvidence && council.decision == 'ACCEPT' &&
+            council.sourceManifest == data.parentSource && parent.bundle['BINDINGS.json'] == data.parentBindings &&
+            readData(ui.sourceEvidence).publishedCommit == 'cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51',
+            'recovered compiled source cohort differs')
+        requireFocused(fresh.state.originalPhaseFiles.contains(data.compilerEvidence.uiOutputs) &&
+            bytes.actualUiCompileJar == provenance.actualUiCompileJar &&
+            bytes.actualAppCompileJar == provenance.actualAppCompileJar &&
+            bytes.actualUiModuleMetadata == provenance.actualUiModuleMetadata &&
+            target.compileJar == bytes.actualAppCompileJar && ui.classpathRoot.kind == 'jar' &&
+            ui.classpathRoot.path == bytes.actualUiCompileJar.path &&
+            ui.classpathRoot.bytes == bytes.actualUiCompileJar.bytes &&
+            ui.classpathRoot.sha256 == bytes.actualUiCompileJar.sha256,
+            'recovered artifact/carrier references differ')
+        requireFocused(data.outputRoleFields == ['actualUiCompileJar', 'actualUiModuleMetadata', 'actualAppCompileJar',
+            'actualUiOwnR', 'actualAppOwnR', 'actualAppRuntimeR', 'uiDestination', 'appDestination'] &&
+            data.outputRoleFields.every { bytes[it] != null } &&
+            data.compilerEvidence.values().every { fresh.state.originalPhaseFiles.contains(it) } &&
+            bytes.apk == null && bytes.test == null && bytes.runtime == null,
+            'recovered eight-role/guarded compiler evidence differs')
+        def raw = readData(data.compilerEvidence.uiOutputs)
+        requireFocused(raw.physicalPath == bytes.uiDestination &&
+            raw.files.collectEntries { [(it.relativePath): [bytes: it.bytes, sha256: it.sha256]] } == bytes.uiFiles &&
+            bytes.actualUiModuleMetadata.bytes == ui.moduleMetadata.bytes &&
+            bytes.actualUiModuleMetadata.sha256 == ui.moduleMetadata.sha256,
+            'recovered UI inventory/module union differs')
+        produced = [destination: raw]
+    }
     requireFocused(produced.destination?.files instanceof List, 'actual R7 output inventory missing')
     def symbolName = 'smallthingz/ui/components/NativeMaterialButtonView.class'
     requireFocused(ui.buttonClass?.relativePath == symbolName &&

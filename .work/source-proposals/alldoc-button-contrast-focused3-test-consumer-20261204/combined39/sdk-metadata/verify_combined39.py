@@ -150,6 +150,8 @@ def inspect(config, report):
     compiler_evidence = dict(appInputs=actual['appCompilerInputs'], appOutputs=actual['appCompilerOutputs'],
                              uiInputs=actual['uiCompilerInputs'], uiOutputs=actual['uiCompilerOutputs'],
                              outputByteProof=actual['outputByteProof'], primaryProvenance=actual['primaryProvenance'])
+    if actual.get('classDataVariant') == 'RECOVERED_CLASSDATA':
+        compiler_evidence['classDataVariant'] = 'RECOVERED_CLASSDATA'
     for document in (frozen, result):
         require(document['app'] == actual['unsignedRoles']['target'] and document['test'] == actual['unsignedRoles']['tests'] and
                 document['appSourceCheckpoint'] == document['testSourceCheckpoint'] == source['publication']['commit'] and
@@ -171,20 +173,30 @@ def inspect(config, report):
         require(all(output_apk[field] == actual['unsignedRoles'][role][field] for field in ('bytes', 'sha256')),
                 'AGP output file differs from the frozen role APK: ' + role)
     primary = receipt(actual['primaryProvenance'])
-    require(primary['state'] == 'SOURCE_COMPILED_NOT_RUNTIME_NOT_APK' and
-            primary['sourceQualification'] == 'FRESH_CURRENT_NOT_HISTORICAL' and
-            primary['projectCommit'] == source['publication']['commit'] and primary['projectTree'] == source['publication']['tree'] and
-            primary['actualUiSourceReceipt'] == config['sourceOnlyUiEvidence'][1] and
-            primary['actualUiSourceQualification'] == config['sourceOnlyUiEvidence'][0] and
-            all(primary[key] == actual[value] for key, value in [('actualAppCompilerInputs', 'appCompilerInputs'),
-                ('actualAppCompilerOutputs', 'appCompilerOutputs'), ('actualUiCompilerInputs', 'uiCompilerInputs'),
-                ('actualUiCompilerOutputs', 'uiCompilerOutputs')]), 'Actual primary R7 source/compiler bridge differs')
-    primary_closed = False
+    recovered = actual.get('classDataVariant') == 'RECOVERED_CLASSDATA'
+    if recovered:
+        recovery = load_recipe('recoveredClassData')
+        primary = recovery['recovered_view'](primary, receipt, require)
+        require(all(primary[key] == actual[value] for key, value in [
+            ('actualAppCompilerInputs', 'appCompilerInputs'), ('actualAppCompilerOutputs', 'appCompilerOutputs'),
+            ('actualUiCompilerInputs', 'uiCompilerInputs'), ('actualUiCompilerOutputs', 'uiCompilerOutputs'),
+            ('outputByteProof', 'outputByteProof')]), 'Recovered compiler/output binding differs')
+    else:
+        require(actual.get('classDataVariant') is None, 'Unknown class-data variant')
+        require(primary['state'] == 'SOURCE_COMPILED_NOT_RUNTIME_NOT_APK' and
+                primary['sourceQualification'] == 'FRESH_CURRENT_NOT_HISTORICAL' and
+                primary['projectCommit'] == source['publication']['commit'] and primary['projectTree'] == source['publication']['tree'] and
+                primary['actualUiSourceReceipt'] == config['sourceOnlyUiEvidence'][1] and
+                primary['actualUiSourceQualification'] == config['sourceOnlyUiEvidence'][0] and
+                all(primary[key] == actual[value] for key, value in [('actualAppCompilerInputs', 'appCompilerInputs'),
+                    ('actualAppCompilerOutputs', 'appCompilerOutputs'), ('actualUiCompilerInputs', 'uiCompilerInputs'),
+                    ('actualUiCompilerOutputs', 'uiCompilerOutputs')]), 'Actual primary R7 source/compiler bridge differs')
+    primary_closed = recovered
     for triple in actual['buildClosures']:
         prior, prior_terminal, prior_release = (receipt(triple[key]) for key in ('result', 'terminal', 'release'))
         require(prior.get('exitCode') == prior_terminal.get('exitCode') == 0 and prior_release.get('released') is True,
                 'Named producer build closure is not successful and closed')
-        if triple['result']['path'] == primary['actualResultPath']:
+        if not recovered and triple['result']['path'] == primary['actualResultPath']:
             require(prior['status'] == primary['state'] and prior['actualProvenance'] == actual['primaryProvenance'] and
                     prior['terminal'] == triple['terminal'] and prior_release['result'] == triple['result'] and
                     prior['outputProof'] == primary['qualifiedOutputProof'], 'Primary producer closure does not join its actual provenance')
@@ -227,11 +239,14 @@ def inspect(config, report):
                     'actualAppOwnR', 'actualAppRuntimeR', 'uiDestination', 'appDestination'}
     require(output_names <= outputs.keys() and all(outputs[key] is not None for key in output_names),
             'Actual eight-field output byte proof missing')
-    qualified_outputs = receipt(primary['qualifiedOutputProof'])
-    require(qualified_outputs['receipt'] == actual['outputByteProof'] and
-            {key: value for key, value in qualified_outputs.items() if key != 'receipt'} == outputs and
-            all(primary[key] == outputs[key] for key in ('actualUiCompileJar', 'actualUiModuleMetadata', 'actualAppCompileJar')),
-            'Primary output byte proof is not the closed producer output')
+    if recovered:
+        require(outputs == primary['outputs'], 'Recovered Root byte proof differs')
+    else:
+        qualified_outputs = receipt(primary['qualifiedOutputProof'])
+        require(qualified_outputs['receipt'] == actual['outputByteProof'] and
+                {key: value for key, value in qualified_outputs.items() if key != 'receipt'} == outputs and
+                all(primary[key] == outputs[key] for key in ('actualUiCompileJar', 'actualUiModuleMetadata', 'actualAppCompileJar')),
+                'Primary output byte proof is not the closed producer output')
     for name in output_names - {'uiDestination', 'appDestination'}:
         verify_artifact(outputs[name])
     require(outputs['actualAppCompileJar'] == shape(target['compileJar']) and
@@ -252,6 +267,9 @@ def inspect(config, report):
             qualification['sourceDirectory'] == qualified_source['sourceDirectory'] and
             qualification['sourceProjectionTree'] == qualified_source['sourceProjectionTree'], 'R7 source qualification differs')
     bound_ui_outputs = receipt(ui['producerOutputs'])
+    if recovered:
+        require(ui['producerOutputs'] == actual['primaryProvenance'], 'Recovered producer descriptor differs')
+        bound_ui_outputs = dict(destination=primary['uiOutputs'])
     require(bound_ui_outputs['destination'] == ui_outputs, 'Bound UI destination wrapper differs from actual primary output inventory')
     ui_rows = ui_inputs['kotlinSources'] + ui_inputs['javaSources']
     require(len(ui_inputs['kotlinSources']) == 420 and not ui_inputs['javaSources'] and
@@ -328,7 +346,7 @@ def inspect(config, report):
     app_types = sorted(app_data['defined_classes'])
     test_types = sorted(test_data['defined_classes'])
     require(not set(app_types) & set(test_types) and not set(OWNERS) & set(app_types), 'TEST shadows actual APP production or APP contains selected test owners')
-    production = receipt(ui['producerOutputs'])
+    production = dict(destination=primary['uiOutputs']) if recovered else receipt(ui['producerOutputs'])
     ui_types = sorted({row['relativePath'][:-6].replace('/', '.') for row in production['destination']['files']
                        if row['relativePath'].endswith('.class')})
     require(ui_types and not set(ui_types) & set(test_types), 'TEST shadows actual UI production definitions')

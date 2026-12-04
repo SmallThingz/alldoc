@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Run the adopted exact38 stdlib tests; redirect only temporary fixture directories."""
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import stat
+import sys
+import tempfile
+import time
+import types
+import unittest
+
+sys.dont_write_bytecode=True
+HERE=Path(__file__).resolve().parent
+PACKET=HERE.parent
+ROOT=Path('/workspace/alldoc')
+TMP=HERE/'owned-fixtures'
+adopt=runpy.run_path(str(PACKET/'adoption/adopt.py'),run_name='host38_owned_source_support')
+row,emit,require=adopt['row'],adopt['emit'],adopt['require']
+
+def temp_state():
+    paths=[TMP]+list(TMP.rglob('*')) if TMP.exists() else []
+    states=[p.lstat() for p in paths]
+    return dict(path=str(TMP),exists=os.path.lexists(TMP),entries=sorted(str(p.relative_to(TMP)) for p in paths if p!=TMP),
+        apparentFileBytes=sum(s.st_size for s in states if stat.S_ISREG(s.st_mode)),
+        allocatedBytes=sum(s.st_blocks*512 for s in states))
+
+def input_state():
+    immutable,targets=adopt['inputs']()
+    actual={}
+    for item in targets['targets']:
+        p=ROOT/item['target'];a=row(p)
+        require(all(a[k]==item['after'][k] for k in ('bytes','sha256')),'adopted test source differs')
+        actual[item['target']]=a
+    result=json.loads((PACKET/'adoption/transaction-01/RESULT.json').read_bytes())
+    require(result['status']=='ADOPTED_EXACT_8_SOURCE_FILES' and result['exitCode']==0,'successful adoption required')
+    require(actual==result['installed'],'adopted identities changed before host closure')
+    return dict(immutable=immutable,canonical=actual,adoptionResult=row(PACKET/'adoption/transaction-01/RESULT.json'),
+        protected=adopt['summary'](adopt['protected']()))
+
+def main():
+    require(not (HERE/'START.json').exists(),'one invocation only; no unchanged retry')
+    lock=os.open(adopt['LOCK'],os.O_RDWR|os.O_NOFOLLOW)
+    try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock);print('BUSY shared EXNB lock');return 75
+    original=tempfile.TemporaryDirectory
+    before=None;started=time.monotonic();failure=None;closure=None;discovered=None
+    code=1;status='HOST38_FAILED';counts=dict(testsRun=0,failures=0,errors=0,skipped=0);samples=[]
+    class OwnedTemporaryDirectory(original):
+        def __init__(self,*args,**kwargs):
+            args=list(args);requested=args[2] if len(args)>2 else kwargs.get('dir')
+            require(requested is None or str(requested)=='/dev/shm','unexpected fixture dir')
+            if len(args)>2:args[2]=str(TMP);kwargs.pop('dir',None)
+            else:kwargs['dir']=str(TMP)
+            super().__init__(*args,**kwargs)
+        def cleanup(self):
+            samples.append(temp_state())
+            super().cleanup()
+    try:
+        before=input_state()
+        require(not os.path.lexists(TMP),'owned fixture root must be absent')
+        free=os.statvfs(ROOT);free_bytes=free.f_bavail*free.f_frsize
+        # Actual existing patch/pin fixture payloads plus records, not a global free-space floor.
+        fixture_payload=sum(x.stat().st_size for x in (ROOT/'third_party/native-ui/source.json',ROOT/'third_party/native-ui/patches/alldoc-owned-code67.patch'))
+        require(free_bytes>fixture_payload+len(json.dumps(before).encode())+65536,'insufficient observed scoped fixture/receipt space')
+        TMP.mkdir(mode=0o700);adopt['sync_dir'](HERE)
+        emit(HERE/'COMMAND.json',dict(argv=sys.argv,python=sys.executable,testScript=str(ROOT/'scripts/test_bootstrap_native_ui.py'),
+            expected=38,bytecodeWrites=False,temporaryDirectoryOverrideOnly=True,sourceSeal=adopt['SOURCE_SHA'],wrapper=row(__file__)))
+        emit(HERE/'INPUTS-BEFORE.json',before)
+        emit(HERE/'TEMP-BEFORE.json',temp_state())
+        emit(HERE/'START.json',dict(pid=os.getpid(),time=time.time(),lockInode=os.fstat(lock).st_ino,freeRootBytes=free_bytes))
+        tempfile.TemporaryDirectory=OwnedTemporaryDirectory
+        with (HERE/'stdout.log').open('x') as stream,contextlib.redirect_stdout(stream),contextlib.redirect_stderr(stream):
+            ns=runpy.run_path(str(ROOT/'scripts/test_bootstrap_native_ui.py'),run_name='alldoc_host38')
+            module=types.ModuleType('alldoc_host38');module.__dict__.update(ns)
+            suite=unittest.defaultTestLoader.loadTestsFromModule(module);discovered=suite.countTestCases()
+            require(discovered==38,'actual discovery must equal38')
+            result=unittest.TextTestRunner(stream=stream,verbosity=2).run(suite)
+            counts=dict(testsRun=result.testsRun,failures=len(result.failures),errors=len(result.errors),skipped=len(result.skipped))
+            code=0 if result.wasSuccessful() and counts==dict(testsRun=38,failures=0,errors=0,skipped=0) else 1
+            status='HOST38_PASS' if code==0 else 'HOST38_TEST_FAILURE'
+    except BaseException as error:
+        failure=type(error).__name__+': '+str(error)
+    finally:
+        tempfile.TemporaryDirectory=original
+        try:
+            state=temp_state();emit(HERE/'TEMP-AFTER.json',dict(state,samples=samples,empty=not state['entries']))
+            require(state['exists'] and not state['entries'],'owned fixture residue retained')
+            TMP.rmdir();adopt['sync_dir'](HERE)
+            emit(HERE/'CLEANUP.json',dict(temp_state(),removedOwnedEmptyRoot=True))
+        except BaseException as error:
+            closure=type(error).__name__+': '+str(error);code=1;status='HOST38_CLEANUP_FAILURE'
+        match=False
+        try:
+            after=input_state();match=after==before
+            emit(HERE/'INPUTS-AFTER.json',dict(inputs=after,matches=match))
+            require(match,'host source/protected input closure differs')
+        except BaseException as error:
+            closure=closure or type(error).__name__+': '+str(error);code=1;status='HOST38_INPUT_CLOSURE_FAILURE'
+        emit(HERE/'TERMINAL.json',dict(exitCode=code,seconds=time.monotonic()-started,pid=os.getpid(),discovered=discovered))
+        receipt=emit(HERE/'RESULT.json',dict(status=status,exitCode=code,discovered=discovered,counts=counts,
+            firstFailure=failure,closureFailure=closure,sourceUnchanged=match,projectionMaterialized=False,
+            kotlinJavaCompiler=False,jvm=False,sdk=False,native=False,git=False))
+        fcntl.flock(lock,fcntl.LOCK_UN);os.close(lock)
+        emit(HERE/'LOCK-RELEASED.json',dict(released=True,pid=os.getpid(),result=receipt))
+    return code
+
+if __name__=='__main__':sys.exit(main())

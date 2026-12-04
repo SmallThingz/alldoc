@@ -1,0 +1,24 @@
+--- /workspace/alldoc/.work/source-proposals/r7-combined39-ordinary-intake-20261204/fixture/cloud_fixture_admission.py
++++ /workspace/alldoc/.work/source-proposals/r7-combined39-ordinary-intake-20261204/source20-successor-20261204/fixture/cloud_fixture_admission.py
+@@ -66,9 +66,9 @@
+  'app.smallthingz.alldoc.test': {'path': None, 'bytes': None, 'sha256': None}}
+ AAPT = {'path': None, 'bytes': None, 'sha256': None}
+ PROOF_FILES = {'metadata': None, 'signedCarry': None}
+-DECLARED_SCHEMA = {'path': '/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/sdk-metadata/METADATA-SCHEMA.json', 'bytes': 27978, 'sha256': '82abd0aa735ffd5271d7bbc05a3dfeccfe7ff601a9354c980c3565f07c4e4959'}
+-SOURCE_PINS = {'path': '/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/SOURCE-PINS.json', 'bytes': 18066, 'sha256': '3973d666a8bd3fb60eb25f980858fc63496fc242e4bafdc0e31c6ef4fb648c61'}
+-SELECTOR_MANIFEST = {'path': '/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/SELECTORS.json', 'bytes': 10243, 'sha256': '5f21ab768b69519194474ca220548c1440e3545526ae79c7f1d42c00a7b75399'}
++DECLARED_SCHEMA = {'path': '/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/sdk-metadata/METADATA-SCHEMA.json', 'bytes': 27978, 'sha256': 'c1920452ac27e047d5f4f4e4e0b0392ba89eb3cfde4fcce768fd6e0712ad05c6'}
++SOURCE_PINS = {'path': '/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/SOURCE-PINS.json', 'bytes': 20142, 'sha256': '319b39710761b42b0929476d54e983da1360aa193bef58b782cda0d03d5b7991'}
++SELECTOR_MANIFEST = {'path': '/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/SELECTORS.json', 'bytes': 10654, 'sha256': '572ffb7b2bed438f71db074a4cbf58c6e309023c5ac193f8f9b2d2e00381e1b1'}
+ EXPECTED_SOURCE = ('9aac9002bf694bea50b103fb5ba82dd96a100ca5', '1c88daa8211abb911ee8309d5dae895e6d662cbe')
+ EXPECTED_UI = ('cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51', '072c2d17dedabdf44f87952604f58e0bd1265538')
+ EXPECTED_CERTIFICATE_SHA256 = '451d06e1441fd8288e80d82b28598c36668478744db78f192c9e17ec459977fd'
+@@ -216,7 +216,7 @@
+             "Exact ordered39, namespaces or five owners differ")
+     closure = metadata["closure"]
+     require((closure["sourceFileCount"], closure["kotlinSourceCount"], closure["javaSourceCount"],
+-             closure["sourceBytes"]) == (19, 16, 3, 319583)
++             closure["sourceBytes"]) == (20, 17, 3, 325041)
+             and closure["generatedTestBuildConfig"]["bytes"] == 775,
+             "Combined39 source closure or normal generated BuildConfig differs")
+     read(closure["generatedTestBuildConfig"])

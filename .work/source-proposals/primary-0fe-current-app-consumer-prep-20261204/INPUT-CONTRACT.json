@@ -1,0 +1,211 @@
+{
+  "actual": null,
+  "custody": {
+    "boundary": "No fixedraw8/retiredfive counts, livealiasabsence, automaticretirement or cleanup. Suppliedkeepermembership is exact; old MBPRESERVATION/legacyDonor are referencepins, not copied.",
+    "schema": {
+      "closed": true,
+      "keepers": [
+        "Exact unique physical pin rows, each represented by role membership; HEAD/index/protected6/currentproduct/source/class inputs preserved here as applicable"
+      ],
+      "proofPins": [
+        "Exact provided current custody/resource evidence pins"
+      ],
+      "roles": {
+        "currentProtected": [
+          "EXACT supplied keeper paths"
+        ],
+        "native4": [
+          "EXACT supplied keeper paths"
+        ],
+        "old9aacRoot": [
+          "EXACT supplied keeper paths"
+        ],
+        "oldCbaf": [
+          "EXACT supplied keeper paths"
+        ],
+        "test05": [
+          "EXACT supplied keeper paths"
+        ]
+      },
+      "scope": "primary-0fe-current-app-source"
+    }
+  },
+  "diagnostic": {
+    "actualWitness": "GeneratedBuildConfig DEBUGtrue &&READER_TIMINGtrue at APPKotlinentry +samefile in normalJava compilerinputs+compiledBuildConfig.class; graphexactpropertytrue/variantdebug. Releasefalse. FuturematchingTEST compilation/artifacts required duepossibleinlining.",
+    "compileArg": "-PalldocReaderTiming=true",
+    "notIncluded": "No newTESTselector, instrumentationextras, runtimehookattachment, collector, perf/Timer/5xclaim or coveragecredit in thiscompile-only packet; old9aac/current39false untouched.",
+    "profile": {
+      "diagnosticOnly": true,
+      "matchingFutureTestRequired": true,
+      "name": "FRESH_0FE_DEBUG_READER_TIMING",
+      "property": "alldocReaderTiming",
+      "requiredDebug": true,
+      "requiredReaderTiming": true,
+      "value": "true",
+      "variant": "debug"
+    }
+  },
+  "executionPerformed": false,
+  "inputs": {
+    "appCut": {
+      "checkpoint": "Actual40hex published APP checkpoint AFTER real two-receiver adoption; reject9aac",
+      "publication": "Pinned maintained code CHECKPOINT.json: localCommit/tree must match; no Git command run during preparation",
+      "tree": "Actual40hex Git tree"
+    },
+    "custodyMapping": "Pinned operator current keeper mapping describedbelow",
+    "historyAdoption": {
+      "adoptionRelease": "Actualac887: released/adoption pin",
+      "adoptionResult": "Actual78323 ADOPTION; statusCANONICAL_HISTORY_EXACT_TWO_RECEIVERS_ADOPTED/adopted/guardsPreserved",
+      "adoptionTerminal": "Actual26792:exit0/adoption/lockRelease pins",
+      "appPackRelease": "Exact released/result/terminal/closureErrorNULL; no success inference",
+      "appPackResult": "Actual predecessor APP attempt result (FAILED1 permitted)",
+      "postimage": "Actual canonical92628/73004 pin"
+    },
+    "uiInventory": "Actual Sol SOURCE-FILES: tree +files relativepath->{bytes,sha256,...}; full1441; maintained420profile includes395src+25qualifiedapplications, nooldcbafbytes",
+    "uiNoticeProof": "Actual qualified notices stdout pin, not invented JSON wrapper",
+    "uiQualification": "Actual Sol maintained SOURCE materialization RESULT: sourceReceipt/fullHashReadback/notice stdout joins;1387/1441/18/26;compiler/sdk/appfalse",
+    "uiReceipt": "Sol actual VERIFIED_BUILD_INPUTS at planned directory; tree0fe/source7d9/patch7ab"
+  },
+  "lifecycle": "Fresh ownedphase/stage/outputs. BareUIKotlin/R/JAR+APPKotlin/Java/JAR task lines, no UP-TO-DATE/FROM-CACHE/disabled reuse. Full audit AT_COMPILE_AFTER_DEPENDENCY_PRODUCERS; GRAPH_READY declarative only. RawgradleExitCode separate; overall1 on proof/postguard failure; provenance only after completeproof+postguards. Retain first failure/noautomaticretry; knownterminal beforeactualrelease receipt.",
+  "modes": {
+    "compile-ui-app": {
+      "closedStage": "This freshmaterializer PRIMARY_0FE_APP_STAGE_MATERIALIZED/exit0+release.result+postguards.matches; actualSCOPED and newlycreated emptyoutputinodes; derivedcount not1492",
+      "mustRemainNull": [
+        "compile",
+        "outputByteProof"
+      ],
+      "required": [
+        "appCut",
+        "historyAdoption",
+        "uiReceipt",
+        "uiQualification",
+        "uiInventory",
+        "uiNoticeProof",
+        "custodyMapping",
+        "stageResult",
+        "stageRelease",
+        "scopedInputs"
+      ]
+    },
+    "materialize-app-stage": {
+      "mustRemainNull": [
+        "stageResult",
+        "stageRelease",
+        "scopedInputs",
+        "compile",
+        "outputByteProof"
+      ],
+      "required": [
+        "appCut",
+        "historyAdoption",
+        "uiReceipt",
+        "uiQualification",
+        "uiInventory",
+        "uiNoticeProof",
+        "custodyMapping"
+      ]
+    }
+  },
+  "outputRoles": [
+    "actualUiCompileJar",
+    "actualUiModuleMetadata",
+    "actualAppCompileJar",
+    "actualUiOwnR",
+    "actualAppOwnR",
+    "actualAppRuntimeR",
+    "uiDestination",
+    "appDestination"
+  ],
+  "resolvedRoute": "approved parses sealedsource/council/bind and actualinputs from sameverifiedbuffers. Each owned phase emits RESOLVED-BINDINGS.json exclusive; exact pin passed via ALLDOC_PRIMARY_RESOLVED_BINDINGS +ALLDOC_PRIMARY_RESOLVED_SHA256. Both Groovy adapters hash and parse the same bounded rawbuffer. No rewrite of sealedNULLBINDINGS.",
+  "resource": "Pinned freshoperatoradmission (<=300s) binds sealedBindings,actualInputs,resolvedBindings,sourceIdentity,mode,phase and Root/SHM floors+cgroup. No sourceauthorprobe or adequacyclaim.",
+  "schema": 1,
+  "scope": "primary-0fe-current-app-source",
+  "sourceIdentity": "Canonical JSON digest of actualAPPcut/history,Solheader/qualification/inventory/notices,UIprofile/source/patch/native4/nativeassociation/QAprofile/requiredproduction+timingwitnesses andstage/outputrootnames. Excludes stageResult/scoped/compile/output/resource/custody/phaseactualInput pin. Identical materialize->compile without receipt cycles.",
+  "sourceRequirements": {
+    "history": {
+      "actualAdoptionReference": {
+        "adoptionRelease": {
+          "bytes": 459,
+          "path": "/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/adoption/actual-canonical-history-20261204-01/LOCK-RELEASED.json",
+          "sha256": "ac887c6b976a1f24401353e0b57caec50b821df5f18815418d2a233af8d717cd"
+        },
+        "adoptionResult": {
+          "bytes": 3472,
+          "path": "/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/adoption/actual-canonical-history-20261204-01/ADOPTION.json",
+          "sha256": "78323c4982821993540b95e775dcdf0b25c222705f07848c8511c48087a7cc64"
+        },
+        "adoptionTerminal": {
+          "bytes": 734,
+          "path": "/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/adoption/actual-canonical-history-20261204-01/ACTUAL-TERMINAL.json",
+          "sha256": "26792da9b3e201b45c08bd28b2ac6e4635681bb7a80f7c885a01a9841bd46235"
+        }
+      },
+      "actualPost": null,
+      "currentReference": {
+        "bytes": 92628,
+        "sha256": "73004c890a86f4e562f199a781deea769d045ffaea13e776cc6aec85452f2273"
+      },
+      "historicalPreimage": {
+        "bytes": 92616,
+        "sha256": "e82a53bf5fc7d3b510417496f49bba8319c6fbd808055ea8b9c830cdab384ba5"
+      },
+      "path": "app/src/androidTest/java/app/smallthingz/alldoc/ui/MarkdownHistoryTextFieldTest.kt",
+      "privateHelperIncluded": false,
+      "requiredAdoptedPost": {
+        "bytes": 92628,
+        "sha256": "73004c890a86f4e562f199a781deea769d045ffaea13e776cc6aec85452f2273"
+      }
+    },
+    "nativePolicy": "APP-only materialize selected() excludesnative; retained-native-source/independent-native-receipt origins from exactlegacyDonorMap retain Word7/native4sourceassociation. OtherAPPcode from actualpublication, no freshnativequalification/waiver.",
+    "production5": {
+      "app/src/main/java/app/smallthingz/alldoc/ui/MarkdownLabelImage.kt": {
+        "bytes": 19317,
+        "sha256": "4cd66a51f7bd2369c458e730cdffdf5736ba96d8f2f2e60d08d0197a9946316c"
+      },
+      "app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt": {
+        "bytes": 101535,
+        "sha256": "c621ffdffdb7d6dc86d1ef02a8f7c603aac75070c0f110e6733fa24e16c75f04"
+      },
+      "app/src/main/java/app/smallthingz/alldoc/ui/NativeTableProjection.kt": {
+        "bytes": 6502,
+        "sha256": "9372f6d8bcb99459cf58c90f4f916e1091692cbdec680c2ed7d83b94e9852822"
+      },
+      "app/src/main/java/app/smallthingz/alldoc/ui/NativeTextSelection.kt": {
+        "bytes": 65539,
+        "sha256": "e4b6e7faf84adab0fe55b488745c9abbfb1e34ff2d2287e4546dac0c9b3bb128"
+      },
+      "app/src/main/java/app/smallthingz/alldoc/ui/ReaderSelectionText.kt": {
+        "bytes": 1763,
+        "sha256": "731bdb14c690ca5e4245969ce5c4fbec58f083d2fbba4d1fe3839f90e7dfe14d"
+      }
+    },
+    "timingSource": {
+      "app/build.gradle": {
+        "bytes": 19301,
+        "sha256": "ec7181eb57485c063b5c46461bdb9e262f9b0391cd5c8da5de73cae4c9f900d6"
+      },
+      "app/src/main/java/app/smallthingz/alldoc/engine/WorksheetRequestTiming.kt": {
+        "bytes": 8610,
+        "sha256": "b62f1ebb9ac904931ae0bce0469ad2ab1cf7136dccf10b5c1bf681fee5ae6ea9"
+      },
+      "app/src/main/java/app/smallthingz/alldoc/ui/ReaderModel.kt": {
+        "bytes": 336103,
+        "sha256": "d5b154616ec911ae01e9806369c52a84bccc031fb91b692dca3ba0bc7a3230e0"
+      }
+    },
+    "uiProfile": {
+      "bytes": 31328,
+      "path": "/workspace/alldoc/.work/source-proposals/primary-0fe-current-app-consumer-prep-20261204/UI-PRODUCTION-PROFILE.json",
+      "sha256": "aef1160c4958fd1571dd46ec21f9ae2dd1c60459a4146b93fb4b76922d5e11f2"
+    }
+  },
+  "status": "SOURCE_PREP_NOT_EXECUTED_TYPED_LATE_INPUTS",
+  "unknowns": [
+    "Actual futureAPPpublication/sourcecut",
+    "ActualSolprojection/header/qualification/notices/inventory",
+    "Actualnewstage/scoped/release",
+    "Currentoperatorcustody/resource ledgers",
+    "Actualfreshcompiler8roles/classes/BuildConfig/runtimeR/JAR/moduleproof",
+    "FuturematchingTEST/APPpackaging/SDK/sign/install/runtime"
+  ]
+}

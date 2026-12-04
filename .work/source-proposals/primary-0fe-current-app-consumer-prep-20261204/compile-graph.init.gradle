@@ -1,0 +1,104 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.lang.management.ManagementFactory
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import org.gradle.api.tasks.AbstractExecTask
+import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.JavaExec
+
+def resolvedPath = System.getenv('ALLDOC_PRIMARY_RESOLVED_BINDINGS')
+if (resolvedPath == null) throw new GradleException('Missing owned resolved bindings')
+def resolvedFile = new File(resolvedPath)
+if (!resolvedFile.isFile() || resolvedFile.canonicalPath != resolvedFile.absolutePath || resolvedFile.length() > 4194304)
+    throw new GradleException('Nonphysical or oversized resolved bindings')
+def before = Files.readAttributes(resolvedFile.toPath(), java.nio.file.attribute.BasicFileAttributes)
+def raw = Files.readAllBytes(resolvedFile.toPath())
+def after = Files.readAttributes(resolvedFile.toPath(), java.nio.file.attribute.BasicFileAttributes)
+def resolvedSha = java.security.MessageDigest.getInstance('SHA-256').digest(raw).encodeHex().toString()
+if (raw.length > 4194304 || before.fileKey() != after.fileKey() || before.size() != after.size() ||
+    before.lastModifiedTime() != after.lastModifiedTime() || resolvedSha != System.getenv('ALLDOC_PRIMARY_RESOLVED_SHA256'))
+    throw new GradleException('Resolved binding buffer/pin changed')
+def b = new JsonSlurper().parseText(new String(raw, java.nio.charset.StandardCharsets.UTF_8))
+if (resolvedFile.absolutePath != b.buildPhase+'/RESOLVED-BINDINGS.json' || b.scope != 'primary-0fe-current-app-source')
+    throw new GradleException('Resolved binding phase/scope differs')
+gradle.taskGraph.whenReady { graph ->
+    def root = gradle.rootProject
+    def audit = gradle.ext.primaryR7Audit
+    def parameters = gradle.startParameter
+    def paths = graph.allTasks*.path
+    def required = b.requestedTasks + [':native-ui:compileDebugKotlin', ':native-ui:generateDebugRFile',
+        ':native-ui:bundleLibCompileToJarDebug']
+    def allowed = b.allowedCompileTasks as Set
+    def unexpected = paths.findAll { !(it in allowed) }
+    def forbidden = graph.allTasks.findAll { task ->
+        task.path.contains('AndroidTest') || task.name ==~ /(?i).*(?:dex|desugar|assemble|apk|sign|install|uninstall|connected|device|download|publish|clean|release|cargo|rustc|rustup|cmake|ndk|externalNativeBuild|buildRenderer|native.*probe|probe.*native).*/ ||
+        task.name ==~ /(?i)(?:test.*|compile.*(?:Cpp|Cxx|Native|Rust).*)/
+    }*.path
+    // Library resource packaging is an ordinary compile dependency. APP APK/package
+    // and every native producer are excluded; no tasks are disabled or reused blindly.
+    forbidden += paths.findAll { it in [':app:packageDebug', ':app:packageDebugBundle'] }
+    def expectedExecs = [
+        ':androidsvg:prepareAndroidSvgSource': [cwd: b.stage+'/third_party/androidsvg', command: [
+            'python3', b.stage+'/third_party/androidsvg/prepare-source.py', '--root', b.stage,
+            '--output', b.stage+'/third_party/androidsvg/build/generated/androidsvg']],
+        ':app:verifyNativeUiNotices': [cwd: b.stage+'/app', command: ['python3', b.stage+'/scripts/native-ui-notices.py',
+            '--source', b.uiSource, '--pin', b.stage+'/third_party/native-ui/source.json',
+            '--output', b.stage+'/third_party/native-ui/assets/native-ui-notices.txt', '--check']],
+        ':native-ui:verifyReverbBrandPlate': [cwd: b.uiSource, command: ['python3', '-B',
+            b.uiSource+'/applications/reverb/scripts/generate_reverb_brand_plate.py', '--check']],
+    ]
+    def badExecs = graph.allTasks.findAll { task ->
+        def expected = expectedExecs[task.path]
+        if (expected == null) return task instanceof AbstractExecTask || task instanceof JavaExec
+        !(task instanceof Exec) || task.ignoreExitValue || !task.argumentProviders.empty ||
+            task.workingDir.absolutePath != expected.cwd || task.commandLine != expected.command
+    }*.path
+    def buildDirs = [':': b.stage+'/build', ':app': b.stage+'/app/build', ':native-ui': b.stage+'/build/native-ui',
+        ':api': b.stage+'/api/build', ':oacp-sdk': b.stage+'/oacp-sdk/build', ':androidsvg': b.stage+'/third_party/androidsvg/build']
+    def actualDirs = buildDirs.collectEntries { name, location ->
+        def project = name == ':' ? root : root.project(name)
+        [(name): project.layout.buildDirectory.get().asFile]
+    }
+    def dirsMatch = buildDirs.every { name, location ->
+        def actual = actualDirs[name]
+        def physical = name == ':app' ? b.appOutput : name == ':native-ui' ? b.uiOutput : location
+        actual.absolutePath == location && actual.canonicalPath == physical &&
+            (name in [':app', ':native-ui'] ? Files.isSymbolicLink(actual.toPath()) &&
+                Files.readSymbolicLink(actual.toPath()).toString() == physical : !Files.isSymbolicLink(actual.toPath()))
+    }
+    def ui = root.project(':native-ui')
+    def sourcePin = new JsonSlurper().parse(root.file('third_party/native-ui/source.json'))
+    def kotlinTasks = graph.allTasks.findAll { it.path.endsWith('Kotlin') }
+    def inProcess = kotlinTasks.every { it.compilerExecutionStrategy.orNull?.propertyValue == 'in-process' }
+    def sdk = new File('/workspace/android-sdk')
+    def properties = new Properties()
+    root.file('local.properties').withInputStream { properties.load(it) }
+    def android = root.project(':app').extensions.getByName('android')
+    def noNdk = properties.getProperty('sdk.dir') == sdk.path && !properties.containsKey('ndk.dir') && !android.ndkPath &&
+        !new File(sdk, 'ndk').exists() && !new File(sdk, 'ndk-bundle').exists() &&
+        !['ANDROID_NDK_HOME','ANDROID_NDK_ROOT','ANDROID_NDK','NDK_HOME','NDK_ROOT','ANDROID_HOME','ANDROID_SDK_ROOT'].any { System.getenv(it) }
+    def jvmArgs = ManagementFactory.runtimeMXBean.inputArguments.findAll { arg ->
+        arg.startsWith('-Xmx') || arg.startsWith('-XX:MaxMetaspaceSize=') ||
+            arg.startsWith('-XX:ActiveProcessorCount=') || arg.startsWith('-Dfile.encoding=')
+    }
+    def report = [requested: parameters.taskNames, tasks: graph.allTasks.collect { [path: it.path, type: it.class.name] },
+        unexpected: unexpected, forbidden: forbidden.unique(), badExecs: badExecs,
+        missingRequired: required.findAll { !(it in paths) }, buildDirectories: actualDirs.collectEntries { k,v -> [(k): v.canonicalPath] },
+        matches: [requested: parameters.taskNames == b.requestedTasks,
+            checkout: root.projectDir.canonicalPath == b.stage && parameters.currentDir.canonicalPath == b.stage,
+            buildDirectories: dirsMatch, uiSource: ui.projectDir.canonicalPath == b.uiSource && sourcePin.source_projection.tree == b.uiTree,
+            initOrder: parameters.initScripts*.absolutePath == b.initScripts && parameters.allInitScripts*.absolutePath == b.initScripts,
+            properties: parameters.projectProperties == b.projectProperties,
+            gradle: gradle.gradleVersion == '9.8.2', jdk: System.getProperty('java.version').startsWith('21.'),
+            profile: jvmArgs.toSorted() == b.jvmArgs.toSorted() && parameters.systemPropertiesArgs['org.gradle.jvmargs'] == b.jvmArgs.join(' '),
+            ordinarySerialOffline: parameters.offline && !parameters.parallelProjectExecutionEnabled && parameters.maxWorkerCount == 1 &&
+                !parameters.buildCacheEnabled && !parameters.configurationCacheRequested,
+            noNdk: noNdk, inProcess: inProcess,
+            freshUiNonIncremental: ui.tasks.named('compileDebugKotlin').get().incremental == false,
+            doesNotDisableOrSkipTasks: true],
+        scope: 'COMPILE_ONLY_NO_APK_D8_TEST_SIGN_NATIVE_PRODUCER']
+    audit.writeRecord('TASK-GRAPH.json', report)
+    if (!report.matches.values().every { it == true } || !unexpected.empty || !forbidden.empty ||
+        !badExecs.empty || !report.missingRequired.empty) throw new GradleException('Primary compile graph refused; see TASK-GRAPH.json')
+}

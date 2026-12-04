@@ -1,0 +1,53 @@
+{
+  "actualAppSourceCut": null,
+  "actualCompile": null,
+  "actualCustodyMapping": null,
+  "actualHistorySourceAdoptionReference": {
+    "adoptionRelease": {
+      "bytes": 459,
+      "path": "/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/adoption/actual-canonical-history-20261204-01/LOCK-RELEASED.json",
+      "sha256": "ac887c6b976a1f24401353e0b57caec50b821df5f18815418d2a233af8d717cd"
+    },
+    "adoptionResult": {
+      "bytes": 3472,
+      "path": "/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/adoption/actual-canonical-history-20261204-01/ADOPTION.json",
+      "sha256": "78323c4982821993540b95e775dcdf0b25c222705f07848c8511c48087a7cc64"
+    },
+    "adoptionTerminal": {
+      "bytes": 734,
+      "path": "/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/adoption/actual-canonical-history-20261204-01/ACTUAL-TERMINAL.json",
+      "sha256": "26792da9b3e201b45c08bd28b2ac6e4635681bb7a80f7c885a01a9841bd46235"
+    }
+  },
+  "actualOutputByteProof": null,
+  "actualResourceAdmission": null,
+  "actualScopedInputs": null,
+  "actualStageMaterialization": null,
+  "actualStageRelease": null,
+  "actualUiNoticeProof": null,
+  "actualUiProjectionReceipt": null,
+  "actualUiSourceInventory": null,
+  "actualUiSourceQualification": null,
+  "appSourceCutRequired": "Actual pinned publication checkpoint/tree and immutable code/input manifest after canonical05 receiver correction; private/synthetic source provenance must remain explicit, no virtual UI tree used as AllDoc Git object.",
+  "custodyRequired": "Exact current operator-approved keeper/retired/preservation mappings with real receipts. No fixed old raw8/retired-five prerequisite, no source author cleanup.",
+  "detailedContract": "INPUT-CONTRACT.json",
+  "executionPerformed": false,
+  "outputs": [
+    "actualUiCompileJar",
+    "actualUiModuleMetadata",
+    "actualAppCompileJar",
+    "actualUiOwnR",
+    "actualAppOwnR",
+    "actualAppRuntimeR",
+    "uiDestination",
+    "appDestination"
+  ],
+  "plannedUiDirectory": "/dev/shm/alldoc-control8a-build-c64cc5a/app-build/alldoc-ui-latest-integration/projected-source-table-selection-theme-0fe35364-20261204-01",
+  "plannedUiTree": "0fe35364d787cd7c2fff03fed11d73f0821031b7",
+  "resourceRequired": "Phase-specific fresh actual Root/SHM/cgroup ledgers under existing EXNB; no adequacy guess or allocation in preparation.",
+  "runtimeTemplate": "ACTUAL-INPUTS.template.json",
+  "scope": "primary-0fe-current-app-source",
+  "stageRequired": "Fresh unique absent APPstage/APPoutput/UIoutput and actual closed APP-only materialization with scoped membership/count derived from actual input catalog; no Mat03 reuse.",
+  "status": "DECLARED_LATE_INPUT_CONTRACT_NOT_ACTUAL_RECEIPTS",
+  "uiRequired": "Sol actual VERIFIED_BUILD_INPUTS + qualification/notice/source inventory, source7d9/tree0fe/ownedpatch exact;420productionKT/1387build/1441regular/18AllDoc/26notice as actual receipt/source membership."
+}

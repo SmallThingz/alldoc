@@ -1,0 +1,127 @@
+--- donor/materialize.py
++++ materialize.py
+@@ -10,7 +10,7 @@
+ import shutil
+ import stat
+ import subprocess
+-from input_guard import HERE, ROOT, approved, common_args, emit, pin, read, require, resource_admission, snapshot, ui_receipt
++from input_guard import HERE, ROOT, approved, common_args, emit, pin, read, require, resource_admission, snapshot, ui_receipt, required_witnesses, verify
+ 
+ 
+ def git(repo, *args):
+@@ -107,13 +107,30 @@
+             git(ROOT, 'ls-tree', b['projectCommit'], '--', 'upstream/androidsvg') == b'',
+             'Code-only published tree must have no SVG gitlink')
+     published = {name: row for name, row in rows(raw).items() if selected(name)}
++    for name, expected in dict(b['requiredProductionWitnesses'], **b['requiredTimingSourceWitnesses']).items():
++        require(name in published, 'Required production witness absent from APP cut: '+name)
++        data = git(ROOT, 'cat-file', 'blob', published[name]['blob'])
++        require(len(data) == expected['bytes'] and hashlib.sha256(data).hexdigest() == expected['sha256'],
++                'APP cut lacks adopted production bytes: '+name)
++    history_name = b['historyReceiverContract']['path']
++    require(history_name in published, 'History source absent from cut')
++    history_data = git(ROOT, 'cat-file', 'blob', published[history_name]['blob'])
++    history_expected = b['historyReceiverContract']['requiredAdoptedPost']
++    require(len(history_data) == history_expected['bytes'] and hashlib.sha256(history_data).hexdigest() == history_expected['sha256'],
++            'Published cut does not include actual two-receiver adoption')
++    for name, expected in [('third_party/native-ui/source.json', b['uiManifest']),
++                           ('third_party/native-ui/patches/alldoc-owned-code67.patch', b['ownedPatch'])]:
++        require(name in published, 'UI source association absent from APP cut')
++        data = git(ROOT, 'cat-file', 'blob', published[name]['blob'])
++        require(len(data) == expected['bytes'] and hashlib.sha256(data).hexdigest() == expected['sha256'],
++                'Published APP/UI association differs')
+     legacy = read(b['legacyDonorMap'])
+     svg_expected = svg_dependency(b, published, legacy)
+     donors = {row['relativePath']: row for row in legacy['files'] if row['method'] != 'private-svg-checkout'}
+     retained = {name: row for name, row in donors.items() if row['origin'] in
+                 ('retained-noncode-input', 'retained-native-source', 'independent-native-receipt')}
+     # Only the reviewed prebuilt Word/native verification inputs override native source.
+-    # Other published APP code always comes from the immutable 9aac tree.
++    # Other published APP code always comes from the bound fresh APP tree.
+     for name in retained:
+         if name not in published or name.startswith(('native/', 'build/native/')):
+             published.setdefault(name, None)
+@@ -151,7 +168,7 @@
+             require(len(data) == expected['bytes'] and hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest() == expected['blob'],
+                     'Published blob differs')
+             new_copy(destination, data, 0o700 if expected['mode'] == '100755' else 0o600)
+-            origin = 'published9aac-blob'
++            origin = 'published-fresh-app-cut-blob'
+             copied += 1
+         files.append(dict(relativePath=name, origin=origin, **pin(destination)))
+     svg = target / 'upstream/androidsvg'
+@@ -193,7 +210,9 @@
+         require(all(current[k] == previous[k] for k in ('device', 'inode', 'mode', 'bytes', 'mtimeNs')) and
+                 current['links'] == previous['links'] + linked[(previous['device'], previous['inode'])], 'Old source identity/link count differs')
+     require(git(ROOT, 'ls-tree', '-rlz', '--full-tree', b['projectCommit']) == raw, 'Published source bookend differs')
++    required_witnesses(b, files)
+     scoped = emit(target, 'SCOPED-INPUTS.json', dict(projectCommit=b['projectCommit'], projectTree=b['projectTree'],
++        sourceIdentity=b['sourceIdentity'],
+         files=files, localOnlyInput=b['localInput'], nativePolicy='Native4/prebuilt Word7 only; held canonical native3 NOT rebuilt',
+         freshUi=True, freshApp=True, actualUiSourceReceipt=actual_ui,
+         svgDependency=dict(commit=b['svgHead'], tree=b['svgDependency']['tree'], publishedGitlink='ABSENT',
+@@ -205,15 +224,19 @@
+         if identity not in seen and identity not in old_inodes:
+             allocated += info.st_blocks * 512
+             seen.add(identity)
+-    return dict(status='PRIMARY_R7_APP_STAGE_MATERIALIZED', stage=str(target), scopedInputs=scoped, inputCount=len(files),
++    return dict(status='PRIMARY_0FE_APP_STAGE_MATERIALIZED', stage=str(target), scopedInputs=scoped, inputCount=len(files),
+         copiedFiles=copied, hardlinkedFiles=sum(linked.values()), oldSourcePreserved=True,
+         newStageAllocatedBytesAtReceipt=allocated, allocationScope='New stage inodes, directories, private SVG Git and scoped receipt; excludes shared donor inodes and later compiler growth',
+         appOutput=b['appOutput'], uiOutput=b['uiOutput'], uiSource=b['uiSource'], actualUiSourceReceipt=actual_ui,
+-        council=council, bindings=pin(HERE/'BINDINGS.json'), native4=b['native4'])
++        outputRoots={key: physical(Path(b[key])) for key in ('appOutput', 'uiOutput')},
++        council=council, bindings=b['sealedBindings'], sourceIdentity=b['sourceIdentity'],
++        resolvedBindings=b['resolvedBindingPin'], actualInputs=b['actualInputPin'], native4=b['native4'])
+ 
+ 
+ def main(args):
+     b, council = approved(args)
++    require(all(b[key] is None for key in ('actualStageMaterialization', 'actualStageRelease', 'actualScopedInputs')),
++            'Materialize inputs cannot claim an existing stage')
+     phase = Path(b['materializePhase'])
+     with Path(b['lock']).open('rb') as lock:
+         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+@@ -221,11 +244,13 @@
+         before = None
+         phase_owned = False
+         try:
+-            resource_admission(args, b, 'materialize-app-stage', phase)
+-            ui = ui_receipt(args, b)
+             require(not os.path.lexists(phase), 'Materialization already attempted')
+             phase.mkdir(parents=True, mode=0o700)
+             phase_owned = True
++            resolved = emit(phase, 'RESOLVED-BINDINGS.json', b)
++            resource_admission(args, b, 'materialize-app-stage', phase, resolved)
++            b['resolvedBindingPin'] = resolved
++            ui = ui_receipt(args, b)
+             emit(phase, 'LOCK.json', dict(pid=os.getpid(), acquired=True, council=council))
+             before = snapshot(b); emit(phase, 'GUARDS-BEFORE.json', before)
+             result.update(stage(b, council, ui, phase))
+@@ -235,18 +260,21 @@
+             try:
+                 if before is not None:
+                     try:
+-                        after = snapshot(b); result['guardsAfter'] = emit(phase, 'GUARDS-AFTER.json', dict(after, matches=after == before))
+-                        if after != before:
++                        after = snapshot(b)
++                        matches = after == before and verify(resolved) == resolved
++                        result['guardsAfter'] = emit(phase, 'GUARDS-AFTER.json', dict(after, matches=matches))
++                        if not matches:
+                             result['status'] = 'GUARD_CLOSURE_FAILURE'
+                     except BaseException as error:
+                         result.update(status='GUARD_CLOSURE_FAILURE', guardError=repr(error))
+                 if phase_owned:
+-                    emit(phase, 'RESULT.json', result)
++                    result['exitCode'] = 0 if result['status'] == 'PRIMARY_0FE_APP_STAGE_MATERIALIZED' else 1
++                    result_pin = emit(phase, 'RESULT.json', result)
+             finally:
+                 fcntl.flock(lock, fcntl.LOCK_UN)
+                 if phase_owned:
+-                    emit(phase, 'LOCK-RELEASED.json', dict(pid=os.getpid(), released=True))
+-        return 0 if result['status'] == 'PRIMARY_R7_APP_STAGE_MATERIALIZED' else 1
++                    emit(phase, 'LOCK-RELEASED.json', dict(pid=os.getpid(), released=True, result=pin(phase/'RESULT.json')))
++        return 0 if result['status'] == 'PRIMARY_0FE_APP_STAGE_MATERIALIZED' else 1
+ 
+ 
+ if __name__ == '__main__':

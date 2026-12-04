@@ -1,0 +1,26 @@
+--- donor/compile-graph.init.gradle
++++ compile-graph.init.gradle
+@@ -7,8 +7,21 @@
+ import org.gradle.api.tasks.Exec
+ import org.gradle.api.tasks.JavaExec
+ 
+-def packet = new File('/workspace/alldoc/.work/source-proposals/r7-primary-ui-app-consumer-prep-20261204')
+-def b = new JsonSlurper().parse(new File(packet, 'BINDINGS.json'))
++def resolvedPath = System.getenv('ALLDOC_PRIMARY_RESOLVED_BINDINGS')
++if (resolvedPath == null) throw new GradleException('Missing owned resolved bindings')
++def resolvedFile = new File(resolvedPath)
++if (!resolvedFile.isFile() || resolvedFile.canonicalPath != resolvedFile.absolutePath || resolvedFile.length() > 4194304)
++    throw new GradleException('Nonphysical or oversized resolved bindings')
++def before = Files.readAttributes(resolvedFile.toPath(), java.nio.file.attribute.BasicFileAttributes)
++def raw = Files.readAllBytes(resolvedFile.toPath())
++def after = Files.readAttributes(resolvedFile.toPath(), java.nio.file.attribute.BasicFileAttributes)
++def resolvedSha = java.security.MessageDigest.getInstance('SHA-256').digest(raw).encodeHex().toString()
++if (raw.length > 4194304 || before.fileKey() != after.fileKey() || before.size() != after.size() ||
++    before.lastModifiedTime() != after.lastModifiedTime() || resolvedSha != System.getenv('ALLDOC_PRIMARY_RESOLVED_SHA256'))
++    throw new GradleException('Resolved binding buffer/pin changed')
++def b = new JsonSlurper().parseText(new String(raw, java.nio.charset.StandardCharsets.UTF_8))
++if (resolvedFile.absolutePath != b.buildPhase+'/RESOLVED-BINDINGS.json' || b.scope != 'primary-0fe-current-app-source')
++    throw new GradleException('Resolved binding phase/scope differs')
+ gradle.taskGraph.whenReady { graph ->
+     def root = gradle.rootProject
+     def audit = gradle.ext.primaryR7Audit

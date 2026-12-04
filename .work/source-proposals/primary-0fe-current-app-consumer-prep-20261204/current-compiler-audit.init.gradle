@@ -1,0 +1,197 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+
+// Keep this path and content unchanged in later admitted phases. These actions collect
+// CURRENT task values; no old compiler bean, historical defaults or reuse inference.
+def resolvedPath = System.getenv('ALLDOC_PRIMARY_RESOLVED_BINDINGS')
+if (resolvedPath == null) throw new GradleException('Missing owned resolved bindings')
+def resolvedFile = new File(resolvedPath)
+if (!resolvedFile.isFile() || resolvedFile.canonicalPath != resolvedFile.absolutePath || resolvedFile.length() > 4194304)
+    throw new GradleException('Nonphysical or oversized resolved bindings')
+def before = Files.readAttributes(resolvedFile.toPath(), java.nio.file.attribute.BasicFileAttributes)
+def raw = Files.readAllBytes(resolvedFile.toPath())
+def after = Files.readAttributes(resolvedFile.toPath(), java.nio.file.attribute.BasicFileAttributes)
+def resolvedSha = java.security.MessageDigest.getInstance('SHA-256').digest(raw).encodeHex().toString()
+if (raw.length > 4194304 || before.fileKey() != after.fileKey() || before.size() != after.size() ||
+    before.lastModifiedTime() != after.lastModifiedTime() || resolvedSha != System.getenv('ALLDOC_PRIMARY_RESOLVED_SHA256'))
+    throw new GradleException('Resolved binding buffer/pin changed')
+def b = new JsonSlurper().parseText(new String(raw, java.nio.charset.StandardCharsets.UTF_8))
+if (resolvedFile.absolutePath != b.buildPhase+'/RESOLVED-BINDINGS.json' || b.scope != 'primary-0fe-current-app-source')
+    throw new GradleException('Resolved binding phase/scope differs')
+def phase = new File(b.buildPhase as String)
+def fileSha = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        int count
+        while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+    }
+    digest.digest().encodeHex().toString()
+}
+def fileRow = { File file ->
+    def row = [path: file.absolutePath, physicalPath: file.canonicalPath,
+               exists: file.exists(), directory: file.isDirectory()]
+    if (file.isFile()) row += [bytes: file.length(), sha256: fileSha(file)]
+    if (file.isDirectory()) {
+        def children = []
+        file.eachFileRecurse(groovy.io.FileType.FILES) { child -> children.add(child) }
+        row.files = children.sort { it.absolutePath }.collect { child ->
+            [relativePath: file.toPath().relativize(child.toPath()).toString(),
+             bytes: child.length(), sha256: fileSha(child)]
+        }
+    }
+    row
+}
+def writeRecord = { String name, value ->
+    Files.writeString(new File(phase, name).toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(value))+'\n',
+        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+}
+def simpleValue
+simpleValue = { value ->
+    if (value == null || value instanceof String || value instanceof Number || value instanceof Boolean) return value
+    if (value instanceof Enum) return value.toString()
+    if (value.getClass().isArray() || value instanceof Collection) return value.collect { simpleValue(it) }
+    [unserializedType: value.getClass().name]
+}
+def beanValues = { bean, boolean providers ->
+    if (bean == null) return null
+    def result = [:]
+    bean.getClass().methods.findAll { method ->
+        method.parameterCount == 0 && method.name.startsWith('get') &&
+            !(method.name in ['getClass', 'getMetaClass', 'getConvention', 'getExtensions', 'getConventionMapping'])
+    }.sort { it.name }.each { method ->
+        try {
+            def value = method.invoke(bean)
+            if (providers && value instanceof org.gradle.api.provider.Provider) value = value.orNull
+            result[method.name] = simpleValue(value)
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            result[method.name] = [unavailable: error.class.name]
+        }
+    }
+    result
+}
+// AGP 9.5 public DSL exposes Number/null here, not legacy ApiVersion.
+def sdkNumber = { value ->
+    if (value == null) return null
+    if (!(value instanceof Number)) throw new GradleException('Unexpected SDK level representation: '+value.class.name)
+    value.intValue()
+}
+def androidRow = { project ->
+    def android = project.extensions.getByName('android')
+    [namespace: android.namespace, compileSdk: android.compileSdk,
+     minSdk: sdkNumber(android.defaultConfig.minSdk), targetSdk: sdkNumber(android.defaultConfig.targetSdk),
+     abis: android.defaultConfig.ndk.abiFilters.toList().sort(),
+     buildDirectory: fileRow(project.layout.buildDirectory.get().asFile),
+     sourceSets: android.sourceSets.collect { s ->
+         [name: s.name, java: s.java.srcDirs*.absolutePath.sort(),
+          res: s.res.srcDirs*.absolutePath.sort(), manifest: s.manifest.srcFile.absolutePath]
+     }]
+}
+def kotlinRow = { task, String moment ->
+    def args = task.createCompilerArgs()
+    task.setupCompilerArgs(args, false, false)
+    def loader = args.getClass().classLoader
+    def common = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments')
+    def utils = loader.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils')
+    def parser = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.ParseCommandLineArgumentsKt')
+    def cli = utils.getMethod('convertArgumentsToStringList', common).invoke(null, args)
+    def parsed = args.getClass().getConstructor().newInstance()
+    parser.getMethod('parseCommandLineArguments', List.class, common, Boolean.TYPE).invoke(null, cli, parsed, false)
+    def libraries = task.libraries.toList()
+    def plugins = task.hasProperty('pluginClasspath') ? task.pluginClasspath.files.toList() : null
+    [task: task.path, moment: moment, taskType: task.class.name,
+     scope: 'CURRENT_TASK_SETUP_ARGUMENTS_PRE_SOURCES_CONTRIBUTOR_NOT_FINAL_KOTLIN_CLI',
+     incremental: task.incremental, compilerExecutionStrategy: task.compilerExecutionStrategy.orNull?.propertyValue,
+     destination: task.destinationDirectory.get().asFile.canonicalPath,
+     kotlinSources: task.sources.asFileTree.files.sort { it.absolutePath }.collect { fileRow(it) },
+     javaSources: task.javaSources.files.sort { it.absolutePath }.collect { fileRow(it) },
+     orderedTaskLibraries: libraries.collect { fileRow(it) },
+     orderedExistingCompilerDependencies: libraries.findAll { it.exists() }.collect { fileRow(it) },
+     nullableLegacyClasspath: args.classpath,
+     nullableLegacyFriendPaths: args.friendPaths == null ? null : args.friendPaths.toList(),
+     compilerOptionsGetters: beanValues(task.compilerOptions, true),
+     currentSetupArgumentBean: beanValues(args, false), currentSetupArgumentList: cli.toList(),
+     preSourceEffectiveFreeCompilerArgs: new ArrayList(args.getFreeArgs()),
+     jvmDefaultStable: parsed.getJvmDefaultStable(),
+     compilerPluginClasspath: plugins == null ? null : plugins.collect { fileRow(it) },
+     android: androidRow(task.project)]
+}
+gradle.ext.primaryR7Audit = [fileRow: fileRow, writeRecord: writeRecord, kotlinRow: kotlinRow]
+
+gradle.projectsEvaluated {
+    if (gradle.rootProject.projectDir.canonicalPath != b.stage || gradle.parent != null) {
+        throw new GradleException('Wrong primary R7 checkout')
+    }
+    [':native-ui': 'UI', ':app': 'APP'].each { projectPath, label ->
+        def project = gradle.rootProject.project(projectPath)
+        def task = project.tasks.named('compileDebugKotlin').get()
+        task.doFirst { executing ->
+            def audit = kotlinRow(executing, 'AT_COMPILE_AFTER_DEPENDENCY_PRODUCERS')
+            if (audit.compilerExecutionStrategy != 'in-process' ||
+                (label == 'UI' && (audit.incremental != false || audit.kotlinSources.size() != 420 || !audit.javaSources.empty))) {
+                throw new GradleException('Primary compiler profile/source count mismatch: '+executing.path)
+            }
+            if (label == 'APP') {
+                b.requiredProductionWitnesses.each { relative, expected ->
+                    def file = new File(b.stage as String, relative as String)
+                    def matching = audit.kotlinSources.findAll { it.physicalPath == file.canonicalPath }
+                    if (matching.size() != 1 || matching[0].bytes != expected.bytes || matching[0].sha256 != expected.sha256 ||
+                        !file.isFile() || file.length() != expected.bytes || fileSha(file) != expected.sha256)
+                        throw new GradleException('Required adopted APP compiler-entry witness differs: '+relative)
+                }
+                b.requiredTimingSourceWitnesses.each { relative, expected ->
+                    def source = new File(b.stage as String, relative as String)
+                    if (!source.isFile() || source.length() != expected.bytes || fileSha(source) != expected.sha256)
+                        throw new GradleException('ReaderTiming source/config witness differs: '+relative)
+                    if (relative.endsWith('.kt')) {
+                        def rows = audit.kotlinSources.findAll { it.physicalPath == source.canonicalPath }
+                        if (rows.size() != 1 || rows[0].bytes != expected.bytes || rows[0].sha256 != expected.sha256)
+                            throw new GradleException('ReaderTiming compiler-entry source missing: '+relative)
+                    }
+                }
+                def config = new File(b.appOutput as String, 'generated/source/buildConfig/debug/app/smallthingz/alldoc/BuildConfig.java')
+                def text = config.getText('UTF-8')
+                def debugTrue = (text =~ /public static final boolean DEBUG\s*=\s*(?:true|Boolean\.parseBoolean\("true"\));/).find()
+                def timingTrue = (text =~ /public static final boolean READER_TIMING\s*=\s*true;/).find()
+                if (!debugTrue || !timingTrue || b.projectProperties.alldocReaderTiming != 'true')
+                    throw new GradleException('Diagnostic compile profile requires actual DEBUG && READER_TIMING')
+                audit.diagnosticBuildConfig = [file: fileRow(config), debug: true, readerTiming: true,
+                    property: 'alldocReaderTiming', propertyValue: 'true', variant: 'debug',
+                    scope: 'GENERATED_SOURCE_AT_ACTUAL_KOTLIN_ENTRY_NOT_RUNTIME']
+            }
+            writeRecord(label+'-CURRENT-KOTLIN-INPUTS.json', audit)
+        }
+        task.doLast { executing ->
+            writeRecord(label+'-CURRENT-KOTLIN-OUTPUTS.json', fileRow(executing.destinationDirectory.get().asFile))
+        }
+    }
+    def javaTask = gradle.rootProject.project(':app').tasks.named('compileDebugJavaWithJavac').get()
+    javaTask.doFirst { executing ->
+        writeRecord('APP-CURRENT-JAVA-INPUTS.json', [task: executing.path,
+            sources: executing.source.files.sort { it.absolutePath }.collect { fileRow(it) },
+            orderedClasspath: executing.classpath.toList().collect { fileRow(it) },
+            bootstrapClasspath: executing.options.bootstrapClasspath?.toList()?.collect { fileRow(it) },
+            compilerArgs: executing.options.compilerArgs, sourceCompatibility: executing.sourceCompatibility,
+            targetCompatibility: executing.targetCompatibility, destination: executing.destinationDirectory.get().asFile.canonicalPath])
+    }
+    javaTask.doLast { executing ->
+        writeRecord('APP-CURRENT-JAVA-OUTPUTS.json', fileRow(executing.destinationDirectory.get().asFile))
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    [':native-ui': 'UI', ':app': 'APP'].each { projectPath, label ->
+        def task = graph.allTasks.find { it.path == projectPath+':compileDebugKotlin' }
+        if (task != null) {
+            // No source/classpath/generated providers or compiler argument setup may
+            // resolve before their producers. This is declarative, not an inventory.
+            writeRecord(label+'-BEFORE-DEPENDENCIES.json', [task: task.path, taskType: task.class.name,
+                moment: 'GRAPH_READY_BEFORE_DEPENDENCY_TASKS', stage: b.stage,
+                scope: 'DECLARATIVE_TASK_IDENTITY_AND_STATIC_PROFILE_ONLY', fullInputs: 'DEFERRED',
+                fullInputsMoment: 'AT_COMPILE_AFTER_DEPENDENCY_PRODUCERS',
+                staticProfile: [requestedTasks: b.requestedTasks, jvmArgs: b.jvmArgs, projectProperties: b.projectProperties]])
+        }
+    }
+}

@@ -1,0 +1,30 @@
+--- donor/output-proof.py
++++ output-proof.py
+@@ -162,6 +162,17 @@
+         verify(dict(row, path=name))
+         if name in expected_java:
+             require(all(row[k] == expected_java[name][k] for k in ('bytes','sha256')), 'APP Java source bytes differ')
++    config = app['diagnosticBuildConfig']
++    require(config['debug'] is True and config['readerTiming'] is True and config['variant'] == 'debug' and
++            config['property'] == 'alldocReaderTiming' and config['propertyValue'] == 'true' and
++            config['file']['physicalPath'] == generated and
++            all(config['file'][k] == actual_java[generated][k] for k in ('bytes', 'sha256')),
++            'Actual generated DEBUG/READER_TIMING compiler witness differs')
++    require('app/smallthingz/alldoc/BuildConfig.class' in java_files, 'Normal Java BuildConfig output absent')
++    for name, expected in b['requiredProductionWitnesses'].items():
++        candidates = [r for r in app['kotlinSources'] if r['physicalPath'] == str(Path(b['stage'])/name)]
++        require(len(candidates) == 1 and all(candidates[0][k] == expected[k] for k in ('bytes', 'sha256')),
++                'Adopted production compiler bytes differ: '+name)
+     # APP's ordinary classpath must consume THIS fresh UI compile artifact once.
+     ui_jars = [r for r in app['orderedExistingCompilerDependencies'] if not r['directory'] and
+                Path(r['physicalPath']).is_relative_to(Path(b['uiOutput'])) and
+@@ -194,7 +205,8 @@
+             'Fresh UI module metadata did not survive compile JAR')
+     module = pin(ui_dir/modules[0])
+     abi = constructors(ui_dir/'smallthingz/ui/components/NativeTextField.class')
+-    proof = dict(scope='SOURCE_COMPILED_NOT_RUNTIME_NOT_APK', actualUiCompileJar=ui_jar,
++    proof = dict(scope='SOURCE_COMPILED_NOT_RUNTIME_NOT_APK', sourceIdentity=b['sourceIdentity'],
++        diagnosticBuildConfig=config, qaProfile=b['qaProfile'], actualUiCompileJar=ui_jar,
+         actualUiModuleMetadata=module, actualAppCompileJar=app_jar, actualUiOwnR=ui_r, actualAppOwnR=app_r,
+         actualAppRuntimeR=runtime_r, appRuntimeRProvenance=dict(producer=':app:processDebugResources',
+             consumer=':app:bundleDebugClassesToCompileJar', graph=graph_pin, actualProducerTaskLines=producer_lines,

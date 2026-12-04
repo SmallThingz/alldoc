@@ -1,0 +1,61 @@
+--- donor/current-compiler-audit.init.gradle
++++ current-compiler-audit.init.gradle
+@@ -6,8 +6,21 @@
+ 
+ // Keep this path and content unchanged in later admitted phases. These actions collect
+ // CURRENT task values; no old compiler bean, historical defaults or reuse inference.
+-def packet = new File('/workspace/alldoc/.work/source-proposals/r7-primary-ui-app-consumer-prep-20261204')
+-def b = new JsonSlurper().parse(new File(packet, 'BINDINGS.json'))
++def resolvedPath = System.getenv('ALLDOC_PRIMARY_RESOLVED_BINDINGS')
++if (resolvedPath == null) throw new GradleException('Missing owned resolved bindings')
++def resolvedFile = new File(resolvedPath)
++if (!resolvedFile.isFile() || resolvedFile.canonicalPath != resolvedFile.absolutePath || resolvedFile.length() > 4194304)
++    throw new GradleException('Nonphysical or oversized resolved bindings')
++def before = Files.readAttributes(resolvedFile.toPath(), java.nio.file.attribute.BasicFileAttributes)
++def raw = Files.readAllBytes(resolvedFile.toPath())
++def after = Files.readAttributes(resolvedFile.toPath(), java.nio.file.attribute.BasicFileAttributes)
++def resolvedSha = java.security.MessageDigest.getInstance('SHA-256').digest(raw).encodeHex().toString()
++if (raw.length > 4194304 || before.fileKey() != after.fileKey() || before.size() != after.size() ||
++    before.lastModifiedTime() != after.lastModifiedTime() || resolvedSha != System.getenv('ALLDOC_PRIMARY_RESOLVED_SHA256'))
++    throw new GradleException('Resolved binding buffer/pin changed')
++def b = new JsonSlurper().parseText(new String(raw, java.nio.charset.StandardCharsets.UTF_8))
++if (resolvedFile.absolutePath != b.buildPhase+'/RESOLVED-BINDINGS.json' || b.scope != 'primary-0fe-current-app-source')
++    throw new GradleException('Resolved binding phase/scope differs')
+ def phase = new File(b.buildPhase as String)
+ def fileSha = { File file ->
+     def digest = MessageDigest.getInstance('SHA-256')
+@@ -121,6 +134,34 @@
+                 (label == 'UI' && (audit.incremental != false || audit.kotlinSources.size() != 420 || !audit.javaSources.empty))) {
+                 throw new GradleException('Primary compiler profile/source count mismatch: '+executing.path)
+             }
++            if (label == 'APP') {
++                b.requiredProductionWitnesses.each { relative, expected ->
++                    def file = new File(b.stage as String, relative as String)
++                    def matching = audit.kotlinSources.findAll { it.physicalPath == file.canonicalPath }
++                    if (matching.size() != 1 || matching[0].bytes != expected.bytes || matching[0].sha256 != expected.sha256 ||
++                        !file.isFile() || file.length() != expected.bytes || fileSha(file) != expected.sha256)
++                        throw new GradleException('Required adopted APP compiler-entry witness differs: '+relative)
++                }
++                b.requiredTimingSourceWitnesses.each { relative, expected ->
++                    def source = new File(b.stage as String, relative as String)
++                    if (!source.isFile() || source.length() != expected.bytes || fileSha(source) != expected.sha256)
++                        throw new GradleException('ReaderTiming source/config witness differs: '+relative)
++                    if (relative.endsWith('.kt')) {
++                        def rows = audit.kotlinSources.findAll { it.physicalPath == source.canonicalPath }
++                        if (rows.size() != 1 || rows[0].bytes != expected.bytes || rows[0].sha256 != expected.sha256)
++                            throw new GradleException('ReaderTiming compiler-entry source missing: '+relative)
++                    }
++                }
++                def config = new File(b.appOutput as String, 'generated/source/buildConfig/debug/app/smallthingz/alldoc/BuildConfig.java')
++                def text = config.getText('UTF-8')
++                def debugTrue = (text =~ /public static final boolean DEBUG\s*=\s*(?:true|Boolean\.parseBoolean\("true"\));/).find()
++                def timingTrue = (text =~ /public static final boolean READER_TIMING\s*=\s*true;/).find()
++                if (!debugTrue || !timingTrue || b.projectProperties.alldocReaderTiming != 'true')
++                    throw new GradleException('Diagnostic compile profile requires actual DEBUG && READER_TIMING')
++                audit.diagnosticBuildConfig = [file: fileRow(config), debug: true, readerTiming: true,
++                    property: 'alldocReaderTiming', propertyValue: 'true', variant: 'debug',
++                    scope: 'GENERATED_SOURCE_AT_ACTUAL_KOTLIN_ENTRY_NOT_RUNTIME']
++            }
+             writeRecord(label+'-CURRENT-KOTLIN-INPUTS.json', audit)
+         }
+         task.doLast { executing ->

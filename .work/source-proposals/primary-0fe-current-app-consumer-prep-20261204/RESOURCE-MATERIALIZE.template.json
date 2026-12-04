@@ -1,0 +1,18 @@
+{
+  "actualInputs": null,
+  "additionalBytesRequired": {
+    "/dev/shm": null,
+    "/workspace/alldoc": null
+  },
+  "bindings": null,
+  "executionAdmission": false,
+  "meaning": "Operatoractualinput only. Bind exact deterministic resolvedbuffer pin before phasecreatesit. Allallocation/native/JVM/cleanup byauthor prohibited; no budgetadequacy implied.",
+  "memoryMaxBytes": null,
+  "mode": "materialize-app-stage",
+  "observedAtUnix": null,
+  "phase": "/workspace/alldoc/.work/source-proposals/primary-0fe-current-app-consumer-prep-20261204/execution/materialize-01",
+  "resolvedBindings": null,
+  "scope": "primary-0fe-current-app-source",
+  "sourceIdentity": null,
+  "validForSeconds": null
+}

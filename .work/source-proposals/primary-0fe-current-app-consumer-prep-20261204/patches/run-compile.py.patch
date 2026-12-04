@@ -1,0 +1,291 @@
+--- donor/run-compile.py
++++ run-compile.py
+@@ -1,5 +1,5 @@
+ #!/usr/bin/env python3
+-"""One admitted fresh primary R7 UI+APP compile job; never materialize, package or sign."""
++"""One admitted fresh primary0fe UI+APP compile job; never materialize, package or sign."""
+ import argparse
+ import copy
+ import fcntl
+@@ -10,7 +10,7 @@
+ import signal
+ import subprocess
+ import time
+-from input_guard import HERE, approved, common_args, emit, pin, read, require, resource_admission, snapshot, staged_inputs, ui_receipt
++from input_guard import HERE, approved, common_args, emit, pin, read, require, resource_admission, snapshot, staged_inputs, ui_receipt, verify
+ 
+ 
+ def compiler_processes():
+@@ -33,7 +33,9 @@
+ 
+ 
+ def compile_once(b, phase, council, resource, ui, materialized, lock_fd):
+-    command = b['command']
++    command = copy.deepcopy(b['command'])
++    command['environment'].update(ALLDOC_PRIMARY_RESOLVED_BINDINGS=b['resolvedBindingPin']['path'],
++        ALLDOC_PRIMARY_RESOLVED_SHA256=b['resolvedBindingPin']['sha256'])
+     require(command['cwd'] == b['stage'] and command['argv'][-len(b['requestedTasks']):] == b['requestedTasks'],
+             'Compile command differs from the sealed request')
+     require(command['environment']['ALLDOC_NATIVE_UI_TRACE_DIR'] == str(phase) and
+@@ -111,163 +113,74 @@
+ 
+ def actual_provenance(b, phase, result, proof, ui, materialized):
+     provenance = copy.deepcopy(read(pin(HERE / 'APP-PROVENANCE.json')))
+-    require(provenance['projectCommit'] == b['projectCommit'] and provenance['projectTree'] == b['projectTree'],
+-            'Frozen APP provenance names another immutable source')
+-    provenance.update(state='SOURCE_COMPILED_NOT_RUNTIME_NOT_APK', actualUiSourceReceipt=ui,
++    provenance.update(state='SOURCE_COMPILED_NOT_RUNTIME_NOT_APK', projectCommit=b['projectCommit'],
++        projectTree=b['projectTree'], actualAppSourceCut=b['actualAppSourceCut'], actualHistoryAdoption=b['actualHistoryAdoption'],
++        uiTree=b['uiTree'], sourceIdentity=b['sourceIdentity'], actualUiSourceReceipt=ui,
+         actualMaterialization=materialized, actualUiCompilerInputs=result['compilerAudits']['UI']['inputs'],
+         actualUiCompilerOutputs=result['compilerAudits']['UI']['outputs'],
+         actualAppCompilerInputs=result['compilerAudits']['APP']['inputs'],
+         actualAppCompilerOutputs=result['compilerAudits']['APP']['outputs'], actualAppJava=result['javaAudit'],
+         actualUiCompileJar=proof['actualUiCompileJar'], actualUiModuleMetadata=proof['actualUiModuleMetadata'],
+         actualAppCompileJar=proof['actualAppCompileJar'], qualifiedOutputProof=result['outputProof'],
+-        actualAppUnsignedApk=None, actualSignedApp=None, actualResult=None,
++        actualAppRuntimeR=proof['actualAppRuntimeR'], diagnosticBuildConfig=proof['diagnosticBuildConfig'],
++        qaProfile=b['qaProfile'], actualAppUnsignedApk=None, actualSignedApp=None, actualResult=None,
+         actualResultPath=str(phase / 'RESULT.json'), runtimeVerified=False, nativeRebuilt=False,
+         resultPinDirection='RESULT pins this provenance; no circular backhash',
+-        actualCompileGraph=result['graph'], sourceQualification='FRESH_CURRENT_NOT_HISTORICAL')
++        actualCompileGraph=result['graph'], sourceQualification='FRESH_0FE_CURRENT_APP_NOT_HISTORICAL')
+     return emit(phase, 'APP-PROVENANCE-ACTUAL.json', provenance)
+ 
+ 
+-def prior_phase_files(c):
+-    directory = Path(c['priorPhase'])
+-    require(directory.is_dir() and directory.resolve(strict=True) == directory, 'Prior phase must remain physical')
+-    expected = c['priorPhaseFiles']
+-    require(len({row['path'] for row in expected}) == len(expected) and
+-            all(Path(row['path']).is_relative_to(directory) for row in expected), 'Prior phase file catalog differs')
+-    actual = {str(path) for path in directory.rglob('*') if path.is_file()}
+-    require(actual == {row['path'] for row in expected}, 'Prior failed phase regular-file membership changed')
+-    return [pin(Path(verify_helper(row))) for row in expected]
+-
+-
+-def closed_failed_attempt(c, b):
+-    failed, terminal = read(c['priorCompileResult']), read(c['priorCompileTerminal'])
+-    release, graph = read(c['priorCompileRelease']), read(c['priorCompileGraph'])
+-    for key, leaf in [('priorCompileResult', 'RESULT.json'), ('priorCompileTerminal', 'ACTUAL-TERMINAL.json'),
+-                      ('priorCompileRelease', 'LOCK-RELEASED.json'), ('priorCompileGraph', 'TASK-GRAPH.json'),
+-                      ('priorCompileGuardsAfter', 'GUARDS-AFTER.json'), ('priorCompileLog', 'command.log')]:
+-        require(c[key]['path'] == str(Path(c['priorPhase']) / leaf), 'Prior attempt path association differs')
+-    require(failed['status'] == 'FAILED_NO_AUTOMATIC_RETRY' and failed['exitCode'] == terminal['exitCode'] == 1 and
+-            failed['terminal'] == c['priorCompileTerminal'] and release['released'] is True and
+-            release['result'] == c['priorCompileResult'] and failed['guardsAfter'] == c['priorCompileGuardsAfter'] and
+-            read(c['priorCompileGuardsAfter'])['matches'] is True and graph['requested'] == b['requestedTasks'] and
+-            graph['matches'] and all(value is True for value in graph['matches'].values()) and
+-            all(not graph[key] for key in ('unexpected', 'forbidden', 'badExecs', 'missingRequired')),
+-            'The original failed compile must be closed with matching guards and an accepted graph')
+-    log = Path(verify_helper(c['priorCompileLog'])).read_text(errors='replace')
+-    require(not any(line.startswith('> Task ') for line in log.splitlines()), 'Prior task bodies were reached')
+-
+-
+-def retained_phase_files(c):
+-    return dict(original=prior_phase_files(c),
+-                latest=prior_phase_files(c['latestAttempt']) if c.get('latestAttempt') else None)
+-
+-
+-def continuation_materialization(b, ui, phase):
+-    c = b['compileContinuation']
+-    require(c['state'] == 'VERIFIED_STAGE_AFTER_PRETASK_AUDIT_FAILURE', 'Unqualified continuation state')
+-    old = read(c['originalBindings'])
+-    normalized = copy.deepcopy(b)
+-    normalized.pop('compileContinuation')
+-    normalized['buildPhase'] = old['buildPhase']
+-    for key in ('ALLDOC_NATIVE_UI_TRACE_DIR', 'TMPDIR', 'JAVA_TOOL_OPTIONS'):
+-        normalized['command']['environment'][key] = old['command']['environment'][key]
+-    require(normalized == old, 'Source/config/output bindings differ beyond the admitted phase-only bridge')
+-    require(c['priorPhase'] == old['buildPhase'] and phase != Path(c['priorPhase']) and
+-            phase.parent == Path(c['priorPhase']).parent and phase.parent.resolve(strict=True) == phase.parent and
+-            not os.path.lexists(phase), 'Only an absent new sibling compile phase may be created')
+-    original = read(c['originalMaterializationResult'])
+-    released = read(c['originalMaterializationRelease'])
+-    require(c['originalMaterializationResult']['path'] == str(Path(b['materializePhase']) / 'RESULT.json') and
+-            c['originalMaterializationRelease']['path'] == str(Path(b['materializePhase']) / 'LOCK-RELEASED.json') and
+-            original['status'] == 'PRIMARY_R7_APP_STAGE_MATERIALIZED' and original['inputCount'] == 1492 and
+-            original['oldSourcePreserved'] is True and released['released'] is True and
+-            original['bindings'] == c['originalBindingsReported'] and
+-            c['originalBindingsReported']['path'] == str(HERE / 'BINDINGS.json') and
+-            all(c['originalBindingsReported'][key] == c['originalBindings'][key] for key in ('bytes', 'sha256')),
+-            'Materialization must bind the archived original BINDINGS, not the changed live path')
+-    source = read(c['originalSourceManifest'])
+-    council = read(c['originalSourceCouncil'])
+-    require(source['bundle']['BINDINGS.json'] == c['originalBindingsReported'] and
+-            council['decision'] == 'ACCEPT' and council['scope'] == old['scope'] and
+-            council['sourceManifest']['path'] == str(HERE / 'SOURCE-PINS.json') and
+-            all(council['sourceManifest'][key] == c['originalSourceManifest'][key] for key in ('bytes', 'sha256')) and
+-            council['sha256']['SOURCE-PINS.json'] == c['originalSourceManifest']['sha256'] and
+-            council['sha256']['BINDINGS.json'] == c['originalBindings']['sha256'] and
+-            all(original['council'][key] == c['originalSourceCouncil'][key] for key in ('bytes', 'sha256')),
+-            'Original source/council/materialization associations differ')
+-    scoped = read(c['scopedInputs'])
+-    require(original['scopedInputs'] == c['scopedInputs'] == pin(Path(b['stage']) / 'SCOPED-INPUTS.json') and
+-            len(scoped['files']) == 1492 and scoped['projectCommit'] == b['projectCommit'] and
+-            scoped['projectTree'] == b['projectTree'] and original['actualUiSourceReceipt'] == ui and
+-            original['native4'] == b['native4'] and
+-            all(original[key] == b[key] for key in ('stage', 'appOutput', 'uiOutput', 'uiSource')) and
+-            original['guardsAfter'] == c['originalMaterializationGuardsAfter'] and
+-            read(c['originalMaterializationGuardsAfter'])['matches'] is True, 'Retained stage authority/closure differs')
+-    closed_failed_attempt(c, b)
+-    latest = c.get('latestAttempt')
+-    if latest:
+-        require(set(latest) == {'priorPhase', 'priorCompileResult', 'priorCompileTerminal', 'priorCompileRelease',
+-                               'priorCompileGraph', 'priorCompileGuardsAfter', 'priorCompileLog', 'priorPhaseFiles'},
+-                'Latest closed-attempt catalog differs')
+-        require(Path(latest['priorPhase']).parent == phase.parent and latest['priorPhase'] != c['priorPhase'] and
+-                Path(latest['priorPhase']) != phase, 'Latest failed attempt must remain a distinct sibling phase')
+-        closed_failed_attempt(latest, b)
+-    roots = c['expectedOutputTrees']
+-    require(len(roots) == 2 and {row['path'] for row in roots} == {b['appOutput'], b['uiOutput']}, 'Output-root bridge differs')
+-    for row in roots:
+-        directory = Path(row['path'])
+-        require(row['type'] == 'directory' and row['entries'] == 0 and directory.is_dir() and
+-                directory.resolve(strict=True) == directory and not list(directory.iterdir()) and
+-                directory.stat().st_dev == row['device'] and directory.stat().st_ino == row['inode'],
+-                'Retained empty output root identity differs; no clearing or replacement is allowed')
+-    return c['originalMaterializationResult'], retained_phase_files(c)
++def fresh_materialization(b, ui, phase):
++    materialized, released, scoped = b['actualStageMaterialization'], b['actualStageRelease'], b['actualScopedInputs']
++    require(all(isinstance(row, dict) for row in (materialized, released, scoped)), 'Compile requires actual closed stage inputs')
++    require(materialized == pin(Path(b['materializePhase']) / 'RESULT.json') and
++            released == pin(Path(b['materializePhase']) / 'LOCK-RELEASED.json'), 'Own new materialization paths differ')
++    prior, release = read(materialized), read(released)
++    require(prior['status'] == 'PRIMARY_0FE_APP_STAGE_MATERIALIZED' and prior['exitCode'] == 0 and
++            release['released'] is True and release['result'] == materialized and
++            prior['sourceIdentity'] == b['sourceIdentity'] and prior['bindings'] == b['sealedBindings'] and
++            prior['actualUiSourceReceipt'] == ui and prior['native4'] == b['native4'] and
++            prior['scopedInputs'] == scoped and read(prior['guardsAfter'])['matches'] is True and
++            all(prior[key] == b[key] for key in ('stage', 'appOutput', 'uiOutput', 'uiSource')),
++            'Fresh materialization identity/closure differs; no old continuation bridge')
++    require(phase.is_dir() and phase.resolve(strict=True) == phase and
++            {path.name for path in phase.iterdir()} == {'jvm-tmp'} and
++            (phase/'jvm-tmp').resolve(strict=True) == phase/'jvm-tmp', 'Fresh owned compile phase differs')
++    for key in ('appOutput', 'uiOutput'):
++        directory = Path(b[key])
++        require(directory.is_dir() and directory.resolve(strict=True) == directory and not list(directory.iterdir()),
++                'New output must still be empty before compile: '+key)
++        state = directory.stat(); expected = prior['outputRoots'][key]
++        require(state.st_dev == expected['device'] and state.st_ino == expected['inode'], 'New output root replaced')
++    stage_rows = staged_inputs(b)
++    require(len(stage_rows) == prior['inputCount'] == len(read(scoped)['files']), 'Actual stage membership/count differs')
++    return materialized
+ 
+ 
+ def main(args):
+     b, council = approved(args)
+     phase = Path(b['buildPhase'])
+-    result = dict(status='FAILED_NO_AUTOMATIC_RETRY', scope='COMPILE_ONLY_UI_APP_KOTLIN_JAVA_JAR',
++    result = dict(status='FAILED_NO_AUTOMATIC_RETRY', exitCode=1, gradleExitCode=None,
++                  scope='COMPILE_ONLY_UI_APP_KOTLIN_JAVA_JAR', sourceIdentity=b['sourceIdentity'],
+                   apkProduced=False, testsExecuted=False, signingExecuted=False, runtimeVerified=False)
+-    before = before_stage = proof = ui = materialized = before_prior = None
++    before = before_stage = proof = ui = materialized = resolved = None
+     owned = False
+     with Path(b['lock']).open('rb') as lock:
+         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+         try:
+-            resource = resource_admission(args, b, 'compile-ui-app', phase)
+             ui = ui_receipt(args, b)
+-            continuation = b.get('compileContinuation')
+-            if continuation:
+-                materialized, before_prior = continuation_materialization(b, ui, phase)
+-                before = snapshot(b); before_stage = staged_inputs(b)
+-                require(len(before_stage) == 1492, 'The retained full 1492-input stage must verify before phase creation')
+-            else:
+-                require(phase.is_dir() and phase.resolve(strict=True) == phase and
+-                        {path.name for path in phase.iterdir()} == {'jvm-tmp'}, 'Compile phase already attempted or differs')
+-                require((phase / 'jvm-tmp').is_dir() and (phase / 'jvm-tmp').resolve(strict=True) == phase / 'jvm-tmp',
+-                        'Compile temporary directory is not owned/physical')
+-                for key in ('appOutput', 'uiOutput'):
+-                    directory = Path(b[key])
+-                    require(directory.is_dir() and directory.resolve(strict=True) == directory and not list(directory.iterdir()),
+-                            'Fresh independent compile output must be empty: ' + key)
+-                materialized = pin(Path(b['materializePhase']) / 'RESULT.json')
+-                prior = read(materialized)
+-                released = read(pin(Path(b['materializePhase']) / 'LOCK-RELEASED.json'))
+-                require(prior['status'] == 'PRIMARY_R7_APP_STAGE_MATERIALIZED' and released['released'] is True and
+-                        prior['bindings'] == pin(HERE / 'BINDINGS.json') and prior['actualUiSourceReceipt'] == ui and
+-                        prior['native4'] == b['native4'] and prior['scopedInputs'] == pin(Path(b['stage']) / 'SCOPED-INPUTS.json'),
+-                        'Closed matching own materialization is required; driver never creates a stage')
++            materialized = fresh_materialization(b, ui, phase)
+             processes = compiler_processes()
+-            require(not processes['observed'], 'An observed Gradle/compiler JVM is already active')
+-            if continuation:
+-                phase.mkdir()
++            require(not processes['observed'] and not processes['unreadablePids'], 'Observed/unreadable compiler-process admission')
+             owned = True
+-            if continuation:
+-                (phase / 'jvm-tmp').mkdir()
++            resolved = emit(phase, 'RESOLVED-BINDINGS.json', b)
++            resource = resource_admission(args, b, 'compile-ui-app', phase, resolved)
++            b['resolvedBindingPin'] = resolved
+             emit(phase, 'LOCK.json', dict(pid=os.getpid(), acquired=True, mode='LOCK_EX|LOCK_NB', council=council,
+                 resourceAdmission=resource, actualUiSourceReceipt=ui, processObservation=processes,
+-                retainedMaterializationBridge=continuation))
+-            if before is None:
+-                before = snapshot(b); before_stage = staged_inputs(b)
+-            emit(phase, 'GUARDS-BEFORE.json', dict(guards=before, stagedInputs=before_stage, priorPhaseFiles=before_prior))
++                sourceIdentity=b['sourceIdentity'], resolvedBindings=resolved))
++            before = snapshot(b); before_stage = staged_inputs(b)
++            emit(phase, 'GUARDS-BEFORE.json', dict(guards=before, stagedInputs=before_stage))
+             compiled, proof = compile_once(b, phase, council, resource, ui, materialized, lock.fileno())
+             result.update(compiled)
+         except BaseException as error:
+@@ -277,13 +190,11 @@
+                 if before is not None and owned:
+                     try:
+                         after = snapshot(b); after_stage = staged_inputs(b)
+-                        after_prior = retained_phase_files(continuation) if continuation else None
+-                        matches = after == before and after_stage == before_stage and after_prior == before_prior
++                        matches = after == before and after_stage == before_stage and verify(resolved) == resolved
+                         result['guardsAfter'] = emit(phase, 'GUARDS-AFTER.json',
+-                            dict(guards=after, stagedInputs=after_stage, priorPhaseFiles=after_prior, matches=matches))
++                            dict(guards=after, stagedInputs=after_stage, resolvedBindings=resolved, matches=matches))
+                         if not matches:
+-                            result['status'] = 'GUARD_CLOSURE_FAILURE'
+-                            result['guardError'] = 'Protected or staged inputs changed'
++                            result.update(status='GUARD_CLOSURE_FAILURE', guardError='Protected/staged/resolved inputs changed')
+                     except BaseException as error:
+                         result.update(status='GUARD_CLOSURE_FAILURE', guardError=type(error).__name__ + ': ' + str(error))
+                 if proof is not None and 'firstFailure' not in result and 'guardError' not in result:
+@@ -296,26 +207,23 @@
+                     terminal_path = phase / 'ACTUAL-TERMINAL.json'
+                     if terminal_path.is_file():
+                         try:
+-                            terminal = pin(terminal_path)
+-                            result['terminal'] = terminal
+-                            result['exitCode'] = read(terminal)['exitCode']
++                            result['terminal'] = pin(terminal_path)
++                            result['gradleExitCode'] = read(result['terminal'])['exitCode']
+                         except BaseException as error:
+-                            result.update(status='TERMINAL_READBACK_FAILURE',
+-                                terminalReadbackError=type(error).__name__ + ': ' + str(error))
+-                    try:
+-                        emit(phase, 'RESULT.json', result)
+-                    except BaseException as error:
+-                        result.update(status='RESULT_WRITE_FAILURE', resultWriteError=type(error).__name__ + ': ' + str(error))
++                            result.update(status='TERMINAL_READBACK_FAILURE', terminalReadbackError=str(error))
++                    success = (result['status'] == 'SOURCE_COMPILED_NOT_RUNTIME_NOT_APK' and
++                               result['gradleExitCode'] == 0 and 'firstFailure' not in result and 'guardError' not in result)
++                    result['exitCode'] = 0 if success else 1
++                    if not success and result['status'] == 'SOURCE_COMPILED_NOT_RUNTIME_NOT_APK':
++                        result['status'] = 'FAILED_NO_AUTOMATIC_RETRY'
++                    emit(phase, 'RESULT.json', result)
+             finally:
+                 fcntl.flock(lock, fcntl.LOCK_UN)
+                 if owned:
+-                    try:
+-                        emit(phase, 'LOCK-RELEASED.json', dict(pid=os.getpid(), released=True,
+-                            result=pin(phase / 'RESULT.json') if (phase / 'RESULT.json').is_file() else None))
+-                    except BaseException as error:
+-                        result.update(status='RELEASE_RECEIPT_WRITE_FAILURE', releaseReceiptError=type(error).__name__ + ': ' + str(error))
++                    emit(phase, 'LOCK-RELEASED.json', dict(pid=os.getpid(), released=True,
++                        result=pin(phase/'RESULT.json') if (phase/'RESULT.json').is_file() else None))
+     print(json.dumps(dict(phase=str(phase), **result)))
+-    return 0 if result['status'] == 'SOURCE_COMPILED_NOT_RUNTIME_NOT_APK' else 1
++    return result['exitCode']
+ 
+ 
+ if __name__ == '__main__':

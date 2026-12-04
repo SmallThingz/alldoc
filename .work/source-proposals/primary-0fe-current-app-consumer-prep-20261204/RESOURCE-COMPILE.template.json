@@ -1,0 +1,18 @@
+{
+  "actualInputs": null,
+  "additionalBytesRequired": {
+    "/dev/shm": null,
+    "/workspace/alldoc": null
+  },
+  "bindings": null,
+  "executionAdmission": false,
+  "meaning": "Operatoractualinput only. Bind exact deterministic resolvedbuffer pin before phasecreatesit. Allallocation/native/JVM/cleanup byauthor prohibited; no budgetadequacy implied.",
+  "memoryMaxBytes": null,
+  "mode": "compile-ui-app",
+  "observedAtUnix": null,
+  "phase": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-primary-0fe-current-20261204-01/.work/qualification/primary-0fe-ui-app-01",
+  "resolvedBindings": null,
+  "scope": "primary-0fe-current-app-source",
+  "sourceIdentity": null,
+  "validForSeconds": null
+}

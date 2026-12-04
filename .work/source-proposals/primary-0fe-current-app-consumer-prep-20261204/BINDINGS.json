@@ -1,0 +1,493 @@
+{
+  "actualAppSourceCut": null,
+  "actualCompile": null,
+  "actualCustodyMapping": null,
+  "actualHistoryAdoption": null,
+  "actualOutputByteProof": null,
+  "actualResourceAdmission": null,
+  "actualScopedInputs": null,
+  "actualStageMaterialization": null,
+  "actualStageRelease": null,
+  "actualUiSourceReceipt": null,
+  "allowedCompileTasks": [
+    ":app:verifyNativeUiNotices",
+    ":app:preBuild",
+    ":app:preDebugBuild",
+    ":app:mergeDebugNativeDebugMetadata",
+    ":androidsvg:prepareAndroidSvgSource",
+    ":androidsvg:preBuild",
+    ":androidsvg:preDebugBuild",
+    ":androidsvg:generateDebugResources",
+    ":androidsvg:packageDebugResources",
+    ":androidsvg:processDebugNavigationResources",
+    ":androidsvg:parseDebugLocalResources",
+    ":androidsvg:generateDebugRFile",
+    ":androidsvg:compileDebugKotlin",
+    ":androidsvg:javaPreCompileDebug",
+    ":androidsvg:compileDebugJavaWithJavac",
+    ":androidsvg:bundleLibCompileToJarDebug",
+    ":api:preBuild",
+    ":api:preDebugBuild",
+    ":api:compileDebugAidl",
+    ":api:generateDebugResources",
+    ":api:packageDebugResources",
+    ":api:processDebugNavigationResources",
+    ":api:parseDebugLocalResources",
+    ":api:generateDebugRFile",
+    ":api:compileDebugKotlin",
+    ":api:javaPreCompileDebug",
+    ":api:compileDebugJavaWithJavac",
+    ":api:bundleLibCompileToJarDebug",
+    ":app:compileDebugAidl",
+    ":app:generateDebugBuildConfig",
+    ":app:generateDebugResources",
+    ":app:packageDebugResources",
+    ":native-ui:verifyReverbBrandPlate",
+    ":native-ui:preBuild",
+    ":native-ui:preDebugBuild",
+    ":native-ui:processDebugNavigationResources",
+    ":oacp-sdk:preBuild",
+    ":oacp-sdk:preDebugBuild",
+    ":oacp-sdk:processDebugNavigationResources",
+    ":app:processDebugNavigationResources",
+    ":app:parseDebugLocalResources",
+    ":app:generateDebugRFile",
+    ":native-ui:generateDebugResValues",
+    ":native-ui:generateDebugResources",
+    ":native-ui:generateNativeForegroundResources",
+    ":native-ui:packageDebugResources",
+    ":native-ui:parseDebugLocalResources",
+    ":native-ui:generateDebugRFile",
+    ":native-ui:compileDebugKotlin",
+    ":native-ui:javaPreCompileDebug",
+    ":native-ui:compileDebugJavaWithJavac",
+    ":native-ui:bundleLibCompileToJarDebug",
+    ":oacp-sdk:generateDebugResources",
+    ":oacp-sdk:packageDebugResources",
+    ":oacp-sdk:parseDebugLocalResources",
+    ":oacp-sdk:generateDebugRFile",
+    ":oacp-sdk:compileDebugKotlin",
+    ":oacp-sdk:javaPreCompileDebug",
+    ":oacp-sdk:compileDebugJavaWithJavac",
+    ":oacp-sdk:bundleLibCompileToJarDebug",
+    ":app:compileDebugKotlin",
+    ":app:javaPreCompileDebug",
+    ":app:compileDebugJavaWithJavac",
+    ":androidsvg:generateDebugAssets",
+    ":androidsvg:mergeDebugAssets",
+    ":api:generateDebugAssets",
+    ":api:mergeDebugAssets",
+    ":app:generateAllDocDebugAssets",
+    ":app:generateAllDocNotices",
+    ":app:generateDebugAssets",
+    ":native-ui:generateDebugAssets",
+    ":native-ui:mergeDebugAssets",
+    ":oacp-sdk:generateDebugAssets",
+    ":oacp-sdk:mergeDebugAssets",
+    ":app:mergeDebugAssets",
+    ":app:compressDebugAssets",
+    ":app:generateDebugGlobalSynthetics",
+    ":androidsvg:compressDebugJavaRes",
+    ":api:compressDebugJavaRes",
+    ":app:compressDebugJavaRes",
+    ":native-ui:compressDebugJavaRes",
+    ":oacp-sdk:compressDebugJavaRes",
+    ":app:mergeDebugJavaResource",
+    ":app:checkDebugDuplicateClasses",
+    ":native-ui:bundleLibRuntimeToDirDebug",
+    ":api:bundleLibRuntimeToDirDebug",
+    ":oacp-sdk:bundleLibRuntimeToDirDebug",
+    ":androidsvg:bundleLibRuntimeToDirDebug",
+    ":androidsvg:mapDebugSourceSetPaths",
+    ":androidsvg:compileDebugLibraryResources",
+    ":api:mapDebugSourceSetPaths",
+    ":api:compileDebugLibraryResources",
+    ":androidsvg:writeDebugAarMetadata",
+    ":api:writeDebugAarMetadata",
+    ":native-ui:writeDebugAarMetadata",
+    ":oacp-sdk:writeDebugAarMetadata",
+    ":app:checkDebugAarMetadata",
+    ":app:mapDebugSourceSetPaths",
+    ":app:compileDebugNavigationResources",
+    ":app:mergeDebugResources",
+    ":app:createDebugCompatibleScreenManifests",
+    ":androidsvg:extractDeepLinksDebug",
+    ":androidsvg:processDebugManifest",
+    ":api:extractDeepLinksDebug",
+    ":api:processDebugManifest",
+    ":app:extractDeepLinksDebug",
+    ":native-ui:extractDeepLinksDebug",
+    ":native-ui:processDebugManifest",
+    ":oacp-sdk:extractDeepLinksDebug",
+    ":oacp-sdk:processDebugManifest",
+    ":app:processDebugMainManifest",
+    ":app:processDebugManifest",
+    ":app:processDebugManifestForPackage",
+    ":native-ui:mapDebugSourceSetPaths",
+    ":native-ui:compileDebugLibraryResources",
+    ":oacp-sdk:mapDebugSourceSetPaths",
+    ":oacp-sdk:compileDebugLibraryResources",
+    ":app:processDebugResources",
+    ":androidsvg:mergeDebugJniLibFolders",
+    ":androidsvg:mergeDebugNativeLibs",
+    ":androidsvg:copyDebugJniLibsProjectOnly",
+    ":api:mergeDebugJniLibFolders",
+    ":api:mergeDebugNativeLibs",
+    ":api:copyDebugJniLibsProjectOnly",
+    ":app:mergeDebugJniLibFolders",
+    ":app:verifyNativeReaders",
+    ":native-ui:mergeDebugJniLibFolders",
+    ":native-ui:mergeDebugNativeLibs",
+    ":native-ui:copyDebugJniLibsProjectOnly",
+    ":oacp-sdk:mergeDebugJniLibFolders",
+    ":oacp-sdk:mergeDebugNativeLibs",
+    ":oacp-sdk:copyDebugJniLibsProjectOnly",
+    ":app:mergeDebugNativeLibs",
+    ":app:stripDebugDebugSymbols",
+    ":app:writeDebugAppMetadata",
+    ":app:bundleDebugClassesToCompileJar"
+  ],
+  "appOutput": "/dev/shm/alldoc-control8a-build-c64cc5a/primary-0fe-current-app-output-20261204-01",
+  "buildPhase": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-primary-0fe-current-20261204-01/.work/qualification/primary-0fe-ui-app-01",
+  "command": {
+    "argv": [
+      "/workspace/tools/gradle-9.8.2/bin/gradle",
+      "--offline",
+      "--no-daemon",
+      "--console=plain",
+      "--stacktrace",
+      "--no-build-cache",
+      "--no-configuration-cache",
+      "--max-workers=1",
+      "--no-parallel",
+      "-Dorg.gradle.jvmargs=-Xmx1280m -XX:MaxMetaspaceSize=512m -XX:ActiveProcessorCount=2 -Dfile.encoding=UTF-8",
+      "-PnativeUiDir=/dev/shm/alldoc-control8a-build-c64cc5a/app-build/alldoc-ui-latest-integration/projected-source-table-selection-theme-0fe35364-20261204-01",
+      "-Pandroid.builder.sdkDownload=false",
+      "-PalldocAbis=arm64-v8a",
+      "-PalldocReaderTiming=true",
+      "-PalldocQualifiedPdfPaperWorkerSha256=a24e3407ca008fbfcf2069be7f3ef5149e2fd7a97b3abbf857cfa7a36a463bdb",
+      "-PalldocNativeHostTests=false",
+      "-PalldocScrollPainterQa=true",
+      "-Pkotlin.compiler.execution.strategy=in-process",
+      "-I",
+      "/workspace/alldoc/.work/storage/source109-app-uiqa-build01/uiqa.init.gradle",
+      "-I",
+      "/dev/shm/alldoc-defb054-sequential-build-qq1hdpmc/package/no-native-compile.init.gradle",
+      "-I",
+      "/workspace/alldoc/scripts/native-ui-compile-trace.init.gradle",
+      "-I",
+      "/workspace/alldoc/.work/source-proposals/primary-0fe-current-app-consumer-prep-20261204/current-compiler-audit.init.gradle",
+      "-I",
+      "/workspace/alldoc/.work/source-proposals/primary-0fe-current-app-consumer-prep-20261204/compile-graph.init.gradle",
+      ":app:compileDebugKotlin",
+      ":app:compileDebugJavaWithJavac",
+      ":app:bundleDebugClassesToCompileJar"
+    ],
+    "cwd": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-primary-0fe-current-20261204-01",
+    "environment": {
+      "ALLDOC_NATIVE_UI_TRACE_DIR": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-primary-0fe-current-20261204-01/.work/qualification/primary-0fe-ui-app-01",
+      "GIT_OPTIONAL_LOCKS": "0",
+      "GRADLE_USER_HOME": "/workspace/alldoc/.work/gradle-home",
+      "HOME": "/home/agent",
+      "JAVA_HOME": "/workspace/tools/jdk21",
+      "JAVA_TOOL_OPTIONS": "-Djava.io.tmpdir=/dev/shm/alldoc-control8a-build-c64cc5a/app-only-primary-0fe-current-20261204-01/.work/qualification/primary-0fe-ui-app-01/jvm-tmp",
+      "LANG": "C.UTF-8",
+      "LC_ALL": "C.UTF-8",
+      "PATH": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/usr/local/bin:/usr/bin:/bin",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "TMPDIR": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-primary-0fe-current-20261204-01/.work/qualification/primary-0fe-ui-app-01/jvm-tmp"
+    }
+  },
+  "executionPerformed": false,
+  "forbiddenCompilerRoots": [
+    "/dev/shm/alldoc-control8a-build-c64cc5a/app-build",
+    "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-selection-f8e9246",
+    "/workspace/alldoc/.work/qualification/r6-app-only-consumer-20261203/native-ui-build",
+    "/dev/shm/alldoc-control8a-build-c64cc5a/timer-control-r4-app-output-20261203",
+    "/dev/shm/alldoc-control8a-build-c64cc5a/timer-candidate-r4-app-output-20261203",
+    "/dev/shm/alldoc-control8a-build-c64cc5a/primary-r7-9aac9002-app-output-20261204",
+    "/dev/shm/alldoc-control8a-build-c64cc5a/primary-r7-9aac9002-ui-output-20261204"
+  ],
+  "heldNative3": [
+    {
+      "bytes": 42718,
+      "path": "/workspace/alldoc/native/render/core/src/tests/word_semantic.rs",
+      "sha256": "7de14dd3868b898f8e1fed79ba369ede37a94c91299455140a98b7303a473420"
+    },
+    {
+      "bytes": 574927,
+      "path": "/workspace/alldoc/native/render/patches/wordcraft.patch",
+      "sha256": "5de00180f3e4fa1f71fdf2e8b01b1970a77d18287ca6699562242b488ff95ed8"
+    },
+    {
+      "bytes": 75602,
+      "path": "/workspace/alldoc/native/render/projection.json",
+      "sha256": "db8f1bcf815a04220c0e84ac023bb99cf6dc1a26949aad353b19acea386529da"
+    }
+  ],
+  "historicalDonor": {
+    "bytes": 18654,
+    "path": "/workspace/alldoc/.work/source-proposals/r7-primary-ui-app-consumer-prep-20261204/SOURCE-PINS.json",
+    "sha256": "2006322f07888f95a8dddfbf6670560c99372d957fd63b030c4fe88330288310"
+  },
+  "historyReceiverContract": {
+    "actualAdoptionReference": {
+      "adoptionRelease": {
+        "bytes": 459,
+        "path": "/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/adoption/actual-canonical-history-20261204-01/LOCK-RELEASED.json",
+        "sha256": "ac887c6b976a1f24401353e0b57caec50b821df5f18815418d2a233af8d717cd"
+      },
+      "adoptionResult": {
+        "bytes": 3472,
+        "path": "/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/adoption/actual-canonical-history-20261204-01/ADOPTION.json",
+        "sha256": "78323c4982821993540b95e775dcdf0b25c222705f07848c8511c48087a7cc64"
+      },
+      "adoptionTerminal": {
+        "bytes": 734,
+        "path": "/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/adoption/actual-canonical-history-20261204-01/ACTUAL-TERMINAL.json",
+        "sha256": "26792da9b3e201b45c08bd28b2ac6e4635681bb7a80f7c885a01a9841bd46235"
+      }
+    },
+    "actualPost": null,
+    "currentReference": {
+      "bytes": 92628,
+      "sha256": "73004c890a86f4e562f199a781deea769d045ffaea13e776cc6aec85452f2273"
+    },
+    "historicalPreimage": {
+      "bytes": 92616,
+      "sha256": "e82a53bf5fc7d3b510417496f49bba8319c6fbd808055ea8b9c830cdab384ba5"
+    },
+    "path": "app/src/androidTest/java/app/smallthingz/alldoc/ui/MarkdownHistoryTextFieldTest.kt",
+    "privateHelperIncluded": false,
+    "requiredAdoptedPost": {
+      "bytes": 92628,
+      "sha256": "73004c890a86f4e562f199a781deea769d045ffaea13e776cc6aec85452f2273"
+    }
+  },
+  "immutableReferences": [
+    {
+      "bytes": 2041308,
+      "path": "/dev/shm/alldoc-control8a-build-c64cc5a/app-build/source-proposals/r6-next-app-consumer-prep-20261203/SOURCE-PINS.json",
+      "sha256": "aed34f957381fdfcd009cd1c686c1c5084f75dc67bdf1ff23edbca192a503127"
+    },
+    {
+      "bytes": 4148,
+      "path": "/workspace/alldoc/scripts/native-ui-compile-trace.init.gradle",
+      "sha256": "9a9491170da03f640912c09f15744a9bcb7012437ceb0b62d89bc331b2a1d079"
+    },
+    {
+      "bytes": 931,
+      "path": "/workspace/alldoc/.work/storage/source109-app-uiqa-build01/uiqa.init.gradle",
+      "sha256": "41eadbc5a8e8d481a1c9d8a944946f59162a5fab8a72e98578982b270652480f"
+    },
+    {
+      "bytes": 502,
+      "path": "/dev/shm/alldoc-defb054-sequential-build-qq1hdpmc/package/no-native-compile.init.gradle",
+      "sha256": "bf91b1372ce544152f01ad627441bd2ed0b66838d32a501af349b32a77231ff6"
+    },
+    {
+      "bytes": 9372,
+      "path": "/workspace/alldoc/.work/qualification/markdown-caret-r4-stable-compile-20261203/resource_telemetry.py",
+      "sha256": "277fbe629ac9acd47c8b19f19836fdda02ce1284388afc00b349b3e936c9663e"
+    }
+  ],
+  "initScripts": [
+    "/workspace/alldoc/.work/storage/source109-app-uiqa-build01/uiqa.init.gradle",
+    "/dev/shm/alldoc-defb054-sequential-build-qq1hdpmc/package/no-native-compile.init.gradle",
+    "/workspace/alldoc/scripts/native-ui-compile-trace.init.gradle",
+    "/workspace/alldoc/.work/source-proposals/primary-0fe-current-app-consumer-prep-20261204/current-compiler-audit.init.gradle",
+    "/workspace/alldoc/.work/source-proposals/primary-0fe-current-app-consumer-prep-20261204/compile-graph.init.gradle"
+  ],
+  "jvmArgs": [
+    "-Xmx1280m",
+    "-XX:MaxMetaspaceSize=512m",
+    "-XX:ActiveProcessorCount=2",
+    "-Dfile.encoding=UTF-8"
+  ],
+  "legacyDonorMap": {
+    "bytes": 2041308,
+    "path": "/dev/shm/alldoc-control8a-build-c64cc5a/app-build/source-proposals/r6-next-app-consumer-prep-20261203/SOURCE-PINS.json",
+    "sha256": "aed34f957381fdfcd009cd1c686c1c5084f75dc67bdf1ff23edbca192a503127"
+  },
+  "localInput": {
+    "bytes": 1329882,
+    "path": "/workspace/alldoc/app/src/main/assets/diagrams/viz-global.js",
+    "relativePath": "app/src/main/assets/diagrams/viz-global.js",
+    "sha256": "c9e0b310f9883910e01c66054b48b7ff4be3d8695141116635e72b0af152692e"
+  },
+  "lock": "/dev/shm/alldoc-prod-combined-debug-build.lock",
+  "materializePhase": "/workspace/alldoc/.work/source-proposals/primary-0fe-current-app-consumer-prep-20261204/execution/materialize-01",
+  "native4": [
+    {
+      "bytes": 1082760,
+      "path": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-selection-f8e9246/app/src/main/jniLibs/arm64-v8a/liballdoc.so",
+      "sha256": "235d2c5e793e56ca028f50b5e2db287c0a3a50af3b0e041949db7443791e1b33"
+    },
+    {
+      "bytes": 1899472,
+      "path": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-selection-f8e9246/app/src/main/jniLibs/arm64-v8a/liballpdf.so",
+      "sha256": "a24e3407ca008fbfcf2069be7f3ef5149e2fd7a97b3abbf857cfa7a36a463bdb"
+    },
+    {
+      "bytes": 41150048,
+      "path": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-selection-f8e9246/app/src/main/jniLibs/arm64-v8a/liballrender.so",
+      "sha256": "dafb1012e7e242f5491d28acb6b8c2fb857674764fb154c6dfe223e0511c619f"
+    },
+    {
+      "bytes": 6224,
+      "path": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-selection-f8e9246/app/src/main/jniLibs/arm64-v8a/liballrun.so",
+      "sha256": "9e2a3a5f0064a9c145b3443aed6e313b26d8e2d8411cae34b4b3ac121c7e236d"
+    }
+  ],
+  "ownedPatch": {
+    "bytes": 705184,
+    "path": "/workspace/alldoc/third_party/native-ui/patches/alldoc-owned-code67.patch",
+    "sha256": "7ab13927123a91b203f86b72d22c7fedddf1570a14d1ae7722665f5263936323"
+  },
+  "priorFailureIsThisRun": false,
+  "projectCommit": null,
+  "projectProperties": {
+    "alldocAbis": "arm64-v8a",
+    "alldocNativeHostTests": "false",
+    "alldocQualifiedPdfPaperWorkerSha256": "a24e3407ca008fbfcf2069be7f3ef5149e2fd7a97b3abbf857cfa7a36a463bdb",
+    "alldocReaderTiming": "true",
+    "alldocScrollPainterQa": "true",
+    "android.builder.sdkDownload": "false",
+    "kotlin.compiler.execution.strategy": "in-process",
+    "nativeUiDir": "/dev/shm/alldoc-control8a-build-c64cc5a/app-build/alldoc-ui-latest-integration/projected-source-table-selection-theme-0fe35364-20261204-01"
+  },
+  "projectTree": null,
+  "qaProfile": {
+    "diagnosticOnly": true,
+    "matchingFutureTestRequired": true,
+    "name": "FRESH_0FE_DEBUG_READER_TIMING",
+    "property": "alldocReaderTiming",
+    "requiredDebug": true,
+    "requiredReaderTiming": true,
+    "value": "true",
+    "variant": "debug"
+  },
+  "requestedTasks": [
+    ":app:compileDebugKotlin",
+    ":app:compileDebugJavaWithJavac",
+    ":app:bundleDebugClassesToCompileJar"
+  ],
+  "requiredProductionWitnesses": {
+    "app/src/main/java/app/smallthingz/alldoc/ui/MarkdownLabelImage.kt": {
+      "bytes": 19317,
+      "sha256": "4cd66a51f7bd2369c458e730cdffdf5736ba96d8f2f2e60d08d0197a9946316c"
+    },
+    "app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt": {
+      "bytes": 101535,
+      "sha256": "c621ffdffdb7d6dc86d1ef02a8f7c603aac75070c0f110e6733fa24e16c75f04"
+    },
+    "app/src/main/java/app/smallthingz/alldoc/ui/NativeTableProjection.kt": {
+      "bytes": 6502,
+      "sha256": "9372f6d8bcb99459cf58c90f4f916e1091692cbdec680c2ed7d83b94e9852822"
+    },
+    "app/src/main/java/app/smallthingz/alldoc/ui/NativeTextSelection.kt": {
+      "bytes": 65539,
+      "sha256": "e4b6e7faf84adab0fe55b488745c9abbfb1e34ff2d2287e4546dac0c9b3bb128"
+    },
+    "app/src/main/java/app/smallthingz/alldoc/ui/ReaderSelectionText.kt": {
+      "bytes": 1763,
+      "sha256": "731bdb14c690ca5e4245969ce5c4fbec58f083d2fbba4d1fe3839f90e7dfe14d"
+    }
+  },
+  "requiredTimingSourceWitnesses": {
+    "app/build.gradle": {
+      "bytes": 19301,
+      "sha256": "ec7181eb57485c063b5c46461bdb9e262f9b0391cd5c8da5de73cae4c9f900d6"
+    },
+    "app/src/main/java/app/smallthingz/alldoc/engine/WorksheetRequestTiming.kt": {
+      "bytes": 8610,
+      "sha256": "b62f1ebb9ac904931ae0bce0469ad2ab1cf7136dccf10b5c1bf681fee5ae6ea9"
+    },
+    "app/src/main/java/app/smallthingz/alldoc/ui/ReaderModel.kt": {
+      "bytes": 336103,
+      "sha256": "d5b154616ec911ae01e9806369c52a84bccc031fb91b692dca3ba0bc7a3230e0"
+    }
+  },
+  "root": "/workspace/alldoc",
+  "schema": 1,
+  "scope": "primary-0fe-current-app-source",
+  "solCommand": {
+    "bytes": 6077,
+    "path": "/workspace/alldoc/.work/source-proposals/reader-table-selection-theme-integration-20261204/r2/materialization-0fe-20261204/COMMAND.json",
+    "sha256": "8d59bafc46dde70ebfa3ef804feed113e5930987f11efd27b0491c3689a3df58"
+  },
+  "sourceAuthority": {
+    "bytes": 5480,
+    "path": "/workspace/alldoc/.work/source-proposals/shared-ui-0c890359-20261204/configured-reuse-20261204/operations-current-cbaf-20261204/attempt-02/CURRENT-CANONICAL-AUTHORITY.json",
+    "sha256": "4bbf4a6e6b1af20b5ffd344a63816be4eaf076d25d5b81c4d73555648fe78b6b"
+  },
+  "stage": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-primary-0fe-current-20261204-01",
+  "state": "SOURCE_PREP_NOT_RUNTIME_BOUND",
+  "svgDependency": {
+    "authority": "Published9aac third_party/androidsvg.json declares independently retained9490 dependency/17 inputs/patch; no upstream/androidsvg Gitlink in the code-only project. Main readbacks0d220f,fde6f2,f60fc3,27ae62; program enforces actual local-donor and fresh private-clone HEAD/tree/full-file identity before success.",
+    "fullSourceAuthority": {
+      "bytes": 2041308,
+      "path": "/dev/shm/alldoc-control8a-build-c64cc5a/app-build/source-proposals/r6-next-app-consumer-prep-20261203/SOURCE-PINS.json",
+      "sha256": "aed34f957381fdfcd009cd1c686c1c5084f75dc67bdf1ff23edbca192a503127"
+    },
+    "publishedGitlinkExpectedAbsent": true,
+    "publishedInputs": {
+      "third_party/androidsvg.json": {
+        "bytes": 7087,
+        "gitBlob": "1673d98c27e9b2d988f6ed8a40d75acc1f855e45",
+        "mode": "100644",
+        "sha256": "3136a05c7ed64d7014398cc186208252af806b8d3503e0c057aac2a3fdb0b881"
+      },
+      "third_party/androidsvg/build.gradle": {
+        "bytes": 1636,
+        "gitBlob": "d4b1f7f5f02c4e13ac0d207d86e09d62e408672d",
+        "mode": "100644",
+        "sha256": "957af543aa9084f488707bc153a32b8d48271108259caeff69a6dc30f35f41fb"
+      },
+      "third_party/androidsvg/prepare-source.py": {
+        "bytes": 5375,
+        "gitBlob": "66094ee526c274167125760e6e47daa3bbfcfd3f",
+        "mode": "100644",
+        "sha256": "4bab714331ee0a3eb847288eb9cba90f6ca16a6f9c2df97932ca275b7f21556f"
+      },
+      "third_party/androidsvg/src/main/AndroidManifest.xml": {
+        "bytes": 72,
+        "gitBlob": "94cbbcfc396aca20240417158bac4d52ba4e1a14",
+        "mode": "100644",
+        "sha256": "343d5be1ac17cdd45d1a2f2ddc616c509290e655869125a9422a96d88aa66066"
+      },
+      "third_party/patches/androidsvg-1.4-native-diagram.patch": {
+        "bytes": 75854,
+        "gitBlob": "b8d1ac001476e742942e35a89009d5ff9a45bd87",
+        "mode": "100644",
+        "sha256": "fd172a717725efa1eb34762c7fa71920f4f77e5854d3a529ae324abb2f696cda"
+      }
+    },
+    "sourceFileCount": 215,
+    "sourceFileMapSha256": "945ca369c32e669cb250a17daf7089ecd5e0f12507a5c9f8a5caadae987262ad",
+    "tree": "a2e1504637ab7037d1d21a3ce13ea4a2aa831028"
+  },
+  "svgDonor": "/workspace/alldoc/upstream/androidsvg",
+  "svgHead": "9490d751d91033051efc6a4a9835ceff6082e9ff",
+  "telemetryHelper": {
+    "bytes": 9372,
+    "path": "/workspace/alldoc/.work/qualification/markdown-caret-r4-stable-compile-20261203/resource_telemetry.py",
+    "sha256": "277fbe629ac9acd47c8b19f19836fdda02ce1284388afc00b349b3e936c9663e"
+  },
+  "uiInventory": null,
+  "uiManifest": {
+    "bytes": 482892,
+    "path": "/workspace/alldoc/third_party/native-ui/source.json",
+    "sha256": "7d9c98ab56fa70dd59032a08f2878bfd6586c0729afc51f4f232d3b8eab4f0f1"
+  },
+  "uiOutput": "/dev/shm/alldoc-control8a-build-c64cc5a/primary-0fe-current-ui-output-20261204-01",
+  "uiProductionProfile": {
+    "bytes": 31328,
+    "path": "/workspace/alldoc/.work/source-proposals/primary-0fe-current-app-consumer-prep-20261204/UI-PRODUCTION-PROFILE.json",
+    "sha256": "aef1160c4958fd1571dd46ec21f9ae2dd1c60459a4146b93fb4b76922d5e11f2"
+  },
+  "uiProductionSources": null,
+  "uiSource": "/dev/shm/alldoc-control8a-build-c64cc5a/app-build/alldoc-ui-latest-integration/projected-source-table-selection-theme-0fe35364-20261204-01",
+  "uiSourceQualification": null,
+  "uiTree": "0fe35364d787cd7c2fff03fed11d73f0821031b7"
+}

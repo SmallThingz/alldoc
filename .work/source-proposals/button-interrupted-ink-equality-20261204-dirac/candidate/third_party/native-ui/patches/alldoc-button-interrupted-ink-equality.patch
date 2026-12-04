@@ -1,0 +1,92 @@
+--- a/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt
++++ b/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt
+@@ -122,6 +122,7 @@
+     private var leadingExposed = false
+     private var displayedInk = Color.TRANSPARENT
+     private var requestedInk = Color.TRANSPARENT
++    private var requestedContainer = Color.TRANSPARENT
+     private var indicationInk = Color.TRANSPARENT
+     private var inputReady = false
+     var compactPadding = false
+@@ -309,6 +310,7 @@
+         action = onClick
+         indicationInk = indicationColor
+         requestedInk = contentColor
++        requestedContainer = container
+         if (isEnabled == enabled) input.bind(enabled, indicationInk) else isEnabled = enabled
+         isFocusable = enabled
+         label.setText(text)
+@@ -425,9 +427,10 @@
+         val fill = colors.color(0)
+         var ink = colors.color(1)
+         // Opaque status ink must remain readable even when input is disabled, including
+-        // the retarget's first (elapsed=0) paint with an earlier alpha still in flight.
++        // the retarget's first (elapsed=0) paint with earlier alpha or fill still in flight.
+         // Deliberately translucent requested ink keeps its existing paint behavior.
+-        val opaqueTargetInFlight = Color.alpha(requestedInk) == 255 && ink != requestedInk
++        val opaqueTargetInFlight = Color.alpha(requestedInk) == 255 &&
++            (ink != requestedInk || fill != requestedContainer)
+         if (Color.alpha(fill) == 255 &&
+             (colors.isInterpolating && Color.alpha(ink) == 255 || opaqueTargetInFlight) &&
+             ColorUtils.calculateContrast(ink, fill) < 4.5) {
+--- a/src/androidTest/java/smallthingz/ui/components/NativeMaterialButtonContrastIntegrationTest.kt
++++ b/src/androidTest/java/smallthingz/ui/components/NativeMaterialButtonContrastIntegrationTest.kt
+@@ -117,6 +117,58 @@
+         assertSame(label, f.button.label)
+         assertSame(input, f.button.nativeClickEndpoint)
+         assertEquals("Status paint never activates the action", 0, f.clicks)
++    }
++
++    @Test fun sameOpaqueRawInkRetargetKeepsUnsettledFillReadableAtElapsedZero() = withButton { f ->
++        val label = f.button.label
++        val input = f.button.nativeClickEndpoint
++        val background = f.button.background
++        var exercised = false
++        for (sampleMs in listOf(8, 24, 40, 64, 80, 120)) {
++            f.seed(true, Color.BLACK, Color.WHITE)
++            f.bind(true, Color.WHITE, Color.BLACK, "Working")
++            f.frame(sampleMs)
++            val retainedFill = f.state.color(0)
++            val retainedInk = f.state.color(1)
++            if (ColorUtils.calculateContrast(retainedInk, retainedFill) >= 4.5) continue
++            assertEquals(255, Color.alpha(retainedFill))
++            assertEquals(255, Color.alpha(retainedInk))
++            f.assertReadable()
++
++            // Choose a readable target without changing the current raw ink. Only fill moves.
++            val targetFill = if (ColorUtils.calculateContrast(retainedInk, Color.BLACK) >=
++                ColorUtils.calculateContrast(retainedInk, Color.WHITE)) Color.BLACK else Color.WHITE
++            assertTrue(ColorUtils.calculateContrast(retainedInk, targetFill) >= 4.5)
++            assertNotEquals(retainedFill, targetFill)
++            val reference = ColorTransition(intArrayOf(retainedFill, retainedInk))
++            reference.retarget(intArrayOf(targetFill, retainedInk), 0L, 1f)
++            f.bindAtCurrentFrame(false, targetFill, retainedInk, "Stopping")
++            assertFalse(f.button.isEnabled)
++            assertFalse(f.button.isFocusable)
++            assertTrue("Fill still has an unfinished target", f.state.running)
++            assertFalse("Retarget publishes before positive elapsed time", f.motion.isInterpolating)
++            assertEquals(retainedFill, f.state.color(0))
++            assertEquals("Requested ink equals the retained raw ink", retainedInk, f.state.color(1))
++            f.assertReadable()
++            for (ms in listOf(8, 40, 80, 120, 160)) {
++                reference.frame(ms * 1_000_000L, 1f)
++                f.frame(ms)
++                assertEquals("Keep the original raw fill timeline", reference.color(0), f.state.color(0))
++                assertEquals("Keep the original raw ink timeline", reference.color(1), f.state.color(1))
++                f.assertReadable()
++            }
++            assertEquals(targetFill, f.button.sampledContainerColor)
++            assertEquals("Do not rewrite the chosen endpoint ink", retainedInk, f.publishedInk())
++            assertFalse(f.state.running)
++            exercised = true
++            break
++        }
++        assertTrue("Exercise a low-contrast opaque intermediate from the existing swap", exercised)
++        assertSame(label, f.button.label)
++        assertSame(input, f.button.nativeClickEndpoint)
++        assertSame(background, f.button.background)
++        assertEquals(Rect(0, 0, 200, 56), Rect(f.button.left, f.button.top, f.button.right, f.button.bottom))
++        assertEquals("Paint-only retarget never activates the action", 0, f.clicks)
+     }
+ 
+     @Test fun disabledAndIntentionalTranslucencyKeepTheirPaintAndOpaqueEndpointsStayExact() = withButton { f ->

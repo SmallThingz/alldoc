@@ -60,10 +60,16 @@ def beanValues = { bean, boolean providers ->
     }
     result
 }
+// AGP 9.5 public DSL exposes Number/null here, not legacy ApiVersion.
+def sdkNumber = { value ->
+    if (value == null) return null
+    if (!(value instanceof Number)) throw new GradleException('Unexpected SDK level representation: '+value.class.name)
+    value.intValue()
+}
 def androidRow = { project ->
     def android = project.extensions.getByName('android')
     [namespace: android.namespace, compileSdk: android.compileSdk,
-     minSdk: android.defaultConfig.minSdk?.apiLevel, targetSdk: android.defaultConfig.targetSdk?.apiLevel,
+     minSdk: sdkNumber(android.defaultConfig.minSdk), targetSdk: sdkNumber(android.defaultConfig.targetSdk),
      abis: android.defaultConfig.ndk.abiFilters.toList().sort(),
      buildDirectory: fileRow(project.layout.buildDirectory.get().asFile),
      sourceSets: android.sourceSets.collect { s ->

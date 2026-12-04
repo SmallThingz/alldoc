@@ -1,0 +1,289 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import java.lang.management.ManagementFactory
+import org.gradle.api.tasks.AbstractExecTask
+import org.gradle.api.tasks.JavaExec
+import org.gradle.api.tasks.Exec
+
+def proposal = new File("/workspace/alldoc/.work/source-proposals/timer10-runtime-packaging-20261203/operational")
+def fileSha = { File file -> MessageDigest.getInstance('SHA-256').digest(Files.readAllBytes(file.toPath())).encodeHex().toString() }
+def bindingFile = new File(proposal, 'BINDINGS.json')
+def bindingSha = System.getenv('ALLDOC_TIMER_BINDINGS_SHA256')
+if (fileSha(bindingFile) != bindingSha) throw new GradleException('Timer binding pin differs')
+def binding = new JsonSlurper().parse(bindingFile)
+def armName = System.getenv('ALLDOC_TIMER_ARM')
+def arm = binding.arms[armName]
+if (arm == null) throw new GradleException('Unknown timer arm')
+def checkout = arm.stage
+def phase = new File(arm.phase)
+def ui = binding.uiProjection
+def sourceFile = new File(arm.source.path as String)
+def sourceSha = fileSha(sourceFile)
+def source = new JsonSlurper().parse(sourceFile)
+def known = [":androidsvg", ":androidsvg:bundleLibCompileToJarDebug", ":androidsvg:bundleLibRuntimeToDirDebug", ":androidsvg:compileDebugJavaWithJavac", ":androidsvg:compileDebugKotlin", ":androidsvg:compileDebugLibraryResources", ":androidsvg:compressDebugJavaRes", ":androidsvg:copyDebugJniLibsProjectOnly", ":androidsvg:extractDeepLinksDebug", ":androidsvg:generateDebugAssets", ":androidsvg:generateDebugRFile", ":androidsvg:generateDebugResources", ":androidsvg:javaPreCompileDebug", ":androidsvg:mapDebugSourceSetPaths", ":androidsvg:mergeDebugAssets", ":androidsvg:mergeDebugJniLibFolders", ":androidsvg:mergeDebugNativeLibs", ":androidsvg:packageDebugResources", ":androidsvg:parseDebugLocalResources", ":androidsvg:preBuild", ":androidsvg:preDebugBuild", ":androidsvg:prepareAndroidSvgSource", ":androidsvg:processDebugManifest", ":androidsvg:processDebugNavigationResources", ":androidsvg:writeDebugAarMetadata", ":api", ":api:bundleLibCompileToJarDebug", ":api:bundleLibRuntimeToDirDebug", ":api:compileDebugAidl", ":api:compileDebugJavaWithJavac", ":api:compileDebugKotlin", ":api:compileDebugLibraryResources", ":api:compressDebugJavaRes", ":api:copyDebugJniLibsProjectOnly", ":api:extractDeepLinksDebug", ":api:generateDebugAssets", ":api:generateDebugRFile", ":api:generateDebugResources", ":api:javaPreCompileDebug", ":api:mapDebugSourceSetPaths", ":api:mergeDebugAssets", ":api:mergeDebugJniLibFolders", ":api:mergeDebugNativeLibs", ":api:packageDebugResources", ":api:parseDebugLocalResources", ":api:preBuild", ":api:preDebugBuild", ":api:processDebugManifest", ":api:processDebugNavigationResources", ":api:writeDebugAarMetadata", ":app", ":app:assembleDebug", ":app:assembleDebugAndroidTest", ":app:bundleDebugClassesToCompileJar", ":app:checkDebugAarMetadata", ":app:checkDebugAndroidTestAarMetadata", ":app:checkDebugAndroidTestDuplicateClasses", ":app:checkDebugDuplicateClasses", ":app:compileDebugAidl", ":app:compileDebugAndroidTestJavaWithJavac", ":app:compileDebugAndroidTestKotlin", ":app:compileDebugAndroidTestNavigationResources", ":app:compileDebugJavaWithJavac", ":app:compileDebugKotlin", ":app:compileDebugNavigationResources", ":app:compressDebugAndroidTestAssets", ":app:compressDebugAndroidTestJavaRes", ":app:compressDebugAssets", ":app:compressDebugJavaRes", ":app:createDebugAndroidTestApkListingFileRedirect", ":app:createDebugApkListingFileRedirect", ":app:createDebugCompatibleScreenManifests", ":app:desugarDebugAndroidTestFileDependencies", ":app:desugarDebugFileDependencies", ":app:dexBuilderDebug", ":app:dexBuilderDebugAndroidTest", ":app:extractDeepLinksDebug", ":app:generateAllDocDebugAssets", ":app:generateAllDocNotices", ":app:generateDebugAndroidTestAssets", ":app:generateDebugAndroidTestBuildConfig", ":app:generateDebugAndroidTestGlobalSynthetics", ":app:generateDebugAndroidTestRFile", ":app:generateDebugAndroidTestResources", ":app:generateDebugAssets", ":app:generateDebugBuildConfig", ":app:generateDebugGlobalSynthetics", ":app:generateDebugRFile", ":app:generateDebugResources", ":app:javaPreCompileDebug", ":app:javaPreCompileDebugAndroidTest", ":app:mapDebugAndroidTestSourceSetPaths", ":app:mapDebugSourceSetPaths", ":app:mergeDebugAndroidTestAssets", ":app:mergeDebugAndroidTestJavaResource", ":app:mergeDebugAndroidTestJniLibFolders", ":app:mergeDebugAndroidTestManifest", ":app:mergeDebugAndroidTestNativeLibs", ":app:mergeDebugAndroidTestResources", ":app:mergeDebugAssets", ":app:mergeDebugJavaResource", ":app:mergeDebugJniLibFolders", ":app:mergeDebugNativeDebugMetadata", ":app:mergeDebugNativeLibs", ":app:mergeDebugResources", ":app:mergeExtDexDebug", ":app:mergeExtDexDebugAndroidTest", ":app:mergeLibDexDebug", ":app:mergeLibDexDebugAndroidTest", ":app:mergeProjectDexDebug", ":app:mergeProjectDexDebugAndroidTest", ":app:packageDebug", ":app:packageDebugAndroidTest", ":app:packageDebugAndroidTestResources", ":app:packageDebugResources", ":app:parseDebugAndroidTestLocalResources", ":app:parseDebugLocalResources", ":app:preBuild", ":app:preDebugAndroidTestBuild", ":app:preDebugBuild", ":app:processDebugAndroidTestManifest", ":app:processDebugAndroidTestNavigationResources", ":app:processDebugAndroidTestResources", ":app:processDebugMainManifest", ":app:processDebugManifest", ":app:processDebugManifestForPackage", ":app:processDebugNavigationResources", ":app:processDebugResources", ":app:projectScrollPainterSelector", ":app:stripDebugAndroidTestDebugSymbols", ":app:stripDebugDebugSymbols", ":app:validateSigningDebug", ":app:verifyNativeReaders", ":app:verifyNativeUiNotices", ":app:writeDebugAndroidTestSigningConfigVersions", ":app:writeDebugAppMetadata", ":app:writeDebugSigningConfigVersions", ":native-ui", ":native-ui:bundleLibCompileToJarDebug", ":native-ui:bundleLibRuntimeToDirDebug", ":native-ui:compileDebugJavaWithJavac", ":native-ui:compileDebugKotlin", ":native-ui:compileDebugLibraryResources", ":native-ui:compressDebugJavaRes", ":native-ui:copyDebugJniLibsProjectOnly", ":native-ui:extractDeepLinksDebug", ":native-ui:generateDebugAssets", ":native-ui:generateDebugRFile", ":native-ui:generateDebugResValues", ":native-ui:generateDebugResources", ":native-ui:generateNativeForegroundResources", ":native-ui:javaPreCompileDebug", ":native-ui:mapDebugSourceSetPaths", ":native-ui:mergeDebugAssets", ":native-ui:mergeDebugJniLibFolders", ":native-ui:mergeDebugNativeLibs", ":native-ui:packageDebugResources", ":native-ui:parseDebugLocalResources", ":native-ui:preBuild", ":native-ui:preDebugBuild", ":native-ui:processDebugManifest", ":native-ui:processDebugNavigationResources", ":native-ui:verifyReverbBrandPlate", ":native-ui:writeDebugAarMetadata", ":oacp-sdk", ":oacp-sdk:bundleLibCompileToJarDebug", ":oacp-sdk:bundleLibRuntimeToDirDebug", ":oacp-sdk:compileDebugJavaWithJavac", ":oacp-sdk:compileDebugKotlin", ":oacp-sdk:compileDebugLibraryResources", ":oacp-sdk:compressDebugJavaRes", ":oacp-sdk:copyDebugJniLibsProjectOnly", ":oacp-sdk:extractDeepLinksDebug", ":oacp-sdk:generateDebugAssets", ":oacp-sdk:generateDebugRFile", ":oacp-sdk:generateDebugResources", ":oacp-sdk:javaPreCompileDebug", ":oacp-sdk:mapDebugSourceSetPaths", ":oacp-sdk:mergeDebugAssets", ":oacp-sdk:mergeDebugJniLibFolders", ":oacp-sdk:mergeDebugNativeLibs", ":oacp-sdk:packageDebugResources", ":oacp-sdk:parseDebugLocalResources", ":oacp-sdk:preBuild", ":oacp-sdk:preDebugBuild", ":oacp-sdk:processDebugManifest", ":oacp-sdk:processDebugNavigationResources", ":oacp-sdk:writeDebugAarMetadata"] as Set
+
+def unsignedDsl = false
+gradle.beforeProject { project ->
+    if (project.path == ':app') project.pluginManager.withPlugin('com.android.application') {
+        project.extensions.getByName('androidComponents').finalizeDsl { android ->
+            android.buildTypes.getByName('debug').signingConfig = null
+            def debug = android.signingConfigs.getByName('debug')
+            debug.storeFile = null
+            debug.enableV1Signing = false; debug.enableV2Signing = false
+            debug.enableV3Signing = false; debug.enableV4Signing = false
+            unsignedDsl = android.buildTypes.getByName('debug').signingConfig == null && debug.storeFile == null
+        }
+    }
+}
+
+gradle.projectsEvaluated {
+    def root = gradle.rootProject
+    if (root.projectDir.absolutePath != checkout || root.projectDir.canonicalPath != checkout)
+        throw new GradleException('Timer isolated project differs')
+    // Every mutable module output is independent. Only proven UI outputs are shared and never produced here.
+    root.allprojects.each { project ->
+        if (project.path == ':native-ui') project.tasks.configureEach { task ->
+            if (task.name != 'compileDebugKotlin') task.onlyIf('qualified retained R6 output') {
+                def q = new JsonSlurper().parse(new File(binding.reuseQualification.path as String))
+                def witness = q.retainedUiTasks[task.path]
+                if (witness == null || !witness.outputs.every { row ->
+                    def file = new File(row.path as String)
+                    file.isFile() && file.canonicalPath == row.path && file.length() == row.bytes && fileSha(file) == row.sha256
+                }) throw new GradleException('Missing exact retained UI task artifact witness: '+task.path)
+                false
+            }
+        }
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def root = gradle.rootProject
+    def parameters = gradle.startParameter
+    def kotlinUi = root.project(':native-ui').tasks.named('compileDebugKotlin').get()
+    def paths = graph.allTasks*.path
+    def unexpected = paths.findAll { !known.contains(it) }
+    def forbidden = graph.allTasks.findAll { task ->
+        task.path in [':app:validateSigningDebug', ':app:validateSigningDebugAndroidTest'] ||
+        task.name ==~ /(?i)(?:test.*|connected.*|device.*|install.*|uninstall.*|.*download.*|publish.*|clean.*|sign.*)/ ||
+        task.name ==~ /(?i).*(?:cargo|rustc|rustup|externalNativeBuild|cmake|ndk|buildRenderer|native.*probe|probe.*native).*/
+    }*.path
+    def allowedExecs = [
+        ':androidsvg:prepareAndroidSvgSource': [cwd: checkout + '/third_party/androidsvg', command: ['python3', checkout + '/third_party/androidsvg/prepare-source.py', '--root', checkout, '--output', checkout + '/third_party/androidsvg/build/generated/androidsvg']],
+        ':app:verifyNativeUiNotices': [cwd: checkout + '/app', command: ['python3', checkout + '/scripts/native-ui-notices.py', '--source', ui, '--pin', checkout + '/third_party/native-ui/source.json', '--output', checkout + '/third_party/native-ui/assets/native-ui-notices.txt', '--check']],
+        ':native-ui:verifyReverbBrandPlate': [cwd: ui, command: ['python3','-B',ui+'/applications/reverb/scripts/generate_reverb_brand_plate.py','--check']]
+    ]
+    def badExecs = graph.allTasks.findAll { task ->
+        if (!(task instanceof AbstractExecTask || task instanceof JavaExec)) return false
+        def expected = allowedExecs[task.path]
+        expected == null || !(task instanceof Exec) || task.ignoreExitValue || !task.argumentProviders.isEmpty() ||
+            task.workingDir.absolutePath != expected.cwd || task.commandLine != expected.command
+    }*.path
+    def expectedDirs = [':':'build', ':app':'app/build', ':api':'api/build', ':oacp-sdk':'oacp-sdk/build', ':androidsvg':'third_party/androidsvg/build', ':native-ui':'build/native-ui']
+    def buildDirs = expectedDirs.collectEntries { name, relative ->
+        def project = name == ':' ? root : root.project(name)
+        def actual = project.layout.buildDirectory.get().asFile
+        [(name): [logical:actual.absolutePath, physical:actual.canonicalPath]]
+    }
+    def dirsMatch = expectedDirs.every { name, relative ->
+        def row = buildDirs[name]
+        row.logical == checkout+'/'+relative && row.physical == (name == ':app' ? arm.appOutput : name == ':native-ui' ? binding.uiBuild : checkout+'/'+relative)
+    }
+    def propertyRows = binding.projectProperties.collectEntries { k,v -> [(k):root.providers.gradleProperty(k).orNull] }
+    def sdk = new Properties(); root.file('local.properties').withInputStream { sdk.load(it) }
+    def noSdkProducer = sdk.getProperty('sdk.dir') == '/workspace/android-sdk' && !sdk.containsKey('ndk.dir') &&
+        !root.project(':app').extensions.getByName('android').ndkPath &&
+        !new File('/workspace/android-sdk/ndk').exists() && !new File('/workspace/android-sdk/ndk-bundle').exists() &&
+        !['ANDROID_NDK_HOME','ANDROID_NDK_ROOT','ANDROID_NDK','NDK_HOME','NDK_ROOT','ANDROID_HOME','ANDROID_SDK_ROOT'].any { System.getenv(it) }
+    def initPaths = parameters.initScripts*.canonicalPath
+    def expectedInits = [binding.uiqaInit.path,binding.noNativeInit.path,binding.trace.path,new File(proposal,'source-set.init.gradle').absolutePath,new File(proposal,'assemble-graph.init.gradle').absolutePath]
+    def jvmArgs = ManagementFactory.runtimeMXBean.inputArguments
+    def jvmMatch = ['-Xmx1280m','-XX:MaxMetaspaceSize=512m','-XX:ActiveProcessorCount=2','-Dfile.encoding=UTF-8'].every { jvmArgs.contains(it) }
+    def sourceMatch = fileSha(sourceFile) == arm.source.sha256 && source.bindings.sha256 == arm.sourceBindingSha256 && source.timerArm == armName && source.stagingRoot == checkout && source.run == arm.sourceRun &&
+        source.files.count { it.origin == 'private-timer-overlay' } == 1 && source.files.find { it.origin == 'private-timer-overlay' }.expected.sha256 == arm.overlay.postimage.sha256
+    def allowed = unsignedDsl && parameters.taskNames == arm.tasks && !parameters.excludedTaskNames && !parameters.dryRun &&
+        !unexpected && !forbidden && !badExecs && dirsMatch && sourceMatch && noSdkProducer && jvmMatch &&
+        parameters.offline && !parameters.buildCacheEnabled && !parameters.configurationCacheRequested &&
+        parameters.maxWorkerCount == 1 && !parameters.parallelProjectExecutionEnabled &&
+        parameters.projectProperties == binding.projectProperties && propertyRows == binding.projectProperties &&
+        initPaths == expectedInits && kotlinUi.incremental == false &&
+        new File('/sys/fs/cgroup/memory.max').text.trim() == '8589934592' &&
+        root.project(':native-ui').projectDir.canonicalPath == ui
+    def graphReport = [allowed:allowed, requested:parameters.taskNames, tasks:graph.allTasks.collect { [path:it.path,type:it.class.name] }, unexpected:unexpected, forbidden:forbidden,badExecs:badExecs,buildDirs:buildDirs,sourceMatches:sourceMatch,properties:propertyRows,initScripts:initPaths,scope:'TIMER10_RETAINED_KOTLIN_NORMAL_JAVA_APP_TEST_UNSIGNED_ASSEMBLY']
+    Files.writeString(new File(phase,'TASK-GRAPH.json').toPath(),JsonOutput.prettyPrint(JsonOutput.toJson(graphReport))+'\n',StandardOpenOption.CREATE_NEW)
+    if (!allowed) throw new GradleException('Timer compiler-only graph refused; see TASK-GRAPH.json')
+    // Evaluate after this task's dependency producers, including generateDebugRFile.
+    // The immutable trace action remains registered and does not run for verified reuse.
+    def uiProducer = source.uiProducer
+    kotlinUi.onlyIf('verified current R6 source/output/dependency equality') { compileTask ->
+        def exactPin = { row ->
+            def file = new File(row.path as String)
+            file.isFile() && file.length() == row.bytes && fileSha(file) == row.sha256
+        }
+        def producerPinsMatch = [uiProducer.raw, uiProducer.outputs, uiProducer.result, uiProducer.abi].every { exactPin(it) }
+        if (!producerPinsMatch) throw new GradleException('Current R6 producer receipt bytes changed')
+        def uiRaw = new JsonSlurper().parse(new File(uiProducer.raw.path as String))
+        def uiOutputs = new JsonSlurper().parse(new File(uiProducer.outputs.path as String))
+        def actualKotlin = compileTask.sources.asFileTree.files.collect { it.absolutePath }.sort()
+        def actualJava = compileTask.javaSources.files.collect { it.absolutePath }.sort()
+        def sourcesMatch = actualKotlin == uiOutputs.sources.kotlinSources*.path.sort() &&
+            actualJava == uiOutputs.sources.javaSources*.path.sort() &&
+            (uiOutputs.sources.kotlinSources + uiOutputs.sources.javaSources).every { exactPin(it) }
+        def args = compileTask.createCompilerArgs()
+        compileTask.setupCompilerArgs(args, false, false)
+
+        // KGP 2.4.21's legacy snapshot precedes the Sources contributor.
+        // Resolve the stable flag from a fresh bean and keep the CLI list in memory.
+        def argsType = args.getClass()
+        def argsLoader = argsType.getClassLoader()
+        def commonArgsType = argsLoader.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments')
+        def argumentUtils = argsLoader.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils')
+        def cliParser = argsLoader.loadClass('org.jetbrains.kotlin.cli.common.arguments.ParseCommandLineArgumentsKt')
+        def parsedArgs = argsType.getConstructor().newInstance()
+        def cli = argumentUtils.getMethod('convertArgumentsToStringList', commonArgsType).invoke(null, args)
+        def parseCommandLine = cliParser.getMethod('parseCommandLineArguments', List.class, commonArgsType, Boolean.TYPE)
+        parseCommandLine.invoke(null, cli, parsedArgs, false)
+        def libraries = compileTask.libraries.toList()
+        def options = compileTask.compilerOptions
+        // Kotlin 2.4.21's dependencyClasspath contributor iterates these
+        // libraries in order and drops nonexistent paths.
+
+        def effectiveOptions = [languageVersion: options.languageVersion.orNull?.version,
+            apiVersion: options.apiVersion.orNull?.version, jvmTarget: options.jvmTarget.orNull?.target,
+            preSourceEffectiveFreeCompilerArgs: new ArrayList(args.getFreeArgs()),
+            jvmDefaultStable: parsedArgs.getJvmDefaultStable()]
+        def actualLibraries = libraries.collect { it.absolutePath }
+        def dependencyRows = uiOutputs.libraries
+        def dependenciesMatch = actualLibraries.size() == dependencyRows.size() &&
+            (0..<actualLibraries.size()).every { index ->
+                def actual = new File(actualLibraries[index])
+                def expected = dependencyRows[index]
+                def original = new File(expected.path as String)
+                actual.canonicalPath == original.canonicalPath &&
+                    (expected.absent == true ? !actual.exists() && !original.exists() :
+                        exactPin(expected) && actual.isFile() && actual.length() == expected.bytes && fileSha(actual) == expected.sha256)
+            }
+        def destination = compileTask.destinationDirectory.get().asFile
+        def physicalDestination = new File(uiProducer.physicalDestination as String)
+        def outputNames = physicalDestination.isDirectory() ? root.fileTree(physicalDestination).files.collect {
+            physicalDestination.toPath().relativize(it.toPath()).toString().replace('\\', '/')
+        }.sort() : []
+        def outputsMatch = destination.canonicalPath == physicalDestination.absolutePath &&
+            outputNames == uiOutputs.destination.files*.relativePath.sort() &&
+            uiOutputs.destination.files.every { row ->
+                def file = new File(physicalDestination, row.relativePath as String)
+                file.isFile() && file.canonicalPath == file.absolutePath &&
+                    file.length() == row.bytes && fileSha(file) == row.sha256
+            }
+        def configurationMatches = compileTask.incremental == uiRaw.incremental &&
+            effectiveOptions == uiRaw.compilerOptions &&
+            compileTask.compilerExecutionStrategy.orNull?.propertyValue == uiRaw.compilerExecutionStrategy &&
+            compileTask.useDaemonFallbackStrategy.orNull == uiRaw.useDaemonFallbackStrategy &&
+            args.classpath == uiRaw.nullableLegacyClasspath
+        def reuseAllowed = sourcesMatch && dependenciesMatch && outputsMatch && configurationMatches
+        def reuseReceipt = [allowed: reuseAllowed, task: compileTask.path,
+            outcome: 'SKIPPED_VERIFIED_CURRENT_R6_REUSE', sourcePinsSha256: sourceSha,
+            producer: uiProducer, sourcesMatch: sourcesMatch, dependenciesMatch: dependenciesMatch,
+            outputsMatch: outputsMatch, configurationMatches: configurationMatches,
+            logicalDestination: destination.absolutePath, physicalDestination: destination.canonicalPath,
+            orderedTaskLibraries: actualLibraries, compilerOptions: effectiveOptions,
+            dependencyProducersComplete: true]
+        def reuseReport = new File(phase, 'NATIVE-UI-REUSE.json')
+        Files.writeString(reuseReport.toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(reuseReceipt)) + '\n',
+            StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+        if (!reuseAllowed) throw new GradleException('Current R6 producer reuse equality differs; see ' + reuseReport)
+        false
+    }
+
+
+    if (binding.reuseQualification == null) throw new GradleException('Unbound exact Kotlin reuse qualification')
+    def qualificationFile = new File(binding.reuseQualification.path as String)
+    if (fileSha(qualificationFile) != binding.reuseQualification.sha256) throw new GradleException('Reuse qualification changed')
+    def qualification = new JsonSlurper().parse(qualificationFile)
+    def fullTree = { File directory ->
+        if (!directory.isDirectory() || directory.canonicalPath != directory.absolutePath) throw new GradleException('Missing physical compiler output')
+        root.fileTree(directory).files.collect { file ->
+            if (file.canonicalPath != file.absolutePath) throw new GradleException('Compiler output alias')
+            [relativePath:directory.toPath().relativize(file.toPath()).toString().replace('\\','/'),
+             bytes:file.length(),sha256:fileSha(file)]
+        }.sort { it.relativePath }
+    }
+    [':app:compileDebugKotlin', ':app:compileDebugAndroidTestKotlin'].each { compilerName ->
+        def compiler = graph.allTasks.find { it.path == compilerName }
+        if (compiler == null) throw new GradleException('Missing retained Kotlin provider')
+        compiler.onlyIf('exact post-dependency source/library/config/output equality') { compileTask ->
+            def proof = qualification.arms[armName].tasks[compilerName]
+            if (proof == null || proof.basis != 'SOURCE_DERIVED_OPTIONS_AND_RETAINED_OUTPUTS_NOT_HISTORICAL_FULL_BEAN')
+                throw new GradleException('Unbound full-option provenance: '+compilerName)
+            def auditFile = new File((compilerName.endsWith('AndroidTestKotlin') ? arm.testAudit : arm.appAudit).path as String)
+            def audit = new JsonSlurper().parse(auditFile)
+            def rows = { files -> files.collect { file ->
+                [path:file.absolutePath,physical:file.canonicalPath,exists:file.exists(),directory:file.isDirectory(),
+                 bytes:file.isFile()?file.length():null,sha256:file.isFile()?fileSha(file):null]
+            } }
+            def actualSources = rows(compileTask.sources.files)
+            def actualJava = rows(compileTask.javaSources.files)
+            def actualLibraries = rows(compileTask.libraries.toList())
+            def args = compileTask.createCompilerArgs(); compileTask.setupCompilerArgs(args,false,false)
+            def options = compileTask.compilerOptions
+            def actualOptions = [languageVersion:options.languageVersion.orNull?.version,
+                apiVersion:options.apiVersion.orNull?.version,jvmTarget:options.jvmTarget.orNull?.target,
+                freeCompilerArgs:options.freeCompilerArgs.get(),preSourceFreeArgs:new ArrayList(args.getFreeArgs()),
+                moduleName:args.moduleName,nullableLegacyClasspath:args.classpath,
+                nullableLegacyFriendPaths:args.friendPaths==null?null:args.friendPaths.toList(),
+                incremental:compileTask.incremental,compilerExecutionStrategy:compileTask.compilerExecutionStrategy.orNull?.propertyValue,
+                useDaemonFallbackStrategy:compileTask.useDaemonFallbackStrategy.orNull]
+            def destination = compileTask.destinationDirectory.get().asFile
+            def expectedDestination = compilerName.endsWith('AndroidTestKotlin') ? arm.testClasses : arm.appClasses
+            def sourcesEqual = actualSources.sort{it.path} == audit.sources.sort{it.path} && actualJava.sort{it.path} == audit.javaSources.sort{it.path}
+            def librariesEqual = actualLibraries == audit.libraries
+            def configEqual = actualOptions == proof.effectiveOptions && proof.sourceFiles.every { row ->
+                def file = new File(row.path as String)
+                file.isFile() && file.length() == row.bytes && fileSha(file) == row.sha256
+            }
+            def outputsEqual = destination.canonicalPath == expectedDestination && fullTree(destination) == proof.outputFiles
+            def appJar = new File(arm.appCompileJar.path as String)
+            def jarEqual = appJar.isFile() && appJar.length()==arm.appCompileJar.bytes && fileSha(appJar)==arm.appCompileJar.sha256
+            def allowedReuse = sourcesEqual && librariesEqual && configEqual && outputsEqual && jarEqual
+            def leaf = compilerName.endsWith('AndroidTestKotlin')?'TEST-KOTLIN-REUSE.json':'APP-KOTLIN-REUSE.json'
+            def reuseAudit = [allowed:allowedReuse,arm:armName,task:compilerName,outcome:'QUALIFIED_RETAINED_KOTLIN_NOT_RECOMPILED',
+                bindingSha256:bindingSha,sourceEqual:sourcesEqual,librariesEqual:librariesEqual,configEqual:configEqual,
+                outputsEqual:outputsEqual,appJarEqual:jarEqual,options:actualOptions,libraries:actualLibraries,
+                destination:destination.canonicalPath,qualificationSha256:binding.reuseQualification.sha256]
+            Files.writeString(new File(phase,leaf).toPath(),JsonOutput.prettyPrint(JsonOutput.toJson(reuseAudit))+'\n',StandardOpenOption.CREATE_NEW)
+            if (!allowedReuse) throw new GradleException('Kotlin reuse mismatch; reasoned council required before recompilation')
+            false
+        }
+        compiler.doFirst { throw new GradleException('Kotlin action is outside this retained-producer consumer') }
+    }
+    graph.allTasks.findAll { it.name.endsWith('Kotlin') && !(it.path in
+            [':app:compileDebugKotlin',':app:compileDebugAndroidTestKotlin',':native-ui:compileDebugKotlin']) }.each { other ->
+        other.onlyIf('no auxiliary Kotlin compilation in retained consumer') { task ->
+            if (task.sources.files.isEmpty()) return false
+            def proof = qualification.auxiliaryKotlin[armName][task.path]
+            if (proof == null) throw new GradleException('Unbound auxiliary Kotlin retained proof: '+task.path)
+            def rows = { files -> files.collect { file -> [path:file.absolutePath,physical:file.canonicalPath,
+                bytes:file.isFile()?file.length():null,sha256:file.isFile()?fileSha(file):null] } }
+            def options = task.compilerOptions
+            def actual = [sources:rows(task.sources.files).sort{it.path},javaSources:rows(task.javaSources.files).sort{it.path},
+                orderedLibraries:rows(task.libraries.toList()),outputFiles:fullTree(task.destinationDirectory.get().asFile),
+                languageVersion:options.languageVersion.orNull?.version,apiVersion:options.apiVersion.orNull?.version,
+                jvmTarget:options.jvmTarget.orNull?.target,freeCompilerArgs:options.freeCompilerArgs.get(),
+                incremental:task.incremental,compilerExecutionStrategy:task.compilerExecutionStrategy.orNull?.propertyValue]
+            if (actual != proof.snapshot) throw new GradleException('Auxiliary Kotlin proof differs; no automatic compile')
+            Files.writeString(new File(phase,'AUX-'+task.project.name+'-KOTLIN-REUSE.json').toPath(),
+                JsonOutput.prettyPrint(JsonOutput.toJson([allowed:true,task:task.path,snapshot:actual]))+'\n',StandardOpenOption.CREATE_NEW)
+            false
+        }
+        other.doFirst { throw new GradleException('Unqualified auxiliary Kotlin action is not admitted') }
+    }
+    [':app:packageDebug', ':app:packageDebugAndroidTest'].each { packageName ->
+        def task = graph.allTasks.find { it.path == packageName }
+        if (task == null) throw new GradleException('Required ordinary package task missing')
+        def signing = task.class.getMethod('getSigningConfigData$gradle_core').invoke(task)
+        if (!signing.getSigningConfigFileCollection().isEmpty() || signing.getStoreFile().isPresent())
+            throw new GradleException('Only unsigned Gradle output admitted')
+    }
+}

@@ -3149,6 +3149,11 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                 else -> return
             }
             if (value.horizontal && !canScrollHorizontally(direction) || !value.horizontal && !canScrollVertically(direction)) return
+            // Selection scrollBy stays idle; this admitted input supersedes the placed bookmark.
+            clearCheckpoint(forInput = true)
+            cancelSearchPlacement()
+            cancelPendingPlacement()
+            preservePlacedAnchor = false
             val step = direction * context.readerDp(12)
             scrollBy(if (value.horizontal) step else 0, if (value.horizontal) 0 else step)
             updateSelectionPointer(selectionPointerX, selectionPointerY, origin, release = false)

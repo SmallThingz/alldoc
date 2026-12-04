@@ -88,6 +88,10 @@ internal open class MarkdownHistoryTextField(
     private var replayDepth = 0
     private var awaitingPublication = false
     private var lastSelection = Selection(-1, -1)
+    private var selectionRequestEpoch = 0L
+    private var textMutationEpoch = 0L
+    private var selectionDepth = 0
+    private var deferredSelectionBoundary = false
     private var lastAvailability = false
     private var lastSettledAt = 0L
     private var suppliedScroller = false
@@ -136,6 +140,7 @@ internal open class MarkdownHistoryTextField(
             }
 
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (before != 0 || count != 0) textMutationEpoch++
                 val event = capture ?: return
                 capture = null
                 if (!observing() || !matches(event.session, event.connection) || s == null) {
@@ -315,7 +320,7 @@ internal open class MarkdownHistoryTextField(
     }
 
     private fun availabilityChanged() {
-        if (!ready) return
+        if (!ready || selectionDepth != 0) return
         val available = historySettled
         if (available == lastAvailability) return
         lastAvailability = available
@@ -329,7 +334,8 @@ internal open class MarkdownHistoryTextField(
         if (bindingDepth != 0 || replayDepth != 0) { availabilityChanged(); return }
         settleIfReady()
         pending?.complex = true
-        historySafely { onBoundary?.invoke() }
+        if (selectionDepth != 0) deferredSelectionBoundary = true
+        else historySafely { onBoundary?.invoke() }
         availabilityChanged()
     }
 
@@ -356,12 +362,57 @@ internal open class MarkdownHistoryTextField(
         }
     }
 
+    override fun setSelection(index: Int) {
+        setSelection(index, index)
+    }
+
+    override fun setSelection(start: Int, stop: Int) {
+        if (!ready) {
+            super.setSelection(start, stop)
+            return
+        }
+        val request = ++selectionRequestEpoch
+        val editable = text
+        val owner = session
+        val observedGeneration = generation
+        val observedConnection = connection
+        val mutation = textMutationEpoch
+        val repairOwned = sessionMatches() || bindingDepth != 0
+        selectionDepth++
+        try {
+            super.setSelection(start, stop)
+            // Native controller initialization can synchronously reverse the requested endpoints.
+            if (repairOwned && (sessionMatches() || bindingDepth != 0) &&
+                start > stop && selectionStart == stop && selectionEnd == start &&
+                selectionRequestEpoch == request && textMutationEpoch == mutation &&
+                text === editable && session === owner && generation == observedGeneration &&
+                connection == observedConnection && inputBindingAvailable) {
+                super.setSelection(start, stop)
+            }
+        } finally {
+            selectionDepth--
+            if (selectionDepth == 0) {
+                val boundaryRequested = deferredSelectionBoundary
+                deferredSelectionBoundary = false
+                publishSelection(boundaryRequested)
+                availabilityChanged()
+            }
+        }
+    }
+
+    private fun publishSelection(boundaryRequested: Boolean = false) {
+        if (bindingDepth != 0 || replayDepth != 0) return
+        val selected = selection()
+        val changed = selected != lastSelection
+        lastSelection = selected
+        if (boundaryRequested) historySafely { onBoundary?.invoke() }
+        else if (pending == null && capture == null && operationDepth == 0 && batchDepth == 0 && changed) boundary()
+    }
+
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
-        if (!ready || bindingDepth != 0 || replayDepth != 0) return
-        val selected = Selection(selStart, selEnd)
-        if (pending == null && capture == null && operationDepth == 0 && batchDepth == 0 && selected != lastSelection) boundary()
-        lastSelection = selected
+        if (!ready || selectionDepth != 0 || bindingDepth != 0 || replayDepth != 0) return
+        publishSelection()
         availabilityChanged()
     }
 
@@ -609,7 +660,10 @@ internal open class MarkdownHistoryTextField(
         }
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) = edit { super.deleteSurroundingText(beforeLength, afterLength) }
         override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int) = edit { super.deleteSurroundingTextInCodePoints(beforeLength, afterLength) }
-        override fun setSelection(start: Int, end: Int) = edit(true) { super.setSelection(start, end) }
+        override fun setSelection(start: Int, end: Int) = edit(true) {
+            field.selectionRequestEpoch++
+            super.setSelection(start, end)
+        }
         override fun commitCompletion(text: CompletionInfo?) = edit(true) { super.commitCompletion(text) }
         override fun commitCorrection(correctionInfo: CorrectionInfo?) = edit(true) { super.commitCorrection(correctionInfo) }
         override fun sendKeyEvent(event: KeyEvent?) = edit { super.sendKeyEvent(event) }

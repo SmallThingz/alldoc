@@ -15,6 +15,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.Editable
+import android.text.NoCopySpan
+import android.text.Spannable
+import android.text.Spanned
+import android.text.SpanWatcher
+import android.text.Selection as TextSelection
 import android.text.InputType
 import android.text.TextWatcher
 import android.text.method.PasswordTransformationMethod
@@ -70,6 +75,281 @@ class MarkdownHistoryTextFieldTest {
                 intArrayOf(android.R.attr.allowUndo), android.R.attr.editTextStyle, 0)
             try { assertFalse(attributes.getBoolean(0, true)) } finally { attributes.recycle() }
         }
+    }
+
+    @Test fun firstAttachedReversedSelectionRetainsOrderedEndpointsThroughHistory() {
+        val original = "alpha beta\n"
+        val edited = "alpha amber\n"
+        launchReaderTestActivity().use { scenario ->
+            lateinit var fixture: Fixture
+            scenario.onActivity { activity ->
+                fixture = Fixture(windowContext = activity)
+                fixture.admit("ordered-selection", original)
+                fixture.field.showSoftInputOnFocus = false
+                activity.setContentView(FrameLayout(activity).apply {
+                    addView(fixture.field, FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+                })
+                assertTrue(fixture.field.requestFocus())
+            }
+            assertTrue("The field must be attached, laid out and focused before its first range",
+                awaitCaretFocus(scenario, fixture.field))
+            scenario.onActivity {
+                val field = fixture.field
+                val editable = field.text
+                val owner = fixture.owner
+                val version = fixture.version
+                assertEquals(original, field.text.toString())
+                assertTrue(field.historySettled)
+                assertFalse(fixture.history.canUndo)
+                assertFalse(fixture.history.canRedo)
+
+                field.setSelection(10, 6)
+                assertEquals("Ordered selection before opening the input connection",
+                    10 to 6, field.selectionStart to field.selectionEnd)
+                assertEquals(original, fixture.retained)
+                assertEquals(version, fixture.version)
+                assertNull(fixture.lastMutation)
+                field.setSelection(10, 6)
+                assertEquals(10 to 6, field.selectionStart to field.selectionEnd)
+
+                val connection = requireNotNull(field.onCreateInputConnection(EditorInfo()))
+                assertEquals("Ordered selection before the accepted replacement",
+                    10 to 6, field.selectionStart to field.selectionEnd)
+                assertTrue(connection.commitText("amber", 1))
+                assertTrue(field.historySettled)
+                assertEquals(edited, fixture.retained)
+                assertEquals(edited, field.text.toString())
+                val mutation = requireNotNull(fixture.lastMutation)
+                assertEquals(MarkdownHistoryTextField.Selection(10, 6), mutation.beforeSelection)
+                assertEquals("beta", mutation.removed)
+                assertEquals("amber", mutation.inserted)
+                assertEquals(1, fixture.history.groupCount)
+
+                assertTrue(field.onTextContextMenuItem(android.R.id.undo))
+                assertEquals(original, fixture.retained)
+                assertEquals(original, field.text.toString())
+                assertEquals(10 to 6, field.selectionStart to field.selectionEnd)
+                assertEquals(owner, fixture.owner)
+                assertTrue(field.onTextContextMenuItem(android.R.id.redo))
+                assertEquals(edited, fixture.retained)
+                assertEquals(11 to 11, field.selectionStart to field.selectionEnd)
+
+                field.setSelection(6, 10)
+                assertEquals(6 to 10, field.selectionStart to field.selectionEnd)
+                field.setSelection(6)
+                assertEquals(6 to 6, field.selectionStart to field.selectionEnd)
+                assertSame(editable, field.text)
+                assertTrue(fixture.invalidations.isEmpty())
+
+                fixture.admit("next-ordered-owner", original)
+                assertNotEquals(owner, fixture.owner)
+                assertFalse(connection.commitText("retired", 1))
+                assertEquals(original, fixture.retained)
+                field.setSelection(10, 6)
+                assertEquals(10 to 6, field.selectionStart to field.selectionEnd)
+                assertTrue(field.historySettled)
+                assertFalse(fixture.history.canUndo)
+                assertTrue(fixture.invalidations.isEmpty())
+            }
+        }
+    }
+
+    @Test fun reversedSelectionRepairPublishesOnlyItsFinalOrderedEndpoints() = onMain {
+        val fixture = Fixture()
+        fixture.admit("selection-notifications", "alpha beta\n")
+        val field = fixture.field
+        val boundaries = mutableListOf<Pair<Int, Int>>()
+        val originalBoundary = field.onBoundary
+        field.onBoundary = {
+            boundaries += field.selectionStart to field.selectionEnd
+            originalBoundary?.invoke()
+        }
+        withSelectionSwap(field) {
+            field.setSelection(10, 6)
+            assertEquals(10 to 6, field.selectionStart to field.selectionEnd)
+            assertEquals(listOf(10 to 6), boundaries)
+            field.setSelection(10, 6)
+            assertEquals(listOf(10 to 6), boundaries)
+            field.setSelection(6, 10)
+            assertEquals(6 to 10, field.selectionStart to field.selectionEnd)
+            field.setSelection(6)
+            assertEquals(6 to 6, field.selectionStart to field.selectionEnd)
+            assertEquals(listOf(10 to 6, 6 to 10, 6 to 6), boundaries)
+        }
+        assertNull(fixture.lastMutation)
+        assertEquals(0L, fixture.version)
+        assertTrue(fixture.historySettled)
+        assertTrue(fixture.invalidations.isEmpty())
+    }
+
+    @Test fun newerPublicSelectionRequestsSupersedeAnInFlightReversedRequest() = onMain {
+        for ((start, end) in listOf(4 to 4, 6 to 10, 9 to 3)) {
+            val fixture = Fixture()
+            fixture.admit("nested-selection-$start-$end", "alpha beta\n")
+            val field = fixture.field
+            withSelectionSwap(field, onSwap = {
+                if (start == end) field.setSelection(start) else field.setSelection(start, end)
+            }) {
+                field.setSelection(10, 6)
+                assertEquals(start to end, field.selectionStart to field.selectionEnd)
+            }
+            assertEquals("alpha beta\n", fixture.retained)
+            assertNull(fixture.lastMutation)
+            assertTrue(fixture.invalidations.isEmpty())
+        }
+    }
+
+    @Test fun laterBoundarySelectionRequestsAndRawSpanWritesRemainLast() = onMain {
+        for (request in listOf("one", "two", "raw")) {
+            val fixture = Fixture()
+            fixture.admit("boundary-selection-$request", "alpha beta\n")
+            val field = fixture.field
+            val originalBoundary = field.onBoundary
+            var changed = false
+            var published: Pair<Int, Int>? = null
+            field.onBoundary = {
+                originalBoundary?.invoke()
+                if (!changed) {
+                    changed = true
+                    published = field.selectionStart to field.selectionEnd
+                    when (request) {
+                        "one" -> field.setSelection(4)
+                        "two" -> field.setSelection(6, 10)
+                        "raw" -> TextSelection.setSelection(requireNotNull(field.text), 7, 8)
+                    }
+                }
+            }
+            withSelectionSwap(field) {
+                field.setSelection(10, 6)
+                assertEquals(10 to 6, published)
+                val expected = when (request) {
+                    "one" -> 4 to 4
+                    "two" -> 6 to 10
+                    else -> 7 to 8
+                }
+                assertEquals(expected, field.selectionStart to field.selectionEnd)
+            }
+            assertEquals("alpha beta\n", fixture.retained)
+            assertTrue(fixture.invalidations.isEmpty())
+        }
+    }
+
+    @Test fun availabilityCallbacksWaitForSelectionRepairAndKeepNewerIntent() = onMain {
+        val fixture = Fixture()
+        fixture.admit("availability-selection", "alpha beta\n")
+        val field = fixture.field
+        var published: Pair<Int, Int>? = null
+        field.onAvailabilityChanged = {
+            if (published == null) {
+                published = field.selectionStart to field.selectionEnd
+                field.setSelection(4)
+            }
+        }
+        withSelectionSwap(field, onSwap = { field.isEnabled = false }) {
+            field.setSelection(10, 6)
+            assertEquals(10 to 6, published)
+            assertEquals(4 to 4, field.selectionStart to field.selectionEnd)
+        }
+        assertEquals("alpha beta\n", fixture.retained)
+        assertNull(fixture.lastMutation)
+    }
+
+    @Test fun textBufferOwnerAndConnectionChangesCancelAnOlderSelectionRepair() = onMain {
+        for (change in listOf("same-length", "text-restored", "buffer", "owner", "connection")) {
+            val fixture = Fixture()
+            fixture.admit("selection-context-$change", "alpha beta\n")
+            val field = fixture.field
+            val editable = requireNotNull(field.text)
+            val owner = fixture.owner
+            val connection = requireNotNull(field.onCreateInputConnection(EditorInfo()))
+            withSelectionSwap(field, onSwap = {
+                when (change) {
+                    "same-length" -> editable.replace(0, 5, "omega")
+                    "text-restored" -> {
+                        editable.replace(0, 5, "omega")
+                        editable.replace(0, 5, "alpha")
+                    }
+                    "buffer" -> assertTrue(field.withHistoryBinding { field.setText("alpha beta\n") })
+                    "owner" -> fixture.admit("replacement-owner", "alpha beta\n")
+                    "connection" -> assertNotNull(field.onCreateInputConnection(EditorInfo()))
+                }
+                TextSelection.setSelection(requireNotNull(field.text), 6, 10)
+            }) {
+                field.setSelection(10, 6)
+                assertEquals(6 to 10, field.selectionStart to field.selectionEnd)
+                assertEquals(if (change == "same-length") "omega beta\n" else "alpha beta\n",
+                    field.text.toString())
+            }
+            if (change == "same-length" || change == "text-restored") assertSame(editable, field.text)
+            if (change == "buffer") assertNotSame(editable, field.text)
+            if (change == "owner") assertNotEquals(owner, fixture.owner)
+            if (change == "owner" || change == "connection" || change == "buffer") {
+                assertFalse(connection.commitText("retired", 1))
+            }
+        }
+    }
+
+    @Test fun selectionRepairDistinguishesLiveAdmissionReplayAndStaleOwnership() = onMain {
+        for (state in listOf("initial", "live", "binding", "unbound-binding", "replay", "stale", "retired")) {
+            val fixture = Fixture()
+            fixture.admit("selection-eligibility-$state", "alpha beta\n")
+            val field = if (state == "initial" || state == "unbound-binding") {
+                MarkdownHistoryTextField(fixture.field.context, caretPalette(), NativeTextFieldStyle()).apply {
+                    setText("alpha beta\n")
+                    setSelection(length())
+                }
+            } else fixture.field
+            if (state == "stale") {
+                field.setText("alpha beta\n")
+                field.setSelection(field.length())
+            }
+            if (state == "retired") assertTrue(field.bindSession(null, fixture.owner.admission))
+            val checkSelection = {
+                withSelectionSwap(field) {
+                    field.setSelection(10, 6)
+                    val expected = if (state == "initial" || state == "stale" || state == "retired") 6 to 10 else 10 to 6
+                    assertEquals(state, expected, field.selectionStart to field.selectionEnd)
+                }
+            }
+            when (state) {
+                "binding", "unbound-binding" -> assertTrue(field.withHistoryBinding {
+                    field.setText("alpha beta\n")
+                    field.setSelection(field.length())
+                    checkSelection()
+                })
+                "replay" -> assertTrue(field.withHistoryReplay { checkSelection() })
+                else -> checkSelection()
+            }
+        }
+    }
+
+    @Test fun newerImeSelectionSupersedesAnInFlightProgrammaticRequest() = onMain {
+        val fixture = Fixture()
+        fixture.admit("ime-selection", "alpha beta\n")
+        val field = fixture.field
+        val connection = requireNotNull(field.onCreateInputConnection(EditorInfo()))
+        withSelectionSwap(field, onSwap = { assertTrue(connection.setSelection(6, 10)) }) {
+            field.setSelection(10, 6)
+            assertEquals(6 to 10, field.selectionStart to field.selectionEnd)
+        }
+        assertEquals("alpha beta\n", fixture.retained)
+        assertNull(fixture.lastMutation)
+        assertTrue(fixture.historySettled)
+    }
+
+    @Test fun selectionRepairLeavesAnUnrelatedNativePostStateAlone() = onMain {
+        val fixture = Fixture()
+        fixture.admit("unrelated-selection", "alpha beta\n")
+        val field = fixture.field
+        withSelectionSwap(field, onSwap = {
+            TextSelection.setSelection(requireNotNull(field.text), 7, 8)
+        }) {
+            field.setSelection(10, 6)
+            assertEquals(7 to 8, field.selectionStart to field.selectionEnd)
+        }
+        assertNull(fixture.lastMutation)
+        assertTrue(fixture.invalidations.isEmpty())
     }
 
     @Test fun compositionAndOuterBatchSettleOneActualDeltaWithFinalSelection() = onMain {
@@ -1253,6 +1533,35 @@ class MarkdownHistoryTextFieldTest {
         assertTrue("The line top $actual must remain inside the text viewport", actual.top >= field.extendedPaddingTop)
         assertTrue("The line bottom $actual must remain inside the text viewport",
             actual.bottom <= field.height - field.extendedPaddingBottom)
+    }
+
+    private fun withSelectionSwap(
+        field: MarkdownHistoryTextField,
+        onSwap: () -> Unit = {},
+        block: () -> Unit,
+    ) {
+        val editable = requireNotNull(field.text)
+        var swapped = false
+        val observer = object : SpanWatcher, NoCopySpan {
+            override fun onSpanAdded(text: Spannable, what: Any, start: Int, end: Int) = Unit
+            override fun onSpanRemoved(text: Spannable, what: Any, start: Int, end: Int) = Unit
+            override fun onSpanChanged(text: Spannable, what: Any, oldStart: Int, oldEnd: Int,
+                newStart: Int, newEnd: Int) {
+                if (!swapped && what === TextSelection.SELECTION_END &&
+                    TextSelection.getSelectionStart(text) == 10 && TextSelection.getSelectionEnd(text) == 6) {
+                    swapped = true
+                    TextSelection.setSelection(text, 6, 10)
+                    onSwap()
+                }
+            }
+        }
+        editable.setSpan(observer, 0, editable.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        try {
+            block()
+            assertTrue("The public span fixture must perform its one synchronous swap", swapped)
+        } finally {
+            editable.removeSpan(observer)
+        }
     }
 
     private fun onMain(block: () -> Unit) = instrumentation.runOnMainSync { block() }

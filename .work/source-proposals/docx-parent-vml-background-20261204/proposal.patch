@@ -1,0 +1,84 @@
+--- a/native/render/patches/wordcraft.patch
++++ b/native/render/patches/wordcraft.patch
+@@ -10940,31 +10940,36 @@
+      /// the old part.
+ --- a/wordcraft/crates/docx/src/read.rs
+ +++ b/wordcraft/crates/docx/src/read.rs
+-@@ -302,7 +302,9 @@
++@@ -301,15 +301,27 @@
++     if let Some(bg) = root.child("w:background").and_then(|b| b.attr("w:color")).and_then(Rgb::parse) {
+          r.doc.settings.page_color = Some(bg);
+      }
+-     // A picture or texture fill: `w:background/v:background/v:fill` with a relationship id.
++-    // A picture or texture fill: `w:background/v:background/v:fill` with a relationship id.
+ -    if let Some(fill) = root.child("w:background").and_then(|b| b.child("v:background")).and_then(|b| b.child("v:fill")) {
+-+    if let Some(background) = root.child("w:background").and_then(|b| b.child("v:background"))
+-+        && let Some(fill) = background.child("v:fill")
+-+    {
+-         let rid = fill.attr("r:id").or_else(|| fill.attr("r:embed")).or_else(|| fill.attr("o:relid"));
++-        let rid = fill.attr("r:id").or_else(|| fill.attr("r:embed")).or_else(|| fill.attr("o:relid"));
+++    // The parent can supply a solid fill. A child fill can add a picture or texture.
+++    if let Some(background) = root.child("w:background").and_then(|b| b.child("v:background")) {
+++        let fill = background.child("v:fill");
+++        let attr = |name: &str| fill.and_then(|fill| fill.attr(name));
+++        let rid = attr("r:id").or_else(|| attr("r:embed")).or_else(|| attr("o:relid"));
+          if let Some(media) = rid.and_then(|id| r.media_for(&rels, id)) {
+              r.doc.settings.page_picture = Some(PagePicture {
+-@@ -310,6 +312,16 @@
+-                 fill_type: fill.attr("type").unwrap_or("").chars().take(32).collect(),
+-                 title: fill.attr("o:title").unwrap_or("").chars().take(255).collect(),
++                 media,
++-                fill_type: fill.attr("type").unwrap_or("").chars().take(32).collect(),
++-                title: fill.attr("o:title").unwrap_or("").chars().take(255).collect(),
+++                fill_type: attr("type").unwrap_or("").chars().take(32).collect(),
+++                title: attr("o:title").unwrap_or("").chars().take(255).collect(),
+              });
+ +        } else if r.doc.settings.page_color.is_none() && r.doc.settings.page_picture.is_none() {
+ +            let off = |v: Option<&str>| v.map(str::trim).is_some_and(|s|
+ +                s == "0" || s.eq_ignore_ascii_case("f") || s.eq_ignore_ascii_case("false"));
+ +            // VML defaults to solid. Only an active fill with an explicit paint source
+ +            // or a nondefault fill type supplies evidence beyond plain automatic paper.
+-+            let kind = fill.attr("type").unwrap_or("").trim();
+-+            let authored = [fill.attr("color"), background.attr("fillcolor"), rid].into_iter()
+++            let kind = attr("type").unwrap_or("").trim();
+++            let authored = [attr("color"), background.attr("fillcolor"), rid].into_iter()
+ +                .flatten().any(|v| !v.trim().is_empty()) || (!kind.is_empty() && !kind.eq_ignore_ascii_case("solid"));
+ +            r.doc.missing_pictures.unresolved_docx_background_fill =
+-+                authored && !off(background.attr("filled")) && !off(fill.attr("on"));
+++                authored && !off(background.attr("filled")) && !off(attr("on"));
+          }
+      }
+      if let Some(body) = root.child("w:body") {
+--- a/native/render/core/src/tests/word_semantic.rs
++++ b/native/render/core/src/tests/word_semantic.rs
+@@ -395,7 +395,8 @@
+ fn unresolved_docx_gradient_declines_blank_detail_and_fit() {
+     let gradient = r##"<w:background w:color="auto"><v:background xmlns:v="urn:schemas-microsoft-com:vml" fillcolor="#336699">
+         <v:fill type="gradient" color2="#eecc66"/></v:background></w:background>"##;
+-    for (background, eligible) in [(gradient, false), ("", true)] {
++    let parent_fill = r##"<w:background w:color="auto"><v:background xmlns:v="urn:schemas-microsoft-com:vml" fillcolor="#336699"/></w:background>"##;
++    for (background, eligible) in [(gradient, false), (parent_fill, false), ("", true)] {
+         let input = fixture("", background);
+         let points = word_contract_points(&input);
+         let before = authored_word_contract(&input, points);
+@@ -418,8 +419,8 @@
+                 .expect("An opaque authored glyph pixel");
+             assert_eq!(fit.get_pixel(x, y).0, [238, 238, 238, 255]);
+         } else {
+-            assert_exact_pixels(tile.as_raw(), original_detail.as_raw(), "gradient blank detail");
+-            assert_exact_pixels(fit.as_raw(), original_full.as_raw(), "gradient fit");
++            assert_exact_pixels(tile.as_raw(), original_detail.as_raw(), "unresolved background blank detail");
++            assert_exact_pixels(fit.as_raw(), original_full.as_raw(), "unresolved background fit");
+         }
+         assert_eq!(selection::wire(Ok(full.page.page_text.unwrap()), 0, full.page.pages), before.page_text);
+         assert!(authored_word_contract(&input, points) == before, "Authored raster/print/text/selection changed");
+@@ -430,6 +431,9 @@
+ fn docx_background_distinguishes_explicit_white_from_default_and_disabled_fill() {
+     for (vml, unresolved) in [
+         ("", false),
++        ("<v:background/>", false),
++        (r##"<v:background fillcolor="#fff"/>"##, true),
++        (r##"<v:background filled=" FaLsE " fillcolor="#336699"/>"##, false),
+         ("<v:background><v:fill/></v:background>", false),
+         (r#"<v:background><v:fill type="solid"/></v:background>"#, false),
+         (r##"<v:background><v:fill color="#fff"/></v:background>"##, true),

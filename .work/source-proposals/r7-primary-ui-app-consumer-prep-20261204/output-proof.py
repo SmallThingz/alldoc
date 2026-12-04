@@ -96,6 +96,7 @@ def source_and_libraries(b, phase, label):
     audit = read(pin(phase/(label+'-CURRENT-KOTLIN-INPUTS.json')))
     before = read(pin(phase/(label+'-BEFORE-DEPENDENCIES.json')))
     require(before['moment'] == 'GRAPH_READY_BEFORE_DEPENDENCY_TASKS' and
+            before['fullInputs'] == 'DEFERRED' and before['task'] == audit['task'] and before['stage'] == b['stage'] and
             audit['moment'] == 'AT_COMPILE_AFTER_DEPENDENCY_PRODUCERS' and
             audit['compilerExecutionStrategy'] == 'in-process', 'Current compiler audit missing')
     inventory = read(b['uiInventory'])['files'] if label == 'UI' else read(pin(Path(b['stage'])/'SCOPED-INPUTS.json'))['files']

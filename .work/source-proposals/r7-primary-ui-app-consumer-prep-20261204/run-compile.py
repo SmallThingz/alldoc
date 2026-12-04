@@ -138,6 +138,29 @@ def prior_phase_files(c):
     return [pin(Path(verify_helper(row))) for row in expected]
 
 
+def closed_failed_attempt(c, b):
+    failed, terminal = read(c['priorCompileResult']), read(c['priorCompileTerminal'])
+    release, graph = read(c['priorCompileRelease']), read(c['priorCompileGraph'])
+    for key, leaf in [('priorCompileResult', 'RESULT.json'), ('priorCompileTerminal', 'ACTUAL-TERMINAL.json'),
+                      ('priorCompileRelease', 'LOCK-RELEASED.json'), ('priorCompileGraph', 'TASK-GRAPH.json'),
+                      ('priorCompileGuardsAfter', 'GUARDS-AFTER.json'), ('priorCompileLog', 'command.log')]:
+        require(c[key]['path'] == str(Path(c['priorPhase']) / leaf), 'Prior attempt path association differs')
+    require(failed['status'] == 'FAILED_NO_AUTOMATIC_RETRY' and failed['exitCode'] == terminal['exitCode'] == 1 and
+            failed['terminal'] == c['priorCompileTerminal'] and release['released'] is True and
+            release['result'] == c['priorCompileResult'] and failed['guardsAfter'] == c['priorCompileGuardsAfter'] and
+            read(c['priorCompileGuardsAfter'])['matches'] is True and graph['requested'] == b['requestedTasks'] and
+            graph['matches'] and all(value is True for value in graph['matches'].values()) and
+            all(not graph[key] for key in ('unexpected', 'forbidden', 'badExecs', 'missingRequired')),
+            'The original failed compile must be closed with matching guards and an accepted graph')
+    log = Path(verify_helper(c['priorCompileLog'])).read_text(errors='replace')
+    require(not any(line.startswith('> Task ') for line in log.splitlines()), 'Prior task bodies were reached')
+
+
+def retained_phase_files(c):
+    return dict(original=prior_phase_files(c),
+                latest=prior_phase_files(c['latestAttempt']) if c.get('latestAttempt') else None)
+
+
 def continuation_materialization(b, ui, phase):
     c = b['compileContinuation']
     require(c['state'] == 'VERIFIED_STAGE_AFTER_PRETASK_AUDIT_FAILURE', 'Unqualified continuation state')
@@ -179,21 +202,15 @@ def continuation_materialization(b, ui, phase):
             all(original[key] == b[key] for key in ('stage', 'appOutput', 'uiOutput', 'uiSource')) and
             original['guardsAfter'] == c['originalMaterializationGuardsAfter'] and
             read(c['originalMaterializationGuardsAfter'])['matches'] is True, 'Retained stage authority/closure differs')
-    failed, terminal = read(c['priorCompileResult']), read(c['priorCompileTerminal'])
-    release, graph = read(c['priorCompileRelease']), read(c['priorCompileGraph'])
-    for key, leaf in [('priorCompileResult', 'RESULT.json'), ('priorCompileTerminal', 'ACTUAL-TERMINAL.json'),
-                      ('priorCompileRelease', 'LOCK-RELEASED.json'), ('priorCompileGraph', 'TASK-GRAPH.json'),
-                      ('priorCompileGuardsAfter', 'GUARDS-AFTER.json'), ('priorCompileLog', 'command.log')]:
-        require(c[key]['path'] == str(Path(c['priorPhase']) / leaf), 'Prior attempt path association differs')
-    require(failed['status'] == 'FAILED_NO_AUTOMATIC_RETRY' and failed['exitCode'] == terminal['exitCode'] == 1 and
-            failed['terminal'] == c['priorCompileTerminal'] and release['released'] is True and
-            release['result'] == c['priorCompileResult'] and failed['guardsAfter'] == c['priorCompileGuardsAfter'] and
-            read(c['priorCompileGuardsAfter'])['matches'] is True and graph['requested'] == b['requestedTasks'] and
-            graph['matches'] and all(value is True for value in graph['matches'].values()) and
-            all(not graph[key] for key in ('unexpected', 'forbidden', 'badExecs', 'missingRequired')),
-            'The original failed compile must be closed with matching guards and an accepted graph')
-    log = Path(verify_helper(c['priorCompileLog'])).read_text(errors='replace')
-    require(not any(line.startswith('> Task ') for line in log.splitlines()), 'Prior task bodies were reached')
+    closed_failed_attempt(c, b)
+    latest = c.get('latestAttempt')
+    if latest:
+        require(set(latest) == {'priorPhase', 'priorCompileResult', 'priorCompileTerminal', 'priorCompileRelease',
+                               'priorCompileGraph', 'priorCompileGuardsAfter', 'priorCompileLog', 'priorPhaseFiles'},
+                'Latest closed-attempt catalog differs')
+        require(Path(latest['priorPhase']).parent == phase.parent and latest['priorPhase'] != c['priorPhase'] and
+                Path(latest['priorPhase']) != phase, 'Latest failed attempt must remain a distinct sibling phase')
+        closed_failed_attempt(latest, b)
     roots = c['expectedOutputTrees']
     require(len(roots) == 2 and {row['path'] for row in roots} == {b['appOutput'], b['uiOutput']}, 'Output-root bridge differs')
     for row in roots:
@@ -202,7 +219,7 @@ def continuation_materialization(b, ui, phase):
                 directory.resolve(strict=True) == directory and not list(directory.iterdir()) and
                 directory.stat().st_dev == row['device'] and directory.stat().st_ino == row['inode'],
                 'Retained empty output root identity differs; no clearing or replacement is allowed')
-    return c['originalMaterializationResult'], prior_phase_files(c)
+    return c['originalMaterializationResult'], retained_phase_files(c)
 
 
 def main(args):
@@ -260,7 +277,7 @@ def main(args):
                 if before is not None and owned:
                     try:
                         after = snapshot(b); after_stage = staged_inputs(b)
-                        after_prior = prior_phase_files(continuation) if continuation else None
+                        after_prior = retained_phase_files(continuation) if continuation else None
                         matches = after == before and after_stage == before_stage and after_prior == before_prior
                         result['guardsAfter'] = emit(phase, 'GUARDS-AFTER.json',
                             dict(guards=after, stagedInputs=after_stage, priorPhaseFiles=after_prior, matches=matches))

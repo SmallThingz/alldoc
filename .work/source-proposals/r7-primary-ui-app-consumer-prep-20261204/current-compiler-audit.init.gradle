@@ -143,6 +143,14 @@ gradle.projectsEvaluated {
 gradle.taskGraph.whenReady { graph ->
     [':native-ui': 'UI', ':app': 'APP'].each { projectPath, label ->
         def task = graph.allTasks.find { it.path == projectPath+':compileDebugKotlin' }
-        if (task != null) writeRecord(label+'-BEFORE-DEPENDENCIES.json', kotlinRow(task, 'GRAPH_READY_BEFORE_DEPENDENCY_TASKS'))
+        if (task != null) {
+            // No source/classpath/generated providers or compiler argument setup may
+            // resolve before their producers. This is declarative, not an inventory.
+            writeRecord(label+'-BEFORE-DEPENDENCIES.json', [task: task.path, taskType: task.class.name,
+                moment: 'GRAPH_READY_BEFORE_DEPENDENCY_TASKS', stage: b.stage,
+                scope: 'DECLARATIVE_TASK_IDENTITY_AND_STATIC_PROFILE_ONLY', fullInputs: 'DEFERRED',
+                fullInputsMoment: 'AT_COMPILE_AFTER_DEPENDENCY_PRODUCERS',
+                staticProfile: [requestedTasks: b.requestedTasks, jvmArgs: b.jvmArgs, projectProperties: b.projectProperties]])
+        }
     }
 }

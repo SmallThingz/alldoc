@@ -1,0 +1,186 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+
+// SOURCE COMPONENT ONLY. A later separately admitted operator supplies exact live inputs.
+// Never changes task actions/onlyIf/dependencies or grants a compiler skip/reused runtime artifact.
+def inputPath = System.getProperty('alldoc.configuredReuse.inputs')
+if (inputPath == null) throw new GradleException('Exact live configured-context inputs are required')
+def liveFile = new File(inputPath)
+def live = new JsonSlurper().parse(liveFile)
+if (live.schema != 1 || live.mode != 'OBSERVE_ONE_TASK_AND_STOP_BEFORE_COMPILER' ||
+    !(live.sourceContext in ['OBSERVE_CURRENT_CBAF_CONTEXT', 'OBSERVE_NEW_0C_FULL_SOURCE_CONTEXT']) ||
+    !(live.selectedTask in [':native-ui:compileDebugKotlin', ':app:compileDebugKotlin']) ||
+    live.stage == null || live.receiptDirectory == null || live.allowedTaskPaths == null) {
+    throw new GradleException('Live inputs remain unbound or have the wrong finite observation scope')
+}
+def phase = new File(live.receiptDirectory as String)
+if (!phase.isDirectory() || phase.canonicalPath != phase.absolutePath || phase.list().length != 0) {
+    throw new GradleException('Fresh owned physical receipt directory required')
+}
+def fileSha = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        int count
+        while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+    }
+    digest.digest().encodeHex().toString()
+}
+def fileRow = { File file ->
+    def row = [path: file.absolutePath, physicalPath: file.canonicalPath,
+               exists: file.exists(), directory: file.isDirectory()]
+    if (file.isFile()) row += [bytes: file.length(), sha256: fileSha(file)]
+    if (file.isDirectory()) {
+        def children = []
+        file.eachFileRecurse(groovy.io.FileType.FILES) { child -> children.add(child) }
+        row.files = children.sort { it.absolutePath }.collect { child ->
+            [relativePath: file.toPath().relativize(child.toPath()).toString(),
+             bytes: child.length(), sha256: fileSha(child)]
+        }
+    }
+    row
+}
+def writeRecord = { String name, value ->
+    Files.writeString(new File(phase, name).toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(value))+'\n',
+        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+}
+def simpleValue
+simpleValue = { value ->
+    if (value == null || value instanceof String || value instanceof Number || value instanceof Boolean) return value
+    if (value instanceof Enum) return value.toString()
+    if (value.getClass().isArray() || value instanceof Collection) return value.collect { simpleValue(it) }
+    [unserializedType: value.getClass().name]
+}
+def beanValues = { bean, boolean providers ->
+    if (bean == null) return null
+    def result = [:]
+    bean.getClass().methods.findAll { method ->
+        method.parameterCount == 0 && method.name.startsWith('get') &&
+            !(method.name in ['getClass', 'getMetaClass', 'getConvention', 'getExtensions', 'getConventionMapping'])
+    }.sort { it.name }.each { method ->
+        try {
+            def value = method.invoke(bean)
+            if (providers && value instanceof org.gradle.api.provider.Provider) value = value.orNull
+            result[method.name] = simpleValue(value)
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            result[method.name] = [unavailable: error.class.name]
+        }
+    }
+    result
+}
+// AGP 9.5 public DSL exposes Number/null here, not legacy ApiVersion.
+def sdkNumber = { value ->
+    if (value == null) return null
+    if (!(value instanceof Number)) throw new GradleException('Unexpected SDK level representation: '+value.class.name)
+    value.intValue()
+}
+def androidRow = { project ->
+    def android = project.extensions.getByName('android')
+    [namespace: android.namespace, compileSdk: android.compileSdk,
+     minSdk: sdkNumber(android.defaultConfig.minSdk), targetSdk: sdkNumber(android.defaultConfig.targetSdk),
+     abis: android.defaultConfig.ndk.abiFilters.toList().sort(),
+     buildDirectory: [path: project.layout.buildDirectory.get().asFile.absolutePath,
+         physicalPath: project.layout.buildDirectory.get().asFile.canonicalPath],
+     sourceSets: android.sourceSets.collect { s ->
+         [name: s.name, java: s.java.srcDirs*.absolutePath.sort(),
+          res: s.res.srcDirs*.absolutePath.sort(), manifest: s.manifest.srcFile.absolutePath]
+     }]
+}
+// Only the fourteen actual public KotlinJvmCompilerOptions providers, not Gradle decoration.
+def publicOptions = { options ->
+    [getAllWarningsAsErrors: simpleValue(options.allWarningsAsErrors.orNull),
+     getApiVersion: simpleValue(options.apiVersion.orNull),
+     getExtraWarnings: simpleValue(options.extraWarnings.orNull),
+     getFreeCompilerArgs: simpleValue(options.freeCompilerArgs.orNull),
+     getJavaParameters: simpleValue(options.javaParameters.orNull),
+     getJvmDefault: simpleValue(options.jvmDefault.orNull),
+     getJvmTarget: simpleValue(options.jvmTarget.orNull),
+     getLanguageVersion: simpleValue(options.languageVersion.orNull),
+     getModuleName: simpleValue(options.moduleName.orNull),
+     getNoJdk: simpleValue(options.noJdk.orNull),
+     getOptIn: simpleValue(options.optIn.orNull),
+     getProgressiveMode: simpleValue(options.progressiveMode.orNull),
+     getSuppressWarnings: simpleValue(options.suppressWarnings.orNull),
+     getVerbose: simpleValue(options.verbose.orNull)]
+}
+def resourceSources = { project ->
+    project.extensions.getByName('android').sourceSets.findAll { it.name in ['main','debug'] }
+        .collectMany { it.res.srcDirs.toList() }.unique { it.absolutePath }.sort { it.absolutePath }
+        .collect { fileRow(it) }
+}
+def kotlinRow = { task, String moment ->
+    def args = task.createCompilerArgs()
+    task.setupCompilerArgs(args, false, false)
+    def loader = args.getClass().classLoader
+    def common = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments')
+    def utils = loader.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils')
+    def parser = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.ParseCommandLineArgumentsKt')
+    def cli = utils.getMethod('convertArgumentsToStringList', common).invoke(null, args)
+    def parsed = args.getClass().getConstructor().newInstance()
+    parser.getMethod('parseCommandLineArguments', List.class, common, Boolean.TYPE).invoke(null, cli, parsed, false)
+    def libraries = task.libraries.toList()
+    def plugins = task.hasProperty('pluginClasspath') ? task.pluginClasspath.files.toList() : null
+    [task: task.path, moment: moment, taskType: task.class.name,
+     scope: 'CURRENT_TASK_SETUP_ARGUMENTS_PRE_SOURCES_CONTRIBUTOR_NOT_FINAL_KOTLIN_CLI',
+     incremental: task.incremental, compilerExecutionStrategy: task.compilerExecutionStrategy.orNull?.propertyValue,
+     destination: task.destinationDirectory.get().asFile.canonicalPath,
+     kotlinSources: task.sources.asFileTree.files.sort { it.absolutePath }.collect { fileRow(it) },
+     javaSources: task.javaSources.files.sort { it.absolutePath }.collect { fileRow(it) },
+     orderedTaskLibraries: libraries.collect { fileRow(it) },
+     orderedExistingCompilerDependencies: libraries.findAll { it.exists() }.collect { fileRow(it) },
+     nullableLegacyClasspath: args.classpath,
+     nullableLegacyFriendPaths: args.friendPaths == null ? null : args.friendPaths.toList(),
+     publicOptionProviders: publicOptions(task.compilerOptions),
+     currentSetupArgumentBean: beanValues(args, false), currentSetupArgumentList: cli.toList(),
+     preSourceEffectiveFreeCompilerArgs: new ArrayList(args.getFreeArgs()),
+     jvmDefaultStable: parsed.getJvmDefaultStable(),
+     compilerPluginClasspath: plugins == null ? null : plugins.collect { fileRow(it) },
+     android: androidRow(task.project), resourceSourceRoots: resourceSources(task.project)]
+}
+
+// Registration resolves task identity only. No source/classpath/provider/argument evaluation here.
+gradle.projectsEvaluated {
+    if (gradle.parent != null || gradle.rootProject.projectDir.canonicalPath != live.stage) {
+        throw new GradleException('Wrong configured-context checkout')
+    }
+    def task = gradle.rootProject.tasks.getByPath(live.selectedTask as String)
+    task.doFirst { executing ->
+        // Dependencies have completed; KGP's sources contributor and compiler body have NOT run.
+        def current = kotlinRow(executing, 'AT_DEPENDENCY_COMPLETE_BEFORE_COMPILER_BODY')
+        current.schema = 1
+        current.observationKind = 'CONFIGURED_CONTEXT_NOT_COMPILATION_NOT_REUSE'
+        current.sourceContext = live.sourceContext
+        current.finalEffectiveCli = [available: false,
+            reason: 'Public createCompilerArgs/setupCompilerArgs precede KGP Sources contributor; no final CLI observation']
+        current.oldGradleDecorationNotReadAsCompilerOptions =
+            ['getAsDynamicObject','getModelIdentityDisplayName','getTaskThatOwnsThisObject']
+        writeRecord('CONFIGURED-CONTEXT.json', current)
+        // This component has no successful path into an unadmitted compiler body or task skip.
+        // A mismatch/opaque/final-CLI gap requires a separately admitted ordinary compilation path.
+        throw new GradleException('CONFIGURED_CONTEXT_RECORDED_STOP_BEFORE_COMPILER_NOT_REUSE_ADMISSION')
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    def paths = graph.allTasks.collect { it.path }
+    if (paths.toSet().size() != paths.size() || paths != live.allowedTaskPaths) {
+        throw new GradleException('Exact separately reviewed dependency graph required')
+    }
+    def otherCompilers = graph.allTasks.findAll { task ->
+        task.path != live.selectedTask &&
+            (task.name ==~ /compile.*Kotlin/ || task instanceof org.gradle.api.tasks.compile.JavaCompile)
+    }
+    def forbidden = graph.allTasks.findAll { task ->
+        task.name ==~ /(?i).*(rust|cargo|cmake|externalNativeBuild|dex|d8|r8|sign|install|connectedAndroidTest).*/ ||
+            task.name ==~ /(?i)(assemble.*|package(Debug|Release)|test.*)/
+    }
+    if (!otherCompilers.empty || !forbidden.empty || !paths.contains(live.selectedTask)) {
+        throw new GradleException('Observer does not admit other compilers/native/APK/TEST/sign tasks')
+    }
+    writeRecord('GRAPH-READY.json', [schema: 1, task: live.selectedTask, stage: live.stage,
+        sourceContext: live.sourceContext,
+        moment: 'GRAPH_READY_BEFORE_DEPENDENCY_TASKS', fullInputs: 'DEFERRED',
+        scope: 'DECLARATIVE_TASK_IDENTITIES_ONLY', tasks: paths])
+}

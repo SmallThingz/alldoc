@@ -159,6 +159,50 @@ def qualify(bindings):
         finalClassCommandPassed=True, packagingOrSdkOrRuntimePassed=False)
 
 
+def memory_plan(data):
+    additional = data['additionalMemoryBytesRequired']
+    require(type(additional) is int and additional >= 0, 'Full additional memory cost must remain an integer')
+    directory = Path('/sys/fs/cgroup')
+    started = time.time_ns()
+    current_before = int((directory/'memory.current').read_text())
+    maximum = int((directory/'memory.max').read_text())
+    statistics = {}
+    for line in (directory/'memory.stat').read_text().splitlines():
+        key, value = line.split()
+        require(key not in statistics and value.isdecimal(), 'Invalid keyed cgroup memory statistic')
+        statistics[key] = int(value)
+    current_after = int((directory/'memory.current').read_text())
+    maximum_after = int((directory/'memory.max').read_text())
+    current = max(current_before, current_after)
+    require(current >= 0 and maximum > 0 and maximum_after == maximum == data['memoryMaxBytes'],
+        'Fresh finite cgroup maximum must match the actual admission')
+    require(all(key in statistics for key in ('file', 'shmem', 'file_dirty', 'file_writeback')),
+        'Required clean non-SHM file-cache statistics missing')
+    # Credit only the clean disk-backed file-cache candidate, never shmem, anon or slab.
+    candidate = max(0, statistics['file'] - statistics['shmem'] -
+        statistics['file_dirty'] - statistics['file_writeback'])
+    eligible = min(current, candidate)
+    original_total = current + additional
+    required_reclaim = max(0, original_total - maximum)
+    credit = min(required_reclaim, eligible)
+    baseline = current - credit
+    return dict(model='CLEAN_NON_SHM_FILE_CACHE_PLANNING_NOT_MEASURED_RECLAIM',
+        cgroupDirectory=str(directory), pid=os.getpid(),
+        ownCgroupMembership=Path('/proc/self/cgroup').read_text(),
+        startedUnixNs=started, finishedUnixNs=time.time_ns(),
+        memoryCurrentBefore=current_before, memoryCurrentAfter=current_after,
+        memoryCurrentUsed=current, memoryMaxBytes=maximum,
+        fullMemoryStat=statistics, additionalMemoryBytesRequired=additional,
+        originalCurrentPlusCostBytes=original_total, requiredReclaimBytes=required_reclaim,
+        cleanNonShmemFileCacheCandidateBytes=candidate, eligibleReclaimCreditBytes=eligible,
+        reclaimCreditBytes=credit, planningBaselineBytes=baseline,
+        planningBaselinePlusFullCostBytes=baseline + additional,
+        remainingCandidateAfterCreditBytes=eligible - credit,
+        slabReclaimCreditBytes=0, actualReclaimMeasured=False,
+        allocationOrReclaimSuccessGuaranteed=False, cgroupOrCacheSettingsChanged=False,
+        fits=required_reclaim <= eligible and baseline + additional <= maximum)
+
+
 def resource(args, bindings, command, phase):
     row = argument_pin(args.resource_admission, args.resource_admission_sha256)
     data = read(row)
@@ -170,14 +214,14 @@ def resource(args, bindings, command, phase):
         all(type(value) is int and value >= 0 for value in required.values()), 'Exact two-filesystem additional byte costs required')
     available = {path: shutil.disk_usage(path).free for path in required}
     require(all(available[path] >= required[path] for path in required), 'Actual free bytes below admitted full additional cost')
-    maximum = int(Path('/sys/fs/cgroup/memory.max').read_text())
-    current = int(Path('/sys/fs/cgroup/memory.current').read_text())
-    require(type(data['additionalMemoryBytesRequired']) is int and data['additionalMemoryBytesRequired'] >= 0 and
-        data['memoryMaxBytes'] == maximum and current + data['additionalMemoryBytesRequired'] <= maximum,
-        'Fresh cgroup full additional plan does not fit')
+    memory = memory_plan(data)
+    memory_receipt = emit(phase, 'MEMORY-PLAN.json', memory)
+    require(memory['fits'], 'Fresh cgroup full cost exceeds the clean non-SHM cache-aware memory plan')
     require(set(data['chargedCostFamilies']) >= {'nativeCopySets', 'dexAndDesugar', 'unsignedApks',
         'retainedOutputs', 'temporaryFiles', 'metadataAndClassVerification'}, 'Full packaging cost families required')
-    return dict(admission=row, observedAvailableBytes=available, observedMemoryCurrent=current, memoryMaxBytes=maximum)
+    return dict(admission=row, observedAvailableBytes=available,
+        observedMemoryCurrent=memory['memoryCurrentUsed'], memoryMaxBytes=memory['memoryMaxBytes'],
+        memoryPlan=memory, memoryPlanReceipt=memory_receipt)
 
 
 def run(args):

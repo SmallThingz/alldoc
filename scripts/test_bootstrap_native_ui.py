@@ -226,8 +226,8 @@ class BoundInputsTests(unittest.TestCase):
         public_path = 'applications/gallery/src/main/kotlin/smallthingz/ui/gallery/GalleryLooksScrollView.kt'
         self.assertEqual('13e2345b313e71da23b388aa1c8631a1ecc4d5c60056180c3a776a62901bb11c', pin['files'][public_path])
         self.assertNotIn(public_path, patched_paths)
-        self.assertEqual('baa9e35717e3c49d77ff07e933c9869b6331f5d347e42712e2cb37668a6eca02', pin['files']['applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt'])
-        self.assertEqual('36cd0d4f2684a9e9481565e84c577ae04f04060238cd341569a8dd7e26a82f33', pin['files']['applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt'])
+        self.assertEqual('265897fe0e2795755859111ee83058ba1117fc857ffff95fc75fa944ebec7acf', pin['files']['applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt'])
+        self.assertEqual('d491e21aec0ed630882bf2b9d174591486fcf75f4c87041819a9d95680aad202', pin['files']['applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt'])
         self.assertEqual(69, len(patches))
         self.assertFalse(set(b.PUBLIC_UPDATE_NAMES) & patched_paths)
         self.assertEqual(6, len(b.PUBLIC_UPDATE_NAMES))

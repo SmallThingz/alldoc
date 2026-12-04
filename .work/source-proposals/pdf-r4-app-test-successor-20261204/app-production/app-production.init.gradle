@@ -1,0 +1,224 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+
+// APP only. Parent owns driver/graph/TEST; old app/build symlink is never rewritten.
+def sourceRoot = new File('/dev/shm/alldoc-control8a-build-c64cc5a/app-build/source-proposals/pdf-r4-app-test-successor-20261204/app-production')
+def interfaceFile = new File(sourceRoot.parentFile, 'INTERFACE.json')
+def stableRaw = { File file ->
+    def before = Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes)
+    byte[] raw = Files.readAllBytes(file.toPath())
+    def after = Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes)
+    if (before.fileKey() != after.fileKey() || before.size() != after.size() || before.lastModifiedTime() != after.lastModifiedTime())
+        throw new GradleException('Receipt changed while reading: '+file)
+    raw
+}
+def rawInterface = stableRaw(interfaceFile)
+if (MessageDigest.getInstance('SHA-256').digest(rawInterface).encodeHex().toString() != '8627d869c21663d5e23e955cbaf3ac2f2fcd6d182b65806182a5f83fd7e80aa5')
+    throw new GradleException('Exact source interface changed')
+def contract = new JsonSlurper().parseText(new String(rawInterface, 'UTF-8'))
+def phase = new File(contract.phase as String)
+def start = new JsonSlurper().parseText(new String(stableRaw(new File(phase, 'START.json')), 'UTF-8'))
+def bindingFile = new File(System.getenv('ALLDOC_PDF_R4_BINDINGS') ?: new File(sourceRoot.parentFile, 'BINDINGS.json').path)
+def boundRaw = stableRaw(bindingFile)
+def bindingSha = MessageDigest.getInstance('SHA-256').digest(boundRaw).encodeHex().toString()
+if (start.phase != contract.phase || start.bindings.path != bindingFile.absolutePath ||
+    start.bindings.bytes != boundRaw.length || start.bindings.sha256 != bindingSha)
+    throw new GradleException('Current START/bindings/phase differs')
+def b = new JsonSlurper().parseText(new String(boundRaw, 'UTF-8'))
+def fileSha = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        int count
+        while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+    }
+    digest.digest().encodeHex().toString()
+}
+def fileRow = { File file ->
+    def row = [path: file.absolutePath, physicalPath: file.canonicalPath,
+               exists: file.exists(), directory: file.isDirectory()]
+    if (file.isFile()) row += [bytes: file.length(), sha256: fileSha(file)]
+    if (file.isDirectory()) {
+        def children = []
+        file.eachFileRecurse(groovy.io.FileType.FILES) { child -> children.add(child) }
+        row.files = children.sort { it.absolutePath }.collect { child ->
+            [relativePath: file.toPath().relativize(child.toPath()).toString(),
+             bytes: child.length(), sha256: fileSha(child)]
+        }
+    }
+    row
+}
+def writeRecord = { String name, value ->
+    Files.writeString(new File(phase, name).toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(value))+'\n',
+        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+}
+def simpleValue
+simpleValue = { value ->
+    if (value == null || value instanceof String || value instanceof Number || value instanceof Boolean) return value
+    if (value instanceof Enum) return value.toString()
+    if (value.getClass().isArray() || value instanceof Collection) return value.collect { simpleValue(it) }
+    [unserializedType: value.getClass().name]
+}
+def beanValues = { bean, boolean providers ->
+    if (bean == null) return null
+    def result = [:]
+    bean.getClass().methods.findAll { method ->
+        method.parameterCount == 0 && method.name.startsWith('get') &&
+            !(method.name in ['getClass', 'getMetaClass', 'getConvention', 'getExtensions', 'getConventionMapping'])
+    }.sort { it.name }.each { method ->
+        try {
+            def value = method.invoke(bean)
+            if (providers && value instanceof org.gradle.api.provider.Provider) value = value.orNull
+            result[method.name] = simpleValue(value)
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            result[method.name] = [unavailable: error.class.name]
+        }
+    }
+    result
+}
+// AGP 9.5 public DSL exposes Number/null here, not legacy ApiVersion.
+def sdkNumber = { value ->
+    if (value == null) return null
+    if (!(value instanceof Number)) throw new GradleException('Unexpected SDK level representation: '+value.class.name)
+    value.intValue()
+}
+def androidRow = { project ->
+    def android = project.extensions.getByName('android')
+    [namespace: android.namespace, compileSdk: android.compileSdk,
+     minSdk: sdkNumber(android.defaultConfig.minSdk), targetSdk: sdkNumber(android.defaultConfig.targetSdk),
+     abis: android.defaultConfig.ndk.abiFilters.toList().sort(),
+     buildDirectory: fileRow(project.layout.buildDirectory.get().asFile),
+     sourceSets: android.sourceSets.collect { s ->
+         [name: s.name, java: s.java.srcDirs*.absolutePath.sort(),
+          res: s.res.srcDirs*.absolutePath.sort(), manifest: s.manifest.srcFile.absolutePath]
+     }]
+}
+def kotlinRow = { task, String moment ->
+    def args = task.createCompilerArgs()
+    task.setupCompilerArgs(args, false, false)
+    def loader = args.getClass().classLoader
+    def common = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments')
+    def utils = loader.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils')
+    def parser = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.ParseCommandLineArgumentsKt')
+    def cli = utils.getMethod('convertArgumentsToStringList', common).invoke(null, args)
+    def parsed = args.getClass().getConstructor().newInstance()
+    parser.getMethod('parseCommandLineArguments', List.class, common, Boolean.TYPE).invoke(null, cli, parsed, false)
+    def libraries = task.libraries.toList()
+    def plugins = task.hasProperty('pluginClasspath') ? task.pluginClasspath.files.toList() : null
+    [task: task.path, moment: moment, taskType: task.class.name,
+     scope: 'CURRENT_TASK_SETUP_ARGUMENTS_PRE_SOURCES_CONTRIBUTOR_NOT_FINAL_KOTLIN_CLI',
+     incremental: task.incremental, compilerExecutionStrategy: task.compilerExecutionStrategy.orNull?.propertyValue,
+     destination: task.destinationDirectory.get().asFile.canonicalPath,
+     kotlinSources: task.sources.asFileTree.files.sort { it.absolutePath }.collect { fileRow(it) },
+     javaSources: task.javaSources.files.sort { it.absolutePath }.collect { fileRow(it) },
+     orderedTaskLibraries: libraries.collect { fileRow(it) },
+     orderedExistingCompilerDependencies: libraries.findAll { it.exists() }.collect { fileRow(it) },
+     nullableLegacyClasspath: args.classpath,
+     nullableLegacyFriendPaths: args.friendPaths == null ? null : args.friendPaths.toList(),
+     compilerOptionsGetters: beanValues(task.compilerOptions, true),
+     currentSetupArgumentBean: beanValues(args, false), currentSetupArgumentList: cli.toList(),
+     preSourceEffectiveFreeCompilerArgs: new ArrayList(args.getFreeArgs()),
+     jvmDefaultStable: parsed.getJvmDefaultStable(),
+     compilerPluginClasspath: plugins == null ? null : plugins.collect { fileRow(it) },
+     android: androidRow(task.project)]
+}
+
+def verifiedRecord = { row ->
+    def f = new File(row.path as String)
+    def bytes = stableRaw(f)
+    if (bytes.length != row.bytes || MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() != row.sha256)
+        throw new GradleException('Source pin changed: '+f)
+    new JsonSlurper().parseText(new String(bytes, 'UTF-8'))
+}
+def overlay = verifiedRecord(b.appProduction.sourceOverlay)
+if (start.sourceOverlay != b.appProduction.sourceOverlay || overlay.kotlinSourceCount != 246 ||
+    overlay.checkout != contract.checkout || overlay.appOutput != contract.newAppOutput ||
+    b.appProduction.proofTask != contract.appProofTask)
+    throw new GradleException('APP overlay/current START interface differs')
+def requireSourcePins = { audit ->
+    def expected = overlay.selectedSources.collectEntries { [(it.path): it] }
+    def actual = audit.kotlinSources.collectEntries { [(it.physicalPath): it] }
+    if (actual.size() != 246 || audit.kotlinSources.size() != 246 || actual.keySet() != expected.keySet())
+        throw new GradleException('Exact readonly APP246 Kotlin closure differs')
+    actual.each { path, row ->
+        if (row.bytes != expected[path].bytes || row.sha256 != expected[path].sha256)
+            throw new GradleException('APP overlay compiler bytes differ: '+path)
+    }
+}
+// Public early relocation precedes AGP task/output provider construction.
+gradle.beforeProject { project ->
+    if (project.path == ':app') project.layout.buildDirectory.set(new File(contract.newAppOutput as String))
+}
+def producerStates = [:]
+def producerPaths = [':app:compileDebugKotlin', ':app:compileDebugJavaWithJavac',
+    ':app:bundleDebugClassesToCompileJar', ':app:generateDebugBuildConfig', ':app:processDebugResources']
+gradle.taskGraph.afterTask { task, state ->
+    if (task.path in producerPaths) producerStates[task.path] = [task: task.path,
+        executed: state.executed, didWork: state.didWork, skipped: state.skipped,
+        upToDate: state.upToDate, noSource: state.noSource, skipMessage: state.skipMessage,
+        failure: state.failure == null ? null : state.failure.class.name,
+        actionTypes: task.actions.collect { it.class.name }]
+}
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    if (gradle.rootProject.projectDir.canonicalPath != contract.checkout || gradle.parent != null ||
+        app.layout.buildDirectory.get().asFile.absolutePath != contract.newAppOutput ||
+        app.layout.buildDirectory.get().asFile.canonicalPath != contract.newAppOutput)
+        throw new GradleException('Wrong APP checkout/private output')
+    def kt = app.tasks.named('compileDebugKotlin').get()
+    def javaTask = app.tasks.named('compileDebugJavaWithJavac').get()
+    def jarTask = app.tasks.named('bundleDebugClassesToCompileJar').get()
+    // Add direct public edges without pruning any ordinary implicit/explicit dependencies.
+    javaTask.dependsOn(kt)
+    jarTask.dependsOn(javaTask)
+    // Retain normal Java source FileTree with its builtBy producer metadata; do not set Java sources.
+    // Kotlin's libraries/plugin/options and original declared dependency specs remain untouched.
+    def normalJava = javaTask.source
+    kt.setSource(app.files(overlay.selectedSources.collect { new File(it.path as String) }, normalJava))
+    kt.dependsOn(normalJava)
+    kt.dependsOn(app.tasks.named('generateDebugBuildConfig'))
+    kt.doFirst { executing ->
+        def audit = kotlinRow(executing, 'AT_COMPILE_AFTER_DEPENDENCY_PRODUCERS')
+        requireSourcePins(audit)
+        if (audit.compilerExecutionStrategy != 'in-process') throw new GradleException('APP must compile in-process')
+        def config = new File(overlay.generatedBuildConfig.path as String)
+        def text = config.getText('UTF-8')
+        if (config.length() != 861 || fileSha(config) != overlay.generatedBuildConfig.sha256 ||
+            !(text =~ /public static final boolean DEBUG\s*=\s*(?:true|Boolean\.parseBoolean\("true"\));/).find() ||
+            !(text =~ /public static final boolean READER_TIMING\s*=\s*true;/).find() ||
+            app.findProperty('alldocReaderTiming') != 'true')
+            throw new GradleException('Actual generated DEBUG/READER_TIMING861 differs')
+        audit.diagnosticBuildConfig = [file: fileRow(config), debug: true, readerTiming: true,
+            property: 'alldocReaderTiming', propertyValue: 'true', variant: 'debug',
+            scope: 'ACTUAL_NEW_APP_COMPILER_ENTRY_GENERATED_SOURCE_NOT_RUNTIME']
+        audit.phase = contract.phase; audit.bindingsSha256 = bindingSha; audit.sourceOverlay = b.appProduction.sourceOverlay
+        writeRecord('APP-PDF-R4-KOTLIN-INPUTS.json', audit)
+    }
+    kt.doLast { executing -> writeRecord('APP-PDF-R4-KOTLIN-OUTPUTS.json', fileRow(executing.destinationDirectory.get().asFile)) }
+    javaTask.doFirst { executing ->
+        writeRecord('APP-PDF-R4-JAVA-INPUTS.json', [task: executing.path, phase: contract.phase, bindingsSha256: bindingSha,
+            sources: executing.source.files.sort { it.absolutePath }.collect { fileRow(it) },
+            orderedClasspath: executing.classpath.toList().collect { fileRow(it) },
+            bootstrapClasspath: executing.options.bootstrapClasspath?.toList()?.collect { fileRow(it) },
+            compilerArgs: executing.options.compilerArgs, sourceCompatibility: executing.sourceCompatibility,
+            targetCompatibility: executing.targetCompatibility, destination: executing.destinationDirectory.get().asFile.canonicalPath])
+    }
+    javaTask.doLast { executing -> writeRecord('APP-PDF-R4-JAVA-OUTPUTS.json', fileRow(executing.destinationDirectory.get().asFile)) }
+    jarTask.doLast { executing ->
+        writeRecord('APP-PDF-R4-JAR-OUTPUT.json', [task: executing.path, phase: contract.phase, bindingsSha256: bindingSha,
+            artifact: fileRow(new File(contract.newAppOutput as String,
+                'intermediates/compile_app_classes_jar/debug/bundleDebugClassesToCompileJar/classes.jar'))])
+    }
+    def proof = app.tasks.register('qualifyPdfR4AppClassData', Exec) {
+        dependsOn(kt, javaTask, jarTask)
+        workingDir(new File(contract.checkout as String))
+        commandLine('python3', '-B', b.appProduction.proofScript.path as String, '--bindings', bindingFile.absolutePath)
+        doFirst {
+            if (producerStates.keySet() != producerPaths.toSet()) throw new GradleException('Missing APP producer state')
+            writeRecord('APP-PDF-R4-PRODUCER-ACTIONS.json', [phase: contract.phase, bindingsSha256: bindingSha, tasks: producerStates])
+        }
+    }
+}

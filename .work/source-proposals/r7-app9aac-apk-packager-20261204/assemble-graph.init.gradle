@@ -1,0 +1,111 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import org.gradle.api.tasks.AbstractExecTask
+import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.JavaExec
+
+def proposal = new File('/workspace/alldoc/.work/source-proposals/r7-app9aac-apk-packager-20261204')
+def sha = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] buffer = new byte[1024 * 1024]
+        int count
+        while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+    }
+    digest.digest().encodeHex().toString()
+}
+def need = { boolean condition, String message ->
+    if (!condition) throw new GradleException('APP9aac packaging refusal: ' + message)
+}
+def bindingsFile = new File(proposal, 'BINDINGS.json')
+need(sha(bindingsFile) == System.getenv('ALLDOC_APP_BINDINGS_SHA256'), 'binding pin differs')
+def bindings = new JsonSlurper().parse(bindingsFile)
+def verify = { row ->
+    def file = new File(row.path as String)
+    need(file.isFile() && file.canonicalPath == file.absolutePath && file.length() == row.bytes &&
+        sha(file) == row.sha256, 'qualified source/output bytes differ: ' + row.path)
+}
+verify(bindings.execution.ordinaryRunner)
+verify(bindings.execution.graphContract)
+def contract = new JsonSlurper().parse(new File(bindings.execution.graphContract.path as String))
+
+gradle.taskGraph.whenReady { graph ->
+    def parameters = gradle.startParameter
+    def paths = graph.allTasks*.path
+    def root = gradle.rootProject
+    def forbidden = graph.allTasks.findAll { task ->
+        task.path.contains('AndroidTest') || task.path == ':app:validateSigningDebug' ||
+        task.name ==~ /(?i)(?:.*Release.*|test.*|connected.*|device.*|install.*|uninstall.*|.*download.*|publish.*|clean.*|sign.*)/ ||
+        task.name ==~ /(?i).*(?:cargo|rustc|rustup|externalNativeBuild|cmake|ndk|buildRenderer|compile.*(?:Cpp|Cxx|Native|Rust)|native.*probe|probe.*native|rustHost|link.*(?:Cpp|Cxx|Rust)).*/ ||
+        task.class.name ==~ /(?i).*(?:Cmake|NdkBuild|ExternalNativeBuild|NativeProbe|CppCompile|CxxCompile|RustCompile).*/
+    }*.path
+    def execs = graph.allTasks.findAll { it instanceof AbstractExecTask || it instanceof JavaExec }
+    def badExecs = execs.findAll { task ->
+        def expected = contract.expectedExecs[task.path]
+        expected == null || !(task instanceof Exec) || task.ignoreExitValue || !task.argumentProviders.empty ||
+            task.workingDir.canonicalPath != expected.cwd || task.commandLine != expected.command
+    }*.path
+    def reuse = new JsonSlurper().parse(new File(bindings.execution.phase as String, 'CLASSDATA-REUSE-BEFORE.json'))
+    bindings.qualifiedOutputRoles.values().each(verify)
+    bindings.stageNativeInputPins.each(verify)
+    def packageTask = graph.allTasks.find { it.path == ':app:packageDebug' }
+    def unsignedInputs = false
+    if (packageTask != null) {
+        def signing = packageTask.class.getMethod('getSigningConfigData$gradle_core').invoke(packageTask)
+        unsignedInputs = signing.getSigningConfigFileCollection().isEmpty() && !signing.getStoreFile().isPresent()
+    }
+    def uiJava = graph.allTasks.find { it.path == ':native-ui:compileDebugJavaWithJavac' }
+    def uiJavaHasNoSources = uiJava == null || uiJava.source.files.empty
+    def directoriesMatch = root.projectDir.absolutePath == bindings.execution.checkout &&
+        root.projectDir.canonicalPath == bindings.execution.checkout &&
+        root.project(':app').layout.buildDirectory.get().asFile.canonicalPath == bindings.appOutput &&
+        root.project(':native-ui').layout.buildDirectory.get().asFile.canonicalPath == bindings.uiOutput &&
+        root.project(':native-ui').projectDir.canonicalPath == bindings.uiSource
+    def allowed = directoriesMatch && gradle.parent == null &&
+        parameters.currentDir?.canonicalPath == bindings.execution.checkout &&
+        parameters.taskNames == [':app:assembleDebug'] && !parameters.excludedTaskNames && !parameters.dryRun &&
+        parameters.offline && !parameters.buildCacheEnabled && !parameters.configurationCacheRequested &&
+        parameters.projectProperties == contract.projectProperties &&
+        parameters.allInitScripts*.absolutePath == contract.initScripts &&
+        paths.every { it in contract.allowedTaskPaths } && paths.containsAll(contract.requiredTasks) &&
+        paths.size() == paths.toSet().size() &&
+        !forbidden && !badExecs && uiJavaHasNoSources && execs*.path.toSet() == contract.expectedExecs.keySet().toSet() &&
+        gradle.ext.has('app9aacUnsignedDsl') && gradle.ext.app9aacUnsignedDsl && unsignedInputs &&
+        reuse.kind == 'RECOVERED_CLASSDATA' && reuse.bindingSha256 == sha(bindingsFile) &&
+        reuse.recoveredClassData == bindings.recoveredClassData && reuse.qualifiedCurrentProtectedBytes == true
+    def report = [allowed: allowed, scope: 'APP9AAC_UNSIGNED_ONLY', requested: parameters.taskNames,
+        tasks: graph.allTasks.collect { [path: it.path, type: it.class.name] }, forbidden: forbidden,
+        unexpectedExecs: badExecs, qualifiedProducerIdentities: contract.reuseTasks, mustNotExecute: paths.findAll { it in contract.reuseTasks },
+        unsignedDsl: gradle.ext.app9aacUnsignedDsl, unsignedInputs: unsignedInputs, uiJavaHasNoSources: uiJavaHasNoSources,
+        reuseMeaning: 'EXPLICIT_DISABLED_BYTE_QUALIFIED_CLASSDATA_NOT_UP_TO_DATE',
+        initScripts: parameters.allInitScripts*.absolutePath, projectProperties: parameters.projectProperties]
+    Files.writeString(new File(bindings.execution.phase as String, 'TASK-GRAPH.json').toPath(),
+        JsonOutput.prettyPrint(JsonOutput.toJson(report)) + '\n', StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+    need(allowed, 'graph/DSL/output binding differs; see TASK-GRAPH.json')
+    graph.allTasks.findAll { it.path in contract.reuseTasks }.each { task ->
+        task.enabled = false
+        task.doFirst { throw new GradleException('Qualified APP/UI class producer must not execute: ' + task.path) }
+    }
+    // verifyNativeReaders stays active. Normal APP resource and D8 tasks remain ordinary producers.
+    graph.allTasks.findAll { task -> task.path.startsWith(':app:') &&
+        task.name ==~ /(?i).*(?:assets|resources|generateDebugRFile|dex|packageDebug).*/ }.each { task ->
+        task.doFirst {
+            def observedInputs = task.inputs.files.files
+            def rows = []
+            observedInputs.eachWithIndex { file, observedIndex ->
+                if (file.isFile()) rows << [observedIndex: observedIndex, path: file.absolutePath,
+                    physicalPath: file.canonicalPath, bytes: file.length(), sha256: sha(file)]
+            }
+            def name = 'INPUTS-' + task.path.replace(':', '_') + '.json'
+            Files.writeString(new File(bindings.execution.phase as String, name).toPath(),
+                JsonOutput.prettyPrint(JsonOutput.toJson([task: task.path, moment: 'DO_FIRST_AFTER_DEPENDENCIES',
+                    orderScope: 'GRADLE_TASK_INPUT_FILECOLLECTION_ITERATION_ORDER',
+                    subset: 'REGULAR_FILES_ONLY_ORIGINAL_OBSERVED_INDEX', totalObservedEntries: observedInputs.size(),
+                    notD8ArgvOrSemanticClasspath: true, directoryCoverage: 'SEPARATE_IMMUTABLE_ROOT_TREE_GUARDS', files: rows])) + '\n',
+                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+        }
+    }
+}

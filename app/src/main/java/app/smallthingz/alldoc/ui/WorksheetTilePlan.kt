@@ -45,9 +45,8 @@ internal fun planFrozenWorksheetTiles(geometry: SheetGeometry, request: SheetVie
 }
 
 private fun frozenVisibleTiles(geometry: SheetGeometry, request: SheetViewport, safePaneHeight: Double?) =
-    worksheetPaneRequests(geometry, request, true, safePaneHeight).flatMap {
-        planWorksheetTiles(it, geometry.sheet.width, geometry.sheet.height).visible
-    }.distinctBy { it.key }
+    // Preserve first-pane order without constructing duplicate tile/viewport descriptors.
+    worksheetUpperTiles(geometry, worksheetPaneRequests(geometry, request, true, safePaneHeight), emptySet())
 
 private fun excludePinnedTiles(fringe: List<WorksheetTile>, visible: List<WorksheetTile>): List<WorksheetTile> {
     if (fringe.isEmpty()) return fringe

@@ -371,13 +371,14 @@ internal object WorkbookWire {
             val pixels = checkNotNull(bytes) { "Worksheet tile reply was retired" }
             try {
                 checkCurrent()
-                val source = ByteBuffer.wrap(pixels)
+                var contiguousSource: ByteBuffer? = null
                 val scratch = if (scratchBytes == 0) null else ByteBuffer.wrap(ByteArray(scratchBytes))
                 for ((index, crop) in crops.withIndex()) {
                     checkCurrent()
                     val stride = crop.width() * 4
                     val size = stride * crop.height()
                     val buffer = if (stride == patchStride || crop.height() == 1) {
+                        val source = contiguousSource ?: ByteBuffer.wrap(pixels).also { contiguousSource = it }
                         val start = crop.top * patchStride + crop.left * 4
                         source.clear()
                         source.limit(start + size)

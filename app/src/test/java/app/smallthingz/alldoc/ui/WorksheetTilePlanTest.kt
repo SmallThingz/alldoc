@@ -7,6 +7,76 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorksheetTilePlanTest {
+    @Test fun frozenVisiblePlanningKeepsFirstPaneOrderWithoutDuplicateDescriptors() {
+        val geometry = SheetGeometry(SheetInfo(3, "Frozen", 100, 100, 100, 100, 2048.0, 2048.0,
+            freezeRows = 1, freezeColumns = 1), rowHeight = 64.0, columnWidth = 64.0)
+        val request = SheetViewport(3, .25, .25, 1.0, 1024, 1024)
+        val panes = worksheetPaneRequests(geometry, request, true, 1024.0)
+        val perPane = panes.map { planWorksheetTiles(it, geometry.sheet.width, geometry.sheet.height).visible }
+        assertEquals(listOf(9, 3, 3, 1), perPane.map { it.size })
+        val reference = perPane.flatten().distinctBy { it.key }
+        assertEquals(16, perPane.sumOf { it.size })
+        assertEquals(9, reference.size)
+        val expectedOrder = (0L..2L).flatMap { y -> (0L..2L).map { x -> WorksheetTileKey(3, 1.0, x, y) } }
+        assertEquals(expectedOrder, reference.map { it.key })
+        val actual = planFrozenWorksheetTiles(geometry, request, 1024.0)
+        assertEquals(reference, actual.visible)
+        assertTrue(actual.fringe.isEmpty())
+        // This is call-local deduplication, not a cache or a retained raster result.
+        val next = planFrozenWorksheetTiles(geometry, request.copy(x = .5, y = .5), 1024.0).visible
+        assertEquals(reference, next)
+        assertNotSame(actual.visible, next)
+    }
+
+    @Test fun frozenVisibleDedupPreservesFractionalClippingSafeSeamAndFringe() {
+        val geometry = SheetGeometry(SheetInfo(3, "Partial", 100, 100, 100, 100, 550.25, 525.5,
+            freezeRows = 2, freezeColumns = 1))
+        val requests = listOf(
+            SheetViewport(3, 360.25, 352.5, 1.5, 480, 360),
+            SheetViewport(3, 32.0, 96.0, 1.0, 320, 200),
+            SheetViewport(3, 512.0, 512.0, 1.0, 256, 256),
+            SheetViewport(3, 0.0, 0.0, 73.0 / 997.0, 128, 128),
+            SheetViewport(3, 600.0, 600.0, 1.0, 128, 128))
+        for (request in requests) for (seam in listOf<Double?>(null, 40.0, 80.0)) {
+            val reference = worksheetPaneRequests(geometry, request, true, seam).flatMap {
+                planWorksheetTiles(it, geometry.sheet.width, geometry.sheet.height).visible
+            }.distinctBy { it.key }
+            val rawRing = planWorksheetTiles(request, geometry.sheet.width, geometry.sheet.height,
+                -2.0, 1.0, 3 * WORKSHEET_TILE_BYTES).fringe
+            val expectedFringe = rawRing.filter { tile -> reference.none { it.key == tile.key } }
+            val actual = planFrozenWorksheetTiles(geometry, request, seam, -2.0, 1.0,
+                3 * WORKSHEET_TILE_BYTES)
+            assertEquals("Full descriptors, including partial sheet edges", reference, actual.visible)
+            assertEquals(expectedFringe, actual.fringe)
+            assertEquals("No-snapshot fringe also uses frozenVisibleTiles", expectedFringe,
+                planWorksheetFringe(geometry, request, true, seam, -2.0, 1.0,
+                    3 * WORKSHEET_TILE_BYTES, emptySet()))
+        }
+        val seamGeometry = SheetGeometry(geometry.sheet.copy(width = 4096.0, height = 4096.0))
+        val seamRequest = SheetViewport(3, 600.0, 976.0, 1.0, 512, 512)
+        assertNotEquals(planFrozenWorksheetTiles(seamGeometry, seamRequest, null).visible,
+            planFrozenWorksheetTiles(seamGeometry, seamRequest, 40.0).visible)
+    }
+
+    @Test fun frozenVisibleDedupRetainsRequestAndGeometryValidation() {
+        val geometry = SheetGeometry(SheetInfo(3, "Frozen", 100, 100, 100, 100, 2048.0, 2048.0,
+            freezeRows = 1, freezeColumns = 1))
+        val request = SheetViewport(3, 0.0, 0.0, 1.0, 512, 512)
+        assertThrows(IllegalArgumentException::class.java) {
+            planFrozenWorksheetTiles(geometry, request.copy(width = 0), null)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            planFrozenWorksheetTiles(geometry, request.copy(scale = Double.NaN), null)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            planFrozenWorksheetTiles(geometry, request, null, Double.NaN, 0.0)
+        }
+        val invalid = SheetGeometry(geometry.sheet.copy(width = Double.POSITIVE_INFINITY))
+        assertThrows(IllegalArgumentException::class.java) {
+            planFrozenWorksheetTiles(invalid, request, null)
+        }
+    }
+
     @Test fun memoReusesOrderedRasterDescriptorsWithinTheSameBounds() {
         val memo = WorksheetVisibleTileMemo()
         val request = SheetViewport(3, 32.25, 40.125, 1.0, 832, 720)

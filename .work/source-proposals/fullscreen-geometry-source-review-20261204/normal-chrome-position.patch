@@ -1,0 +1,112 @@
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderDocumentRoute.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderDocumentRoute.kt
+@@ -24,6 +24,7 @@
+ import androidx.lifecycle.Lifecycle
+ import androidx.lifecycle.LifecycleOwner
+ import androidx.lifecycle.lifecycleScope
++import androidx.recyclerview.widget.LinearLayoutManager
+ import androidx.recyclerview.widget.RecyclerView
+ import app.smallthingz.alldoc.R
+ import app.smallthingz.alldoc.core.TexSource
+@@ -291,6 +292,10 @@
+     private var waitingSurface: View? = null
+     private var waitExpired = false
+     private var waitGeneration = 0L
++    private data class NormalChromeFrame(
++        val hidden: Boolean, val width: Int, val height: Int, val safeInsets: ReaderSelectionToolbarInsets,
++    )
++    private var normalChromeFrame: NormalChromeFrame? = null
+     private var lastPages: NativeReaderPagesState? = null
+     private var lastText: NativeReaderTextState? = null
+     private var notesNavigation = 0
+@@ -994,6 +999,23 @@
+             canReadDocumentText = textViewAvailable && !model.loading && !model.textMode,
+             normalCutoutReclaimed = reclaimNormalCutout,
+             pageTextGeneration = model.pageTextGeneration) else null
++        val nextNormalChromeFrame = if (nextPages?.active == true && !nextPages.horizontal &&
++            destination === pages &&
++            !searching && !showNotes && !model.notesVisible && imeBottom == 0 &&
++            pages.parent === surface && pages.width == rootMeasureWidth && pages.height == rootMeasureHeight)
++            NormalChromeFrame(chromeHidden, pages.width, pages.height,
++                ReaderSelectionToolbarInsets(safeLeft, safeTop, safeRight, safeBottom))
++        else null
++        val previousChromeFrame = normalChromeFrame
++        normalChromeFrame = nextNormalChromeFrame
++        if (previousChromeFrame != null && nextNormalChromeFrame != null &&
++            previousChromeFrame.hidden != chromeHidden &&
++            previousChromeFrame.width == nextNormalChromeFrame.width &&
++            previousChromeFrame.height == nextNormalChromeFrame.height &&
++            previousChromeFrame.safeInsets == nextNormalChromeFrame.safeInsets) {
++            val previous = lastPages
++            if (previous != null && nextPages != null) preserveNormalChromePosition(previous, nextPages)
++        }
+         // Only the live Appearance bind may carry paint-only pixels across a render.
+         if (destination === pages && nextPages != null) lastPages =
+             if (nextPages.appearanceDiagram == null) nextPages else nextPages.copy(appearanceDiagram = null)
+@@ -1125,6 +1147,66 @@
+         return sheetTabs
+     }
+ 
++    private fun preserveNormalChromePosition(previous: NativeReaderPagesState, next: NativeReaderPagesState) {
++        if (!previous.active || previous.horizontal || previous.identity != next.identity ||
++            previous.positionRevision != next.positionRevision || previous.viewport != next.viewport ||
++            next.page !in 0 until next.count || next.fraction !in 0f..1f ||
++            previous.count != next.count || previous.aspects != next.aspects ||
++            pages.isLayoutRequested || !pages.isShown || pages.isComputingLayout ||
++            pages.hasPendingAdapterUpdates() || pages.scrollState != RecyclerView.SCROLL_STATE_IDLE ||
++            !pages.canScrollVertically(-1) || !pages.canScrollVertically(1)) return
++
++        val oldTop = pages.paddingTop
++        val oldBottom = pages.height - pages.paddingBottom
++        val available = (pages.height - 1).coerceAtLeast(0)
++        val nextTop = next.leadingInset.coerceIn(0, available)
++        val nextBottom = pages.height - next.trailingInset.coerceIn(0, available - nextTop)
++        if (oldBottom <= oldTop || nextBottom <= nextTop ||
++            (oldTop == nextTop && oldBottom == nextBottom)) return
++        val layout = pages.layoutManager as? LinearLayoutManager ?: return
++        // Natural scrolling can publish a newer logical anchor before the next page bind.
++        // Verify a changed key against the placed first row, as position publication does.
++        if ((previous.page != next.page || previous.fraction != next.fraction) &&
++            layout.findFirstVisibleItemPosition() != next.page) return
++        val saved = pages.saveCheckpoint(previous.page, previous.fraction) ?: return
++        if (saved.page !in next.images || previous.images[saved.page]?.crop != next.images[saved.page]?.crop) return
++        val row = layout.findViewByPosition(saved.page) ?: return
++        val geometry = pages.pageGeometry(saved.page) ?: return
++        val crop = geometry.source
++        val sourceY = saved.sourceY * geometry.fullHeight
++        if (geometry.fullHeight <= 0f || saved.sourceX !in crop.left..crop.right ||
++            sourceY !in crop.top..crop.bottom) return
++
++        // A retained checkpoint may have been projected into a different reading interval.
++        // Use its source point on the currently measured row, before applying new padding.
++        val projected = geometry.itemAt(saved.sourceX, sourceY)
++        val x = row.left + projected.x
++        val oldY = row.top + projected.y
++        val left = pages.paddingLeft
++        val right = pages.width - pages.paddingRight
++        if (x < left || x >= right || oldY < oldTop || oldY >= oldBottom) return
++
++        val first = geometry.itemAt(crop.left, crop.top)
++        val last = geometry.itemAt(crop.right, crop.bottom)
++        val top = maxOf(oldTop.toFloat(), nextTop.toFloat(), row.top + minOf(first.y, last.y))
++        val bottom = minOf(oldBottom.toFloat(), nextBottom.toFloat(), row.top + maxOf(first.y, last.y))
++        if (bottom <= top) return
++        // If revealed chrome covers the probe, move to the nearest shared raster pixel.
++        // Keep half a pixel inside its edge, including fractional crop bounds.
++        val margin = minOf(.5f, (bottom - top) / 2f)
++        val y = if (oldY >= top && oldY < bottom) oldY else oldY.coerceIn(top + margin, bottom - margin)
++        val point = geometry.sourceAt(projected.x, y - row.top)
++        if (point.x !in crop.left..crop.right || point.y !in crop.top..crop.bottom) return
++        pages.restoreCheckpoint(saved.copy(
++            anchorPage = next.page,
++            anchorFraction = next.fraction,
++            sourceX = point.x,
++            sourceY = point.y / geometry.fullHeight,
++            focusX = (x - left) / (right - left),
++            focusY = (y - nextTop) / (nextBottom - nextTop),
++        ))
++    }
++
+     private fun updateTextRunway(id: Long, top: Int, bottom: Int, preserveEnd: Boolean) {
+         if (text.paddingLeft == safeLeft && text.paddingTop == top &&
+             text.paddingRight == safeRight && text.paddingBottom == bottom) return

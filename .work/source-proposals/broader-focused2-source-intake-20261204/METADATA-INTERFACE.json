@@ -1,0 +1,72 @@
+{
+  "status": "DECLARED_FOCUSED2_INTERFACE_NOT_ACTUAL_METADATA",
+  "schemaVersion": 1,
+  "unsignedPassStatus": "PASS_UNSIGNED_BROADER_FOCUSED2_METADATA",
+  "sourcePacket": {
+    "path": "/workspace/alldoc/.work/source-proposals/broader-focused2-source-intake-20261204/SOURCE-PINS.json",
+    "bytes": 7759,
+    "sha256": "e54b0d70b88c582b42723da914432c221f4907285871b72ce19bcd39a38b9ac1"
+  },
+  "selection": {
+    "selectedTotal": 2,
+    "appNamespace": 2,
+    "uiComponent": 0,
+    "ownerCounts": {
+      "app.smallthingz.alldoc.ui.NativeWorksheetCopyUiTest": 1,
+      "app.smallthingz.alldoc.ui.OrdinaryMainActivityFullscreenTest": 1
+    },
+    "selectors": [
+      "app.smallthingz.alldoc.ui.NativeWorksheetCopyUiTest#populatedLightLandscapePanSelectionCopiesExactTsv",
+      "app.smallthingz.alldoc.ui.OrdinaryMainActivityFullscreenTest#ordinaryPresentZoomedArtworkReachesBothReclaimedSystemStrips"
+    ]
+  },
+  "closure": {
+    "sourceFileCount": 19,
+    "sourceBytes": 321166,
+    "kotlinSourceCount": 17,
+    "javaSourceCount": 2
+  },
+  "requiredReportFields": [
+    "schemaVersion",
+    "status",
+    "interface",
+    "source",
+    "provenance",
+    "selection",
+    "closure",
+    "artifacts",
+    "qualifiedManifests",
+    "sdk",
+    "app",
+    "tests",
+    "compiler",
+    "qualification",
+    "errors"
+  ],
+  "unsignedRoles": [
+    "target",
+    "tests"
+  ],
+  "qualifiedManifests": "Exact APP/TEST package -> {text,pin,artifact,tool,command,exitCode}; saved UTF-8 text pin; unsigned inspected role; SDK aapt pin and successful argv. No SDK39 status/closure or old APP manifest carry.",
+  "signedCarry": "Reuse existing declared signedCarry shape from SDK82ab as a separate later report: unsignedMetadata pin, target/tests unsigned and signed pins, verified certificate, fullZipPayloadEquality, signResult/signTerminal/signRelease; no new signer/SDK parser.",
+  "provenance": "Actual pinned accepted SDK producer/config/council/report chain; no root PASS string alone proof. Existing owner establishes nested JUnit owner/flags/method/DEX/compiler semantics.",
+  "dynamicLayout": "app/tests dexInventory {count,files[{name,bytes,sha256}]}; no fixed DEX count; TEST native absence and APP native4/ELF qualification stay SDK owner responsibility.",
+  "compilerOutputByteProofKeys": [
+    "actualUiCompileJar",
+    "actualUiModuleMetadata",
+    "actualAppCompileJar",
+    "actualUiOwnR",
+    "actualAppOwnR",
+    "actualAppRuntimeR",
+    "uiDestination",
+    "appDestination"
+  ],
+  "compilerTrust": "Existing SDK/compiler owner validates normal APP friend roots UNION actual UI module/classpath; consumer reads six typed output pins, root/audit evidence is covered by qualified report/provenance. RuntimeR distinct role, no inequality or compile-classpath requirement.",
+  "actualSdkAdapter": null,
+  "actualMetadata": null,
+  "actualSignedCarry": null,
+  "actualArtifacts": null,
+  "actualInstalledPackages": null,
+  "actualOutput": null,
+  "executionPerformed": false
+}

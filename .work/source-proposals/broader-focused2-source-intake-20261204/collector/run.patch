@@ -1,0 +1,202 @@
+--- donor/collector/run.py
++++ candidate/collector/run.py
+@@ -1,6 +1,9 @@
+ #!/usr/bin/env python3
+-"""SOURCE_PREP_NOT_RUNTIME_BOUND. R7 combined39 ordinary collector. One singleton per fresh admitted turn."""
++"""SOURCE_PREP_NOT_RUNTIME_BOUND. Exactly two typed worksheet/ordinary-Main evidence recipes."""
+ import argparse
++import uuid
++import recipes
++from rotation_contract import rotation_scene, caller_binding_json, restored_scene, round_trip, caller_witness
+ import hashlib
+ import json
+ import math
+@@ -15,47 +18,7 @@
+ TESTS = APP + ".test"
+ UIQA = APP + ".uiqa"
+ RUNNER = TESTS + "/androidx.test.runner.AndroidJUnitRunner"
+-MOUNTED_SELECTORS = (
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#localStyleDisablesNativeHistoryInDayAndNight',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#firstAttachedReversedSelectionRetainsOrderedEndpointsThroughHistory',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#reversedSelectionRepairPublishesOnlyItsFinalOrderedEndpoints',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#newerPublicSelectionRequestsSupersedeAnInFlightReversedRequest',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#laterBoundarySelectionRequestsAndRawSpanWritesRemainLast',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#availabilityCallbacksWaitForSelectionRepairAndKeepNewerIntent',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#textBufferOwnerAndConnectionChangesCancelAnOlderSelectionRepair',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#selectionRepairDistinguishesLiveAdmissionReplayAndStaleOwnership',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#newerImeSelectionSupersedesAnInFlightProgrammaticRequest',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#selectionRepairLeavesAnUnrelatedNativePostStateAlone',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#compositionAndOuterBatchSettleOneActualDeltaWithFinalSelection',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#separatelyTypedSelectionReplacementRestoresWholePhraseAndSelection',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#hardwareKeySelectionReplacementKeepsOperationEntrySelection',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#bulkCompositionAndCaretBoundaryKeepReplacementSeparateFromLaterTyping',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#disabledAndRetiredConnectionsCannotStartAnotherReplacement',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#historyCallbackFailureCannotBlockAcceptedTextPublication',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#currentSdkTextOverloadsKeepTheSameAcceptedMutationObserver',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#accessibilityReplacementKeepsTheAcceptedBufferAndFreshInputUsable',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#admissionAndReconnectDrainOnlyTheirOldAcceptedBatches',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#recoverableBatchFailureRefusesPublicLifecycleAndBindingWithoutRetry',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#fatalBatchErrorsStillEscapeThePublicConnectionCallback',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#focusedMiddleLineRemainsWholeInOneLineViewportWithoutChangingDraftOrHistory',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#horizontalRevealKeepsNativeXWhileTheFittingLineRemainsWhole',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#oversizedAndIneligibleRevealsKeepNativeScrolling',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#nativeMarkdownCaretRetainsArtworkAndLiveInputAcrossPaletteBinds',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#publicNativeTextFieldConstructorsKeepStockCaretPaletteBehavior',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#nativeMarkdownCaretBlinkFollowsStockInCommittedWindowFrames',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#nativeApi28MarkdownCaretReusesStockArtworkAndRetainsLiveInput',
+-    'app.smallthingz.alldoc.ui.MarkdownHistoryTextFieldTest#markdownCaretKeepsApi28ConstructionThemeInkAcrossPaletteBinds',
+-    'app.smallthingz.alldoc.ui.NativeSelectionEdgeAnchorTest#selectionEdgeScrollPublishesAndSavesItsPlacedAnchor',
+-    'app.smallthingz.alldoc.ui.NativeSelectionEdgeAnchorTest#blockedAndRetiredSelectionEdgesPreserveTheCurrentIntent',
+-    'app.smallthingz.alldoc.ui.NativeSelectionEdgeAnchorTest#searchPublishedDuringSelectionYieldsOnlyToAnAdmittedEdge',
+-    'app.smallthingz.alldoc.ui.NativeSelectionEdgeAnchorTest#lateSelectionQueryCannotOverwriteNewerNavigationOrMovement',
+-    'smallthingz.ui.components.NativeMaterialButtonContrastIntegrationTest#enabledAlphaTransitionPaintsReadableLabelAndIconFromFirstFrameThroughRetarget',
+-    'smallthingz.ui.components.NativeMaterialButtonContrastIntegrationTest#opaqueDisabledStatusKeepsReadableFirstPaintAfterInterruptedEnabledTransition',
+-    'smallthingz.ui.components.NativeMaterialButtonContrastIntegrationTest#disabledAndIntentionalTranslucencyKeepTheirPaintAndOpaqueEndpointsStayExact',
+-    'app.smallthingz.alldoc.ui.MarkdownReturnEditsRecoveryTest#falsePublicationRestoresReturnAndHistoryBeforeRetry',
+-    'app.smallthingz.alldoc.ui.MarkdownReturnEditsRecoveryTest#throwingPublicationRestoresReturnAndHistoryBeforeRetry',
+-    'app.smallthingz.alldoc.ui.PdfCrossPageScanPinchTest#normalCopiesAcrossScanAndRetainsHebrewEndThroughPinch',
+-)
++MOUNTED_SELECTORS = ('app.smallthingz.alldoc.ui.NativeWorksheetCopyUiTest#populatedLightLandscapePanSelectionCopiesExactTsv', 'app.smallthingz.alldoc.ui.OrdinaryMainActivityFullscreenTest#ordinaryPresentZoomedArtworkReachesBothReclaimedSystemStrips')
+ # Both names refer to the thirty-nine focused selectors. Run one singleton per fresh admitted turn.
+ PDF_MEMO_SELECTORS = MOUNTED_SELECTORS
+ CLEANUP_RUNNER = TESTS + "/app.smallthingz.alldoc.ui.fixturecleanup.FixtureCleanupInstrumentation$Reader"
+@@ -444,7 +407,7 @@
+     require(receipt["selectors"] == list(MOUNTED_SELECTORS), "Static fixture selector inventory differs")
+     policy = receipt["manifestPolicy"]
+     require(isinstance(policy, dict) and set(policy) == {"retainedPredicate", "fixtureStandardNonDocument",
+-            "fixtureEnabledNoReparentNoAlias", "helperAutoRemove", "helperAffinity", "targetDebuggable"},
++            "fixtureEnabledNoReparentNoAlias", "helperAutoRemove", "helperAffinity", "targetDebuggable", "ordinaryMain"},
+             "Fixture policy is incomplete")
+     require(policy["retainedPredicate"] == {"component": FIXTURE_ACTIVITY, "affinity": APP + ".reader.fixture",
+             "exported": False, "mainAffinityDefaultOrPackage": True, "runtimeIsolationQualified": False},
+@@ -455,6 +418,9 @@
+     require(isinstance(receipt["manifests"], dict) and set(receipt["manifests"]) == {APP, TESTS} and
+             all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                 for value in receipt["manifests"].values()), "Manifest byte pins are missing")
++    require(policy["ordinaryMain"] == {"component": MAIN_ACTIVITY, "exported": True,
++            "launchMode": "singleTask", "enabledNoAliasNoReparent": True, "runtimeIsolationQualified": False},
++            "Separate ordinary MainActivity static policy differs")
+     service = receipt["service"]
+     require(isinstance(service, dict) and set(service) == {"entry", "provider", "sha256"} and
+             service["entry"] == INVOKER_SERVICE and service["provider"] == INVOKER_CLASS and
+@@ -500,7 +466,7 @@
+ 
+ 
+ def run(adb, serial, root, selector, caller_binding, expected_lease_json, fixture_path, fixture_sha256):
+-    require(selector in MOUNTED_SELECTORS, "Choose one exact mounted excerpt singleton")
++    require(selector in MOUNTED_SELECTORS, "Choose one exact focused2 typed singleton")
+     expected_activity, expected_window, caller_task = bind_external_caller(*caller_binding)
+     record = {"selector": selector, "runner": RUNNER, "target": APP, "dispatched": False,
+               "expectedCaller": expected_activity, "expectedWindow": expected_window, "callerTask": caller_task,
+@@ -508,10 +474,16 @@
+               "targetAppSha256": PACKAGES[APP][1],
+               "testBinding": {"apkSha256": PACKAGES[TESTS][1], "signJoinSha256": TESTS_SIGN_JOIN_SHA256,
+                               "selectorMetadataSha256": TESTS_DEX_METADATA_SHA256}}
++    nonce = uuid.uuid4().hex
++    worksheet = selector == recipes.WORKSHEET
++    directory = "cache/" + ("worksheet-light-landscape-" if worksheet else "ordinary-present-edges-") + nonce
++    recipes.PACKAGES = PACKAGES
++    record.update(nonce=nonce, deviceEvidenceDirectory=directory, callerGeometry={},
++                  recipeEvidence={"reportPass": False, "artifactsVerified": False}, releaseReceipt=None)
+     prefix = [adb, "-H", "127.0.0.1", "-P", "5037", "-s", serial]
+ 
+-    def command(label, *argv):
+-        output = root / (label + ".stdout")
++    def command(label, *argv, output_name=None):
++        output = root / (output_name or (label + ".stdout"))
+         errors = root / (label + ".stderr")
+         with output.open("xb") as out, errors.open("xb") as err:
+             result = subprocess.run(prefix + list(argv), stdout=out, stderr=err, check=False)
+@@ -533,10 +505,13 @@
+         (root / "FIXTURE-ADMISSION.json").write_bytes(fixture_raw)
+         record["staticFixtureAdmissionSha256"] = fixture_sha256
+         record["staticFixtureAdmission"] = static_fixture
+-        caller_start = scene(read, "before", caller_binding)
++        caller_start = (rotation_scene(read, "before", caller_binding, scene, require_single_caller_window)
++                        if worksheet else scene(read, "before", caller_binding))
++        record["callerGeometry"]["before"] = caller_start
+         before = package_state(read, "before")
+         fixture_before = installed_fixture_admission(read, "before-fixture")
+         record["installedFixtureBefore"] = fixture_before
++        require(worksheet or fixture_before["sdk"] >= 30, "BOTH_STRIPS requires API30+")
+         data_before = app_data(read, "before")
+         require(len(data_before) == 35, "Expected the current complete 35-file app-data inventory")
+         record["appDataFileCount"] = len(data_before)
+@@ -548,22 +523,38 @@
+                 "Installed fixture admission changed before dispatch")
+         require(fixture_receipt(fixture_path, fixture_sha256)[0] == static_fixture,
+                 "Static fixture receipt changed before dispatch")
+-        require(scene(read, "admission", caller_binding) == caller_start, "Caller, input or Recents changed before dispatch")
++        admission = (rotation_scene(read, "admission", caller_binding, scene, require_single_caller_window)
++                     if worksheet else scene(read, "admission", caller_binding))
++        record["callerGeometry"]["admission"] = admission
++        require(admission == caller_start, "Caller, input or ordered Recents changed before dispatch")
++        if worksheet:
++            caller_binding_text = caller_binding_json(admission, nonce, caller_task)
++            record["callerWitnessBinding"] = strict_json(caller_binding_text)
++            extras = ("-e", "alldocEvidenceNonce", nonce, "-e", "alldocWorksheetRotationCaller",
++                      shlex.quote(caller_binding_text))
++        else:
++            extras = recipes.ordinary_extras(selector, nonce, expected_activity)
+         assert_live_lease(root, expected_lease, record)
+         record["dispatched"] = True
+         try:
+             status, out, err = command("junit", "shell", "am", "instrument", "--user", "0", "-w", "-r",
+-                                       "-e", "class", selector, RUNNER)
++                                       "-e", "class", selector, *extras, RUNNER)
+             record["junitPass"] = status == 0 and not err and junit_pass(out.decode("utf-8", "replace"), selector)
+             record["junitExit"] = status
+         except Exception as error:
+             record["errors"].append(f"junit: {error}")
+         finally:
++            def same_scene():
++                after = (rotation_scene(read, "after", caller_binding, scene, require_single_caller_window)
++                         if worksheet else scene(read, "after", caller_binding))
++                record["callerGeometry"]["after"] = after
++                return restored_scene(caller_start, after) if worksheet else after == caller_start
+             checks = {}
+             for label, compare in (
+-                ("scene", lambda: scene(read, "after", caller_binding) == caller_start),
++                ("scene", same_scene),
+                 ("packages", lambda: package_state(read, "after") == before),
+                 ("appData", lambda: app_data(read, "after") == data_before),
++                ("registration", lambda: read("after-registration", "shell", "pm", "list", "instrumentation", APP) == registration),
+                 ("installedFixture", lambda: installed_fixture_admission(read, "after-fixture") == fixture_before),
+                 ("staticFixtureReceipt", lambda: fixture_receipt(fixture_path, fixture_sha256)[0] == static_fixture),
+             ):
+@@ -574,6 +565,24 @@
+                     record["errors"].append(f"{label}: {error}")
+             record["preservationChecks"] = checks
+             record["preserved"] = all(checks.values())
++        collection = (recipes.collect_worksheet_evidence(command, directory, nonce) if worksheet
++                      else recipes.collect_both_strips(command, directory, nonce))
++        record["recipeEvidence"] = collection
++        record["errors"].extend(collection["errors"])
++        if worksheet:
++            for key in ("callerInteraction", "ownedRotations"):
++                record["preservationChecks"][key] = False
++            try:
++                require(collection["artifacts"]["report.json"]["verified"], "Native worksheet report is unverified")
++                native = strict_json((root / "report.json").read_bytes())
++                after = record["callerGeometry"]["after"]
++                record["preservationChecks"]["callerInteraction"] = caller_witness(
++                    native, caller_start, after, caller_binding_text, nonce)
++                record["preservationChecks"]["ownedRotations"] = round_trip(
++                    caller_start, after, native["orientationBefore"]["taskId"])
++            except Exception as error:
++                record["errors"].append("rotation witness: " + str(error))
++            record["preserved"] = all(record["preservationChecks"].values())
+ 
+     except Exception as error:
+         record["errors"].append(str(error))
+@@ -584,7 +593,9 @@
+         (root / "SHA256SUMS").write_text("\n".join(manifest) + "\n", encoding="utf-8")
+         print(json.dumps({"root": str(root), **{key: record[key] for key in (
+             "selector", "dispatched", "junitPass", "preserved", "errors")}}), flush=True)
+-    return 0 if record["junitPass"] and record["preserved"] else 1
++    evidence = record["recipeEvidence"]
++    return 0 if (record["junitPass"] and record["preserved"] and not record["errors"]
++                 and evidence["reportPass"] and evidence["artifactsVerified"]) else 1
+ 
+ 
+ if __name__ == "__main__":

@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- AGP injects the configured test runner into the first instrumentation node. -->
+    <instrumentation android:name="androidx.test.runner.AndroidJUnitRunner"
+        android:targetPackage="app.smallthingz.alldoc" android:functionalTest="true" />
+    <!-- Separate own-UID maintenance entrypoints; neither launches an Activity or runs JUnit. -->
+    <instrumentation android:name="app.smallthingz.alldoc.ui.fixturecleanup.FixtureCleanupInstrumentation$Reader"
+        android:targetPackage="app.smallthingz.alldoc" android:functionalTest="true" />
+    <instrumentation android:name="app.smallthingz.alldoc.ui.fixturecleanup.FixtureCleanupInstrumentation$AndroidX"
+        android:targetPackage="app.smallthingz.alldoc.test" android:functionalTest="true" />
+    <application>
+        <!-- AndroidX stop/resume finishes this test-UID helper but otherwise retains an
+             empty recent task. Let Android retire only this helper's task on completion. -->
+        <activity android:name="androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity"
+            android:autoRemoveFromRecents="true" />
+
+    </application>
+</manifest>

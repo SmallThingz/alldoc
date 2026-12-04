@@ -1,0 +1,18 @@
+{
+  "status": "SOURCE_PREP_NOT_RUNTIME_BOUND",
+  "selectors": [
+    "app.smallthingz.alldoc.ui.NativeWorksheetCopyUiTest#populatedLightLandscapePanSelectionCopiesExactTsv",
+    "app.smallthingz.alldoc.ui.OrdinaryMainActivityFullscreenTest#ordinaryPresentZoomedArtworkReachesBothReclaimedSystemStrips"
+  ],
+  "ownerCounts": {
+    "app.smallthingz.alldoc.ui.NativeWorksheetCopyUiTest": 1,
+    "app.smallthingz.alldoc.ui.OrdinaryMainActivityFullscreenTest": 1
+  },
+  "excluded": "No current39 expansion or third selector",
+  "timeoutsSeconds": {
+    "worksheetJUnit": 75,
+    "worksheetWork": 60,
+    "bothStripsJUnit": 90
+  },
+  "actualMetadata": null
+}

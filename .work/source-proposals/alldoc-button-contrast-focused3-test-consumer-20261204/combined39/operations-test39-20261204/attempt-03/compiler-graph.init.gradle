@@ -1,0 +1,113 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import org.gradle.api.tasks.AbstractExecTask
+import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.JavaExec
+
+// Focused11 graph admission adapted to a future bound TEST-only runner. No R6 reuse predicate.
+def proposal = new File('/workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/operations-test39-20261204/attempt-03')
+def bindings = new JsonSlurper().parse(new File(proposal, 'BINDINGS.json'))
+def requireGraph = { boolean condition, String reason ->
+    if (!condition) throw new GradleException('Focused button graph refusal: ' + reason)
+}
+requireGraph(bindings.execution instanceof Map && bindings.targetApp instanceof Map && bindings.ui420 instanceof Map,
+    'UNBOUND: actual ordinary runner, APP and R7 UI output data are required')
+def execution = bindings.execution
+def verify = { row ->
+    requireGraph(row instanceof Map && row.path instanceof String && row.sha256 ==~ /[0-9a-f]{64}/ &&
+        row.bytes instanceof Number, 'missing exact ordinary runner/graph pin')
+    def file = new File(row.path as String)
+    requireGraph(file.isFile() && file.canonicalPath == file.absolutePath && file.length() == row.bytes &&
+        MessageDigest.getInstance('SHA-256').digest(Files.readAllBytes(file.toPath())).encodeHex().toString() == row.sha256,
+        'ordinary runner/graph bytes differ')
+}
+verify(execution.ordinaryRunner)
+verify(execution.graphContract)
+def contract = new JsonSlurper().parse(new File(execution.graphContract.path as String))
+def unsignedDsl = false
+// Preserve the donor's unsigned TEST packaging configuration and ordinary task wiring.
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.extensions.getByName('androidComponents').finalizeDsl { android ->
+                android.buildTypes.getByName('debug').signingConfig = null
+                def debug = android.signingConfigs.getByName('debug')
+                debug.storeFile = null
+                debug.enableV1Signing = false
+                debug.enableV2Signing = false
+                debug.enableV3Signing = false
+                debug.enableV4Signing = false
+                unsignedDsl = android.buildTypes.getByName('debug').signingConfig == null && debug.storeFile == null
+            }
+        }
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    def parameters = gradle.startParameter
+    def paths = graph.allTasks*.path
+    def mandatory = [':app:generateDebugAndroidTestBuildConfig', ':app:compileDebugAndroidTestKotlin',
+        ':app:compileDebugAndroidTestJavaWithJavac', ':app:assembleDebugAndroidTest']
+    def forbidden = graph.allTasks.findAll { task ->
+        task.path in [':app:assembleDebug', ':app:packageDebug', ':app:validateSigningDebugAndroidTest'] ||
+        task.name ==~ /(?i)(?:.*Release.*|test.*|connected.*|device.*|install.*|uninstall.*|.*download.*|publish.*|clean.*|sign.*)/ ||
+        task.name ==~ /(?i).*(?:cargo|rustc|rustup|externalNativeBuild|cmake|ndk|buildRenderer|compile.*(?:Cpp|Cxx|Native|Rust)|native.*probe|probe.*native|rustHost|link.*(?:Cpp|Cxx|Rust)).*/ ||
+        task.class.name ==~ /(?i).*(?:Cmake|NdkBuild|ExternalNativeBuild|NativeProbe|CppCompile|CxxCompile|RustCompile).*/
+    }*.path
+    def actualExecs = graph.allTasks.findAll { it instanceof AbstractExecTask || it instanceof JavaExec }
+    def expectedExecs = contract.expectedExecs
+    def badExecs = actualExecs.findAll { task ->
+        def expected = expectedExecs instanceof Map ? expectedExecs[task.path] : null
+        expected == null || !(task instanceof Exec) || task.ignoreExitValue || !task.argumentProviders.isEmpty() ||
+            task.workingDir.canonicalPath != expected.cwd || task.commandLine != expected.command
+    }*.path
+    def execSetMatches = expectedExecs instanceof Map &&
+        expectedExecs.keySet().toSet() == actualExecs*.path.toSet()
+    def skippedProduction = contract.reuseTasks
+    def productionGuards = skippedProduction instanceof List &&
+        skippedProduction.containsAll([':app:compileDebugKotlin', ':native-ui:compileDebugKotlin'])
+    def signing = graph.allTasks.find { it.path == ':app:packageDebugAndroidTest' }
+    def unsignedInputs = false
+    if (signing != null) {
+        def data = signing.class.getMethod('getSigningConfigData$gradle_core').invoke(signing)
+        unsignedInputs = data.getSigningConfigFileCollection().isEmpty() && !data.getStoreFile().isPresent()
+    }
+    def reuseFile = new File(execution.phase as String, 'CLASSDATA-REUSE-BEFORE.json')
+    requireGraph(reuseFile.isFile(), 'runner must qualify recovered protected byte data before JVM')
+    def reuse = new JsonSlurper().parse(reuseFile)
+    requireGraph(reuse.kind == 'RECOVERED_CLASSDATA' && reuse.bindingSha256 ==
+        MessageDigest.getInstance('SHA-256').digest(Files.readAllBytes(new File(proposal,'BINDINGS.json').toPath())).encodeHex().toString() &&
+        reuse.recoveredClassData == bindings.recoveredClassData && reuse.qualifiedCurrentProtectedBytes == true,
+        'recovered class-data guard/launch binding differs')
+    def expectedDirectories = gradle.rootProject.project(':app').layout.buildDirectory.get().asFile.canonicalPath == bindings.appOutput &&
+        gradle.rootProject.project(':native-ui').layout.buildDirectory.get().asFile.canonicalPath == bindings.uiOutput &&
+        gradle.rootProject.project(':native-ui').projectDir.canonicalPath == bindings.uiSource
+    def allowed = expectedDirectories && gradle.parent == null && gradle.rootProject.projectDir.canonicalPath == execution.checkout &&
+        gradle.rootProject.projectDir.absolutePath == execution.checkout && parameters.currentDir?.canonicalPath == execution.checkout &&
+        parameters.taskNames == [':app:assembleDebugAndroidTest'] && !parameters.excludedTaskNames && !parameters.dryRun &&
+        contract.allowedTaskPaths instanceof List && paths.every { it in contract.allowedTaskPaths } &&
+        paths.containsAll(contract.requiredTasks) && paths.size() == paths.toSet().size() &&
+        paths.containsAll(mandatory) && paths.containsAll(skippedProduction) && !forbidden && !badExecs && execSetMatches && productionGuards && unsignedDsl && unsignedInputs &&
+        parameters.allInitScripts*.absolutePath == contract.initScripts &&
+        contract.initScripts.contains(new File(proposal, 'source-set.init.gradle').absolutePath) &&
+        contract.initScripts.contains(new File(proposal, 'compiler-graph.init.gradle').absolutePath) &&
+        parameters.projectProperties == contract.projectProperties && parameters.offline &&
+        parameters.projectProperties['android.builder.sdkDownload'] == 'false' &&
+        !parameters.buildCacheEnabled && !parameters.configurationCacheRequested
+    def report = [allowed: allowed, scope: 'ALLDOC_COMBINED39',
+        requested: parameters.taskNames, tasks: graph.allTasks.collect { [path: it.path, type: it.class.name] },
+        forbidden: forbidden, unexpectedExecs: badExecs, unsignedDsl: unsignedDsl, unsignedInputs: unsignedInputs,
+        ordinaryRunner: execution.ordinaryRunner, graphContract: execution.graphContract,
+        initScripts: parameters.allInitScripts*.absolutePath, projectProperties: parameters.projectProperties,
+        mustNotExecute: skippedProduction, uiOutputStatus: 'EXPLICIT_DISABLED_QUALIFIED_CLASSDATA_REUSE_NOT_KGP_CACHE_HIT',
+        compilerArgumentsReceipt: 'FOCUSED-KOTLIN-SOURCES.json', compilerArgumentsAfterReceipt: 'EFFECTIVE-ARGUMENTS-AFTER.json']
+    Files.writeString(new File(execution.phase as String, 'TASK-GRAPH.json').toPath(),
+        JsonOutput.prettyPrint(JsonOutput.toJson(report)) + '\n', StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+    requireGraph(allowed, 'ordinary TEST graph differs; see TASK-GRAPH.json')
+    graph.allTasks.findAll { it.path in skippedProduction }.each { task ->
+        task.enabled = false
+        task.doFirst { throw new GradleException('Existing-output TEST consumer refused production execution: ' + task.path) }
+    }
+}

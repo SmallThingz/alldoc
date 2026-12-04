@@ -1,0 +1,278 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import java.lang.management.ManagementFactory
+import org.gradle.api.tasks.AbstractExecTask
+import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.JavaExec
+
+def packet = new File('/workspace/alldoc/.work/source-proposals/shared-ui-0c890359-20261204/configured-reuse-20261204/operations-current-cbaf-20261204')
+def b = new JsonSlurper().parse(new File(packet,'BINDINGS.json'))
+def jobPhase = new File(b.phase as String)
+def phase = new File(b.observerInputs.receiptDirectory as String)
+def emit = { String name, value ->
+    Files.writeString(new File(jobPhase,name).toPath(),JsonOutput.prettyPrint(JsonOutput.toJson(value))+'\n',
+        StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)
+}
+def sha = { File file ->
+    def digest=MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] buf=new byte[65536];int n
+        while ((n=stream.read(buf))!=-1) digest.update(buf,0,n)
+    }
+    digest.digest().encodeHex().toString()
+}
+def pin = { File f -> [path:f.canonicalPath,bytes:f.length(),sha256:sha(f)] }
+
+
+if (System.getProperty('alldoc.currentCbafObservation.inputs')!=new File(packet,'LIVE-OBSERVER-INPUTS.json').absolutePath ||
+    !phase.isDirectory() || phase.canonicalPath!=phase.absolutePath || phase.list().length!=0) {
+    throw new GradleException('Exact live input path and fresh owned observation directory required')
+}
+def invocation = new JsonSlurper().parse(new File(packet,'LIVE-OBSERVER-INPUTS.json'))
+if (invocation!=b.observerInputs || invocation.mode!='OBSERVE_EXISTING_COMPILER_CONTEXT_WITH_DEDICATED_TASK' ||
+    invocation.sourceContext!='OBSERVE_CURRENT_CBAF_CONTEXT') {
+    throw new GradleException('Exact dedicated-task input contract required')
+}
+
+// Getter definitions copied byte-for-byte from the frozen accepted component.
+def fileSha = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        int count
+        while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+    }
+    digest.digest().encodeHex().toString()
+}
+def fileRow = { File file ->
+    def row = [path: file.absolutePath, physicalPath: file.canonicalPath,
+               exists: file.exists(), directory: file.isDirectory()]
+    if (file.isFile()) row += [bytes: file.length(), sha256: fileSha(file)]
+    if (file.isDirectory()) {
+        def children = []
+        file.eachFileRecurse(groovy.io.FileType.FILES) { child -> children.add(child) }
+        row.files = children.sort { it.absolutePath }.collect { child ->
+            [relativePath: file.toPath().relativize(child.toPath()).toString(),
+             bytes: child.length(), sha256: fileSha(child)]
+        }
+    }
+    row
+}
+def writeRecord = { String name, value ->
+    Files.writeString(new File(phase, name).toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(value))+'\n',
+        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+}
+def simpleValue
+simpleValue = { value ->
+    if (value == null || value instanceof String || value instanceof Number || value instanceof Boolean) return value
+    if (value instanceof Enum) return value.toString()
+    if (value.getClass().isArray() || value instanceof Collection) return value.collect { simpleValue(it) }
+    [unserializedType: value.getClass().name]
+}
+def beanValues = { bean, boolean providers ->
+    if (bean == null) return null
+    def result = [:]
+    bean.getClass().methods.findAll { method ->
+        method.parameterCount == 0 && method.name.startsWith('get') &&
+            !(method.name in ['getClass', 'getMetaClass', 'getConvention', 'getExtensions', 'getConventionMapping'])
+    }.sort { it.name }.each { method ->
+        try {
+            def value = method.invoke(bean)
+            if (providers && value instanceof org.gradle.api.provider.Provider) value = value.orNull
+            result[method.name] = simpleValue(value)
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            result[method.name] = [unavailable: error.class.name]
+        }
+    }
+    result
+}
+// AGP 9.5 public DSL exposes Number/null here, not legacy ApiVersion.
+def sdkNumber = { value ->
+    if (value == null) return null
+    if (!(value instanceof Number)) throw new GradleException('Unexpected SDK level representation: '+value.class.name)
+    value.intValue()
+}
+def androidRow = { project ->
+    def android = project.extensions.getByName('android')
+    [namespace: android.namespace, compileSdk: android.compileSdk,
+     minSdk: sdkNumber(android.defaultConfig.minSdk), targetSdk: sdkNumber(android.defaultConfig.targetSdk),
+     abis: android.defaultConfig.ndk.abiFilters.toList().sort(),
+     buildDirectory: [path: project.layout.buildDirectory.get().asFile.absolutePath,
+         physicalPath: project.layout.buildDirectory.get().asFile.canonicalPath],
+     sourceSets: android.sourceSets.collect { s ->
+         [name: s.name, java: s.java.srcDirs*.absolutePath.sort(),
+          res: s.res.srcDirs*.absolutePath.sort(), manifest: s.manifest.srcFile.absolutePath]
+     }]
+}
+// Only the fourteen actual public KotlinJvmCompilerOptions providers, not Gradle decoration.
+def publicOptions = { options ->
+    [getAllWarningsAsErrors: simpleValue(options.allWarningsAsErrors.orNull),
+     getApiVersion: simpleValue(options.apiVersion.orNull),
+     getExtraWarnings: simpleValue(options.extraWarnings.orNull),
+     getFreeCompilerArgs: simpleValue(options.freeCompilerArgs.orNull),
+     getJavaParameters: simpleValue(options.javaParameters.orNull),
+     getJvmDefault: simpleValue(options.jvmDefault.orNull),
+     getJvmTarget: simpleValue(options.jvmTarget.orNull),
+     getLanguageVersion: simpleValue(options.languageVersion.orNull),
+     getModuleName: simpleValue(options.moduleName.orNull),
+     getNoJdk: simpleValue(options.noJdk.orNull),
+     getOptIn: simpleValue(options.optIn.orNull),
+     getProgressiveMode: simpleValue(options.progressiveMode.orNull),
+     getSuppressWarnings: simpleValue(options.suppressWarnings.orNull),
+     getVerbose: simpleValue(options.verbose.orNull)]
+}
+def resourceSources = { project ->
+    project.extensions.getByName('android').sourceSets.findAll { it.name in ['main','debug'] }
+        .collectMany { it.res.srcDirs.toList() }.unique { it.absolutePath }.sort { it.absolutePath }
+        .collect { fileRow(it) }
+}
+def kotlinRow = { task, String moment ->
+    def args = task.createCompilerArgs()
+    task.setupCompilerArgs(args, false, false)
+    def loader = args.getClass().classLoader
+    def common = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments')
+    def utils = loader.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils')
+    def parser = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.ParseCommandLineArgumentsKt')
+    def cli = utils.getMethod('convertArgumentsToStringList', common).invoke(null, args)
+    def parsed = args.getClass().getConstructor().newInstance()
+    parser.getMethod('parseCommandLineArguments', List.class, common, Boolean.TYPE).invoke(null, cli, parsed, false)
+    def libraries = task.libraries.toList()
+    def plugins = task.hasProperty('pluginClasspath') ? task.pluginClasspath.files.toList() : null
+    [task: task.path, moment: moment, taskType: task.class.name,
+     scope: 'CURRENT_TASK_SETUP_ARGUMENTS_PRE_SOURCES_CONTRIBUTOR_NOT_FINAL_KOTLIN_CLI',
+     incremental: task.incremental, compilerExecutionStrategy: task.compilerExecutionStrategy.orNull?.propertyValue,
+     destination: task.destinationDirectory.get().asFile.canonicalPath,
+     kotlinSources: task.sources.asFileTree.files.sort { it.absolutePath }.collect { fileRow(it) },
+     javaSources: task.javaSources.files.sort { it.absolutePath }.collect { fileRow(it) },
+     orderedTaskLibraries: libraries.collect { fileRow(it) },
+     orderedExistingCompilerDependencies: libraries.findAll { it.exists() }.collect { fileRow(it) },
+     nullableLegacyClasspath: args.classpath,
+     nullableLegacyFriendPaths: args.friendPaths == null ? null : args.friendPaths.toList(),
+     publicOptionProviders: publicOptions(task.compilerOptions),
+     currentSetupArgumentBean: beanValues(args, false), currentSetupArgumentList: cli.toList(),
+     preSourceEffectiveFreeCompilerArgs: new ArrayList(args.getFreeArgs()),
+     jvmDefaultStable: parsed.getJvmDefaultStable(),
+     compilerPluginClasspath: plugins == null ? null : plugins.collect { fileRow(it) },
+     android: androidRow(task.project), resourceSourceRoots: resourceSources(task.project)]
+}
+
+
+gradle.projectsEvaluated {
+    if (gradle.parent!=null || gradle.rootProject.projectDir.canonicalPath!=b.stage) {
+        throw new GradleException('Wrong retained cbaf checkout')
+    }
+    def target=gradle.rootProject.project(':native-ui').tasks.named('compileDebugKotlin').get()
+    // Configure only the same observed value; the compiler task is NEVER scheduled.
+    target.incremental=false
+    def ui=gradle.rootProject.project(':native-ui')
+    ui.tasks.register('observeCurrentCbafUiConfiguredContext') { observing ->
+        // Let Gradle discover producer dependencies through public FileCollections.
+        // Never call taskDependencies.getDependencies or resolve these collections here.
+        dependsOn(ui.tasks.named('preDebugBuild'))
+        dependsOn(target.libraries)
+        dependsOn(target.sources)
+        dependsOn(target.javaSources)
+        // Declare no outputs and no SkipWhenEmpty inputs; own action has no old output owner.
+        doLast {
+            if (gradle.taskGraph.hasTask(target)) throw new GradleException('Production compiler must be absent')
+            def current=kotlinRow(target,'AT_DEPENDENCY_COMPLETE_BEFORE_COMPILER_BODY')
+            current.schema=1
+            current.observationKind='CONFIGURED_CONTEXT_NOT_COMPILATION_NOT_REUSE'
+            current.sourceContext='OBSERVE_CURRENT_CBAF_CONTEXT'
+            current.executionTask=b.scheduledTask
+            current.compilerTaskScheduled=false
+            current.getterSourceOrigin=b.getterSourceOrigin
+            current.finalEffectiveCli=[available:false,reason:'Public setup precedes KGP Sources contributor; no final CLI observation']
+            current.oldGradleDecorationNotReadAsCompilerOptions=['getAsDynamicObject','getModelIdentityDisplayName','getTaskThatOwnsThisObject']
+            writeRecord('CONFIGURED-CONTEXT.json',current)
+            throw new GradleException('DEDICATED_CBAF_CONTEXT_RECORDED_NO_PRODUCTION_COMPILER_SCHEDULED')
+        }
+    }
+    def foreground=gradle.rootProject.project(':native-ui').tasks.named('generateNativeForegroundResources').get()
+    foreground.doFirst { executing ->
+        def resource=new JsonSlurper().parse(new File(jobPhase,'RESOURCE-INTAKE.json'))
+        if (resource.admission.allowForegroundAuxiliaryJavaExec!=true) {
+            throw new GradleException('Foreground auxiliary Kotlin256m/export128m was not admitted')
+        }
+        def ui=executing.project
+        def dependencies=ui.configurations.getByName('nativeForegroundCompiler').dependencies.collect {
+            [group:it.group,name:it.name,version:it.version]
+        }
+        if (dependencies!=[[group:'org.jetbrains.kotlin',name:'kotlin-compiler-embeddable',version:'2.3.0']]) {
+            throw new GradleException('Foreground compiler dependency declaration differs')
+        }
+        // This is a producer's doFirst, not projectsEvaluated/graph-ready resolution.
+        def sources=executing.sources.files.toList().sort { it.canonicalPath }
+        def expected=b.foreground.sources.toSorted { it.path }
+        def actual=sources.collect { pin(it) }
+        if (actual!=expected || executing.outputDirectory.get().asFile.canonicalPath!=b.foreground.output ||
+            executing.temporaryDir.canonicalPath!=b.foreground.temporary) {
+            throw new GradleException('Exact three-source foreground producer paths/hashes differ')
+        }
+        emit('FOREGROUND-AUX-INPUTS.json',[sources:actual,compilerClasspath:executing.compilerClasspath.files.toList().collect { pin(it) },
+            dependency:dependencies,sourceBuildGradle:b.foreground.buildScript,
+            auxiliaryCompilerHeap:'256m',auxiliaryExporterHeap:'128m',serial:true,
+            selectedProductionKotlinBody:false,nativeOrRust:false])
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def parameters=gradle.startParameter
+    def paths=graph.allTasks.collect { it.path }
+    def actual=graph.allTasks.collect { [path:it.path,type:it.class.name] }
+    def expected=b.graph.tasks
+    def badExecs=graph.allTasks.findAll { task ->
+        if (task.path==':native-ui:verifyReverbBrandPlate') {
+            return !(task instanceof Exec) || task.ignoreExitValue || !task.argumentProviders.empty ||
+                task.workingDir.canonicalPath!=b.uiSource || task.commandLine!=b.graph.verifyReverbCommand
+        }
+        task instanceof AbstractExecTask || task instanceof JavaExec
+    }.collect { it.path }
+    def jvm=ManagementFactory.runtimeMXBean.inputArguments.findAll { arg ->
+        arg.startsWith('-Xmx') || arg.startsWith('-XX:MaxMetaspaceSize=') ||
+        arg.startsWith('-XX:ActiveProcessorCount=') || arg.startsWith('-Dfile.encoding=')
+    }.sort()
+    def root=gradle.rootProject
+    def dirs=[':app':[logical:b.stage+'/app/build',physical:b.appOutput],
+              ':native-ui':[logical:b.stage+'/build/native-ui',physical:b.uiOutput]]
+    def dirMatches=dirs.every { name,value ->
+        def file=root.project(name).layout.buildDirectory.get().asFile
+        file.absolutePath==value.logical && file.canonicalPath==value.physical &&
+            Files.isSymbolicLink(file.toPath()) && Files.readSymbolicLink(file.toPath()).toString()==value.physical
+    }
+    def ui=root.project(':native-ui')
+    def sourcePin=new JsonSlurper().parse(root.file('third_party/native-ui/source.json'))
+    def target=ui.tasks.named('compileDebugKotlin').get()
+    def local=new Properties()
+    root.file('local.properties').withInputStream { local.load(it) }
+    def android=root.project(':app').extensions.getByName('android')
+    def noNdk=local.getProperty('sdk.dir')=='/workspace/android-sdk' && !local.containsKey('ndk.dir') && !android.ndkPath &&
+        !new File('/workspace/android-sdk/ndk').exists() && !new File('/workspace/android-sdk/ndk-bundle').exists() &&
+        !['ANDROID_NDK_HOME','ANDROID_NDK_ROOT','ANDROID_NDK','NDK_HOME','NDK_ROOT','ANDROID_HOME','ANDROID_SDK_ROOT'].any{System.getenv(it)}
+    def matches=[requested:parameters.taskNames==[b.scheduledTask],
+        exactOrderedTaskAndTypeList:actual==expected,uniqueTasks:paths.toSet().size()==paths.size(),
+        checkout:root.projectDir.canonicalPath==b.stage && parameters.currentDir.canonicalPath==b.stage,
+        retainedUi:ui.projectDir.canonicalPath==b.uiSource && sourcePin.source_projection.tree=='072c2d17dedabdf44f87952604f58e0bd1265538',
+        outputAliases:dirMatches,initOrder:parameters.initScripts.collect{it.absolutePath}==b.initScripts &&
+            parameters.allInitScripts.collect{it.absolutePath}==b.initScripts,
+        properties:parameters.projectProperties==b.projectProperties,
+        jvmProfile:jvm==b.jvmArgs.toSorted() && parameters.systemPropertiesArgs['org.gradle.jvmargs']==b.jvmArgs.join(' '),
+        gradle:gradle.gradleVersion=='9.8.2',jdk:System.getProperty('java.version').startsWith('21.'),
+        normalSerialOffline:parameters.offline && !parameters.parallelProjectExecutionEnabled && parameters.maxWorkerCount==1 &&
+            !parameters.buildCacheEnabled && !parameters.configurationCacheRequested,
+        productionCompilerAbsent:!paths.contains(b.logicalCompilerTask),observationEnabled:ui.tasks.named('observeCurrentCbafUiConfiguredContext').get().enabled,selectedProfile:target.incremental==false &&
+            target.compilerExecutionStrategy.orNull?.propertyValue=='in-process',
+        exactExecs:badExecs.empty,noNdk:noNdk]
+    // No taskDependencies.getDependencies(), source/file collection or argument setup here.
+    emit('UI-GRAPH-ACTUAL.json',[scope:'CURRENT_CBAF_UI_OBSERVER_ONLY',moment:'GRAPH_READY_BEFORE_DEPENDENCY_TASKS',
+        fullInputs:'DEFERRED',tasks:actual,requested:parameters.taskNames,matches:matches,badExecs:badExecs,
+        selectedOnlyUpToDatePredicateAdded:false,productionCompilerTaskScheduled:false,compilerBodyOrSkipGranted:false,
+        normalForegroundAuxiliaryCompilerMayRun:true])
+    if (!matches.values().every { it==true }) throw new GradleException('Exact UI observer graph/profile refused')
+    writeRecord('GRAPH-READY.json',[schema:1,task:b.logicalCompilerTask,executionTask:b.scheduledTask,
+        sourceContext:'OBSERVE_CURRENT_CBAF_CONTEXT',stage:b.stage,moment:'GRAPH_READY_BEFORE_DEPENDENCY_TASKS',
+        fullInputs:'DEFERRED',scope:'DECLARATIVE_TASK_IDENTITIES_ONLY',tasks:paths,productionCompilerTaskScheduled:false])
+}

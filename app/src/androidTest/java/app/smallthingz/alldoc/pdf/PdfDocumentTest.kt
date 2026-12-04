@@ -419,6 +419,56 @@ class PdfDocumentTest {
         }
     }
 
+    @Test fun hebrewStopKeepsNativePayloadAndRecordsRawDirection() {
+        org.junit.Assume.assumeTrue(hasPlatformText)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        PdfDocument.configure(context)
+        val file = File.createTempFile("pdf-hebrew-stop-", ".pdf", context.cacheDir)
+        try {
+            app.smallthingz.alldoc.ui.CrossPageScanPdfFixture.write(file)
+            val authored = file.readBytes()
+            withOraclePage(file, 2) { page ->
+                val fixture = app.smallthingz.alldoc.ui.CrossPageScanPdfFixture
+                val stop = pdfSelectionPoint(fixture.STOP_X / 600f,
+                    fixture.STOP_Y / fixture.LAST_HEIGHT, page.width, page.height)
+                val native = requireNotNull(page.selectContent(SelectionBoundary(0), SelectionBoundary(stop)))
+                PdfDocument.open(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY), file.name).use { pdf ->
+                    val selected = requireNotNull(pdf.selectPageText(2, 0f, 0f, fixture.STOP_X / 600f,
+                        fixture.STOP_Y / fixture.LAST_HEIGHT, CancellationSignal()))
+                    assertEquals("אב", native.selectedTextContents.joinToString("") { it.text })
+                    assertEquals("אב", selected.text)
+                    assertEquals(native.start.index, selected.start.index)
+                    assertEquals(native.stop.index, selected.end.index)
+                    assertEquals(native.start.isRtl, selected.start.platformIsRtl)
+                    assertEquals(native.stop.isRtl, selected.end.platformIsRtl)
+                    for ((raw, actual) in listOf(native.start to selected.start, native.stop to selected.end)) {
+                        raw.point?.let { point ->
+                            assertEquals(point.x.toFloat() / page.width, actual.x, 0f)
+                            assertEquals(point.y.toFloat() / page.height, actual.y, 0f)
+                        }
+                    }
+                    var offset = 0
+                    val expected = native.selectedTextContents.flatMap { content ->
+                        val start = offset
+                        offset += content.text.length
+                        content.bounds.map { bounds -> app.smallthingz.alldoc.engine.TextBox(start, offset,
+                            bounds.left / page.width, bounds.top / page.height,
+                            bounds.right / page.width, bounds.bottom / page.height) }
+                    }
+                    assertEquals(expected, selected.boxes)
+                    InstrumentationRegistry.getInstrumentation().sendStatus(2, android.os.Bundle().apply {
+                        putString("stream", "[pdf-hebrew-stop] rawStart=${native.start.isRtl}/${native.start.index}/${native.start.point} " +
+                            "rawStop=${native.stop.isRtl}/${native.stop.index}/${native.stop.point} " +
+                            "semanticStart=${selected.start.isRtl} semanticStop=${selected.end.isRtl}\n")
+                    })
+                    assertTrue("Logical Hebrew stop must be RTL", selected.end.isRtl)
+                    assertTrue("Logical Hebrew start must be RTL", selected.start.isRtl)
+                }
+            }
+            assertArrayEquals(authored, file.readBytes())
+        } finally { file.delete() }
+    }
+
     @Test fun rendersPagesAndExportsAvailableText() {
         val file = fixture()
         try {

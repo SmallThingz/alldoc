@@ -740,12 +740,14 @@ class PdfDocument private constructor(
                 val x = if (point != null) (point.x.toFloat() / page.width).coerceIn(0f, 1f)
                     else if (source.isRtl == start) fallback.right else fallback.left
                 val y = if (point != null) (point.y.toFloat() / page.height).coerceIn(0f, 1f) else fallback.bottom
-                return TextBoundary(source.index, x, y, source.isRtl)
+                return TextBoundary(source.index, x, y, source.isRtl, platformIsRtl = source.isRtl)
             }
             val start = boundary(selection.start, boxes.first(), true) ?: return@use null
             val end = boundary(selection.stop, boxes.last(), false) ?: return@use null
             signal.throwIfCanceled()
-            PageTextSelection(value.toString(), java.util.Collections.unmodifiableList(boxes), start, end)
+            val result = PageTextSelection(value.toString(), java.util.Collections.unmodifiableList(boxes), start, end)
+            pdfSelectionDirection(result, selection.start.point != null && selection.stop.point != null,
+                page.width, page.height, signal) { pdfPageText(page.textContents, signal) }
         }
 
         @RequiresExtension(extension = 0, version = 35)

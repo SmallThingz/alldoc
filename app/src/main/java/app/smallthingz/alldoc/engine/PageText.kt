@@ -14,6 +14,8 @@ data class TextBox(val start: Int, val end: Int, val left: Float, val top: Float
 data class TextBoundary(val index: Int, val x: Float, val y: Float, val isRtl: Boolean = false,
     /** Y for re-querying this boundary when the displayed caret lies on a shared line edge. */
     internal val queryY: Float = y,
+    /** Unmodified platform PDF direction, retained when a conservative semantic repair applies. */
+    val platformIsRtl: Boolean? = null,
 )
 
 data class PageTextSelection(val text: String, val boxes: List<TextBox>, val start: TextBoundary, val end: TextBoundary,

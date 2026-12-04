@@ -1,0 +1,588 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+
+// Metadata context only. Parent qualifies final class data and disables exact class producers.
+def requireFocused = { boolean condition, String reason ->
+    if (!condition) throw new GradleException('TEST packaging context refusal: ' + reason)
+}
+def sha256 = { byte[] bytes -> MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() }
+def verifyRow = { row ->
+    requireFocused(row instanceof Map && row.path instanceof String && row.sha256 ==~ /[0-9a-f]{64}/ &&
+        row.bytes instanceof Number, 'missing exact input pin')
+    def file = new File(row.path as String)
+    requireFocused(file.isFile() && file.canonicalPath == file.absolutePath && file.length() == row.bytes &&
+        sha256(Files.readAllBytes(file.toPath())) == row.sha256, 'input bytes differ: ' + row.path)
+}
+def readPinnedJson = { row ->
+    requireFocused(row instanceof Map && row.path instanceof String, 'pinned JSON row required')
+    def file = new File(row.path as String)
+    requireFocused(file.isFile() && file.canonicalPath == file.absolutePath, 'physical pinned JSON required')
+    byte[] raw = Files.readAllBytes(file.toPath())
+    requireFocused(raw.length == row.bytes && sha256(raw) == row.sha256, 'JSON input bytes differ: ' + row.path)
+    new JsonSlurper().parseText(new String(raw, 'UTF-8'))
+}
+def bindingPath = System.getenv('ALLDOC_PDF_R4_PACKAGE_BINDINGS')
+def expectedBindingSha256 = System.getenv('ALLDOC_PDF_R4_PACKAGE_BINDINGS_SHA256')
+requireFocused(bindingPath != null && expectedBindingSha256 ==~ /[0-9a-f]{64}/, 'exact parent packaging binding environment missing')
+def bindingFile = new File(bindingPath)
+requireFocused(bindingFile.isFile() && bindingFile.canonicalPath == bindingFile.absolutePath, 'physical packaging binding required')
+byte[] bindingRaw = Files.readAllBytes(bindingFile.toPath())
+def bindingSha256 = sha256(bindingRaw)
+requireFocused(bindingSha256 == expectedBindingSha256, 'packaging binding bytes differ')
+def packageBinding = new JsonSlurper().parseText(new String(bindingRaw, 'UTF-8'))
+def classBinding = packageBinding.classData
+requireFocused(classBinding instanceof Map && packageBinding.execution instanceof Map, 'typed parent classData/execution are UNBOUND')
+def admittedCompileResult = [path:'/dev/shm/alldoc-control8a-build-c64cc5a/app-only-primary-0fe-current-20261204-01/.work/qualification/toolbar-r4-current-app-test-compile-20261204-02/RESULT.json', bytes:16750, sha256:'94b397e9b689fa5308c161647318dbd8e9d704bbf32e7d088986d5ff40948a25']
+requireFocused(classBinding.compileResult == admittedCompileResult, 'exact current matching success is UNBOUND')
+def compileResult = readPinnedJson(classBinding.compileResult)
+def compileTerminal = readPinnedJson(classBinding.compileTerminal)
+def compileGuards = readPinnedJson(classBinding.compileGuards)
+def compileRelease = readPinnedJson(classBinding.compileRelease)
+requireFocused(compileResult.status == 'MATCHING_APP_TEST_CLASSES_COMPILED_NOT_APK_NOT_RUNTIME' &&
+    compileResult.exitCode == 0 && compileResult.gradleExitCode == 0 && compileResult.driverExitCode == 0 &&
+    compileTerminal.exitCode == 0 && compileResult.terminal == classBinding.compileTerminal &&
+    compileResult.guardsAfter == classBinding.compileGuards && compileGuards.matches == true &&
+    compileRelease.released == true && compileRelease.result == classBinding.compileResult &&
+    compileResult.apkProduced == false && compileResult.runtimeVerified == false,
+    'closed matching class success0/terminal/guards/release required, not APP-only partial data')
+def compilerAudits = compileResult.sourceAudits
+def observedCompilePin = compileResult.observedConsumerBindings
+def observedCompile = readPinnedJson(observedCompilePin)
+requireFocused(observedCompile.sourcePins == packageBinding.sourcePins &&
+    observedCompile.targetApp.normalFriendsObserved == true && observedCompile.targetApp.normalFriends,
+    'actual successful source/ordinary APP friend observation required')
+def bindings = new LinkedHashMap(observedCompile)
+bindings.execution = new LinkedHashMap(observedCompile.execution)
+bindings.execution.phase = packageBinding.execution.phase
+def execution = bindings.execution
+def phase = new File(packageBinding.execution.phase as String)
+requireFocused(packageBinding.execution.checkout == observedCompile.execution.checkout &&
+    packageBinding.appOutput == observedCompile.appOutput && packageBinding.uiOutput == observedCompile.uiOutput &&
+    packageBinding.uiSource == observedCompile.uiSource && packageBinding.projectProperties == observedCompile.projectProperties &&
+    classBinding.sourcePins == packageBinding.sourcePins,
+    'actual parent packaging checkout/output/source identity differs')
+def target = bindings.targetApp
+def ui = bindings.ui420
+def pins = readPinnedJson(packageBinding.sourcePins)
+requireFocused(pins.sourceFileCount == pins.kotlinSources.size() + pins.javaSources.size() &&
+    pins.sourceBytes == (pins.kotlinSources + pins.javaSources).sum { it.bytes } &&
+    pins.expectedOwnedTestAnnotations == pins.expectedOwnedTestAnnotationsByClass.values().sum() &&
+    pins.selectors.size() == pins.selectedCount && pins.selectors.toSet().size() == pins.selectedCount &&
+    pins.selectedOwnerMethods.size() == pins.selectedOwnerCount &&
+    pins.selectedOwnerMethods.values().sum { it.size() } == pins.selectedCount &&
+    pins.selectedOwnerMethods.collectMany { owner, methods -> methods.collect { owner + '#' + it } }.toSet() == pins.selectors.toSet() &&
+    pins.selectors.count { it.startsWith('app.smallthingz.alldoc.') } == pins.selectedAppCount &&
+    pins.selectors.count { it.startsWith('smallthingz.') } == pins.selectedUiCount,
+    'declared TEST closure/counts differ')
+requireFocused(compileResult.selectedMethods == pins.selectors && compileResult.selectedMethodCount == pins.selectedCount &&
+    compileResult.sourceExpectedTestDeclarations == pins.expectedOwnedTestAnnotations &&
+    packageBinding.sourceCounts.selected == pins.selectedCount && packageBinding.sourceCounts.declaredTestAnnotations == pins.expectedOwnedTestAnnotations &&
+    packageBinding.appOutput == observedCompile.appOutput, 'current matching source/selection/output cohort differs')
+def compiledKotlin = readPinnedJson(compilerAudits.kotlin)
+def compiledArguments = readPinnedJson(compilerAudits.argumentsAfter)
+def compiledJava = readPinnedJson(compilerAudits.javaInputs)
+def compiledJavaAfter = readPinnedJson(compilerAudits.javaAfter)
+def compiledProfile = readPinnedJson(compilerAudits.testProfile)
+requireFocused(compiledKotlin.sourcePins == packageBinding.sourcePins && compiledJava == compiledJavaAfter &&
+    compiledKotlin.arguments.allContributorCli == compiledArguments.allContributorCli &&
+    compiledProfile.debug == true && compiledProfile.readerTiming == true,
+    'successful Kotlin/Java/profile audit joins differ')
+def kotlinPaths = pins.kotlinSources*.path.sort()
+def javaPacketPaths = pins.javaSources*.path.sort()
+def generated = execution.generatedTestBuildConfig
+def javaPaths = (javaPacketPaths + [generated.path]).sort()
+def newAppOutput = packageBinding.appOutput as String
+requireFocused(generated.bytes == 774 && generated.sha256 == '664d7d451bb117c032a4c7c0758db182e7cb52ff75e93ce7c8737ab654afbc6d' &&
+    generated.path == newAppOutput + '/generated/source/buildConfig/androidTest/debug/app/smallthingz/alldoc/test/BuildConfig.java' &&
+    compiledProfile.file == generated, 'exact successful generated TEST profile differs')
+def forbiddenAppOutputRoots = [
+    '/dev/shm/alldoc-control8a-build-c64cc5a/primary-0fe-current-app-output-20261204-01',
+    '/dev/shm/alldoc-control8a-build-c64cc5a/primary-r7-9aac9002-app-output-20261204'
+]
+def emit = { String name, value ->
+    Files.writeString(new File(phase, name).toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(value)) + '\n',
+        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+}
+def physical = { String path -> new File(path).canonicalPath }
+def verifyRoot = { row ->
+    requireFocused(row instanceof Map && row.path instanceof String, 'output root binding missing')
+    def root = new File(row.path as String)
+    requireFocused(root.canonicalPath == root.absolutePath, 'output root must be physical')
+    if (row.kind == 'jar') {
+        verifyRow(row)
+    } else {
+        requireFocused(row.kind == 'directory' && root.isDirectory() && row.files instanceof List && row.files,
+            'directory root inventory missing')
+        def names = row.files*.relativePath
+        requireFocused(names.size() == names.toSet().size() && names.every {
+            it instanceof String && !it.startsWith('/') && !it.tokenize('/').contains('..')
+        }, 'invalid directory output inventory')
+        def actual = []
+        root.eachFileRecurse { file ->
+            requireFocused(!Files.isSymbolicLink(file.toPath()), 'output tree contains a symlink')
+            if (file.isFile()) actual.add(root.toPath().relativize(file.toPath()).toString().replace('\\', '/'))
+        }
+        requireFocused(actual.sort() == names.sort(), 'directory output names differ')
+        row.files.each { child -> verifyRow([path: new File(root, child.relativePath as String).absolutePath,
+            bytes: child.bytes, sha256: child.sha256]) }
+    }
+}
+def entry = { File root, String name ->
+    byte[] bytes = null
+    if (root.isDirectory()) {
+        def file = new File(root, name)
+        if (file.isFile()) {
+            requireFocused(file.canonicalPath == file.absolutePath, 'symbol entry is a symlink')
+            bytes = Files.readAllBytes(file.toPath())
+        }
+    } else if (root.isFile()) {
+        new ZipFile(root).withCloseable { zip ->
+            def matches = zip.entries().toList().findAll { it.name == name }
+            requireFocused(matches.size() <= 1, 'duplicate archive symbol entry: ' + name)
+            if (matches) bytes = zip.getInputStream(matches[0]).withCloseable { it.readAllBytes() }
+        }
+    }
+    bytes == null ? null : [relativePath: name, bytes: bytes.length, sha256: sha256(bytes)]
+}
+def fileSha = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        int count
+        while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+    }
+    digest.digest().encodeHex().toString()
+}
+def fileRow = { File file ->
+    def row = [path: file.absolutePath, physicalPath: file.canonicalPath,
+               exists: file.exists(), directory: file.isDirectory()]
+    if (file.isFile()) row += [bytes: file.length(), sha256: fileSha(file)]
+    if (file.isDirectory()) {
+        def children = []
+        file.eachFileRecurse(groovy.io.FileType.FILES) { child -> children.add(child) }
+        row.files = children.sort { it.absolutePath }.collect { child ->
+            [relativePath: file.toPath().relativize(child.toPath()).toString(),
+             bytes: child.length(), sha256: fileSha(child)]
+        }
+    }
+    row
+}
+def kotlinTask
+def javaTask
+def buildConfigTask
+def baselineFiles
+def baselineProvider
+def legacyFriendSourceSets
+def expectedFriends
+def uiFriendFile
+def uiFriendLiteral
+def appClassData
+def newAppProofPin
+def packagingContextBefore
+
+def requireCurrentClassQualification = {
+    requireFocused(sha256(Files.readAllBytes(bindingFile.toPath())) == bindingSha256, 'packaging binding changed')
+    // The parent performs fresh full APP/UI/TEST byte qualification before AND after Gradle.
+    // These pinned successful receipts are context inputs, not a fabricated current-byte PASS marker.
+    [classBinding.compileResult,classBinding.compileTerminal,classBinding.compileGuards,classBinding.compileRelease].each { verifyRow(it) }
+}
+def loadNewAppClassData = {
+    requireCurrentClassQualification()
+    def data = readPinnedJson(compileResult.provisionalAppClassData)
+    requireFocused(data.kind == 'IN_GRAPH_APP_CLASSDATA' && data.status == 'PROVISIONAL_PRODUCER_OUTPUT_NOT_COMMAND_TERMINAL' &&
+        data.gradleCommandPassed == null && data.test == null && data.apk == null && data.runtime == null &&
+        data.actualAppCompileJar == target.compileJar && data.actualAppCompileJar == compileResult.appCompileJar &&
+        data.appOutput == newAppOutput, 'successful matching command does not relabel original APP producer proof')
+    [data.actualAppCompileJar, data.actualAppOwnR, data.actualAppRuntimeR].each { row ->
+        requireFocused(row.path.startsWith(newAppOutput + '/'), 'APP artifact outside fresh output root')
+        verifyRow(row)
+    }
+    requireFocused(data.appDestination instanceof String && data.appJavaDestination instanceof String &&
+        data.appDestination.startsWith(newAppOutput + '/') && data.appJavaDestination.startsWith(newAppOutput + '/') &&
+        data.appFiles instanceof Map && data.appFiles && data.appJavaFiles instanceof Map && data.appJavaFiles,
+        'fresh APP Kotlin/Java inventories missing')
+    [[path:data.appDestination,files:data.appFiles],[path:data.appJavaDestination,files:data.appJavaFiles]].each { output ->
+        verifyRoot([path:output.path,kind:'directory',files:output.files.collect { name, item ->
+            [relativePath:name,bytes:item.bytes,sha256:item.sha256] }.sort { it.relativePath }])
+    }
+    requireFocused(data.appJavaOutputs.physicalPath == data.appJavaDestination &&
+        data.appJavaOutputs.files.collectEntries { [(it.relativePath): [bytes:it.bytes,sha256:it.sha256]] } == data.appJavaFiles &&
+        data.compilerEvidence instanceof Map && data.compilerEvidence.keySet() ==
+            ['kotlinInputs','kotlinOutputs','javaInputs','javaOutputs','jarAudit','producerActions'].toSet(),
+        'fresh APP Java/ordinary producer evidence differs')
+    data.compilerEvidence.values().each { verifyRow(it) }
+    def module = data.appModuleMetadata
+    requireFocused(module.name ==~ /META-INF\/[A-Za-z0-9_.-]+\.kotlin_module/ &&
+        data.appFiles[module.name] == [bytes:module.bytes,sha256:module.sha256] &&
+        entry(new File(data.actualAppCompileJar.path as String), module.name as String) ==
+            [relativePath:module.name,bytes:module.bytes,sha256:module.sha256], 'fresh APP module/JAR union differs')
+    def profile = data.diagnosticBuildConfig
+    requireFocused(profile.debug == true && profile.readerTiming == true && profile.property == 'alldocReaderTiming' &&
+        profile.propertyValue == 'true' && profile.variant == 'debug' && profile.file.path.startsWith(newAppOutput + '/'),
+        'fresh APP diagnostic BuildConfig profile differs')
+    verifyRow(profile.file)
+    appClassData = data
+    newAppProofPin = compileResult.provisionalAppClassData
+    data
+}
+def fullArguments = { task ->
+    def loader = task.class.classLoader
+    def argumentType = loader.loadClass('org.jetbrains.kotlin.gradle.plugin.KotlinCompilerArgumentsProducer$ArgumentType')
+    def factory = loader.loadClass('org.jetbrains.kotlin.gradle.plugin.KotlinCompilerArgumentsProducerKt')
+    def contextType = loader.loadClass('org.jetbrains.kotlin.gradle.plugin.KotlinCompilerArgumentsProducer$CreateCompilerArgumentsContext')
+    def context = factory.getMethod('CreateCompilerArgumentsContext', Set.class, Boolean.TYPE)
+        .invoke(null, EnumSet.allOf(argumentType), false)
+    def bean = task.class.getMethod('createCompilerArguments', contextType).invoke(task, context)
+    def common = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments')
+    def cli = loader.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils')
+        .getMethod('convertArgumentsToStringList', common).invoke(null, bean).toList()
+    def parsed = bean.class.getConstructor().newInstance()
+    loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.ParseCommandLineArgumentsKt')
+        .getMethod('parseCommandLineArguments', List.class, common, Boolean.TYPE)
+        .invoke(null, cli, parsed, false)
+    [cli: cli, parsed: parsed]
+}
+def auditArguments = { task, String moment ->
+    verifyRow(bindings.kgp.pluginJar)
+    verifyRow(bindings.kgp.apiJar)
+    // The getter is Property<KotlinToolingVersion>, not Property<String>. Keep the exact original constraint.
+    def identity = [moment:moment, task:task.path, taskType:task.class.name,
+        pluginIdentity:bindings.kgp, expectedCompilerVersionConstraint:bindings.kgp.version]
+    def typeVerified = false
+    String canonical = null
+    try {
+        def provider = task.'getKotlinCompilerVersion$kotlin_gradle_plugin_common'()
+        identity.providerType = provider.class.name
+        def version = provider.get()
+        identity.valueType = version == null ? null : version.class.name
+        typeVerified = version != null && identity.valueType == 'org.jetbrains.kotlin.tooling.core.KotlinToolingVersion' &&
+            task.class.classLoader.loadClass(identity.valueType).isInstance(version)
+        if (typeVerified) canonical = version.toString()
+        identity.canonicalVersion = canonical
+    } catch (Exception error) {
+        identity.versionObservationError = [type:error.class.name,message:error.message]
+    }
+    // Optional diagnostics are not version/distribution qualification gates.
+    try {
+        identity.defaultCompilerClasspath = task.'getDefaultCompilerClasspath$kotlin_gradle_plugin_common'().files.toList().collect { file ->
+            byte[] data = Files.readAllBytes(file.toPath())
+            [path:file.canonicalPath,bytes:data.length,sha256:sha256(data)]
+        }
+        identity.classpathScope = 'OPTIONAL_DEFAULT_COLLECTION_DIAGNOSTIC_NOT_DISTRIBUTION_QUALIFICATION'
+    } catch (Exception error) {
+        identity.classpathDiagnosticError = [type:error.class.name,message:error.message]
+    }
+    emit('COMPILER-IDENTITY-' + moment + '.json', identity)
+    requireFocused(typeVerified && canonical == bindings.kgp.version, 'Kotlin compiler version differs')
+    verifyRow(target.compileJar)
+    requireFocused(target.normalFriends instanceof List && target.normalFriends, 'ordinary APP friend pins missing')
+    target.normalFriends.each { verifyRoot(it) }
+    verifyRoot(ui.classpathRoot)
+    verifyRow(ui.producerOutputs)
+    verifyRow(ui.sourceEvidence)
+    def produced = new JsonSlurper().parse(new File(ui.producerOutputs.path as String))
+    requireFocused(produced.kind == 'FRESH_SUCCESSFUL_CLASSDATA', 'fresh successful class data required')
+    def data = produced
+    def readData = { row ->
+        verifyRow(row)
+        new JsonSlurper().parse(new File(row.path as String))
+    }
+    def root = readData(data.rootResult)
+    def provenance = readData(data.classProvenance)
+    def bytes = readData(data.outputByteProof)
+    def qualified = readData(data.qualifiedOutputProof)
+    def release = readData(data.release)
+    def terminal = readData(data.actualTerminal)
+    requireFocused(root.exitCode == 0 && root.gradleExitCode == 0 && release.released == true &&
+        release.result == data.rootResult && root.actualProvenance == data.classProvenance &&
+        root.outputProof == data.qualifiedOutputProof && terminal.exitCode == 0 &&
+        root.terminal == data.actualTerminal && provenance.qualifiedOutputProof == data.qualifiedOutputProof &&
+        qualified.receipt == data.outputByteProof && provenance.actualUiSourceReceipt == ui.sourceEvidence &&
+        provenance.uiTree == '0fe35364d787cd7c2fff03fed11d73f0821031b7',
+        'retained UI compiler/provenance/terminal/release/byte-proof joins differ')
+    // The retained descriptor qualifies only UI artifacts. Fresh APP/R/QA authority is the in-graph proof below.
+    requireFocused(ui.classpathRoot.kind == 'jar' && ui.classpathRoot.path == bytes.actualUiCompileJar.path &&
+        ui.classpathRoot.bytes == bytes.actualUiCompileJar.bytes && ui.classpathRoot.sha256 == bytes.actualUiCompileJar.sha256 &&
+        bytes.actualUiModuleMetadata == provenance.actualUiModuleMetadata &&
+        bytes.actualUiCompileJar == provenance.actualUiCompileJar && bytes.actualUiOwnR != null &&
+        bytes.uiDestination != null && bytes.uiFiles != null, 'retained UI-only output carrier differs')
+    verifyRow(bytes.actualUiOwnR)
+    loadNewAppClassData()
+    requireFocused(target.compileJar == appClassData.actualAppCompileJar, 'fresh APP compile jar differs')
+    def raw = readData(data.compilerEvidence.uiOutputs)
+    requireFocused(raw.physicalPath == bytes.uiDestination &&
+        raw.files.collectEntries { [(it.relativePath): [bytes:it.bytes,sha256:it.sha256]] } == bytes.uiFiles &&
+        bytes.actualUiModuleMetadata.bytes == ui.moduleMetadata.bytes &&
+        bytes.actualUiModuleMetadata.sha256 == ui.moduleMetadata.sha256,
+        'fresh UI class/module inventory differs')
+    produced = [destination:raw]
+    requireFocused(produced.destination?.files instanceof List, 'actual R7 output inventory missing')
+    def symbolName = 'smallthingz/ui/components/NativeMaterialButtonView.class'
+    requireFocused(ui.buttonClass?.relativePath == symbolName &&
+        ui.moduleMetadata?.relativePath ==~ /META-INF\/[A-Za-z0-9_.-]+\.kotlin_module/,
+        'actual button/module entry bindings missing')
+    [ui.buttonClass, ui.moduleMetadata].each { expected ->
+        def producerRows = produced.destination.files.findAll { it.relativePath == expected.relativePath }
+        requireFocused(producerRows.size() == 1 && producerRows[0].bytes == expected.bytes &&
+            producerRows[0].sha256 == expected.sha256, 'R7 producer class/module pin differs')
+        requireFocused(entry(new File(ui.classpathRoot.path as String), expected.relativePath as String) == expected,
+            'classpath root class/module differs from R7 producer')
+    }
+    def libraryFiles = task.libraries.toList()
+    def libraries = libraryFiles.collect { [path: it.absolutePath, physical: it.canonicalPath, exists: it.exists()] }
+    def existing = libraryFiles.findAll { it.exists() }
+    def libraryRoots = existing.collect { it.canonicalPath }
+    requireFocused(libraryRoots.size() == libraryRoots.toSet().size(), 'duplicate physical library root')
+    requireFocused(libraryFiles.every { file -> forbiddenAppOutputRoots.every { old ->
+        !(file.absolutePath == old || file.absolutePath.startsWith(old + '/') ||
+          file.canonicalPath == old || file.canonicalPath.startsWith(old + '/'))
+    } }, 'old APP output root remains in TEST compiler libraries')
+    def carriers = existing.collect { file ->
+        [root: file.canonicalPath, button: entry(file, symbolName), module: entry(file, ui.moduleMetadata.relativePath as String)]
+    }.findAll { it.button != null || it.module != null }
+    requireFocused(carriers.size() == 1 && carriers[0].root == ui.classpathRoot.path &&
+        carriers[0].button == ui.buttonClass && carriers[0].module == ui.moduleMetadata,
+        'UI class/module roots are duplicated, shadowed or split')
+    def uiLibraries = existing.findAll { it.canonicalPath == ui.classpathRoot.path }
+    requireFocused(uiLibraries.size() == 1 && uiFriendFile != null &&
+        uiLibraries[0].absolutePath == uiFriendLiteral && uiFriendFile.absolutePath == uiFriendLiteral,
+        'UI friend must retain the exact existing library File spelling selected after dependencies')
+    requireFocused(libraryRoots.count(physical(target.compileJar.path as String)) == 1,
+        'ordinary APP compile jar missing or duplicated')
+    def currentFiles = task.friendPaths.files.collect { it.canonicalPath }.sort()
+    def provider = task.friendPaths.elements.get().collect { it.asFile.canonicalPath }.sort()
+    requireFocused(currentFiles == expectedFriends && provider == expectedFriends,
+        'friend collection/provider differs from baseline APP union UI')
+    requireFocused(task.'getFriendSourceSets$kotlin_gradle_plugin_common'().get() == legacyFriendSourceSets,
+        'legacy friendSourceSets changed')
+    def freeArgs = task.compilerOptions.freeCompilerArgs.get()
+    def executionArgs = task.'getExecutionTimeFreeCompilerArgs$kotlin_gradle_plugin_common'()
+    def extraArgs = freeArgs + (executionArgs ?: [])
+    requireFocused(!extraArgs.any { it.startsWith('@') || it.startsWith('-Xfriend-paths') ||
+        it == '-cp' || it.startsWith('-cp=') || it.startsWith('-classpath') || it.startsWith('--class-path') },
+        'free arguments override classpath/friends or load an argument file')
+    def result = fullArguments(task)
+    def cli = result.cli
+    requireFocused(!cli.any { it.startsWith('@') }, 'argument-file indirection in final compiler argv')
+    def friendFlags = cli.findAll { it == '-Xfriend-paths' || it.startsWith('-Xfriend-paths=') }
+    requireFocused(friendFlags.size() == 1 && friendFlags[0].startsWith('-Xfriend-paths='),
+        'missing, repeated or unsupported final friend option')
+    def literalFriends = friendFlags[0].substring('-Xfriend-paths='.length()).split(',', -1).toList()
+    requireFocused(literalFriends.every { it } && literalFriends.size() == literalFriends.toSet().size() &&
+        literalFriends.collect { physical(it) }.sort() == expectedFriends,
+        'literal final friend option differs from exact union')
+    def parsedFriends = result.parsed.friendPaths?.toList()
+    requireFocused(parsedFriends != null && parsedFriends.size() == expectedFriends.size() &&
+        parsedFriends.collect { physical(it) }.sort() == expectedFriends, 'parsed final friends differ')
+    def classpathFlags = cli.findAll { it == '-classpath' || it == '-cp' || it.startsWith('-classpath=') || it.startsWith('-cp=') }
+    requireFocused(classpathFlags.size() == 1, 'missing or duplicate final classpath option')
+    def parsedLibraries = result.parsed.classpath?.split(java.util.regex.Pattern.quote(File.pathSeparator), -1)?.toList()
+    requireFocused(parsedLibraries != null && parsedLibraries.every { it } &&
+        parsedLibraries.collect { physical(it) } == libraryRoots, 'parsed compiler classpath order differs from task libraries')
+    def spelling = [selectedLibraryPath:uiFriendLiteral, physicalRoot:ui.classpathRoot.path,
+        classpathOccurrences:parsedLibraries.count(uiFriendLiteral),
+        literalFriendOccurrences:literalFriends.count(uiFriendLiteral),
+        parsedFriendOccurrences:parsedFriends.count(uiFriendLiteral),
+        artifact:ui.classpathRoot,button:ui.buttonClass,module:ui.moduleMetadata]
+    emit('UI-FRIEND-SPELLING-' + moment + '.json', spelling)
+    requireFocused(spelling.classpathOccurrences == 1 && spelling.literalFriendOccurrences == 1 &&
+        spelling.parsedFriendOccurrences == 1,
+        'UI friend literal spelling must equal the exact existing compiler classpath entry once')
+    [allContributorCli: cli, uiFriendSpelling:spelling, ordinaryFriendFiles: baselineFiles, ordinaryFriendProvider: baselineProvider,
+        legacyFriendSourceSets: legacyFriendSourceSets, expectedFriends: expectedFriends,
+        friendCollection: currentFiles, resolvedFriendProvider: provider, literalFriends: literalFriends,
+        parsedFriends: parsedFriends, orderedTaskLibraries: libraries, parsedCompilerClasspath: parsedLibraries,
+        uiCarriers: carriers, uiProducerOutputs: ui.producerOutputs, appProducerProof:newAppProofPin, appCompilerEvidence:appClassData.compilerEvidence, freeCompilerArgs: freeArgs,
+        executionTimeFreeCompilerArgs: executionArgs, argumentTypes: ['Primitive', 'PluginClasspath', 'DependencyClasspath', 'Sources']]
+}
+def auditSources = { boolean requireGeneratedSource ->
+    requireFocused(sha256(Files.readAllBytes(bindingFile.toPath())) == bindingSha256, 'bindings changed')
+    verifyRow(bindings.sourcePins)
+    (pins.kotlinSources + pins.javaSources + [pins.manifest, pins.serviceRegistration]).each { verifyRow(it) }
+    [[source: pins.manifest, staged: execution.stagedManifest],
+     [source: pins.serviceRegistration, staged: execution.stagedServiceRegistration]].each { pair ->
+        verifyRow(pair.staged)
+        requireFocused(pair.source.bytes == pair.staged.bytes && pair.source.sha256 == pair.staged.sha256,
+            'staged manifest/service differs')
+    }
+    def actualKotlin = kotlinTask.sources.files.collect { it.absolutePath }.sort()
+    def actualKotlinJava = kotlinTask.javaSources.files.collect { it.absolutePath }.sort()
+    def actualJavac = javaTask.source.files.collect { it.absolutePath }.sort()
+    requireFocused(actualKotlin == kotlinPaths, 'Kotlin sources outside exact source-pinned closure')
+    [actualKotlinJava, actualJavac].each { paths ->
+        requireFocused(paths.toSet().containsAll(javaPacketPaths) && javaPaths.containsAll(paths) &&
+            paths.size() == paths.toSet().size(), 'Java sources outside closure plus generated TEST BuildConfig')
+        if (requireGeneratedSource) requireFocused(paths == javaPaths, 'generated TEST BuildConfig missing')
+    }
+    if (requireGeneratedSource) verifyRow(generated)
+    [scope: pins.scope, sourcePins: bindings.sourcePins, sourceContextOnly: true, generatedSourceRequired: requireGeneratedSource,
+        kotlinSources: actualKotlin, kotlinJavaSources: actualKotlinJava, javacSources: actualJavac,
+        generatedTestBuildConfig: generated, expectedOwnedTestAnnotations: pins.expectedOwnedTestAnnotations, selectedTestCount:pins.selectedCount, selectedAppCount:pins.selectedAppCount, selectedUiCount:pins.selectedUiCount,
+        expectedOwnedTestAnnotationsByClass: pins.expectedOwnedTestAnnotationsByClass]
+}
+def auditJava = { executing ->
+    def sourceRows = executing.source.files.sort { it.absolutePath }.collect { fileRow(it) }
+    requireFocused(sourceRows*.path == javaPaths && sourceRows.every { it.exists && !it.directory },
+        'Java inputs must be packet3 plus actual generated TEST BuildConfig')
+    def report = [task: executing.path, taskType: executing.class.name,
+        scope: 'NORMAL_JAVAC_TASK_CONFIGURATION_NOT_OS_ARGV', sources: sourceRows,
+        orderedClasspath: executing.classpath.toList().collect { fileRow(it) },
+        bootstrapClasspath: executing.options.bootstrapClasspath?.toList()?.collect { fileRow(it) },
+        compilerArgs: new ArrayList(executing.options.compilerArgs),
+        sourceCompatibility: executing.sourceCompatibility, targetCompatibility: executing.targetCompatibility,
+        destination: executing.destinationDirectory.get().asFile.canonicalPath]
+    requireFocused(report.orderedClasspath.every { it.exists } &&
+        (report.bootstrapClasspath == null || report.bootstrapClasspath.every { it.exists }),
+        'Java compiler classpath entry missing')
+    requireFocused(report.destination.startsWith(newAppOutput + '/') &&
+        report.orderedClasspath.every { row -> forbiddenAppOutputRoots.every { old ->
+            !(row.path == old || row.path.startsWith(old + '/') ||
+              row.physicalPath == old || row.physicalPath.startsWith(old + '/'))
+        } }, 'old APP output root remains in TEST Java compiler context')
+    report
+}
+def compareArguments = { current ->
+    def keys = ['allContributorCli','uiFriendSpelling','ordinaryFriendFiles','ordinaryFriendProvider',
+        'legacyFriendSourceSets','expectedFriends','friendCollection','resolvedFriendProvider','literalFriends',
+        'parsedFriends','parsedCompilerClasspath','uiCarriers','freeCompilerArgs','executionTimeFreeCompilerArgs','argumentTypes']
+    requireFocused(keys.every { current[it] == compiledArguments[it] }, 'configured Kotlin arguments/friends differ from actual successful compiler audit')
+    requireFocused(current.orderedTaskLibraries.collect { [path:it.path,physical:it.physical] } ==
+        compiledArguments.orderedTaskLibraries.collect { [path:it.path,physical:it.physical] },
+        'configured Kotlin library paths/order differ from successful compiler audit')
+}
+def snapshotContext = { String moment ->
+    requireFocused(!kotlinTask.enabled && !javaTask.enabled, 'parent must disable only already-qualified TEST class producers')
+    requireCurrentClassQualification()
+    def sources = auditSources(true)
+    requireFocused(sources.kotlinSources == compiledKotlin.kotlinSources && sources.kotlinJavaSources == compiledKotlin.kotlinJavaSources &&
+        sources.javacSources == compiledKotlin.javacSources && sources.generatedTestBuildConfig == compiledKotlin.generatedTestBuildConfig,
+        'configured TEST sources differ from successful compilation')
+    def arguments = auditArguments(kotlinTask, 'PACKAGING-CONTEXT-' + moment)
+    compareArguments(arguments)
+    def java = auditJava(javaTask)
+    requireFocused(java == compiledJava, 'configured normal Java task differs from successful compiler audit')
+    [scope:'TEST_PACKAGING_TASK_CONTEXT_NOT_COMPILER_EXECUTION',moment:moment,compilerExecuted:false,compilerInvocation:false,matchesSuccessfulCompilerContext:true,
+        sourcePins:packageBinding.sourcePins,compileResult:classBinding.compileResult,
+        observedCompilerBinding:observedCompilePin,parentClassByteQualificationRequired:true,
+        sources:sources,arguments:arguments,javaTaskConfiguration:java]
+}
+
+gradle.projectsEvaluated {
+    requireFocused(gradle.parent == null && gradle.rootProject.projectDir.canonicalPath == execution.checkout &&
+        gradle.rootProject.projectDir.absolutePath == execution.checkout && phase.isDirectory() &&
+        phase.canonicalPath == phase.absolutePath, 'exact packaging checkout/phase required')
+    def app = gradle.rootProject.project(':app')
+    bindings.projectProperties.each { key, value ->
+        requireFocused(app.findProperty(key)?.toString() == value?.toString(), 'successful compiler project property differs: ' + key)
+    }
+    kotlinTask = app.tasks.named('compileDebugAndroidTestKotlin').get()
+    javaTask = app.tasks.named('compileDebugAndroidTestJavaWithJavac').get()
+    buildConfigTask = app.tasks.named('generateDebugAndroidTestBuildConfig').get()
+    kotlinTask.setSource(app.files(kotlinPaths + javaPaths))
+    javaTask.setSource(app.files(javaPaths))
+    kotlinTask.dependsOn(buildConfigTask)
+    javaTask.dependsOn(buildConfigTask)
+    def originalDependencies = new ArrayList(kotlinTask.dependsOn)
+    def producerFiles = kotlinTask.inputs.files // Lazy complete Buildable; never eager TaskDependency resolution.
+    def preparation = app.tasks.register('qualifyMatchingPackagingCompilerContext') {
+        dependsOn(originalDependencies)
+        dependsOn(producerFiles)
+        dependsOn(buildConfigTask)
+        doLast {
+            requireFocused([kotlinTask,javaTask].every { !gradle.taskGraph.hasTask(it) || !it.enabled },
+                'Only present TEST producers may be qualified-disabled')
+            loadNewAppClassData()
+            baselineFiles = kotlinTask.friendPaths.files.collect { it.canonicalPath }.sort()
+            baselineProvider = kotlinTask.friendPaths.elements.get().collect { it.asFile.canonicalPath }.sort()
+            legacyFriendSourceSets = new ArrayList(kotlinTask.'getFriendSourceSets$kotlin_gradle_plugin_common'().get())
+            requireFocused(baselineFiles == compiledArguments.ordinaryFriendFiles && baselineProvider == compiledArguments.ordinaryFriendProvider &&
+                baselineFiles && baselineFiles.size() == baselineFiles.toSet().size() &&
+                legacyFriendSourceSets == compiledArguments.legacyFriendSourceSets,
+                'actual default APP friend/provider context differs from successful compiler observation')
+            requireFocused(target.normalFriends*.path.sort() == baselineFiles, 'observed normal APP friend roots differ')
+            target.normalFriends.each { verifyRoot(it) }
+            verifyRow(generated)
+            def generatedText = new File(generated.path as String).getText('UTF-8')
+            requireFocused((generatedText =~ /public static final boolean DEBUG\s*=\s*(?:true|Boolean\.parseBoolean\("true"\));/).find() &&
+                (generatedText =~ /public static final boolean READER_TIMING\s*=\s*true;/).find() &&
+                bindings.projectProperties.alldocReaderTiming == 'true', 'successful diagnostic TEST source profile changed')
+            requireFocused(ui.classpathRoot?.path instanceof String && !baselineFiles.contains(ui.classpathRoot.path),
+                'UI must remain a distinct added friend root')
+            verifyRoot(ui.classpathRoot)
+            def uiLibraries = kotlinTask.libraries.toList().findAll { it.exists() && it.canonicalPath == ui.classpathRoot.path }
+            requireFocused(uiLibraries.size() == 1, 'exact existing raw UI libraries File required')
+            uiFriendFile = uiLibraries[0]
+            uiFriendLiteral = uiFriendFile.absolutePath
+            [ui.buttonClass,ui.moduleMetadata].each { expected ->
+                requireFocused(entry(uiFriendFile, expected.relativePath as String) == expected, 'raw UI carrier class/module bytes differ')
+            }
+            expectedFriends = (baselineFiles + [ui.classpathRoot.path]).sort()
+            kotlinTask.friendPaths.from(uiFriendFile)
+            kotlinTask.friendPaths.disallowChanges()
+            kotlinTask.compilerOptions.freeCompilerArgs.finalizeValue()
+            kotlinTask.libraries.disallowChanges()
+            packagingContextBefore = snapshotContext('BEFORE')
+            emit('PACKAGING-COMPILER-CONTEXT.json', packagingContextBefore)
+        }
+    }
+    kotlinTask.dependsOn(preparation)
+    // Same finite parent predicate. Do not capture package*Resources compile prerequisites.
+    app.tasks.configureEach { consumer ->
+        def nativeDex = (consumer.name =~ /(?i)(jni|nativeLibs|debugSymbols|dex|desugar|globalSynthetics)/).find()
+        if (consumer.path in [':app:packageDebug',':app:packageDebugAndroidTest'] || nativeDex) {
+            consumer.dependsOn(preparation)
+        }
+    }
+    requireFocused(packageBinding.execution.stage in ['APP','TEST'], 'Explicit singleton packaging stage required')
+    app.tasks.named(packageBinding.execution.stage == 'APP' ? 'assembleDebug' : 'assembleDebugAndroidTest').configure { task ->
+        task.doLast {
+            requireFocused(packagingContextBefore != null, 'packaging context preparation did not complete')
+            def after = snapshotContext('AFTER')
+            requireFocused(after.sources == packagingContextBefore.sources && after.arguments == packagingContextBefore.arguments &&
+                after.javaTaskConfiguration == packagingContextBefore.javaTaskConfiguration,
+                'TEST packaging task context changed after normal packaging')
+            emit('PACKAGING-COMPILER-CONTEXT-AFTER.json', after)
+        }
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    requireFocused(packageBinding.execution.stage in ['APP','TEST'] &&
+        gradle.startParameter.taskNames == [packageBinding.execution.stage == 'APP' ? ':app:assembleDebug' : ':app:assembleDebugAndroidTest'] &&
+        !gradle.startParameter.excludedTaskNames && !gradle.startParameter.dryRun, 'one exact ordinary stage task only')
+    // Parent whenReady callbacks may disable producers after this callback. Check disablement in context doLast,
+    // before any admitted packaging consumer; graph validation here must not depend on callback registration order.
+    requireFocused(graph.hasTask(buildConfigTask), 'original TEST BuildConfig preparation must remain present')
+    def prep = graph.allTasks.find { it.path == ':app:qualifyMatchingPackagingCompilerContext' }
+    def order = graph.allTasks*.path
+    [kotlinTask, javaTask].each { task ->
+        requireFocused(task.taskDependencies.getDependencies(task).contains(buildConfigTask) &&
+            (!graph.hasTask(task) || order.indexOf(buildConfigTask.path) < order.indexOf(task.path)),
+            'BuildConfig dependency retained; order checked for every present producer')
+    }
+    requireFocused(prep != null && (!graph.hasTask(kotlinTask) || order.indexOf(prep.path) < order.indexOf(kotlinTask.path)), 'context preparation must precede disabled Kotlin task')
+    def originalGraphDependencies = (graph.hasTask(kotlinTask) ? graph.getDependencies(kotlinTask) :
+        kotlinTask.taskDependencies.getDependencies(kotlinTask)).findAll { it != prep }
+    def preparationDependencies = graph.getDependencies(prep)
+    requireFocused(!preparationDependencies.contains(prep) && !preparationDependencies.contains(kotlinTask) &&
+        preparationDependencies.containsAll(originalGraphDependencies), 'all original implicit/explicit producers must remain before context preparation')
+    def consumers = graph.allTasks.findAll { task ->
+        task.project.path == ':app' && (task.path in [':app:packageDebug',':app:packageDebugAndroidTest'] ||
+            (task.name =~ /(?i)(jni|nativeLibs|debugSymbols|dex|desugar|globalSynthetics)/).find())
+    }
+    def ancestors = [] as Set
+    def visitDependencies
+    visitDependencies = { task -> graph.getDependencies(task).each { dependency ->
+        if (ancestors.add(dependency)) visitDependencies(dependency)
+    } }
+    visitDependencies(prep)
+    requireFocused(!ancestors.contains(prep) && consumers.every { !ancestors.contains(it) &&
+        graph.getDependencies(it).contains(prep) && order.indexOf(prep.path) < order.indexOf(it.path) },
+        'context must precede native/DEX/APK consumers without a producer/resource cycle')
+    emit('TEST-PACKAGING-CONTEXT-GRAPH.json', [scope:'PACKAGING_CONTEXT_NOT_COMPILER_EXECUTION',
+        compilerExecuted:false,sourcePins:packageBinding.sourcePins,preparation:prep.path,
+        originalProducerDependencies:originalGraphDependencies*.path,qualifiedDisabledTestProducers:[kotlinTask,javaTask].findAll { graph.hasTask(it) }*.path,contextConsumerTasks:consumers*.path])
+}

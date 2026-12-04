@@ -1,0 +1,161 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import org.gradle.api.tasks.AbstractExecTask
+import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.JavaExec
+
+def need = { boolean ok, String why -> if (!ok) throw new GradleException('Matching packaging refusal: ' + why) }
+def sha = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] bytes = new byte[65536]; int count
+        while ((count = stream.read(bytes)) != -1) digest.update(bytes, 0, count)
+    }
+    digest.digest().encodeHex().toString()
+}
+def bindingPath = System.getenv('ALLDOC_PDF_R4_PACKAGE_BINDINGS')
+need(bindingPath != null, 'UNBOUND packaging source')
+def bindingFile = new File(bindingPath)
+need(bindingFile.isFile() && bindingFile.canonicalPath == bindingFile.absolutePath &&
+    sha(bindingFile) == System.getenv('ALLDOC_PDF_R4_PACKAGE_BINDINGS_SHA256'), 'Exact physical binding required')
+def b = new JsonSlurper().parse(bindingFile)
+def verify = { row ->
+    need(row instanceof Map && row.path instanceof String, 'Missing exact file pin')
+    def file = new File(row.path as String)
+    need(file.isFile() && file.canonicalPath == file.absolutePath && file.length() == row.bytes && sha(file) == row.sha256,
+        'Source/output bytes differ: ' + row.path)
+}
+verify(b.execution.ordinaryRunner); verify(b.execution.graphContract)
+def contract = new JsonSlurper().parse(new File(b.execution.graphContract.path as String))
+need(b.execution.stage in ['APP','TEST'] && contract.stage == b.execution.stage, 'Exact stage graph contract required')
+def stageTask = b.execution.stage == 'APP' ? ':app:assembleDebug' : ':app:assembleDebugAndroidTest'
+def stagePackage = b.execution.stage == 'APP' ? ':app:packageDebug' : ':app:packageDebugAndroidTest'
+def otherPackage = b.execution.stage == 'APP' ? ':app:packageDebugAndroidTest' : ':app:packageDebug'
+def emit = { String name, value -> Files.writeString(new File(b.execution.phase as String,name).toPath(),JsonOutput.prettyPrint(JsonOutput.toJson(value))+'\n',StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE) }
+verify(contract.existingSourceVerification)
+def sourceCheck = new JsonSlurper().parse(new File(contract.existingSourceVerification.path as String))
+def checkExistingSource = {
+    [sourceCheck.script, sourceCheck.buildScript, sourceCheck.manifest, sourceCheck.patch,
+     sourceCheck.manifestReceipt].each { verify(it) }
+    (sourceCheck.sourceInputs + sourceCheck.generatedFiles).each { verify(it) }
+    def root = new File(sourceCheck.generatedOutput as String)
+    need(root.isDirectory() && root.canonicalPath == root.absolutePath, 'existing SVG output root differs')
+    def observed = []
+    root.eachFileRecurse { file ->
+        need(!Files.isSymbolicLink(file.toPath()), 'existing SVG output has alias')
+        if (file.isFile()) observed.add(root.toPath().relativize(file.toPath()).toString().replace('\\', '/'))
+    }
+    def names = sourceCheck.generatedFiles*.relativePath + ['.source-manifest.sha256']
+    need(observed.sort() == names.sort() && sourceCheck.generatedFiles.size() == 17 &&
+        sourceCheck.sourceInputs.size() == 17, 'existing SVG output membership differs')
+    def marker = new File(sourceCheck.manifestReceipt.path as String).getText('US-ASCII')
+    need(marker == sourceCheck.manifest.sha256 + '\n', 'SVG source manifest receipt differs')
+    [source: contract.existingSourceVerification, generatedFiles: sourceCheck.generatedFiles,
+     manifestReceipt: sourceCheck.manifestReceipt, branch: 'PINNED_ORIGINAL_READONLY_EXISTING_OUTPUT_RETURN']
+}
+gradle.beforeProject { project ->
+    if (project.path == ':native-ui') project.layout.buildDirectory.set(new File(b.uiOutput as String))
+}
+gradle.taskGraph.whenReady { graph ->
+    def p = gradle.startParameter
+    def paths = graph.allTasks*.path
+    def forbidden = graph.allTasks.findAll { task ->
+        task.name ==~ /(?i)(?:.*Release.*|test.*|connected.*|device.*|install.*|uninstall.*|.*download.*|publish.*|clean.*|sign.*|validateSigning.*)/ ||
+        task.name ==~ /(?i).*(?:cargo|rustc|rustup|externalNativeBuild|cmake|ndk|buildRenderer|compile.*(?:Cpp|Cxx|Native|Rust)|native.*probe|probe.*native|rustHost|link.*(?:Cpp|Cxx|Rust)).*/ ||
+        task.class.name ==~ /(?i).*(?:Cmake|NdkBuild|ExternalNativeBuild|NativeProbe|CppCompile|CxxCompile|RustCompile).*/
+    }*.path
+    def unknown = graph.allTasks.findAll { task -> contract.allowedTaskTypes[task.path] != task.class.name }*.path
+    def badExecs = graph.allTasks.findAll { it instanceof AbstractExecTask || it instanceof JavaExec }.findAll { task ->
+        def expected = contract.expectedExecs[task.path]
+        expected == null || !(task instanceof Exec) || task.ignoreExitValue || !task.argumentProviders.empty ||
+            task.workingDir.canonicalPath != expected.cwd || task.commandLine != expected.command
+    }*.path
+    def unsigned = [stagePackage].every { path ->
+        def task = graph.allTasks.find { it.path == path }
+        if (task == null) return false
+        def signing = task.class.getMethod('getSigningConfigData$gradle_core').invoke(task)
+        signing.getSigningConfigFileCollection().empty && !signing.getStoreFile().present
+    }
+    def guard = new File(b.execution.phase as String, 'CLASSDATA-REUSE-BEFORE.json')
+    need(guard.isFile(), 'Parent must qualify final matching class data before JVM')
+    def reuse = new JsonSlurper().parse(guard)
+    def context = graph.allTasks.find { it.path == contract.contextTask }
+    def consumers = graph.allTasks.findAll { task -> task.path.startsWith(':app:') &&
+        (task.path in [':app:packageDebug', ':app:packageDebugAndroidTest'] ||
+         task.name ==~ /(?i).*(?:jni|nativeLibs|debugSymbols|dex|desugar|globalSynthetics).*/) }
+    def contextOrder = context != null && consumers.every { task ->
+        graph.getDependencies(task).contains(context) && paths.indexOf(context.path) < paths.indexOf(task.path) }
+    def startRecord = new JsonSlurper().parse(new File(b.execution.phase as String,'START.json'))
+    verify(startRecord.resourceAdmission.admission)
+    def admitted = new JsonSlurper().parse(new File(startRecord.resourceAdmission.admission.path as String))
+    def nativeCopyTasks = [':app:mergeDebugJniLibFolders',':app:mergeDebugNativeLibs',':app:stripDebugDebugSymbols'].findAll { it in paths }
+    def nativeRegrowthFunded = admitted.stage == b.execution.stage &&
+        admitted.nativeRegenerationCopySets == b.resourceRequirements.nativeRegenerationCopySets &&
+        admitted.nativeRegenerationCopySets >= nativeCopyTasks.size()
+    def present = contract.reuseTasks.findAll { it in paths }
+    def absent = contract.reuseTasks.findAll { !(it in paths) }
+    def root = gradle.rootProject
+    def directories = root.projectDir.absolutePath == b.execution.checkout &&
+        root.projectDir.canonicalPath == b.execution.checkout &&
+        root.project(':app').layout.buildDirectory.get().asFile.canonicalPath == b.appOutput &&
+        root.project(':native-ui').layout.buildDirectory.get().asFile.canonicalPath == b.uiOutput &&
+        root.project(':native-ui').projectDir.canonicalPath == b.uiSource
+    def allowed = directories && gradle.parent == null && p.currentDir?.canonicalPath == b.execution.checkout &&
+        p.taskNames == [stageTask] && p.taskNames == contract.requestedTasks &&
+        (stagePackage in paths) && !(otherPackage in paths) && !p.excludedTaskNames && !p.dryRun &&
+        p.offline && !p.buildCacheEnabled && !p.configurationCacheRequested &&
+        p.projectProperties == contract.projectProperties && p.allInitScripts*.absolutePath == contract.initScripts &&
+        paths.containsAll(contract.requiredTasks) && paths.size() == paths.toSet().size() &&
+        !forbidden && !unknown && !badExecs && unsigned && contextOrder && nativeRegrowthFunded &&
+        gradle.ext.has('pdfR4UnsignedDsl') && gradle.ext.pdfR4UnsignedDsl &&
+        System.getenv('ALLDOC_PDF_R4_PACKAGE_APP_OUTPUT') == b.appOutput &&
+        reuse.kind == 'CLOSED_MATCHING_APP_TEST_CLASSES' && reuse.bindingSha256 == sha(bindingFile) &&
+        reuse.compileResult == b.classData.compileResult && reuse.sourcePins == b.sourcePins &&
+        reuse.qualifiedCurrentProtectedBytes == true && b.reuseTasks == contract.reuseTasks
+    def report = [allowed:allowed, requested:p.taskNames, scope:'CURRENT71_SINGLE_STAGE_UNSIGNED_ONLY', stage:b.execution.stage,
+        tasks:graph.allTasks.collect { [path:it.path,type:it.class.name] }, forbidden:forbidden,
+        unknownTasksOrTypes:unknown, unexpectedExecs:badExecs, unsignedInputs:unsigned,
+        contextBeforeNativeDexPackage:contextOrder, presentQualifiedProducers:present, absentQualifiedProducers:absent,
+        nativeCopyTasks:nativeCopyTasks, nativeRegrowthFunded:nativeRegrowthFunded,
+        nativeCompilerDisabled:false, dependencyPruning:false, initScripts:p.allInitScripts*.absolutePath,
+        projectProperties:p.projectProperties]
+    Files.writeString(new File(b.execution.phase as String, 'TASK-GRAPH.json').toPath(),
+        JsonOutput.prettyPrint(JsonOutput.toJson(report)) + '\n', StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+    need(allowed, 'Exact graph/context/signing/class role mismatch before bodies')
+    // No false UP-TO-DATE credit; only byte-qualified class-producer intersection is disabled.
+    graph.allTasks.findAll { it.path in present }.each { task ->
+        task.enabled = false
+        task.doFirst { throw new GradleException('Qualified class producer unexpectedly executes: ' + task.path) }
+    }
+    graph.allTasks.findAll { task -> task.path.startsWith(':app:') &&
+        task.name ==~ /(?i).*(?:assets|resources|dex|desugar|globalSynthetics|nativeLibs|jni|packageDebug).*/ }.each { task ->
+        task.doFirst {
+            def inputs = task.inputs.files.files
+            def rows = []
+            inputs.eachWithIndex { file, index ->
+                if (file.isFile()) rows << [observedIndex:index,path:file.absolutePath,
+                    physicalPath:file.canonicalPath,bytes:file.length(),sha256:sha(file)]
+            }
+            def name = 'INPUTS-' + task.path.replace(':','_') + '.json'
+            Files.writeString(new File(b.execution.phase as String, name).toPath(),
+                JsonOutput.prettyPrint(JsonOutput.toJson([task:task.path,moment:'DO_FIRST_AFTER_DEPENDENCIES',
+                    scope:'TASK_INPUT_FILECOLLECTION_REGULAR_FILES_NOT_D8_ARGV',totalObservedEntries:inputs.size(),
+                    directoryCoverage:'SEPARATE_IMMUTABLE_CLASS_ROOT_BOOKENDS',files:rows])) + '\n',
+                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+        }
+    }
+    def prep = graph.allTasks.find { it.path == sourceCheck.task }
+    if (prep != null) {
+        checkExistingSource()
+        prep.doFirst {
+            emit('EXISTING-SOURCE-VERIFICATION-BEFORE.json', checkExistingSource())
+        }
+        prep.doLast {
+            emit('EXISTING-SOURCE-VERIFICATION-AFTER.json', checkExistingSource() +
+                [task: prep.path, scope: 'EXECUTED_EXISTING_SOURCE_VERIFICATION_NOT_UPTODATE'])
+        }
+    }
+}

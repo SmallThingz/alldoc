@@ -1,0 +1,217 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+
+// Configure/audit the exact compiled APP overlay. No compiler, source/stage/output write or byte waiver.
+def need = { boolean ok, String reason -> if (!ok) throw new GradleException('APP packaging context refusal: '+reason) }
+def sha = { byte[] bytes -> MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() }
+def bindingFile = new File(System.getenv('ALLDOC_PDF_R4_PACKAGE_BINDINGS') ?: '')
+byte[] raw = Files.readAllBytes(bindingFile.toPath())
+need(bindingFile.isFile() && bindingFile.canonicalPath == bindingFile.absolutePath &&
+    sha(raw) == System.getenv('ALLDOC_PDF_R4_PACKAGE_BINDINGS_SHA256'), 'Exact parent packaging binding required')
+def b = new JsonSlurper().parseText(new String(raw,'UTF-8'))
+def readPinned = { row ->
+    need(row instanceof Map && row.path instanceof String, 'UNBOUND APP context input')
+    def file = new File(row.path as String)
+    byte[] data = Files.readAllBytes(file.toPath())
+    need(file.canonicalPath == file.absolutePath && data.length == row.bytes && sha(data) == row.sha256,
+        'APP context receipt/source changed')
+    new JsonSlurper().parseText(new String(data,'UTF-8'))
+}
+def result = readPinned(b.classData.compileResult)
+need(result.status == 'MATCHING_APP_TEST_CLASSES_COMPILED_NOT_APK_NOT_RUNTIME' &&
+    result.gradleExitCode == 0, 'Successful matching class context required')
+def proof = readPinned(result.provisionalAppClassData)
+def overlay = readPinned(proof.sourceOverlay)
+def compiledKotlin = readPinned(proof.compilerEvidence.kotlinInputs)
+def compiledJava = readPinned(proof.compilerEvidence.javaInputs)
+def phase = new File(b.execution.phase as String)
+def fileSha = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        int count
+        while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+    }
+    digest.digest().encodeHex().toString()
+}
+def fileRow = { File file ->
+    def row = [path: file.absolutePath, physicalPath: file.canonicalPath,
+               exists: file.exists(), directory: file.isDirectory()]
+    if (file.isFile()) row += [bytes: file.length(), sha256: fileSha(file)]
+    if (file.isDirectory()) {
+        def children = []
+        file.eachFileRecurse(groovy.io.FileType.FILES) { child -> children.add(child) }
+        row.files = children.sort { it.absolutePath }.collect { child ->
+            [relativePath: file.toPath().relativize(child.toPath()).toString(),
+             bytes: child.length(), sha256: fileSha(child)]
+        }
+    }
+    row
+}
+def writeRecord = { String name, value ->
+    Files.writeString(new File(phase, name).toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(value))+'\n',
+        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+}
+def simpleValue
+simpleValue = { value ->
+    if (value == null || value instanceof String || value instanceof Number || value instanceof Boolean) return value
+    if (value instanceof Enum) return value.toString()
+    if (value.getClass().isArray() || value instanceof Collection) return value.collect { simpleValue(it) }
+    [unserializedType: value.getClass().name]
+}
+def beanValues = { bean, boolean providers ->
+    if (bean == null) return null
+    def result = [:]
+    bean.getClass().methods.findAll { method ->
+        method.parameterCount == 0 && method.name.startsWith('get') &&
+            !(method.name in ['getClass', 'getMetaClass', 'getConvention', 'getExtensions', 'getConventionMapping'])
+    }.sort { it.name }.each { method ->
+        try {
+            def value = method.invoke(bean)
+            if (providers && value instanceof org.gradle.api.provider.Provider) value = value.orNull
+            result[method.name] = simpleValue(value)
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            result[method.name] = [unavailable: error.class.name]
+        }
+    }
+    result
+}
+// AGP 9.5 public DSL exposes Number/null here, not legacy ApiVersion.
+def sdkNumber = { value ->
+    if (value == null) return null
+    if (!(value instanceof Number)) throw new GradleException('Unexpected SDK level representation: '+value.class.name)
+    value.intValue()
+}
+def androidRow = { project ->
+    def android = project.extensions.getByName('android')
+    [namespace: android.namespace, compileSdk: android.compileSdk,
+     minSdk: sdkNumber(android.defaultConfig.minSdk), targetSdk: sdkNumber(android.defaultConfig.targetSdk),
+     abis: android.defaultConfig.ndk.abiFilters.toList().sort(),
+     buildDirectory: [path:project.layout.buildDirectory.get().asFile.absolutePath,physicalPath:project.layout.buildDirectory.get().asFile.canonicalPath,exists:true,directory:true],
+     sourceSets: android.sourceSets.collect { s ->
+         [name: s.name, java: s.java.srcDirs*.absolutePath.sort(),
+          res: s.res.srcDirs*.absolutePath.sort(), manifest: s.manifest.srcFile.absolutePath]
+     }]
+}
+def kotlinRow = { task, String moment ->
+    def args = task.createCompilerArgs()
+    task.setupCompilerArgs(args, false, false)
+    def loader = args.getClass().classLoader
+    def common = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments')
+    def utils = loader.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils')
+    def parser = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.ParseCommandLineArgumentsKt')
+    def cli = utils.getMethod('convertArgumentsToStringList', common).invoke(null, args)
+    def parsed = args.getClass().getConstructor().newInstance()
+    parser.getMethod('parseCommandLineArguments', List.class, common, Boolean.TYPE).invoke(null, cli, parsed, false)
+    def libraries = task.libraries.toList()
+    def plugins = task.hasProperty('pluginClasspath') ? task.pluginClasspath.files.toList() : null
+    [task: task.path, moment: moment, taskType: task.class.name,
+     scope: 'CURRENT_TASK_SETUP_ARGUMENTS_PRE_SOURCES_CONTRIBUTOR_NOT_FINAL_KOTLIN_CLI',
+     incremental: task.incremental, compilerExecutionStrategy: task.compilerExecutionStrategy.orNull?.propertyValue,
+     destination: task.destinationDirectory.get().asFile.canonicalPath,
+     kotlinSources: task.sources.asFileTree.files.sort { it.absolutePath }.collect { fileRow(it) },
+     javaSources: task.javaSources.files.sort { it.absolutePath }.collect { fileRow(it) },
+     orderedTaskLibraries: libraries.collect { fileRow(it) },
+     orderedExistingCompilerDependencies: libraries.findAll { it.exists() }.collect { fileRow(it) },
+     nullableLegacyClasspath: args.classpath,
+     nullableLegacyFriendPaths: args.friendPaths == null ? null : args.friendPaths.toList(),
+     compilerOptionsGetters: beanValues(task.compilerOptions, true),
+     currentSetupArgumentBean: beanValues(args, false), currentSetupArgumentList: cli.toList(),
+     preSourceEffectiveFreeCompilerArgs: new ArrayList(args.getFreeArgs()),
+     jvmDefaultStable: parsed.getJvmDefaultStable(),
+     compilerPluginClasspath: plugins == null ? null : plugins.collect { fileRow(it) },
+     android: androidRow(task.project)]
+}
+
+
+def emit = { String name, value ->
+    Files.writeString(new File(phase,name).toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(value))+'\n',
+        StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)
+}
+def normalizedAndroid = { row ->
+    def copy = new LinkedHashMap(row)
+    copy.buildDirectory = ['path','physicalPath','exists','directory'].collectEntries { [(it):row.buildDirectory[it]] }
+    copy
+}
+def kotlinKeys = ['task','taskType','scope','incremental','compilerExecutionStrategy','destination',
+    'kotlinSources','javaSources','orderedTaskLibraries','orderedExistingCompilerDependencies',
+    'nullableLegacyClasspath','nullableLegacyFriendPaths','compilerOptionsGetters','currentSetupArgumentBean',
+    'currentSetupArgumentList','preSourceEffectiveFreeCompilerArgs','jvmDefaultStable','compilerPluginClasspath']
+def javaKeys = ['task','sources','orderedClasspath','bootstrapClasspath','compilerArgs',
+    'sourceCompatibility','targetCompatibility','destination']
+def javaRow = { task ->
+    [task:task.path,sources:task.source.files.sort { it.absolutePath }.collect { fileRow(it) },
+     orderedClasspath:task.classpath.toList().collect { fileRow(it) },
+     bootstrapClasspath:task.options.bootstrapClasspath?.toList()?.collect { fileRow(it) },
+     compilerArgs:task.options.compilerArgs,sourceCompatibility:task.sourceCompatibility,
+     targetCompatibility:task.targetCompatibility,destination:task.destinationDirectory.get().asFile.canonicalPath]
+}
+def kt
+def javaTask
+def before
+def context = { String moment ->
+    need(!kt.enabled && !javaTask.enabled,'Only qualified APP producers may be disabled by parent')
+    need(proof.appOutput == b.appOutput && proof.checkout == b.execution.checkout &&
+        overlay.appOutput == b.appOutput && overlay.kotlinSourceCount == 246 &&
+        overlay.selectedSources.size() == 246,'Exact compiled APP246 overlay/output required')
+    def kotlin = kotlinRow(kt,'PACKAGING_CONTEXT_'+moment)
+    need(kotlinKeys.every { kotlin[it] == compiledKotlin[it] } &&
+        normalizedAndroid(kotlin.android) == normalizedAndroid(compiledKotlin.android),
+        'Configured APP Kotlin sources/options/libraries/Android context differs from compiled producer')
+    def java = javaRow(javaTask)
+    need(javaKeys.every { java[it] == compiledJava[it] },'Configured normal APP Java context differs')
+    def config = new File(overlay.generatedBuildConfig.path as String)
+    def text = config.getText('UTF-8')
+    need(config.length() == overlay.generatedBuildConfig.bytes && fileSha(config) == overlay.generatedBuildConfig.sha256 &&
+        (text =~ /public static final boolean DEBUG\s*=\s*(?:true|Boolean\.parseBoolean\("true"\));/).find() &&
+        (text =~ /public static final boolean READER_TIMING\s*=\s*true;/).find() &&
+        kt.project.findProperty('alldocReaderTiming') == 'true','APP diagnostic generated source changed')
+    [scope:'APP_PACKAGING_TASK_CONTEXT_NOT_COMPILER_EXECUTION',moment:moment,compilerInvocation:false,
+     matchesSuccessfulCompilerContext:true,sourceOverlay:proof.sourceOverlay,compileResult:b.classData.compileResult,
+     originalAppProof:result.provisionalAppClassData,kotlinTaskConfiguration:kotlin,javaTaskConfiguration:java,
+     androidComparison:'Full stable DSL/source paths; buildDirectory path/type only, mutable output inventory excluded',
+     diagnosticBuildConfig:proof.diagnosticBuildConfig]
+}
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    need(app.layout.buildDirectory.get().asFile.canonicalPath == b.appOutput &&
+        gradle.rootProject.projectDir.canonicalPath == b.execution.checkout,'Exact public APP output/checkout required')
+    kt = app.tasks.named('compileDebugKotlin').get()
+    javaTask = app.tasks.named('compileDebugJavaWithJavac').get()
+    def normalJava = javaTask.source
+    kt.setSource(app.files(overlay.selectedSources.collect { new File(it.path as String) },normalJava))
+    kt.dependsOn(normalJava)
+    kt.dependsOn(app.tasks.named('generateDebugBuildConfig'))
+    def originalDependencies = new ArrayList(kt.dependsOn)
+    def producerFiles = kt.inputs.files
+    def appContext = app.tasks.register('qualifyMatchingAppPackagingContext') {
+        dependsOn(originalDependencies)
+        dependsOn(producerFiles)
+        dependsOn(app.tasks.named('generateDebugBuildConfig'))
+        doLast {
+            before = context('BEFORE')
+            emit('APP-PACKAGING-COMPILER-CONTEXT.json',before)
+        }
+    }
+    app.tasks.named('qualifyMatchingPackagingCompilerContext').configure { dependsOn(appContext) }
+    app.tasks.named('assembleDebugAndroidTest').configure { task ->
+        task.doLast {
+            need(before != null,'APP context metadata task did not complete')
+            def after = context('AFTER')
+            need(kotlinKeys.every { after.kotlinTaskConfiguration[it] == before.kotlinTaskConfiguration[it] } &&
+                after.kotlinTaskConfiguration.android == before.kotlinTaskConfiguration.android &&
+                after.javaTaskConfiguration == before.javaTaskConfiguration,
+                'Configured APP context changed during packaging')
+            emit('APP-PACKAGING-COMPILER-CONTEXT-AFTER.json',after)
+        }
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    def appContext = graph.allTasks.find { it.path == ':app:qualifyMatchingAppPackagingContext' }
+    def testContext = graph.allTasks.find { it.path == ':app:qualifyMatchingPackagingCompilerContext' }
+    need(appContext != null && testContext != null && graph.getDependencies(testContext).contains(appContext) &&
+        graph.allTasks.indexOf(appContext) < graph.allTasks.indexOf(testContext), 'APP context must precede TEST context')
+}

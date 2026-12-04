@@ -120,19 +120,39 @@ def class_view(bindings):
 def qualify(bindings):
     view = class_view(bindings)
     rows = [verify(row) for row in bindings['native4'] + bindings['stageNativeInputPins'] +
-            bindings['protectedProductPins'] + bindings['execution']['guardRecipes']]
+            bindings['protectedProductPins'] + bindings['execution']['guardRecipes'] + bindings['stageNativeLibraries']]
     # Native anchors and physical stage leaves must retain exact four basename/byte identities.
     anchors = {Path(row['path']).name: row for row in bindings['native4']}
-    require(len(anchors) == len(bindings['stageNativeInputPins']) == 4 and all(
+    require(len(anchors) == len(bindings['stageNativeLibraries']) == 4 and
+        {Path(row['path']).name for row in bindings['stageNativeLibraries']} == set(anchors) and all(
         Path(row['path']).name in anchors and all(row[k] == anchors[Path(row['path']).name][k]
-        for k in ('bytes', 'sha256')) for row in bindings['stageNativeInputPins']), 'Exact immutable stage/native4 differs')
+        for k in ('bytes', 'sha256')) for row in bindings['stageNativeLibraries']), 'Exact immutable stage/native4 differs')
     require(bindings['appOutput'] == view['app']['appOutput'] and
         bindings['execution']['checkout'] == view['app']['checkout'] and
         bindings['sourcePins'] == bindings['classData']['sourcePins'], 'Actual matching class role/destination differs')
+    scoped = read(bindings['scopedInputs'])
+    rows += [verify(row) for row in scoped['files']]
+    manifest = read(bindings['uiBuildManifest'])
+    ui_files = dict(manifest['files'])
+    for name, digest in manifest['notice_sources'].items():
+        require(name not in ui_files or ui_files[name] == digest, 'UI build/legal digest conflict')
+        ui_files[name] = digest
+    require(len(ui_files) == 1408, 'Exact retained UI build/legal input membership differs')
+    for relative, digest in sorted(ui_files.items()):
+        require(not Path(relative).is_absolute() and '..' not in Path(relative).parts, 'Unsafe UI source member')
+        actual = pin(Path(bindings['uiSource'])/relative)
+        require(actual['sha256'] == digest, 'UI build/resource/legal bytes changed')
+        rows.append(actual)
+    source_check = read(bindings['existingSourceVerification'])
+    rows += [verify(row) for row in [source_check['script'], source_check['buildScript'], source_check['manifest'],
+        source_check['patch'], source_check['manifestReceipt']] + source_check['sourceInputs'] + source_check['generatedFiles']]
+    generated = {x['relativePath']: {k:x[k] for k in ('bytes','sha256')} for x in source_check['generatedFiles']}
+    generated['.source-manifest.sha256'] = {k:source_check['manifestReceipt'][k] for k in ('bytes','sha256')}
+    svg_tree = tree(source_check['generatedOutput'], generated)
     source = view['source']
     return dict(protectedPins=rows, classData=bindings['classData'],
         appClassTrees=view['currentAppClassTrees'], uiClassTrees=view['currentUiClassTrees'],
-        testClassTrees=view['currentTestClassTrees'],
+        testClassTrees=view['currentTestClassTrees'], readonlySvgSources=svg_tree,
         watch=[pin(path) for path in bindings['watchPaths']],
         selectedMethods=source['selectors'], selectedCount=source['selectedCount'],
         sourceDeclarations=source['expectedOwnedTestAnnotations'],
@@ -168,6 +188,7 @@ def run(args):
     council = read(council_pin)
     require(council['decision'] == 'ACCEPT' and council['scope'] == 'pdf-r4-app-test-unsigned-packaging' and
         council['bindings'] == binding_pin and council['command'] == command_pin, 'Exact bound packaging source council required')
+    require({row['path'] for row in council['code']} == set(b['execution']['codePaths']), 'Exact full packaging code set required')
     for row in council['code']:
         verify(row)
     requested = [':app:assembleDebug', ':app:assembleDebugAndroidTest']
@@ -231,14 +252,42 @@ def run(args):
                 require(outcomes[name] == (['> Task '+name+' SKIPPED'] if name in paths else []),
                     'Qualified class producers must be explicitly disabled only if present')
             context = read(pin(phase/'PACKAGING-COMPILER-CONTEXT.json'))
-            require(context['matchesSuccessfulCompilerContext'] is True and context['compilerInvocation'] is False,
+            require(context['scope'] == 'TEST_PACKAGING_TASK_CONTEXT_NOT_COMPILER_EXECUTION' and
+                context['matchesSuccessfulCompilerContext'] is True and context['compilerInvocation'] is False,
                 'Configured compiler context must match without claiming a compiler invocation')
+            after_context = read(pin(phase/'PACKAGING-COMPILER-CONTEXT-AFTER.json'))
+            app_context = read(pin(phase/'APP-PACKAGING-COMPILER-CONTEXT.json'))
+            app_after = read(pin(phase/'APP-PACKAGING-COMPILER-CONTEXT-AFTER.json'))
+            require(after_context['matchesSuccessfulCompilerContext'] is True and after_context['compilerInvocation'] is False and
+                all(after_context[k] == context[k] for k in ('sources','arguments','javaTaskConfiguration')),
+                'Explicit TEST context AFTER must match BEFORE')
+            require(app_context['scope'] == app_after['scope'] == 'APP_PACKAGING_TASK_CONTEXT_NOT_COMPILER_EXECUTION' and
+                app_context['matchesSuccessfulCompilerContext'] is True and app_after['matchesSuccessfulCompilerContext'] is True and
+                app_context['compilerInvocation'] is False and app_after['compilerInvocation'] is False and
+                app_context['javaTaskConfiguration'] == app_after['javaTaskConfiguration'] and
+                {k:v for k,v in app_context['kotlinTaskConfiguration'].items() if k != 'moment'} ==
+                {k:v for k,v in app_after['kotlinTaskConfiguration'].items() if k != 'moment'},
+                'Explicit APP context pre/post differs beyond its observation moment')
+            source_check = read(b['existingSourceVerification'])
+            if source_check['task'] in paths:
+                require([line for line in logs if line.split()[:3] == ['>', 'Task', source_check['task']]] ==
+                    ['> Task '+source_check['task']] and logs.count(source_check['exactSuccessWitness']) == 1 and
+                    not any(source_check['rejectedRematerializationWitness'] in line for line in logs),
+                    'Original source Exec did not take verified existing-output branch')
+                svg_before = read(pin(phase/'EXISTING-SOURCE-VERIFICATION-BEFORE.json'))
+                svg_after = read(pin(phase/'EXISTING-SOURCE-VERIFICATION-AFTER.json'))
+                require(all(svg_after[k] == value for k,value in svg_before.items()), 'SVG generated source bytes changed')
             metadata = {role: pin(app/relative/'output-metadata.json') for role, relative in
                 [('APP', 'outputs/apk/debug'), ('TESTS', 'outputs/apk/androidTest/debug')]}
-            roles = dict(APP=ordinary_role(metadata['APP'], 'app.smallthingz.alldoc', 'debug'),
+            app_metadata_helper = verify(b['appMetadataHelper'])
+            app_role = runpy.run_path(app_metadata_helper['path'])['ordinary_app_role'](metadata['APP'], str(app))
+            roles = dict(APP=app_role['app'],
                 TESTS=ordinary_role(metadata['TESTS'], 'app.smallthingz.alldoc.test', 'debugAndroidTest'))
             result.update(app=roles['APP'], test=roles['TESTS'], appMetadata=metadata['APP'], testMetadata=metadata['TESTS'],
                 graph=pin(phase/'TASK-GRAPH.json'), context=pin(phase/'PACKAGING-COMPILER-CONTEXT.json'),
+                contextAfter=pin(phase/'PACKAGING-COMPILER-CONTEXT-AFTER.json'),
+                appContext=pin(phase/'APP-PACKAGING-COMPILER-CONTEXT.json'),
+                appContextAfter=pin(phase/'APP-PACKAGING-COMPILER-CONTEXT-AFTER.json'),
                 classData=b['classData'], sourcePins=b['sourcePins'], taskLines=outcomes,
                 producerDisposition={name: 'EXPLICIT_DISABLED' if name in paths else 'NOT_IN_GRAPH' for name in b['reuseTasks']})
             candidate = True

@@ -30,6 +30,28 @@ def verify = { row ->
 }
 verify(b.execution.ordinaryRunner); verify(b.execution.graphContract)
 def contract = new JsonSlurper().parse(new File(b.execution.graphContract.path as String))
+def emit = { String name, value -> Files.writeString(new File(b.execution.phase as String,name).toPath(),JsonOutput.prettyPrint(JsonOutput.toJson(value))+'\n',StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE) }
+verify(contract.existingSourceVerification)
+def sourceCheck = new JsonSlurper().parse(new File(contract.existingSourceVerification.path as String))
+def checkExistingSource = {
+    [sourceCheck.script, sourceCheck.buildScript, sourceCheck.manifest, sourceCheck.patch,
+     sourceCheck.manifestReceipt].each { verify(it) }
+    (sourceCheck.sourceInputs + sourceCheck.generatedFiles).each { verify(it) }
+    def root = new File(sourceCheck.generatedOutput as String)
+    need(root.isDirectory() && root.canonicalPath == root.absolutePath, 'existing SVG output root differs')
+    def observed = []
+    root.eachFileRecurse { file ->
+        need(!Files.isSymbolicLink(file.toPath()), 'existing SVG output has alias')
+        if (file.isFile()) observed.add(root.toPath().relativize(file.toPath()).toString().replace('\\', '/'))
+    }
+    def names = sourceCheck.generatedFiles*.relativePath + ['.source-manifest.sha256']
+    need(observed.sort() == names.sort() && sourceCheck.generatedFiles.size() == 17 &&
+        sourceCheck.sourceInputs.size() == 17, 'existing SVG output membership differs')
+    def marker = new File(sourceCheck.manifestReceipt.path as String).getText('US-ASCII')
+    need(marker == sourceCheck.manifest.sha256 + '\n', 'SVG source manifest receipt differs')
+    [source: contract.existingSourceVerification, generatedFiles: sourceCheck.generatedFiles,
+     manifestReceipt: sourceCheck.manifestReceipt, branch: 'PINNED_ORIGINAL_READONLY_EXISTING_OUTPUT_RETURN']
+}
 gradle.beforeProject { project ->
     if (project.path == ':native-ui') project.layout.buildDirectory.set(new File(b.uiOutput as String))
 }
@@ -110,6 +132,17 @@ gradle.taskGraph.whenReady { graph ->
                     scope:'TASK_INPUT_FILECOLLECTION_REGULAR_FILES_NOT_D8_ARGV',totalObservedEntries:inputs.size(),
                     directoryCoverage:'SEPARATE_IMMUTABLE_CLASS_ROOT_BOOKENDS',files:rows])) + '\n',
                 StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+        }
+    }
+    def prep = graph.allTasks.find { it.path == sourceCheck.task }
+    if (prep != null) {
+        checkExistingSource()
+        prep.doFirst {
+            emit('EXISTING-SOURCE-VERIFICATION-BEFORE.json', checkExistingSource())
+        }
+        prep.doLast {
+            emit('EXISTING-SOURCE-VERIFICATION-AFTER.json', checkExistingSource() +
+                [task: prep.path, scope: 'EXECUTED_EXISTING_SOURCE_VERIFICATION_NOT_UPTODATE'])
         }
     }
 }

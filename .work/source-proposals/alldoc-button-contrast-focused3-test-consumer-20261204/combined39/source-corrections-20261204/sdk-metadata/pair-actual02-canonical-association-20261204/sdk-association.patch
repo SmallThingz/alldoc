@@ -1,0 +1,17 @@
+--- /workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/sdk-metadata/verify_combined39.py
++++ /workspace/alldoc/.work/source-proposals/alldoc-button-contrast-focused3-test-consumer-20261204/combined39/source-corrections-20261204/sdk-metadata/pair-actual02-canonical-association-20261204/verify_combined39.py
+@@ -132,8 +132,13 @@
+             (source['sourceFileCount'], source['sourceBytes']) == (20, 325041), 'Combined39 source closure differs')
+     for row in source['kotlinSources'] + source['javaSources'] + [source['manifest'], source['serviceRegistration']]:
+         read(row['path'], row)
++    association = receipt(config['canonicalAssociation'])
++    resolver = load_recipe('canonicalAssociation')['resolve_history_canonical']
++    canonical = resolver(association, config['sourcePins'], source,
++                         lambda row: read(row['path'], row), require)
+     for row in source['requiredCanonicalPostimages']:
+-        read(row['path'], row)
++        current_row = canonical['current'] if row == canonical['historical'] else row
++        read(current_row['path'], current_row)
+     bindings = receipt(actual['consumerBindings'])
+     require(bindings['sourcePins'] == config['sourcePins'] and bindings['selectors'] == config['selectors'] and
+             all(isinstance(bindings.get(key), dict) for key in ('execution', 'targetApp', 'ui420')),

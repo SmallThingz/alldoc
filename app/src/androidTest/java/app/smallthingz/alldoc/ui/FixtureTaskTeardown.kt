@@ -26,12 +26,16 @@ internal object FixtureTaskTeardown {
         val component = ComponentName(context, ReaderTestActivity::class.java)
         check(context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
         check(activity.javaClass == ReaderTestActivity::class.java && activity.componentName == component &&
-            activity.isTaskRoot && !activity.isDestroyed && activity.taskId >= 0)
+            activity.isTaskRoot && !activity.isDestroyed)
+        val taskId = activity.taskId
+        check(taskId >= 0)
         // A debug root must not share its task with any other Activity (including a real reader).
         val tasks = context.getSystemService(ActivityManager::class.java).appTasks.map { task ->
-            task to checkNotNull(task.taskInfo) { "Cannot establish fixture task ownership" }
+            checkNotNull(task.taskInfo) { "Cannot establish fixture task ownership" }
         }
-        val info = tasks.single { it.second.taskId == activity.taskId }.second
+        // An earlier finishAndRemoveTask can retire the task before ActivityScenario sees DESTROYED.
+        if (activity.isFinishing && tasks.none { it.taskId == taskId }) return
+        val info = tasks.single { it.taskId == taskId }
         check(info.baseIntent.component == component && info.baseActivity == component &&
             info.topActivity == component && info.origActivity == null && info.numActivities == 1)
         check(info.baseIntent.data == null && info.baseIntent.clipData == null && info.baseIntent.selector == null)

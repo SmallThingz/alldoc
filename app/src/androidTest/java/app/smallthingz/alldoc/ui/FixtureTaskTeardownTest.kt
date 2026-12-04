@@ -60,6 +60,42 @@ class FixtureTaskTeardownTest {
         // plus exact caller restoration; target appTasks cannot see that UID. No inferred PASS.
     }
 
+    @Test fun closingAlreadyRetiringDebugFixtureAcceptsItsAbsentTask() {
+        val args = InstrumentationRegistry.getArguments()
+        check(listOf("alldocNonce", "alldocDisplayId", "markupDisplayId").none(args::containsKey))
+        check(!OwnedReaderObserver.isOwnedInvocation())
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = context.getSystemService(ActivityManager::class.java)
+        check(manager.appTasks.isEmpty()) { "Existing target task: regression launch refused" }
+
+        val scenario = launchReaderTestActivity()
+        scenario.use {
+            var failure: Throwable? = null
+            scenario.onActivity { activity ->
+                try {
+                    val taskId = activity.taskId
+                    check(!activity.isFinishing && activity.isTaskRoot && taskId >= 0)
+                    check(activity.window.decorView.display?.displayId == android.view.Display.DEFAULT_DISPLAY)
+                    // Positive control: strict teardown validates and removes the existing exact task.
+                    FixtureTaskTeardown.finishScenarioFixtureOnMain(activity)
+
+                    // Repeat within this Main turn, before the local destroy callback can run.
+                    check(activity.isFinishing && !activity.isDestroyed &&
+                        activity.isTaskRoot && activity.taskId == taskId)
+                    check(manager.appTasks.none { checkNotNull(it.taskInfo).taskId == taskId }) {
+                        "Regression requires the exact task row to be gone before destruction"
+                    }
+                    FixtureTaskTeardown.finishScenarioFixtureOnMain(activity)
+                } catch (caught: Throwable) {
+                    failure = caught
+                }
+            }
+            failure?.let { throw it }
+        }
+        assertEquals(Lifecycle.State.DESTROYED, scenario.state)
+        assertTrue("Scenario close must leave target tasks empty", manager.appTasks.isEmpty())
+    }
+
     @Test fun isolationBindingRejectsUnboundOrAmbiguousMainIdentity() {
         val uid = InstrumentationRegistry.getInstrumentation().targetContext.applicationInfo.uid
         val original = binding(uid)

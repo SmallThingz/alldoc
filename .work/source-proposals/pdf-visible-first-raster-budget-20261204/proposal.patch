@@ -1,0 +1,218 @@
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/ReaderModel.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/ReaderModel.kt
+@@ -3790,8 +3790,8 @@
+                     signal.throwIfCanceled()
+                     if (version != documentId || generation != renderGeneration || current !== owner) break
+                     val wanted = pageOrder()
+-                    val budget = pageBudget()
+-                    val next = nextPage(wanted, budget)
++                    val admittedBudget = pageBudget()
++                    val next = nextPage(wanted, admittedBudget)
+                     if (zoomAnimationStart != null && !missingPageDuringStableMotion(next)) break
+                     // After adjacent OOM, stop allocating bases. A newly missing visible
+                     // page must not be bypassed by the optional cover fallback either.
+@@ -3832,13 +3832,14 @@
+                         continue
+                     }
+                     val index = next?.takeUnless { prefetchExhausted } ?: break
++                    val wasVisible = index in visiblePages
+                     val motionBase = zoomAnimationStart != null
+                     capacityRejectedBases.remove(index)
+                     attemptedPages.add(index)
+                     renderWork = RenderWork(index, signal)
+                     observePageBase(baseObservation(index)) { probe ->
+                         probe.add(BaseKind.REQUEST, if (pageImages[index] == null) BaseReason.ADMITTED_ABSENT else BaseReason.ADMITTED_RETAINED,
+-                            before = observedBase(probe, pageImages[index]), budget = budget,
++                            before = observedBase(probe, pageImages[index]), budget = admittedBudget,
+                             wanted = wanted, history = pageImageRecency,
+                             pose = listOf(pose.zoom.toRawBits(), pose.rotation, cropMargins.compareTo(false),
+                                 appearance.mode.ordinal, baseWidth), triggerPage = index)
+@@ -3889,7 +3890,7 @@
+                                                 authoredBase = traceReaderStage("AllDoc.page.raster") {
+                                                     singleLeasePdf.renderAuthoredPage(index, signal) { pageAspect ->
+                                                         measured = pageAspect
+-                                                        renderWidth(pageAspect, budget, baseWidth, pose).also { requestedWidth = it }
++                                                        renderWidth(pageAspect, admittedBudget, baseWidth, pose).also { requestedWidth = it }
+                                                     }
+                                                 }
+                                                 if (authoredBase != null) return@withLock checkNotNull(measured)
+@@ -3903,6 +3904,14 @@
+                         signal.throwIfCanceled()
+                         if (generation != renderGeneration || version != documentId) break
+                         if (!cropMargins || index !in pageAspects) rememberAspect(index, aspect)
++                        // A wider visible range can keep this first raster while lowering its cap.
++                        val rasterBudget = if (authoredPdf != null && singleLeasePdf == null &&
++                            retainedPdfAspect == null && previousImage == null && wasVisible &&
++                            pose.zoom == 1f && viewport.zoom == pose.zoom && viewport.rotation == pose.rotation &&
++                            current === owner && appearance == effectiveSettings && !hideMargins &&
++                            index in visiblePages && missingVisiblePage(index)) {
++                            minOf(admittedBudget, pageBudget())
++                        } else admittedBudget
+                         traceFirstOpenOperation("AllDoc.page.base.dispatch.wall") {
+                             withContext(Dispatchers.IO) {
+                                 traceFirstOpenOperation("AllDoc.page.base.worker.wall") {
+@@ -3945,8 +3954,8 @@
+                                                     }
+                                                 }
+                                                 try {
+-                                                    if (image.allocationByteCount <= budget) return image
+-                                                    val scale = kotlin.math.sqrt(budget.toDouble() / image.allocationByteCount) * .99
++                                                    if (image.allocationByteCount <= rasterBudget) return image
++                                                    val scale = kotlin.math.sqrt(rasterBudget.toDouble() / image.allocationByteCount) * .99
+                                                     val reduced = Bitmap.createScaledBitmap(image,
+                                                         (image.width * scale).toInt().coerceAtLeast(1),
+                                                         (image.height * scale).toInt().coerceAtLeast(1), true)
+@@ -3959,13 +3968,13 @@
+                                                 } catch (failure: Throwable) { image.recycle(); throw failure }
+                                             }
+                                             val target = if (authoredBase != null) requestedWidth
+-                                                else renderWidth(aspect, budget, baseWidth, pose, crop)
++                                                else renderWidth(aspect, rasterBudget, baseWidth, pose, crop)
+                                             val firstWidth = if (discoverCrop) pageMarginProbeWidth(target, aspect) else target
+                                             var image = raster(firstWidth, authoredProbe = discoverCrop)
+                                             try {
+                                                 if (discoverCrop) {
+                                                     crop = detectPageMargins(image, signal)
+-                                                    val detail = renderWidth(aspect, budget, baseWidth, pose, crop)
++                                                    val detail = renderWidth(aspect, rasterBudget, baseWidth, pose, crop)
+                                                     // A fitted Word page uses its final crop width even when the probe is close.
+                                                     val replaceProbe = if (fitRenderer != null) firstWidth != detail else requestedWidth < detail * .8
+                                                     if (replaceProbe || themedOffice || pdfDisplay != null) {
+@@ -4039,7 +4048,7 @@
+                             val candidates = pageImages + (index to ReaderPageImage(image, crop, requestedWidth, themeContext,
+                                 fontUsage = renderedFontUsage, wordBase = wordBase, pdfSource = pdfSource,
+                                 pdfRequestedRoughness = pdfRoughness,
+-                                wordFit = if (fitRenderer != null) WordPageFit(baseWidth, pose.rotation % 2 != 0, budget) else null,
++                                wordFit = if (fitRenderer != null) WordPageFit(baseWidth, pose.rotation % 2 != 0, rasterBudget) else null,
+                                 unscaledAuthoredPdf = authoredPdf != null && !rasterResampled))
+                             val retained = retainPageImages(candidates, publicationOrder)
+                             // A fit PDF neighbour is optional. Keep one recent drawable page
+@@ -4102,13 +4111,13 @@
+                                     !cropMargins && !hideMargins && !rasterResampled && themeContext == null &&
+                                     pose.zoom == 1f &&
+                                     !signal.isCanceled && version == documentId && generation == renderGeneration &&
+-                                    current === owner && appearance == effectiveSettings && budget == pageBudget() &&
+-                                    pageAspects[index]?.let { renderWidth(it, budget) } == requestedWidth &&
++                                    current === owner && appearance == effectiveSettings && rasterBudget == pageBudget() &&
++                                    pageAspects[index]?.let { renderWidth(it, rasterBudget) } == requestedWidth &&
+                                     image.config == Bitmap.Config.ARGB_8888 &&
+                                     image.allocationByteCount.toLong() == image.width.toLong() * image.height * 4L &&
+                                     exactPdf?.matchesCachedAuthoredRaster(index, image) { requestedWidth } == true) {
+                                     rejectedPdfPrefetch = RejectedPdfPrefetch(index, version, generation, WeakReference(owner),
+-                                        appearance, budget, requestedWidth, publicationOrder,
++                                        appearance, rasterBudget, requestedWidth, publicationOrder,
+                                         publicationOrder.filter { it == page || it in visiblePages },
+                                         pageImageRecency, detailRequests, WeakReference(pageImages))
+                                 }
+@@ -4117,7 +4126,7 @@
+                                 if (index !in pageImages && (index == page || index in visiblePages)) {
+                                     if (index !in retained && previousImage == null && !rasterResampled)
+                                         rememberCapacityRejection(index, candidates.getValue(index), owner,
+-                                            appearance, budget, pose)
++                                            appearance, rasterBudget, pose)
+                                     failedBasePages = failedBasePages + index
+                                     syncPage()
+                                 }
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderPdfSourceStateTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderPdfSourceStateTest.kt
+@@ -499,6 +499,100 @@
+     }
+ 
+     @Test(timeout = 20_000)
++    fun coldVisibleOriginalFitUsesTighterBudgetAfterAspect() {
++        val target = 3
++        val aspects = mapOf(target to 3f)
++        val aspectSignals = CopyOnWriteArrayList<CancellationSignal>()
++        val draws = CopyOnWriteArrayList<Triple<Int, Bitmap, CancellationSignal>>()
++        val session = object : Session(authored = true, rasterAspect = .25f, rasterAspects = aspects) {
++            override val info = super.info.copy(pageCount = 5)
++            @Volatile var holdTargetAspect: () -> Unit = {}
++
++            override fun pageAspect(index: Int, signal: CancellationSignal): Float {
++                val aspect = super.pageAspect(index, signal)
++                if (index == target) {
++                    aspectSignals += signal
++                    holdTargetAspect()
++                }
++                return aspect
++            }
++
++            override fun renderPage(index: Int, width: Int, settings: ThemeSettings, signal: CancellationSignal): Bitmap {
++                signal.throwIfCanceled()
++                assertEquals(ReadingMode.ORIGINAL, settings.mode)
++                val height = (width * (aspects[index] ?: .25f)).toInt().coerceAtLeast(1)
++                val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
++                if (index == target) draws += Triple(width, image, signal)
++                return image
++            }
++        }
++        Harness(session, ReadingMode.ORIGINAL, zoom = 1f).use { h ->
++            val aspect = h.gate()
++            session.holdTargetAspect = aspect::block
++            h.act { reader ->
++                reader.setZoomAnimation(true)
++                reader.requestMeasuredPageDemand(1..2, 2, true, reader.documentId)
++                reader.setRenderWidth(1600)
++            }
++            h.await { 1 in it.pageImages && 2 in it.pageImages && idle(it) }
++
++            lateinit var left: Bitmap
++            lateinit var reading: Bitmap
++            h.act { reader ->
++                left = reader.pageImages.getValue(1).bitmap
++                reading = reader.pageImages.getValue(2).bitmap
++                assertNull(reader.pageImages[target])
++                assertNull(reader.pageAspects[target])
++                assertTrue(aspectSignals.isEmpty())
++                assertTrue(draws.isEmpty())
++                reader.requestMeasuredPageDemand(2..3, 2, true, reader.documentId)
++            }
++            aspect.awaitEntered()
++            val signal = aspectSignals.single()
++            lateinit var job: Job
++            h.act { reader ->
++                job = requireNotNull(taskJob(reader, "rendering"))
++                assertTrue(job.isActive)
++                reader.requestMeasuredPageDemand(1..3, 2, true, reader.documentId)
++                assertSame(job, taskJob(reader, "rendering"))
++                assertTrue(job.isActive)
++                assertFalse(signal.isCanceled)
++                assertNull(reader.pageImages[target])
++                assertTrue(draws.isEmpty())
++                assertEquals(2, reader.page)
++                assertSame(left, reader.pageImages[1]?.bitmap)
++                assertSame(reading, reader.bitmap)
++            }
++
++            aspect.open()
++            h.await { job.isCompleted && target in it.pageImages && idle(it) }
++            val (firstWidth, first, firstSignal) = draws.single()
++            h.act { reader ->
++                assertFalse(job.isCancelled)
++                assertFalse(signal.isCanceled)
++                assertSame(signal, firstSignal)
++                assertSame(first, reader.pageImages[target]?.bitmap)
++                assertEquals(firstWidth, first.width)
++                assertEquals(firstWidth * 3, first.height)
++                assertEquals(firstWidth * firstWidth * 12, first.allocationByteCount)
++                reader.setZoomAnimation(false)
++            }
++            h.await { idle(it) }
++            h.act { reader ->
++                assertEquals(listOf(915), draws.map { it.first })
++                assertEquals(1, aspectSignals.size)
++                assertSame(first, reader.pageImages[target]?.bitmap)
++                assertEquals(10_046_700, first.allocationByteCount)
++                assertFalse(first.isRecycled)
++                assertSame(left, reader.pageImages[1]?.bitmap)
++                assertSame(reading, reader.pageImages[2]?.bitmap)
++                assertSame(reading, reader.bitmap)
++                assertTrue(reader.failedPages.isEmpty())
++            }
++        }
++    }
++
++    @Test(timeout = 20_000)
+     fun coldOriginalFitPrefetchUsesOneLeaseAndRespectsVisibleDemand() {
+         val context = InstrumentationRegistry.getInstrumentation().targetContext
+         val source = File.createTempFile("pdf-fit-prefetch-", ".pdf", context.cacheDir)

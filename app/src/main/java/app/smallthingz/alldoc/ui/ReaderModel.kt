@@ -3790,8 +3790,8 @@ class ReaderModel internal constructor(application: Application, private val sup
                     signal.throwIfCanceled()
                     if (version != documentId || generation != renderGeneration || current !== owner) break
                     val wanted = pageOrder()
-                    val budget = pageBudget()
-                    val next = nextPage(wanted, budget)
+                    val admittedBudget = pageBudget()
+                    val next = nextPage(wanted, admittedBudget)
                     if (zoomAnimationStart != null && !missingPageDuringStableMotion(next)) break
                     // After adjacent OOM, stop allocating bases. A newly missing visible
                     // page must not be bypassed by the optional cover fallback either.
@@ -3832,13 +3832,14 @@ class ReaderModel internal constructor(application: Application, private val sup
                         continue
                     }
                     val index = next?.takeUnless { prefetchExhausted } ?: break
+                    val wasVisible = index in visiblePages
                     val motionBase = zoomAnimationStart != null
                     capacityRejectedBases.remove(index)
                     attemptedPages.add(index)
                     renderWork = RenderWork(index, signal)
                     observePageBase(baseObservation(index)) { probe ->
                         probe.add(BaseKind.REQUEST, if (pageImages[index] == null) BaseReason.ADMITTED_ABSENT else BaseReason.ADMITTED_RETAINED,
-                            before = observedBase(probe, pageImages[index]), budget = budget,
+                            before = observedBase(probe, pageImages[index]), budget = admittedBudget,
                             wanted = wanted, history = pageImageRecency,
                             pose = listOf(pose.zoom.toRawBits(), pose.rotation, cropMargins.compareTo(false),
                                 appearance.mode.ordinal, baseWidth), triggerPage = index)
@@ -3889,7 +3890,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                                                 authoredBase = traceReaderStage("AllDoc.page.raster") {
                                                     singleLeasePdf.renderAuthoredPage(index, signal) { pageAspect ->
                                                         measured = pageAspect
-                                                        renderWidth(pageAspect, budget, baseWidth, pose).also { requestedWidth = it }
+                                                        renderWidth(pageAspect, admittedBudget, baseWidth, pose).also { requestedWidth = it }
                                                     }
                                                 }
                                                 if (authoredBase != null) return@withLock checkNotNull(measured)
@@ -3903,6 +3904,14 @@ class ReaderModel internal constructor(application: Application, private val sup
                         signal.throwIfCanceled()
                         if (generation != renderGeneration || version != documentId) break
                         if (!cropMargins || index !in pageAspects) rememberAspect(index, aspect)
+                        // A wider visible range can keep this first raster while lowering its cap.
+                        val rasterBudget = if (authoredPdf != null && singleLeasePdf == null &&
+                            retainedPdfAspect == null && previousImage == null && wasVisible &&
+                            pose.zoom == 1f && viewport.zoom == pose.zoom && viewport.rotation == pose.rotation &&
+                            current === owner && appearance == effectiveSettings && !hideMargins &&
+                            index in visiblePages && missingVisiblePage(index)) {
+                            minOf(admittedBudget, pageBudget())
+                        } else admittedBudget
                         traceFirstOpenOperation("AllDoc.page.base.dispatch.wall") {
                             withContext(Dispatchers.IO) {
                                 traceFirstOpenOperation("AllDoc.page.base.worker.wall") {
@@ -3945,8 +3954,8 @@ class ReaderModel internal constructor(application: Application, private val sup
                                                     }
                                                 }
                                                 try {
-                                                    if (image.allocationByteCount <= budget) return image
-                                                    val scale = kotlin.math.sqrt(budget.toDouble() / image.allocationByteCount) * .99
+                                                    if (image.allocationByteCount <= rasterBudget) return image
+                                                    val scale = kotlin.math.sqrt(rasterBudget.toDouble() / image.allocationByteCount) * .99
                                                     val reduced = Bitmap.createScaledBitmap(image,
                                                         (image.width * scale).toInt().coerceAtLeast(1),
                                                         (image.height * scale).toInt().coerceAtLeast(1), true)
@@ -3959,13 +3968,13 @@ class ReaderModel internal constructor(application: Application, private val sup
                                                 } catch (failure: Throwable) { image.recycle(); throw failure }
                                             }
                                             val target = if (authoredBase != null) requestedWidth
-                                                else renderWidth(aspect, budget, baseWidth, pose, crop)
+                                                else renderWidth(aspect, rasterBudget, baseWidth, pose, crop)
                                             val firstWidth = if (discoverCrop) pageMarginProbeWidth(target, aspect) else target
                                             var image = raster(firstWidth, authoredProbe = discoverCrop)
                                             try {
                                                 if (discoverCrop) {
                                                     crop = detectPageMargins(image, signal)
-                                                    val detail = renderWidth(aspect, budget, baseWidth, pose, crop)
+                                                    val detail = renderWidth(aspect, rasterBudget, baseWidth, pose, crop)
                                                     // A fitted Word page uses its final crop width even when the probe is close.
                                                     val replaceProbe = if (fitRenderer != null) firstWidth != detail else requestedWidth < detail * .8
                                                     if (replaceProbe || themedOffice || pdfDisplay != null) {
@@ -4039,7 +4048,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                             val candidates = pageImages + (index to ReaderPageImage(image, crop, requestedWidth, themeContext,
                                 fontUsage = renderedFontUsage, wordBase = wordBase, pdfSource = pdfSource,
                                 pdfRequestedRoughness = pdfRoughness,
-                                wordFit = if (fitRenderer != null) WordPageFit(baseWidth, pose.rotation % 2 != 0, budget) else null,
+                                wordFit = if (fitRenderer != null) WordPageFit(baseWidth, pose.rotation % 2 != 0, rasterBudget) else null,
                                 unscaledAuthoredPdf = authoredPdf != null && !rasterResampled))
                             val retained = retainPageImages(candidates, publicationOrder)
                             // A fit PDF neighbour is optional. Keep one recent drawable page
@@ -4102,13 +4111,13 @@ class ReaderModel internal constructor(application: Application, private val sup
                                     !cropMargins && !hideMargins && !rasterResampled && themeContext == null &&
                                     pose.zoom == 1f &&
                                     !signal.isCanceled && version == documentId && generation == renderGeneration &&
-                                    current === owner && appearance == effectiveSettings && budget == pageBudget() &&
-                                    pageAspects[index]?.let { renderWidth(it, budget) } == requestedWidth &&
+                                    current === owner && appearance == effectiveSettings && rasterBudget == pageBudget() &&
+                                    pageAspects[index]?.let { renderWidth(it, rasterBudget) } == requestedWidth &&
                                     image.config == Bitmap.Config.ARGB_8888 &&
                                     image.allocationByteCount.toLong() == image.width.toLong() * image.height * 4L &&
                                     exactPdf?.matchesCachedAuthoredRaster(index, image) { requestedWidth } == true) {
                                     rejectedPdfPrefetch = RejectedPdfPrefetch(index, version, generation, WeakReference(owner),
-                                        appearance, budget, requestedWidth, publicationOrder,
+                                        appearance, rasterBudget, requestedWidth, publicationOrder,
                                         publicationOrder.filter { it == page || it in visiblePages },
                                         pageImageRecency, detailRequests, WeakReference(pageImages))
                                 }
@@ -4117,7 +4126,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                                 if (index !in pageImages && (index == page || index in visiblePages)) {
                                     if (index !in retained && previousImage == null && !rasterResampled)
                                         rememberCapacityRejection(index, candidates.getValue(index), owner,
-                                            appearance, budget, pose)
+                                            appearance, rasterBudget, pose)
                                     failedBasePages = failedBasePages + index
                                     syncPage()
                                 }

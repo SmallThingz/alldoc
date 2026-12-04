@@ -499,6 +499,100 @@ class ReaderPdfSourceStateTest {
     }
 
     @Test(timeout = 20_000)
+    fun coldVisibleOriginalFitUsesTighterBudgetAfterAspect() {
+        val target = 3
+        val aspects = mapOf(target to 3f)
+        val aspectSignals = CopyOnWriteArrayList<CancellationSignal>()
+        val draws = CopyOnWriteArrayList<Triple<Int, Bitmap, CancellationSignal>>()
+        val session = object : Session(authored = true, rasterAspect = .25f, rasterAspects = aspects) {
+            override val info = super.info.copy(pageCount = 5)
+            @Volatile var holdTargetAspect: () -> Unit = {}
+
+            override fun pageAspect(index: Int, signal: CancellationSignal): Float {
+                val aspect = super.pageAspect(index, signal)
+                if (index == target) {
+                    aspectSignals += signal
+                    holdTargetAspect()
+                }
+                return aspect
+            }
+
+            override fun renderPage(index: Int, width: Int, settings: ThemeSettings, signal: CancellationSignal): Bitmap {
+                signal.throwIfCanceled()
+                assertEquals(ReadingMode.ORIGINAL, settings.mode)
+                val height = (width * (aspects[index] ?: .25f)).toInt().coerceAtLeast(1)
+                val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                if (index == target) draws += Triple(width, image, signal)
+                return image
+            }
+        }
+        Harness(session, ReadingMode.ORIGINAL, zoom = 1f).use { h ->
+            val aspect = h.gate()
+            session.holdTargetAspect = aspect::block
+            h.act { reader ->
+                reader.setZoomAnimation(true)
+                reader.requestMeasuredPageDemand(1..2, 2, true, reader.documentId)
+                reader.setRenderWidth(1600)
+            }
+            h.await { 1 in it.pageImages && 2 in it.pageImages && idle(it) }
+
+            lateinit var left: Bitmap
+            lateinit var reading: Bitmap
+            h.act { reader ->
+                left = reader.pageImages.getValue(1).bitmap
+                reading = reader.pageImages.getValue(2).bitmap
+                assertNull(reader.pageImages[target])
+                assertNull(reader.pageAspects[target])
+                assertTrue(aspectSignals.isEmpty())
+                assertTrue(draws.isEmpty())
+                reader.requestMeasuredPageDemand(2..3, 2, true, reader.documentId)
+            }
+            aspect.awaitEntered()
+            val signal = aspectSignals.single()
+            lateinit var job: Job
+            h.act { reader ->
+                job = requireNotNull(taskJob(reader, "rendering"))
+                assertTrue(job.isActive)
+                reader.requestMeasuredPageDemand(1..3, 2, true, reader.documentId)
+                assertSame(job, taskJob(reader, "rendering"))
+                assertTrue(job.isActive)
+                assertFalse(signal.isCanceled)
+                assertNull(reader.pageImages[target])
+                assertTrue(draws.isEmpty())
+                assertEquals(2, reader.page)
+                assertSame(left, reader.pageImages[1]?.bitmap)
+                assertSame(reading, reader.bitmap)
+            }
+
+            aspect.open()
+            h.await { job.isCompleted && target in it.pageImages && idle(it) }
+            val (firstWidth, first, firstSignal) = draws.single()
+            h.act { reader ->
+                assertFalse(job.isCancelled)
+                assertFalse(signal.isCanceled)
+                assertSame(signal, firstSignal)
+                assertSame(first, reader.pageImages[target]?.bitmap)
+                assertEquals(firstWidth, first.width)
+                assertEquals(firstWidth * 3, first.height)
+                assertEquals(firstWidth * firstWidth * 12, first.allocationByteCount)
+                reader.setZoomAnimation(false)
+            }
+            h.await { idle(it) }
+            h.act { reader ->
+                assertEquals(listOf(915), draws.map { it.first })
+                assertEquals(1, aspectSignals.size)
+                assertSame(first, reader.pageImages[target]?.bitmap)
+                assertEquals(10_046_700, first.allocationByteCount)
+                assertFalse(first.isRecycled)
+                assertSame(left, reader.pageImages[1]?.bitmap)
+                assertSame(reading, reader.pageImages[2]?.bitmap)
+                assertSame(reading, reader.bitmap)
+                assertTrue(reader.failedPages.isEmpty())
+            }
+        }
+    }
+
+    @Test(timeout = 20_000)
     fun coldOriginalFitPrefetchUsesOneLeaseAndRespectsVisibleDemand() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val source = File.createTempFile("pdf-fit-prefetch-", ".pdf", context.cacheDir)

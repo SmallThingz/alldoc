@@ -1,0 +1,323 @@
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeDocumentChrome.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeDocumentChrome.kt
+@@ -15,6 +15,7 @@
+ import android.graphics.drawable.RippleDrawable
+ import smallthingz.ui.controls.ControlStyle
+ import android.graphics.Color
++import android.graphics.Rect
+ import android.os.Bundle
+ import android.text.Editable
+ import android.text.InputType
+@@ -257,6 +258,26 @@
+     fun visibleDockBounds(out: android.graphics.Rect): Boolean =
+         dockSurface.isShown && dockSurface.getGlobalVisibleRect(out)
+ 
++    private val normalHeaderBounds = Rect()
++
++    /** The backing paints the safe strip and gutters; the opaque header fills its cutout. */
++    internal fun copyOpaqueNormalHeaderBounds(owner: Long, out: Rect): Boolean {
++        val current = state ?: return false
++        if (disposed || current.identity != owner || !current.active || current.horizontal ||
++            current.searching || current.textMode || !shown || !isAttachedToWindow || alpha != 1f ||
++            Color.alpha(headerSurface.paintedFillColor) != 255 ||
++            Color.alpha(topSafeSurface.paintedFillColor) != 255) return false
++        fun opaque(view: View): Boolean {
++            if (!view.isShown || !view.isLaidOut || view.isLayoutRequested || view.alpha != 1f) return false
++            val animation = view.animation ?: return true
++            val frame = (animation as? ReaderChromeFadeAnimation)?.lastDraw ?: return false
++            return !frame.running && frame.alpha == 1f
++        }
++        return opaque(headerSurface) && opaque(topSafeSurface) &&
++            headerSurface.getGlobalVisibleRect(normalHeaderBounds) &&
++            topSafeSurface.getGlobalVisibleRect(out) && out.contains(normalHeaderBounds)
++    }
++
+     val visibleOccupiedDockHeight: Int get() = if (dockSurface.visibility == View.VISIBLE) occupiedDockHeight else 0
+     private val tabRow = nativeView(context, ::LinearLayout) { orientation = LinearLayout.HORIZONTAL }
+     private val tabScroll = nativeView(context, ::NativeTabScroll) { isHorizontalScrollBarEnabled = false; addView(tabRow) }
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderDocumentRoute.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderDocumentRoute.kt
+@@ -1,6 +1,7 @@
+ package app.smallthingz.alldoc.ui
+ 
+ import android.content.Intent
++import android.content.Context
+ import android.content.ActivityNotFoundException
+ import android.animation.Animator
+ import android.animation.AnimatorListenerAdapter
+@@ -44,6 +45,24 @@
+ import smallthingz.ui.dsl.nativeView
+ import smallthingz.ui.reverb.ReverbDesign
+ 
++/** Delivers the actual header coverage after chrome has drawn its current fade frame. */
++internal open class NativeNormalExcerptHost(context: Context) : FrameLayout(context) {
++    private var updateHeaderExcerpt: () -> Unit = {}
++
++    fun bindNormalExcerptHeader(pages: NativeReaderPages, chrome: NativeDocumentChrome,
++        owner: () -> Long, ownsPages: (Long) -> Boolean) {
++        updateHeaderExcerpt = {
++            val id = owner()
++            pages.updateNormalExcerptHeader(id, chrome.takeIf { ownsPages(id) })
++        }
++    }
++
++    override fun dispatchDraw(canvas: Canvas) {
++        super.dispatchDraw(canvas)
++        updateHeaderExcerpt()
++    }
++}
++
+ /** Owns the document surfaces and rejects callbacks from displaced documents. */
+ internal class NativeReaderDocumentRoute(
+     private val activity: ComponentActivity,
+@@ -74,7 +93,7 @@
+             override fun onSingleTapUp(event: MotionEvent): Boolean = surface.performClick()
+         }).apply { setOnDoubleTapListener(null) }
+     }
+-    private val root = nativeView(activity, { context -> object : FrameLayout(context) {
++    private val root: NativeNormalExcerptHost = nativeView(activity, { context -> object : NativeNormalExcerptHost(context) {
+         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+             // ReaderHost mounts routes MATCH_PARENT: use this traversal's root bounds
+             // before measuring the weighted document/Notes panes.
+@@ -480,6 +499,9 @@
+         content.addView(notes, LinearLayout.LayoutParams(-1, dp(180)))
+         root.addView(content, FrameLayout.LayoutParams(-1, -1))
+         root.addView(chrome, FrameLayout.LayoutParams(-1, -1))
++        root.bindNormalExcerptHeader(pages, chrome, { identity }) { owner ->
++            currentSurface === pages && pages.parent === surface && allowed(owner)
++        }
+         pages.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+             override fun onViewAttachedToWindow(view: View) = updatePresentationBandVisibility()
+             override fun onViewDetachedFromWindow(view: View) = retirePresentationBandInput()
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPages.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderPages.kt
+@@ -55,6 +55,7 @@
+ import app.smallthingz.alldoc.state.ViewportState
+ import app.smallthingz.alldoc.engine.PageRegion
+ import app.smallthingz.alldoc.engine.PageText
++import app.smallthingz.alldoc.engine.PageTextScope
+ import app.smallthingz.alldoc.state.AppTheme
+ import app.smallthingz.alldoc.theme.DocumentColors
+ import kotlinx.coroutines.CoroutineScope
+@@ -470,6 +471,11 @@
+     }
+     private var accessibilityJob: Job? = null
+     private var accessibilityProjection: Any? = null
++    private var normalExcerptHeaderOwner: Long? = null
++    private var normalExcerptHeaderBottom = 0
++    private val excerptHeaderBounds = Rect()
++    private val excerptViewportBounds = Rect()
++    private val excerptViewportOrigin = Point()
+     private val projectAfterLayout = Runnable {
+         val value = state ?: return@Runnable
+         if (pendingPlacement != null || checkpointPlacementPending) return@Runnable
+@@ -478,7 +484,8 @@
+         if (first >= 0 && last >= first) projectAccessibleText(value, first..last)
+     }
+     private data class AccessiblePageExcerptKey(val identity: Long, val textGeneration: Long,
+-        val index: Int, val slideRevision: Long, val geometry: NativePageGeometry, val regions: List<RectF>)
++        val index: Int, val slideRevision: Long, val geometry: NativePageGeometry,
++        val regions: List<RectF>, val scope: PageTextScope?)
+     // One bounded spoken description per attached row, never a selection-text cache.
+     private class AccessiblePageExcerpt(val key: AccessiblePageExcerptKey) {
+         var projected = false // A processed source with no excerpt is also a completed projection.
+@@ -1144,6 +1151,7 @@
+         val retiringFontTouch = fontTouch.takeIf { changedOwner || !next.active }
+         if (changedOwner || !next.active) cancelKeyboardReveal()
+         val orientationChanged = old?.horizontal != next.horizontal
++        if (changedOwner || orientationChanged || !next.active) normalExcerptHeaderOwner = null
+         if (orientationChanged || old?.positionRevision != next.positionRevision) cancelPendingPresentationBandTap()
+         val retry = retryTouch ?: retryHandoff ?: retryStarting
+         if (retry != null && (changedOwner || !next.active || orientationChanged ||
+@@ -1406,6 +1414,7 @@
+     }
+ 
+     override fun onDetachedFromWindow() {
++        normalExcerptHeaderOwner = null
+         replaceColdBindTail()
+         val retiringFontTouch = fontTouch
+         clearOverviewReturn()
+@@ -2132,6 +2141,27 @@
+         accessibilityProjection = null
+         accessibilityJob?.cancel()
+         accessibilityJob = null
++    }
++
++    /** Called after drawing chrome. A partial-width obstruction cannot be represented by a top cutoff. */
++    internal fun updateNormalExcerptHeader(owner: Long, chrome: NativeDocumentChrome?) {
++        val value = state ?: return
++        if (disposed || value.identity != owner || !value.active || value.horizontal ||
++            !value.accessiblePageText || !isAttachedToWindow) return
++        val bottom = if (chrome?.copyOpaqueNormalHeaderBounds(owner, excerptHeaderBounds) == true &&
++            getGlobalVisibleRect(excerptViewportBounds, excerptViewportOrigin) &&
++            excerptHeaderBounds.left <= excerptViewportBounds.left &&
++            excerptHeaderBounds.right >= excerptViewportBounds.right &&
++            excerptHeaderBounds.top <= excerptViewportBounds.top &&
++            excerptHeaderBounds.bottom > excerptViewportBounds.top)
++            (excerptHeaderBounds.bottom - excerptViewportOrigin.y).coerceIn(0, height)
++        else 0
++        if (normalExcerptHeaderOwner == owner && normalExcerptHeaderBottom == bottom) return
++        normalExcerptHeaderOwner = owner
++        normalExcerptHeaderBottom = bottom
++        refreshAccessibleExcerpts(value)
++        removeCallbacks(projectAfterLayout)
++        post(projectAfterLayout)
+     }
+ 
+     private fun refreshAccessibleExcerpts(value: NativeReaderPagesState) {
+@@ -3304,11 +3334,23 @@
+             if (state !== value || disposed || !value.active || !value.accessiblePageText || !isAttachedToWindow ||
+                 parent !== this@NativeReaderPages || getChildAdapterPosition(this) != index) return null
+             val geometry = geometry() ?: return null
+-            val regions = accessibleRegions()
+-            if (regions.isEmpty()) return null
++            // Keep the scope of an evicted source only within its owned row/generation.
++            val scope = value.text[index]?.scope ?: accessibleExcerpt?.key?.takeIf {
++                it.identity == value.identity && it.index == index && it.textGeneration == value.pageTextGeneration
++            }?.scope
++            val cutoff = if (scope == PageTextScope.MEASURED && !value.horizontal &&
++                normalExcerptHeaderOwner == value.identity) normalExcerptHeaderBottom else 0
++            val displayed = displayedItemRegion()
++            if (cutoff > 0) {
++                if (displayed.isEmpty) return null
++                displayed.top = maxOf(displayed.top, cutoff - top.toFloat())
++            }
++            val regions = accessibleRegions(geometry, displayed)
++            // A covered measured row can retain a completed empty projection after eviction.
++            if (regions.isEmpty() && cutoff == 0) return null
+             return AccessiblePageExcerptKey(value.identity, value.pageTextGeneration, index,
+                 value.slideGeometryRevisions[index] ?: 0L, geometry.copy(source = RectF(geometry.source)),
+-                regions.map { RectF(it) })
++                regions.map { RectF(it) }, scope)
+         }
+ 
+         fun refreshAccessibleExcerpt(value: NativeReaderPagesState) {
+@@ -3958,15 +4000,14 @@
+                 min(width.toFloat(), this@NativeReaderPages.width - left.toFloat()),
+                 min(height.toFloat(), bottom - top.toFloat()))
+ 
+-        fun accessibleRegions(): List<RectF> {
+-            val geometry = geometry() ?: return emptyList()
++        private fun accessibleRegions(geometry: NativePageGeometry, displayed: RectF): List<RectF> {
+             val source = RectF(geometry.source.left, geometry.source.top / geometry.fullHeight,
+                 geometry.source.right, geometry.source.bottom / geometry.fullHeight)
+             val lower = presentationLowerExposure()?.regions().orEmpty().mapNotNull { visible ->
+                 visible.offset(-left.toFloat(), -top.toFloat())
+                 visible.takeIf { it.intersect(0f, 0f, width.toFloat(), height.toFloat()) }
+             }
+-            return (listOf(displayedItemRegion()) + lower).mapNotNull { visible ->
++            return (listOf(displayed) + lower).mapNotNull { visible ->
+                 nativeAccessiblePageRegion(1, 1, source, visible) {
+                     val point = geometry.sourceAt(it.x, it.y)
+                     PointF(point.x, point.y / geometry.fullHeight)
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeReaderPageAccessibilityTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeReaderPageAccessibilityTest.kt
+@@ -273,6 +273,108 @@
+         }
+     }
+ 
++    @Test fun normalOpaqueHeaderHidesMeasuredWordAndHidingChromeRestoresItWithoutScroll() {
++        val owner = 906L
++        val bitmap = Bitmap.createBitmap(24, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
++        try {
++            launchReaderTestActivity().use { scenario ->
++                lateinit var pages: NativeReaderPages
++                lateinit var chrome: NativeDocumentChrome
++                lateinit var state: NativeReaderPagesState
++                val cover = Rect()
++                val viewport = Rect()
++                val origin = Point()
++                var rowTop = 0
++                var disposeViews: () -> Unit = {}
++                fun awaitDescription(text: String) = awaitExcerpt {
++                    var ready = false
++                    scenario.onActivity {
++                        ready = pages.findViewHolderForAdapterPosition(0)?.itemView?.contentDescription?.toString() ==
++                            "Page 1\nPage text excerpt\n$text"
++                    }
++                    ready
++                }
++                try {
++                    scenario.onActivity { activity ->
++                        val context = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply {
++                            densityDpi = 160
++                        })
++                        pages = NativeReaderPages(context, NativeReaderPagesCallbacks(
++                            allowed = { it == owner }, visiblePages = { _, _ -> }, position = { _, _, _ -> },
++                            viewport = { _, _ -> }, gestureEnd = {}, zoomAnimation = { _, _ -> },
++                            currentPage = { _, _ -> }, navigationSettled = {}, scrollDirection = { _, _ -> },
++                            tap = {}, revealControls = { false }, retryPage = { _, _ -> }, readText = null,
++                            requestPageText = { _, _ -> }, selectPageText = null, visibleRegions = { _, _ -> }))
++                        disposeViews = { pages.dispose() }
++                        chrome = NativeDocumentChrome(context, NativeDocumentChromeCallbacks(
++                            allowed = { it == owner }, home = {}, info = {}, share = {}, export = {}, cancelWork = {},
++                            openSearch = {}, query = { _, _ -> }, step = { _, _ -> }, closeSearch = {}, searchFallback = {},
++                            contents = {}, notes = {}, appearance = {}, pageView = { _, _ -> }, textView = {},
++                            jump = { _, _ -> }, sheet = { _, _ -> }))
++                        disposeViews = { try { chrome.dispose() } finally { pages.dispose() } }
++                        chrome.bind(NativeDocumentChromeState(
++                            identity = owner, active = true, title = "Document", loading = false, hasDocument = true,
++                            searching = false, query = "", searchCount = "", searchCanStep = false,
++                            searchUnavailable = false, searchTextFallback = false, searchRetry = false,
++                            canSearch = false, canShare = false, canExport = false, canContents = false,
++                            canNotes = false, notesVisible = false, textMode = false, horizontal = false,
++                            textAvailable = false, presentationAvailable = false, continuous = false,
++                            page = 0, pageCount = 1, sheets = emptyList(), selectedSheet = 0, working = null,
++                            palette = NativeReaderPalette(false, -1, -1, -1, -16777216, -16777216, -16777216)))
++                        activity.setContentView(NativeNormalExcerptHost(activity).apply {
++                            addView(pages, FrameLayout.LayoutParams(240, 320))
++                            addView(chrome, FrameLayout.LayoutParams(240, 320))
++                            bindNormalExcerptHeader(pages, chrome, { owner }) { it == owner }
++                        })
++                        state = NativeReaderPagesState(owner, 1, 0, 0f, ViewportState(), 0L,
++                            mapOf(0 to ReaderPageImage(bitmap)), mapOf(0 to 4f), emptyMap(), emptyMap(),
++                            emptySet(), null, false, true, true, false, Color.WHITE, 0, 0, ReaderSelectionToolbarInsets())
++                        pages.bind(state)
++                    }
++                    awaitExcerpt {
++                        var ready = false
++                        scenario.onActivity {
++                            ready = pages.pageGeometry(0) != null && chrome.copyOpaqueNormalHeaderBounds(owner, cover)
++                        }
++                        ready
++                    }
++                    scenario.onActivity {
++                        pages.scrollBy(0, 96)
++                        val row = requireNotNull(pages.findViewHolderForAdapterPosition(0)).itemView
++                        rowTop = row.top
++                        assertTrue(rowTop < 0)
++                        assertTrue(pages.getGlobalVisibleRect(viewport, origin))
++                        assertTrue(chrome.copyOpaqueNormalHeaderBounds(owner, cover))
++                        assertTrue(cover.left <= viewport.left && cover.right >= viewport.right &&
++                            cover.top <= viewport.top && cover.bottom in (viewport.top + 8)..(viewport.bottom - 8))
++                        val geometry = requireNotNull(pages.pageGeometry(0))
++                        fun box(start: Int, end: Int, globalY: Float): TextBox {
++                            val y = globalY - origin.y - row.top
++                            val a = geometry.sourceAt(100f - row.left, y - 3f)
++                            val b = geometry.sourceAt(140f - row.left, y + 3f)
++                            assertTrue(geometry.source.contains(a.x, a.y) && geometry.source.contains(b.x, b.y))
++                            return TextBox(start, end, a.x, a.y / geometry.fullHeight, b.x, b.y / geometry.fullHeight)
++                        }
++                        val text = PageText("Covered Below", listOf(
++                            box(0, 7, (viewport.top + cover.bottom) / 2f),
++                            box(8, 13, cover.bottom + 5f)))
++                        pages.bind(state.copy(text = mapOf(0 to text)))
++                    }
++                    awaitDescription("Below")
++                    scenario.onActivity { chrome.toggleFromDocumentTap(owner) }
++                    awaitDescription("Covered Below")
++                    scenario.onActivity {
++                        assertEquals(rowTop, requireNotNull(pages.findViewHolderForAdapterPosition(0)).itemView.top)
++                    }
++                } finally {
++                    scenario.onActivity { disposeViews() }
++                }
++            }
++        } finally {
++            bitmap.recycle()
++        }
++    }
++
+     @Test(timeout = 20_000)
+     fun shownPresentationDockLeavesLowerArtworkTextAndSelectionReachable() {
+         val bitmap = Bitmap.createBitmap(320, 480, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }

@@ -1,0 +1,62 @@
+diff --git a/native/render/core/src/diagram_text_geometry.rs b/native/render/core/src/diagram_text_geometry.rs
+index 20460ea231c88e5d6b7ce7af7089a1d41be622d9..e43462ed39b528448e8160b64afeaf602fe4eb70 100644
+--- a/native/render/core/src/diagram_text_geometry.rs
++++ b/native/render/core/src/diagram_text_geometry.rs
+@@ -437,6 +437,7 @@
+         self.reorder_labels_checked(order, false, checkpoint)
+     }
+ 
++    #[inline(never)]
+     fn reorder_labels_checked<E>(&mut self, order: &[usize], all_disjoint: bool, mut checkpoint: impl FnMut() -> Result<(), E>) -> Result<bool, E> {
+         checkpoint()?;
+         if order.is_empty() || order.len() != self.labels {
+diff --git a/native/render/core/src/mermaid_font_dispatch.rs b/native/render/core/src/mermaid_font_dispatch.rs
+index 434f3aa509d9ab5a8042408b74b6e3ca5842dcd4..f4df021d95aa9904c7a30bf1a4725d2a2ef5e201 100644
+--- a/native/render/core/src/mermaid_font_dispatch.rs
++++ b/native/render/core/src/mermaid_font_dispatch.rs
+@@ -540,24 +540,26 @@
+                 geometry = std::mem::take(&mut viewport_geometry);
+                 configured_mindmap_source = proof.configured.then_some(source);
+             }
++            // Share one callback type across the six label reorder calls.
++            let reorder_checkpoint = || control.checkpoint();
+             if let Some(order) = &layout.sequence_reading_order {
+-                geometry.apply_sequence_order(order, || control.checkpoint()).map_err(|error| Failure {
++                geometry.apply_sequence_order(order, reorder_checkpoint).map_err(|error| Failure {
+                     kind: FailureKind::Cancelled, message: error.to_string(),
+                 })?;
+             }
+             if let Some(proof) = &layout.er_viewport_selection {
+-                viewport_geometry.apply_er_order(&proof.reading_order, || control.checkpoint()).map_err(|error| Failure {
++                viewport_geometry.apply_er_order(&proof.reading_order, reorder_checkpoint).map_err(|error| Failure {
+                     kind: FailureKind::Cancelled, message: error.to_string(),
+                 })?;
+             }
+             if let Some(proof) = &layout.state_viewport_selection {
+-                viewport_geometry.apply_state_order(&proof.reading_order, || control.checkpoint()).map_err(|error| Failure {
++                viewport_geometry.apply_state_order(&proof.reading_order, reorder_checkpoint).map_err(|error| Failure {
+                     kind: FailureKind::Cancelled, message: error.to_string(),
+                 })?;
+             }
+             if let Some((order, gap)) = &layout.gantt_inventory {
+                 if white {
+-                    geometry.apply_gantt_inventory(order, *gap, || control.checkpoint()).map_err(|error| Failure {
++                    geometry.apply_gantt_inventory(order, *gap, reorder_checkpoint).map_err(|error| Failure {
+                         kind: FailureKind::Cancelled, message: error.to_string(),
+                     })?;
+                 } else {
+@@ -566,12 +568,12 @@
+                 }
+             }
+             if let Some((order, gap)) = &layout.pie_inventory {
+-                geometry.apply_pie_inventory(order, *gap, || control.checkpoint()).map_err(|error| Failure {
++                geometry.apply_pie_inventory(order, *gap, reorder_checkpoint).map_err(|error| Failure {
+                     kind: FailureKind::Cancelled, message: error.to_string(),
+                 })?;
+             }
+             if let Some(proof) = &layout.kanban_inventory {
+-                geometry.apply_kanban_inventory(&proof.order, proof.min_vector_gap, || control.checkpoint()).map_err(|error| Failure {
++                geometry.apply_kanban_inventory(&proof.order, proof.min_vector_gap, reorder_checkpoint).map_err(|error| Failure {
+                     kind: FailureKind::Cancelled, message: error.to_string(),
+                 })?;
+             }

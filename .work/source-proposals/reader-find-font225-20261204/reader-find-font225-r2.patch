@@ -1,0 +1,282 @@
+--- a/app/src/debug/java/app/smallthingz/alldoc/ReaderTestActivity.kt
++++ b/app/src/debug/java/app/smallthingz/alldoc/ReaderTestActivity.kt
+@@ -6,24 +6,32 @@
+ 
+ /** Hosts component tests without opening documents or changing reading state. */
+ class ReaderTestActivity : ComponentActivity() {
+-    private var doubleFontResources: Resources? = null
++    private var localFontResources: Resources? = null
+     private var sourceConfiguration: Configuration? = null
++    private var localFontScale: Float? = null
+ 
+     override fun getResources(): Resources {
+         val original = super.getResources()
+-        if (intent?.getBooleanExtra(EXTRA_DOUBLE_FONT, false) != true) return original
++        val launch = intent ?: return original
++        val scale = when {
++            launch.getBooleanExtra(EXTRA_DOUBLE_FONT, false) -> 2f
++            launch.getFloatExtra(EXTRA_FONT_SCALE, 0f) == 2.25f -> 2.25f
++            else -> return original
++        }
+         // Activity attachment/theme setup may read Resources before onCreate; do not use
+         // applyOverrideConfiguration after that read. This is a local resource context,
+         // like the existing component fixtures, never an application/system mutation.
+-        if (doubleFontResources == null || sourceConfiguration != original.configuration) {
++        if (localFontResources == null || sourceConfiguration != original.configuration || localFontScale != scale) {
+             sourceConfiguration = Configuration(original.configuration)
+-            doubleFontResources = baseContext.createConfigurationContext(
+-                Configuration(original.configuration).apply { fontScale = 2f }).resources
++            localFontResources = baseContext.createConfigurationContext(
++                Configuration(original.configuration).apply { fontScale = scale }).resources
++            localFontScale = scale
+         }
+-        return checkNotNull(doubleFontResources)
++        return checkNotNull(localFontResources)
+     }
+ 
+     companion object {
+         const val EXTRA_DOUBLE_FONT = "app.smallthingz.alldoc.fixture.DOUBLE_FONT"
++        const val EXTRA_FONT_SCALE = "app.smallthingz.alldoc.fixture.FONT_SCALE"
+     }
+ }
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderTestDisplay.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderTestDisplay.kt
+@@ -23,12 +23,16 @@
+     requireNotNull(it.toIntOrNull()?.takeIf { id -> id > 0 }) { "alldocDisplayId must name an owned nondefault display" }
+ }
+ 
+-internal fun launchReaderTestActivity(doubleFont: Boolean = false): ActivityScenario<ReaderTestActivity> {
++internal fun launchReaderTestActivity(
++    doubleFont: Boolean = false, fontScale: Float? = null,
++): ActivityScenario<ReaderTestActivity> {
++    require(fontScale == null || !doubleFont && fontScale == 2.25f) { "Only the 2.25 Find fixture scale is supported" }
+     val display = requestedTestDisplay()
+-    if (display == null && !doubleFont) return ActivityScenario.launch(ReaderTestActivity::class.java)
++    if (display == null && !doubleFont && fontScale == null) return ActivityScenario.launch(ReaderTestActivity::class.java)
+     val context = InstrumentationRegistry.getInstrumentation().targetContext
+     val intent = Intent(context, ReaderTestActivity::class.java).apply {
+         if (doubleFont) putExtra(ReaderTestActivity.EXTRA_DOUBLE_FONT, true)
++        if (fontScale != null) putExtra(ReaderTestActivity.EXTRA_FONT_SCALE, fontScale)
+     }
+     if (display == null) return ActivityScenario.launch(intent)
+     val ordinaryDisplay = ReaderFixtureActivityScope.requestedDisplay() != null
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderVisualFindTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/ReaderVisualFindTest.kt
+@@ -19,9 +19,18 @@
+ import java.io.File
+ 
+ class ReaderVisualFindTest {
+-    /** Real PDF + served IME at Activity-local font2; no synthetic search controller. */
+-    @Test fun doubleFontPdfFindKeepsImeKeyboardActionsFocusAndDocumentPose() {
++    /** Real PDF and served IME at the historical Activity-local font2. */
++    @Test fun doubleFontPdfFindKeepsImeKeyboardActionsFocusAndDocumentPose() = pdfFindAtFontScale(2f)
++
++    @Test fun font225PdfFindKeepsImeFocusPoseAndReadingChrome() = pdfFindAtFontScale(2.25f)
++
++    private fun pdfFindAtFontScale(fontScale: Float) {
+         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 35)
++        val font225 = fontScale == 2.25f
++        val evidenceSuffix = if (font225) "font225" else "font2"
++        val evidenceScale: Number = if (font225) fontScale else 2
++        val evidenceSelector = if (font225) "ReaderVisualFindTest#font225PdfFindKeepsImeFocusPoseAndReadingChrome"
++            else "ReaderVisualFindTest#doubleFontPdfFindKeepsImeKeyboardActionsFocusAndDocumentPose"
+         val instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+         val applicationFont = instrumentation.targetContext.resources.configuration.fontScale
+         val nonce = androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("alldocFindLargeEvidenceNonce")
+@@ -44,7 +53,9 @@
+             fixture.launch(width = 0)
+             fixture.act { it.open(Uri.fromFile(source)) }
+             try {
+-                launchReaderTestActivity(doubleFont = true).use { scenario ->
++                val launched = if (font225) launchReaderTestActivity(fontScale = fontScale)
++                    else launchReaderTestActivity(doubleFont = true)
++                launched.use { scenario ->
+                     var mounted: NativeReaderDocumentRoute? = null
+                     var collector: Job? = null
+                     lateinit var route: NativeReaderDocumentRoute
+@@ -87,6 +98,16 @@
+                             android.view.KeyEvent.ACTION_DOWN, code, 1, modifiers)))
+                         assertTrue(activity.window.callback.dispatchKeyEvent(android.view.KeyEvent(down, SystemClock.uptimeMillis(),
+                             android.view.KeyEvent.ACTION_UP, code, 0, modifiers)))
++                    }
++                    fun typeZ() {
++                        if (!font225) instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_Z)
++                        else scenario.onActivity { activity ->
++                            val down = SystemClock.uptimeMillis()
++                            activity.window.callback.dispatchKeyEvent(android.view.KeyEvent(down, down,
++                                android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_Z, 0))
++                            activity.window.callback.dispatchKeyEvent(android.view.KeyEvent(down, SystemClock.uptimeMillis(),
++                                android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_Z, 0))
++                        }
+                     }
+                     fun retain(phase: String, findOpen: Boolean) {
+                         val directory = evidence ?: return
+@@ -112,8 +133,8 @@
+                             check(output.createNewFile())
+                             output.outputStream().use { check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+                             File(directory, "$phase.json").writeText(org.json.JSONObject()
+-                                .put("selector", "ReaderVisualFindTest#doubleFontPdfFindKeepsImeKeyboardActionsFocusAndDocumentPose")
+-                                .put("nonce", nonce).put("phase", phase).put("fontScale", 2)
++                                .put("selector", evidenceSelector)
++                                .put("nonce", nonce).put("phase", phase).put("fontScale", evidenceScale)
+                                 .put("sourceSha256", hash).put("pngSha256", java.security.MessageDigest.getInstance("SHA-256")
+                                     .digest(output.readBytes()).toHexString())
+                                 .put("scope", "Committed owned app-window pixels; IME serving/insets asserted, IME surface excluded; visual review pending")
+@@ -123,7 +144,7 @@
+                     try {
+                         scenario.onActivity { activity ->
+                             host = activity
+-                            assertEquals(2f, activity.resources.configuration.fontScale, 0f)
++                            assertEquals(fontScale, activity.resources.configuration.fontScale, 0f)
+                             assertEquals(applicationFont, activity.application.resources.configuration.fontScale, 0f)
+                             activity.window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                             route = NativeReaderDocumentRoute(activity, fixture.reader, {}, {}, {}).also { mounted = it }
+@@ -143,7 +164,7 @@
+                             bar = all(route.view).filterIsInstance<NativeReaderFindBar>().single()
+                             editor.hasFocus() && !bar.isLayoutRequested
+                         }
+-                        scenario.onActivity { assertEquals(2f, editor.resources.configuration.fontScale, 0f) }
++                        scenario.onActivity { assertEquals(fontScale, editor.resources.configuration.fontScale, 0f) }
+                         await(scenario) { served(host) }
+                         scenario.onActivity {
+                             val connection = requireNotNull(editor.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+@@ -185,15 +206,22 @@
+                             assertTrue(popup.dispatchKeyEvent(android.view.KeyEvent(down, SystemClock.uptimeMillis(), android.view.KeyEvent.ACTION_UP,
+                                 android.view.KeyEvent.KEYCODE_ESCAPE, 0)))
+                         }
++                        val focusReturn = if (font225) org.json.JSONObject() else null
+                         await(scenario) { bar.currentOptionsMenu == null && editor.hasFocus() && editor.hasWindowFocus() }
+                         scenario.onActivity { activity ->
+                             assertEquals(query, editor.text.toString()); assertEquals(1, editor.selectionStart); assertEquals(4, editor.selectionEnd)
+                             assertEquals(pose, fixture.reader.viewport); assertEquals(page, fixture.reader.page)
+-                            if (!served(activity)) activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
++                            if (font225) assertSame(editor, find(route.view, "Find in document"))
++                            val alreadyServed = served(activity)
++                            focusReturn?.put("sameEditorFocusedBeforeExplicitRequest", true)
++                                ?.put("servedBeforeExplicitRequest", alreadyServed)
++                                ?.put("explicitReshowRequested", !alreadyServed)
++                            if (!alreadyServed) activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                                 .showSoftInput(editor, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                         }
+                         await(scenario) { served(host) && painted() }
+-                        retain("find-ime-font2", findOpen = true)
++                        focusReturn?.put("servedAfterFocusReturn", true)
++                        retain("find-ime-$evidenceSuffix", findOpen = true)
+                         val closeStarted = SystemClock.uptimeMillis()
+                         var firstCloseSample: org.json.JSONObject? = null
+                         var finalCloseSample: org.json.JSONObject? = null
+@@ -221,13 +249,17 @@
+                                     !editorFocused)
+                         }
+                         fun closeEvidence() = org.json.JSONObject()
+-                            .put("phase", "find-close-font2").put("nonce", nonce ?: org.json.JSONObject.NULL)
++                            .put("phase", "find-close-$evidenceSuffix").put("nonce", nonce ?: org.json.JSONObject.NULL)
+                             .put("first", firstCloseSample ?: org.json.JSONObject.NULL)
+                             .put("final", finalCloseSample ?: org.json.JSONObject.NULL)
+                             .put("closeContract", "visible-close-and-ordinary-keyboard-input-lifecycle")
+                             .put("servedViewStateIsDiagnostic", true)
+                             .put("closedEditorChanges", org.json.JSONArray(closedEditorChanges))
+                             .put("inputLifecycle", inputLifecycle)
++                            .apply {
++                                if (font225) put("selector", evidenceSelector).put("fontScale", evidenceScale)
++                                    .put("focusReturn", focusReturn)
++                            }
+                         scenario.onActivity {
+                             assertTrue(requireNotNull(find(route.view, "Close search")).performClick())
+                             firstCloseSample = closeSample(); finalCloseSample = firstCloseSample
+@@ -267,7 +299,7 @@
+                             var closedInputFailure: Throwable? = null
+                             try {
+                                 // Same public hardware-key path as ReaderFocusTest; no editor connection or direct edit.
+-                                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_Z)
++                                typeZ()
+                                 frames(scenario)
+                                 scenario.onActivity { activity ->
+                                     val routeFocused = route.view.hasWindowFocus()
+@@ -295,8 +327,62 @@
+                                     else throw cleanupFailure
+                                 }
+                             }
++                            if (font225) {
++                                lateinit var pages: NativeReaderPages
++                                lateinit var chrome: NativeDocumentChrome
++                                lateinit var header: View
++                                lateinit var dock: View
++                                lateinit var paintedPose: app.smallthingz.alldoc.state.ViewportState
++                                fun barFor(control: View) =
++                                    generateSequence(control) { it.parent as? View }.first { it.parent === chrome }
++                                fun atEndpoint(bar: View, shown: Boolean): Boolean {
++                                    if (bar.visibility != (if (shown) View.VISIBLE else View.GONE)) return false
++                                    val transition = chrome.lastVisibilityTransition(bar) ?: return shown && bar.animation == null
++                                    return transition.shown == shown && transition.matchesFadeEndpoint(bar.animation)
++                                }
++                                fun endpoint(shown: Boolean) = route.view.hasWindowFocus() && !route.view.isLayoutRequested &&
++                                    pages.isShown && !pages.isLayoutRequested && !pages.hasPendingAdapterUpdates() &&
++                                    pages.scrollState == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE &&
++                                    atEndpoint(header, shown) && atEndpoint(dock, shown) &&
++                                    (find(route.view, "Home") != null) == shown && (find(route.view, "Find") != null) == shown &&
++                                    nativeTestAction(pages, if (shown) "Hide reading controls" else "Show reading controls") != null &&
++                                    nativeTestAction(pages, if (shown) "Show reading controls" else "Hide reading controls") == null &&
++                                    closeSample().getBoolean("ready")
++                                fun verifyEndpoint(shown: Boolean) {
++                                    await(scenario) { endpoint(shown) && pages.displayedPagePose(page) == paintedPose }
++                                    scenario.onActivity {
++                                        owner()
++                                        assertFalse(fixture.reader.horizontalPages)
++                                        assertEquals(page, fixture.reader.page)
++                                        assertEquals(pose, fixture.reader.viewport)
++                                        assertEquals(paintedPose, pages.displayedPagePose(page))
++                                        if (shown) {
++                                            visible(requireNotNull(find(route.view, "Home")), action = true)
++                                            visible(requireNotNull(find(route.view, "Find")), action = true)
++                                        }
++                                    }
++                                }
++                                frames(scenario)
++                                scenario.onActivity {
++                                    pages = all(route.view).filterIsInstance<NativeReaderPages>().single()
++                                    chrome = all(route.view).filterIsInstance<NativeDocumentChrome>().single()
++                                    header = barFor(requireNotNull(find(route.view, "Home")))
++                                    dock = barFor(requireNotNull(find(route.view, "Find")))
++                                    paintedPose = requireNotNull(pages.displayedPagePose(page))
++                                }
++                                verifyEndpoint(shown = true)
++                                scenario.onActivity {
++                                    assertTrue(requireNotNull(nativeTestAction(pages, "Hide reading controls"))())
++                                }
++                                verifyEndpoint(shown = false)
++                                scenario.onActivity {
++                                    assertTrue(requireNotNull(nativeTestAction(pages, "Show reading controls"))())
++                                }
++                                verifyEndpoint(shown = true)
++                                inputLifecycle.put("nativeReadingChromeHideShow", true)
++                            }
+                             // Preserve the committed closed-reader pixel/pose witness before the positive control.
+-                            retain("reader-return-font2", findOpen = false)
++                            retain("reader-return-$evidenceSuffix", findOpen = false)
+                             scenario.onActivity { activity ->
+                                 owner(); assertTrue(route.view.hasWindowFocus() && activity.window.decorView.hasWindowFocus())
+                                 key(activity, android.view.KeyEvent.KEYCODE_F, android.view.KeyEvent.META_CTRL_ON)
+@@ -307,11 +393,12 @@
+                                 owner(); assertEquals(pose, fixture.reader.viewport); assertEquals(page, fixture.reader.page)
+                                 assertEquals("Reopening Find must not resurrect rejected closed-editor input", closedQuery, editor.text.toString())
+                                 visible(editor); assertTrue(served(activity))
++                                if (font225) assertEquals(fontScale, editor.resources.configuration.fontScale, 0f)
+                                 inputLifecycle.put("reopenedViaShortcut", true)
+                                 assertTrue(route.view.hasWindowFocus() && activity.window.decorView.hasWindowFocus())
+                             }
+                             // Positive control: the identical ordinary key must edit the now-open, focused field.
+-                            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_Z)
++                            typeZ()
+                             await(scenario) { editor.hasFocus() && editor.text.toString().equals("z", ignoreCase = true) && painted() }
+                             scenario.onActivity {
+                                 owner(); assertTrue(editor.isShown && editor.isEnabled && editor.hasWindowFocus())
+@@ -327,7 +414,7 @@
+                         } finally {
+                             try {
+                                 evidence?.let { directory ->
+-                                    val output = File(directory, "find-close-font2.json")
++                                    val output = File(directory, "find-close-$evidenceSuffix.json")
+                                     check(output.createNewFile())
+                                     output.writeText(closeEvidence().toString(2))
+                                 }

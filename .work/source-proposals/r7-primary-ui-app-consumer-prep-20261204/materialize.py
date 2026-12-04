@@ -3,6 +3,8 @@
 import argparse
 from collections import Counter
 import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -35,7 +37,8 @@ def rows(raw):
 
 
 def selected(name):
-    return name in ('LICENSE', 'NOTICE', 'build.gradle', 'gradle.properties', 'gradlew', 'settings.gradle') or name.startswith(
+    return name in ('LICENSE', 'NOTICE', 'build.gradle', 'gradle.properties', 'gradlew', 'settings.gradle',
+                    'third_party/androidsvg.json', 'third_party/patches/androidsvg-1.4-native-diagram.patch') or name.startswith(
         ('api/', 'app/', 'client-test/', 'oacp-sdk/', 'gradle/', 'scripts/', 'test-support/',
          'third_party/androidsvg/', 'third_party/native-ui/'))
 
@@ -56,6 +59,42 @@ def new_copy(path, data, mode):
         os.fsync(stream.fileno())
 
 
+
+def svg_dependency(b, published, legacy):
+    # The code-only project publishes the wrapper pin, not a dependency gitlink.
+    dep = b['svgDependency']
+    svg_rows = [r for r in legacy['files'] if r['method'] == 'private-svg-checkout']
+    require(all(r['relativePath'].startswith('upstream/androidsvg/') for r in svg_rows), 'Unexpected retained SVG path')
+    source_map = {r['relativePath'].removeprefix('upstream/androidsvg/'): {k: r['expected'][k] for k in ('bytes', 'sha256', 'mode')}
+                  for r in svg_rows}
+    require(len(source_map) == len(svg_rows) == dep['sourceFileCount'] == 215 and
+            hashlib.sha256(json.dumps(source_map, sort_keys=True, separators=(',', ':')).encode()).hexdigest() == dep['sourceFileMapSha256'],
+            'Retained full SVG source map differs')
+    paths = {'third_party/androidsvg.json', 'third_party/patches/androidsvg-1.4-native-diagram.patch',
+             'third_party/androidsvg/build.gradle', 'third_party/androidsvg/prepare-source.py',
+             'third_party/androidsvg/src/main/AndroidManifest.xml'}
+    require(set(dep['publishedInputs']) == paths, 'Exact SVG wrapper closure required')
+    data = {}
+    for name, expected in dep['publishedInputs'].items():
+        actual = published.get(name)
+        require(actual is not None and actual['blob'] == expected['gitBlob'] and
+                all(actual[k] == expected[k] for k in ('bytes', 'mode')), 'Published SVG wrapper identity differs: '+name)
+        data[name] = git(ROOT, 'cat-file', 'blob', actual['blob'])
+        require(len(data[name]) == expected['bytes'] and hashlib.sha256(data[name]).hexdigest() == expected['sha256'],
+                'Published SVG wrapper bytes differ: '+name)
+    build = json.loads(data['third_party/androidsvg.json'])['sourceBuild']
+    require(build['submodule'] == 'upstream/androidsvg' and build['commit'] == b['svgHead'] and
+            build['module'] == ':androidsvg' and build['patch']['path'] == 'third_party/patches/androidsvg-1.4-native-diagram.patch' and
+            build['patch']['sha256'] == dep['publishedInputs'][build['patch']['path']]['sha256'] and
+            len(build['inputs']) == 17 and len({r['path'] for r in build['inputs']}) == 17 and
+            len({r['destination'] for r in build['inputs']}) == 17, 'Published SVG manifest contract differs')
+    require(all(r['path'] in source_map and all(r[k] == source_map[r['path']][k] for k in ('bytes', 'sha256'))
+                for r in build['inputs']), 'SVG manifest inputs do not match retained dependency')
+    require(git(b['svgDonor'], 'rev-parse', 'HEAD').decode().strip() == b['svgHead'] and
+            git(b['svgDonor'], 'rev-parse', 'HEAD^{tree}').decode().strip() == dep['tree'], 'Retained local SVG dependency differs')
+    return source_map
+
+
 def stage(b, council, actual_ui, phase):
     target = Path(b['stage'])
     require(not os.path.lexists(target) and target.parent.resolve(strict=True) == target.parent, 'New absent stage required')
@@ -64,10 +103,12 @@ def stage(b, council, actual_ui, phase):
                 'Fresh independent APP/UI output required')
     require(git(ROOT, 'rev-parse', b['projectCommit']+'^{tree}').decode().strip() == b['projectTree'], 'Published tree differs')
     raw = git(ROOT, 'ls-tree', '-rlz', '--full-tree', b['projectCommit'])
-    svg_entry = git(ROOT, 'ls-tree', b['projectCommit'], '--', 'upstream/androidsvg').decode().strip()
-    require(svg_entry == '160000 commit '+b['svgHead']+'\tupstream/androidsvg', 'Published SVG gitlink differs')
+    require(b['svgDependency']['publishedGitlinkExpectedAbsent'] is True and
+            git(ROOT, 'ls-tree', b['projectCommit'], '--', 'upstream/androidsvg') == b'',
+            'Code-only published tree must have no SVG gitlink')
     published = {name: row for name, row in rows(raw).items() if selected(name)}
     legacy = read(b['legacyDonorMap'])
+    svg_expected = svg_dependency(b, published, legacy)
     donors = {row['relativePath']: row for row in legacy['files'] if row['method'] != 'private-svg-checkout'}
     retained = {name: row for name, row in donors.items() if row['origin'] in
                 ('retained-noncode-input', 'retained-native-source', 'independent-native-receipt')}
@@ -107,7 +148,6 @@ def stage(b, council, actual_ui, phase):
         else:
             require(expected is not None, 'Unbound source input')
             data = git(ROOT, 'cat-file', 'blob', expected['blob'])
-            import hashlib
             require(len(data) == expected['bytes'] and hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest() == expected['blob'],
                     'Published blob differs')
             new_copy(destination, data, 0o700 if expected['mode'] == '100755' else 0o600)
@@ -120,8 +160,13 @@ def stage(b, council, actual_ui, phase):
     git(svg, 'checkout', '--detach', b['svgHead'])
     git(svg, 'remote', 'remove', 'origin')
     require(git(svg, 'rev-parse', 'HEAD').decode().strip() == b['svgHead'] and
+            git(svg, 'rev-parse', 'HEAD^{tree}').decode().strip() == b['svgDependency']['tree'] and
             not os.path.lexists(svg/'.git/objects/info/alternates') and
             git(svg, 'status', '--porcelain=v1', '--untracked-files=all') == b'', 'Independent local SVG checkout differs')
+    tracked_svg = rows(git(svg, 'ls-tree', '-rlz', '--full-tree', 'HEAD'))
+    require(set(tracked_svg) == set(svg_expected) and all(
+            all(tracked_svg[name][k] == svg_expected[name][k] for k in ('bytes', 'mode')) for name in svg_expected),
+            'Independent SVG tree source membership differs')
     for row in legacy['files']:
         if row['method'] != 'private-svg-checkout':
             continue
@@ -150,7 +195,9 @@ def stage(b, council, actual_ui, phase):
     require(git(ROOT, 'ls-tree', '-rlz', '--full-tree', b['projectCommit']) == raw, 'Published source bookend differs')
     scoped = emit(target, 'SCOPED-INPUTS.json', dict(projectCommit=b['projectCommit'], projectTree=b['projectTree'],
         files=files, localOnlyInput=b['localInput'], nativePolicy='Native4/prebuilt Word7 only; held canonical native3 NOT rebuilt',
-        freshUi=True, freshApp=True, actualUiSourceReceipt=actual_ui))
+        freshUi=True, freshApp=True, actualUiSourceReceipt=actual_ui,
+        svgDependency=dict(commit=b['svgHead'], tree=b['svgDependency']['tree'], publishedGitlink='ABSENT',
+                           sourceFiles=len(svg_expected), sourceFileMapSha256=b['svgDependency']['sourceFileMapSha256'])))
     old_inodes = {(row['physical']['device'], row['physical']['inode']) for row in donor_before.values()}
     allocated, seen = 0, set()
     for path in [target] + list(target.rglob('*')):

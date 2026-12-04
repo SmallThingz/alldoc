@@ -247,6 +247,38 @@ def free_bytes():
             for p in ("/workspace/alldoc", "/dev/shm")}
 
 
+def cgroup_admission(b, a):
+    path = Path(b["cgroupDirectory"])
+    need(path.resolve(strict=True) == path, "Physical source-bound cgroup directory required")
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        before = os.fstat(fd)
+        def value(name):
+            entry = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            with os.fdopen(entry, "r", encoding="ascii") as stream:
+                need(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "Cgroup regular control file required")
+                return stream.read().strip()
+        pid = str(os.getpid())
+        need(pid in value("cgroup.procs").splitlines(), "Operator PID is not in the charged cgroup")
+        current, maximum = value("memory.current"), value("memory.max")
+        need(current.isdecimal() and maximum.isdecimal() and int(maximum) > 0,
+             "Fresh finite cgroup v2 current/max required; no unbounded or cached fallback")
+        growth = sum(a["additionalBytesRequired"].values())
+        total = int(current) + a["rssBudgetBytes"] + growth
+        need(total <= int(maximum), "Fresh cgroup current + RSS + both filesystem growth does not fit")
+        need(pid in value("cgroup.procs").splitlines(), "Operator left the charged cgroup during admission")
+        after, named = os.fstat(fd), path.lstat()
+        need((before.st_dev, before.st_ino) == (after.st_dev, after.st_ino) ==
+             (named.st_dev, named.st_ino) and stat.S_ISDIR(named.st_mode) and
+             path.resolve(strict=True) == path, "Charged cgroup FD/path association changed")
+        return dict(path=str(path), device=before.st_dev, inode=before.st_ino, operatorPid=os.getpid(),
+                    ownPidMembership=True, memoryCurrentBytes=int(current), memoryMaxBytes=int(maximum),
+                    additionalRssBudgetBytes=a["rssBudgetBytes"], filesystemGrowthBytes=a["additionalBytesRequired"],
+                    admittedTotalBytes=total, headroomAfterBudgetBytes=int(maximum) - total, utc=utc())
+    finally:
+        os.close(fd)
+
+
 def admission(args, b, sp):
     p = Path(args.admission)
     row = verify(dict(path=str(p), bytes=p.stat().st_size, sha256=args.admission_sha256))
@@ -288,6 +320,7 @@ def admission(args, b, sp):
     need(isinstance(a["preservationPins"], list), "Explicit bounded preservation rows required")
     for r in a["preservationPins"]:
         verify(r)
+    available["cgroup"] = cgroup_admission(b, a)
     return a, row, available
 
 

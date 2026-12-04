@@ -40,8 +40,8 @@ def readPinnedJson = { row ->
     requireFocused(raw.length == row.bytes && sha256(raw) == row.sha256, 'JSON input bytes differ: ' + row.path)
     new JsonSlurper().parseText(new String(raw, 'UTF-8'))
 }
-def interfacePin = [path:'/dev/shm/alldoc-control8a-build-c64cc5a/app-build/source-proposals/toolbar-r4-current-app-test-compile-20261204/INTERFACE.json', bytes:4335, sha256:'ea2bc5776988dfba9f1968e914f4d407b57e8c53c5381cfdb7444b6c96abe36c']
-def appContractPin = [path:'/dev/shm/alldoc-control8a-build-c64cc5a/app-build/source-proposals/toolbar-r4-current-app-test-compile-20261204/app-production/APP-PRODUCER-CONTRACT.json', bytes:4895, sha256:'6b09cf28bf70d92bce3db20fb886d3a948fd3949ce22e8008d37f0440c76c123']
+def interfacePin = [path:'/dev/shm/alldoc-control8a-build-c64cc5a/app-build/source-proposals/toolbar-r4-current-app-test-compile-20261204/INTERFACE.json', bytes:4335, sha256:'43454311865bd4447d1faf889869e0b5e6ef9d0090ce5897a8e5e9854f4595b3']
+def appContractPin = [path:'/dev/shm/alldoc-control8a-build-c64cc5a/app-build/source-proposals/toolbar-r4-current-app-test-compile-20261204/app-production/APP-PRODUCER-CONTRACT.json', bytes:4895, sha256:'62f4b55294a52b67c97d8941c895903aa90f278784b8511d75af278cf9282e59']
 def interfaceData = readPinnedJson(interfacePin)
 def appContract = readPinnedJson(appContractPin)
 requireFocused(appContract.interface == interfacePin && appContract.checkout == interfaceData.checkout &&

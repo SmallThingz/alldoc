@@ -16,7 +16,7 @@ def stableRaw = { File file ->
     raw
 }
 def rawInterface = stableRaw(interfaceFile)
-if (MessageDigest.getInstance('SHA-256').digest(rawInterface).encodeHex().toString() != 'ea2bc5776988dfba9f1968e914f4d407b57e8c53c5381cfdb7444b6c96abe36c')
+if (MessageDigest.getInstance('SHA-256').digest(rawInterface).encodeHex().toString() != '43454311865bd4447d1faf889869e0b5e6ef9d0090ce5897a8e5e9854f4595b3')
     throw new GradleException('Exact source interface changed')
 def contract = new JsonSlurper().parseText(new String(rawInterface, 'UTF-8'))
 def phase = new File(contract.phase as String)

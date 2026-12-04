@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-INTERFACE_SHA = 'ea2bc5776988dfba9f1968e914f4d407b57e8c53c5381cfdb7444b6c96abe36c'
+INTERFACE_SHA = '43454311865bd4447d1faf889869e0b5e6ef9d0090ce5897a8e5e9854f4595b3'
 
 def require(ok, message):
     if not ok:

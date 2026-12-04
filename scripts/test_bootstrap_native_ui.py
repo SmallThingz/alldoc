@@ -119,7 +119,7 @@ class PublicUpdateTests(unittest.TestCase):
                 expected[name] = {k:after[k] for k in ('mode','blob','bytes')}
                 payloads[name] = data
                 files.append(dict(path=name, file=name, before=before, after=after))
-            layer = dict(schema=1, kind='immutable-public-five-file-update',
+            layer = dict(schema=1, kind='immutable-public-six-file-update',
                 baseCommit='a'*40, baseTree=b.projection_tree(entries), publishedCommit='b'*40,
                 publishedTree=b.projection_tree(expected), overlayDisjoint=True, files=files)
             layer_path = root / b.PUBLIC_UPDATE_MANIFEST
@@ -143,15 +143,23 @@ class PublicUpdateTests(unittest.TestCase):
         fixture['layerPath'].write_bytes(raw)
         b.PUBLIC_UPDATE_SHA = hashlib.sha256(raw).hexdigest()
 
-    def test_public_update_exact_five_includes_new_file_and_keeps_other_base(self):
+    def test_public_update_exact_six_includes_new_file_and_keeps_other_base(self):
         with self.fixture() as f:
             actual, payloads = b.load_public_update(f['pin'], f['entries'])
             self.assertEqual(f['expected'], actual)
             self.assertEqual(f['payloads'], payloads)
-            self.assertEqual(5, len(payloads))
+            self.assertEqual(6, len(payloads))
             self.assertNotIn(f['added'], f['entries'])
             self.assertIn(f['added'], actual)
             self.assertEqual(f['entries']['src/unchanged.kt'], actual['src/unchanged.kt'])
+
+    def test_public_update_sixth_email_preimage_is_checked(self):
+        with self.fixture() as f:
+            name = 'applications/email/src/main/kotlin/smallthingz/ui/email/EmailStorageChart.kt'
+            self.assertEqual(name, b.PUBLIC_UPDATE_NAMES[-1])
+            f['entries'][name]['blob'] = '0'*40
+            with self.assertRaisesRegex(ValueError, 'preimage'):
+                b.load_public_update(f['pin'], f['entries'])
 
     def test_public_update_rejects_wrong_base_preimage(self):
         with self.fixture() as f:
@@ -180,7 +188,7 @@ class PublicUpdateTests(unittest.TestCase):
                 else:
                     files.append(dict(files[0]))
                 self.reseal(f)
-                with self.assertRaisesRegex(ValueError, 'exact five'):
+                with self.assertRaisesRegex(ValueError, 'exact six'):
                     b.load_public_update(f['pin'], f['entries'])
 
     def test_public_update_rejects_derived_public_tree_mismatch(self):
@@ -202,7 +210,7 @@ class BoundInputsTests(unittest.TestCase):
         pin, patches = b.load_bound_inputs(self.pin, self.patch)
         path = 'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'
         self.assertEqual('1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b', pin['base_commit'])
-        self.assertEqual('cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51', pin['upstream_commit'])
+        self.assertEqual('0c89035943edd2177c7bbef1669957468fec11bc', pin['upstream_commit'])
         self.assertEqual(['a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35'], pin['source_overlay']['actualParents'])
         self.assertEqual(b.PUBLISHED_TREE, pin['latest_shared_ui_observation']['tree'])
         self.assertIs(type(b.BUILD_INPUT_COUNT), int)
@@ -222,7 +230,7 @@ class BoundInputsTests(unittest.TestCase):
         self.assertEqual('36cd0d4f2684a9e9481565e84c577ae04f04060238cd341569a8dd7e26a82f33', pin['files']['applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt'])
         self.assertEqual(69, len(patches))
         self.assertFalse(set(b.PUBLIC_UPDATE_NAMES) & patched_paths)
-        self.assertEqual(5, len(b.PUBLIC_UPDATE_NAMES))
+        self.assertEqual(6, len(b.PUBLIC_UPDATE_NAMES))
         self.assertEqual(b.PUBLIC_UPDATE_SHA, pin['bootstrap']['public_update']['sha256'])
         self.assertEqual(b.BASE, pin['bootstrap']['public_base_commit'])
         caret_inputs = {

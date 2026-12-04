@@ -4,9 +4,9 @@
       "LICENSE.txt": {
         "blob": "d645695673349e3947e8e5ae42332d0ac3164cd7",
         "bytes": 11358,
-        "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+        "commit": "0c89035943edd2177c7bbef1669957468fec11bc",
         "mode": "100644",
-        "origin": "current-public-cbafb22",
+        "origin": "current-public-0c890359",
         "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
       },
       "ORIGIN.json": {
@@ -156,17 +156,17 @@
       "docs/icons.md": {
         "blob": "e18c5b43abe58fb269feedcfeacc08845b6c0707",
         "bytes": 3140,
-        "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+        "commit": "0c89035943edd2177c7bbef1669957468fec11bc",
         "mode": "100644",
-        "origin": "current-public-cbafb22",
+        "origin": "current-public-0c890359",
         "sha256": "3bd7d7cbe1350ff11e31c564c6f02dd9958229992681e2d88f330790c2ea2993"
       },
       "docs/provenance.md": {
         "blob": "bd507f5c8dac0058f98e693b95e26c06467fcc53",
         "bytes": 1586,
-        "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+        "commit": "0c89035943edd2177c7bbef1669957468fec11bc",
         "mode": "100644",
-        "origin": "current-public-cbafb22",
+        "origin": "current-public-0c890359",
         "sha256": "617a7d85c1cff97f1dcbf619cac26f0a13a1b204d318b8b75704f068cc575934"
       },
       "docs/resource-provenance/reverb-icons/APACHE-2.0.txt": {
@@ -212,7 +212,7 @@
     },
     "historicalCommit": "b6320a24b117922edf992293c37207d23f2371d1",
     "kind": "alldoc-retained-historical-attribution",
-    "publicCommit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+    "publicCommit": "0c89035943edd2177c7bbef1669957468fec11bc",
     "schema": 1
   },
   "base_commit": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
@@ -223,10 +223,10 @@
     "public_base_commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
     "public_base_tree": "aae849eb4292b878a3728f019b0f8a4772af8c3a",
     "public_update": {
-      "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+      "commit": "0c89035943edd2177c7bbef1669957468fec11bc",
       "manifest": "public-updates/cbafb22/source-layer.json",
-      "sha256": "68f12f4e8bab1a6d2da964e6e1ddff6080715535a4e8f3ac95323430c7dfd971",
-      "tree": "722a594e5571ebaada83ddda6a82e6c370aac73e"
+      "sha256": "8ad0298d3926b7ea425fc70ea7621dd4fef3b7572af56217b07eefd5127d02ae",
+      "tree": "46dda1b115350d6d0709c6ae3874a520d87bda97"
     }
   },
   "files": {
@@ -261,7 +261,7 @@
     "applications/email/src/main/kotlin/smallthingz/ui/email/EmailComposerFields.kt": "e8ab4f71aa7a1898ec566b7543ed50d1c2a08e763243094ac49edf9f7e9c265a",
     "applications/email/src/main/kotlin/smallthingz/ui/email/EmailDropdownGroup.kt": "f1ab457ac86ac9d48d58747dd3babf1555dcea1503e18c381e58606eb8382781",
     "applications/email/src/main/kotlin/smallthingz/ui/email/EmailRecipientRows.kt": "e24186237193e148522a84f2a9d4d3d17509dca012457df60dd34a6359831ab8",
-    "applications/email/src/main/kotlin/smallthingz/ui/email/EmailStorageChart.kt": "edcb08c038868cffb1ffbf87804bcd7bae0c3c66d8b7e3b4d671cc313940bfce",
+    "applications/email/src/main/kotlin/smallthingz/ui/email/EmailStorageChart.kt": "e522de37f06ffe1f1eae293324b91b69277bfc4dd40da6e7527388b13c29cc4e",
     "applications/email/src/main/kotlin/smallthingz/ui/mail/Mail.kt": "e731cbb5ef3692cecb6c84090bb50bd2de14c02f62affb77d5477ede7ce9a61f",
     "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryAlbumCoverIntegrationTest.kt": "aae74e2957e1390ed9cc299cef0283c3719646c010b30a759ecc72b11bfc3849",
     "applications/gallery/src/androidTest/java/smallthingz/ui/gallery/GalleryEditorChoicesIntegrationTest.kt": "40f1c7d061a13715a33755313049be18a383adee89ebe564f8ab2ea4ff91998d",
@@ -1895,6 +1895,21 @@
     },
     "reference": "refs/heads/main",
     "source": "Retained ordinary read-only ref observation; exact one isolated source fetch; no repeated lookup during generation."
+  },
+  "historical_shared_ui_observation_before_0c890359": {
+    "acquisition": "Only5 anonymous immutable raw HTTPS files; retained884 local objects remain the Git foundation",
+    "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+    "fetchReceipt": {
+      "path": "/workspace/alldoc/.work/source-proposals/shared-ui-cbafb22-20261204/FETCH.json",
+      "sha256": "9c327a8eb0597f6383662799fdee45ac7f243a1c6610f5a11b82009bd556edad"
+    },
+    "metadataReadback": {
+      "path": "/workspace/alldoc/.work/source-proposals/shared-ui-cbafb22-20261204/MAIN-PUBLIC-COMMIT-READBACK.json",
+      "sha256": "cb31f799db0e0ebf1ae31ef993c8d008c8e43cb1c7f2ce274c6a1bab10a863d3"
+    },
+    "reference": "immutable commit",
+    "sourceTreeAssociation": "Metadata publicTree equals independently derived tree; no local cbaf objects fetched",
+    "tree": "722a594e5571ebaada83ddda6a82e6c370aac73e"
   },
   "historical_shared_ui_observation_before_88484a3e": {
     "acquisitionReceipt": "ACQUISITION.json in the ddab R3 source proposal",
@@ -4789,8 +4804,8 @@
     "previous_pin": "a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35",
     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
     "production_base_commit": "a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35",
-    "published_upstream": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
-    "purpose": "Exact cbafb22 public five-file layer over locally retained884 objects, followed by unchanged69 AllDoc overlay sections. All18 owned namespace files, Material/theme/grain and page-texture independence remain unchanged; no new source commit or runtime claim.",
+    "published_upstream": "0c89035943edd2177c7bbef1669957468fec11bc",
+    "purpose": "Exact six-file public0c layer over retained884 objects: original five cbaf payloads plus the EmailStorageChart public change, followed by unchanged69 AllDoc overlay sections. Production420/resources315/explicit39 source identity is separately recorded; producer reuse is proposed only, no new materialization/compile/runtime claim.",
     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
@@ -4857,19 +4872,17 @@
     "status": "SOURCE_PROPOSAL_NOT_CANONICALLY_ADOPTED_NOT_BUILT"
   },
   "latest_shared_ui_observation": {
-    "acquisition": "Only5 anonymous immutable raw HTTPS files; retained884 local objects remain the Git foundation",
-    "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
-    "fetchReceipt": {
-      "path": "/workspace/alldoc/.work/source-proposals/shared-ui-cbafb22-20261204/FETCH.json",
-      "sha256": "9c327a8eb0597f6383662799fdee45ac7f243a1c6610f5a11b82009bd556edad"
-    },
+    "acquisition": "Retained five public cbaf payloads plus one in-memory Email line reconstruction verified against immutable compare blob; no new request or Git object",
+    "commit": "0c89035943edd2177c7bbef1669957468fec11bc",
     "metadataReadback": {
-      "path": "/workspace/alldoc/.work/source-proposals/shared-ui-cbafb22-20261204/MAIN-PUBLIC-COMMIT-READBACK.json",
-      "sha256": "cb31f799db0e0ebf1ae31ef993c8d008c8e43cb1c7f2ce274c6a1bab10a863d3"
+      "bytes": 16078,
+      "path": "/workspace/alldoc/.work/source-reviews/shared-ui-0c890359-20261204/EVIDENCE.json",
+      "sha256": "db1a7411fed9052d025b8512bf964adcf94aec55fea06e11640cc91ffb7b3cb7"
     },
+    "parent": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
     "reference": "immutable commit",
-    "sourceTreeAssociation": "Metadata publicTree equals independently derived tree; no local cbaf objects fetched",
-    "tree": "722a594e5571ebaada83ddda6a82e6c370aac73e"
+    "sourceTreeAssociation": "Public46dda and local fullprojection5d48 derived independently from retained leaf maps; no materialization or new Git commit claim",
+    "tree": "46dda1b115350d6d0709c6ae3874a520d87bda97"
   },
   "library_settling_adoption_proposal": {
     "actualFailure": "11329917->29946/1; strictclosure29982/0 separately",
@@ -6574,15 +6587,15 @@
     "overlayCommitProvenance": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
     "overlayPatchSha256": "7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace",
     "overlayTreeProvenance": "969273e56acc2ccbab307b29f3217a7d4c414965",
-    "publicCommit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+    "publicCommit": "0c89035943edd2177c7bbef1669957468fec11bc",
     "publicFoundationCommit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
     "publicFoundationTree": "aae849eb4292b878a3728f019b0f8a4772af8c3a",
-    "publicTree": "722a594e5571ebaada83ddda6a82e6c370aac73e",
-    "publicUpdateManifestSha256": "68f12f4e8bab1a6d2da964e6e1ddff6080715535a4e8f3ac95323430c7dfd971",
+    "publicTree": "46dda1b115350d6d0709c6ae3874a520d87bda97",
+    "publicUpdateManifestSha256": "8ad0298d3926b7ea425fc70ea7621dd4fef3b7572af56217b07eefd5127d02ae",
     "schema": 1,
-    "tree": "072c2d17dedabdf44f87952604f58e0bd1265538",
+    "tree": "5d48c5ad9122ad2788c054028821be194c7aa08a",
     "treeScope": "All reconstructed regular files including 23 retained attribution files. Git metadata and the bootstrap receipt are excluded. docs/appearance-controls.md uses public-base bytes."
   },
   "source_tree": "969273e56acc2ccbab307b29f3217a7d4c414965",
-  "upstream_commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51"
+  "upstream_commit": "0c89035943edd2177c7bbef1669957468fec11bc"
 }

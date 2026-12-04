@@ -17,21 +17,21 @@ import sys
 
 BASE = '88484a3e5e65c53e693f870ac7452d5ff2d2831c'
 BASE_TREE = 'aae849eb4292b878a3728f019b0f8a4772af8c3a'
-PUBLISHED_COMMIT = 'cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51'
-PUBLISHED_TREE = '722a594e5571ebaada83ddda6a82e6c370aac73e'
-PUBLIC_UPDATE_SHA = '68f12f4e8bab1a6d2da964e6e1ddff6080715535a4e8f3ac95323430c7dfd971'
+PUBLISHED_COMMIT = '0c89035943edd2177c7bbef1669957468fec11bc'
+PUBLISHED_TREE = '46dda1b115350d6d0709c6ae3874a520d87bda97'
+PUBLIC_UPDATE_SHA = '8ad0298d3926b7ea425fc70ea7621dd4fef3b7572af56217b07eefd5127d02ae'
 PUBLIC_UPDATE_MANIFEST = 'public-updates/cbafb22/source-layer.json'
-PUBLIC_UPDATE_NAMES = ('src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdown.kt', 'src/main/kotlin/smallthingz/ui/components/NativeBackPreview.kt', 'src/main/kotlin/smallthingz/ui/components/NativeDropdown.kt', 'src/main/kotlin/smallthingz/ui/components/NativeModalOverlay.kt', 'src/main/res/values/native_component_ids.xml')
+PUBLIC_UPDATE_NAMES = ('src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdown.kt', 'src/main/kotlin/smallthingz/ui/components/NativeBackPreview.kt', 'src/main/kotlin/smallthingz/ui/components/NativeDropdown.kt', 'src/main/kotlin/smallthingz/ui/components/NativeModalOverlay.kt', 'src/main/res/values/native_component_ids.xml', 'applications/email/src/main/kotlin/smallthingz/ui/email/EmailStorageChart.kt')
 # Historical overlay provenance, not a new combined-source commit.
 TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
 TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
-PROJECTION_TREE = '072c2d17dedabdf44f87952604f58e0bd1265538'
-PIN_SHA = '2caf1002e07965c5d33697e8ff62c6d42e94523478983913952550763a33747e'  # Exact reviewed source manifest.
+PROJECTION_TREE = '5d48c5ad9122ad2788c054028821be194c7aa08a'
+PIN_SHA = 'a80df69bfdb7c40b1d75e9fe812f82d7a7af731093b162d4c6dd726d263ef8c0'  # Exact reviewed source manifest.
 PATCH_SHA = '7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
-ATTRIBUTION_HELPER_SHA = '090924b5eb6061097ce530f6b12bf0a2cd4c57ae55bbca5990bd0cca64d3c005'
+ATTRIBUTION_HELPER_SHA = '09f3450150b987b676058b9831c513bb08c5df598a4ae8e89ed9a99271f66e78'
 def load_attribution():
     path=Path(__file__).resolve().with_name('native-ui-attribution.py')
     data=path.read_bytes()
@@ -436,12 +436,12 @@ def load_public_update(pin_path, entries):
     """Exact public files remain a separate layer, never part of AllDoc's69 overlay."""
     layer_path = Path(pin_path).parent / PUBLIC_UPDATE_MANIFEST
     layer = json.loads(read_bound(layer_path, PUBLIC_UPDATE_SHA, 65536))
-    require(layer['schema'] == 1 and layer['kind'] == 'immutable-public-five-file-update' and
+    require(layer['schema'] == 1 and layer['kind'] == 'immutable-public-six-file-update' and
             layer['baseCommit'] == BASE and layer['baseTree'] == BASE_TREE and
             layer['publishedCommit'] == PUBLISHED_COMMIT and layer['publishedTree'] == PUBLISHED_TREE and
             layer['overlayDisjoint'] is True, 'wrong public update provenance')
     require(tuple(row['path'] for row in layer['files']) == PUBLIC_UPDATE_NAMES,
-            'exact five public update paths required')
+            'exact six public update paths required')
     updated, payloads = {name:dict(row) for name,row in entries.items()}, {}
     for row in layer['files']:
         name = safe_name(row['path'])
@@ -556,7 +556,7 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
     receipt = dict(state='VERIFIED_BUILD_INPUTS', **counts,
         baseCommit=BASE, baseTree=BASE_TREE, publishedCommit=PUBLISHED_COMMIT, publishedTree=PUBLISHED_TREE,
         publicUpdateManifestSha256=PUBLIC_UPDATE_SHA, publishedUpdatePaths=list(PUBLIC_UPDATE_NAMES),
-        acquisitionMode='retained-local884-plus-exact-public-five-file-update', targetCommitProvenance=TARGET,
+        acquisitionMode='retained-local884-plus-exact-public-six-file-update', targetCommitProvenance=TARGET,
         targetProvenanceRole="retained-overlay-origin-only",
         sourceProjectionTree=PROJECTION_TREE, sourceProjectionCommit=None,
         sourceProjectionTreeVerified=True,

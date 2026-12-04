@@ -81,12 +81,30 @@
       "file": "src/main/res/values/native_component_ids.xml",
       "path": "src/main/res/values/native_component_ids.xml",
       "url": "https://raw.githubusercontent.com/SmallThingz/kotlin-ui/cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51/src/main/res/values/native_component_ids.xml"
+    },
+    {
+      "after": {
+        "blob": "70d647655ae5355fb24418e8232e0b7ed738b572",
+        "bytes": 4438,
+        "mode": "100644",
+        "sha256": "e522de37f06ffe1f1eae293324b91b69277bfc4dd40da6e7527388b13c29cc4e"
+      },
+      "before": {
+        "blob": "41278ad98bd0fa766806931261afbc450c2d94ba",
+        "bytes": 4445,
+        "mode": "100644",
+        "sha256": "edcb08c038868cffb1ffbf87804bcd7bae0c3c66d8b7e3b4d671cc313940bfce"
+      },
+      "file": "applications/email/src/main/kotlin/smallthingz/ui/email/EmailStorageChart.kt",
+      "path": "applications/email/src/main/kotlin/smallthingz/ui/email/EmailStorageChart.kt",
+      "url": "https://raw.githubusercontent.com/SmallThingz/kotlin-ui/0c89035943edd2177c7bbef1669957468fec11bc/applications/email/src/main/kotlin/smallthingz/ui/email/EmailStorageChart.kt"
     }
   ],
-  "kind": "immutable-public-five-file-update",
+  "kind": "immutable-public-six-file-update",
   "overlayDisjoint": true,
-  "publishedCommit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
-  "publishedTree": "722a594e5571ebaada83ddda6a82e6c370aac73e",
-  "publishedTreeScope": "Matches anonymous immutable commit metadata supplied in MAIN-PUBLIC-COMMIT-READBACK.json; also derived independently from exact verified884 base plus5 raw files. No local cbaf Git object claim.",
-  "schema": 1
+  "publishedCommit": "0c89035943edd2177c7bbef1669957468fec11bc",
+  "publishedTree": "46dda1b115350d6d0709c6ae3874a520d87bda97",
+  "publishedTreeScope": "Derived from retained884 leaf inventory plus unchanged five cbaf payloads and the independently reconstructed Email change; matches complete immutable cbaf-to-0c public compare. No local0c Git objects or commit construction.",
+  "schema": 1,
+  "storageConvention": "Directory name cbafb22 records the original five-payload storage location. The explicit publishedCommit/Tree bind current six-file target0c; inherited payload URLs remain cbaf and the sixth URL is0c."
 }

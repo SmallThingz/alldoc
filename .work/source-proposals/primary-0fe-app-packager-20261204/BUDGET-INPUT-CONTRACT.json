@@ -1,0 +1,18 @@
+{
+  "limits": "Fresh actual operator floors/ledger cover ordinary AGP merge/resource/native-copy/D8/unsigned APK/cache growth. Native12 retired copies are historical and do not waive fresh generation/copy cost. No author capacity probe, adequacy estimate, automatic cleanup or admission implied. No align/sign/copy extension in this source.",
+  "operatorInput": null,
+  "requiredFields": {
+    "alignSignCopyAuthorized": false,
+    "cleanupAuthorized": false,
+    "memoryMaxBytes": null,
+    "observedAtUnix": null,
+    "phase": "/dev/shm/alldoc-control8a-build-c64cc5a/app-only-primary-0fe-current-20261204-01/.work/qualification/primary-0fe-app-package-01",
+    "requiredFreeBytes": {
+      "root": null,
+      "shm": null
+    },
+    "scope": "APP_UNSIGNED_MERGE_D8_ONLY",
+    "validForSeconds": null
+  },
+  "status": "DECLARED_NOT_ACTUAL_ADMISSION"
+}

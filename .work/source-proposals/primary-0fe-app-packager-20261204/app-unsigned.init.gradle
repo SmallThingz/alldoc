@@ -1,0 +1,18 @@
+// SOURCE_PREP_NOT_EXECUTED. APP DSL only, never a TEST source-set/runner mutation.
+gradle.beforeProject { project ->
+    if (project.path == ':app') project.pluginManager.withPlugin('com.android.application') {
+        project.extensions.getByName('androidComponents').finalizeDsl { android ->
+            android.buildTypes.getByName('debug').signingConfig = null
+            def debug = android.signingConfigs.getByName('debug')
+            debug.storeFile = null
+            debug.enableV1Signing = false
+            debug.enableV2Signing = false
+            debug.enableV3Signing = false
+            debug.enableV4Signing = false
+            android.splits.abi.enable = false
+            gradle.ext.fresh0feUnsignedDsl =
+                android.buildTypes.getByName('debug').signingConfig == null && debug.storeFile == null &&
+                !android.splits.abi.enable
+        }
+    }
+}

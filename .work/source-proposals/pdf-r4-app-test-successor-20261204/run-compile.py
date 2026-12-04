@@ -392,7 +392,7 @@ def run(args):
                 testClassInventory=emit(phase, 'TEST-CLASS-FILES.json', test_inventory(bindings)),
                 selectedMethods=read(bindings['sourcePins'])['selectors'], sourceAudits=audits,
                 observedConsumerBindings=pin(phase / 'OBSERVED-CONSUMER-BINDINGS.json'),
-                taskLines=task_lines, mainProducerStatus=reuse_status, graph=pin(phase / 'TASK-GRAPH.json'))
+                taskLines=task_lines, qualifiedUiProducerStatus=reuse_status, graph=pin(phase / 'TASK-GRAPH.json'))
         except BaseException as error:
             result['firstFailure'] = type(error).__name__ + ': ' + str(error)
         finally:
@@ -406,14 +406,14 @@ def run(args):
                 except BaseException as error:
                     result['status'] = 'GUARD_CLOSURE_FAILURE'
                     result['guardError'] = type(error).__name__ + ': ' + str(error)
-            result['freshSuccessfulMainClassDataPreserved'] = main_preserved
+            result['retainedOldAppAndUiClassDataPreserved'] = main_preserved
             result['driverExitCode'] = 0 if result['status'] == 'MATCHING_APP_TEST_CLASSES_COMPILED_NOT_APK_NOT_RUNTIME' else 1
             result_pin = None
             try:
                 result_pin = emit(phase, 'RESULT.json', result)
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
-                emit(phase, 'LOCK-RELEASED.json', dict(released=True, result=result_pin, freshSuccessfulMainClassDataPreserved=main_preserved))
+                emit(phase, 'LOCK-RELEASED.json', dict(released=True, result=result_pin, retainedOldAppAndUiClassDataPreserved=main_preserved))
     return 0 if result['status'] == 'MATCHING_APP_TEST_CLASSES_COMPILED_NOT_APK_NOT_RUNTIME' else 1
 
 

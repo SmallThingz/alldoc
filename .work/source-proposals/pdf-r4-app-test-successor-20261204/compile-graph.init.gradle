@@ -94,7 +94,7 @@ gradle.taskGraph.whenReady { graph ->
         graph.getDependencies(mainJava).contains(mainKt) && graph.getDependencies(mainJar).contains(mainJava) &&
         paths.indexOf(mainKt.path) < paths.indexOf(mainJava.path) && paths.indexOf(mainJava.path) < paths.indexOf(mainJar.path) &&
         paths.indexOf(mainJar.path) < paths.indexOf(appProof.path) && paths.indexOf(appProof.path) < paths.indexOf(testPrep.path)
-    def allowed = chainValid && expectedDirectories && gradle.parent == null &&
+    def allowed = contract.reuseTasks.every { it.startsWith(':native-ui:') } && chainValid && expectedDirectories && gradle.parent == null &&
         gradle.rootProject.projectDir.canonicalPath == execution.checkout &&
         gradle.rootProject.projectDir.absolutePath == execution.checkout && parameters.currentDir?.canonicalPath == execution.checkout &&
         parameters.taskNames == contract.requestedTasks && !parameters.excludedTaskNames && !parameters.dryRun &&
@@ -114,7 +114,7 @@ gradle.taskGraph.whenReady { graph ->
         graphContract: execution.graphContract, initScripts: parameters.allInitScripts*.absolutePath,
         projectProperties: parameters.projectProperties,
         taskDependencyPruning: false, nativeTaskDisabling: false, apkQualification: false, runtimeQualification: false])
-    requireGraph(allowed && contract.reuseTasks.every { it.startsWith(':native-ui:') },
+    requireGraph(allowed,
         'ordinary compile DAG contains forbidden/unknown tasks or disabled APP producers; no bodies admitted')
     // Only immutable UI producers may be disabled. NEW APP producers must execute normally.
     graph.allTasks.findAll { it.path in present }.each { task ->

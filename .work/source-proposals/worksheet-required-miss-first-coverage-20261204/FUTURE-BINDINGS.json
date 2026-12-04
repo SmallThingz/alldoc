@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "scope": "worksheet-required-miss-first-coverage-SOURCE-PROPOSAL",
+  "readyForExecution": false,
+  "proposedSelector": "app.smallthingz.alldoc.ui.PhysicalWorksheetGestureTest#populatedWorksheetReportsRequiredMissAndFirstCommittedCoverage",
+  "sourceStatus": "UNRUN_UNCOMPILED_UNADOPTED",
+  "current39Included": false,
+  "requiredFutureArtifact": {
+    "app": null,
+    "test": null,
+    "nativeRenderer": null,
+    "sourceAndBuildConfigReceipt": null,
+    "appPreconditions": {
+      "DEBUG": true,
+      "READER_TIMING": true,
+      "normalNativeWorksheetRenderer": true
+    },
+    "knownInvalidApp": "9aac primary DEBUG APP compiled READER_TIMING=false; attaching a recorder cannot enable its compiled-out hooks",
+    "abiAndArtifactJoin": "Future APP+TEST class/selector/helper closure, normal native renderer identity, signed artifact custody and installed exact pair all remain unqualified"
+  },
+  "futureInstrumentationArguments": {
+    "class": "app.smallthingz.alldoc.ui.PhysicalWorksheetGestureTest#populatedWorksheetReportsRequiredMissAndFirstCommittedCoverage",
+    "alldocEvidenceNonce": "REQUIRED_FRESH_32_LOWER_HEX",
+    "alldocWorksheetRequestTiming": "true",
+    "alldocWorksheetChildTiming": "false"
+  },
+  "forbiddenArguments": [
+    "listener",
+    "alldocDisplayId",
+    "alldocHeadless"
+  ],
+  "existingCollectorReferences": [
+    {
+      "path": "/workspace/alldoc/.work/qualification/worksheet-gesture-fcad-sner1uu9/run_one.py",
+      "bytes": 44477,
+      "sha256": "1af53bcc4aa63cf58226e5142fc63dc5670b87e63e14da4d7138a2ede869de48",
+      "mode": 384,
+      "links": 1
+    },
+    {
+      "path": "/workspace/alldoc/.work/qualification/worksheet-gesture-fcad-sner1uu9/protocol.py",
+      "bytes": 15636,
+      "sha256": "3b11abe35b71ed7bebb7741bf688e0839382c622978ad411eb065cb2b4893438",
+      "mode": 384,
+      "links": 1
+    },
+    {
+      "path": "/workspace/alldoc/.work/qualification/worksheet-gesture-fcad-sner1uu9/test_collector.py",
+      "bytes": 10052,
+      "sha256": "b5f14538b646379076a2022f1c7b15d17c6e33e8eeefb24e4459190a7def40f9",
+      "mode": 384,
+      "links": 1
+    }
+  ],
+  "collectorBodyChanged": false,
+  "collectorReady": false,
+  "neededTypedFutureBinding": {
+    "case": "required-miss-first-coverage",
+    "mode": "ORIGINAL",
+    "inputSha256": "5a1c01ae817f130834ae50f26279897a3b5db001f64fd43789ff3282ac0121b3",
+    "inputBytes": 580287,
+    "phases": [
+      "ready",
+      "required-miss",
+      "revisit"
+    ],
+    "clockForDiagnosticAndRequests": "System.nanoTime",
+    "evidenceRoot": "Exact new worksheet-physical-<nonce> in target APP cache; retain failure as well as success",
+    "artifactManifest": "report.json + ready.png + every rawAttempts[].png actually present, with strict simple-basename allowlist and exact SHA/bytes; no fixed endpoint-only PNG list",
+    "rawPngNamePattern": "^(miss|revisit)-[0-7]-(raw|rejected)\\.png$",
+    "maxPngFilesIncludingReady": 17,
+    "maxPixelCopyPixels": 4000000,
+    "require": "actual successful instrumentation plus witnessed pre/post indexed+bound miss, raw evidence before scoring, separately firstRaw/firstUsable/finalExact, complete required native contributor and full stage ledger, unchanged owner/pose context/source, closed owned activity and immutable source custody",
+    "reject": "Missing timing profile/records, observer drops, no demonstrated miss, no required native contributor, timeout/refusal/unstable exhaustion, missing first raw or usable/exact endpoint, foreign/changed owner; retain all evidence, no replacement leg hidden",
+    "futureTimingAdmission": null,
+    "futureCollectorAdapterAndCouncil": null,
+    "futureRunReceipt": null
+  },
+  "timingLimits": [
+    "app-side request pipeline and owned commit/copy only",
+    "No physical presentation or input-to-photon result",
+    "A11y page-step dispatch, no physical gesture latency claim",
+    "No per-request viewport in existing timing token; stable-target contributor join is narrower",
+    "No 5x or native speedup claim",
+    "PNG serialization and observation cost uncalibrated"
+  ],
+  "resourceScope": {
+    "nativeCacheBudgetChanged": false,
+    "maxLiveWindowCopyBitmaps": 3,
+    "maxLiveWindowCopyBytesUpperBound": 48000000,
+    "maxSavedPngs": 17,
+    "pngByteSize": "actual future output only, capacity admission must charge worst bounded copy/PNG evidence + existing fixture/native work; no present capacity claim",
+    "runtimeTimeoutMs": 55000,
+    "fixtureDeadlineMs": 42000,
+    "captureLegs": 2,
+    "attemptsPerLeg": 8,
+    "captureLegTimeoutMs": 8000,
+    "maxForwardSteps": 8,
+    "maxBackwardSteps": 8
+  },
+  "cleanup": "Existing Fixture/scenario/route/timing finally retained; every transferred Photo.use; rejected destination recycled after synchronous retention; late timeout destination recycled only by callback, with no subsequent leg after the shared expired limit; evidence intentionally kept for collector custody"
+}

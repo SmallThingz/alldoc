@@ -10,10 +10,9 @@ gradle.beforeProject { project ->
             debug.enableV3Signing = false
             debug.enableV4Signing = false
             android.splits.abi.enable = false
-            android.splits.density.enable = false
             gradle.ext.app9aacUnsignedDsl =
                 android.buildTypes.getByName('debug').signingConfig == null && debug.storeFile == null &&
-                !android.splits.abi.enable && !android.splits.density.enable
+                !android.splits.abi.enable
         }
     }
 }

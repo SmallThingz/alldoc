@@ -1,0 +1,356 @@
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/PhysicalWorksheetGestureTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/PhysicalWorksheetGestureTest.kt
+@@ -90,11 +90,21 @@
+     fun populatedWorksheetRetainsVisiblePixelsDuringUngatedPinchAndReversePan() =
+         runCase(retention = false, ungatedReversePan = true)
+ 
+-    private fun runCase(retention: Boolean, flick: Boolean = false, ungatedReversePan: Boolean = false) {
++    @Test(timeout = 55_000)
++    fun populatedWorksheetReportsRequiredMissAndFirstCommittedCoverage() {
++        // Late recorder attachment cannot enable compiled-out timing hooks.
++        require(app.smallthingz.alldoc.BuildConfig.DEBUG && app.smallthingz.alldoc.BuildConfig.READER_TIMING) {
++            "UNOBSERVED: requires a separately qualified DEBUG + READER_TIMING APP; current 9aac is ineligible"
++        }
++        runCase(retention = false, requiredMissFirstCoverage = true)
++    }
++
++    private fun runCase(retention: Boolean, flick: Boolean = false, ungatedReversePan: Boolean = false,
++        requiredMissFirstCoverage: Boolean = false) {
+         val instrumentation = InstrumentationRegistry.getInstrumentation()
+         val args = InstrumentationRegistry.getArguments()
+         val nonce = args.getString("alldocEvidenceNonce")
+-        if (ungatedReversePan) requireNotNull(nonce) { "Supply a fresh worksheet evidence nonce" }
++        if (ungatedReversePan || requiredMissFirstCoverage) requireNotNull(nonce) { "Supply a fresh worksheet evidence nonce" }
+         else assumeTrue("Supply a fresh worksheet evidence nonce", nonce != null)
+         require(requireNotNull(nonce).matches(Regex("[a-f0-9]{32}")))
+         require(!args.containsKey("listener") && !args.containsKey("alldocDisplayId") &&
+@@ -106,6 +116,7 @@
+         val report = JSONObject().put("schema", 1).put("nonce", nonce)
+             .put("workload", "generated-numeric-10001x12-landmarks")
+             .put("case", when {
++                requiredMissFirstCoverage -> "required-miss-first-coverage"
+                 ungatedReversePan -> "ungated-pinch-reverse-pan"
+                 flick -> "repeated-flick"
+                 retention -> "retention-control"
+@@ -121,6 +132,7 @@
+         if (childTiming) require(!retention && !flick && app.smallthingz.alldoc.BuildConfig.DEBUG &&
+             app.smallthingz.alldoc.BuildConfig.READER_TIMING) { "Child timing requires opted-in debug timing case" }
+         val requestTimingEnabled = args.getString("alldocWorksheetRequestTiming") == "true"
++        if (requiredMissFirstCoverage) require(requestTimingEnabled && !childTiming) { "Diagnostic requires request timing, without child spans" }
+         if (ungatedReversePan) require(requestTimingEnabled) { "Ungated retention requires request timing" }
+         if (requestTimingEnabled) require(!retention && !flick && app.smallthingz.alldoc.BuildConfig.DEBUG &&
+             app.smallthingz.alldoc.BuildConfig.READER_TIMING) { "Request timing requires opted-in debug timing case" }
+@@ -189,7 +201,7 @@
+                         val window = WorksheetWindow(scenario, fixture.reader, checkNotNull(route).view, deadline, phases, bindTiming, requestTiming)
+                         try {
+                             window.exercise(directory, gate, report, checkNotNull(gestureActivity), checkNotNull(gestureWindow),
+-                                flick, ungatedReversePan)
++                                flick, ungatedReversePan, requiredMissFirstCoverage)
+                         }
+                         finally { window.finishFrameMetrics(report) }
+                         if (ungatedReversePan) {
+@@ -549,7 +561,7 @@
+         }
+ 
+         fun exercise(directory: File, gate: RasterGate?, report: JSONObject, activity: ReaderTestActivity,
+-            window: Window, flick: Boolean, ungatedReversePan: Boolean) {
++            window: Window, flick: Boolean, ungatedReversePan: Boolean, requiredMissFirstCoverage: Boolean) {
+             observe("ready", SheetPosition(0), exact = true).use { initial ->
+                 val start = initial.state
+                 check(start.geometry.sheet.usedRows >= 10001 && start.geometry.sheet.usedColumns >= 12)
+@@ -558,6 +570,11 @@
+                     .put("density", start.density).put("usedRows", start.geometry.sheet.usedRows)
+                     .put("usedColumns", start.geometry.sheet.usedColumns)
+                 save(initial, directory, "ready")
++                if (requiredMissFirstCoverage) {
++                    check(gate == null)
++                    requiredMissAndFirstCoverage(directory, initial, report)
++                    return
++                }
+                 if (flick) {
+                     repeatedFlick(activity, initial, directory)
+                     return
+@@ -614,6 +631,264 @@
+                 } finally {
+                     gate?.release?.countDown()
+                     touch.cancelIfDown()
++                }
++            }
++        }
++
++        /** Ungated diagnostic. Accessibility steps are demand dispatches, not physical input latency. */
++        private fun requiredMissAndFirstCoverage(directory: File, initial: Photo, report: JSONObject) {
++            val timing = checkNotNull(requestTiming)
++            val start = initial.state
++            check(start.body.width().toLong() * start.body.height() <= 4_000_000) {
++                "Diagnostic raw-copy budget requires a body of at most four million pixels"
++            }
++            fun modelField(name: String) = ReaderModel::class.java.getDeclaredField(name).apply { isAccessible = true }
++            fun viewField(name: String) = NativeWorksheetView::class.java.getDeclaredField(name).apply { isAccessible = true }
++            val tilesField = modelField("sheetTiles")
++            val generationField = modelField("sheetGeneration")
++            val budgetField = modelField("sheetRegionBudget\$delegate")
++            val appearanceField = modelField("sheetRegionAppearance")
++            val regionOwnerField = modelField("sheetRegionDocument")
++            val regionSelectionField = modelField("sheetRegionSelection")
++            val requestField = modelField("sheetRequest")
++            val visibleField = modelField("sheetVisibleRequest")
++            val selectionFields = listOf("selection", "selectionAnchor", "selectionFocus", "selectionTextOpen").map(::viewField)
++            val viewOwnerField = viewField("ownerRevision")
++            val viewKeyField = viewField("documentKey")
++            val identities = ArrayList<java.lang.ref.WeakReference<Any>>()
++            fun identity(value: Any?): Any {
++                if (value == null) return JSONObject.NULL
++                val found = identities.indexOfFirst { it.get() === value }
++                if (found >= 0) return found + 1
++                check(identities.size < 1024) { "Diagnostic identity ledger exhausted" }
++                identities.add(java.lang.ref.WeakReference(value))
++                return identities.size
++            }
++            fun viewport(value: SheetViewport?) = value?.let {
++                JSONObject().put("sheet", it.sheet).put("x", it.x).put("y", it.y).put("scale", it.scale)
++                    .put("width", it.width).put("height", it.height)
++            } ?: JSONObject.NULL
++            fun visible(state: SampleState): SheetViewport {
++                val padded = worksheetRequest(state.pose, state.width.toDouble(), state.height.toDouble(), state.density)
++                val ratio = padded.scale / state.displayScale
++                return SheetViewport(state.pose.sheet, state.pose.x, state.pose.y, padded.scale,
++                    ceil(state.width * ratio).toInt().coerceIn(1, padded.width),
++                    ceil(state.height * ratio).toInt().coerceIn(1, padded.height))
++            }
++            fun rasters(values: List<app.smallthingz.alldoc.engine.SheetRaster>) = JSONArray().apply {
++                check(values.size <= 256) { "Diagnostic region inventory exceeds its bound" }
++                values.forEach { raster -> put(JSONObject().put("bitmapId", identity(raster.bitmap))
++                    .put("viewport", viewport(raster.viewport)).put("recycled", raster.bitmap.isRecycled)
++                    .put("allocationBytes", if (raster.bitmap.isRecycled) 0 else raster.bitmap.allocationByteCount)) }
++            }
++            var expectedGeneration = 0L
++            var expectedViewOwner = 0L
++            var expectedViewKey = 0L
++            var expectedSelection = emptyList<Any?>()
++            var expectedAppearance: ThemeSettings? = null
++            var expectedFrozen = false
++            scenario.onActivity {
++                expectedAppearance = reader.effectiveSettings
++                expectedFrozen = reader.showFrozenPanes
++                expectedGeneration = generationField.getLong(reader)
++                expectedViewOwner = viewOwnerField.getLong(start.view)
++                expectedViewKey = viewKeyField.getLong(start.view)
++                expectedSelection = selectionFields.map { field -> field.get(start.view) }
++            }
++            fun admit(state: SampleState) {
++                check(start.sameWindow(state) && state.pose.sheet == start.pose.sheet &&
++                    state.pose.zoom == start.pose.zoom && reader.sheetPosition == state.pose &&
++                    generationField.getLong(reader) == expectedGeneration &&
++                    viewOwnerField.getLong(state.view) == expectedViewOwner &&
++                    viewKeyField.getLong(state.view) == expectedViewKey &&
++                    selectionFields.map { it.get(state.view) } == expectedSelection &&
++                    reader.effectiveSettings == expectedAppearance && reader.showFrozenPanes == expectedFrozen) {
++                    "Diagnostic document/generation/geometry/selection/appearance/scale/body owner changed"
++                }
++            }
++            fun indexed(): List<app.smallthingz.alldoc.engine.SheetRaster> {
++                val map = tilesField.get(reader) as Map<*, *>
++                check(map.size <= 256)
++                // Iteration only: never access the access-ordered map by key or alter cache residency.
++                return map.values.map { it as app.smallthingz.alldoc.engine.SheetRaster }
++            }
++            fun covers(state: SampleState, values: List<app.smallthingz.alldoc.engine.SheetRaster>): Boolean {
++                val live = values.filter { !it.bitmap.isRecycled }
++                return worksheetRegionsCover(visible(state), live.size) { live[it].viewport }
++            }
++            fun inventory(state: SampleState): JSONObject {
++                admit(state)
++                val index = indexed()
++                val indexKeys = (tilesField.get(reader) as Map<*, *>).keys.map { it as WorksheetTileKey }
++                val compatible = regionOwnerField.getLong(reader) == state.owner &&
++                    regionSelectionField.getLong(reader) == state.revision && appearanceField.get(reader) == expectedAppearance
++                val model = reader.sheetFrame
++                return JSONObject().put("observedNs", System.nanoTime()).put("documentId", state.owner)
++                    .put("generation", expectedGeneration).put("selectionRevision", state.revision)
++                    .put("viewOwnerRevision", expectedViewOwner).put("viewDocumentKey", expectedViewKey)
++                    .put("geometryId", identity(state.geometry)).put("viewId", identity(state.view))
++                    .put("pose", state.pose.toString()).put("appearance", expectedAppearance.toString())
++                    .put("selection", expectedSelection.toString()).put("density", state.density)
++                    .put("body", JSONArray(listOf(state.body.left, state.body.top, state.body.right, state.body.bottom)))
++                    .put("visible", viewport(visible(state))).put("request", viewport(requestField.get(reader) as? SheetViewport))
++                    .put("modelVisibleRequest", viewport(visibleField.get(reader) as? SheetViewport))
++                    .put("indexedCompatible", compatible).put("indexedExact", compatible && covers(state, index))
++                    .put("indexed", rasters(index)).put("indexedKeys", JSONArray().apply {
++                        indexKeys.forEach { key -> put(JSONObject().put("sheet", key.sheet).put("scale", key.scale)
++                            .put("gridX", key.gridX).put("gridY", key.gridY)) }
++                    }).put("indexedChargedBytes", index.sumOf {
++                        maxOf(WORKSHEET_TILE_BYTES, if (it.bitmap.isRecycled) 0L else it.bitmap.allocationByteCount.toLong())
++                    }).put("modelFrameId", identity(model))
++                    .put("modelRegions", rasters(model?.regions.orEmpty())).put("boundFrameId", identity(state.frame))
++                    .put("boundRegions", rasters(state.frame?.regions.orEmpty())).put("boundExact", state.exact)
++                    .put("loading", reader.sheetsLoading)
++                    .put("regionBudgetBytes", (budgetField.get(reader) as Lazy<*>).value)
++                    .put("retentionReason", "UNOBSERVED: inventory shows residency, not a production retention-reason hook")
++            }
++            report.put("requiredMissDiagnostic", JSONObject().put("schema", 1)
++                .put("inputKind", "owned NativeWorksheetView accessibility page-step dispatch")
++                .put("artificialRasterGate", false).put("physicalInputLatencyKnown", false)
++                .put("firstMeaning", "first coherent raw copy OBSERVED after demand; not necessarily first hardware frame")
++                .put("observerCostCalibrated", false).put("clock", "System.nanoTime").put("maxAttemptsPerLeg", 8).put("maxPixelsPerCopy", 4_000_000)
++                .put("maxPngFilesIncludingReady", 17).put("requestGeometryHookAvailable", false))
++
++            report.put("frameMetrics", OwnedWindowFrameMetrics.unavailableWorksheetReport("not-requested-required-miss-diagnostic"))
++            val outbound = newPhase("required-miss").put("clock", "System.nanoTime")
++            val steps = JSONArray()
++            outbound.put("dispatches", steps)
++            var target = start.pose
++            var stepsTaken = 0
++            var missDispatchNs = 0L
++            var witnessed = false
++            scenario.onActivity { activity ->
++                repeat(8) {
++                    if (!witnessed) {
++                        val before = checkNotNull(snapshot(activity))
++                        val beforeRow = inventory(before)
++                        val beforeIndex = indexed()
++                        val beforeBound = before.frame?.regions.orEmpty()
++                        val at = System.nanoTime()
++                        val accepted = before.view.performAccessibilityAction(
++                            android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null)
++                        val after = checkNotNull(snapshot(activity))
++                        val row = JSONObject().put("dispatchStartNs", at).put("dispatchEndNs", System.nanoTime())
++                            .put("accepted", accepted).put("before", beforeRow).put("after", inventory(after))
++                            .put("priorIndexedCoversTarget", covers(after, beforeIndex))
++                            .put("priorBoundCoversTarget", covers(after, beforeBound))
++                        steps.put(row)
++                        check(accepted && after.pose.y > before.pose.y && after.pose.x == start.pose.x)
++                        stepsTaken++
++                        target = after.pose
++                        if (!row.getBoolean("priorIndexedCoversTarget") && !row.getBoolean("priorBoundCoversTarget") &&
++                            !row.getJSONObject("after").getBoolean("indexedExact") && !after.exact) {
++                            witnessed = true
++                            missDispatchNs = at
++                            outbound.put("missAtDispatch", row)
++                        }
++                    }
++                }
++            }
++            check(witnessed) { "UNOBSERVED: no required miss within eight ungated page steps; no cache reset or replacement run" }
++
++            fun captureLeg(label: String, phase: JSONObject, pose: SheetPosition): Photo {
++                val attempts = TimingAttempts()
++                val rows = JSONArray()
++                phase.put("rawAttempts", rows).put("targetPose", pose.toString()).put("firstRaw", JSONObject.NULL)
++                    .put("firstUsable", JSONObject.NULL).put("finalExact", JSONObject.NULL)
++                val limit = minOf(deadline, SystemClock.uptimeMillis() + 8_000)
++                var firstRaw = false
++                var firstUsable = false
++                try {
++                    repeat(8) { index ->
++                        check(SystemClock.uptimeMillis() < limit) { "Diagnostic capture budget exhausted" }
++                        val row = JSONObject().put("attempt", index).put("status", "refused_no_stable_state")
++                        rows.put(row)
++                        var candidate: SampleState? = null
++                        scenario.onActivity { activity ->
++                            candidate = snapshot(activity)?.also { state ->
++                                admit(state)
++                                check(state.pose == pose) { "Diagnostic pose moved before raw capture" }
++                                row.put("before", inventory(state))
++                            }
++                        }
++                        val state = candidate
++                        if (state == null) attempts.record(TimingAttemptReason.NO_READY_FRAME)
++                        else {
++                            val photo = copyCommittedWindow(state, limit, attempts) { rejected, status, stable ->
++                                // Retain even unsuccessful/unstable destinations, labelled unqualified, before recycling.
++                                val name = "$label-$index-rejected"
++                                saveFirstHeld(rejected, directory, name)
++                                row.put("status", "rejected_copy_retained").put("png", "$name.png")
++                                    .put("pixelCopyStatus", status).put("stable", stable)
++                            }
++                            if (photo != null) {
++                                var transferred = false
++                                try {
++                                    val name = "$label-$index-raw"
++                                    saveFirstHeld(photo, directory, name) // Deliberately BEFORE pixel/readiness scoring.
++                                    row.put("status", "coherent_raw_saved").put("png", "$name.png")
++                                        .put("commitMonoNs", photo.commitMonoNs).put("copyStartMonoNs", photo.copyStartMonoNs)
++                                        .put("copyReturnMonoNs", photo.copyReturnMonoNs)
++                                    scenario.onActivity { activity ->
++                                        val after = checkNotNull(snapshot(activity))
++                                        admit(after)
++                                        check(after.pose == pose)
++                                        row.put("after", inventory(after))
++                                    }
++                                    if (!firstRaw) { firstRaw = true; phase.put("firstRaw", index) }
++                                    val scores = landmarks(photo, null, null, null)
++                                    val usable = photo.state.frame != null && scores.total >= 8 && scores.colors >= 3 &&
++                                        scores.matched * 10 >= scores.total * 9
++                                    row.put("sampledLandmarks", scores.total).put("matchedLandmarks", scores.matched)
++                                        .put("colors", scores.colors).put("usable", usable).put("boundExactAtCopy", state.exact)
++                                    requestEndpoint(photo)?.let { row.put("requestEndpoint", it) }
++                                    if (usable && !firstUsable) { firstUsable = true; phase.put("firstUsable", index) }
++                                    if (usable && state.exact) {
++                                        phase.put("finalExact", index).put("captureStatus", "observed")
++                                            .put("requestTimingEndpoint", checkNotNull(requestEndpoint(photo)))
++                                        transferred = true
++                                        return photo
++                                    }
++                                    attempts.record(if (usable) TimingAttemptReason.PIXELS_ACCEPTED else TimingAttemptReason.PIXELS_REJECTED)
++                                } finally { if (!transferred) photo.close() }
++                            } else if (row.getString("status") == "refused_no_stable_state") row.put("status", "copy_not_coherent")
++                        }
++                        SystemClock.sleep(20)
++                    }
++                    error("Diagnostic raw copies retained; no usable exact endpoint within eight attempts")
++                } finally { phase.put("requestTimingAttempts", attempts.report()) }
++            }
++            captureLeg("miss", outbound, target).use { final ->
++                val end = checkNotNull(requestEndpoint(final))
++                check(end.getString("status") == "joined")
++                val contributed = end.getJSONArray("contributingRequestIds")
++                val ids = (0 until contributed.length()).map { contributed.getInt(it) }.toSet()
++                val requestSnapshot = timing.snapshot()
++                val required = requestSnapshot.records.filter { it.id in ids && !it.optional &&
++                    it.times[WorksheetRequestTiming.Stage.SELECTED.ordinal] >= missDispatchNs &&
++                    it.times[WorksheetRequestTiming.Stage.EXCHANGE_START.ordinal] != WorksheetRequestTiming.UNSET &&
++                    it.times[WorksheetRequestTiming.Stage.EXCHANGE_END.ordinal] != WorksheetRequestTiming.UNSET &&
++                    it.outcome == WorksheetRequestTiming.Outcome.COMPLETE }
++                outbound.put("requiredContributingRequestIds", JSONArray(required.map { it.id }))
++                    .put("requestJoinScope", "required native exchange and publication contributors during stable target demand; timing tokens have no per-request viewport")
++                check(!requestSnapshot.failed && requestSnapshot.dropped == 0 && required.isNotEmpty()) {
++                    "UNOBSERVED: missing complete required native-request contributor for witnessed miss"
++                }
++                val revisit = newPhase("revisit").put("clock", "System.nanoTime")
++                val dispatches = JSONArray()
++                revisit.put("dispatches", dispatches)
++                scenario.onActivity { activity ->
++                    repeat(stepsTaken) {
++                        val before = checkNotNull(snapshot(activity))
++                        val row = JSONObject().put("before", inventory(before)).put("dispatchStartNs", System.nanoTime())
++                        dispatches.put(row)
++                        check(before.view.performAccessibilityAction(
++                            android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null))
++                        row.put("dispatchEndNs", System.nanoTime()).put("after", inventory(checkNotNull(snapshot(activity))))
++                    }
++                }
++                captureLeg("revisit", revisit, start.pose).use { returned ->
++                    check(returned.state.pose == start.pose && returned.state.sameWindow(start))
+                 }
+             }
+         }
+@@ -1021,7 +1296,8 @@
+                 .put("commitToCopyReturnNs", if (joined) photo.copyReturnMonoNs - photo.commitMonoNs else JSONObject.NULL)
+         }
+ 
+-        private fun copyCommittedWindow(state: SampleState, limit: Long, attempts: TimingAttempts?): Photo? {
++        private fun copyCommittedWindow(state: SampleState, limit: Long, attempts: TimingAttempts?,
++            rejectedCopy: ((Photo, Int, Boolean) -> Unit)? = null): Photo? {
+             val committed = CountDownLatch(1)
+             var commitMonoNs = WorksheetRequestTiming.UNSET
+             val callback = Runnable {
+@@ -1078,6 +1354,8 @@
+                     return Photo(copied, state, start, result.second, commitMonoNs, copyStartMonoNs, copyReturnMonoNs)
+                 }
+                 attempts?.record(TimingAttemptReason.COPY_REJECTED_OR_UNSTABLE)
++                rejectedCopy?.invoke(Photo(copied, state, start, result.second, commitMonoNs,
++                    copyStartMonoNs, copyReturnMonoNs), result.first, stable)
+                 return null
+             } finally { bitmap?.recycle() }
+         }

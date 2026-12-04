@@ -179,7 +179,7 @@ class MarkdownHistoryTextFieldTest {
         }
         assertNull(fixture.lastMutation)
         assertEquals(0L, fixture.version)
-        assertTrue(fixture.historySettled)
+        assertTrue(fixture.field.historySettled)
         assertTrue(fixture.invalidations.isEmpty())
     }
 
@@ -335,7 +335,7 @@ class MarkdownHistoryTextFieldTest {
         }
         assertEquals("alpha beta\n", fixture.retained)
         assertNull(fixture.lastMutation)
-        assertTrue(fixture.historySettled)
+        assertTrue(fixture.field.historySettled)
     }
 
     @Test fun selectionRepairLeavesAnUnrelatedNativePostStateAlone() = onMain {

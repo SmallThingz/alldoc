@@ -1,0 +1,135 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+import org.gradle.api.tasks.AbstractExecTask
+import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.JavaExec
+
+// Source-only separate compiler consumer. No APK/native task dependencies are removed.
+def proposal = new File('/dev/shm/alldoc-control8a-build-c64cc5a/app-build/source-proposals/toolbar-r4-current-app-test-compile-20261204')
+def bindings = new JsonSlurper().parse(new File(proposal, 'BINDINGS.json'))
+def execution = bindings.execution
+def bindingSha = MessageDigest.getInstance('SHA-256').digest(
+    Files.readAllBytes(new File(proposal, 'BINDINGS.json').toPath())).encodeHex().toString()
+def requireGraph = { boolean condition, String reason ->
+    if (!condition) throw new GradleException('PDF R4 matching APP+TEST graph refusal: ' + reason)
+}
+def verify = { row ->
+    requireGraph(row instanceof Map && row.path instanceof String && row.sha256 ==~ /[0-9a-f]{64}/ &&
+        row.bytes instanceof Number, 'missing exact source pin')
+    def file = new File(row.path as String)
+    requireGraph(file.isFile() && file.canonicalPath == file.absolutePath && file.length() == row.bytes &&
+        MessageDigest.getInstance('SHA-256').digest(Files.readAllBytes(file.toPath())).encodeHex().toString() == row.sha256,
+        'exact source/receipt bytes differ: ' + row.path)
+}
+def emit = { String name, value ->
+    Files.writeString(new File(execution.phase as String, name).toPath(),
+        JsonOutput.prettyPrint(JsonOutput.toJson(value)) + '\n', StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+}
+verify(execution.ordinaryRunner)
+verify(execution.graphContract)
+def contract = new JsonSlurper().parse(new File(execution.graphContract.path as String))
+verify(contract.existingSourceVerification)
+def sourceCheck = new JsonSlurper().parse(new File(contract.existingSourceVerification.path as String))
+def checkExistingSource = {
+    [sourceCheck.script, sourceCheck.buildScript, sourceCheck.manifest, sourceCheck.patch,
+     sourceCheck.manifestReceipt].each { verify(it) }
+    (sourceCheck.sourceInputs + sourceCheck.generatedFiles).each { verify(it) }
+    def root = new File(sourceCheck.generatedOutput as String)
+    requireGraph(root.isDirectory() && root.canonicalPath == root.absolutePath, 'existing SVG output root differs')
+    def observed = []
+    root.eachFileRecurse { file ->
+        requireGraph(!Files.isSymbolicLink(file.toPath()), 'existing SVG output has alias')
+        if (file.isFile()) observed.add(root.toPath().relativize(file.toPath()).toString().replace('\\', '/'))
+    }
+    def names = sourceCheck.generatedFiles*.relativePath + ['.source-manifest.sha256']
+    requireGraph(observed.sort() == names.sort() && sourceCheck.generatedFiles.size() == 17 &&
+        sourceCheck.sourceInputs.size() == 17, 'existing SVG output membership differs')
+    def marker = new File(sourceCheck.manifestReceipt.path as String).getText('US-ASCII')
+    requireGraph(marker == sourceCheck.manifest.sha256 + '\n', 'SVG source manifest receipt differs')
+    [source: contract.existingSourceVerification, generatedFiles: sourceCheck.generatedFiles,
+     manifestReceipt: sourceCheck.manifestReceipt, branch: 'PINNED_ORIGINAL_READONLY_EXISTING_OUTPUT_RETURN']
+}
+gradle.beforeProject { project ->
+    if (project.path == ':native-ui') project.layout.buildDirectory.set(new File(bindings.uiOutput as String))
+}
+gradle.taskGraph.whenReady { graph ->
+    def parameters = gradle.startParameter
+    def paths = graph.allTasks*.path
+    def forbidden = graph.allTasks.findAll { task ->
+        def n = task.name
+        n ==~ /(?i).*(?:jni|nativeLibs|debugSymbols|dex|desugar|globalSynthetics|cargo|rust|ndk|cmake|externalNativeBuild|native.*probe|probe.*native).*/ ||
+        n ==~ /(?i)(?:assemble.*|sign.*|validateSigning.*|write.*Signing.*|install.*|uninstall.*|connected.*|device.*|test.*|clean.*|publish.*|download.*|create.*Apk.*)/ ||
+        n ==~ /(?i).*(?:compile.*(?:Cpp|Cxx|Native)|link.*(?:Cpp|Cxx)).*/ ||
+        (n.startsWith('package') && !contract.resourcePackageTaskTypes.containsKey(task.path)) ||
+        task.class.name ==~ /(?i).*(?:PackageApplication|Dex|D8|R8|MergeNativeLibs|LibraryJniLibs|StripDebugSymbols|ExternalNativeBuild|Cmake|NdkBuild|CppCompile|CxxCompile|RustCompile).*/
+    }*.path
+    def unexpected = graph.allTasks.findAll { task -> contract.allowedTaskTypes[task.path] != task.class.name }*.path
+    def actualExecs = graph.allTasks.findAll { it instanceof AbstractExecTask || it instanceof JavaExec }
+    def badExecs = actualExecs.findAll { task ->
+        def expected = contract.expectedExecs[task.path]
+        def expectedCommand = expected?.command
+        expected == null || !(task instanceof Exec) || task.ignoreExitValue || !task.argumentProviders.isEmpty() ||
+            task.workingDir.canonicalPath != expected.cwd || task.commandLine != expectedCommand
+    }*.path
+    def reuseFile = new File(execution.phase as String, 'CLASSDATA-REUSE-BEFORE.json')
+    requireGraph(reuseFile.isFile(), 'runner must qualify exact existing main byte data before JVM')
+    def reuse = new JsonSlurper().parse(reuseFile)
+    def present = contract.reuseTasks.findAll { it in paths }
+    def absent = contract.reuseTasks.findAll { !(it in paths) }
+    def expectedDirectories = new File(execution.checkout as String, 'app/build').canonicalPath == bindings.oldAppOutput &&
+        gradle.rootProject.project(':app').layout.buildDirectory.get().asFile.canonicalPath == bindings.appOutput &&
+        gradle.rootProject.project(':native-ui').layout.buildDirectory.get().asFile.canonicalPath == bindings.uiOutput &&
+        gradle.rootProject.project(':native-ui').projectDir.canonicalPath == bindings.uiSource
+    def appProof = graph.allTasks.find { it.path == bindings.appProduction.proofTask }
+    def testPrep = graph.allTasks.find { it.path == contract.testPrepTask }
+    def mainKt = graph.allTasks.find { it.path == ':app:compileDebugKotlin' }
+    def mainJava = graph.allTasks.find { it.path == ':app:compileDebugJavaWithJavac' }
+    def mainJar = graph.allTasks.find { it.path == ':app:bundleDebugClassesToCompileJar' }
+    def chainValid = appProof != null && testPrep != null && mainKt != null && mainJava != null && mainJar != null &&
+        graph.getDependencies(appProof).containsAll([mainKt,mainJava,mainJar]) &&
+        graph.getDependencies(testPrep).contains(appProof) &&
+        graph.getDependencies(mainJava).contains(mainKt) && graph.getDependencies(mainJar).contains(mainJava) &&
+        paths.indexOf(mainKt.path) < paths.indexOf(mainJava.path) && paths.indexOf(mainJava.path) < paths.indexOf(mainJar.path) &&
+        paths.indexOf(mainJar.path) < paths.indexOf(appProof.path) && paths.indexOf(appProof.path) < paths.indexOf(testPrep.path)
+    def allowed = contract.reuseTasks.every { it.startsWith(':native-ui:') } && chainValid && expectedDirectories && gradle.parent == null &&
+        gradle.rootProject.projectDir.canonicalPath == execution.checkout &&
+        gradle.rootProject.projectDir.absolutePath == execution.checkout && parameters.currentDir?.canonicalPath == execution.checkout &&
+        parameters.taskNames == contract.requestedTasks && !parameters.excludedTaskNames && !parameters.dryRun &&
+        paths.containsAll(contract.requiredTasks) && paths.size() == paths.toSet().size() &&
+        !forbidden && !unexpected && !badExecs && contract.reuseTasks == bindings.reuseTasks &&
+        reuse.kind == 'IMMUTABLE_UI_REUSE_OLD_APP_PRESERVATION_ONLY' && reuse.bindingSha256 == bindingSha &&
+        reuse.classData == bindings.classData && reuse.qualifiedCurrentProtectedBytes == true &&
+        parameters.allInitScripts*.absolutePath == contract.initScripts &&
+        parameters.projectProperties == contract.projectProperties && parameters.offline &&
+        parameters.projectProperties['android.builder.sdkDownload'] == 'false' &&
+        !parameters.buildCacheEnabled && !parameters.configurationCacheRequested
+    emit('TASK-GRAPH.json', [allowed: allowed, scope: 'PDF_R4_MATCHING_APP_TEST_COMPILE_ONLY_NOT_APK',
+        requested: parameters.taskNames, tasks: graph.allTasks.collect { [path: it.path, type: it.class.name] },
+        producerDependencyChainAllowed: chainValid, forbidden: forbidden, unexpectedTasksOrTypes: unexpected, unexpectedExecs: badExecs,
+        presentQualifiedMainProducers: present, qualifiedMainProducersNotInGraph: absent,
+        initialMainQualification: reuse, ordinaryRunner: execution.ordinaryRunner,
+        graphContract: execution.graphContract, initScripts: parameters.allInitScripts*.absolutePath,
+        projectProperties: parameters.projectProperties,
+        taskDependencyPruning: false, nativeTaskDisabling: false, apkQualification: false, runtimeQualification: false])
+    requireGraph(allowed,
+        'ordinary compile DAG contains forbidden/unknown tasks or disabled APP producers; no bodies admitted')
+    // Only immutable UI producers may be disabled. NEW APP producers must execute normally.
+    graph.allTasks.findAll { it.path in present }.each { task ->
+        task.enabled = false
+        task.doFirst { throw new GradleException('Qualified main producer must not execute: ' + task.path) }
+    }
+    def prep = graph.allTasks.find { it.path == sourceCheck.task }
+    if (prep != null) {
+        checkExistingSource()
+        prep.doFirst {
+            emit('EXISTING-SOURCE-VERIFICATION-BEFORE.json', checkExistingSource())
+        }
+        prep.doLast {
+            emit('EXISTING-SOURCE-VERIFICATION-AFTER.json', checkExistingSource() +
+                [task: prep.path, scope: 'EXECUTED_EXISTING_SOURCE_VERIFICATION_NOT_UPTODATE'])
+        }
+    }
+}

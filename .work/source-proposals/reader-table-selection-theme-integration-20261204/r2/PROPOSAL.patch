@@ -1,0 +1,1683 @@
+diff --git a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownTablePanLifecycleTest.kt b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownTablePanLifecycleTest.kt
+index fe0f212e4331936b12893aff08780f9069d95a4b..baf084dc4c850a019eb97d09fb51b06e62cca9f2 100644
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownTablePanLifecycleTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeMarkdownTablePanLifecycleTest.kt
+@@ -1,21 +1,45 @@
+ package app.smallthingz.alldoc.ui
+ 
++import android.content.ClipData
++import android.content.ClipboardManager
++import android.content.Context
+ import android.graphics.Color
++import android.graphics.Typeface
++import android.os.Bundle
++import android.os.Looper
++import android.os.PersistableBundle
+ import android.os.SystemClock
++import android.text.Spanned
++import android.text.style.StyleSpan
+ import android.view.View
++import android.view.accessibility.AccessibilityNodeInfo
+ import android.view.ViewGroup
+ import android.widget.HorizontalScrollView
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import androidx.recyclerview.widget.LinearLayoutManager
+ import androidx.test.core.app.ActivityScenario
+ import app.smallthingz.alldoc.ReaderTestActivity
++import app.smallthingz.alldoc.core.MarkdownBlock
+ import app.smallthingz.alldoc.core.MarkdownDocument
++import app.smallthingz.alldoc.core.MarkdownTableCell
++import app.smallthingz.alldoc.core.MarkdownTextProjection
+ import app.smallthingz.alldoc.state.TextPosition
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.cancel
+ import org.junit.Assert.*
+ import org.junit.Test
++import java.util.UUID
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicInteger
+ import java.util.concurrent.atomic.AtomicReference
++import kotlin.math.abs
++import kotlin.math.roundToInt
+ 
+ class NativeMarkdownTablePanLifecycleTest {
+     @Test fun panFollowsTableFragmentsThroughRecyclingAndZoom() {
+@@ -57,6 +81,442 @@
+         }
+     }
+ 
++    private val header = "W".repeat(112)
++
++    private fun twoFragments() = MarkdownDocument.parse(buildString {
++        append("| Row | ").append(header).append(" |\n|---|---|\n")
++        repeat(127) { append("| r$it | **Target_$it** |\n") }
++    })
++
++    // Capture one list view in the prepared chunks and observe reads through document.blocks
++    // separately. Both expose the parser's original cell values.
++    private class BindReads(parsed: MarkdownDocument) {
++        private val armed = AtomicBoolean()
++        private val blocks = AtomicInteger()
++        private val cells = AtomicInteger()
++        private val measured = parsed.blocks.map { block ->
++            block.copy(tableCells = TableReadList(block.tableCells) { cells.incrementAndGet() })
++        }
++        private val lookups = Array(parsed.blocks.size) { AtomicBoolean() }
++        val pauseNextRemote = AtomicBoolean()
++        val remoteEntered = CountDownLatch(1)
++        val releaseRemote = CountDownLatch(1)
++        private val fragments = parsed.blocks.mapIndexed { part, block ->
++            val source = block.tableCells
++            block.copy(tableCells = object : AbstractList<MarkdownTableCell>() {
++                override val size get() = source.size
++                // Header styling iterates. projectMarkdownTable also looks up the next cell by index.
++                override fun iterator() = source.iterator()
++                override fun get(index: Int): MarkdownTableCell {
++                    if (armed.get()) lookups[part].set(true)
++                    if (part == 0 && pauseNextRemote.compareAndSet(true, false)) {
++                        check(Looper.myLooper() != Looper.getMainLooper())
++                        remoteEntered.countDown()
++                        check(releaseRemote.await(40, TimeUnit.SECONDS))
++                    }
++                    return source[index]
++                }
++            })
++        }
++        val document = parsed.copy(blocks = object : AbstractList<MarkdownBlock>() {
++            override val size get() = parsed.blocks.size
++            override fun get(index: Int): MarkdownBlock {
++                if (!armed.get()) return fragments[index]
++                blocks.incrementAndGet()
++                return measured[index]
++            }
++        })
++
++        fun begin() {
++            blocks.set(0)
++            cells.set(0)
++            lookups.forEach { it.set(false) }
++            armed.set(true)
++        }
++
++        fun assertSingleScan(vararg projected: Int) {
++            armed.set(false)
++            assertEquals(projected.toSet(), lookups.indices.filter { lookups[it].get() }.toSet())
++            assertEquals(measured.size, blocks.get())
++            assertEquals(measured.sumOf { it.tableCells.size }, cells.get())
++        }
++    }
++
++    private fun tableAt(view: NativeReaderTextView, index: Int) =
++        view.findViewHolderForAdapterPosition(index)?.itemView as? HorizontalScrollView
++
++    private fun rowAt(view: NativeReaderTextView, index: Int) = tableAt(view, index)?.getChildAt(0) as? TextView
++
++    private fun projected(row: TextView?) = row != null && row.layout != null && !row.isLayoutRequested &&
++        MarkdownTextProjection.FSI in row.text && row.error == null
++
++    @Test fun newlyBoundSiblingRestoresThePannedGlyphAndCopiesProjectedCells() {
++        val parsed = twoFragments()
++        val (a, b) = parsed.blocks
++        val chunks = readerTextChunks(parsed.plainText, parsed, 2400)
++        assertEquals(listOf(a.start, b.start), chunks.map { it.start })
++        assertTrue(a.start < b.start)
++        assertEquals(a.horizontalGroupStart, b.horizontalGroupStart)
++        val reads = BindReads(parsed)
++        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
++        val position = AtomicReference(TextPosition())
++        lateinit var view: NativeReaderTextView
++        launchReaderTestActivity().use { scenario ->
++            try {
++                scenario.onActivity { activity ->
++                    view = NativeReaderTextView(activity, scope, NativeReaderTextCallbacks(
++                        onPosition = { _, saved -> position.set(saved) }, onScrollEnd = {}, onLink = { _, _ -> },
++                        onSearchResult = { _, _, _ -> },
++                    ))
++                    view.itemAnimator = null
++                    view.layoutManager!!.isItemPrefetchEnabled = false
++                    // Each 64-row fragment is taller than the window, even on a large tablet.
++                    activity.setContentView(view, ViewGroup.LayoutParams(360, 160))
++                    view.bind(NativeReaderTextState(1, null, reads.document, false, TextPosition(),
++                        Color.BLACK, Color.WHITE, "", true))
++                }
++                await(scenario) { projected(rowAt(view, 0)) }
++                lateinit var previous: CharSequence
++                scenario.onActivity {
++                    assertNull(tableAt(view, 1))
++                    assertEquals(-1, position.get().horizontalOffset)
++                    previous = requireNotNull(rowAt(view, 0)).text
++                    reads.begin()
++                    view.adapter!!.notifyItemChanged(0, Unit)
++                }
++                await(scenario) { rowAt(view, 0)?.let { it.text !== previous && projected(it) } == true }
++                var ordinaryInset = 0
++                scenario.onActivity {
++                    reads.assertSingleScan(0) // Current fragment only.
++                    val row = requireNotNull(rowAt(view, 0))
++                    ordinaryInset = row.paddingLeft
++                    assertTrue(row.paddingRight > 2)
++                    // Keep text width and shaping fixed. Moving the inset only on A makes
++                    // B's restored origin distinguishable from the group's retained pan.
++                    row.setPadding(ordinaryInset + row.paddingRight, row.paddingTop, 0, row.paddingBottom)
++                }
++                await(scenario) { projected(rowAt(view, 0)) }
++                lateinit var saved: TextPosition
++                var expectedX = 0
++                var panX = 0
++                scenario.onActivity {
++                    val row = requireNotNull(rowAt(view, 0))
++                    val offset = row.text.indexOf(header)
++                    assertTrue(offset >= 0)
++                    val glyph = offset + 12
++                    val layout = requireNotNull(row.layout)
++                    assertEquals(0, layout.getLineForOffset(glyph))
++                    val first = layout.getPrimaryHorizontal(glyph)
++                    val next = layout.getPrimaryHorizontal(glyph + 1)
++                    val inner = (first + .25f * (next - first)).roundToInt()
++                    expectedX = ordinaryInset + inner
++                    panX = row.paddingLeft + inner
++                    val table = requireNotNull(tableAt(view, 0))
++                    assertTrue(panX in 1..(row.width - table.width))
++                    table.scrollTo(panX, 0)
++                    saved = position.get()
++                    val canonical = a.start + a.content.text.indexOf(header) + 12
++                    assertEquals(canonical, saved.horizontalOffset)
++                    assertTrue(saved.horizontalOffset in a.start until a.start + a.content.text.length)
++                    assertTrue(abs(saved.horizontalFraction) > 0f)
++                    assertEquals(panX, table.scrollX)
++                    assertNull(tableAt(view, 1))
++                    reads.begin()
++                    (view.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(1, 0)
++                }
++                await(scenario) {
++                    projected(rowAt(view, 1)) && tableAt(view, 1)?.let { abs(it.scrollX - expectedX) <= 1 } == true
++                }
++                scenario.onActivity { activity ->
++                    reads.assertSingleScan(1, 0) // B's bind, including restoration from remote A.
++                    val row = requireNotNull(rowAt(view, 1))
++                    val table = requireNotNull(tableAt(view, 1))
++                    assertEquals(ordinaryInset, row.paddingLeft)
++                    assertNotEquals(panX, table.scrollX)
++                    assertEquals(saved.horizontalOffset, position.get().horizontalOffset)
++                    assertEquals(saved.horizontalFraction, position.get().horizontalFraction, 0f)
++                    assertNull(ViewCompat.getStateDescription(row))
++                    assertCanonicalCopy(activity, view, row, b, parsed.plainText)
++                }
++                checkReplacement(scenario, view, scope, reads, parsed, saved)
++            } finally {
++                reads.releaseRemote.countDown()
++                scenario.onActivity { view.dispose() }
++                scope.cancel()
++            }
++        }
++    }
++
++    private fun assertCanonicalCopy(activity: ReaderTestActivity, view: NativeReaderTextView, row: TextView,
++        b: MarkdownBlock, source: String) {
++        val first = b.tableCells[0]
++        val second = b.tableCells[1]
++        val left = source.substring(first.start, first.end)
++        val right = source.substring(second.start, second.end)
++        val display = row.text as Spanned
++        val leftAt = display.indexOf(left)
++        val rightAt = display.indexOf(right)
++        assertTrue(leftAt >= 0 && rightAt > leftAt + left.length)
++        assertTrue(display.getSpans(rightAt, rightAt + right.length, StyleSpan::class.java)
++            .any { it.style and Typeface.BOLD != 0 })
++        val selection = Bundle().apply {
++            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, leftAt + 1)
++            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, rightAt + right.length - 1)
++        }
++        val guard = TableClipboardGuard(activity, view, row) { rowAt(view, 1) }
++        val expected = source.substring(first.start + 1, second.end - 1)
++        fun copy(): Boolean {
++            guard.assertOwner()
++            assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection))
++            return row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_COPY, null)
++        }
++        guard.perform(expected) {
++            // Rejecting a nested scope must neither run its body nor erase the outer marker.
++            var nestedRan = false
++            assertThrows(IllegalStateException::class.java) {
++                view.withSelectionCopyMarkerForTest(UUID.randomUUID().toString()) { nestedRan = true }
++            }
++            assertFalse("Nested action must not run", nestedRan)
++            copy()
++        }
++        assertCopyOwnershipControls(guard, expected, ::copy)
++    }
++
++    /** Local table fixture transaction, sharing the accepted Pages ownership/readback primitives. */
++    private class TableClipboardGuard(private val activity: ReaderTestActivity,
++        private val view: NativeReaderTextView, private val row: TextView, private val currentRow: () -> TextView?) {
++        private val root = activity.window.decorView
++        private val token = requireNotNull(root.applicationWindowToken)
++        private val viewContext = view.context
++        private val rowContext = row.context
++        private val source = row.text.toString()
++        private val clipboard = requireNotNull(rowContext.getSystemService(ClipboardManager::class.java))
++
++        fun assertOwner() {
++            check(Looper.myLooper() == Looper.getMainLooper())
++            activity.verifyTestDisplay()
++            check(!activity.isFinishing && !activity.isDestroyed && activity.window.decorView === root &&
++                root.hasWindowFocus() && root.applicationWindowToken === token &&
++                view.isAttachedToWindow && row.isAttachedToWindow && view.rootView === root && row.rootView === root &&
++                view.hasWindowFocus() && row.applicationWindowToken === token && currentRow() === row &&
++                view.context === viewContext && row.context === rowContext && row.text.toString() == source &&
++                rowContext.getSystemService(ClipboardManager::class.java) === clipboard &&
++                viewContext.getSystemService(Context.CLIPBOARD_SERVICE) === clipboard)
++        }
++
++        private fun marker(clip: ClipData?) = clip?.description?.extras?.getString(NATIVE_READER_COPY_TEST_MARKER)
++        private fun plain(clip: ClipData?, label: String): Boolean {
++            if (clip == null || clip.itemCount != 1) return false
++            val item = clip.getItemAt(0)
++            return clip.description.label?.toString() == label && clip.description.mimeTypeCount == 1 &&
++                clip.description.getMimeType(0) == "text/plain" && item.uri == null && item.intent == null &&
++                item.htmlText == null && item.text != null
++        }
++        private fun matches(clip: ClipData?, label: String, text: String) =
++            plain(clip, label) && clip?.getItemAt(0)?.text?.toString() == text
++        private fun marked(label: String, text: String, marker: String) = ClipData.newPlainText(label, text).apply {
++            description.extras = PersistableBundle().apply { putString(NATIVE_READER_COPY_TEST_MARKER, marker) }
++        }
++        fun snapshot(): ClipData? {
++            assertOwner()
++            val clip = clipboard.primaryClip
++            check(clip != null || !clipboard.hasPrimaryClip()) { "Original clipboard is not safely readable" }
++            check(clip == null || clip.itemCount > 0 && clip.description.hasMimeType("text/plain") &&
++                (0 until clip.itemCount).all {
++                    val item = clip.getItemAt(it)
++                    item.uri == null && item.intent == null && item.text != null
++                }) { "A restorable plain-text original is required" }
++            return clip
++        }
++        private fun unchanged(before: ClipData?, current: ClipData?) =
++            nativeTestSameRestorableClip(before, current) && before?.description?.timestamp == current?.description?.timestamp &&
++                marker(before) == marker(current) && (current != null || !clipboard.hasPrimaryClip())
++        fun assertRestored(original: ClipData?) {
++            assertOwner()
++            val current = clipboard.primaryClip
++            check(nativeTestSameRestorableClip(original, current) && marker(original) == marker(current) &&
++                (current != null || !clipboard.hasPrimaryClip())) { "Original clipboard was not restored" }
++        }
++        private fun restore(original: ClipData?) {
++            assertOwner()
++            if (original == null) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(original)
++            assertRestored(original)
++        }
++
++        fun perform(expected: String, onOriginal: (ClipData?) -> Unit = {}, copy: (String) -> Boolean) {
++            val original = snapshot()
++            onOriginal(original)
++            val sentinel = "alldoc-table-${UUID.randomUUID()}"
++            val sentinelMarker = UUID.randomUUID().toString()
++            val copyMarker = UUID.randomUUID().toString()
++            var attempted = false
++            var sentinelTime: Long? = null
++            var resultTime: Long? = null
++            var failure: Throwable? = null
++            try {
++                assertOwner()
++                check(unchanged(original, clipboard.primaryClip)) { "Clipboard changed before the first write" }
++                attempted = true
++                clipboard.setPrimaryClip(marked(sentinel, sentinel, sentinelMarker))
++                assertOwner()
++                val sent = requireNotNull(clipboard.primaryClip)
++                check(marker(sent) == sentinelMarker && matches(sent, sentinel, sentinel)) { "Sentinel was replaced" }
++                val writtenAt = sent.description.timestamp
++                sentinelTime = writtenAt
++                val copied = view.withSelectionCopyMarkerForTest(copyMarker) { copy(copyMarker) }
++                assertOwner()
++                val result = clipboard.primaryClip
++                val observed = result?.takeIf { marker(it) == copyMarker }?.description?.timestamp
++                resultTime = observed
++                if (!copied || observed == null || observed < writtenAt || !matches(result, "Document text", expected))
++                    fail("Copy must publish the exact marked authored range: " +
++                        nativeTestRangeCopyReadback(copied, result, sentinel, writtenAt, expected))
++            } catch (caught: Throwable) {
++                failure = caught
++                throw caught
++            } finally {
++                if (attempted) try {
++                    assertOwner()
++                    val current = clipboard.primaryClip
++                    val time = current?.description?.timestamp
++                    val ownSentinel = marker(current) == sentinelMarker && matches(current, sentinel, sentinel) &&
++                        time != null && (sentinelTime == null || time == sentinelTime)
++                    val writtenAt = sentinelTime
++                    val ownResult = marker(current) == copyMarker && plain(current, "Document text") && time != null &&
++                        (writtenAt == null || time >= writtenAt) && (resultTime == null || time == resultTime)
++                    check(ownSentinel || ownResult) { "Clipboard ownership changed; current contents preserved" }
++                    restore(original)
++                } catch (cleanup: Throwable) {
++                    failure?.addSuppressed(cleanup) ?: throw cleanup
++                }
++            }
++        }
++
++        /** This control owns its injected clip independently; it never restores over a real foreign writer. */
++        fun assertForeignWritePreserved(expected: String, copy: () -> Boolean) {
++            var original: ClipData? = null
++            var captured = false
++            val foreignMarker = UUID.randomUUID().toString()
++            var attempted = false
++            var foreignTime: Long? = null
++            var failure: Throwable? = null
++            try {
++                val rejected = assertThrows(AssertionError::class.java) {
++                    perform(expected, onOriginal = { original = it; captured = true }) { actualMarker ->
++                        check(copy())
++                        assertOwner()
++                        val ownCopy = requireNotNull(clipboard.primaryClip)
++                        check(plain(ownCopy, "Document text") && marker(ownCopy) == actualMarker &&
++                            ownCopy.getItemAt(0).text.toString() == expected)
++                        // Same label/text is intentionally insufficient ownership for the inner transaction.
++                        assertOwner()
++                        check(unchanged(ownCopy, clipboard.primaryClip)) { "Clipboard changed before control write" }
++                        attempted = true
++                        clipboard.setPrimaryClip(marked("Document text", expected, foreignMarker))
++                        assertOwner()
++                        val injected = requireNotNull(clipboard.primaryClip)
++                        check(marker(injected) == foreignMarker && matches(injected, "Document text", expected))
++                        foreignTime = injected.description.timestamp
++                        true
++                    }
++                }
++                check(rejected.message?.startsWith("Copy must publish") == true)
++                check(rejected.suppressed.any { it.message == "Clipboard ownership changed; current contents preserved" })
++                assertOwner()
++                val preserved = clipboard.primaryClip
++                check(marker(preserved) == foreignMarker && matches(preserved, "Document text", expected) &&
++                    preserved?.description?.timestamp == foreignTime) { "Inner cleanup overwrote the foreign control" }
++            } catch (caught: Throwable) {
++                failure = caught
++                throw caught
++            } finally {
++                if (attempted) try {
++                    assertOwner()
++                    val current = clipboard.primaryClip
++                    val time = current?.description?.timestamp
++                    check(marker(current) == foreignMarker && matches(current, "Document text", expected) &&
++                        time != null && (foreignTime == null || time == foreignTime)) {
++                        "Control lost clipboard ownership; actual foreign contents preserved"
++                    }
++                    restore(original)
++                } catch (cleanup: Throwable) {
++                    failure?.addSuppressed(cleanup) ?: throw cleanup
++                }
++            }
++            check(captured)
++            assertRestored(original)
++        }
++    }
++
++    private fun assertCopyOwnershipControls(guard: TableClipboardGuard, expected: String, copy: () -> Boolean) {
++        val original = guard.snapshot()
++        // False/no-write and claimed-success/no-write must fail, yet restore the owned sentinel.
++        for (reported in listOf(false, true)) {
++            val rejected = assertThrows(AssertionError::class.java) { guard.perform(expected) { reported } }
++            check(rejected.message?.startsWith("Copy must publish") == true && rejected.suppressed.isEmpty())
++            guard.assertRestored(original)
++        }
++        val beforeWrite = IllegalStateException("control before actual Copy")
++        assertSame(beforeWrite, assertThrows(IllegalStateException::class.java) {
++            guard.perform(expected) { throw beforeWrite }
++        })
++        check(beforeWrite.suppressed.isEmpty())
++        guard.assertRestored(original)
++        val afterWrite = IllegalStateException("control after actual Copy")
++        assertSame(afterWrite, assertThrows(IllegalStateException::class.java) {
++            guard.perform(expected) { check(copy()); throw afterWrite }
++        })
++        check(afterWrite.suppressed.isEmpty())
++        guard.assertRestored(original)
++        guard.assertForeignWritePreserved(expected, copy)
++        guard.assertRestored(original)
++        // An exception/rejected nested action must not leave the one-shot marker installed.
++        guard.perform(expected) { copy() }
++        guard.assertRestored(original)
++    }
++
++    private fun checkReplacement(scenario: ActivityScenario<ReaderTestActivity>, view: NativeReaderTextView,
++        scope: CoroutineScope, reads: BindReads, parsed: MarkdownDocument, saved: TextPosition) {
++        val (a, b) = parsed.blocks
++        // All cells still measure. Only projection of A encounters the backward source range.
++        val reversed = a.copy(tableCells = listOf(a.tableCells[1], a.tableCells[0]) + a.tableCells.drop(2))
++        val remote = NativeReaderTextState(2, null, parsed.copy(blocks = listOf(reversed, b)), false,
++            saved.copy(offset = b.start), Color.BLACK, Color.WHITE, "", true)
++        val owner = requireNotNull(scope.coroutineContext[Job])
++        lateinit var before: Set<Job>
++        scenario.onActivity {
++            assertNull(tableAt(view, 0))
++            before = owner.children.toSet()
++            reads.pauseNextRemote.set(true)
++            view.adapter!!.notifyItemChanged(1, Unit)
++        }
++        assertTrue("B's worker must reach remote A", reads.remoteEntered.await(20, TimeUnit.SECONDS))
++        lateinit var displaced: List<Job>
++        scenario.onActivity {
++            displaced = owner.children.filter { it !in before }.toList()
++            assertTrue(displaced.isNotEmpty())
++            view.bind(remote)
++        }
++        val warning = "Table shown as plain text because its layout could not be rendered."
++        await(scenario) { rowAt(view, 1)?.error?.toString() == warning }
++        reads.releaseRemote.countDown()
++        await(scenario) { displaced.all { it.isCompleted } }
++        scenario.onActivity {
++            val row = requireNotNull(rowAt(view, 1))
++            assertEquals(b.content.text, row.text.toString())
++            assertEquals(warning, row.error?.toString())
++            assertEquals(warning, ViewCompat.getStateDescription(row)?.toString())
++            // Same malformed document and valid B, without the remote anchor.
++            view.bind(remote.copy(documentKey = 3, position = TextPosition(offset = b.start)))
++        }
++        await(scenario) { projected(rowAt(view, 1)) }
++        scenario.onActivity {
++            val row = requireNotNull(rowAt(view, 1))
++            assertNull(ViewCompat.getStateDescription(row))
++            assertTrue("Target_63" in row.text)
++        }
++    }
++
+     private fun firstTable(view: View): HorizontalScrollView? {
+         if (view is HorizontalScrollView && view.isShown) return view
+         if (view is ViewGroup) for (i in 0 until view.childCount) firstTable(view.getChildAt(i))?.let { return it }
+diff --git a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeTableProjectionTest.kt b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeTableProjectionTest.kt
+index a5630cb35f25fce5bb35def13a5116d6012e434e..82d36c3325cc23b9c9f525e8834d09a70739141f 100644
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeTableProjectionTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeTableProjectionTest.kt
+@@ -3,13 +3,53 @@
+ import android.graphics.Paint
+ import android.graphics.Typeface
+ import android.text.TextPaint
++import android.text.style.ReplacementSpan
++import app.smallthingz.alldoc.core.MarkdownBlock
+ import app.smallthingz.alldoc.core.MarkdownDocument
+ import app.smallthingz.alldoc.core.MarkdownKind
+ import app.smallthingz.alldoc.state.TextPosition
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.ensureActive
+ import org.junit.Assert.*
+ import org.junit.Test
++import kotlin.math.ceil
++import kotlin.math.roundToInt
+ 
+ class NativeTableProjectionTest {
++    // Separate list views for document measurement and fragment projection keep the counters
++    // on actual reads. Cell StaticLayout and final fragment layout run with counting disabled.
++    private class Work(size: Float) : TextPaint(Paint.ANTI_ALIAS_FLAG) {
++        var phases = 0
++        var blocks = 0
++        var cells = 0
++        val advances = mutableListOf<String>()
++        private var inColumns = false
++
++        init {
++            textSize = size
++            typeface = Typeface.MONOSPACE
++        }
++
++        fun document(parsed: MarkdownDocument): MarkdownDocument {
++            val measured = parsed.blocks.map { block ->
++                block.copy(tableCells = TableReadList(block.tableCells) { cells++ })
++            }
++            return parsed.copy(blocks = TableReadList(measured) { index ->
++                if (index == 0) phases++
++                blocks++
++                inColumns = true
++            })
++        }
++
++        fun fragment(block: MarkdownBlock) = block.copy(tableCells = TableReadList(block.tableCells) { inColumns = false })
++
++        override fun measureText(text: String): Float {
++            if (inColumns) advances.add(text)
++            return super.measureText(text)
++        }
++    }
++
+     @Test fun mixedWidthColumnsStayAlignedAcrossParserBatchesAndTextSizes() {
+         val values = listOf("ASCII", "漢字", "😀", "e\u0301", "עברית", "WWW")
+         val document = MarkdownDocument.parse(buildString {
+@@ -22,12 +62,18 @@
+         val tables = document.blocks.filter { it.kind == MarkdownKind.TABLE }
+         assertEquals(2, tables.size)
+         assertEquals(tables.first().horizontalGroupStart, tables.last().horizontalGroupStart)
++        val widths = mutableSetOf<Int>()
+         for (size in listOf(16f, 24f, 32f)) {
+             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = size; typeface = Typeface.MONOSPACE }
++            val columns = NativeTableProjection.measureColumns(document, tables.first().horizontalGroupStart, paint, 8192)
++            widths.add(columns.totalWidth)
+             var expected: Float? = null
+             val rows = mutableSetOf<Int>()
+             for (block in tables) {
+-                val projected = NativeTableProjection.create(document, block, paint, 8192)
++                val independent = NativeTableProjection.create(document, block, paint, 8192)
++                val projected = NativeTableProjection.project(document, block, paint, columns, block.start,
++                    block.start + block.content.text.length)
++                compareFragments(independent, projected, paint)
+                 val layout = projected.layout(paint)
+                 for (cell in block.tableCells.filter { it.column == 1 }) {
+                     val local = cell.start - block.start
+@@ -40,6 +86,201 @@
+                 }
+             }
+             assertEquals((0..65).toSet(), rows)
++        }
++        assertEquals(3, widths.size)
++    }
++
++    private val late = "Extremely wide late entry WWWWWWWWWWW"
++
++    private fun parsedTables(): MarkdownDocument {
++        val values = listOf("ASCII", "漢字", "😀", "e\u0301", "עברית", "WWW", "", "a<br><br>b", "\u2067אב\u2069")
++        return MarkdownDocument.parse(buildString {
++            append("Before\n\n<table><tr><th>Left</th><th>Target</th></tr>")
++            repeat(65) { row ->
++                val value = if (row == 64) late else values[row % values.size]
++                append("<tr><td>$value</td><td>Target</td>")
++                if (row == 64) append("<td>Late column</td>")
++                append("</tr>")
++            }
++            append("</table>\n\nBetween\n\n<table><tr><td>")
++            append("W".repeat(145)).append("</td></tr></table>")
++        })
++    }
++
++    @Test fun oneScanMeasuresEveryLogicalLineIncludingTheLateAdditionalColumn() {
++        val parsed = parsedTables()
++        val tables = parsed.blocks.filter { it.kind == MarkdownKind.TABLE }
++        assertEquals(3, tables.size)
++        val (a, b, other) = tables
++        val group = a.horizontalGroupStart
++        assertEquals(group, b.horizontalGroupStart)
++        assertNotEquals(group, other.horizontalGroupStart)
++        assertTrue(a.tableCells.none { it.column == 2 } && b.tableCells.any { it.column == 2 })
++        val cells = a.tableCells + b.tableCells
++        val values = cells.map { parsed.plainText.substring(it.start, it.end) }
++        assertTrue("" in values && "a\n\nb" in values && late in values)
++        val lines = cells.size + values.sumOf { value -> value.count { it == '\n' } }
++        assertEquals(5, parsed.blocks.size)
++        assertEquals(133, cells.size)
++        assertEquals(147, lines)
++        val advances = values.flatMap { it.split('\n') } + listOf("  ", "M")
++        val size = 24f
++        val sizing = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = size; typeface = Typeface.MONOSPACE }
++        val bounded = (44 * sizing.measureText("M")).roundToInt()
++        for (limit in listOf(bounded, 8192)) {
++            val old = Work(size)
++            val fresh = Work(size)
++            val independentDoc = old.document(parsed)
++            val sharedDoc = fresh.document(parsed)
++            val columns = NativeTableProjection.measureColumns(sharedDoc, group, fresh, limit)
++            assertEquals(3, columns.widths.size)
++            if (limit == 8192) {
++                val reference = TextPaint(fresh)
++                assertEquals(ceil(reference.measureText(late)).toInt(), columns.widths.first())
++            } else assertEquals(limit, columns.totalWidth)
++
++            val rows = mutableSetOf<Int>()
++            for (block in listOf(b, a)) {
++                val independent = NativeTableProjection.create(independentDoc, old.fragment(block), old, limit)
++                val shared = NativeTableProjection.project(sharedDoc, fresh.fragment(block), fresh, columns,
++                    block.start, block.start + block.content.text.length)
++                compareFragments(independent, shared, fresh)
++                val layout = shared.layout(fresh)
++                if (limit == bounded && block == b) {
++                    val cell = block.tableCells.single { it.row == 65 && it.column == 0 }
++                    val start = shared.projection.displayGlyph(cell.start - block.start)
++                    val end = shared.projection.displayGlyph(cell.end - 1 - block.start)
++                    assertTrue(layout.getLineForOffset(end) > layout.getLineForOffset(start))
++                }
++                for (cell in block.tableCells.filter { it.column == 1 }) {
++                    val local = cell.start - block.start
++                    assertEquals("Target", block.content.text.substring(local, cell.end - block.start))
++                    val glyph = shared.projection.displayGlyph(local)
++                    if (limit == 8192) assertEquals(columns.left(1).toFloat(), layout.getPrimaryHorizontal(glyph), 1f)
++                    assertEquals(local, shared.projection.sourceBoundary(glyph))
++                    rows.add(cell.row)
++                }
++            }
++            assertEquals((0..65).toSet(), rows)
++            assertEquals(2, old.phases)
++            assertEquals(2 * parsed.blocks.size, old.blocks)
++            assertEquals(2 * cells.size, old.cells)
++            assertEquals(2 * lines + 4, old.advances.size)
++            assertEquals(advances + advances, old.advances)
++            assertEquals(1, fresh.phases)
++            assertEquals(parsed.blocks.size, fresh.blocks)
++            assertEquals(cells.size, fresh.cells)
++            assertEquals(lines + 2, fresh.advances.size)
++            assertEquals(advances, fresh.advances)
++        }
++    }
++
++    private fun compareFragments(reference: NativeTableProjection, actual: NativeTableProjection, paint: TextPaint) {
++        val left = reference.projection
++        val right = actual.projection
++        assertNotSame(left, right)
++        assertNotSame(reference.display, actual.display)
++        assertEquals(left.canonicalStart, right.canonicalStart)
++        assertEquals(left.canonicalText, right.canonicalText)
++        assertEquals(reference.display.toString(), actual.display.toString())
++        assertEquals(left.gaps, right.gaps)
++        assertEquals(reference.width, actual.width)
++        for (i in 0..left.displayText.length) assertEquals(left.sourceBoundary(i), right.sourceBoundary(i))
++        val referenceLayout = reference.layout(paint)
++        val actualLayout = actual.layout(paint)
++        assertEquals(referenceLayout.lineCount, actualLayout.lineCount)
++        for (i in 0..left.canonicalText.length) {
++            val glyph = left.displayGlyph(i)
++            assertEquals(glyph, right.displayGlyph(i))
++            assertEquals(i, right.sourceBoundary(glyph))
++            if (i < right.canonicalText.length) assertEquals(right.canonicalText[i], right.displayText[glyph])
++            assertEquals(referenceLayout.getLineForOffset(glyph), actualLayout.getLineForOffset(glyph))
++        }
++        val source = right.canonicalText.indexOfFirst { it.isLetter() }
++        assertTrue(source >= 0)
++        val saved = TextPosition(horizontalOffset = right.canonicalStart + source, horizontalFraction = .375f)
++        assertEquals(requireNotNull(reference.restore(referenceLayout, saved)), requireNotNull(actual.restore(actualLayout, saved)))
++        fun spans(table: NativeTableProjection) = with(table.display) {
++            getSpans(0, length, ReplacementSpan::class.java).map {
++                val start = getSpanStart(it)
++                val end = getSpanEnd(it)
++                Triple(start, end, it.getSize(paint, this, start, end, null))
++            }
++        }
++        val sizes = spans(reference)
++        assertTrue(sizes.isNotEmpty())
++        assertEquals(sizes, spans(actual))
++    }
++
++    @Test fun clippedFragmentAndRtlFractionUseTheirOwnNativeLayout() {
++        val doc = parsedTables()
++        val block = doc.blocks.first { it.kind == MarkdownKind.TABLE }
++        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 24f; typeface = Typeface.MONOSPACE }
++        val word = block.content.text.indexOf("עברית")
++        assertTrue(word > 0)
++        val start = block.start + word + 1
++        val end = block.tableCells.first { it.start > start && it.column == 1 }.end - 1
++        val position = TextPosition(horizontalOffset = start + 1, horizontalFraction = .375f)
++        for (limit in listOf(480, 8192)) {
++            val columns = NativeTableProjection.measureColumns(doc, block.horizontalGroupStart, paint, limit)
++            val clipped = NativeTableProjection.project(doc, block, paint, columns, start, end)
++            val independent = NativeTableProjection.create(doc, block, paint, limit, start, end)
++            compareFragments(independent, clipped, paint)
++            assertEquals(doc.plainText.substring(start, end), clipped.projection.canonicalText)
++            val layout = clipped.layout(paint)
++            val glyph = clipped.projection.displayGlyph(1)
++            assertTrue(layout.isRtlCharAt(glyph))
++            val x = layout.getPrimaryHorizontal(glyph)
++            val next = layout.getPrimaryHorizontal(clipped.projection.displayGlyph(2))
++            val expected = (minOf(x, next) + position.horizontalFraction * kotlin.math.abs(next - x)).roundToInt()
++            assertEquals(expected, requireNotNull(clipped.restore(layout, position)))
++            assertEquals(independent.restore(independent.layout(paint), position), clipped.restore(layout, position))
++        }
++    }
++
++    @Test fun reusedProjectionChecksCancellationAtEntryAndRejectsInvalidGroupCells() {
++        val doc = parsedTables()
++        val tables = doc.blocks.filter { it.kind == MarkdownKind.TABLE }
++        val (a, b) = tables
++        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 16f }
++        val job = Job()
++        val check = { job.ensureActive() }
++        val columns = NativeTableProjection.measureColumns(doc, a.horizontalGroupStart, paint, 8192, check)
++        val current = NativeTableProjection.project(doc, b, paint, columns, b.start, b.start + b.content.text.length, check)
++        assertTrue(current.layout(paint).lineCount > 0)
++        job.cancel()
++        val unread = a.copy(tableCells = TableReadList(a.tableCells) { fail("Cancelled sibling started reading cells") })
++        assertThrows(CancellationException::class.java) {
++            NativeTableProjection.project(doc, unread, paint, columns, a.start, a.start + a.content.text.length, check)
++        }
++
++        val invalid = b.copy(tableCells = b.tableCells + b.tableCells.last().copy(end = doc.plainText.length + 1))
++        val broken = doc.copy(blocks = doc.blocks.map { if (it === b) invalid else it })
++        assertThrows(IllegalArgumentException::class.java) {
++            NativeTableProjection.create(broken, a, paint, 8192)
++        }
++    }
++
++    @Test fun cancellationStopsInsideMeasurementAndProjectionCellTraversal() {
++        val doc = parsedTables()
++        val a = doc.blocks.first { it.kind == MarkdownKind.TABLE }
++        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 24f }
++        fun interrupt(job: Job) = a.copy(tableCells = TableReadList(a.tableCells) { index ->
++            if (index == 1) job.cancel()
++            assertTrue("Traversal passed the cancelled cell", index <= 1)
++        })
++
++        val measuring = Job()
++        val interrupted = interrupt(measuring)
++        val input = doc.copy(blocks = doc.blocks.map { if (it === a) interrupted else it })
++        assertThrows(CancellationException::class.java) {
++            NativeTableProjection.measureColumns(input, a.horizontalGroupStart, paint, 8192) { measuring.ensureActive() }
++        }
++        val columns = NativeTableProjection.measureColumns(doc, a.horizontalGroupStart, paint, 8192)
++        val projecting = Job()
++        assertThrows(CancellationException::class.java) {
++            NativeTableProjection.project(doc, interrupt(projecting), paint, columns, a.start,
++                a.start + a.content.text.length) { projecting.ensureActive() }
+         }
+     }
+ 
+@@ -89,3 +330,11 @@
+         assertEquals("The fixture must exercise two table widths", 2, widths.size)
+     }
+ }
++
++internal class TableReadList<T>(private val source: List<T>, private val read: (Int) -> Unit) : AbstractList<T>() {
++    override val size get() = source.size
++    override fun get(index: Int): T {
++        read(index)
++        return source[index]
++    }
++}
+diff --git a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeTextSelectionTest.kt b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeTextSelectionTest.kt
+index 7fe5d062b03f50b1c6612d6a2c018f0fba0cbcd8..68e99c0912672d441222aece3a95cc7e007aaea2 100644
+--- a/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeTextSelectionTest.kt
++++ b/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativeTextSelectionTest.kt
+@@ -13,6 +13,20 @@
+ import android.os.Bundle
+ import android.os.SystemClock
+ import android.text.Spanned
++import android.text.TextPaint
++import android.text.style.StyleSpan
++import android.text.style.LineBackgroundSpan
++import android.graphics.Bitmap
++import android.graphics.Color
++import android.graphics.drawable.Drawable
++import androidx.core.view.doOnLayout
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++import smallthingz.ui.controls.ControlPalette
++import smallthingz.ui.graphics.NoiseDrawable
++import android.graphics.Typeface
++import androidx.core.graphics.ColorUtils
++import smallthingz.ui.alldoc.allDocSelectionTextColor
+ import android.text.SpannableString
+ import android.text.style.BackgroundColorSpan
+ import android.text.style.ReplacementSpan
+@@ -45,6 +59,242 @@
+ import org.junit.Test
+ 
+ class NativeTextSelectionTest {
++    @Test fun scrolledRowGrainMatchesNativeSelectionCoverageAndDrawsRichContentOnce() {
++        val instrumentation = InstrumentationRegistry.getInstrumentation()
++        val placed = CountDownLatch(1)
++        val noiseReady = CountDownLatch(1)
++        var observer: NoiseDrawable? = null
++        var probe: Bitmap? = null
++        lateinit var host: FrameLayout
++        lateinit var row: ReaderSelectionText
++        lateinit var nativeMask: NativeText
++        lateinit var grained: ControlPalette
++        lateinit var flat: ControlPalette
++        var nativeDraws = 0
++        class CountNativeLines : LineBackgroundSpan {
++            override fun drawBackground(canvas: Canvas, paint: Paint, left: Int, right: Int,
++                top: Int, baseline: Int, bottom: Int, text: CharSequence, start: Int, end: Int, lineNumber: Int) {
++                nativeDraws++
++            }
++        }
++        launchReaderTestActivity().use { scenario ->
++            var primary: Throwable? = null
++            try {
++                scenario.onActivity { activity ->
++                    activity.verifyTestDisplay()
++                    val controls = NativeControlStyle(NativeReaderTheme.palette(activity,
++                        app.smallthingz.alldoc.state.AppAppearance(app.smallthingz.alldoc.state.AppTheme.DARK,
++                            paper = false, tint = false))).palette
++                    grained = controls.copy(selection = 0xffb2ebf2.toInt(), content = Color.BLACK)
++                    // Same colors, explicitly no preset: a native-content reference, not a product bind.
++                    flat = ControlPalette(grained.surface, grained.raised, grained.content, grained.muted,
++                        grained.accent, grained.onAccent, grained.selection, grained.outline)
++                    val style = NativeTextStyle(16f, 24f)
++                    val value = "gggggggg abcdefghijklmnop\ngggggggg ABCDEFGHIJKLMNOP\nlast line"
++                    val first = 9
++                    val last = value.indexOf('\n') + 17
++                    fun styled(mask: Boolean) = SpannableString(value).apply {
++                        setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++                        setSpan(BackgroundColorSpan(if (mask) Color.WHITE else flat.selection), first, last,
++                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++                        if (!mask) setSpan(CountNativeLines(), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++                    }
++                    row = ReaderSelectionText(activity, flat, style).apply {
++                        includeFontPadding = false
++                        setPadding(context.readerDp(20), context.readerDp(12), context.readerDp(20), context.readerDp(12))
++                        text = styled(false)
++                        bindSelectionPalette(flat)
++                        setSelectionGrainRange(first, last)
++                    }
++                    nativeMask = NativeText(activity, flat.copy(content = Color.TRANSPARENT), style).apply {
++                        includeFontPadding = false
++                        setPadding(row.paddingLeft, row.paddingTop, row.paddingRight, row.paddingBottom)
++                        text = styled(true)
++                        visibility = View.INVISIBLE
++                    }
++                    host = FrameLayout(activity).apply {
++                        addView(row, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
++                        addView(nativeMask, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
++                        doOnLayout { placed.countDown() }
++                    }
++                    activity.setContentView(FrameLayout(activity).apply {
++                        addView(host, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, activity.readerDp(128)))
++                    })
++                    // Observe the production shader through its public Drawable, with no internal
++                    // UI friendship, fake texture, sleeps or production hook.
++                    val sample = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).also { probe = it }
++                    val noise = NoiseDrawable().apply { setBounds(0, 0, 64, 64) }.also { observer = it }
++                    fun sampleReady() {
++                        sample.eraseColor(Color.TRANSPARENT)
++                        noise.draw(Canvas(sample))
++                        val pixels = IntArray(64 * 64)
++                        sample.getPixels(pixels, 0, 64, 0, 0, 64, 64)
++                        if (pixels.any { Color.alpha(it) != 0 }) noiseReady.countDown()
++                    }
++                    noise.callback = object : Drawable.Callback {
++                        override fun invalidateDrawable(who: Drawable) = sampleReady()
++                        override fun scheduleDrawable(who: Drawable, what: Runnable, at: Long) = Unit
++                        override fun unscheduleDrawable(who: Drawable, what: Runnable) = Unit
++                    }
++                    sampleReady()
++                }
++                assertTrue("Actual mounted rows did not lay out", placed.await(5, TimeUnit.SECONDS))
++                assertTrue("The real shared shader did not become ready", noiseReady.await(5, TimeUnit.SECONDS))
++                scenario.onActivity { activity ->
++                    activity.verifyTestDisplay()
++                    assertTrue(row.isAttachedToWindow && nativeMask.isAttachedToWindow)
++                    assertTrue(host.width > 0 && host.height > 0)
++                    assertEquals(row.width, nativeMask.width); assertEquals(row.height, nativeMask.height)
++                    assertEquals(row.layout.lineCount, nativeMask.layout.lineCount)
++                    for (line in 0 until row.layout.lineCount) {
++                        assertEquals(row.layout.getLineStart(line), nativeMask.layout.getLineStart(line))
++                        assertEquals(row.layout.getLineEnd(line), nativeMask.layout.getLineEnd(line))
++                    }
++                    val source = row.text
++                    val spans = (source as Spanned).getSpans(0, source.length, Any::class.java).toList()
++                    fun frame(mask: Boolean): Pair<IntArray, Int> {
++                        row.visibility = if (mask) View.INVISIBLE else View.VISIBLE
++                        nativeMask.visibility = if (mask) View.VISIBLE else View.INVISIBLE
++                        val before = nativeDraws
++                        val bitmap = Bitmap.createBitmap(host.width, host.height, Bitmap.Config.ARGB_8888)
++                        val pixels = try {
++                            // Real parent drawChild supplies the own-scroll transform once.
++                            host.draw(Canvas(bitmap))
++                            IntArray(host.width * host.height).also {
++                                bitmap.getPixels(it, 0, host.width, 0, 0, host.width, host.height)
++                            }
++                        } finally { bitmap.recycle() }
++                        return pixels to (nativeDraws - before)
++                    }
++                    val dx = activity.readerDp(9)
++                    val dy = activity.readerDp(12)
++                    for ((x, y) in listOf(dx to 0, 0 to dy, dx to dy)) {
++                        row.scrollTo(x, y); nativeMask.scrollTo(x, y)
++                        assertEquals(x, row.scrollX); assertEquals(y, row.scrollY)
++                        assertTrue("Each case exercises nonzero own-scroll", row.scrollX != 0 || row.scrollY != 0)
++                        val coverage = frame(true).first
++                        assertTrue("The native selected coverage must be visible", coverage.any { Color.alpha(it) != 0 })
++                        row.bindSelectionPalette(flat)
++                        val plain = frame(false)
++                        assertTrue("Count actual native rich-text line callbacks", plain.second > 0)
++                        row.bindSelectionPalette(grained)
++                        val textured = frame(false)
++                        assertEquals(x, row.scrollX); assertEquals(y, row.scrollY)
++                        assertEquals(x, nativeMask.scrollX); assertEquals(y, nativeMask.scrollY)
++                        assertEquals("Native rich content is drawn once, not replayed", plain.second, textured.second)
++                        assertTrue("The ready real grain must reach visible selected ink", plain.first.indices.any { plain.first[it] != textured.first[it] })
++                        for (i in coverage.indices) {
++                            assertEquals("Native alpha changed at $i scroll=$x,$y", Color.alpha(plain.first[i]), Color.alpha(textured.first[i]))
++                            if (Color.alpha(coverage[i]) == 0)
++                                assertEquals("Grain escaped native selected coverage at $i scroll=$x,$y", plain.first[i], textured.first[i])
++                        }
++                        assertSame(source, row.text)
++                        assertEquals(spans, (row.text as Spanned).getSpans(0, row.text.length, Any::class.java).toList())
++                    }
++                }
++            } catch (failure: Throwable) {
++                primary = failure
++                throw failure
++            } finally {
++                try {
++                    scenario.onActivity { activity ->
++                        observer?.callback = null
++                        probe?.recycle()
++                        activity.setContentView(FrameLayout(activity))
++                    }
++                } catch (cleanup: Throwable) {
++                    val failure = primary
++                    if (failure == null) throw cleanup
++                    if (cleanup !== failure) failure.addSuppressed(cleanup)
++                }
++            }
++        }
++    }
++
++    @Test fun currentAndReboundTextSelectionUsesAppRolesWithoutReplacingStyledSource() {
++        MountedRows().use { h ->
++            h.ui { activity ->
++                val row = h.row(0)
++                val bold = StyleSpan(Typeface.BOLD)
++                val styled = SpannableString(row.text).apply {
++                    setSpan(bold, 1, 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++                }
++                row.setText(styled, TextView.BufferType.SPANNABLE)
++                h.selection.bindRow(row, 0, styled.length)
++                val text = row.text as Spanned
++                val geometry = (0 until row.layout.lineCount).map { row.layout.getLineEnd(it) }
++                val initial = nativeSystemControlPalette(activity)
++                val cyan = initial.copy(selection = 0xffb2ebf2.toInt(), content = 0xff00363d.toInt())
++                val dark = initial.copy(selection = 0xff004d40.toInt(), content = 0xff004d40.toInt())
++                h.selection.applyAppPalette(cyan)
++                h.selectFirst(0, 5)
++                fun highlight(): BackgroundColorSpan = (row.text as Spanned)
++                    .getSpans(0, row.text.length, BackgroundColorSpan::class.java).single()
++                fun assertRoles(palette: smallthingz.ui.controls.ControlPalette) {
++                    val span = highlight()
++                    assertEquals("The fill is the app selection role, never a fixed blue", palette.selection, span.backgroundColor)
++                    val paint = TextPaint(row.paint)
++                    span.updateDrawState(paint)
++                    assertEquals(allDocSelectionTextColor(palette), paint.color)
++                    assertTrue("Opaque selected ink must remain readable", ColorUtils.calculateContrast(paint.color, palette.selection) >= 4.5)
++                    assertSame("Do not replace caller text when repainting", text, row.text)
++                    assertEquals(1, text.getSpanStart(bold)); assertEquals(4, text.getSpanEnd(bold))
++                    assertEquals(geometry, (0 until row.layout.lineCount).map { row.layout.getLineEnd(it) })
++                    h.assertRange(0, 5)
++                }
++                assertRoles(cyan)
++                h.selection.applyAppPalette(dark)
++                assertRoles(dark)
++                val unchanged = highlight()
++                h.selection.applyAppPalette(dark)
++                assertSame("An equal palette is a no-op", unchanged, highlight())
++                h.bind(0)
++                assertEquals("A future/recycled binding inherits the current role", dark.selection, highlight().backgroundColor)
++                h.assertRange(0, 5)
++                h.requestFirst(0, 0)
++                h.assertClear()
++            }
++        }
++    }
++
++    @Test fun textSelectionColorsSurviveDocumentPaperAndTextZoomChanges() {
++        MountedRows().use { h ->
++            lateinit var expected: Pair<Int, Int>
++            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
++            var document = app.smallthingz.alldoc.theme.ThemeSettings(paper = false, paperRoughness = 0)
++            var zoom = 1f
++            try {
++                h.ui { activity ->
++                    h.selection.useDiagramSession(scope, zoom = { zoom }, appearance = { document }) { null }
++                    val palette = nativeSystemControlPalette(activity).copy(selection = 0xffb2ebf2.toInt())
++                    h.selection.applyAppPalette(palette)
++                    h.selectFirst(0, 5)
++                    val span = (h.row(0).text as Spanned).getSpans(0, h.row(0).text.length, BackgroundColorSpan::class.java).single()
++                    val paint = TextPaint(h.row(0).paint).also(span::updateDrawState)
++                    expected = span.backgroundColor to paint.color
++                    // Change both document-paper inputs and real row typography, retaining app roles.
++                    document = document.copy(paper = true, paperRoughness = 100)
++                    zoom = 2f
++                    (h.row(0) as ReaderSelectionText).applyStyle(NativeTextStyle(32f, 48f))
++                    // App paper is a separate backdrop axis, independent of foreground grain too.
++                    val appearance = app.smallthingz.alldoc.state.AppAppearance(paper = true)
++                    val paper = NativeControlStyle(NativeReaderTheme.palette(activity, appearance)).palette
++                    val flat = NativeControlStyle(NativeReaderTheme.palette(activity, appearance.copy(paper = false))).palette
++                    assertEquals(paper, flat)
++                }
++                h.awaitRows()
++                h.ui {
++                    h.bind(0)
++                    val row = h.row(0)
++                    val span = (row.text as Spanned).getSpans(0, row.text.length, BackgroundColorSpan::class.java).single()
++                    val paint = TextPaint(row.paint).also(span::updateDrawState)
++                    assertEquals("Zoom and page texture do not resample selection colors", expected, span.backgroundColor to paint.color)
++                    h.assertRange(0, 5)
++                }
++            } finally { scope.cancel() }
++        }
++    }
++
+     @Test fun appPaletteRebindPreservesSelectionAndReachesCurrentAndFutureImagesOnce() {
+         MountedRows().use { h ->
+             h.ui { activity ->
+@@ -827,7 +1077,7 @@
+         private val adapter = object : RecyclerView.Adapter<Holder>() {
+             override fun getItemCount() = specs.size
+             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder = Holder(
+-                NativeText(parent.context, nativeSystemControlPalette(parent.context), NativeTextStyle(16f, 24f)).apply {
++                ReaderSelectionText(parent.context, nativeSystemControlPalette(parent.context), NativeTextStyle(16f, 24f)).apply {
+                     includeFontPadding = false
+                     setPadding(context.readerDp(16), context.readerDp(16), context.readerDp(16), context.readerDp(16))
+                     layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.readerDp(96))
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/MarkdownLabelImage.kt b/app/src/main/java/app/smallthingz/alldoc/ui/MarkdownLabelImage.kt
+index b9b1cd522cd646f8f9d162261bf9f04414e7b89e..729aa39fccdbe0011503d5c6288b7b252fa92007 100644
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/MarkdownLabelImage.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/MarkdownLabelImage.kt
+@@ -287,7 +287,8 @@
+         super.onDraw(canvas)
+         val value = documentRange ?: selected ?: return
+         val area = viewport(handleArea) ?: return
+-        paint.color = 0x553f74d8
++        // Preserve the translucent bitmap overlay; only its hue follows app chrome.
++        paint.color = (appControlPalette.accent and 0x00ffffff) or 0x55000000
+         fallbackHandlePainter.drawOverlay(canvas, this, inkBounds = {
+             val bounds = highlightBounds ?: RectF().also { highlightBounds = it }
+             value.highlightPath.computeBounds(bounds, true)
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt
+index bab05e67cf310d0c84c16c04d2c590013aadaed4..b14abbc523a1eebda66c6fe28f194f9e9178b9f7 100644
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt
+@@ -143,6 +143,10 @@
+     }
+     private val rows = Rows()
+     private val selection = NativeTextSelection(this, callbacks.onWordSelected, callbacks.onSelectionInteraction)
++    /** Same one-shot synchronous debug clipboard marker as the page surface. */
++    internal fun <T> withSelectionCopyMarkerForTest(marker: String, action: () -> T): T =
++        selection.withSelectionCopyMarkerForTest(marker, action)
++
+     private var appPalette: NativeReaderPalette? = null
+     private var appControls = nativeSystemControlPalette(context)
+     private val horizontalRows = mutableSetOf<Holder>()
+@@ -1551,7 +1555,7 @@
+                 chunk.block?.takeIf { it.kind == MarkdownKind.LIST_ITEM }?.marker?.takeIf { it.isNotEmpty() })
+         }
+         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+-            val text = nativeView(parent.context, { NativeText(it, readerTextPalette(), NativeTextStyle(16f, 24f)) }) {
++            val text = nativeView(parent.context, { ReaderSelectionText(it, readerTextPalette(), NativeTextStyle(16f, 24f)) }) {
+                 movementMethod = LinkMovementMethod.getInstance()
+                 includeFontPadding = false
+                 val pad = context.readerDp(22)
+@@ -1782,12 +1786,15 @@
+                     val result = withContext(Dispatchers.Default) {
+                         val jobContext = coroutineContext
+                         try {
+-                            val projected = NativeTableProjection.create(doc, block, paint, contentLimit,
+-                                chunk.start, chunk.start + visible.length) { jobContext.ensureActive() }
++                            // horizontalChunk admits only this authored group. Both fragments use this bind's paint and limit.
++                            val check = { jobContext.ensureActive() }
++                            val columns = NativeTableProjection.measureColumns(doc, block.horizontalGroupStart, paint, contentLimit, check)
++                            val projected = NativeTableProjection.project(doc, block, paint, columns,
++                                chunk.start, chunk.start + visible.length, check)
+                             val x = anchor?.takeIf { it.start != chunk.start }?.let { sibling ->
+                                 val value = visibleTextChunk(sibling.text, sibling.start == lastSourceStart)
+-                                val remote = NativeTableProjection.create(doc, requireNotNull(sibling.block), paint, contentLimit,
+-                                    sibling.start, sibling.start + value.length) { jobContext.ensureActive() }
++                                val remote = NativeTableProjection.project(doc, requireNotNull(sibling.block), paint, columns,
++                                    sibling.start, sibling.start + value.length, check)
+                                 val styled = nativeMarkdownText(sibling.block, value, ink, paint.textSize, maxMargin) {}
+                                 projectHorizontalStyles(remote, styled, value.length)
+                                 jobContext.ensureActive()
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/NativeTableProjection.kt b/app/src/main/java/app/smallthingz/alldoc/ui/NativeTableProjection.kt
+index c0da55ec50b5eee57021468316d04a1ddebec269..32a426350f8ebd0ba59e0020ee5993b03fd7a8b6 100644
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeTableProjection.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeTableProjection.kt
+@@ -57,12 +57,19 @@
+         fun create(document: MarkdownDocument, block: MarkdownBlock, paint: TextPaint, maxWidth: Int,
+             start: Int = block.start, end: Int = block.start + block.content.text.length,
+             check: () -> Unit = {}): NativeTableProjection {
++            val columns = measureColumns(document, block.horizontalGroupStart, paint, maxWidth, check)
++            return project(document, block, paint, columns, start, end, check)
++        }
++
++        fun measureColumns(document: MarkdownDocument, groupStart: Int, paint: TextPaint, maxWidth: Int,
++            check: () -> Unit = {}): MarkdownTableColumns {
++            check()
+             val limit = maxWidth.coerceIn(32, 8192)
+             val preferred = FloatArray(32)
+             var count = 0
+             document.blocks.forEach { candidate ->
+                 check()
+-                if (candidate.horizontalGroupStart == block.horizontalGroupStart) candidate.tableCells.forEach { cell ->
++                if (candidate.horizontalGroupStart == groupStart) candidate.tableCells.forEach { cell ->
+                     check()
+                     require(cell.column in preferred.indices && cell.start in 0..cell.end && cell.end <= document.plainText.length)
+                     count = maxOf(count, cell.column + 1)
+@@ -71,8 +78,14 @@
+                 }
+             }
+             require(count in 1..32)
+-            val columns = MarkdownTableColumns.allocate(preferred.copyOf(count), limit,
++            return MarkdownTableColumns.allocate(preferred.copyOf(count), limit,
+                 ceil(paint.measureText("  ")).toInt().coerceAtLeast(1), ceil(paint.measureText("M")).toInt().coerceAtLeast(1))
++        }
++
++        /** Columns must come from this document, authored group, paint and width limit. */
++        fun project(document: MarkdownDocument, block: MarkdownBlock, paint: TextPaint, columns: MarkdownTableColumns,
++            start: Int, end: Int, check: () -> Unit = {}): NativeTableProjection {
++            check()
+             require(start >= block.start && end <= block.start + block.content.text.length && start <= end)
+             val canonical = document.plainText.substring(start, end)
+             val projection = projectMarkdownTable(start, canonical, block.tableCells, columns, check) { pieceStart, pieceEnd, width ->
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/NativeTextSelection.kt b/app/src/main/java/app/smallthingz/alldoc/ui/NativeTextSelection.kt
+index 8d62fa352614a3f79f3ecb9fbb0f321ed8f13356..0f7546e7e06acdccb01d8582ed0fc596510f2db2 100644
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeTextSelection.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeTextSelection.kt
+@@ -14,8 +14,11 @@
+ import android.os.Bundle
+ import android.os.CancellationSignal
+ import android.os.OperationCanceledException
++import android.os.Looper
++import android.os.PersistableBundle
+ import android.text.Spannable
+ import android.text.Layout
++import android.text.TextPaint
+ import android.text.style.BackgroundColorSpan
+ import android.view.ActionMode
+ import android.view.GestureDetector
+@@ -48,6 +51,7 @@
+ import kotlinx.coroutines.withContext
+ import java.util.WeakHashMap
+ import smallthingz.ui.controls.ControlPalette
++import smallthingz.ui.alldoc.allDocSelectionTextColor
+ 
+ /** A prose offset or an offset in the displayed labels of one diagram occurrence. */
+ internal data class MarkdownRangePoint(val source: Int, val label: Int = -1, val boundText: String? = null,
+@@ -122,7 +126,12 @@
+         fun sourceOffset(display: Int): Int = start + (projection?.sourceBoundary(display) ?: display.coerceIn(0, length))
+         fun displayRange(first: Int, last: Int): IntRange = projection?.displayRange(first, last) ?: (first until last)
+     }
+-    private class SelectionColor : BackgroundColorSpan(0x663f74d8)
++    private class SelectionColor(fill: Int, private val ink: Int) : BackgroundColorSpan(fill) {
++        override fun updateDrawState(paint: TextPaint) {
++            super.updateDrawState(paint)
++            paint.color = ink
++        }
++    }
+ 
+     private val rows = WeakHashMap<TextView, Row>()
+     private var documentKey: Long? = null
+@@ -371,6 +380,7 @@
+                 return super.performAccessibilityAction(host, action, args)
+             }
+         }
++        (view as? ReaderSelectionText)?.bindSelectionPalette(appControlPalette)
+         paint(view)
+     }
+ 
+@@ -387,6 +397,10 @@
+         if (appControlPalette == value) return
+         appControlPalette = value
+         handles.bind(value)
++        rows.keys.toList().forEach { view ->
++            (view as? ReaderSelectionText)?.bindSelectionPalette(value)
++            paint(view)
++        }
+         images.keys.toList().forEach { it.applyAppPalette(value) }
+         list.invalidate()
+     }
+@@ -506,6 +520,7 @@
+     /** Remove selection state before a recycled view is rebound to an unrelated row. */
+     fun unbindRow(view: TextView) {
+         if (rows.remove(view) == null) return
++        (view as? ReaderSelectionText)?.setSelectionGrainRange(0, 0)
+         (view.text as? Spannable)?.let { text ->
+             text.getSpans(0, text.length, SelectionColor::class.java).forEach(text::removeSpan)
+         }
+@@ -800,16 +815,20 @@
+     }
+ 
+     private fun paint(view: TextView) {
+-        val text = view.text as? Spannable ?: return
++        val drawing = view as? ReaderSelectionText
++        val text = view.text as? Spannable
++        if (text == null) { drawing?.setSelectionGrainRange(0, 0); return }
+         text.getSpans(0, text.length, SelectionColor::class.java).forEach(text::removeSpan)
+-        val row = rows[view] ?: return
+-        if (!hasSelection()) return
++        val row = rows[view]
++        if (row == null || !hasSelection()) { drawing?.setSelectionGrainRange(0, 0); return }
+         val first = (minOf(anchor, focus).source - row.start).coerceIn(0, row.length)
+         val last = (maxOf(anchor, focus).source - row.start).coerceIn(0, row.length)
+         if (first < last) {
+             val display = row.displayRange(first, last)
+-            text.setSpan(SelectionColor(), display.first, display.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+-        }
++            text.setSpan(SelectionColor(appControlPalette.selection, allDocSelectionTextColor(appControlPalette)),
++                display.first, display.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
++            drawing?.setSelectionGrainRange(display.first, display.last + 1)
++        } else drawing?.setSelectionGrainRange(0, 0)
+     }
+ 
+     private fun cancelCopy() {
+@@ -904,9 +923,24 @@
+         Toast.makeText(list.context, "Could not copy the complete selected range.", Toast.LENGTH_SHORT).show()
+     }
+ 
++    private var nextSelectionCopyMarkerForTest: (() -> String?)? = null
++
++    /** Marks one real write during a synchronous debug action; later worker copies are unmarked. */
++    internal fun <T> withSelectionCopyMarkerForTest(marker: String, action: () -> T): T {
++        check(BuildConfig.DEBUG && Looper.myLooper() == Looper.getMainLooper())
++        check(nextSelectionCopyMarkerForTest == null)
++        var pending: String? = marker
++        nextSelectionCopyMarkerForTest = { pending.also { pending = null } }
++        return try { action() } finally { nextSelectionCopyMarkerForTest = null }
++    }
++
+     private fun publishCopy(selected: String) {
+         val clipboard = list.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+-        clipboard.setPrimaryClip(ClipData.newPlainText("Document text", selected))
++        val clip = ClipData.newPlainText("Document text", selected)
++        if (BuildConfig.DEBUG) nextSelectionCopyMarkerForTest?.invoke()?.let { marker ->
++            clip.description.extras = PersistableBundle().apply { putString(NATIVE_READER_COPY_TEST_MARKER, marker) }
++        }
++        clipboard.setPrimaryClip(clip)
+         dismissActions()
+     }
+ 
+diff --git a/app/src/main/java/app/smallthingz/alldoc/ui/ReaderSelectionText.kt b/app/src/main/java/app/smallthingz/alldoc/ui/ReaderSelectionText.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff9e5694022c26ff47b4645da36eb464adde525b
+--- /dev/null
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/ReaderSelectionText.kt
+@@ -0,0 +1,44 @@
++package app.smallthingz.alldoc.ui
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Path
++import smallthingz.ui.alldoc.AllDocSelectionHandlePainter
++import smallthingz.ui.components.NativeText
++import smallthingz.ui.components.NativeTextStyle
++import smallthingz.ui.controls.ControlPalette
++
++/** Row drawing glue only: source endpoints, spans, shaping and touch stay with the reader. */
++internal class ReaderSelectionText(context: Context, palette: ControlPalette, style: NativeTextStyle) :
++    NativeText(context, palette, style) {
++    private val selectionPainter = AllDocSelectionHandlePainter()
++    private val selectionPath = Path()
++    private var rangeStart = 0
++    private var rangeEnd = 0
++
++    fun bindSelectionPalette(palette: ControlPalette) {
++        selectionPainter.bind(palette)
++    }
++
++    fun setSelectionGrainRange(start: Int, end: Int) {
++        if (rangeStart == start && rangeEnd == end) return
++        rangeStart = start
++        rangeEnd = end
++        invalidate()
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        val placed = layout
++        if (placed == null || rangeStart !in 0 until rangeEnd || rangeEnd > placed.text.length) {
++            super.onDraw(canvas)
++            return
++        }
++        selectionPath.reset()
++        placed.getSelectionPath(rangeStart, rangeEnd, selectionPath)
++        // The incoming View canvas already includes own-scroll translation. Keep the same
++        // content coordinates as TextView.onDraw; add only padding and vertical placement.
++        selectionPath.offset(compoundPaddingLeft.toFloat(),
++            (baseline - placed.getLineBaseline(0)).toFloat())
++        selectionPainter.drawSelectedText(canvas, this, selectionPath) { super.onDraw(canvas) }
++    }
++}
+diff --git a/scripts/bootstrap-native-ui.py b/scripts/bootstrap-native-ui.py
+index 9c6be5e305f95a4c589dc9a018c72db322b0044b..2f6d777fdff438fefd543c690349cb61ee3ca335 100644
+--- a/scripts/bootstrap-native-ui.py
++++ b/scripts/bootstrap-native-ui.py
+@@ -25,9 +25,9 @@
+ # Historical overlay provenance, not a new combined-source commit.
+ TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
+ TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
+-PROJECTION_TREE = '5d48c5ad9122ad2788c054028821be194c7aa08a'
+-PIN_SHA = 'a80df69bfdb7c40b1d75e9fe812f82d7a7af731093b162d4c6dd726d263ef8c0'  # Exact reviewed source manifest.
+-PATCH_SHA = '7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace'
++PROJECTION_TREE = '0fe35364d787cd7c2fff03fed11d73f0821031b7'
++PIN_SHA = '7d9c98ab56fa70dd59032a08f2878bfd6586c0729afc51f4f232d3b8eab4f0f1'  # Exact reviewed source manifest.
++PATCH_SHA = '7ab13927123a91b203f86b72d22c7fedddf1570a14d1ae7722665f5263936323'
+ EXCLUDED = 'docs/appearance-controls.md'
+ EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
+ EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
+diff --git a/third_party/native-ui/patches/alldoc-owned-code67.patch b/third_party/native-ui/patches/alldoc-owned-code67.patch
+index 415c959f7cf056a46b4454a8f3c95db24a1e0248..4db4ed917b633d50de1f5052f0aa37748b54d129 100644
+--- a/third_party/native-ui/patches/alldoc-owned-code67.patch
++++ b/third_party/native-ui/patches/alldoc-owned-code67.patch
+@@ -618,7 +618,7 @@
+ +    }
+ +}
+ diff --git a/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
+-index 196d0ef91ae4de86a2bb010c5f123333a7e762b2..7f0df35b78937f0a1fc41fb0dd4e3f1d6dda63c1 100644
++index 196d0ef91ae4de86a2bb010c5f123333a7e762b2..a2b4afc7a411ff2fed4f17d61d7a3e6f8b292c63 100644
+ --- a/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
+ +++ b/applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt
+ @@ -4,10 +4,13 @@
+@@ -635,7 +635,7 @@
+  import android.graphics.drawable.Drawable
+  import android.graphics.drawable.GradientDrawable
+  import android.view.View
+-@@ -19,6 +22,7 @@
++@@ -19,12 +22,93 @@
+  import org.junit.Test
+  import org.junit.runner.RunWith
+  import smallthingz.ui.components.NativeColorScheme
+@@ -643,7 +643,93 @@
+  import smallthingz.ui.components.NativeGrainPreset
+  import smallthingz.ui.graphics.NoiseDrawable
+  import smallthingz.ui.graphics.NoiseTexture
+-@@ -46,6 +50,29 @@
++ 
++ @RunWith(AndroidJUnit4::class)
++ class AllDocSelectionHandlePainterTest {
+++    @Test fun selectedRichTextDrawsOnceAndGrainStaysInsideItsNativeSelectionCoverage() {
+++        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+++            val context = InstrumentationRegistry.getInstrumentation().targetContext
+++            val owner = View(context)
+++            val palette = NativeColorScheme.fallback(false).pageControls.copy(
+++                surfacePreset = NativeGrainPreset(backgroundGrain = 0f, foregroundGrain = 1f))
+++            var prepared = 0
+++            var textures = 0
+++            val texture = object : AllDocSelectionHandlePainter.OverlayTexture {
+++                override fun prepare(owner: View, intensity: Float): Boolean { prepared++; return true }
+++                override fun draw(canvas: Canvas, bounds: RectF) {
+++                    textures++
+++                    val paint = Paint().apply {
+++                        color = 0x40808080
+++                        xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+++                    }
+++                    for (x in 0 until 64 step 8) canvas.drawRect(x.toFloat(), 0f, x + 4f, 64f, paint)
+++                }
+++            }
+++            val painter = AllDocSelectionHandlePainter { texture }.apply { bind(palette) }
+++            val selected = Path().apply { addRect(16f, 8f, 48f, 48f, Path.Direction.CW) }
+++            fun content(canvas: Canvas) {
+++                canvas.drawRect(8f, 8f, 56f, 48f, Paint().apply { color = 0x8090c0d0.toInt() })
+++                canvas.drawRect(20f, 16f, 28f, 40f, Paint().apply { color = Color.BLACK })
+++                canvas.drawRect(8f, 52f, 56f, 60f, Paint().apply { color = Color.RED })
+++            }
+++            val flat = pixels(::content)
+++            var calls = 0
+++            val grained = pixels { canvas -> painter.drawSelectedText(canvas, owner, selected) { calls++; content(canvas) } }
+++            assertEquals("Never replay document drawing callbacks", 1, calls)
+++            assertEquals(1, prepared); assertEquals(1, textures)
+++            assertTrue(flat.indices.any { flat[it] != grained[it] })
+++            for (i in flat.indices) {
+++                assertEquals("Preserve native content alpha", Color.alpha(flat[i]), Color.alpha(grained[i]))
+++                if (i % 64 !in 16 until 48 || i / 64 !in 8 until 48)
+++                    assertEquals("No grain outside the selected range", flat[i], grained[i])
+++            }
+++            painter.bind(palette.copy(surfacePreset = NativeGrainPreset(backgroundGrain = 1f, foregroundGrain = 1f)))
+++            assertArrayEquals("Backdrop grain is independent", grained,
+++                pixels { canvas -> painter.drawSelectedText(canvas, owner, selected) { content(canvas) } })
+++            painter.bind(palette.copy(surfacePreset = null))
+++            calls = 0
+++            assertArrayEquals("Flat mode restores the native draw", flat,
+++                pixels { canvas -> painter.drawSelectedText(canvas, owner, selected) { calls++; content(canvas) } })
+++            assertEquals(1, calls)
+++        }
+++    }
+++
+++    @Test fun selectedTextPendingAndUnsupportedFramesKeepOneNativeDraw() {
+++        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+++            val context = InstrumentationRegistry.getInstrumentation().targetContext
+++            val owner = View(context)
+++            val palette = NativeColorScheme.fallback(false).pageControls.copy(
+++                surfacePreset = NativeGrainPreset(backgroundGrain = 0f, foregroundGrain = 1f))
+++            var ready = false
+++            var textures = 0
+++            val painter = AllDocSelectionHandlePainter {
+++                object : AllDocSelectionHandlePainter.OverlayTexture {
+++                    override fun prepare(owner: View, intensity: Float) = ready
+++                    override fun draw(canvas: Canvas, bounds: RectF) { textures++ }
+++                }
+++            }.apply { bind(palette) }
+++            val range = Path().apply { addRect(8f, 8f, 56f, 56f, Path.Direction.CW) }
+++            for (unsupported in listOf(false, true)) {
+++                ready = unsupported
+++                var calls = 0
+++                fun frame(grain: Boolean) = pixels { canvas ->
+++                    if (unsupported) canvas.skew(.1f, 0f)
+++                    fun draw() { calls++; canvas.drawColor(Color.RED) }
+++                    if (grain) painter.drawSelectedText(canvas, owner, range, ::draw) else draw()
+++                }
+++                val flat = frame(false)
+++                calls = 0
+++                assertArrayEquals(flat, frame(true))
+++                assertEquals(1, calls)
+++            }
+++            assertEquals(0, textures)
+++        }
+++    }
+++
++     @Test fun grainPreservesEveryArtworkAlphaAndTransparentCorner() = withShader { context ->
++         val owner = View(context)
++         val palette = NativeColorScheme.fallback(false).pageControls.copy(
++@@ -46,6 +130,29 @@
+          painter.bind(palette.copy(surfacePreset = null))
+          assertArrayEquals("Disabling the app preset restores the exact artwork", flat,
+              pixels { painter.drawArtwork(it, owner, artwork) })
+@@ -673,7 +759,7 @@
+      }
+  
+      @Test fun artworkGrainPreservesDestinationAlphaAcrossTranslucencyAndTransforms() = withShader { context ->
+-@@ -215,6 +242,626 @@
++@@ -215,6 +322,626 @@
+          }
+      }
+  
+@@ -2633,13 +2719,14 @@
+ +        }
+ +}
+ diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
+-index fe31cf78ec27bddb4b77a8251587da86313d4ce9..9a1c2537969daff0bb449a8b4aad33afebb24cda 100644
++index fe31cf78ec27bddb4b77a8251587da86313d4ce9..765e8f6822ec097af1416ad9cc31283bb50082ae 100644
+ --- a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
+ +++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt
+-@@ -3,59 +3,226 @@
++@@ -3,59 +3,293 @@
+  import android.graphics.Canvas
+  import android.graphics.Color
+  import android.graphics.Paint
+++import android.graphics.Path
+ +import android.graphics.Matrix
+  import android.graphics.PorterDuff
+  import android.graphics.PorterDuffXfermode
+@@ -2653,6 +2740,35 @@
+ +import smallthingz.ui.graphics.bindGrainLayer
+  import smallthingz.ui.controls.textSurfaceForeground
+  import smallthingz.ui.controls.textSurfaceRange
+++import smallthingz.ui.controls.srgbLuminance
+++import smallthingz.ui.graphics.noiseSurfaceRange
+++import kotlin.math.roundToInt
+++
+++/** The opaque selection role owns selected ink, independently of document paper/zoom.
+++ * Qualify both ink and fill grain extrema with the common surface-range math. Translucent
+++ * custom roles retain caller ink: their unknown document underlay is not a contrast proof.
+++ */
+++fun allDocSelectionTextColor(palette: ControlPalette): Int {
+++    if (palette.selection ushr 24 != 255) return palette.content
+++    val alpha = ((palette.surfacePreset?.foregroundGrain ?: 0f) * 255f).roundToInt()
+++    val fill = noiseSurfaceRange(palette.selection, alpha)
+++    fun contrast(ink: Int): Double {
+++        if (ink ushr 24 != 255) return 1.0
+++        val range = noiseSurfaceRange(ink, alpha)
+++        val low = minOf(srgbLuminance((fill ushr 32).toInt()), srgbLuminance(fill.toInt()))
+++        val high = maxOf(srgbLuminance((fill ushr 32).toInt()), srgbLuminance(fill.toInt()))
+++        val inkLow = minOf(srgbLuminance((range ushr 32).toInt()), srgbLuminance(range.toInt()))
+++        val inkHigh = maxOf(srgbLuminance((range ushr 32).toInt()), srgbLuminance(range.toInt()))
+++        return when {
+++            inkHigh < low -> (low + .05) / (inkHigh + .05)
+++            inkLow > high -> (inkLow + .05) / (high + .05)
+++            else -> 1.0
+++        }
+++    }
+++    if (contrast(palette.content) >= 4.5) return palette.content
+++    return if (contrast(0xff000000.toInt()) >= contrast(0xffffffff.toInt()))
+++        0xff000000.toInt() else 0xffffffff.toInt()
+++}
+  
+  /** App-owned selection artwork, with one painter per drawing View.
+   * Document pixels, endpoint placement and hit targets stay with the reader.
+@@ -2823,6 +2939,43 @@
+ +                }
+ +                y = endY
+ +            }
+++        } finally { drawingOverlay = false }
+++    }
+++
+++    /**
+++     * Rich reader text: execute the native draw exactly once, retaining every caller span.
+++     * Grain only the already placed selection path in View coordinates. Unlike drawOverlay,
+++     * this callback is never replayed: it may contain document glyphs and paragraph artwork.
+++     * Flat/pending/unsupported/oversized frames keep the complete native draw.
+++     */
+++    fun drawSelectedText(canvas: Canvas, owner: View, selection: Path, drawText: () -> Unit) {
+++        check(!drawingOverlay) { "Selection painter is not reentrant" }
+++        drawingOverlay = true
+++        overlayOwner = owner
+++        try {
+++            val intensity = palette?.surfacePreset?.foregroundGrain ?: 0f
+++            if (intensity == 0f || selection.isEmpty) { drawText(); return }
+++            val texture = overlayTexture ?: overlayTextureFactory().also { overlayTexture = it }
+++            if (!texture.prepare(owner, intensity)) { drawText(); return }
+++            val scratch = overlayBounds ?: OverlayBounds().also { overlayBounds = it }
+++            if (!scratch.readTransform(canvas) || !canvas.getClipBounds(scratch.clip)) { drawText(); return }
+++            scratch.visible.set(scratch.clip)
+++            scratch.mappedClip.set(scratch.visible)
+++            scratch.matrix.mapRect(scratch.mappedClip)
+++            val area = scratch.mappedClip
+++            val width = kotlin.math.ceil(area.right) - kotlin.math.floor(area.left)
+++            val height = kotlin.math.ceil(area.bottom) - kotlin.math.floor(area.top)
+++            if (!area.left.isFinite() || !area.top.isFinite() || !area.right.isFinite() ||
+++                !area.bottom.isFinite() || width <= 0f || height <= 0f ||
+++                width * height > 16_777_216f || kotlin.math.abs(area.left) > 65_536f ||
+++                kotlin.math.abs(area.top) > 65_536f || kotlin.math.abs(area.right) > 65_536f ||
+++                kotlin.math.abs(area.bottom) > 65_536f) { drawText(); return }
+++            val saved = canvas.saveLayer(scratch.visible, null)
+++            try {
+++                val contentSave = canvas.save()
+++                try { drawText() } finally { canvas.restoreToCount(contentSave) }
+++                if (canvas.clipPath(selection)) texture.draw(canvas, scratch.visible)
+++            } finally { canvas.restoreToCount(saved) }
+ +        } finally { drawingOverlay = false }
+ +    }
+ +
+diff --git a/third_party/native-ui/source.json b/third_party/native-ui/source.json
+index 98c87ba31b1a3004a4483f2a375bf50be458a20a..383f791d175fbef26b1f832239186a929bda4db4 100644
+--- a/third_party/native-ui/source.json
++++ b/third_party/native-ui/source.json
+@@ -219,7 +219,7 @@
+   "bootstrap": {
+     "mode": "local-public-source-update-patch",
+     "patch": "patches/alldoc-owned-code67.patch",
+-    "patch_sha256": "7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace",
++    "patch_sha256": "7ab13927123a91b203f86b72d22c7fedddf1570a14d1ae7722665f5263936323",
+     "public_base_commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+     "public_base_tree": "aae849eb4292b878a3728f019b0f8a4772af8c3a",
+     "public_update": {
+@@ -234,7 +234,7 @@
+     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt": "a948852bab18b6523f8a26a1ec5ffbef18a462106e29098e1d8dd1fa1dfd684e",
+     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt": "2e2db8b7c74292d15bb3e6e38e1e220209011a45b36b64cc5287e157bca977eb",
+     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt": "e96c7a4fe85a7b0553004343e5c1d2ad227cf335d845a6ff99038855a6de6a1a",
+-    "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt": "baa9e35717e3c49d77ff07e933c9869b6331f5d347e42712e2cb37668a6eca02",
++    "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt": "265897fe0e2795755859111ee83058ba1117fc857ffff95fc75fa944ebec7acf",
+     "applications/alldoc/src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationFocusTest.kt": "e864535600c45dfcf1cc1c098d4d6ea38dd6114d410f2b1525e868e8b8ebf8f2",
+     "applications/alldoc/src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationLayoutTest.kt": "638ec0de55a1a30ed32a7f912d901719e7afed770fb8b8774a776f2bc9277004",
+     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocApi28MarkdownCaret.kt": "e16bc8dcbb4314df271981aa3987906ce03a146b5bb575051fd00e47f4ac5ee2",
+@@ -253,7 +253,7 @@
+     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderMotion.kt": "58adb835e52296644f53591a84f4467323a42393b4e3ec43f7c253a1ca828701",
+     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderSheet.kt": "5b16d051b46752d5d8baa45324e61fb046b4b3cb19723a3f04c18ac04245e6a1",
+     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt": "bf6c3d3069fca59fccf9e43cbd27757092108b1190b4ddb522d6daacab68ec83",
+-    "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt": "36cd0d4f2684a9e9481565e84c577ae04f04060238cd341569a8dd7e26a82f33",
++    "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt": "d491e21aec0ed630882bf2b9d174591486fcf75f4c87041819a9d95680aad202",
+     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocStatusViewport.kt": "f43960d01f814a8d12df538e5e5039c95ecaa8cf72186cb12b7ab9d6bab07e00",
+     "applications/email/src/androidTest/java/smallthingz/ui/components/dropdown/EmailDropdownWindowIntegrationTest.kt": "ca6c42b7f58b0d1ac4e33552aa8aa60b9950adf3c543e80004f2050045e28d9f",
+     "applications/email/src/androidTest/java/smallthingz/ui/email/EmailComposerFieldsIntegrationTest.kt": "f088ae5ece81eac92306f93748ed2289a2f86e4fc5ead60e95f2e152b7365adc",
+@@ -4805,7 +4805,7 @@
+     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
+     "production_base_commit": "a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35",
+     "published_upstream": "0c89035943edd2177c7bbef1669957468fec11bc",
+-    "purpose": "Exact six-file public0c layer over retained884 objects: original five cbaf payloads plus the EmailStorageChart public change, followed by unchanged69 AllDoc overlay sections. Production420/resources315/explicit39 source identity is separately recorded; producer reuse is proposed only, no new materialization/compile/runtime claim.",
++    "purpose": "Exact six-file public0c layer over retained884 objects: original five cbaf payloads plus the EmailStorageChart public change, followed by unchanged69 AllDoc overlay sections. Production420/resources315/explicit39 source identity is separately recorded; producer reuse is proposed only, no new materialization/compile/runtime claim. Private composed proposal additionally folds two AllDoc-owned readable-selection file deltas into the same69-section overlay; public0c identity/notice inputs are unchanged. No producer/runtime credit.",
+     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
+     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
+     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
+@@ -6233,6 +6233,23 @@
+     },
+     "publicationStatus": "LOCAL_ALLDOC_OVERLAY_DEPENDENCY_NOT_PUBLISHED",
+     "qualificationStatus": "UIQA_BUTTON_RECORDING_JOIN_SOURCE_BOUND_BUILD_AND_RUNTIME_PENDING",
++    "readableDocumentSelection20261204": {
++      "changedPaths": [
++        "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt",
++        "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt"
++      ],
++      "currentAppAndUIBuildExecuted": false,
++      "newUpstreamCommit": false,
++      "retainedOverlaySections": 69,
++      "scope": "Two existing AllDoc namespace files; palette-derived readable text selection and native-once selected-coverage grain. APP ownership/copy/model separate.",
++      "sourceCouncil": {
++        "decision": "ACCEPT_SOURCE_ONLY",
++        "scope": "Exact theme R2 source; this composed integration requires separate source council.",
++        "sha256": "9d44fa364722caab0c2f11499cd78d426bca6cae972a4e094e24927a0b0002a4"
++      },
++      "state": "PRIVATE_COMPOSED_SOURCE_CANDIDATE_UNCOMPILED_UNRUN_UNADOPTED",
++      "themeSourcePinsSha256": "b292836885facf76f5cae9512cc65ac1fcfafc94b1a44d61970d3c13aa77f4a4"
++    },
+     "retainedFailedBuild": {
+       "commit": "b5761a641247db2be5b06e97e6407d8aae72feb7",
+       "failedTask": ":native-ui:compileDebugAndroidTestKotlin",
+@@ -6583,9 +6600,9 @@
+     "commit": null,
+     "commitAncestryClaim": false,
+     "kind": "local-public-base-plus-immutable-public-update-plus-retained-overlay",
+-    "legacyIdentityRoles": "base_commit and source_tree identify the retained overlay before one patch entry was rebased. The combined source projection has its own tree identity.",
++    "legacyIdentityRoles": "base_commit/source_tree and overlayCommit/TreeProvenance retain historical owned-overlay identity. The current69-section owned patch includes the two readable-selection updates; its full reconstructed projection has the independent tree field, without a new Git commit/ancestry claim.",
+     "overlayCommitProvenance": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
+-    "overlayPatchSha256": "7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace",
++    "overlayPatchSha256": "7ab13927123a91b203f86b72d22c7fedddf1570a14d1ae7722665f5263936323",
+     "overlayTreeProvenance": "969273e56acc2ccbab307b29f3217a7d4c414965",
+     "publicCommit": "0c89035943edd2177c7bbef1669957468fec11bc",
+     "publicFoundationCommit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+@@ -6593,7 +6610,7 @@
+     "publicTree": "46dda1b115350d6d0709c6ae3874a520d87bda97",
+     "publicUpdateManifestSha256": "8ad0298d3926b7ea425fc70ea7621dd4fef3b7572af56217b07eefd5127d02ae",
+     "schema": 1,
+-    "tree": "5d48c5ad9122ad2788c054028821be194c7aa08a",
++    "tree": "0fe35364d787cd7c2fff03fed11d73f0821031b7",
+     "treeScope": "All reconstructed regular files including 23 retained attribution files. Git metadata and the bootstrap receipt are excluded. docs/appearance-controls.md uses public-base bytes."
+   },
+   "source_tree": "969273e56acc2ccbab307b29f3217a7d4c414965",
+diff --git a/scripts/native-ui-notices.py b/scripts/native-ui-notices.py
+index 552a6e7c90bc8b210bd4f2119290a33badebdca2..ed492ff994679965f02ee08b93c154a7e461fde1 100644
+--- a/scripts/native-ui-notices.py
++++ b/scripts/native-ui-notices.py
+@@ -22,7 +22,7 @@
+     pin=json.loads(pin_bytes)
+     if (pin.get('base_commit') != '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b' or
+             pin.get('source_tree') != '969273e56acc2ccbab307b29f3217a7d4c414965' or
+-            pin.get('source_projection', {}).get('tree') != '5d48c5ad9122ad2788c054028821be194c7aa08a' or
++            pin.get('source_projection', {}).get('tree') != '0fe35364d787cd7c2fff03fed11d73f0821031b7' or
+             pin['source_projection'].get('commit') is not None):
+         raise ValueError('Notices require the reviewed AllDoc retained overlay and source projection')
+     texts=attribution.read_texts(source,pin)
+diff --git a/third_party/native-ui/assets/native-ui-notices.txt b/third_party/native-ui/assets/native-ui-notices.txt
+index b81e7129d9df69ece2b38ee4d7961797cbafa165..70b03298703348af21f6ea98d88f6a24487f3996 100644
+--- a/third_party/native-ui/assets/native-ui-notices.txt
++++ b/third_party/native-ui/assets/native-ui-notices.txt
+@@ -3,10 +3,10 @@
+ 
+ https://github.com/SmallThingz/kotlin-ui.git
+ Retained overlay revision (provenance only): 1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b
+-Source projection tree (no new commit): 5d48c5ad9122ad2788c054028821be194c7aa08a
++Source projection tree (no new commit): 0fe35364d787cd7c2fff03fed11d73f0821031b7
+ Public UI revision: 0c89035943edd2177c7bbef1669957468fec11bc
+ Historical Reverb UI gitlink: cf588df4429851d2c8a67d9f57e233022d81d629
+-Source manifest SHA-256: a80df69bfdb7c40b1d75e9fe812f82d7a7af731093b162d4c6dd726d263ef8c0
++Source manifest SHA-256: 7d9c98ab56fa70dd59032a08f2878bfd6586c0729afc51f4f232d3b8eab4f0f1
+ 
+ Native Android UI primitives, derived in part from AndroidX and the Android Open Source Project.
+ AllDoc retains 23 historical attribution files at their original names from b6320a24b117922edf992293c37207d23f2371d1.

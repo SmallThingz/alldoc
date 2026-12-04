@@ -1,0 +1,24 @@
+// SOURCE_PREP_NOT_EXECUTED. APP DSL only, never a TEST source-set/runner mutation.
+def outputPath = System.getenv('ALLDOC_PDF_R4_PACKAGE_APP_OUTPUT')
+if (outputPath == null) throw new GradleException('UNBOUND qualified matching APP output')
+def qualifiedOutput = new File(outputPath)
+if (!qualifiedOutput.isDirectory() || qualifiedOutput.absolutePath != qualifiedOutput.canonicalPath)
+    throw new GradleException('Expected physical already qualified matching APP class output')
+gradle.beforeProject { project ->
+    if (project.path == ':app') project.layout.buildDirectory.set(qualifiedOutput)
+    if (project.path == ':app') project.pluginManager.withPlugin('com.android.application') {
+        project.extensions.getByName('androidComponents').finalizeDsl { android ->
+            android.buildTypes.getByName('debug').signingConfig = null
+            def debug = android.signingConfigs.getByName('debug')
+            debug.storeFile = null
+            debug.enableV1Signing = false
+            debug.enableV2Signing = false
+            debug.enableV3Signing = false
+            debug.enableV4Signing = false
+            android.splits.abi.enable = false
+            gradle.ext.pdfR4UnsignedDsl =
+                android.buildTypes.getByName('debug').signingConfig == null && debug.storeFile == null &&
+                !android.splits.abi.enable && project.findProperty('alldocAbis') == 'arm64-v8a'
+        }
+    }
+}

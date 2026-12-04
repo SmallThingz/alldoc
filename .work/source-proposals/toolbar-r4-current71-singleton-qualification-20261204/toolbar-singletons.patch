@@ -1,0 +1,41 @@
+--- a/runtime/CASE-PROFILES.json
++++ b/runtime/CASE-PROFILES.json
+@@ -1040,16 +1040,30 @@
+       ]
+     },
+     "app.smallthingz.alldoc.ui.NativePageSelectionActionsTest#selectionToolbarRetiresWithoutRemovingASiblingDuringLayout": {
+-      "route": "external_unqualified",
+-      "reason": "Current source selected; no typed per-case runtime route qualified by this source adapter",
+-      "nonce": null,
+-      "qualification": "UNQUALIFIED_PER_CASE_NO_RUNTIME_PASS"
++      "route": "plain_singleton",
++      "profile": "MAINTAINED_ORDERED_JUNIT_NO_DIAGNOSTICS",
++      "nativeArguments": {},
++      "allowedResultKeys": [],
++      "allowedStatusDiagnostics": [],
++      "source": {
++        "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativePageSelectionActionsTest.kt",
++        "bytes": 31390,
++        "sha256": "dbac2ea43440dca0a46a2716911f24e51828a466c8fa92f2643c5fba4bdf786a"
++      },
++      "qualification": "SOURCE_PROFILE_ONLY_NOT_DEVICE_TEST_PASS"
+     },
+     "app.smallthingz.alldoc.ui.NativePageSelectionActionsTest#reentrantToolbarAttachmentCannotPublishRetiredControls": {
+-      "route": "external_unqualified",
+-      "reason": "Current source selected; no typed per-case runtime route qualified by this source adapter",
+-      "nonce": null,
+-      "qualification": "UNQUALIFIED_PER_CASE_NO_RUNTIME_PASS"
++      "route": "plain_singleton",
++      "profile": "MAINTAINED_ORDERED_JUNIT_NO_DIAGNOSTICS",
++      "nativeArguments": {},
++      "allowedResultKeys": [],
++      "allowedStatusDiagnostics": [],
++      "source": {
++        "path": "/workspace/alldoc/app/src/androidTest/java/app/smallthingz/alldoc/ui/NativePageSelectionActionsTest.kt",
++        "bytes": 31390,
++        "sha256": "dbac2ea43440dca0a46a2716911f24e51828a466c8fa92f2643c5fba4bdf786a"
++      },
++      "qualification": "SOURCE_PROFILE_ONLY_NOT_DEVICE_TEST_PASS"
+     }
+   },
+   "futureActual": {

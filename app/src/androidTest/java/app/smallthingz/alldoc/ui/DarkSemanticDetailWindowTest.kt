@@ -154,6 +154,7 @@ class DarkSemanticDetailWindowTest {
             .put("scope", when {
                 visiblePdfSelection -> "owned PDF touch-created 2x pose, live visible selection/grips/Copy, fixed authored-color/ink probes; no continuous-motion or detail/performance claim"
                 recoverPdf -> "owned-window authored fallback at fit and zoom, then semantic pixels after page Retry"
+                format == Format.WORD -> "opaque Word authored image/ink at fit and forced detail, then owned touch-created 2x visible native selection/live Copy; no continuous-motion or performance claim"
                 format.reflowPicture -> "authored picture at Original fit, Dark fit and settled Dark 2x"
                 else -> "settled owned-window frames only; real semantic base and drawn detail; no continuous-transition or performance qualification"
             })
@@ -267,7 +268,7 @@ class DarkSemanticDetailWindowTest {
                                 }
                             }
                             if (visiblePdfSelection) {
-                                visiblePdfCopy(scenario, root, reader, epoch, sourceHash, report, phases, directory, deadline)
+                                visibleReaderCopy(scenario, root, reader, epoch, sourceHash, report, phases, directory, deadline)
                                 return@mountedWindow
                             }
                             if (baseFault != null) {
@@ -328,6 +329,17 @@ class DarkSemanticDetailWindowTest {
                                 "original-return", fitProbes, false, phases, directory, deadline)
                             assertNotSame("Original must retire dark pixels", adapted.base.bitmap, restored.base.bitmap)
                             scenario.onActivity { assertNull("No zoom detail may survive the fit return", reader.pageDetails[0]) }
+                            if (format == Format.WORD) {
+                                // Extend the existing mixed-picture regression, not the plain Word selection case.
+                                // Its forced-detail/image oracles above remain intact; this adds real visible Copy.
+                                visibleReaderCopy(scenario, root, reader, epoch, sourceHash, report, phases,
+                                    directory, deadline, format = Format.WORD, authoredWordProbes = fitProbes)
+                                scenario.onActivity { reader.updateViewport(fit, epoch); reader.setAppearance(original, epoch) }
+                                placeNormal(scenario, root, reader, epoch, sourceHash, fit, deadline)
+                                capture(scenario, root, reader, epoch, sourceHash, format, original, fit,
+                                    "word-copy-original-return", fitProbes, false, phases, directory, deadline)
+                                scenario.onActivity { assertNull("No Copy detail may survive the Word fit return", reader.pageDetails[0]) }
+                            }
                         } catch (error: Throwable) {
                             mountedFailure = error; throw error
                         } finally {
@@ -362,31 +374,38 @@ class DarkSemanticDetailWindowTest {
         }
     }
 
-    /** A distinct live-selected PDF state; existing settled/detail cases keep their old path. */
-    private fun visiblePdfCopy(scenario: ActivityScenario<ReaderTestActivity>, root: ViewGroup,
+    /** Visible native selection/Copy with the existing PDF or opaque-Word authored probes. */
+    private fun visibleReaderCopy(scenario: ActivityScenario<ReaderTestActivity>, root: ViewGroup,
         reader: ReaderModel, epoch: Long, hash: String, report: JSONObject, phases: JSONArray,
-        directory: File, deadline: Long) {
-        val evidence = JSONObject().put("status", "failed").put("expected", "First")
-            .put("authoredUtf16Start", 0).put("authoredUtf16End", 5)
+        directory: File, deadline: Long, format: Format = Format.PDF,
+        authoredWordProbes: List<Probe>? = null) {
+        require(format == Format.PDF || format == Format.WORD)
+        // The opaque Word fixture starts with this literal; never derive expected clipboard text from a receipt.
+        val expected = if (format == Format.WORD) "MMMM" else "First"
+        val evidence = JSONObject().put("status", "failed").put("expected", expected)
+            .put("authoredUtf16Start", 0).put("authoredUtf16End", expected.length)
+            .put("format", format.documentFormat)
             .put("zoomInput", "ordinary owned double tap; no viewport assignment")
         report.put("visibleSelectionCopy", evidence)
-        val allProbes = pdfProbes()
-        // Chosen from the authored PDF BEFORE looking at any capture or selection geometry.
-        // Its right-hand quadrants cannot share a 2x viewport with the left-hand word.
+        val allProbes = if (format == Format.PDF) pdfProbes() else requireNotNull(authoredWordProbes)
+        // PDF probes remain fixed authored coordinates. Word reuses its existing Original image/rim/paper probes;
+        // glyph-ink is inside the selected word, so its pixels are checked by the selection-interior oracle.
         val ink = DocumentColors.palette(dark).foreground
-        val probes = listOf(allProbes[0], allProbes[2], allProbes[4], allProbes[6],
+        val probes = if (format == Format.PDF) listOf(allProbes[0], allProbes[2], allProbes[4], allProbes[6],
             Probe("unselected-stroke", 32f / 128, 96f / 128, Color.BLACK, ink,
                 RectF(31f / 128, 95.35f / 128, 33f / 128, 96.65f / 128)),
             Probe("unselected-stroke-paper", 32f / 128, 94f / 128, Color.WHITE, Color.BLACK,
-                RectF(31f / 128, 93.35f / 128, 33f / 128, 94.65f / 128)))
+                RectF(31f / 128, 93.35f / 128, 33f / 128, 94.65f / 128))) else allProbes.filter { it.name in setOf("image-green", "authored-white-rim", "outside-image-paper") }
         evidence.put("fixedProbeNames", JSONArray(probes.map { it.name }))
-        val originalFrame = capture(scenario, root, reader, epoch, hash, Format.PDF, original, fit,
+        val originalFrame = capture(scenario, root, reader, epoch, hash, format, original, fit,
             "visible-original-fit", allProbes, false, phases, directory, deadline)
-        val measured = selectFirst(reader, epoch)
-        assertEquals("First", measured.text)
+        fun authoredSelection() = if (format == Format.PDF) selectFirst(reader, epoch)
+            else selectOpaqueWord(reader, epoch, allProbes.single { it.name == "glyph-ink" })
+        val measured = authoredSelection()
+        assertEquals(expected, measured.text)
         assertTrue(measured.boxes.isNotEmpty())
         scenario.onActivity { reader.setAppearance(dark, epoch) }
-        val darkFrame = capture(scenario, root, reader, epoch, hash, Format.PDF, dark, fit,
+        val darkFrame = capture(scenario, root, reader, epoch, hash, format, dark, fit,
             "visible-dark-fit", allProbes, false, phases, directory, deadline)
         assertNotSame(originalFrame.base.bitmap, darkFrame.base.bitmap)
         val pages = darkFrame.pages
@@ -480,7 +499,7 @@ class DarkSemanticDetailWindowTest {
         finally { if (pressed) try { scenario.onActivity { event(MotionEvent.ACTION_CANCEL, pivotX, pivotY) } }
             catch (cleanup: Throwable) { motionFailure?.addSuppressed(cleanup) ?: throw cleanup } }
         var pose = fit
-        await(scenario, deadline, "Touch-created 2x PDF pose") {
+        await(scenario, deadline, "Touch-created 2x ${format.documentFormat} pose") {
             (reader.viewport.zoom == 2f && !reader.pageLoading && !pages.isComputingLayout && pages.scrollState == 0)
                 .also { if (it) pose = reader.viewport }
         }
@@ -496,7 +515,7 @@ class DarkSemanticDetailWindowTest {
         fun exposedWord(frame: Frame) {
             check(safe().contains(word(frame))) { "Complete selected word must be in the unobscured viewport" }
         }
-        val enlarged = capture(scenario, root, reader, epoch, hash, Format.PDF, dark, pose,
+        val enlarged = capture(scenario, root, reader, epoch, hash, format, dark, pose,
             "visible-touch-zoom", probes, false, phases, directory, deadline,
             observeFrame = { exposedWord(it); capturedInterior = interior(it) }, observePixels = { frame, bitmap ->
                 outsidePixels = frame.patches.map { pixels(bitmap, frame, it.bounds) }
@@ -529,8 +548,8 @@ class DarkSemanticDetailWindowTest {
         fun selected(freeze: Boolean = false): Boolean {
             val c = selectionField.get(pages) as? NativePageSelectionController ?: return false
             val range = c.rangeOn(0) ?: return false
-            val exact = c.canCopy && !c.multiplePages && range.page == 0 && range.text == "First" &&
-                c.copyText == "First" && range.boxes == measured.boxes &&
+            val exact = c.canCopy && !c.multiplePages && range.page == 0 && range.text == expected &&
+                c.copyText == expected && range.boxes == measured.boxes &&
                 range.start == PointF(measured.start.x, measured.start.y) && range.end == PointF(measured.end.x, measured.end.y) &&
                 range.startOffset == measured.start.index && range.endOffset == measured.end.index
             if (exact && freeze && selectedController == null) { selectedController = c; selectedGeneration = c.selectionGeneration }
@@ -548,7 +567,7 @@ class DarkSemanticDetailWindowTest {
                 owner(activity, root, reader, epoch, hash)
                 down = SystemClock.uptimeMillis(); pressed = true; event(MotionEvent.ACTION_DOWN, x, y)
             }
-            await(scenario, deadline, "Actual long press selects authored First") { selected() }
+            await(scenario, deadline, "Actual long press selects authored $expected") { selected() }
             scenario.onActivity { activity ->
                 owner(activity, root, reader, epoch, hash)
                 event(MotionEvent.ACTION_UP, x, y); pressed = false
@@ -615,7 +634,7 @@ class DarkSemanticDetailWindowTest {
                 .put("toolbar", body.toShortString()).put("shadowEnvelope", shadow.toShortString()).put("copy", buttonRect.toShortString())
                 .put("word", word(frame).toShortString()).put("selectedInterior", interior(frame).toShortString())
                 .put("intersections", intersections).put("blockingIntersections", blockers)
-                .put("page", 0).put("text", "First").put("selectionGeneration", selectedGeneration)
+                .put("page", 0).put("text", expected).put("selectionGeneration", selectedGeneration)
                 .put("nativeStartIndex", measured.start.index).put("nativeEndIndex", measured.end.index)
             evidence.put("selectionControlGeometry", witness)
             check(complete.size == 2 && complete.all { it } && (artwork + hits).all { !it.isEmpty && viewport.contains(it) }) {
@@ -646,7 +665,7 @@ class DarkSemanticDetailWindowTest {
                 assertTrue("Selection must retain readable authored glyph contrast", leastInk - greatestPaper >= 64)
             } else assertArrayEquals("Clear must restore the exact interior", before, after)
         }
-        capture(scenario, root, reader, epoch, hash, Format.PDF, dark, pose,
+        capture(scenario, root, reader, epoch, hash, format, dark, pose,
             "visible-selected-before-copy", probes, false, phases, directory, deadline,
             observeFrame = ::controls, observePixels = { frame, bitmap -> comparePixels(frame, bitmap, true) })
         scenario.onActivity { activity ->
@@ -665,7 +684,7 @@ class DarkSemanticDetailWindowTest {
                 assertEquals(token, decor.windowToken); assertEquals(display, decor.display?.displayId)
                 check(!keyguard.isDeviceLocked && !keyguard.isKeyguardLocked)
             }
-            nativeTestCopyCrossElement(pages, "First", onRestored = {
+            nativeTestCopyCrossElement(pages, expected, onRestored = {
                 check(nativeTestSameRestorableClip(originalClip, clipboard.primaryClip) && (originalClip != null || !clipboard.hasPrimaryClip()))
                 evidence.put("clipboardRestored", true)
             }, onSentinelWritten = { evidence.put("sentinelWritten", true) }, onExactCopy = { evidence.put("exactCopy", true) }, copyAction = {
@@ -678,11 +697,11 @@ class DarkSemanticDetailWindowTest {
             check(selected()); assertTrue(requireNotNull(nativeTestAction(pages, "Clear text selection"))())
             assertFalse(pages.hasActiveSelection(epoch))
         }
-        capture(scenario, root, reader, epoch, hash, Format.PDF, dark, pose,
+        capture(scenario, root, reader, epoch, hash, format, dark, pose,
             "visible-after-copy", probes, false, phases, directory, deadline,
             observeFrame = { samePaint(it); capturedInterior = interior(it); check(!pages.hasActiveSelection(epoch)) },
             observePixels = { frame, bitmap -> comparePixels(frame, bitmap, false) })
-        assertEquals("Native source range unchanged", measured, selectFirst(reader, epoch))
+        assertEquals("Native source range unchanged", measured, authoredSelection())
         evidence.put("visibleCopyVerified", true).put("status", "passed")
     }
 
@@ -1164,6 +1183,19 @@ class DarkSemanticDetailWindowTest {
             a.inputPath == b.inputPath && a.owner === b.owner && a.fontGeneration == b.fontGeneration &&
             a.palette == b.palette && a.state.sourceKey == b.state.sourceKey &&
             a.state.page == 0 && b.state.page == 0 && a.state.readOnly && b.state.readOnly
+    }
+
+    /** Existing opaque fixture: the first body text is "MMMM reader ink" with no heading. */
+    private fun selectOpaqueWord(reader: ReaderModel, epoch: Long, authoredInk: Probe): PageTextSelection = runBlocking {
+        withTimeout(8_000) { withContext(Dispatchers.Main.immediate) {
+            requireNotNull(reader.selectPageText(0, authoredInk.x, authoredInk.y, authoredInk.x, authoredInk.y, epoch))
+                .also {
+                    assertEquals("Opaque Word fixture's authored first word", "MMMM", it.text)
+                    assertEquals("Authored UTF-16 start", 0, it.start.index)
+                    assertEquals("Authored UTF-16 end", 4, it.end.index)
+                    assertTrue(it.boxes.isNotEmpty())
+                }
+        } }
     }
 
     private fun selectFirst(reader: ReaderModel, epoch: Long): PageTextSelection = runBlocking {

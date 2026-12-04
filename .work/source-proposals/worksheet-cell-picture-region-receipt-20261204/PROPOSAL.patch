@@ -1,0 +1,82 @@
+--- a/native/render/core/src/sheet_image_regions.rs
++++ b/native/render/core/src/sheet_image_regions.rs
+@@ -5,6 +5,11 @@
+ pub fn sheet_viewport(sheet: &gridcraft_model::Sheet, rows: &gridcraft_model::LineIndex,
+     columns: &gridcraft_model::LineIndex, x: f64, y: f64, scale: f64, width: u32, height: u32,
+     check: &mut impl FnMut() -> Result<(), String>) -> Result<ImageRegions, String> {
++    // This collector only knows the placement of floating images.
++    if !sheet.cell_pictures.is_empty() {
++        check()?;
++        return Ok(None);
++    }
+     let mut out = Regions::new(width, height);
+     for (i, image) in sheet.images.iter().enumerate() {
+         if i % 128 == 0 { check()?; }
+--- a/native/render/core/src/image_regions.rs
++++ b/native/render/core/src/image_regions.rs
+@@ -179,6 +179,11 @@
+     let Some(sh) = wb.sheet(lay.sheet) else { return Ok(None) };
+     let Some(&(ri, ci)) = lay.pages.first() else { return Ok(None) };
+     let (Some(&rows), Some(&cols)) = (lay.row_bands.get(ri), lay.col_bands.get(ci)) else { return Ok(None) };
++    // In-cell pictures can paint without a floating image placement.
++    if !sh.cell_pictures.is_empty() {
++        check()?;
++        return Ok(None);
++    }
+     let mut out = Regions::new(width, height);
+     if sh.images.is_empty() { return Ok(out.items); }
+     // Same public print layout, repeated-title offsets and f32 accumulation as draw_document.
+--- a/native/render/core/src/sheets/semantic_tests.rs
++++ b/native/render/core/src/sheets/semantic_tests.rs
+@@ -66,6 +66,51 @@
+ 
+ 
+ #[test]
++fn in_cell_picture_reports_unknown_regions_at_fit_and_zoom() {
++    let picture_color = [230, 45, 20];
++    let mut png = Cursor::new(Vec::new());
++    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(16, 16, image::Rgb(picture_color)))
++        .write_to(&mut png, image::ImageFormat::Png).unwrap();
++
++    let mut book = Workbook::new();
++    // Keep a printable cell in the workbook without the picture as well.
++    book.sheet_mut(0).unwrap().set_value(CellRef::new(0, 1), CellValue::Number(7.0));
++    let without_picture = gridcraft_xlsx::write_xlsx(&book).unwrap();
++    book.sheet_mut(0).unwrap().set_picture(CellRef::new(0, 0), std::sync::Arc::new(gridcraft_model::CellPicture {
++        data: png.into_inner(),
++        mime: "image/png".into(),
++        alt: "A1 color swatch".into(),
++    }));
++    let with_picture = gridcraft_xlsx::write_xlsx(&book).unwrap();
++
++    let palette = ReaderPalette { paper: [16; 3], body: [238; 3] };
++    for (bytes, has_picture) in [(&with_picture, true), (&without_picture, false)] {
++        let assert_picture_painted = |png: &[u8]| {
++            let raster = image::load_from_memory(png).unwrap().to_rgb8();
++            assert_eq!(raster.pixels().any(|pixel| pixel.0 == picture_color), has_picture);
++        };
++
++        let mut reader = WorkbookReader::open(bytes).unwrap();
++        let expected_regions = if has_picture { Value::Null } else { json!([]) };
++        for (x, y, scale) in [(0.0, 0.0, 0.5), (0.375, 0.125, 2.0)] {
++            let (receipt, raster) = reader.render_inner(0, x, y, scale, 160, 128, Some(palette), None).unwrap();
++            assert_picture_painted(&raster);
++            assert_eq!(receipt["readerPalette"], palette_json(palette, true));
++            assert_eq!(receipt.get("rasterRegions"), Some(&expected_regions), "viewport scale {scale}");
++        }
++
++        let full = super::super::render(bytes, 3, 0, 720, || false).unwrap();
++        let detail = super::super::render_region(bytes, 3, 0, super::super::Region {
++            left: 0.0, top: 0.0, right: 0.5, bottom: 0.5, width: 480, height: 640,
++        }, || false).unwrap();
++        for page in [full, detail] {
++            assert_picture_painted(&page.data);
++            assert_eq!(page.raster_regions, if has_picture { None } else { Some(vec![]) });
++        }
++    }
++}
++
++#[test]
+ fn unsupported_shape_keeps_the_whole_sheet_original_at_every_viewport() {
+     let mut book = workbook();
+     book.sheet_mut(0).unwrap().shapes.push(gridcraft_model::Shape {

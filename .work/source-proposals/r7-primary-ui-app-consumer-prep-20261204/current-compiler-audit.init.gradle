@@ -1,0 +1,142 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+
+// Keep this path and content unchanged in later admitted phases. These actions collect
+// CURRENT task values; no old compiler bean, historical defaults or reuse inference.
+def packet = new File('/workspace/alldoc/.work/source-proposals/r7-primary-ui-app-consumer-prep-20261204')
+def b = new JsonSlurper().parse(new File(packet, 'BINDINGS.json'))
+def phase = new File(b.buildPhase as String)
+def fileSha = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        int count
+        while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+    }
+    digest.digest().encodeHex().toString()
+}
+def fileRow = { File file ->
+    def row = [path: file.absolutePath, physicalPath: file.canonicalPath,
+               exists: file.exists(), directory: file.isDirectory()]
+    if (file.isFile()) row += [bytes: file.length(), sha256: fileSha(file)]
+    if (file.isDirectory()) {
+        def children = []
+        file.eachFileRecurse(groovy.io.FileType.FILES) { child -> children.add(child) }
+        row.files = children.sort { it.absolutePath }.collect { child ->
+            [relativePath: file.toPath().relativize(child.toPath()).toString(),
+             bytes: child.length(), sha256: fileSha(child)]
+        }
+    }
+    row
+}
+def writeRecord = { String name, value ->
+    Files.writeString(new File(phase, name).toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(value))+'\n',
+        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+}
+def simpleValue
+simpleValue = { value ->
+    if (value == null || value instanceof String || value instanceof Number || value instanceof Boolean) return value
+    if (value instanceof Enum) return value.toString()
+    if (value.getClass().isArray() || value instanceof Collection) return value.collect { simpleValue(it) }
+    [unserializedType: value.getClass().name]
+}
+def beanValues = { bean, boolean providers ->
+    if (bean == null) return null
+    def result = [:]
+    bean.getClass().methods.findAll { method ->
+        method.parameterCount == 0 && method.name.startsWith('get') &&
+            !(method.name in ['getClass', 'getMetaClass', 'getConvention', 'getExtensions', 'getConventionMapping'])
+    }.sort { it.name }.each { method ->
+        try {
+            def value = method.invoke(bean)
+            if (providers && value instanceof org.gradle.api.provider.Provider) value = value.orNull
+            result[method.name] = simpleValue(value)
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            result[method.name] = [unavailable: error.class.name]
+        }
+    }
+    result
+}
+def androidRow = { project ->
+    def android = project.extensions.getByName('android')
+    [namespace: android.namespace, compileSdk: android.compileSdk,
+     minSdk: android.defaultConfig.minSdk?.apiLevel, targetSdk: android.defaultConfig.targetSdk?.apiLevel,
+     abis: android.defaultConfig.ndk.abiFilters.toList().sort(),
+     buildDirectory: fileRow(project.layout.buildDirectory.get().asFile),
+     sourceSets: android.sourceSets.collect { s ->
+         [name: s.name, java: s.java.srcDirs*.absolutePath.sort(),
+          res: s.res.srcDirs*.absolutePath.sort(), manifest: s.manifest.srcFile.absolutePath]
+     }]
+}
+def kotlinRow = { task, String moment ->
+    def args = task.createCompilerArgs()
+    task.setupCompilerArgs(args, false, false)
+    def loader = args.getClass().classLoader
+    def common = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.CommonToolArguments')
+    def utils = loader.loadClass('org.jetbrains.kotlin.compilerRunner.ArgumentUtils')
+    def parser = loader.loadClass('org.jetbrains.kotlin.cli.common.arguments.ParseCommandLineArgumentsKt')
+    def cli = utils.getMethod('convertArgumentsToStringList', common).invoke(null, args)
+    def parsed = args.getClass().getConstructor().newInstance()
+    parser.getMethod('parseCommandLineArguments', List.class, common, Boolean.TYPE).invoke(null, cli, parsed, false)
+    def libraries = task.libraries.toList()
+    def plugins = task.hasProperty('pluginClasspath') ? task.pluginClasspath.files.toList() : null
+    [task: task.path, moment: moment, taskType: task.class.name,
+     scope: 'CURRENT_TASK_SETUP_ARGUMENTS_PRE_SOURCES_CONTRIBUTOR_NOT_FINAL_KOTLIN_CLI',
+     incremental: task.incremental, compilerExecutionStrategy: task.compilerExecutionStrategy.orNull?.propertyValue,
+     destination: task.destinationDirectory.get().asFile.canonicalPath,
+     kotlinSources: task.sources.asFileTree.files.sort { it.absolutePath }.collect { fileRow(it) },
+     javaSources: task.javaSources.files.sort { it.absolutePath }.collect { fileRow(it) },
+     orderedTaskLibraries: libraries.collect { fileRow(it) },
+     orderedExistingCompilerDependencies: libraries.findAll { it.exists() }.collect { fileRow(it) },
+     nullableLegacyClasspath: args.classpath,
+     nullableLegacyFriendPaths: args.friendPaths == null ? null : args.friendPaths.toList(),
+     compilerOptionsGetters: beanValues(task.compilerOptions, true),
+     currentSetupArgumentBean: beanValues(args, false), currentSetupArgumentList: cli.toList(),
+     preSourceEffectiveFreeCompilerArgs: new ArrayList(args.getFreeArgs()),
+     jvmDefaultStable: parsed.getJvmDefaultStable(),
+     compilerPluginClasspath: plugins == null ? null : plugins.collect { fileRow(it) },
+     android: androidRow(task.project)]
+}
+gradle.ext.primaryR7Audit = [fileRow: fileRow, writeRecord: writeRecord, kotlinRow: kotlinRow]
+
+gradle.projectsEvaluated {
+    if (gradle.rootProject.projectDir.canonicalPath != b.stage || gradle.parent != null) {
+        throw new GradleException('Wrong primary R7 checkout')
+    }
+    [':native-ui': 'UI', ':app': 'APP'].each { projectPath, label ->
+        def project = gradle.rootProject.project(projectPath)
+        def task = project.tasks.named('compileDebugKotlin').get()
+        task.doFirst { executing ->
+            def audit = kotlinRow(executing, 'AT_COMPILE_AFTER_DEPENDENCY_PRODUCERS')
+            if (audit.compilerExecutionStrategy != 'in-process' ||
+                (label == 'UI' && (audit.incremental != false || audit.kotlinSources.size() != 420 || !audit.javaSources.empty))) {
+                throw new GradleException('Primary compiler profile/source count mismatch: '+executing.path)
+            }
+            writeRecord(label+'-CURRENT-KOTLIN-INPUTS.json', audit)
+        }
+        task.doLast { executing ->
+            writeRecord(label+'-CURRENT-KOTLIN-OUTPUTS.json', fileRow(executing.destinationDirectory.get().asFile))
+        }
+    }
+    def javaTask = gradle.rootProject.project(':app').tasks.named('compileDebugJavaWithJavac').get()
+    javaTask.doFirst { executing ->
+        writeRecord('APP-CURRENT-JAVA-INPUTS.json', [task: executing.path,
+            sources: executing.source.files.sort { it.absolutePath }.collect { fileRow(it) },
+            orderedClasspath: executing.classpath.toList().collect { fileRow(it) },
+            bootstrapClasspath: executing.options.bootstrapClasspath?.toList()?.collect { fileRow(it) },
+            compilerArgs: executing.options.compilerArgs, sourceCompatibility: executing.sourceCompatibility,
+            targetCompatibility: executing.targetCompatibility, destination: executing.destinationDirectory.get().asFile.canonicalPath])
+    }
+    javaTask.doLast { executing ->
+        writeRecord('APP-CURRENT-JAVA-OUTPUTS.json', fileRow(executing.destinationDirectory.get().asFile))
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    [':native-ui': 'UI', ':app': 'APP'].each { projectPath, label ->
+        def task = graph.allTasks.find { it.path == projectPath+':compileDebugKotlin' }
+        if (task != null) writeRecord(label+'-BEFORE-DEPENDENCIES.json', kotlinRow(task, 'GRAPH_READY_BEFORE_DEPENDENCY_TASKS'))
+    }
+}

@@ -116,10 +116,57 @@ def main(args):
     def consumers():
         return H['consumers'](admission, [str(A), str(A.parent)])
 
+    def current_guard_view():
+        need(pin(PROFILE)['sha256'] == 'c3b03c984a84422daaa9971814e3e56a80a98ace18e2c83b8b90426088053136',
+             'Original disk donor changed')
+        original = load(PROFILE)
+        authority_path = B / 'source-reviews/pdf-r4-app-test-apk-packager-20261204/memory-cache-planning-01/COUNCIL-CODE-ACCEPT.json'
+        authority_pin = verify(dict(path=str(authority_path), bytes=6653,
+                                   sha256='f44c77fcb663bf225674318000bd42bd5964e3b09e3ba9866519ffbeff11f3f5'))
+        authority = load(authority_path)
+        need(authority['decision'] == 'ACCEPT' and authority['scope'] == 'pdf-r4-app-test-unsigned-packaging',
+             'Exact current packaging source authority required')
+        package = B / 'app-build/source-proposals/pdf-r4-app-test-apk-packager-20261204'
+        memory_code = dict(path=str(package / 'run-package.py'), bytes=23105,
+                           sha256='5b0433445592e0ba63b9fa3bdd8d93a7a523e80a01a3e648ed709f99a3dc8c32')
+        need([r for r in authority['code'] if r['path'] == memory_code['path']] == [memory_code],
+             'Current source council code association differs')
+        fields = dict(bindings='BINDINGS.json', command='ORDINARY-COMMAND.json', source='SOURCE.json', pins='PINS.json')
+        expected_old = {
+            'BINDINGS.json': (24443, '2f2a4b5b3927558855a61ad5b9b930be77f1d5a5b6515acaab26ce628e0c93f5'),
+            'ORDINARY-COMMAND.json': (3942, '84dc5b76f5fa889965f165418ec376ec3c40d54e6569a57a2eca6939b802db96'),
+            'SOURCE.json': (13891, '74f9822441a83400a657d578c85758e3e4d58d32e1010477de5c94513f4ac58e'),
+            'PINS.json': (10138, '1bbb24752977020536bb6c4d79a17cdaf76a9823d2c4e9e7cfcc93b7e81e0850'),
+        }
+        replacements = {}
+        for field, name in fields.items():
+            row = authority[field]
+            need(row['path'] == str(package / name), 'Unexpected current-source metadata path')
+            old_rows = [r for r in original['protectedPins'] if r['path'] == str(package / name)]
+            old_bytes, old_sha = expected_old[name]
+            need(old_rows == [dict(path=str(package / name), bytes=old_bytes, sha256=old_sha)],
+                 'Exact original source metadata differs')
+            replacements[row['path']] = verify(row)
+        need(len(replacements) == 4, 'Exactly four source-association rows required')
+        view = json.loads(json.dumps(original))
+        view['protectedPins'] = [dict(replacements[r['path']]) if r['path'] in replacements else r
+                                 for r in view['protectedPins']]
+        need({k: v for k, v in view.items() if k != 'protectedPins'} ==
+             {k: v for k, v in original.items() if k != 'protectedPins'} and
+             [r for r in view['protectedPins'] if r['path'] not in replacements] ==
+             [r for r in original['protectedPins'] if r['path'] not in replacements],
+             'A non-source profile row changed')
+        return view, dict(authority=authority_pin, originalDiskProfile=pin(PROFILE),
+                          sharedMemoryModule=memory_code,
+                          replacementRows=list(replacements.values()), otherProtectedPinCount=len(original['protectedPins']) - 4,
+                          unchangedWatchPathCount=len(original['watchPaths']), allOtherProfileKeysUnchanged=True)
+
     def guards():
         lock_generation = authenticate_lock(lock)
+        guard_view, association = current_guard_view()
         exact(dictionary)
-        return dict(lockGeneration=lock_generation, products=H['guards'](load(PROFILE)), dictionary=dictionary,
+        return dict(lockGeneration=lock_generation, currentSourceAssociation=association,
+                    products=H['guards'](guard_view), dictionary=dictionary,
                     packet=[verify(r) for r in packet['files']],
                     originalQualification=[verify(r) for r in qualification + original_records],
                     signedReferenceKeep=verify(idea['signedReferenceNotCandidate']),
@@ -152,10 +199,21 @@ def main(args):
         locked = True
         lock_under = authenticate_lock(lock)
         available = H['availability']()
+        _guard_view, memory_binding = current_guard_view()
+        verify(memory_binding['sharedMemoryModule'])
+        memory_module = runpy.run_path(memory_binding['sharedMemoryModule']['path'])
+        maximum = int(available['memory.max'])
+        need(type(maximum) is int and maximum > 0, 'Actual positive finite memory maximum required')
+        memory_data = dict(additionalMemoryBytesRequired=sum(admission[k] for k in minimum),
+                           memoryMaxBytes=maximum)
+        memory = memory_module['memory_plan'](memory_data)
+        memory_witness = emit(OUT, 'MEMORY-PLAN.json', dict(sourceBinding=memory_binding,
+                              fullDeclaredCosts=memory_data, witness=memory))
         need(available['freeBytes']['/workspace/alldoc'] >= admission['rootAdditionalBytes'] and
-             available['freeBytes']['/dev/shm'] >= admission['shmAdditionalBytes'] and
-             int(available['memory.current']) + sum(admission[k] for k in minimum) <= int(available['memory.max']),
-             'Actual complete two-filesystem/cgroup plan does not fit')
+             available['freeBytes']['/dev/shm'] >= admission['shmAdditionalBytes'],
+             'Actual complete two-filesystem plan does not fit')
+        need(memory['fits'] and memory['additionalMemoryBytesRequired'] == memory_data['additionalMemoryBytesRequired'],
+             'Exact shared cache-aware full-cost memory plan does not fit')
         visibility = H['visibility']([str(A)])
         need(not visibility['selectedFDOrMaps'] and not visibility['visibleGradleKotlinPids'], 'Reader/compiler visible')
         current = consumers()
@@ -166,6 +224,7 @@ def main(args):
         gb = emit(OUT, 'GUARDS-BEFORE.json', before)
         start = emit(OUT, 'START.json', dict(pid=os.getpid(), utc=H['now'](), source=seal, council=council_pin,
                      admission=admission_pin, visibility=visibility, currentConsumers=current, available=available,
+                     sharedMemoryPlan=memory_witness,
                      lockBefore=lock_before, lockUnder=lock_under,
                      frameCap=CAP, signedTemporaryApkBytes=0, guardsBefore=gb))
         print(json.dumps(dict(START=start, pid=os.getpid())), flush=True)
@@ -186,6 +245,7 @@ def main(args):
         manifest_data = dict(status='CAPPED_ROOT_FRAME_COMPLETE_FULL_STREAM_RAW_CMP_PASS', source=seal,
                              originalUnsigned=raw, dictionary=dictionary, tool=tool, frame=frame,
                              encode=encode, independentRootStreamRestore=restored,
+                             sharedMemorySource=memory_binding, fullSharedMemoryWitness=memory,
                              decodeArgv=decode_argv, restoreContract=load(SRC / 'RESTORE-CONTRACT.json'),
                              signedReferenceNotDictionaryAndNotCandidate=idea['signedReferenceNotCandidate'])
         manifest = root_record('MANIFEST.json', manifest_data)

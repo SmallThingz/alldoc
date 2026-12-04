@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Color
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -38,7 +40,10 @@ internal class NativePageSelectionActions(
     // The reading host supplies app chrome colors independently of the document's paper.
     private val palette: () -> NativeReaderPalette? = { null },
     private val restoreReadingFocus: (() -> Unit) -> Unit = { restore -> restore() },
+    private val refreshAfterLayout: (() -> Unit)? = null,
 ) : AutoCloseable {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingShow: Runnable? = null
     private var layer: FrameLayout? = null
     private var panel: NativeSurface? = null
     private var choices: NativeChoiceFlow? = null
@@ -50,6 +55,7 @@ internal class NativePageSelectionActions(
     private var insets = ReaderSelectionToolbarInsets()
     private var canSelectAll = false
     private var generation = 0L
+    private var requestRevision = 0L
     private var closed = false
     private var style: NativeControlStyle? = null
     private var keyWindow: Window? = null
@@ -73,23 +79,56 @@ internal class NativePageSelectionActions(
         paper: Int? = null,
         handleExclusion: Rect? = null,
     ) {
+        cancelPendingShow()
         if (closed || !view.isAttachedToWindow) return
+        val request = ++requestRevision
+        val host = if (layer == null) selectionHost() ?: return else null
+        if (host?.isInLayout == true) {
+            val requestedAnchor = Rect(anchor)
+            val requestedExclusion = handleExclusion?.let { Rect(it) }
+            val showAfterLayout = Runnable {
+                if (requestRevision != request) return@Runnable
+                cancelPendingShow()
+                if (closed || !view.isAttachedToWindow || !allowed() || selectionHost() !== host) return@Runnable
+                if (refreshAfterLayout != null) refreshAfterLayout()
+                else show(requestedAnchor, selectAll, insets, paper, requestedExclusion)
+            }
+            pendingShow = showAfterLayout
+            view.addOnAttachStateChangeListener(attachment)
+            mainHandler.post(showAfterLayout)
+            return
+        }
         bounds.set(anchor)
         if (handleExclusion == null) handleBounds.setEmpty() else handleBounds.set(handleExclusion)
         this.insets = insets
         canSelectAll = selectAll
-        if (layer == null && !attach()) return
-        if (!selectAll && buttons[1].hasFocus()) buttons[0].requestFocusFromTouch()
-        buttons[1].visibility = if (selectAll) View.VISIBLE else View.GONE
+        if (host != null && !attach(host)) return
+        if (requestRevision != request) return
+        val shownButtons = buttons
+        if (!selectAll && shownButtons[1].hasFocus()) shownButtons[0].requestFocusFromTouch()
+        if (requestRevision != request) return
+        shownButtons[1].visibility = if (selectAll) View.VISIBLE else View.GONE
         val enabled = allowed()
-        buttons.forEach { it.isEnabled = enabled }
+        shownButtons.forEach {
+            if (requestRevision != request) return
+            it.isEnabled = enabled
+        }
+        if (requestRevision != request) return
         applyStyle(paper)
-        place()
+        if (requestRevision == request) place()
     }
 
-    private fun attach(): Boolean {
-        val host = view.rootView.findViewById<ViewGroup>(android.R.id.content)
-            ?: (view.parent as? FrameLayout) ?: return false
+    private fun selectionHost(): ViewGroup? =
+        view.rootView.findViewById<ViewGroup>(android.R.id.content) ?: (view.parent as? FrameLayout)
+
+    private fun cancelPendingShow() {
+        val pending = pendingShow ?: return
+        pendingShow = null
+        mainHandler.removeCallbacks(pending)
+        view.removeOnAttachStateChangeListener(attachment)
+    }
+
+    private fun attach(host: ViewGroup): Boolean {
         val owner = ++generation
         val overlay = object : FrameLayout(view.context), NativeSurfaceInputAdmission {
             override fun admitsSurfaceInput(descendant: View): Boolean =
@@ -152,6 +191,12 @@ internal class NativePageSelectionActions(
         measuredHeightLimit = -1
         style = null
         host.addView(overlay, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // A hierarchy callback can retire or replace the just-published overlay.
+        if (layer !== overlay || generation != owner) return false
+        if (overlay.parent !== host || !view.isAttachedToWindow || selectionHost() !== host) {
+            hide()
+            return false
+        }
         observer = view.viewTreeObserver.also { it.addOnPreDrawListener(placement) }
         view.addOnAttachStateChangeListener(attachment)
         installKeyboardHandler()
@@ -336,9 +381,16 @@ internal class NativePageSelectionActions(
     }
 
     fun hide(clear: Boolean = false) {
+        cancelPendingShow()
+        val request = ++requestRevision
         val current = layer
         val retiredButtons = buttons
-        val restoreFocus = current?.hasFocus() == true && view.isAttachedToWindow && view.hasWindowFocus() && allowed()
+        val focusRoot = view.rootView.takeIf {
+            current?.hasFocus() == true && view.isAttachedToWindow && view.hasWindowFocus() && allowed()
+        }
+        val focusWindow = view.windowToken
+        val priorFocus = previousFocus?.get()
+        previousFocus = null
         layer = null
         panel = null
         choices = null
@@ -346,22 +398,41 @@ internal class NativePageSelectionActions(
         copyButton = null
         buttons = emptyList()
         style = null
-        generation++
+        val retiredGeneration = ++generation
         observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(placement)
         observer = null
         view.removeOnAttachStateChangeListener(attachment)
         removeKeyboardHandler()
+        fun ownsFocusReturn(): Boolean {
+            if (focusRoot == null || requestRevision != request || generation != retiredGeneration || layer != null ||
+                !view.isAttachedToWindow || !view.isShown || !view.isEnabled || !view.hasWindowFocus() ||
+                view.rootView !== focusRoot || view.windowToken !== focusWindow || !allowed()) return false
+            // A visibility or hierarchy callback may already have transferred focus.
+            var focused = focusRoot.findFocus() ?: return true
+            while (focused !== current) focused = focused.parent as? View ?: return false
+            return true
+        }
         fun removeAndRestoreFocus() {
-            (current?.parent as? ViewGroup)?.removeView(current)
-            if (restoreFocus) {
-                val previous = previousFocus?.get()?.takeIf { it.isAttachedToWindow && it.isShown && it.isEnabled }
-                if (previous?.requestFocusFromTouch() != true) view.requestFocusFromTouch()
+            val host = current?.parent as? ViewGroup
+            if (current != null && host != null) {
+                if (host.isInLayout) {
+                    // The host may be laying out the reader against a captured child count.
+                    // Retire input and drawing now, then remove only this old overlay.
+                    current.visibility = View.INVISIBLE
+                    mainHandler.post {
+                        if (current.parent === host) host.removeView(current)
+                    }
+                } else host.removeView(current)
+            }
+            if (ownsFocusReturn()) {
+                val previous = priorFocus?.takeIf { it.isAttachedToWindow && it.isShown && it.isEnabled &&
+                    it.rootView === focusRoot && it.windowToken === focusWindow }
+                if (previous?.requestFocusFromTouch() != true && ownsFocusReturn()) view.requestFocusFromTouch()
             }
         }
-        if (restoreFocus) restoreReadingFocus(::removeAndRestoreFocus) else removeAndRestoreFocus()
-        previousFocus = null
+        if (focusRoot != null) restoreReadingFocus(::removeAndRestoreFocus) else removeAndRestoreFocus()
         retiredButtons.forEach { (it as AutoCloseable).close() }
-        if (clear && !closed) onClear()
+        if (clear && !closed && requestRevision == request) onClear()
     }
 
     override fun close() {

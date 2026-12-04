@@ -1305,7 +1305,8 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                 onCopy = { copySelection() }, onSelectAll = { selection?.selectAll() }, onClear = { selection?.clear() },
                 palette = { appPalette },
                 // A toolbar return preserves controls without cancelling a later input request.
-                restoreReadingFocus = ::restoreSelectionReadingFocus)
+                restoreReadingFocus = ::restoreSelectionReadingFocus,
+                refreshAfterLayout = ::updateSelectionActions)
         }
         if (!changedOwner && old != null && old.slideGeometryRevisions !== next.slideGeometryRevisions) {
             selection?.clearIfGeometryChanged { page -> old.slideGeometryRevisions[page] != next.slideGeometryRevisions[page] }

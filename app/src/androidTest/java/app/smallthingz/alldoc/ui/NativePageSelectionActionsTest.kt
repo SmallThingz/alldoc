@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.EditText
@@ -105,6 +106,182 @@ class NativePageSelectionActionsTest {
                     assertNull(button(activity, "Copy"))
                 }
             } finally { ui(scenario) { actions.close() } }
+        }
+    }
+
+    @Test fun selectionToolbarRetiresWithoutRemovingASiblingDuringLayout() {
+        launchReaderTestActivity().use { scenario ->
+            lateinit var owner: View
+            lateinit var host: FrameLayout
+            lateinit var fixture: FrameLayout
+            lateinit var chrome: Button
+            lateinit var actions: NativePageSelectionActions
+            val anchor = Rect(20, 20, 100, 50)
+            var ownerLayout: (() -> Unit)? = null
+            var firstLayoutObserved = false
+            var closeLayoutObserved = false
+            var copies = 0
+            var clears = 0
+            ui(scenario) { activity ->
+                owner = object : View(activity) {
+                    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+                        super.onLayout(changed, left, top, right, bottom)
+                        val action = ownerLayout
+                        ownerLayout = null
+                        action?.invoke()
+                    }
+                }
+                owner.isFocusableInTouchMode = true
+                chrome = Button(activity).apply {
+                    text = "Reader settings"
+                    isFocusableInTouchMode = true
+                    isFocusedByDefault = true
+                }
+                fixture = FrameLayout(activity).apply {
+                    // Keep Chrome the native fallback if Android searches again after focus loss.
+                    addView(chrome, FrameLayout.LayoutParams(-2, -2))
+                    addView(owner, FrameLayout.LayoutParams(-1, -1))
+                }
+                activity.setContentView(fixture)
+                host = activity.findViewById(android.R.id.content)
+                actions = NativePageSelectionActions(owner, { true }, { copies++ }, {}, { clears++ })
+            }
+            try {
+                await(scenario, "The owned window must have a real laid-out content child") {
+                    host.isAttachedToWindow && owner.width > 0 && owner.height > 0 &&
+                        it.window.decorView.hasWindowFocus()
+                }
+                ui(scenario) { actions.show(anchor, true) }
+                await(scenario, "The first selection toolbar must be visible") { button(it, "Copy") != null }
+                lateinit var retired: View
+                lateinit var retiredCopy: View
+                ui(scenario) { activity ->
+                    assertEquals(2, host.childCount)
+                    assertSame(fixture, host.getChildAt(0))
+                    retired = host.getChildAt(1)
+                    retiredCopy = requireNotNull(button(activity, "Copy"))
+                    assertTrue(owner.requestFocusFromTouch())
+                    assertTrue(key(activity, KeyEvent.KEYCODE_TAB))
+                    assertSame(retiredCopy, activity.window.decorView.findFocus())
+                    var focusCallbackRan = false
+                    val oldFocusListener = retiredCopy.onFocusChangeListener
+                    retiredCopy.onFocusChangeListener = View.OnFocusChangeListener { view, focused ->
+                        oldFocusListener?.onFocusChange(view, focused)
+                        if (!focused) {
+                            focusCallbackRan = true
+                            assertTrue(chrome.requestFocusFromTouch())
+                            actions.show(anchor, false)
+                            actions.show(anchor, true)
+                        }
+                    }
+                    ownerLayout = {
+                        assertTrue("The fixture must be in the real content traversal", host.isInLayout)
+                        actions.hide(clear = true)
+                        assertSame(retired, host.getChildAt(1))
+                        assertFalse(retired.isShown)
+                        assertTrue("Retirement must exercise the synchronous focus callback", focusCallbackRan)
+                        assertTrue("The retiring toolbar must preserve the callback's newer focus", chrome.hasFocus())
+                        assertEquals("A retired Clear must not clear the queued replacement", 0, clears)
+                        assertFalse(retiredCopy.performClick())
+                        assertFalse(retiredCopy.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                        assertEquals("New selection must not add a child during traversal", 2, host.childCount)
+                        firstLayoutObserved = true
+                    }
+                    owner.requestLayout()
+                }
+                await(scenario, "Retired toolbar must detach and the latest replacement must be usable") {
+                    firstLayoutObserved && retired.parent == null && host.childCount == 2 &&
+                        button(it, "Copy") != null && button(it, "Select all") != null
+                }
+                lateinit var replacement: View
+                ui(scenario) { activity ->
+                    val newCopy = requireNotNull(button(activity, "Copy"))
+                    assertNotSame(retiredCopy, newCopy)
+                    assertEquals(0, copies)
+                    assertTrue(newCopy.performClick())
+                    assertEquals(1, copies)
+                    replacement = host.getChildAt(1)
+                    ownerLayout = {
+                        assertTrue(host.isInLayout)
+                        actions.hide()
+                        actions.show(anchor, true)
+                        actions.close()
+                        assertSame(replacement, host.getChildAt(1))
+                        closeLayoutObserved = true
+                    }
+                    owner.requestLayout()
+                }
+                await(scenario, "Close must discard the pending show and retire only its old overlay") {
+                    closeLayoutObserved && replacement.parent == null && host.childCount == 1 && host.getChildAt(0) === fixture
+                }
+            } finally {
+                ui(scenario) { actions.close() }
+            }
+        }
+    }
+
+    @Test fun reentrantToolbarAttachmentCannotPublishRetiredControls() {
+        launchReaderTestActivity().use { scenario ->
+            lateinit var owner: View
+            lateinit var host: FrameLayout
+            lateinit var actions: NativePageSelectionActions
+            val anchor = Rect(20, 20, 100, 50)
+            ui(scenario) { activity ->
+                owner = View(activity).apply { isFocusableInTouchMode = true }
+                activity.setContentView(owner)
+                host = activity.findViewById(android.R.id.content)
+                actions = NativePageSelectionActions(owner, { true }, {}, {}, {})
+            }
+            try {
+                await(scenario, "The owned content host must be ready") {
+                    host.isAttachedToWindow && owner.width > 0 && owner.height > 0
+                }
+                for (replace in listOf(false, true)) {
+                    ui(scenario) { activity ->
+                        val originalCallback = activity.window.callback
+                        lateinit var retired: View
+                        host.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
+                            override fun onChildViewAdded(parent: View, child: View) {
+                                assertSame(host, parent)
+                                host.setOnHierarchyChangeListener(null)
+                                retired = child
+                                actions.hide()
+                                if (replace) actions.show(anchor, true)
+                            }
+                            override fun onChildViewRemoved(parent: View, child: View) = Unit
+                        })
+                        actions.show(anchor, false)
+                        assertNull(retired.parent)
+                        assertEquals(if (replace) 2 else 1, host.childCount)
+                        if (!replace) assertSame(originalCallback, activity.window.callback)
+                    }
+                    if (replace) {
+                        await(scenario, "The replacement must retain its Select all policy") {
+                            button(it, "Select all") != null
+                        }
+                        ui(scenario) { activity ->
+                            val selectAll = requireNotNull(button(activity, "Select all"))
+                            assertTrue(selectAll.requestFocusFromTouch())
+                            var reshown = false
+                            val previous = selectAll.onFocusChangeListener
+                            selectAll.onFocusChangeListener = View.OnFocusChangeListener { view, focused ->
+                                previous?.onFocusChange(view, focused)
+                                if (!focused && !reshown) {
+                                    reshown = true
+                                    actions.show(anchor, true)
+                                }
+                            }
+                            actions.show(anchor, false)
+                            assertTrue("Focus change must synchronously submit the newer show", reshown)
+                            assertTrue("An older show must honor the newer policy on the same toolbar", selectAll.isShown)
+                            selectAll.onFocusChangeListener = previous
+                            actions.hide()
+                        }
+                    }
+                }
+            } finally {
+                ui(scenario) { host.setOnHierarchyChangeListener(null); actions.close() }
+            }
         }
     }
 

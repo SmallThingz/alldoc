@@ -116,7 +116,7 @@ def odf_xml(kind, flat=False):
 def odf(ext, kind, suffix):
     mime = 'application/vnd.oasis.opendocument.' + suffix
     path = record(ext, 'Field guide' if kind == 'text' else 'Reading plan' if kind == 'spreadsheet' else 'Reading slides' if kind == 'presentation' else 'Reading cards', mime,
-                  'Spreadsheets' if kind == 'spreadsheet' else 'Presentations' if kind in ('presentation', 'drawing') else 'Documents')
+                  'Spreadsheets' if kind == 'spreadsheet' else 'Presentations' if kind == 'presentation' else 'Documents')
     manifest = ('<?xml version="1.0"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">'
                 f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{mime}"/>'
                 '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/><manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/></manifest:manifest>')
@@ -170,7 +170,7 @@ def main():
     for ext, kind in [('fodt','text'),('fods','spreadsheet'),('fodp','presentation'),('fodg','drawing')]:
         record(ext, 'Reading plan' if kind == 'spreadsheet' else 'Reading slides' if kind == 'presentation' else 'Field guide',
                'application/vnd.oasis.opendocument.' + ODF_BASE[kind] + '-flat-xml',
-               'Spreadsheets' if kind == 'spreadsheet' else 'Presentations' if kind in ('presentation','drawing') else 'Documents').write_text(odf_xml(kind, True))
+               'Spreadsheets' if kind == 'spreadsheet' else 'Presentations' if kind == 'presentation' else 'Documents').write_text(odf_xml(kind, True))
     sources = {}
     for ext, original, filter_name in [('docx','fodt','Office Open XML Text'),('xlsx','fods','Calc MS Excel 2007 XML'),('pptx','fodp','Impress MS PowerPoint 2007 XML')]:
         sources[ext] = convert(OUT / ('office-guide.' + original), ext, filter_name)
@@ -208,7 +208,7 @@ def main():
             'EPUB/chapter.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>AllDoc field guide</title></head><body><h1>AllDoc field guide</h1><p>A short book for a quiet afternoon.</p><h2>Find a page</h2><p>Normal view scrolls vertically. Present view shows one page at a time.</p><h2>Keep reading</h2><p>Your position follows the document.</p></body></html>'}
     package(record('epub', 'Field guide', 'application/epub+zip', 'Books'), epub, ('mimetype',))
     for ext, name, mime in [('pages','Pages','application/vnd.apple.pages'),('numbers','Numbers','application/vnd.apple.numbers'),('key','Keynote','application/vnd.apple.keynote')]:
-        package(record(ext, name + ' saved preview', mime, 'Documents', 'Saved PDF preview only; no editable iWork source.'),
+        package(record(ext, name + ' saved preview', mime, 'Spreadsheets' if ext == 'numbers' else 'Presentations' if ext == 'key' else 'Documents', 'Saved PDF preview only; no editable iWork source.'),
                 {'QuickLook/Preview.pdf': pdf('AllDoc ' + name + ' preview'),
                  'Metadata/Properties.plist': '<?xml version="1.0"?><plist version="1.0"><dict><key>AllDocExample</key><string>Saved preview demonstration. No editable iWork source.</string></dict></plist>'})
     pathlib.Path('scripts/fixtures/examples-office.json').write_text(json.dumps({'version':1, 'examples':EXAMPLES}, ensure_ascii=False, indent=2) + '\n')

@@ -17,16 +17,21 @@ import sys
 
 BASE = '88484a3e5e65c53e693f870ac7452d5ff2d2831c'
 BASE_TREE = 'aae849eb4292b878a3728f019b0f8a4772af8c3a'
+PUBLISHED_COMMIT = 'cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51'
+PUBLISHED_TREE = '722a594e5571ebaada83ddda6a82e6c370aac73e'
+PUBLIC_UPDATE_SHA = '68f12f4e8bab1a6d2da964e6e1ddff6080715535a4e8f3ac95323430c7dfd971'
+PUBLIC_UPDATE_MANIFEST = 'public-updates/cbafb22/source-layer.json'
+PUBLIC_UPDATE_NAMES = ('src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdown.kt', 'src/main/kotlin/smallthingz/ui/components/NativeBackPreview.kt', 'src/main/kotlin/smallthingz/ui/components/NativeDropdown.kt', 'src/main/kotlin/smallthingz/ui/components/NativeModalOverlay.kt', 'src/main/res/values/native_component_ids.xml')
 # Historical overlay provenance, not a new combined-source commit.
 TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
 TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
-PROJECTION_TREE = '0ec232da4a34e6a359d91ee00463ce04a1cef7db'
-PIN_SHA = 'c5e7988e08e750c5c59123db2b5854ab26dd1913b17798d4c109248faf24b97f'  # Exact adopted source manifest.
+PROJECTION_TREE = '072c2d17dedabdf44f87952604f58e0bd1265538'
+PIN_SHA = '2caf1002e07965c5d33697e8ff62c6d42e94523478983913952550763a33747e'  # Exact reviewed source manifest.
 PATCH_SHA = '7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
-ATTRIBUTION_HELPER_SHA = '71029aba0b6a1fb32ccca5551374124e0ea2d7d05467b2153c4d3b1b32546660'
+ATTRIBUTION_HELPER_SHA = '090924b5eb6061097ce530f6b12bf0a2cd4c57ae55bbca5990bd0cca64d3c005'
 def load_attribution():
     path=Path(__file__).resolve().with_name('native-ui-attribution.py')
     data=path.read_bytes()
@@ -38,7 +43,7 @@ def load_attribution():
     return module
 attribution=load_attribution()
 
-BUILD_INPUT_COUNT = 1386  # Actual post-merge exact membership count.
+BUILD_INPUT_COUNT = 1387  # Actual post-merge exact membership count.
 CHUNK = 65536
 DEST_CAP = 32 * 1024**2
 RECEIPT = 'VERIFIED_BUILD_INPUTS.json'
@@ -427,6 +432,34 @@ def verify(root, pin, expected):
                 allSourceFiles=len(files))
 
 
+def load_public_update(pin_path, entries):
+    """Exact public files remain a separate layer, never part of AllDoc's69 overlay."""
+    layer_path = Path(pin_path).parent / PUBLIC_UPDATE_MANIFEST
+    layer = json.loads(read_bound(layer_path, PUBLIC_UPDATE_SHA, 65536))
+    require(layer['schema'] == 1 and layer['kind'] == 'immutable-public-five-file-update' and
+            layer['baseCommit'] == BASE and layer['baseTree'] == BASE_TREE and
+            layer['publishedCommit'] == PUBLISHED_COMMIT and layer['publishedTree'] == PUBLISHED_TREE and
+            layer['overlayDisjoint'] is True, 'wrong public update provenance')
+    require(tuple(row['path'] for row in layer['files']) == PUBLIC_UPDATE_NAMES,
+            'exact five public update paths required')
+    updated, payloads = {name:dict(row) for name,row in entries.items()}, {}
+    for row in layer['files']:
+        name = safe_name(row['path'])
+        require(row['file'] == name, 'public payload path differs')
+        before, current = row['before'], entries.get(name)
+        require((before is None and current is None) or
+                before is not None and current is not None and
+                all(before[k] == current[k] for k in ('mode','blob','bytes')), 'public update preimage differs')
+        after = row['after']
+        require(after['mode'] == '100644', 'public update mode differs')
+        data = read_bound(layer_path.parent / name, after['sha256'], 2*1024**2)
+        require(len(data) == after['bytes'] and blob_id(data) == after['blob'], 'public update bytes differ')
+        updated[name] = {k:after[k] for k in ('mode','blob','bytes')}
+        payloads[name] = data
+    require(projection_tree(updated) == PUBLISHED_TREE, 'published public tree differs')
+    return updated, payloads
+
+
 def load_bound_inputs(pin_path, patch_path):
     """Check the exact reviewed manifest and code delta before reading base objects."""
     require(isinstance(TARGET,str) and re.fullmatch('[0-9a-f]{40}',TARGET) and
@@ -439,19 +472,22 @@ def load_bound_inputs(pin_path, patch_path):
     pin = json.loads(pin_data)
     require(pin['schema'] == 1 and pin['base_commit'] == TARGET and pin['source_tree'] == TARGET_TREE and
             len(pin['files']) == BUILD_INPUT_COUNT and len(pin['notice_sources']) == 26, 'wrong source pin')
-    require(pin['upstream_commit'] == BASE and
+    require(pin['upstream_commit'] == PUBLISHED_COMMIT and
             pin['bootstrap']['public_base_commit'] == BASE and pin['bootstrap']['public_base_tree'] == BASE_TREE and
-            pin['source_projection']['publicCommit'] == BASE and pin['source_projection']['publicTree'] == BASE_TREE and
+            pin['source_projection']['publicCommit'] == PUBLISHED_COMMIT and pin['source_projection']['publicTree'] == PUBLISHED_TREE and
             pin['source_projection']['tree'] == PROJECTION_TREE and pin['source_projection']['commit'] is None and
             pin['source_projection']['commitAncestryClaim'] is False and
             pin['source_projection']['overlayCommitProvenance'] == TARGET and
             pin['source_projection']['overlayTreeProvenance'] == TARGET_TREE and
             pin['source_projection']['overlayPatchSha256'] == PATCH_SHA, 'wrong source projection binding')
+    require(pin['bootstrap']['mode'] == 'local-public-source-update-patch' and
+            pin['bootstrap']['public_update'] == dict(manifest=PUBLIC_UPDATE_MANIFEST, sha256=PUBLIC_UPDATE_SHA,
+                commit=PUBLISHED_COMMIT, tree=PUBLISHED_TREE), 'wrong public update binding')
     attribution.validate(pin)
     for name in set(pin['files']) | set(pin['notice_sources']):
         safe_name(name)
     patches = parse_patch(patch_data)
-    require(len(patches) == 69 and all(p['path'] in pin['files'] for p in patches), 'code69 scope')
+    require(len(patches) == 69 and all(p['path'] in pin['files'] and p['path'] not in PUBLIC_UPDATE_NAMES for p in patches), 'code69 scope/public overlap')
     return pin, patches
 
 
@@ -465,14 +501,15 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
     raw = git_read(source, 'ls-tree', '-rlz', '--full-tree', BASE)
     entries = parse_tree(raw)
     require(entries and RECEIPT not in entries, 'base source inventory')
+    published_entries, public_payloads = load_public_update(pin_path, entries)
     historical_raw = git_read(source, 'ls-tree', '-rlz', '--full-tree',
         attribution.HISTORICAL_COMMIT, '--', *sorted(attribution.HISTORICAL_NAMES))
-    historical = attribution.historical_entries(pin, entries, parse_tree(historical_raw))
-    expected = {name: dict(e) for name, e in entries.items()}
+    historical = attribution.historical_entries(pin, published_entries, parse_tree(historical_raw))
+    expected = {name: dict(e) for name, e in published_entries.items()}
     expected.update(historical)
     for p in patches:
         require(p['path'] not in attribution.HISTORICAL_NAMES,'Historical attribution is not a code patch')
-        previous = entries.get(p['path'])
+        previous = published_entries.get(p['path'])
         require((previous is None and p['old'] == '0'*40) or previous is not None and
                 previous['blob'] == p['old'] and previous['mode'] == p['mode'], 'patch/base mismatch')
         expected[p['path']] = dict(blob=p['new'], mode=p['mode'])
@@ -494,6 +531,8 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
             dest.write(name, objects.chunks(e['blob'], e['bytes']), e['bytes'], e['mode'])
         for name, e in historical.items():
             dest.write(name, objects.chunks(e['blob'], e['bytes']), e['bytes'], e['mode'])
+    for name, data in public_payloads.items():
+        dest.write(name, (data,), len(data), published_entries[name]['mode'], replace=name in entries)
     for p in patches:
         path = destination/p['path']
         if p['old'] == '0'*40:
@@ -511,10 +550,13 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
             '--', *sorted(attribution.HISTORICAL_NAMES)) == historical_raw,'Historical attribution bookend changed')
     require(git_read(source, 'rev-parse', BASE+'^{tree}').decode().strip() == BASE_TREE and
             git_read(source, 'ls-tree', '-rlz', '--full-tree', BASE) == raw, 'base bookend changed')
+    require(load_public_update(pin_path, entries) == (published_entries, public_payloads), 'public layer bookend changed')
     read_bound(pin_path, PIN_SHA, 1024*1024)
     read_bound(patch_path, PATCH_SHA, 1024*1024)
     receipt = dict(state='VERIFIED_BUILD_INPUTS', **counts,
-        baseCommit=BASE, baseTree=BASE_TREE, targetCommitProvenance=TARGET,
+        baseCommit=BASE, baseTree=BASE_TREE, publishedCommit=PUBLISHED_COMMIT, publishedTree=PUBLISHED_TREE,
+        publicUpdateManifestSha256=PUBLIC_UPDATE_SHA, publishedUpdatePaths=list(PUBLIC_UPDATE_NAMES),
+        acquisitionMode='retained-local884-plus-exact-public-five-file-update', targetCommitProvenance=TARGET,
         targetProvenanceRole="retained-overlay-origin-only",
         sourceProjectionTree=PROJECTION_TREE, sourceProjectionCommit=None,
         sourceProjectionTreeVerified=True,

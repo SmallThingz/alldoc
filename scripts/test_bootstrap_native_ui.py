@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from contextlib import contextmanager, ExitStack
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('bootstrap', HERE/'bootstrap-native-ui.py')
@@ -96,6 +98,100 @@ class PatchTests(unittest.TestCase):
                 b.safe_name(name)
 
 
+class PublicUpdateTests(unittest.TestCase):
+    @contextmanager
+    def fixture(self):
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as restore:
+            root = Path(temporary)
+            names = tuple(b.PUBLIC_UPDATE_NAMES)
+            added = 'src/main/kotlin/smallthingz/ui/components/NativeBackPreview.kt'
+            def row(data):
+                return dict(mode='100644', blob=b.blob_id(data), bytes=len(data),
+                            sha256=hashlib.sha256(data).hexdigest())
+            entries = {'src/unchanged.kt': {k:v for k,v in row(b'unchanged\n').items() if k != 'sha256'}}
+            expected, payloads, files = dict(entries), {}, []
+            for index, name in enumerate(names):
+                before = None if name == added else row(('old-'+str(index)+'\n').encode())
+                data = ('published-'+str(index)+'\n').encode()
+                after = row(data)
+                if before is not None:
+                    entries[name] = {k:before[k] for k in ('mode','blob','bytes')}
+                expected[name] = {k:after[k] for k in ('mode','blob','bytes')}
+                payloads[name] = data
+                files.append(dict(path=name, file=name, before=before, after=after))
+            layer = dict(schema=1, kind='immutable-public-five-file-update',
+                baseCommit='a'*40, baseTree=b.projection_tree(entries), publishedCommit='b'*40,
+                publishedTree=b.projection_tree(expected), overlayDisjoint=True, files=files)
+            layer_path = root / b.PUBLIC_UPDATE_MANIFEST
+            layer_path.parent.mkdir(parents=True)
+            for name, data in payloads.items():
+                target = layer_path.parent / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            raw = (json.dumps(layer, sort_keys=True)+'\n').encode()
+            layer_path.write_bytes(raw)
+            globals_ = dict(BASE=layer['baseCommit'], BASE_TREE=layer['baseTree'],
+                PUBLISHED_COMMIT=layer['publishedCommit'], PUBLISHED_TREE=layer['publishedTree'],
+                PUBLIC_UPDATE_SHA=hashlib.sha256(raw).hexdigest())
+            for name, value in globals_.items():
+                restore.enter_context(patch.object(b, name, value))
+            yield dict(pin=root/'source.json', entries=entries, expected=expected,
+                payloads=payloads, layer=layer, layerPath=layer_path, added=added)
+
+    def reseal(self, fixture):
+        raw = (json.dumps(fixture['layer'], sort_keys=True)+'\n').encode()
+        fixture['layerPath'].write_bytes(raw)
+        b.PUBLIC_UPDATE_SHA = hashlib.sha256(raw).hexdigest()
+
+    def test_public_update_exact_five_includes_new_file_and_keeps_other_base(self):
+        with self.fixture() as f:
+            actual, payloads = b.load_public_update(f['pin'], f['entries'])
+            self.assertEqual(f['expected'], actual)
+            self.assertEqual(f['payloads'], payloads)
+            self.assertEqual(5, len(payloads))
+            self.assertNotIn(f['added'], f['entries'])
+            self.assertIn(f['added'], actual)
+            self.assertEqual(f['entries']['src/unchanged.kt'], actual['src/unchanged.kt'])
+
+    def test_public_update_rejects_wrong_base_preimage(self):
+        with self.fixture() as f:
+            first = f['layer']['files'][0]['path']
+            f['entries'][first]['blob'] = '0'*40
+            with self.assertRaisesRegex(ValueError, 'preimage'):
+                b.load_public_update(f['pin'], f['entries'])
+
+    def test_public_update_rejects_changed_or_missing_payload(self):
+        for missing in (False, True):
+            with self.subTest(missing=missing), self.fixture() as f:
+                first = f['layerPath'].parent / f['layer']['files'][0]['file']
+                if missing:
+                    first.unlink()
+                else:
+                    first.write_bytes(b'changed\n')
+                with self.assertRaises(FileNotFoundError if missing else ValueError):
+                    b.load_public_update(f['pin'], f['entries'])
+
+    def test_public_update_rejects_duplicate_or_extra_path(self):
+        for duplicate in (False, True):
+            with self.subTest(duplicate=duplicate), self.fixture() as f:
+                files = f['layer']['files']
+                if duplicate:
+                    files[1] = dict(files[0])
+                else:
+                    files.append(dict(files[0]))
+                self.reseal(f)
+                with self.assertRaisesRegex(ValueError, 'exact five'):
+                    b.load_public_update(f['pin'], f['entries'])
+
+    def test_public_update_rejects_derived_public_tree_mismatch(self):
+        with self.fixture() as f:
+            f['layer']['publishedTree'] = 'f'*40
+            b.PUBLISHED_TREE = 'f'*40
+            self.reseal(f)
+            with self.assertRaisesRegex(ValueError, 'published public tree'):
+                b.load_public_update(f['pin'], f['entries'])
+
+
 class BoundInputsTests(unittest.TestCase):
     def setUp(self):
         root = HERE.parent / 'third_party/native-ui'
@@ -106,9 +202,9 @@ class BoundInputsTests(unittest.TestCase):
         pin, patches = b.load_bound_inputs(self.pin, self.patch)
         path = 'src/androidTest/java/smallthingz/ui/components/NativeForegroundGrainIntegrationTest.kt'
         self.assertEqual('1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b', pin['base_commit'])
-        self.assertEqual('88484a3e5e65c53e693f870ac7452d5ff2d2831c', pin['upstream_commit'])
+        self.assertEqual('cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51', pin['upstream_commit'])
         self.assertEqual(['a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35'], pin['source_overlay']['actualParents'])
-        self.assertEqual(b.BASE_TREE, pin['latest_shared_ui_observation']['tree'])
+        self.assertEqual(b.PUBLISHED_TREE, pin['latest_shared_ui_observation']['tree'])
         self.assertIs(type(b.BUILD_INPUT_COUNT), int)
         self.assertEqual(b.BUILD_INPUT_COUNT, len(pin['files']))
         self.assertEqual('969273e56acc2ccbab307b29f3217a7d4c414965', pin['source_tree'])
@@ -125,6 +221,10 @@ class BoundInputsTests(unittest.TestCase):
         self.assertEqual('baa9e35717e3c49d77ff07e933c9869b6331f5d347e42712e2cb37668a6eca02', pin['files']['applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt'])
         self.assertEqual('36cd0d4f2684a9e9481565e84c577ae04f04060238cd341569a8dd7e26a82f33', pin['files']['applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt'])
         self.assertEqual(69, len(patches))
+        self.assertFalse(set(b.PUBLIC_UPDATE_NAMES) & patched_paths)
+        self.assertEqual(5, len(b.PUBLIC_UPDATE_NAMES))
+        self.assertEqual(b.PUBLIC_UPDATE_SHA, pin['bootstrap']['public_update']['sha256'])
+        self.assertEqual(b.BASE, pin['bootstrap']['public_base_commit'])
         caret_inputs = {
             'src/main/kotlin/smallthingz/ui/components/LegacyNativeCursorBinding.kt':
                 '9568e021b6af0eaa280398e1782d714ec18c158acfa68ae375711f578f40c188',
@@ -149,8 +249,8 @@ class BoundInputsTests(unittest.TestCase):
         self.assertIsNone(projection['commit'])
         self.assertFalse(projection['commitAncestryClaim'])
         self.assertEqual(b.PROJECTION_TREE, projection['tree'])
-        self.assertEqual(b.BASE, projection['publicCommit'])
-        self.assertEqual(b.BASE_TREE, projection['publicTree'])
+        self.assertEqual(b.PUBLISHED_COMMIT, projection['publicCommit'])
+        self.assertEqual(b.PUBLISHED_TREE, projection['publicTree'])
         self.assertEqual(b.TARGET, projection['overlayCommitProvenance'])
         self.assertEqual(b.TARGET_TREE, projection['overlayTreeProvenance'])
         self.assertEqual(b.PATCH_SHA, projection['overlayPatchSha256'])
@@ -187,7 +287,7 @@ class BoundInputsTests(unittest.TestCase):
         manifest, = (entry for entry in patches if entry['path'] == 'src/androidTest/AndroidManifest.xml')
         self.assertEqual('54d02761391b8c751ebb2f86fe040857cd352847', manifest['new'])
         self.assertEqual(expected[manifest['path']], pin['files'][manifest['path']])
-        self.assertEqual('local-public-source-patch', pin['bootstrap']['mode'])
+        self.assertEqual('local-public-source-update-patch', pin['bootstrap']['mode'])
         self.assertEqual(b.PATCH_SHA, pin['bootstrap']['patch_sha256'])
         self.assertFalse(diagnostic['originalNativeLight']['junitPass'])
 

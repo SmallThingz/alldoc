@@ -1,0 +1,92 @@
+{
+  "baseCommit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+  "baseTree": "aae849eb4292b878a3728f019b0f8a4772af8c3a",
+  "files": [
+    {
+      "after": {
+        "blob": "9c861c85ef371f33935488c4dde7b7df18e14720",
+        "bytes": 67087,
+        "mode": "100644",
+        "sha256": "70271a39dcba5b34a7a1d90d242b06cfe96f2572e7f7dc7c3450744bea50b20e"
+      },
+      "before": {
+        "blob": "020353a9be61bb765d1bc448984309a55f84a92b",
+        "bytes": 66981,
+        "mode": "100644",
+        "sha256": "9864009f7625f8b84a4b5fb05ce3c68e93a4477f39db2cb185edf59dc6c4b43a"
+      },
+      "file": "src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdown.kt",
+      "path": "src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdown.kt",
+      "url": "https://raw.githubusercontent.com/SmallThingz/kotlin-ui/cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51/src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdown.kt"
+    },
+    {
+      "after": {
+        "blob": "b75961a650cabe11291e4318c9f8440039200c98",
+        "bytes": 4108,
+        "mode": "100644",
+        "sha256": "cb36d81f22ac3c743a53e734d2f74a478fa599807f4b6b7aafb1cfaa290ee3ac"
+      },
+      "before": null,
+      "file": "src/main/kotlin/smallthingz/ui/components/NativeBackPreview.kt",
+      "path": "src/main/kotlin/smallthingz/ui/components/NativeBackPreview.kt",
+      "url": "https://raw.githubusercontent.com/SmallThingz/kotlin-ui/cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51/src/main/kotlin/smallthingz/ui/components/NativeBackPreview.kt"
+    },
+    {
+      "after": {
+        "blob": "14201cc713bf3b37d1ac9edcb5cb38288836e937",
+        "bytes": 15072,
+        "mode": "100644",
+        "sha256": "7150522feb3079475671740699c744833988bbe010c4e46266dce0ced522f974"
+      },
+      "before": {
+        "blob": "c4b988fa0ac8bde0a8cbfb469244c5142d92471c",
+        "bytes": 14774,
+        "mode": "100644",
+        "sha256": "1f781521d787180b4fc9e0b5318ee00be79c7d3e2f8acc838de8428ba886dc24"
+      },
+      "file": "src/main/kotlin/smallthingz/ui/components/NativeDropdown.kt",
+      "path": "src/main/kotlin/smallthingz/ui/components/NativeDropdown.kt",
+      "url": "https://raw.githubusercontent.com/SmallThingz/kotlin-ui/cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51/src/main/kotlin/smallthingz/ui/components/NativeDropdown.kt"
+    },
+    {
+      "after": {
+        "blob": "a64974949a0cf9a35f09222d8953342a496d44d4",
+        "bytes": 7227,
+        "mode": "100644",
+        "sha256": "0f60c608db37e32c0635aeb11a77332853e219919e0d9d9c83a7d76d181c3473"
+      },
+      "before": {
+        "blob": "2a3a30e5b6a8446bb0b0f9ece9622b541f2a8d46",
+        "bytes": 5952,
+        "mode": "100644",
+        "sha256": "9ea070e16efaceddadfb1394ecb1af31e408df771f837a143f6919a9658929d0"
+      },
+      "file": "src/main/kotlin/smallthingz/ui/components/NativeModalOverlay.kt",
+      "path": "src/main/kotlin/smallthingz/ui/components/NativeModalOverlay.kt",
+      "url": "https://raw.githubusercontent.com/SmallThingz/kotlin-ui/cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51/src/main/kotlin/smallthingz/ui/components/NativeModalOverlay.kt"
+    },
+    {
+      "after": {
+        "blob": "76eb85fccd41dcf22ac6407bf13c58c1b668bd29",
+        "bytes": 179,
+        "mode": "100644",
+        "sha256": "6ead0b40b70dbc7f74af57813b5d294d9929884ef18db34dd406ff774b271ad3"
+      },
+      "before": {
+        "blob": "57f6cd6581afed6d5eec00dc701a8bed44772e74",
+        "bytes": 129,
+        "mode": "100644",
+        "sha256": "8829b41d2c31bcbbdbd501022cd4fbb6dce7a12a21b921d2e72e8ddd000e8f72"
+      },
+      "file": "src/main/res/values/native_component_ids.xml",
+      "path": "src/main/res/values/native_component_ids.xml",
+      "url": "https://raw.githubusercontent.com/SmallThingz/kotlin-ui/cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51/src/main/res/values/native_component_ids.xml"
+    }
+  ],
+  "kind": "immutable-public-five-file-update",
+  "overlayDisjoint": true,
+  "publishedCommit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+  "publishedTree": "722a594e5571ebaada83ddda6a82e6c370aac73e",
+  "publishedTreeScope": "Matches anonymous immutable commit metadata supplied in MAIN-PUBLIC-COMMIT-READBACK.json; also derived independently from exact verified884 base plus5 raw files. No local cbaf Git object claim.",
+  "schema": 1
+}

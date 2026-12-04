@@ -4,9 +4,9 @@
       "LICENSE.txt": {
         "blob": "d645695673349e3947e8e5ae42332d0ac3164cd7",
         "bytes": 11358,
-        "commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+        "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
         "mode": "100644",
-        "origin": "current-public-88484a3e",
+        "origin": "current-public-cbafb22",
         "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
       },
       "ORIGIN.json": {
@@ -156,17 +156,17 @@
       "docs/icons.md": {
         "blob": "e18c5b43abe58fb269feedcfeacc08845b6c0707",
         "bytes": 3140,
-        "commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+        "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
         "mode": "100644",
-        "origin": "current-public-88484a3e",
+        "origin": "current-public-cbafb22",
         "sha256": "3bd7d7cbe1350ff11e31c564c6f02dd9958229992681e2d88f330790c2ea2993"
       },
       "docs/provenance.md": {
         "blob": "bd507f5c8dac0058f98e693b95e26c06467fcc53",
         "bytes": 1586,
-        "commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+        "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
         "mode": "100644",
-        "origin": "current-public-88484a3e",
+        "origin": "current-public-cbafb22",
         "sha256": "617a7d85c1cff97f1dcbf619cac26f0a13a1b204d318b8b75704f068cc575934"
       },
       "docs/resource-provenance/reverb-icons/APACHE-2.0.txt": {
@@ -212,16 +212,22 @@
     },
     "historicalCommit": "b6320a24b117922edf992293c37207d23f2371d1",
     "kind": "alldoc-retained-historical-attribution",
-    "publicCommit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+    "publicCommit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
     "schema": 1
   },
   "base_commit": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
   "bootstrap": {
-    "mode": "local-public-source-patch",
+    "mode": "local-public-source-update-patch",
     "patch": "patches/alldoc-owned-code67.patch",
     "patch_sha256": "7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace",
     "public_base_commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
-    "public_base_tree": "aae849eb4292b878a3728f019b0f8a4772af8c3a"
+    "public_base_tree": "aae849eb4292b878a3728f019b0f8a4772af8c3a",
+    "public_update": {
+      "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+      "manifest": "public-updates/cbafb22/source-layer.json",
+      "sha256": "68f12f4e8bab1a6d2da964e6e1ddff6080715535a4e8f3ac95323430c7dfd971",
+      "tree": "722a594e5571ebaada83ddda6a82e6c370aac73e"
+    }
   },
   "files": {
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeActionsIntegrationTest.kt": "d36a18b0cd4fc352eaad15b6ce94c62106712ae39526a2fdd88e244d47bf3d90",
@@ -916,12 +922,13 @@
     "src/main/kotlin/smallthingz/ui/components/NativeActionSheetState.kt": "6edbda61b5d096e239f9f94dd12a33467e3884de0b4500da2c8f143a92fccefe",
     "src/main/kotlin/smallthingz/ui/components/NativeActionSheetStyle.kt": "ec76a370aec45f46ff57182c14f23afa764128aa2f41ed297c826c2f086183b4",
     "src/main/kotlin/smallthingz/ui/components/NativeActionSheetSurface.kt": "8c4dc459918bed1ceae1c4b568cbf7d942032ea4189d35be370e8283040cff8b",
-    "src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdown.kt": "9864009f7625f8b84a4b5fb05ce3c68e93a4477f39db2cb185edf59dc6c4b43a",
+    "src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdown.kt": "70271a39dcba5b34a7a1d90d242b06cfe96f2572e7f7dc7c3450744bea50b20e",
     "src/main/kotlin/smallthingz/ui/components/NativeAnchoredDropdownPlan.kt": "0e086a145fca28fc96ea52ccbf4cbd19cb851a180df7def5922887fe56abf6f8",
     "src/main/kotlin/smallthingz/ui/components/NativeAnchoredMenuPanel.kt": "f2e9b799cfff68d709391a6834eb0f576d373bc15d02582050f92f54028156d0",
     "src/main/kotlin/smallthingz/ui/components/NativeApplicationGridRecipe.kt": "7149e05b53745543bfc3a00d1f1be468d6ada84897fb34145fab538041a9f508",
     "src/main/kotlin/smallthingz/ui/components/NativeArcDialRange.kt": "ff451a2daa73176cbe0685dcfe8ec13b1deac9034d7fe7f727768456f98b35b9",
     "src/main/kotlin/smallthingz/ui/components/NativeArcValueDial.kt": "04be9a6f536af09c64d6272809f37b4e67cd505e4866355aaeaf43360dd4ac47",
+    "src/main/kotlin/smallthingz/ui/components/NativeBackPreview.kt": "cb36d81f22ac3c743a53e734d2f74a478fa599807f4b6b7aafb1cfaa290ee3ac",
     "src/main/kotlin/smallthingz/ui/components/NativeBackdropStyle.kt": "7bef07698b14cab312c24d7eaf49b34556be3b162cb40d8e8334dddb87710cf0",
     "src/main/kotlin/smallthingz/ui/components/NativeBadge.kt": "d7462902f1d653f09532791d6f4c45985d7f4f5f4053066fc45796f0454ad8f0",
     "src/main/kotlin/smallthingz/ui/components/NativeBottomActionDock.kt": "bde4681dcd9c07c813017c48b7bdea5c01aff96b2428f638cdd5dca88b5be86e",
@@ -960,7 +967,7 @@
     "src/main/kotlin/smallthingz/ui/components/NativeDiscreteSliderModel.kt": "67a3505853c5da2c146fb2da2ec1cbf209b30c2d9f32daa938236a52e602d771",
     "src/main/kotlin/smallthingz/ui/components/NativeDiscreteSliderView.kt": "24fc0b2342359ac38da046bdfa19024c5a31a6a93ddd392edbb8d73353d9be48",
     "src/main/kotlin/smallthingz/ui/components/NativeDisplayNightObserver.kt": "6a4d6a833edca0d1ca0e895ffd945b686eadcf0ea6a752b3346a9a684b2da3b3",
-    "src/main/kotlin/smallthingz/ui/components/NativeDropdown.kt": "1f781521d787180b4fc9e0b5318ee00be79c7d3e2f8acc838de8428ba886dc24",
+    "src/main/kotlin/smallthingz/ui/components/NativeDropdown.kt": "7150522feb3079475671740699c744833988bbe010c4e46266dce0ced522f974",
     "src/main/kotlin/smallthingz/ui/components/NativeDropdownColumnWidth.kt": "7f412dc2ddced6a5679c7076aaf8dc9410bc80e538abbcbe5aa42f5af704e690",
     "src/main/kotlin/smallthingz/ui/components/NativeDropdownFlingPath.kt": "6d1c420d4c0815e18028fabd2eefe4753fe579847960cb23c00764dbafb6d51e",
     "src/main/kotlin/smallthingz/ui/components/NativeDropdownFlingTiming.kt": "d8a73dc6891b10bb0e99ca05180ad971c349a2afbbf2347bc954d987e68079f6",
@@ -1012,7 +1019,7 @@
     "src/main/kotlin/smallthingz/ui/components/NativeMenuTransition.kt": "aa2cea9227da67e4cf4ac1aa707192d51751f78081bdfc253c7dbe1e782c6ce1",
     "src/main/kotlin/smallthingz/ui/components/NativeMergedActionLayout.kt": "f9e7313789d926afbe7f2e874adb6456f685eeb1259311df95ec860735a15cc9",
     "src/main/kotlin/smallthingz/ui/components/NativeModalEdgeHighlight.kt": "4588226b5edeb8154019802ec63d28813fac1d9952440b8d14ddc09692d3fdce",
-    "src/main/kotlin/smallthingz/ui/components/NativeModalOverlay.kt": "9ea070e16efaceddadfb1394ecb1af31e408df771f837a143f6919a9658929d0",
+    "src/main/kotlin/smallthingz/ui/components/NativeModalOverlay.kt": "0f60c608db37e32c0635aeb11a77332853e219919e0d9d9c83a7d76d181c3473",
     "src/main/kotlin/smallthingz/ui/components/NativeModalRecipes.kt": "5a1d32511a9c8385ed3d964df8613a484a9a652b616bc205351a2cad3826ca2e",
     "src/main/kotlin/smallthingz/ui/components/NativeModalSurface.kt": "b3a6ca633cce98e6448a21ad45ce2d1e62150f80a6fcbe92b8e9ed6c7cf19b1a",
     "src/main/kotlin/smallthingz/ui/components/NativeModalTextSurface.kt": "990852d857b7339964cf4e6b23081cb457d46906eae80a4be651a63a97ecad97",
@@ -1444,7 +1451,7 @@
     "src/main/res/values-zu/native_sheet_resources.xml": "c6d00701072c02d08bfc04f9823a74663a6b527142cc23f24cf04ce6bb49c2cc",
     "src/main/res/values/common_control_strings.xml": "4f9174be378fbbdea0b3ae7cce7de0ab77d0c3f9a76f6e57bdb64543152d0871",
     "src/main/res/values/control_style_ids.xml": "f811c0e7c011c74bc474a51449ae50ae1dfebf5d9c3555bb84a51fb4ab99e7ac",
-    "src/main/res/values/native_component_ids.xml": "8829b41d2c31bcbbdbd501022cd4fbb6dce7a12a21b921d2e72e8ddd000e8f72",
+    "src/main/res/values/native_component_ids.xml": "6ead0b40b70dbc7f74af57813b5d294d9929884ef18db34dd406ff774b271ad3",
     "src/main/res/values/native_default_host_themes.xml": "5a54ac8ab0d2b332a348110117b78e0669743fa8ceecf43225712c4158224a27",
     "src/main/res/values/native_default_light_colors.xml": "f7d7ef9e5cf7cd828c37f457d2099369183fa4de05111414976f15873e83cf08",
     "src/main/res/values/native_dropdown_cue_strings.xml": "66e7fee795c3cb8418ef101f403b42e87c413b9f8ad5b8b7f0caed4f85a3e64d",
@@ -1915,6 +1922,18 @@
     ],
     "reference": "refs/heads/main",
     "tree": "6802c948dd435ebe0a6930d5a5c60ad773513871"
+  },
+  "historical_shared_ui_observation_before_cbafb22": {
+    "acquisitionReceipt": "/workspace/alldoc/.work/source-proposals/native-ui-88484a3e-r6-20261203/FETCH.json",
+    "acquisitionReceiptSha256": "b978a6b065224179eb7095e780991291d2a683199b02c79c6cb67341c10d4336",
+    "commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+    "observationScope": "Exact published main snapshot selected from the retained two-readback reconciliation, then fetched by immutable commit into AllDoc-owned objects.",
+    "ownerQualificationReceipt": "Pending exact general-consumer owner receipt; no new compile or runtime credit.",
+    "publicRefReceipt": ".work/source-reviews/ui-upstream-ref-20261203/RECONCILIATION.json",
+    "publicRefReceiptSha256": "2a2cb1012ef5d9895e2de7afbd56e2b9e95a15cd928f4d2174653322161b07b6",
+    "reference": "refs/heads/main",
+    "sourceReview": "Private R6 candidate; council pending; canonical adoption not performed.",
+    "tree": "aae849eb4292b878a3728f019b0f8a4772af8c3a"
   },
   "historical_shared_ui_observation_before_dcf301": {
     "commit": "9f483242bec3ff016c290db4179ab48a856d3ed4",
@@ -4770,8 +4789,8 @@
     "previous_pin": "a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35",
     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
     "production_base_commit": "a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35",
-    "published_upstream": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
-    "purpose": "Project the exact published 88484a3e snapshot and retain all 69 AllDoc overlay paths. The two upstream fixture changes do not overlap the byte-identical retained overlay, including API28 common cursor binding and the AllDoc-owned native caret artwork adapter.",
+    "published_upstream": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+    "purpose": "Exact cbafb22 public five-file layer over locally retained884 objects, followed by unchanged69 AllDoc overlay sections. All18 owned namespace files, Material/theme/grain and page-texture independence remain unchanged; no new source commit or runtime claim.",
     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
@@ -4838,16 +4857,19 @@
     "status": "SOURCE_PROPOSAL_NOT_CANONICALLY_ADOPTED_NOT_BUILT"
   },
   "latest_shared_ui_observation": {
-    "acquisitionReceipt": "/workspace/alldoc/.work/source-proposals/native-ui-88484a3e-r6-20261203/FETCH.json",
-    "acquisitionReceiptSha256": "b978a6b065224179eb7095e780991291d2a683199b02c79c6cb67341c10d4336",
-    "commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
-    "observationScope": "Exact published main snapshot selected from the retained two-readback reconciliation, then fetched by immutable commit into AllDoc-owned objects.",
-    "ownerQualificationReceipt": "Pending exact general-consumer owner receipt; no new compile or runtime credit.",
-    "publicRefReceipt": ".work/source-reviews/ui-upstream-ref-20261203/RECONCILIATION.json",
-    "publicRefReceiptSha256": "2a2cb1012ef5d9895e2de7afbd56e2b9e95a15cd928f4d2174653322161b07b6",
-    "reference": "refs/heads/main",
-    "sourceReview": "Private R6 candidate; council pending; canonical adoption not performed.",
-    "tree": "aae849eb4292b878a3728f019b0f8a4772af8c3a"
+    "acquisition": "Only5 anonymous immutable raw HTTPS files; retained884 local objects remain the Git foundation",
+    "commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+    "fetchReceipt": {
+      "path": "/workspace/alldoc/.work/source-proposals/shared-ui-cbafb22-20261204/FETCH.json",
+      "sha256": "9c327a8eb0597f6383662799fdee45ac7f243a1c6610f5a11b82009bd556edad"
+    },
+    "metadataReadback": {
+      "path": "/workspace/alldoc/.work/source-proposals/shared-ui-cbafb22-20261204/MAIN-PUBLIC-COMMIT-READBACK.json",
+      "sha256": "cb31f799db0e0ebf1ae31ef993c8d008c8e43cb1c7f2ce274c6a1bab10a863d3"
+    },
+    "reference": "immutable commit",
+    "sourceTreeAssociation": "Metadata publicTree equals independently derived tree; no local cbaf objects fetched",
+    "tree": "722a594e5571ebaada83ddda6a82e6c370aac73e"
   },
   "library_settling_adoption_proposal": {
     "actualFailure": "11329917->29946/1; strictclosure29982/0 separately",
@@ -6547,17 +6569,20 @@
   "source_projection": {
     "commit": null,
     "commitAncestryClaim": false,
-    "kind": "public-base-plus-retained-overlay",
+    "kind": "local-public-base-plus-immutable-public-update-plus-retained-overlay",
     "legacyIdentityRoles": "base_commit and source_tree identify the retained overlay before one patch entry was rebased. The combined source projection has its own tree identity.",
     "overlayCommitProvenance": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
     "overlayPatchSha256": "7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace",
     "overlayTreeProvenance": "969273e56acc2ccbab307b29f3217a7d4c414965",
-    "publicCommit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
-    "publicTree": "aae849eb4292b878a3728f019b0f8a4772af8c3a",
+    "publicCommit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51",
+    "publicFoundationCommit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+    "publicFoundationTree": "aae849eb4292b878a3728f019b0f8a4772af8c3a",
+    "publicTree": "722a594e5571ebaada83ddda6a82e6c370aac73e",
+    "publicUpdateManifestSha256": "68f12f4e8bab1a6d2da964e6e1ddff6080715535a4e8f3ac95323430c7dfd971",
     "schema": 1,
-    "tree": "0ec232da4a34e6a359d91ee00463ce04a1cef7db",
+    "tree": "072c2d17dedabdf44f87952604f58e0bd1265538",
     "treeScope": "All reconstructed regular files including 23 retained attribution files. Git metadata and the bootstrap receipt are excluded. docs/appearance-controls.md uses public-base bytes."
   },
   "source_tree": "969273e56acc2ccbab307b29f3217a7d4c414965",
-  "upstream_commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c"
+  "upstream_commit": "cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51"
 }

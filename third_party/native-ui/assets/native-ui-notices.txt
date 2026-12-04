@@ -3,10 +3,10 @@ Apache License 2.0; retained Reverb domain artwork GPL-3.0 (see provenance)
 
 https://github.com/SmallThingz/kotlin-ui.git
 Retained overlay revision (provenance only): 1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b
-Source projection tree (no new commit): 0ec232da4a34e6a359d91ee00463ce04a1cef7db
-Public UI revision: 88484a3e5e65c53e693f870ac7452d5ff2d2831c
+Source projection tree (no new commit): 072c2d17dedabdf44f87952604f58e0bd1265538
+Public UI revision: cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51
 Historical Reverb UI gitlink: cf588df4429851d2c8a67d9f57e233022d81d629
-Source manifest SHA-256: c5e7988e08e750c5c59123db2b5854ab26dd1913b17798d4c109248faf24b97f
+Source manifest SHA-256: 2caf1002e07965c5d33697e8ff62c6d42e94523478983913952550763a33747e
 
 Native Android UI primitives, derived in part from AndroidX and the Android Open Source Project.
 AllDoc retains 23 historical attribution files at their original names from b6320a24b117922edf992293c37207d23f2371d1.
@@ -16,7 +16,7 @@ Historical notes and prior validation results do not qualify this application bu
 
 LICENSE
 ========================================================================
-Current public attribution from 88484a3e5e65c53e693f870ac7452d5ff2d2831c.
+Current public attribution from cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51.
 
                                  Apache License
                            Version 2.0, January 2004
@@ -242,7 +242,7 @@ src/main/kotlin/smallthingz/ui/icons/MaterialRoundedPaths.kt
 
 ========================================================================
 ORIGIN.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: d1c1851f242d960b19d6b773139e539d26946c0dc5785cea311fe279abb7ac64
 
 {
@@ -260,7 +260,7 @@ SHA-256: d1c1851f242d960b19d6b773139e539d26946c0dc5785cea311fe279abb7ac64
 
 ========================================================================
 SOURCE-appearance-controls.md
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: cae2d66b1df144b5845ecd58dbe279a73055da3e1e72f1c8e67dbf43505166b2
 
 # Appearance control sources
@@ -310,7 +310,7 @@ interaction qualification run for release or device claims.
 
 ========================================================================
 SOURCE-audio-blob.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 3d03f3ef11a284b603d33949acfc750f08402c0bad5d8bc5e98f929f5108c882
 
 {
@@ -373,7 +373,7 @@ SHA-256: 3d03f3ef11a284b603d33949acfc750f08402c0bad5d8bc5e98f929f5108c882
 
 ========================================================================
 SOURCE-buffer-segment.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 805bbf36ed7b62d1aec5e5720933a02a478cf1b57a04e43fb3866d61269d9d0c
 
 {
@@ -406,7 +406,7 @@ SHA-256: 805bbf36ed7b62d1aec5e5720933a02a478cf1b57a04e43fb3866d61269d9d0c
 
 ========================================================================
 SOURCE-capture-control-surface.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 8bffd3941060353919e11a7a8fc8e762e0412cfd49f23fe64561f4183b335091
 
 {
@@ -433,7 +433,7 @@ SHA-256: 8bffd3941060353919e11a7a8fc8e762e0412cfd49f23fe64561f4183b335091
 
 ========================================================================
 SOURCE-click-interactions.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 94736e00a94be9a574f5c9320df6aaec293d31ebbac658117efd4999b886654a
 
 {
@@ -501,7 +501,7 @@ SHA-256: 94736e00a94be9a574f5c9320df6aaec293d31ebbac658117efd4999b886654a
 
 ========================================================================
 SOURCE-controls.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 701dfd26141946d754a50c8877cfd1d0578821abb64a176bf9524621b4080ab7
 
 {
@@ -591,7 +591,7 @@ SHA-256: 701dfd26141946d754a50c8877cfd1d0578821abb64a176bf9524621b4080ab7
 
 ========================================================================
 SOURCE-detail-cards.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: dc60b82268e128b160e98ed782bbd1cb1eda6df857c5bad3e3aaff10086acfbb
 
 {
@@ -618,7 +618,7 @@ SHA-256: dc60b82268e128b160e98ed782bbd1cb1eda6df857c5bad3e3aaff10086acfbb
 
 ========================================================================
 SOURCE-dialogs.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 34242d549fdd8246f8f921517d1762ad8c4f153fb35e7959cd6bb7ce4c8d393b
 
 {
@@ -711,7 +711,7 @@ SHA-256: 34242d549fdd8246f8f921517d1762ad8c4f153fb35e7959cd6bb7ce4c8d393b
 
 ========================================================================
 SOURCE-foundation.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 0aa0aac5147ebebd81f05c55bb9e019d719c4b533b0be3f9f9f076ea852ba75d
 
 {
@@ -1033,7 +1033,7 @@ SHA-256: 0aa0aac5147ebebd81f05c55bb9e019d719c4b533b0be3f9f9f076ea852ba75d
 
 ========================================================================
 SOURCE-motion.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: afa51cf184cff7977f5349ad5401dcb3653d941944a20681d76280360b4e1cd8
 
 {
@@ -1221,7 +1221,7 @@ SHA-256: afa51cf184cff7977f5349ad5401dcb3653d941944a20681d76280360b4e1cd8
 
 ========================================================================
 SOURCE-motion.md
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 7c0c4c5361a2ee9283edf33ed59d392a017d38d3e346c757397308bb1db45919
 
 # Native motion and gesture primitives
@@ -1240,7 +1240,7 @@ The release/reference renderers live only in the reliability variant. Their muta
 
 ========================================================================
 SOURCE-paragraph-views.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: a78cde071be5e7fbcd917c2c7b10a6eabf08e94ccc98eaa612e5e3f50898a30b
 
 {
@@ -1354,7 +1354,7 @@ SHA-256: a78cde071be5e7fbcd917c2c7b10a6eabf08e94ccc98eaa612e5e3f50898a30b
 
 ========================================================================
 SOURCE-path-icon-mask.md
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: c2b56ec3a2817706fd601afc763f93e6c4d0399aa75942db0bd66b91c2f4ff06
 
 # Typed native icon masks
@@ -1369,7 +1369,7 @@ under Apache-2.0
 
 ========================================================================
 SOURCE-text.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 1bf34dbc9365deeef5bad13f2a32c09b1077fc4aa125ae39db60b5151535f944
 
 {
@@ -1398,7 +1398,7 @@ SHA-256: 1bf34dbc9365deeef5bad13f2a32c09b1077fc4aa125ae39db60b5151535f944
 
 ========================================================================
 SOURCE-theme.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 63c371bbba2fb9205c17ea4427c58104187a4f304d5f1c88b5fe6b29101cc9ab
 
 {
@@ -1452,7 +1452,7 @@ SHA-256: 63c371bbba2fb9205c17ea4427c58104187a4f304d5f1c88b5fe6b29101cc9ab
 
 ========================================================================
 SOURCE-view-animation.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 6adc130bfb3af413c2acc2ce3de161a563733340de206added65bd33b4e230cb
 
 {
@@ -1506,7 +1506,7 @@ SHA-256: 6adc130bfb3af413c2acc2ce3de161a563733340de206added65bd33b4e230cb
 
 ========================================================================
 SOURCE-waveform.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: b31d9d2afe91ec71e32c20669d45e5c71eee80637e7ef1bb257b4cf37d11590d
 
 {
@@ -1559,7 +1559,7 @@ SHA-256: b31d9d2afe91ec71e32c20669d45e5c71eee80637e7ef1bb257b4cf37d11590d
 
 ========================================================================
 docs/icons.md
-Current public attribution from 88484a3e5e65c53e693f870ac7452d5ff2d2831c.
+Current public attribution from cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51.
 SHA-256: 3bd7d7cbe1350ff11e31c564c6f02dd9958229992681e2d88f330790c2ea2993
 
 # Shared icons
@@ -1623,7 +1623,7 @@ their respective drawing inputs.
 
 ========================================================================
 docs/provenance.md
-Current public attribution from 88484a3e5e65c53e693f870ac7452d5ff2d2831c.
+Current public attribution from cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51.
 SHA-256: 617a7d85c1cff97f1dcbf619cac26f0a13a1b204d318b8b75704f068cc575934
 
 # Sources and licenses
@@ -1639,7 +1639,7 @@ The shared [NativeSourceRecyclerView](../src/main/kotlin/smallthingz/ui/scroll/N
 
 ========================================================================
 docs/resource-provenance/reverb-icons/APACHE-2.0.txt
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 
 
@@ -1847,7 +1847,7 @@ SHA-256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 
 ========================================================================
 docs/resource-provenance/reverb-icons/GPL-3.0.txt
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 12ac5047f2af0522f06798b1589ffc4599bc29c91f954d7874e0320634e777c0
 
 GNU GENERAL PUBLIC LICENSE
@@ -2527,7 +2527,7 @@ Public License instead of this License.  But first, please read
 
 ========================================================================
 docs/resource-provenance/reverb-icons/OWNERSHIP.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 4409ce44806f80465977d37e637f3e65b7dcb89017afb8cc60789f9e062eb822
 
 {
@@ -2603,7 +2603,7 @@ SHA-256: 4409ce44806f80465977d37e637f3e65b7dcb89017afb8cc60789f9e062eb822
 
 ========================================================================
 docs/resource-provenance/reverb-icons/README.md
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: 21bb38028bc4925b00719111f7bb39b377e0d8f3601a841b2a6c5a24c7a34901
 
 # Icon provenance
@@ -2624,7 +2624,7 @@ The shared CachedPathIconDrawable retains cached mask rendering, tint, fit and R
 
 ========================================================================
 docs/resource-provenance/reverb-icons/SOURCE.json
-Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 88484a3e5e65c53e693f870ac7452d5ff2d2831c content.
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public cbafb22be7ea37ac2d81f6ab1d181abdd85a8b51 content.
 SHA-256: c036420faab0c68a1fccf0d40a7baaacf24ff8f9914b152d3dd6fb5c0e20451a
 
 {

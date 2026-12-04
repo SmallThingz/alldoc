@@ -41,7 +41,7 @@ def main():
     pin_path = ROOT / 'third_party/native-ui/source.json'
     previous_bytes = pin_path.read_bytes()
     pin = json.loads(previous_bytes)
-    if pin['bootstrap'].get('mode') == 'local-public-source-patch':
+    if pin['bootstrap'].get('mode') in ('local-public-source-patch', 'local-public-source-update-patch'):
         raise SystemExit('This checkout uses a source patch pin. Review the new source manifest and bootstrap patch together.')
     previous = pin['base_commit']
     if commit == previous:

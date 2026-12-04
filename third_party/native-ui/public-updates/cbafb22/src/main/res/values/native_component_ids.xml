@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="native_component_line_height_state" type="id" />
+    <item name="native_back_preview" type="id" />
+</resources>

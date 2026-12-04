@@ -219,7 +219,7 @@
   "bootstrap": {
     "mode": "local-public-source-update-patch",
     "patch": "patches/alldoc-owned-code67.patch",
-    "patch_sha256": "7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace",
+    "patch_sha256": "7ab13927123a91b203f86b72d22c7fedddf1570a14d1ae7722665f5263936323",
     "public_base_commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
     "public_base_tree": "aae849eb4292b878a3728f019b0f8a4772af8c3a",
     "public_update": {
@@ -234,7 +234,7 @@
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeGridFocusTest.kt": "a948852bab18b6523f8a26a1ec5ffbef18a462106e29098e1d8dd1fa1dfd684e",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocHomeIdentityGrainIntegrationTest.kt": "2e2db8b7c74292d15bb3e6e38e1e220209011a45b36b64cc5287e157bca977eb",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocReaderIconGrainTest.kt": "e96c7a4fe85a7b0553004343e5c1d2ad227cf335d845a6ff99038855a6de6a1a",
-    "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt": "baa9e35717e3c49d77ff07e933c9869b6331f5d347e42712e2cb37668a6eca02",
+    "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt": "265897fe0e2795755859111ee83058ba1117fc857ffff95fc75fa944ebec7acf",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationFocusTest.kt": "e864535600c45dfcf1cc1c098d4d6ea38dd6114d410f2b1525e868e8b8ebf8f2",
     "applications/alldoc/src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationLayoutTest.kt": "638ec0de55a1a30ed32a7f912d901719e7afed770fb8b8774a776f2bc9277004",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocApi28MarkdownCaret.kt": "e16bc8dcbb4314df271981aa3987906ce03a146b5bb575051fd00e47f4ac5ee2",
@@ -253,7 +253,7 @@
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderMotion.kt": "58adb835e52296644f53591a84f4467323a42393b4e3ec43f7c253a1ca828701",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocReaderSheet.kt": "5b16d051b46752d5d8baa45324e61fb046b4b3cb19723a3f04c18ac04245e6a1",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectableLabels.kt": "bf6c3d3069fca59fccf9e43cbd27757092108b1190b4ddb522d6daacab68ec83",
-    "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt": "36cd0d4f2684a9e9481565e84c577ae04f04060238cd341569a8dd7e26a82f33",
+    "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt": "d491e21aec0ed630882bf2b9d174591486fcf75f4c87041819a9d95680aad202",
     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocStatusViewport.kt": "f43960d01f814a8d12df538e5e5039c95ecaa8cf72186cb12b7ab9d6bab07e00",
     "applications/email/src/androidTest/java/smallthingz/ui/components/dropdown/EmailDropdownWindowIntegrationTest.kt": "ca6c42b7f58b0d1ac4e33552aa8aa60b9950adf3c543e80004f2050045e28d9f",
     "applications/email/src/androidTest/java/smallthingz/ui/email/EmailComposerFieldsIntegrationTest.kt": "f088ae5ece81eac92306f93748ed2289a2f86e4fc5ead60e95f2e152b7365adc",
@@ -4805,7 +4805,7 @@
     "previous_test_only_commit": "4711b45ce3d191b9a85dbf356d42505300bac8d0",
     "production_base_commit": "a5ad8ea457bdedcf7c9ea6551b392c94bbbabd35",
     "published_upstream": "0c89035943edd2177c7bbef1669957468fec11bc",
-    "purpose": "Exact six-file public0c layer over retained884 objects: original five cbaf payloads plus the EmailStorageChart public change, followed by unchanged69 AllDoc overlay sections. Production420/resources315/explicit39 source identity is separately recorded; producer reuse is proposed only, no new materialization/compile/runtime claim.",
+    "purpose": "Exact six-file public0c layer over retained884 objects: original five cbaf payloads plus the EmailStorageChart public change, followed by unchanged69 AllDoc overlay sections. Production420/resources315/explicit39 source identity is separately recorded; producer reuse is proposed only, no new materialization/compile/runtime claim. Private composed proposal additionally folds two AllDoc-owned readable-selection file deltas into the same69-section overlay; public0c identity/notice inputs are unchanged. No producer/runtime credit.",
     "reader_action_flow_commit": "ec569bdfefb469d0df96583a19e9595e6c2bc84f",
     "reader_action_flow_purpose": "Keep the body-preserving AllDoc reader action layout in the AllDoc adapter namespace.",
     "reader_motion_purpose": "Move the existing AllDoc reader clip motion into the AllDoc library namespace.",
@@ -6233,6 +6233,23 @@
     },
     "publicationStatus": "LOCAL_ALLDOC_OVERLAY_DEPENDENCY_NOT_PUBLISHED",
     "qualificationStatus": "UIQA_BUTTON_RECORDING_JOIN_SOURCE_BOUND_BUILD_AND_RUNTIME_PENDING",
+    "readableDocumentSelection20261204": {
+      "changedPaths": [
+        "applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt",
+        "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt"
+      ],
+      "currentAppAndUIBuildExecuted": false,
+      "newUpstreamCommit": false,
+      "retainedOverlaySections": 69,
+      "scope": "Two existing AllDoc namespace files; palette-derived readable text selection and native-once selected-coverage grain. APP ownership/copy/model separate.",
+      "sourceCouncil": {
+        "decision": "ACCEPT_SOURCE_ONLY",
+        "scope": "Exact theme R2 source; this composed integration requires separate source council.",
+        "sha256": "9d44fa364722caab0c2f11499cd78d426bca6cae972a4e094e24927a0b0002a4"
+      },
+      "state": "PRIVATE_COMPOSED_SOURCE_CANDIDATE_UNCOMPILED_UNRUN_UNADOPTED",
+      "themeSourcePinsSha256": "b292836885facf76f5cae9512cc65ac1fcfafc94b1a44d61970d3c13aa77f4a4"
+    },
     "retainedFailedBuild": {
       "commit": "b5761a641247db2be5b06e97e6407d8aae72feb7",
       "failedTask": ":native-ui:compileDebugAndroidTestKotlin",
@@ -6583,9 +6600,9 @@
     "commit": null,
     "commitAncestryClaim": false,
     "kind": "local-public-base-plus-immutable-public-update-plus-retained-overlay",
-    "legacyIdentityRoles": "base_commit and source_tree identify the retained overlay before one patch entry was rebased. The combined source projection has its own tree identity.",
+    "legacyIdentityRoles": "base_commit/source_tree and overlayCommit/TreeProvenance retain historical owned-overlay identity. The current69-section owned patch includes the two readable-selection updates; its full reconstructed projection has the independent tree field, without a new Git commit/ancestry claim.",
     "overlayCommitProvenance": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
-    "overlayPatchSha256": "7b6b79f5991154cc132db416206d3af6a06e12835e47526fe18bbd380a19eace",
+    "overlayPatchSha256": "7ab13927123a91b203f86b72d22c7fedddf1570a14d1ae7722665f5263936323",
     "overlayTreeProvenance": "969273e56acc2ccbab307b29f3217a7d4c414965",
     "publicCommit": "0c89035943edd2177c7bbef1669957468fec11bc",
     "publicFoundationCommit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
@@ -6593,7 +6610,7 @@
     "publicTree": "46dda1b115350d6d0709c6ae3874a520d87bda97",
     "publicUpdateManifestSha256": "8ad0298d3926b7ea425fc70ea7621dd4fef3b7572af56217b07eefd5127d02ae",
     "schema": 1,
-    "tree": "5d48c5ad9122ad2788c054028821be194c7aa08a",
+    "tree": "0fe35364d787cd7c2fff03fed11d73f0821031b7",
     "treeScope": "All reconstructed regular files including 23 retained attribution files. Git metadata and the bootstrap receipt are excluded. docs/appearance-controls.md uses public-base bytes."
   },
   "source_tree": "969273e56acc2ccbab307b29f3217a7d4c414965",

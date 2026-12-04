@@ -287,7 +287,8 @@ internal open class MarkdownLabelImage(context: Context) : ImageView(context) {
         super.onDraw(canvas)
         val value = documentRange ?: selected ?: return
         val area = viewport(handleArea) ?: return
-        paint.color = 0x553f74d8
+        // Preserve the translucent bitmap overlay; only its hue follows app chrome.
+        paint.color = (appControlPalette.accent and 0x00ffffff) or 0x55000000
         fallbackHandlePainter.drawOverlay(canvas, this, inkBounds = {
             val bounds = highlightBounds ?: RectF().also { highlightBounds = it }
             value.highlightPath.computeBounds(bounds, true)

@@ -13,6 +13,20 @@ import android.graphics.RectF
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.Spanned
+import android.text.TextPaint
+import android.text.style.StyleSpan
+import android.text.style.LineBackgroundSpan
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.Drawable
+import androidx.core.view.doOnLayout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import smallthingz.ui.controls.ControlPalette
+import smallthingz.ui.graphics.NoiseDrawable
+import android.graphics.Typeface
+import androidx.core.graphics.ColorUtils
+import smallthingz.ui.alldoc.allDocSelectionTextColor
 import android.text.SpannableString
 import android.text.style.BackgroundColorSpan
 import android.text.style.ReplacementSpan
@@ -45,6 +59,242 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeTextSelectionTest {
+    @Test fun scrolledRowGrainMatchesNativeSelectionCoverageAndDrawsRichContentOnce() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val placed = CountDownLatch(1)
+        val noiseReady = CountDownLatch(1)
+        var observer: NoiseDrawable? = null
+        var probe: Bitmap? = null
+        lateinit var host: FrameLayout
+        lateinit var row: ReaderSelectionText
+        lateinit var nativeMask: NativeText
+        lateinit var grained: ControlPalette
+        lateinit var flat: ControlPalette
+        var nativeDraws = 0
+        class CountNativeLines : LineBackgroundSpan {
+            override fun drawBackground(canvas: Canvas, paint: Paint, left: Int, right: Int,
+                top: Int, baseline: Int, bottom: Int, text: CharSequence, start: Int, end: Int, lineNumber: Int) {
+                nativeDraws++
+            }
+        }
+        launchReaderTestActivity().use { scenario ->
+            var primary: Throwable? = null
+            try {
+                scenario.onActivity { activity ->
+                    activity.verifyTestDisplay()
+                    val controls = NativeControlStyle(NativeReaderTheme.palette(activity,
+                        app.smallthingz.alldoc.state.AppAppearance(app.smallthingz.alldoc.state.AppTheme.DARK,
+                            paper = false, tint = false))).palette
+                    grained = controls.copy(selection = 0xffb2ebf2.toInt(), content = Color.BLACK)
+                    // Same colors, explicitly no preset: a native-content reference, not a product bind.
+                    flat = ControlPalette(grained.surface, grained.raised, grained.content, grained.muted,
+                        grained.accent, grained.onAccent, grained.selection, grained.outline)
+                    val style = NativeTextStyle(16f, 24f)
+                    val value = "gggggggg abcdefghijklmnop\ngggggggg ABCDEFGHIJKLMNOP\nlast line"
+                    val first = 9
+                    val last = value.indexOf('\n') + 17
+                    fun styled(mask: Boolean) = SpannableString(value).apply {
+                        setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        setSpan(BackgroundColorSpan(if (mask) Color.WHITE else flat.selection), first, last,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        if (!mask) setSpan(CountNativeLines(), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    row = ReaderSelectionText(activity, flat, style).apply {
+                        includeFontPadding = false
+                        setPadding(context.readerDp(20), context.readerDp(12), context.readerDp(20), context.readerDp(12))
+                        text = styled(false)
+                        bindSelectionPalette(flat)
+                        setSelectionGrainRange(first, last)
+                    }
+                    nativeMask = NativeText(activity, flat.copy(content = Color.TRANSPARENT), style).apply {
+                        includeFontPadding = false
+                        setPadding(row.paddingLeft, row.paddingTop, row.paddingRight, row.paddingBottom)
+                        text = styled(true)
+                        visibility = View.INVISIBLE
+                    }
+                    host = FrameLayout(activity).apply {
+                        addView(row, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                        addView(nativeMask, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                        doOnLayout { placed.countDown() }
+                    }
+                    activity.setContentView(FrameLayout(activity).apply {
+                        addView(host, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, activity.readerDp(128)))
+                    })
+                    // Observe the production shader through its public Drawable, with no internal
+                    // UI friendship, fake texture, sleeps or production hook.
+                    val sample = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).also { probe = it }
+                    val noise = NoiseDrawable().apply { setBounds(0, 0, 64, 64) }.also { observer = it }
+                    fun sampleReady() {
+                        sample.eraseColor(Color.TRANSPARENT)
+                        noise.draw(Canvas(sample))
+                        val pixels = IntArray(64 * 64)
+                        sample.getPixels(pixels, 0, 64, 0, 0, 64, 64)
+                        if (pixels.any { Color.alpha(it) != 0 }) noiseReady.countDown()
+                    }
+                    noise.callback = object : Drawable.Callback {
+                        override fun invalidateDrawable(who: Drawable) = sampleReady()
+                        override fun scheduleDrawable(who: Drawable, what: Runnable, at: Long) = Unit
+                        override fun unscheduleDrawable(who: Drawable, what: Runnable) = Unit
+                    }
+                    sampleReady()
+                }
+                assertTrue("Actual mounted rows did not lay out", placed.await(5, TimeUnit.SECONDS))
+                assertTrue("The real shared shader did not become ready", noiseReady.await(5, TimeUnit.SECONDS))
+                scenario.onActivity { activity ->
+                    activity.verifyTestDisplay()
+                    assertTrue(row.isAttachedToWindow && nativeMask.isAttachedToWindow)
+                    assertTrue(host.width > 0 && host.height > 0)
+                    assertEquals(row.width, nativeMask.width); assertEquals(row.height, nativeMask.height)
+                    assertEquals(row.layout.lineCount, nativeMask.layout.lineCount)
+                    for (line in 0 until row.layout.lineCount) {
+                        assertEquals(row.layout.getLineStart(line), nativeMask.layout.getLineStart(line))
+                        assertEquals(row.layout.getLineEnd(line), nativeMask.layout.getLineEnd(line))
+                    }
+                    val source = row.text
+                    val spans = (source as Spanned).getSpans(0, source.length, Any::class.java).toList()
+                    fun frame(mask: Boolean): Pair<IntArray, Int> {
+                        row.visibility = if (mask) View.INVISIBLE else View.VISIBLE
+                        nativeMask.visibility = if (mask) View.VISIBLE else View.INVISIBLE
+                        val before = nativeDraws
+                        val bitmap = Bitmap.createBitmap(host.width, host.height, Bitmap.Config.ARGB_8888)
+                        val pixels = try {
+                            // Real parent drawChild supplies the own-scroll transform once.
+                            host.draw(Canvas(bitmap))
+                            IntArray(host.width * host.height).also {
+                                bitmap.getPixels(it, 0, host.width, 0, 0, host.width, host.height)
+                            }
+                        } finally { bitmap.recycle() }
+                        return pixels to (nativeDraws - before)
+                    }
+                    val dx = activity.readerDp(9)
+                    val dy = activity.readerDp(12)
+                    for ((x, y) in listOf(dx to 0, 0 to dy, dx to dy)) {
+                        row.scrollTo(x, y); nativeMask.scrollTo(x, y)
+                        assertEquals(x, row.scrollX); assertEquals(y, row.scrollY)
+                        assertTrue("Each case exercises nonzero own-scroll", row.scrollX != 0 || row.scrollY != 0)
+                        val coverage = frame(true).first
+                        assertTrue("The native selected coverage must be visible", coverage.any { Color.alpha(it) != 0 })
+                        row.bindSelectionPalette(flat)
+                        val plain = frame(false)
+                        assertTrue("Count actual native rich-text line callbacks", plain.second > 0)
+                        row.bindSelectionPalette(grained)
+                        val textured = frame(false)
+                        assertEquals(x, row.scrollX); assertEquals(y, row.scrollY)
+                        assertEquals(x, nativeMask.scrollX); assertEquals(y, nativeMask.scrollY)
+                        assertEquals("Native rich content is drawn once, not replayed", plain.second, textured.second)
+                        assertTrue("The ready real grain must reach visible selected ink", plain.first.indices.any { plain.first[it] != textured.first[it] })
+                        for (i in coverage.indices) {
+                            assertEquals("Native alpha changed at $i scroll=$x,$y", Color.alpha(plain.first[i]), Color.alpha(textured.first[i]))
+                            if (Color.alpha(coverage[i]) == 0)
+                                assertEquals("Grain escaped native selected coverage at $i scroll=$x,$y", plain.first[i], textured.first[i])
+                        }
+                        assertSame(source, row.text)
+                        assertEquals(spans, (row.text as Spanned).getSpans(0, row.text.length, Any::class.java).toList())
+                    }
+                }
+            } catch (failure: Throwable) {
+                primary = failure
+                throw failure
+            } finally {
+                try {
+                    scenario.onActivity { activity ->
+                        observer?.callback = null
+                        probe?.recycle()
+                        activity.setContentView(FrameLayout(activity))
+                    }
+                } catch (cleanup: Throwable) {
+                    val failure = primary
+                    if (failure == null) throw cleanup
+                    if (cleanup !== failure) failure.addSuppressed(cleanup)
+                }
+            }
+        }
+    }
+
+    @Test fun currentAndReboundTextSelectionUsesAppRolesWithoutReplacingStyledSource() {
+        MountedRows().use { h ->
+            h.ui { activity ->
+                val row = h.row(0)
+                val bold = StyleSpan(Typeface.BOLD)
+                val styled = SpannableString(row.text).apply {
+                    setSpan(bold, 1, 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                row.setText(styled, TextView.BufferType.SPANNABLE)
+                h.selection.bindRow(row, 0, styled.length)
+                val text = row.text as Spanned
+                val geometry = (0 until row.layout.lineCount).map { row.layout.getLineEnd(it) }
+                val initial = nativeSystemControlPalette(activity)
+                val cyan = initial.copy(selection = 0xffb2ebf2.toInt(), content = 0xff00363d.toInt())
+                val dark = initial.copy(selection = 0xff004d40.toInt(), content = 0xff004d40.toInt())
+                h.selection.applyAppPalette(cyan)
+                h.selectFirst(0, 5)
+                fun highlight(): BackgroundColorSpan = (row.text as Spanned)
+                    .getSpans(0, row.text.length, BackgroundColorSpan::class.java).single()
+                fun assertRoles(palette: smallthingz.ui.controls.ControlPalette) {
+                    val span = highlight()
+                    assertEquals("The fill is the app selection role, never a fixed blue", palette.selection, span.backgroundColor)
+                    val paint = TextPaint(row.paint)
+                    span.updateDrawState(paint)
+                    assertEquals(allDocSelectionTextColor(palette), paint.color)
+                    assertTrue("Opaque selected ink must remain readable", ColorUtils.calculateContrast(paint.color, palette.selection) >= 4.5)
+                    assertSame("Do not replace caller text when repainting", text, row.text)
+                    assertEquals(1, text.getSpanStart(bold)); assertEquals(4, text.getSpanEnd(bold))
+                    assertEquals(geometry, (0 until row.layout.lineCount).map { row.layout.getLineEnd(it) })
+                    h.assertRange(0, 5)
+                }
+                assertRoles(cyan)
+                h.selection.applyAppPalette(dark)
+                assertRoles(dark)
+                val unchanged = highlight()
+                h.selection.applyAppPalette(dark)
+                assertSame("An equal palette is a no-op", unchanged, highlight())
+                h.bind(0)
+                assertEquals("A future/recycled binding inherits the current role", dark.selection, highlight().backgroundColor)
+                h.assertRange(0, 5)
+                h.requestFirst(0, 0)
+                h.assertClear()
+            }
+        }
+    }
+
+    @Test fun textSelectionColorsSurviveDocumentPaperAndTextZoomChanges() {
+        MountedRows().use { h ->
+            lateinit var expected: Pair<Int, Int>
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+            var document = app.smallthingz.alldoc.theme.ThemeSettings(paper = false, paperRoughness = 0)
+            var zoom = 1f
+            try {
+                h.ui { activity ->
+                    h.selection.useDiagramSession(scope, zoom = { zoom }, appearance = { document }) { null }
+                    val palette = nativeSystemControlPalette(activity).copy(selection = 0xffb2ebf2.toInt())
+                    h.selection.applyAppPalette(palette)
+                    h.selectFirst(0, 5)
+                    val span = (h.row(0).text as Spanned).getSpans(0, h.row(0).text.length, BackgroundColorSpan::class.java).single()
+                    val paint = TextPaint(h.row(0).paint).also(span::updateDrawState)
+                    expected = span.backgroundColor to paint.color
+                    // Change both document-paper inputs and real row typography, retaining app roles.
+                    document = document.copy(paper = true, paperRoughness = 100)
+                    zoom = 2f
+                    (h.row(0) as ReaderSelectionText).applyStyle(NativeTextStyle(32f, 48f))
+                    // App paper is a separate backdrop axis, independent of foreground grain too.
+                    val appearance = app.smallthingz.alldoc.state.AppAppearance(paper = true)
+                    val paper = NativeControlStyle(NativeReaderTheme.palette(activity, appearance)).palette
+                    val flat = NativeControlStyle(NativeReaderTheme.palette(activity, appearance.copy(paper = false))).palette
+                    assertEquals(paper, flat)
+                }
+                h.awaitRows()
+                h.ui {
+                    h.bind(0)
+                    val row = h.row(0)
+                    val span = (row.text as Spanned).getSpans(0, row.text.length, BackgroundColorSpan::class.java).single()
+                    val paint = TextPaint(row.paint).also(span::updateDrawState)
+                    assertEquals("Zoom and page texture do not resample selection colors", expected, span.backgroundColor to paint.color)
+                    h.assertRange(0, 5)
+                }
+            } finally { scope.cancel() }
+        }
+    }
+
     @Test fun appPaletteRebindPreservesSelectionAndReachesCurrentAndFutureImagesOnce() {
         MountedRows().use { h ->
             h.ui { activity ->
@@ -827,7 +1077,7 @@ class NativeTextSelectionTest {
         private val adapter = object : RecyclerView.Adapter<Holder>() {
             override fun getItemCount() = specs.size
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder = Holder(
-                NativeText(parent.context, nativeSystemControlPalette(parent.context), NativeTextStyle(16f, 24f)).apply {
+                ReaderSelectionText(parent.context, nativeSystemControlPalette(parent.context), NativeTextStyle(16f, 24f)).apply {
                     includeFontPadding = false
                     setPadding(context.readerDp(16), context.readerDp(16), context.readerDp(16), context.readerDp(16))
                     layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.readerDp(96))

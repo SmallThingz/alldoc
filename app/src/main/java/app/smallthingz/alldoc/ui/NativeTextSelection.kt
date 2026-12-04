@@ -14,8 +14,11 @@ import android.graphics.Region
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import android.os.Looper
+import android.os.PersistableBundle
 import android.text.Spannable
 import android.text.Layout
+import android.text.TextPaint
 import android.text.style.BackgroundColorSpan
 import android.view.ActionMode
 import android.view.GestureDetector
@@ -48,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.WeakHashMap
 import smallthingz.ui.controls.ControlPalette
+import smallthingz.ui.alldoc.allDocSelectionTextColor
 
 /** A prose offset or an offset in the displayed labels of one diagram occurrence. */
 internal data class MarkdownRangePoint(val source: Int, val label: Int = -1, val boundText: String? = null,
@@ -122,7 +126,12 @@ internal class NativeTextSelection(
         fun sourceOffset(display: Int): Int = start + (projection?.sourceBoundary(display) ?: display.coerceIn(0, length))
         fun displayRange(first: Int, last: Int): IntRange = projection?.displayRange(first, last) ?: (first until last)
     }
-    private class SelectionColor : BackgroundColorSpan(0x663f74d8)
+    private class SelectionColor(fill: Int, private val ink: Int) : BackgroundColorSpan(fill) {
+        override fun updateDrawState(paint: TextPaint) {
+            super.updateDrawState(paint)
+            paint.color = ink
+        }
+    }
 
     private val rows = WeakHashMap<TextView, Row>()
     private var documentKey: Long? = null
@@ -371,6 +380,7 @@ internal class NativeTextSelection(
                 return super.performAccessibilityAction(host, action, args)
             }
         }
+        (view as? ReaderSelectionText)?.bindSelectionPalette(appControlPalette)
         paint(view)
     }
 
@@ -387,6 +397,10 @@ internal class NativeTextSelection(
         if (appControlPalette == value) return
         appControlPalette = value
         handles.bind(value)
+        rows.keys.toList().forEach { view ->
+            (view as? ReaderSelectionText)?.bindSelectionPalette(value)
+            paint(view)
+        }
         images.keys.toList().forEach { it.applyAppPalette(value) }
         list.invalidate()
     }
@@ -506,6 +520,7 @@ internal class NativeTextSelection(
     /** Remove selection state before a recycled view is rebound to an unrelated row. */
     fun unbindRow(view: TextView) {
         if (rows.remove(view) == null) return
+        (view as? ReaderSelectionText)?.setSelectionGrainRange(0, 0)
         (view.text as? Spannable)?.let { text ->
             text.getSpans(0, text.length, SelectionColor::class.java).forEach(text::removeSpan)
         }
@@ -800,16 +815,20 @@ internal class NativeTextSelection(
     }
 
     private fun paint(view: TextView) {
-        val text = view.text as? Spannable ?: return
+        val drawing = view as? ReaderSelectionText
+        val text = view.text as? Spannable
+        if (text == null) { drawing?.setSelectionGrainRange(0, 0); return }
         text.getSpans(0, text.length, SelectionColor::class.java).forEach(text::removeSpan)
-        val row = rows[view] ?: return
-        if (!hasSelection()) return
+        val row = rows[view]
+        if (row == null || !hasSelection()) { drawing?.setSelectionGrainRange(0, 0); return }
         val first = (minOf(anchor, focus).source - row.start).coerceIn(0, row.length)
         val last = (maxOf(anchor, focus).source - row.start).coerceIn(0, row.length)
         if (first < last) {
             val display = row.displayRange(first, last)
-            text.setSpan(SelectionColor(), display.first, display.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
+            text.setSpan(SelectionColor(appControlPalette.selection, allDocSelectionTextColor(appControlPalette)),
+                display.first, display.last + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            drawing?.setSelectionGrainRange(display.first, display.last + 1)
+        } else drawing?.setSelectionGrainRange(0, 0)
     }
 
     private fun cancelCopy() {
@@ -904,9 +923,24 @@ internal class NativeTextSelection(
         Toast.makeText(list.context, "Could not copy the complete selected range.", Toast.LENGTH_SHORT).show()
     }
 
+    private var nextSelectionCopyMarkerForTest: (() -> String?)? = null
+
+    /** Marks one real write during a synchronous debug action; later worker copies are unmarked. */
+    internal fun <T> withSelectionCopyMarkerForTest(marker: String, action: () -> T): T {
+        check(BuildConfig.DEBUG && Looper.myLooper() == Looper.getMainLooper())
+        check(nextSelectionCopyMarkerForTest == null)
+        var pending: String? = marker
+        nextSelectionCopyMarkerForTest = { pending.also { pending = null } }
+        return try { action() } finally { nextSelectionCopyMarkerForTest = null }
+    }
+
     private fun publishCopy(selected: String) {
         val clipboard = list.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Document text", selected))
+        val clip = ClipData.newPlainText("Document text", selected)
+        if (BuildConfig.DEBUG) nextSelectionCopyMarkerForTest?.invoke()?.let { marker ->
+            clip.description.extras = PersistableBundle().apply { putString(NATIVE_READER_COPY_TEST_MARKER, marker) }
+        }
+        clipboard.setPrimaryClip(clip)
         dismissActions()
     }
 

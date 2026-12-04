@@ -57,12 +57,19 @@ internal class NativeTableProjection private constructor(
         fun create(document: MarkdownDocument, block: MarkdownBlock, paint: TextPaint, maxWidth: Int,
             start: Int = block.start, end: Int = block.start + block.content.text.length,
             check: () -> Unit = {}): NativeTableProjection {
+            val columns = measureColumns(document, block.horizontalGroupStart, paint, maxWidth, check)
+            return project(document, block, paint, columns, start, end, check)
+        }
+
+        fun measureColumns(document: MarkdownDocument, groupStart: Int, paint: TextPaint, maxWidth: Int,
+            check: () -> Unit = {}): MarkdownTableColumns {
+            check()
             val limit = maxWidth.coerceIn(32, 8192)
             val preferred = FloatArray(32)
             var count = 0
             document.blocks.forEach { candidate ->
                 check()
-                if (candidate.horizontalGroupStart == block.horizontalGroupStart) candidate.tableCells.forEach { cell ->
+                if (candidate.horizontalGroupStart == groupStart) candidate.tableCells.forEach { cell ->
                     check()
                     require(cell.column in preferred.indices && cell.start in 0..cell.end && cell.end <= document.plainText.length)
                     count = maxOf(count, cell.column + 1)
@@ -71,8 +78,14 @@ internal class NativeTableProjection private constructor(
                 }
             }
             require(count in 1..32)
-            val columns = MarkdownTableColumns.allocate(preferred.copyOf(count), limit,
+            return MarkdownTableColumns.allocate(preferred.copyOf(count), limit,
                 ceil(paint.measureText("  ")).toInt().coerceAtLeast(1), ceil(paint.measureText("M")).toInt().coerceAtLeast(1))
+        }
+
+        /** Columns must come from this document, authored group, paint and width limit. */
+        fun project(document: MarkdownDocument, block: MarkdownBlock, paint: TextPaint, columns: MarkdownTableColumns,
+            start: Int, end: Int, check: () -> Unit = {}): NativeTableProjection {
+            check()
             require(start >= block.start && end <= block.start + block.content.text.length && start <= end)
             val canonical = document.plainText.substring(start, end)
             val projection = projectMarkdownTable(start, canonical, block.tableCells, columns, check) { pieceStart, pieceEnd, width ->

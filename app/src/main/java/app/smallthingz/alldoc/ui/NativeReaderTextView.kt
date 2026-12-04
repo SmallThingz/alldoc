@@ -143,6 +143,10 @@ internal class NativeReaderTextView(
     }
     private val rows = Rows()
     private val selection = NativeTextSelection(this, callbacks.onWordSelected, callbacks.onSelectionInteraction)
+    /** Same one-shot synchronous debug clipboard marker as the page surface. */
+    internal fun <T> withSelectionCopyMarkerForTest(marker: String, action: () -> T): T =
+        selection.withSelectionCopyMarkerForTest(marker, action)
+
     private var appPalette: NativeReaderPalette? = null
     private var appControls = nativeSystemControlPalette(context)
     private val horizontalRows = mutableSetOf<Holder>()
@@ -1551,7 +1555,7 @@ internal class NativeReaderTextView(
                 chunk.block?.takeIf { it.kind == MarkdownKind.LIST_ITEM }?.marker?.takeIf { it.isNotEmpty() })
         }
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-            val text = nativeView(parent.context, { NativeText(it, readerTextPalette(), NativeTextStyle(16f, 24f)) }) {
+            val text = nativeView(parent.context, { ReaderSelectionText(it, readerTextPalette(), NativeTextStyle(16f, 24f)) }) {
                 movementMethod = LinkMovementMethod.getInstance()
                 includeFontPadding = false
                 val pad = context.readerDp(22)
@@ -1782,12 +1786,15 @@ internal class NativeReaderTextView(
                     val result = withContext(Dispatchers.Default) {
                         val jobContext = coroutineContext
                         try {
-                            val projected = NativeTableProjection.create(doc, block, paint, contentLimit,
-                                chunk.start, chunk.start + visible.length) { jobContext.ensureActive() }
+                            // horizontalChunk admits only this authored group. Both fragments use this bind's paint and limit.
+                            val check = { jobContext.ensureActive() }
+                            val columns = NativeTableProjection.measureColumns(doc, block.horizontalGroupStart, paint, contentLimit, check)
+                            val projected = NativeTableProjection.project(doc, block, paint, columns,
+                                chunk.start, chunk.start + visible.length, check)
                             val x = anchor?.takeIf { it.start != chunk.start }?.let { sibling ->
                                 val value = visibleTextChunk(sibling.text, sibling.start == lastSourceStart)
-                                val remote = NativeTableProjection.create(doc, requireNotNull(sibling.block), paint, contentLimit,
-                                    sibling.start, sibling.start + value.length) { jobContext.ensureActive() }
+                                val remote = NativeTableProjection.project(doc, requireNotNull(sibling.block), paint, columns,
+                                    sibling.start, sibling.start + value.length, check)
                                 val styled = nativeMarkdownText(sibling.block, value, ink, paint.textSize, maxMargin) {}
                                 projectHorizontalStyles(remote, styled, value.length)
                                 jobContext.ensureActive()

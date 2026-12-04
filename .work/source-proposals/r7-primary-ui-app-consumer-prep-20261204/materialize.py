@@ -151,8 +151,16 @@ def stage(b, council, actual_ui, phase):
     scoped = emit(target, 'SCOPED-INPUTS.json', dict(projectCommit=b['projectCommit'], projectTree=b['projectTree'],
         files=files, localOnlyInput=b['localInput'], nativePolicy='Native4/prebuilt Word7 only; held canonical native3 NOT rebuilt',
         freshUi=True, freshApp=True, actualUiSourceReceipt=actual_ui))
+    old_inodes = {(row['physical']['device'], row['physical']['inode']) for row in donor_before.values()}
+    allocated, seen = 0, set()
+    for path in [target] + list(target.rglob('*')):
+        info = path.lstat(); identity = (info.st_dev, info.st_ino)
+        if identity not in seen and identity not in old_inodes:
+            allocated += info.st_blocks * 512
+            seen.add(identity)
     return dict(status='PRIMARY_R7_APP_STAGE_MATERIALIZED', stage=str(target), scopedInputs=scoped, inputCount=len(files),
         copiedFiles=copied, hardlinkedFiles=sum(linked.values()), oldSourcePreserved=True,
+        newStageAllocatedBytesAtReceipt=allocated, allocationScope='New stage inodes, directories, private SVG Git and scoped receipt; excludes shared donor inodes and later compiler growth',
         appOutput=b['appOutput'], uiOutput=b['uiOutput'], uiSource=b['uiSource'], actualUiSourceReceipt=actual_ui,
         council=council, bindings=pin(HERE/'BINDINGS.json'), native4=b['native4'])
 

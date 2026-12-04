@@ -32,7 +32,7 @@ def compiler_processes():
                 scope='OBSERVED_PROCESS_READBACK_NOT_GLOBAL_PEER_ABSENCE')
 
 
-def compile_once(b, phase, council, resource, ui, materialized):
+def compile_once(b, phase, council, resource, ui, materialized, lock_fd):
     command = b['command']
     require(command['cwd'] == b['stage'] and command['argv'][-len(b['requestedTasks']):] == b['requestedTasks'],
             'Compile command differs from the sealed request')
@@ -45,7 +45,7 @@ def compile_once(b, phase, council, resource, ui, materialized):
     started = time.monotonic()
     with (phase / 'command.log').open('xb') as log, telemetry(Path(b['stage']), phase) as resources:
         with subprocess.Popen(command['argv'], cwd=command['cwd'], env=command['environment'], stdout=log,
-                stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(b['_lockFd'],)) as child:
+                stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(lock_fd,)) as child:
             process = dict(pid=child.pid, session=os.getsid(child.pid), parentPid=os.getpid())
             emit(phase, 'PROCESS.json', process)
             def forward(signum, _frame):
@@ -93,7 +93,7 @@ def compile_once(b, phase, council, resource, ui, materialized):
                             inputs=inputs, outputs=outputs)
     java = dict(inputs=pin(phase / 'APP-CURRENT-JAVA-INPUTS.json'),
                 outputs=pin(phase / 'APP-CURRENT-JAVA-OUTPUTS.json'))
-    require(not any(Path(b[key]).rglob('*.apk')) for key in ('appOutput', 'uiOutput')),
+    require(all(not any(Path(b[key]).rglob('*.apk')) for key in ('appOutput', 'uiOutput')),
             'APK output exists outside the compile-only scope')
     proof = runpy.run_path(str(HERE / 'output-proof.py'))['qualify'](b, phase)
     require(isinstance(proof, dict), 'Output qualifier returned no proof')
@@ -161,8 +161,7 @@ def main(args):
                 resourceAdmission=resource, actualUiSourceReceipt=ui, processObservation=processes))
             before = snapshot(b); before_stage = staged_inputs(b)
             emit(phase, 'GUARDS-BEFORE.json', dict(guards=before, stagedInputs=before_stage))
-            child_bindings = dict(b, _lockFd=lock.fileno())
-            compiled, proof = compile_once(child_bindings, phase, council, resource, ui, materialized)
+            compiled, proof = compile_once(b, phase, council, resource, ui, materialized, lock.fileno())
             result.update(compiled)
         except BaseException as error:
             result['firstFailure'] = type(error).__name__ + ': ' + str(error)
@@ -186,6 +185,15 @@ def main(args):
                     except BaseException as error:
                         result['firstFailure'] = type(error).__name__ + ': ' + str(error)
                 if owned:
+                    terminal_path = phase / 'ACTUAL-TERMINAL.json'
+                    if terminal_path.is_file():
+                        try:
+                            terminal = pin(terminal_path)
+                            result['terminal'] = terminal
+                            result['exitCode'] = read(terminal)['exitCode']
+                        except BaseException as error:
+                            result.update(status='TERMINAL_READBACK_FAILURE',
+                                terminalReadbackError=type(error).__name__ + ': ' + str(error))
                     try:
                         emit(phase, 'RESULT.json', result)
                     except BaseException as error:

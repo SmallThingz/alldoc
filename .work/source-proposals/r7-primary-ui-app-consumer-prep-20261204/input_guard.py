@@ -47,6 +47,12 @@ def verify(row):
     return actual
 
 
+def guarded(row):
+    actual = verify(row)
+    info = Path(row['path']).stat()
+    return dict(actual, device=info.st_dev, inode=info.st_ino, mode=stat.S_IMODE(info.st_mode), mtimeNs=info.st_mtime_ns)
+
+
 def read(row):
     verify(row)
     return json.loads(Path(row['path']).read_text())
@@ -149,29 +155,37 @@ def retired_five(b):
         require(row['originalPathExpectedAbsent'] is True and not os.path.lexists(row['originalPath']) and
                 row['recordedAliasTargetExpectedAbsent'] is True and not Path(row['recordedAlias']).exists(),
                 'Retired historical APK has reappeared')
+        require(str(Path(row['recordedAlias']).resolve(strict=False)) == row['originalPath'],
+                'Historical alias no longer names its recorded absent target')
     return dict(archive=verify(data['archive']), manifest=verify(data['entryManifest']),
                 custody=verify(b['legacyFiveCustody']), proofs=[verify(r) for r in b['legacyFiveProofs']])
 
 
 def snapshot(b):
+    own_manifest = pin(HERE/'SOURCE-PINS.json')
+    own_bundle = [guarded(r) for r in read(own_manifest)['bundle'].values()]
     ui_map = read(b['uiInventory'])['files']
     ui = []
     for name, expected in ui_map.items():
         actual = pin(Path(b['uiSource']) / name)
         require(actual['bytes'] == expected['bytes'] and actual['sha256'] == expected['sha256'], 'R7 source differs: ' + name)
-        ui.append(actual)
+        ui.append(guarded(actual))
     preserved = []
     for inventory in b['preservedInventories']:
         data = read(inventory['record'])
         rows = data[inventory['key']] if inventory.get('key') else data
         if inventory['kind'] == 'ui-files':
             rows = [dict(row, path=str(Path(inventory['root']) / row['relativePath'])) for row in rows['files']]
-        preserved += [verify(row) for row in rows]
-    return dict(protected=[verify(r) for r in b['protected']], products=[verify(r) for r in b['products']],
-                heldNative=[verify(r) for r in b['heldNative3']], native4=[verify(r) for r in b['native4']],
-                uiSource=ui, uiManifest=verify(b['uiManifest']), preserved=preserved, custody=custody(b),
+        preserved += [guarded(row) for row in rows]
+    def summary(rows):
+        return dict(files=len(rows), physicalMetadataAndContentSha256=hashlib.sha256(
+            json.dumps(rows, sort_keys=True, separators=(',', ':')).encode()).hexdigest())
+    return dict(protected=[guarded(r) for r in b['protected']], products=[guarded(r) for r in b['products']],
+                heldNative=[guarded(r) for r in b['heldNative3']], native4=[guarded(r) for r in b['native4']],
+                uiSource=summary(ui), uiManifest=guarded(b['uiManifest']), preserved=summary(preserved), custody=custody(b),
                 legacyFive=retired_five(b),
-                references=[verify(r) for r in b['immutableReferences']])
+                references=[verify(r) for r in b['immutableReferences']],
+                packet=guarded(own_manifest), bundle=own_bundle)
 
 
 def staged_inputs(b):

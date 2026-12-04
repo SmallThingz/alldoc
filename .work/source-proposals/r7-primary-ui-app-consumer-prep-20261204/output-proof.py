@@ -150,7 +150,17 @@ def qualify(b, phase):
             {r['relativePath']: {k:r[k] for k in ('bytes','sha256')} for r in java['files']}, 'APP Java output differs')
     java_inputs = read(pin(phase/'APP-CURRENT-JAVA-INPUTS.json'))
     require(java_inputs['sources'], 'Normal APP Java sources were not compiled')
-    for row in java_inputs['sources']: verify(dict(row, path=row['physicalPath']))
+    stage_files = read(pin(Path(b['stage'])/'SCOPED-INPUTS.json'))['files']
+    expected_java = {r['path']:r for r in stage_files if r['relativePath'].startswith(('app/src/main/','app/src/debug/'))
+                     and r['relativePath'].endswith('.java')}
+    generated = str(Path(b['appOutput'])/'generated/source/buildConfig/debug/app/smallthingz/alldoc/BuildConfig.java')
+    actual_java = {r['physicalPath']:r for r in java_inputs['sources']}
+    require(len(actual_java) == len(java_inputs['sources']) and set(actual_java) == set(expected_java)|{generated},
+            'Normal APP Java/BuildConfig source membership differs')
+    for name,row in actual_java.items():
+        verify(dict(row, path=name))
+        if name in expected_java:
+            require(all(row[k] == expected_java[name][k] for k in ('bytes','sha256')), 'APP Java source bytes differ')
     # APP's ordinary classpath must consume THIS fresh UI compile artifact once.
     ui_jars = [r for r in app['orderedExistingCompilerDependencies'] if not r['directory'] and
                Path(r['physicalPath']).is_relative_to(Path(b['uiOutput'])) and
@@ -162,9 +172,22 @@ def qualify(b, phase):
             union_classes(ui_files, zip_entries(ui_r['path'])), 'UI compile JAR class byte union differs')
     app_jar = pin(Path(b['appOutput'])/'intermediates/compile_app_classes_jar/debug/bundleDebugClassesToCompileJar/classes.jar')
     require(app_jar['bytes'] > 0, 'APP compile JAR empty')
+    # AGP 9.5 bundles processDebugResources' compile-and-runtime R artifact,
+    # not Kotlin's smaller compile_r_class_jar input. Keep both exact proofs.
+    runtime_r_path = Path(b['appOutput'])/'intermediates/compile_and_runtime_r_class_jar/debug/processDebugResources/R.jar'
+    runtime_r = pin(runtime_r_path)
+    require(runtime_r['bytes'] > 0, 'Fresh APP runtime R.jar empty')
+    graph_pin = pin(phase/'TASK-GRAPH.json')
+    graph = read(graph_pin)
+    require(':app:processDebugResources' in [r['path'] for r in graph['tasks']] and
+            ':app:bundleDebugClassesToCompileJar' in graph['requested'],
+            'Normal APP runtime R producer/consumer graph missing')
+    lines = (phase/'command.log').read_text(errors='replace').splitlines()
+    producer_lines = [line for line in lines if line.split()[:3] == ['>', 'Task', ':app:processDebugResources']]
+    require(producer_lines == ['> Task :app:processDebugResources'], 'Fresh normal runtime R producer did not execute')
     app_entries = zip_entries(app_jar['path'])
     require({k:v for k,v in app_entries.items() if k.endswith('.class')} ==
-            union_classes(app_files, java_files, zip_entries(app_r['path'])), 'APP compile JAR class byte union differs')
+            union_classes(app_files, java_files, zip_entries(runtime_r['path'])), 'APP compile JAR class byte union differs')
     modules = [name for name in ui_files if name.startswith('META-INF/') and name.endswith('.kotlin_module')]
     require(modules == ['META-INF/native-ui.kotlin_module'] and ui_entries.get(modules[0]) == ui_files[modules[0]],
             'Fresh UI module metadata did not survive compile JAR')
@@ -172,6 +195,9 @@ def qualify(b, phase):
     abi = constructors(ui_dir/'smallthingz/ui/components/NativeTextField.class')
     proof = dict(scope='SOURCE_COMPILED_NOT_RUNTIME_NOT_APK', actualUiCompileJar=ui_jar,
         actualUiModuleMetadata=module, actualAppCompileJar=app_jar, actualUiOwnR=ui_r, actualAppOwnR=app_r,
+        actualAppRuntimeR=runtime_r, appRuntimeRProvenance=dict(producer=':app:processDebugResources',
+            consumer=':app:bundleDebugClassesToCompileJar', graph=graph_pin, actualProducerTaskLines=producer_lines,
+            artifactScope='EXACT_FRESH_PRIVATE_AGP95_COMPILE_AND_RUNTIME_R_ARTIFACT_CLASS_BYTE_UNION'),
         uiDestination=str(ui_dir), appDestination=str(app_dir), uiFiles=ui_files, appFiles=app_files,
         appJavaFiles=java_files, nativeTextFieldAbi=abi, native4=b['native4'],
         friendPlanning='Future TEST must UNION default APP friends with this actual UI classpath artifact/module; not yet executed',

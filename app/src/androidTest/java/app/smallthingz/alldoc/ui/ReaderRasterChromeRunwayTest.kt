@@ -149,6 +149,121 @@ class ReaderRasterChromeRunwayTest {
         }
     }
 
+    @Test fun interiorNormalArtworkKeepsItsWindowPositionAcrossHideAndReveal() {
+        ReaderPersistenceTest().Fixture().use { fixture ->
+            fixture.launch(width = 0, onCreate = { it.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)) })
+            val paper = Bitmap.createBitmap(320, 1000, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+            val marked = requireNotNull(paper.copy(Bitmap.Config.ARGB_8888, true))
+            try {
+                Canvas(marked).drawRect(144f, 494f, 176f, 506f, Paint().apply { color = Color.MAGENTA })
+                fixture.act { model ->
+                    set(model, "info", ReaderModel::info, DocumentInfo("Interior raster", "application/pdf", "pdf", 3, true, "FIXTURE"))
+                    set(model, "readerVisible", ReaderModel::readerVisible, true)
+                    set(model, "pageImages", ReaderModel::pageImages, listOf(paper, marked, paper)
+                        .mapIndexed { index, bitmap -> index to ReaderPageImage(bitmap) }.toMap())
+                    set(model, "pageAspects", ReaderModel::pageAspects, (0..2).associateWith { 1000f / 320f })
+                }
+                launchReaderTestActivity().use { scenario ->
+                    lateinit var route: NativeReaderDocumentRoute
+                    lateinit var pages: NativeReaderPages
+                    lateinit var chrome: NativeDocumentChrome
+                    var collector: Job? = null
+                    try {
+                        scenario.onActivity { activity ->
+                            route = NativeReaderDocumentRoute(activity, fixture.reader, {}, {}, {})
+                            activity.setContentView(FrameLayout(activity).apply {
+                                addView(route.view, FrameLayout.LayoutParams(activity.readerDp(320), activity.readerDp(500)))
+                            })
+                            collector = activity.lifecycleScope.launch { fixture.reader.changes.collect { route.bind(true) } }
+                            route.bind(true)
+                            pages = nativeTestViews(route.view).filterIsInstance<NativeReaderPages>().single()
+                            chrome = nativeTestViews(route.view).filterIsInstance<NativeDocumentChrome>().single()
+                        }
+                        fun row(index: Int) = pages.findViewHolderForAdapterPosition(index)?.itemView
+                        await(scenario, "First raster did not settle") {
+                            pages.displayedPageBitmap(0) === paper && !pages.isLayoutRequested && row(0) != null
+                        }
+                        scenario.onActivity { pages.scrollBy(0, requireNotNull(row(0)).height) }
+                        await(scenario, "Middle raster did not attach") { pages.displayedPageBitmap(1) === marked }
+                        scenario.onActivity {
+                            val middle = requireNotNull(row(1))
+                            pages.smoothScrollBy(0, middle.top + middle.height / 2 - pages.height / 2 - pages.height / 12)
+                        }
+                        await(scenario, "Normal reader did not publish the settled interior position") {
+                            pages.scrollState == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE &&
+                                fixture.reader.anchorPage == 1 && fixture.reader.pageFraction > 0f &&
+                                fixture.reader.pageFraction < 1f
+                        }
+                        frames(scenario)
+                        var firstFraction = 0f
+                        scenario.onActivity {
+                            val middle = requireNotNull(row(1))
+                            assertTrue(middle.top < 0 && middle.bottom > pages.height)
+                            assertEquals(1, fixture.reader.anchorPage)
+                            firstFraction = fixture.reader.pageFraction
+                            val distance = middle.top + middle.height / 2 - pages.height / 2
+                            assertTrue("Second scroll must move the landmark", distance > 1)
+                            pages.smoothScrollBy(0, distance)
+                        }
+                        await(scenario, "Same-page scroll did not publish a new interior fraction") {
+                            pages.scrollState == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE &&
+                                fixture.reader.anchorPage == 1 && fixture.reader.pageFraction > firstFraction &&
+                                fixture.reader.pageFraction < 1f
+                        }
+                        fun sample(shown: Boolean): Pair<Snapshot, Rect> {
+                            await(scenario, "Middle raster and chrome did not settle (shown=$shown)") {
+                                !pages.isLayoutRequested && !chrome.isLayoutRequested && !pages.hasPendingAdapterUpdates() &&
+                                    pages.displayedPageBitmap(1) === marked && (chrome.visibleOccupiedDockHeight > 0) == shown
+                            }
+                            val frame = capture(scenario, pages, chrome, pageIndex = 1)
+                            try {
+                                val state = frame.snapshot
+                                val area = Rect(state.viewport)
+                                assertTrue("Page 2 artwork must span both viewport edges",
+                                    state.page.top < area.top && state.page.bottom > area.bottom)
+                                scenario.onActivity { assertTrue(pages.canScrollVertically(-1) && pages.canScrollVertically(1)) }
+                                assertEquals(shown, state.dock != null)
+                                area.inset(area.width() / 4, area.height() / 4)
+                                assertTrue("Central sample must include exposed artwork",
+                                    area.intersect(area.left, state.readingTop, area.right, state.readingBottom))
+                                val pixels = magentaPixels(frame.bitmap, area)
+                                assertTrue("Middle-page landmark missing", pixels.size > 100)
+                                val mark = bounds(pixels, frame.bitmap.width)
+                                assertTrue("Landmark clipped by sample", mark.top > area.top && mark.bottom < area.bottom)
+                                return state to mark
+                            } finally { frame.bitmap.recycle() }
+                        }
+                        val (before, landmark) = sample(true)
+                        for (shown in listOf(false, true)) {
+                            scenario.onActivity { chrome.toggleFromDocumentTap(fixture.reader.documentId) }
+                            val (after, mark) = sample(shown)
+                            assertEquals(before.viewport, after.viewport)
+                            assertEquals(before.pose, after.pose)
+                            assertEquals(before.scale, after.scale, 0f)
+                            if (shown) {
+                                assertEquals(before.readingTop, after.readingTop)
+                                assertEquals(before.readingBottom, after.readingBottom)
+                            } else {
+                                assertTrue("Hide must reclaim the dock runway", after.readingBottom > before.readingBottom)
+                                fun probe(state: Snapshot) = state.readingTop + (state.readingBottom - state.readingTop) / 3f
+                                val shift = probe(after) - probe(before)
+                                assertTrue("Runway must move the one-third probe beyond rounding tolerance: $shift px",
+                                    kotlin.math.abs(shift) > 2f)
+                            }
+                            assertEquals(landmark.left, mark.left)
+                            assertEquals(landmark.right, mark.right)
+                            assertTrue("Interior ink moved from $landmark to $mark (shown=$shown)",
+                                kotlin.math.abs(mark.top - landmark.top) <= 1 &&
+                                    kotlin.math.abs(mark.bottom - landmark.bottom) <= 1)
+                        }
+                    } finally {
+                        scenario.onActivity { collector?.cancel(); route.dispose() }
+                    }
+                }
+            } finally { marked.recycle(); paper.recycle() }
+        }
+    }
+
     @Test fun hiddenPresentDockSettlesAfterExportBeforeControlsReturn() {
         ReaderPersistenceTest().Fixture().use { fixture ->
             fixture.launch(width = 0, onCreate = { it.setAppearance(ThemeSettings(ReadingMode.ORIGINAL)) })
@@ -382,14 +497,14 @@ class ReaderRasterChromeRunwayTest {
     }
 
     private data class Snapshot(
-        val viewport: Rect, val page: Rect, val readingBottom: Int, val canScrollForward: Boolean,
+        val viewport: Rect, val page: Rect, val readingTop: Int, val readingBottom: Int, val canScrollForward: Boolean,
         val pose: ViewportState, val scale: Float, val dock: Rect?,
     )
 
     private data class Capture(val snapshot: Snapshot, val bitmap: Bitmap)
     private data class Ink(val pixels: List<Int>, val bounds: Rect)
 
-    private fun snapshot(pages: NativeReaderPages, chrome: NativeDocumentChrome, decor: View): Snapshot {
+    private fun snapshot(pages: NativeReaderPages, chrome: NativeDocumentChrome, decor: View, pageIndex: Int): Snapshot {
         val viewport = windowBounds(pages)
         val dock = Rect().takeIf(chrome::visibleDockBounds)?.apply {
             val rootOffset = Point()
@@ -397,9 +512,9 @@ class ReaderRasterChromeRunwayTest {
             val window = windowBounds(decor)
             offset(window.left - rootOffset.x, window.top - rootOffset.y)
         }
-        return Snapshot(viewport, windowBounds(requireNotNull(pages.findViewHolderForAdapterPosition(0)).itemView),
-            viewport.bottom - pages.paddingBottom, pages.canScrollVertically(1),
-            requireNotNull(pages.displayedPagePose(0)), requireNotNull(pages.pageGeometry(0)).scale, dock)
+        return Snapshot(viewport, windowBounds(requireNotNull(pages.findViewHolderForAdapterPosition(pageIndex)).itemView),
+            viewport.top + pages.paddingTop, viewport.bottom - pages.paddingBottom, pages.canScrollVertically(1),
+            requireNotNull(pages.displayedPagePose(pageIndex)), requireNotNull(pages.pageGeometry(pageIndex)).scale, dock)
     }
 
     private fun terminalInk(capture: Capture): Ink {
@@ -459,6 +574,7 @@ class ReaderRasterChromeRunwayTest {
     }
     private fun capture(
         scenario: ActivityScenario<ReaderTestActivity>, pages: NativeReaderPages, chrome: NativeDocumentChrome,
+        pageIndex: Int = 0,
     ): Capture {
         // A logically GONE chrome child can still draw during its legacy visibility animation.
         await(scenario, "Chrome visibility animations did not finish") {
@@ -472,7 +588,7 @@ class ReaderRasterChromeRunwayTest {
             activity.verifyTestDisplay()
             val decor = activity.window.decorView
             assertTrue("Capture only the focused owned window", decor.isAttachedToWindow && decor.hasWindowFocus())
-            val state = snapshot(pages, chrome, decor)
+            val state = snapshot(pages, chrome, decor, pageIndex)
             val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
             capture = Capture(state, bitmap)
             PixelCopy.request(activity.window, bitmap, { status.set(it); done.countDown() }, Handler(Looper.getMainLooper()))
@@ -482,7 +598,7 @@ class ReaderRasterChromeRunwayTest {
             assertEquals(PixelCopy.SUCCESS, status.get())
             scenario.onActivity { activity ->
                 assertEquals("Reader geometry must match the captured frame",
-                    capture.snapshot, snapshot(pages, chrome, activity.window.decorView))
+                    capture.snapshot, snapshot(pages, chrome, activity.window.decorView, pageIndex))
             }
             return capture
         } catch (failure: Throwable) {

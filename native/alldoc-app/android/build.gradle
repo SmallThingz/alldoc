@@ -27,7 +27,29 @@ def bridgeRules = new File(bridgeOutput, 'consumer-rules.pro')
     if (!file.isFile()) throw new GradleException("Missing native-ui bridge output: ${file}")
 }
 
+def safJar = providers.gradleProperty('alldocSafJar').isPresent() ? inputPath('alldocSafJar') : null
+
 abstract class StageAppLibrary extends DefaultTask {
+    @Input
+    abstract Property<Boolean> getHasSafJar()
+
+    // A build-pairing check, not a signature or origin attestation. Scan in
+    // bounded chunks with overlap; the marker can straddle a read boundary.
+    private static boolean requiresSaf(File so) {
+        String marker = '\u0000alldoc.require.saf-document.v1\u0000'
+        so.withInputStream { stream ->
+            byte[] buffer = new byte[65536]
+            String carry = ''
+            int n
+            while ((n = stream.read(buffer)) != -1) {
+                String chunk = carry + new String(buffer, 0, n, java.nio.charset.StandardCharsets.ISO_8859_1)
+                if (chunk.contains(marker)) return true
+                carry = chunk.substring(Math.max(0, chunk.length() - marker.length() + 1))
+            }
+            return false
+        }
+    }
+
     @InputFile
     abstract RegularFileProperty getLibrary()
 
@@ -40,6 +62,9 @@ abstract class StageAppLibrary extends DefaultTask {
     @TaskAction
     void stage() {
         def source = library.get().asFile
+        if (requiresSaf(source) != hasSafJar.get()) {
+            throw new GradleException("Pair the picker-enabled .so with -PalldocSafJar; omit it for the default .so")
+        }
         def destination = outputDirectory.get().asFile
         fileSystem.sync {
             from(source) { into 'arm64-v8a' }
@@ -74,6 +99,7 @@ android {
 androidComponents.onVariants { variant ->
     def stage = tasks.register("stage${variant.name.capitalize()}AppLibrary", StageAppLibrary) {
         library.fileValue(appLibrary)
+        hasSafJar.set(safJar != null)
         inputs.file(bridgeJar).withPropertyName('bridgeJar')
         inputs.file(bridgeRules).withPropertyName('bridgeRules')
         // Sync also removes unrelated files left in this variant's staging directory.
@@ -84,4 +110,15 @@ androidComponents.onVariants { variant ->
 
 dependencies {
     implementation files(bridgeJar)
+    // Paired with the external-document-picker Rust feature. No app-owned
+    // classes/rules: only the verified components artifact contains SAF glue.
+    if (safJar != null) {
+        def jar = safJar
+        if (!jar.isFile() || jar.length() != 9023 ||
+            java.security.MessageDigest.getInstance('SHA-256').digest(jar.bytes).encodeHex().toString() !=
+                '05dcd944222c2bf8d8ee51df71033ede5e1ae40cf1b543c3471eb5701869bddc') {
+            throw new GradleException("Expected verified components SAF artifact at ${jar}")
+        }
+        implementation files(jar)
+    }
 }

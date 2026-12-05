@@ -2,6 +2,8 @@
 pub mod appearance;
 pub mod document;
 pub mod drafts;
+#[cfg(all(target_os = "android", feature = "external-document-picker"))]
+mod external_picker;
 pub mod formats;
 pub mod interop;
 pub mod library;
@@ -25,7 +27,9 @@ const BACK_TO_HOME: ActionId = ActionId(0xff00_0001);
 enum Route {
     Unmounted,
     Home(Scene),
-    OfficeGuide(reading_scene::Reader),
+    Reader(reading_scene::Reader),
+    #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+    External(external_picker::Flow),
     NeedsHost(HomeEffect),
 }
 
@@ -65,7 +69,12 @@ impl Shell {
         self.route = Route::Home(self.home.scene(size.width, size.height, window_scale(size), &[]));
     }
 
+    #[cfg(any(test, not(all(target_os = "android", feature = "external-document-picker"))))]
     fn update(&mut self, event: AppEvent) -> AppChanges {
+        self.reduce(event, || None)
+    }
+
+    fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce() -> Option<Route>) -> AppChanges {
         match event {
             AppEvent::Opened(size) | AppEvent::Resized(size) => {
                 self.metrics = size;
@@ -76,20 +85,25 @@ impl Shell {
             AppEvent::Action(action) => match &mut self.route {
                 Route::Home(scene) => match self.home.activate(scene, action) {
                     Some(HomeEffect::OpenOfficeGuideExample) => {
-                        self.route = Route::OfficeGuide(reading_scene::Reader::open_example());
+                        self.route = Route::Reader(reading_scene::Reader::open_example());
                     }
                     Some(HomeEffect::Refresh(request)) => {
                         self.home.finish_refresh(request, unavailable_library());
                         self.show_home();
                     }
+                    Some(HomeEffect::OpenPicker) => {
+                        self.route = open_picker().unwrap_or(Route::NeedsHost(HomeEffect::OpenPicker));
+                    }
                     Some(effect) => self.route = Route::NeedsHost(effect),
                     None if self.home.owns(scene) => return AppChanges::NONE,
                     None => self.show_home(),
                 },
-                Route::OfficeGuide(_) | Route::NeedsHost(_) if action == BACK_TO_HOME => {
+                Route::Reader(_) | Route::NeedsHost(_) if action == BACK_TO_HOME => {
                     self.show_home();
                 }
-                Route::OfficeGuide(reader) => {
+                #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+                Route::External(_) if action == BACK_TO_HOME => self.show_home(),
+                Route::Reader(reader) => {
                     if !reader.activate(action) {
                         return AppChanges::NONE;
                     }
@@ -105,32 +119,46 @@ impl Shell {
         AppChanges::ALL
     }
 
+    #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+    fn ready(&mut self) -> AppChanges {
+        use external_picker::Progress;
+        let Route::External(flow) = &mut self.route else { return AppChanges::NONE };
+        match flow.ready() {
+            Progress::None => AppChanges::NONE,
+            Progress::Changed => AppChanges::ALL,
+            Progress::Open(reader) => {
+                self.route = Route::Reader(reader);
+                AppChanges::ALL
+            }
+        }
+    }
+
     fn with_node<R>(&self, submit: impl FnOnce(&Node<'_>) -> R) -> Option<R> {
         let bounds = self.metrics.bounds();
         let scale = window_scale(self.metrics);
-        Some(match &self.route {
+        let message = match &self.route {
             Route::Unmounted => return None,
-            Route::Home(scene) => scene.with_node(submit),
-            Route::OfficeGuide(reader) => {
-                reader.with_node(bounds.right, bounds.bottom, scale, BACK_TO_HOME, submit)
+            Route::Home(scene) => return Some(scene.with_node(submit)),
+            Route::Reader(reader) => {
+                return Some(reader.with_node(bounds.right, bounds.bottom, scale, BACK_TO_HOME, submit));
             }
-            Route::NeedsHost(effect) => {
-                let message = match effect {
-                    HomeEffect::EditSearch { .. } => "Text entry requires a connected editor.",
-                    HomeEffect::OpenPicker | HomeEffect::RequestAccess => {
-                        "Opening files requires a connected document provider."
-                    }
-                    _ => "This action is unavailable in this reader.",
-                };
-                let split = (bounds.bottom / 2).min((80.0 * scale) as i32);
-                let controls = [
-                    ui!(text(IRect::new(0, 0, bounds.right, split), None, message)),
-                    ui!(button(IRect::new(0, split, bounds.right, 2 * split), None,
-                        "Back to Home", BACK_TO_HOME, true)),
-                ];
-                submit(&ui!(frame(bounds, None, &controls)))
-            }
-        })
+            #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+            Route::External(flow) => flow.message(),
+            Route::NeedsHost(effect) => match effect {
+                HomeEffect::EditSearch { .. } => "Text entry requires a connected editor.",
+                HomeEffect::OpenPicker | HomeEffect::RequestAccess => {
+                    "Opening files requires a connected document provider."
+                }
+                _ => "This action is unavailable in this reader.",
+            },
+        };
+        let split = (bounds.bottom / 2).min((80.0 * scale) as i32);
+        let controls = [
+            ui!(text(IRect::new(0, 0, bounds.right, split), None, message)),
+            ui!(button(IRect::new(0, split, bounds.right, 2 * split), None,
+                "Back to Home", BACK_TO_HOME, true)),
+        ];
+        Some(submit(&ui!(frame(bounds, None, &controls))))
     }
 
     fn view<H: AppHost>(&self, frame: Frame<'_, H>) -> Result<(), H::Error> {
@@ -138,7 +166,33 @@ impl Shell {
     }
 }
 
-#[cfg(target_os = "android")]
+// Exported data, not a JNI entry. Keeps a small packaging marker in the
+// stripped cdylib so Gradle cannot silently pair it with a missing SAF jar.
+#[cfg(all(target_os = "android", feature = "external-document-picker"))]
+#[used]
+#[unsafe(no_mangle)]
+pub static ALLDOC_SAF_PACKAGING: [u8; b"\0alldoc.require.saf-document.v1\0".len()] =
+    *b"\0alldoc.require.saf-document.v1\0";
+
+#[cfg(all(target_os = "android", feature = "external-document-picker"))]
+fn start() -> Result<(), native_ui::android::LaunchError> {
+    use native_ui::android::ActivityActivation;
+    native_ui::android::run_with_service(
+        Shell::default(),
+        None,
+        smallthingz_native_ui::saf::DocumentPicker::bind,
+        |shell, event, activation| shell.reduce(event, || match activation {
+            Some(ActivityActivation::Service(Ok((picker, wake)))) => {
+                Some(Route::External(external_picker::Flow::start(picker, wake)))
+            }
+            _ => None,
+        }),
+        Shell::ready,
+        Shell::view,
+    )
+}
+
+#[cfg(all(target_os = "android", not(feature = "external-document-picker")))]
 fn start() -> Result<(), native_ui::android::LaunchError> {
     native_ui::run(Shell::default(), Shell::update, Shell::view)
 }
@@ -215,6 +269,42 @@ mod tests {
         assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::OpenPicker)));
         click(&mut shell, "Back to Home");
         assert!(shell.with_node(|root| button(root, "Library (selected)")).flatten().is_some());
+    }
+
+    #[test]
+    fn only_a_current_home_picker_action_consumes_the_launcher() {
+        let mut shell = Shell::default();
+        let unexpected = || panic!("unexpected picker launch");
+        shell.reduce(AppEvent::Opened(WindowMetrics::new(360, 640)), unexpected);
+        click(&mut shell, "Library");
+        let picker = |shell: &Shell| shell.with_node(|n| button(n, "Open a document")).flatten().unwrap();
+        let stale = picker(&shell);
+        shell.reduce(AppEvent::Resized(WindowMetrics::new(640, 360)), unexpected);
+        let current = picker(&shell);
+        assert_ne!(current, stale);
+        assert!(shell.reduce(AppEvent::Action(stale), unexpected).is_empty());
+
+        let mut launches = 0;
+        shell.reduce(AppEvent::Action(current), || { launches += 1; None });
+        assert_eq!(launches, 1);
+        assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::OpenPicker)));
+        assert!(shell.reduce(AppEvent::Action(current), unexpected).is_empty());
+        shell.reduce(AppEvent::Action(BACK_TO_HOME), unexpected);
+        assert!(shell.with_node(|n| button(n, "Library (selected)")).flatten().is_some());
+        shell.reduce(AppEvent::Closed, unexpected);
+    }
+
+    #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+    #[test]
+    fn service_ready_ignores_routes_without_a_pending_owner() {
+        let mut shell = Shell::default();
+        assert!(shell.ready().is_empty());
+        shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
+        assert!(shell.ready().is_empty());
+        click(&mut shell, "Open Office guide example");
+        assert!(shell.ready().is_empty());
+        shell.update(AppEvent::Closed);
+        assert!(shell.ready().is_empty());
     }
 
     #[test]

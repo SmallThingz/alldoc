@@ -819,7 +819,7 @@ impl Home {
         self.revision != before
     }
 
-    fn owns(&self, scene: &Scene) -> bool {
+    pub(crate) fn owns(&self, scene: &Scene) -> bool {
         scene.revision == self.revision && scene.first_action.0 == self.last_scene.get()
     }
 

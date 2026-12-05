@@ -1,9 +1,10 @@
 //! Portable loading for the existing bounded Rust semantic preview formats.
 //!
 //! Run I/O and parsing on a worker. Android/provider URI handling belongs to the
-//! platform adapter; pass its admitted document bytes to [`load`].
+//! platform adapter; pass the open stream (not the URI) to [`read_external`].
 
-use alldoc_documents::{cancelled, limit, INPUT};
+use crate::formats::{self, Admission, Container, Format, Use};
+use alldoc_documents::{cancelled, limit, unsupported, INPUT};
 use std::{
     fmt,
     fs::{self, File, Metadata},
@@ -40,6 +41,34 @@ impl std::error::Error for OpenError {
             Self::Parse(error) => Some(error),
         }
     }
+}
+
+/// Worker entry for an unnamed provider stream, including a pipe with no length
+/// or seek support. Cancellation is cooperative between reads and in the parser;
+/// it cannot preempt a stalled provider syscall. The shell bounds its workers.
+pub(crate) fn read_external(
+    input: impl Read,
+    cancel: &mut dyn FnMut() -> bool,
+) -> std::result::Result<Document, OpenError> {
+    let bytes = read_bounded(input, 0, cancel)?;
+    check_cancelled(cancel)?;
+    let admission = formats::admit("", None, formats::probe_prefix(&bytes, false), Use::ExplicitOpen);
+    let not_readable = || OpenError::Parse(unsupported("No supported text preview for this document"));
+    let container = match admission {
+        Admission::Read(Format::Rtf) => None,
+        // The typed loader inspects the complete ZIP directory / compound streams.
+        // A signature allows validation, not a successful open.
+        Admission::InspectZip => Some(Container::Zip),
+        Admission::Validate { container: Container::Compound, hint: None } => Some(Container::Compound),
+        _ => return Err(not_readable()),
+    };
+    let doc = load(&bytes, "", cancel).map_err(OpenError::Parse)?;
+    let readable = match container {
+        None => doc.format == "RTF",
+        Some(c) => matches!(c.decoded(&doc.format),
+            Some(Format::Doc | Format::Docx | Format::Odt | Format::Epub)),
+    };
+    if readable { Ok(doc) } else { Err(not_readable()) }
 }
 
 /// Load a regular file from an app-controlled local path. Do not pass provider
@@ -159,6 +188,53 @@ mod tests {
             assert_eq!(load(bytes, "example.docx", &mut || false).unwrap_err().code, code);
         }
         assert_eq!(load(GUIDE, "guide.rtf", &mut || true).unwrap_err().code, "CANCELLED");
+    }
+
+    #[test]
+    fn external_pipe_needs_neither_a_name_nor_a_seek() {
+        use std::io::Write;
+        let (input, mut output) = io::pipe().unwrap();
+        let writer = std::thread::spawn(move || output.write_all(GUIDE).unwrap());
+        let doc = read_external(input, &mut || false).unwrap();
+        writer.join().unwrap();
+        assert_eq!(doc.format, "RTF");
+        assert_eq!(doc.sections[0].blocks[0].text, "AllDoc field guide");
+    }
+
+    #[test]
+    fn unnamed_containers_must_decode_to_a_supported_text_family() {
+        macro_rules! office {
+            ($ext:literal) => {
+                include_bytes!(concat!("../../../app/src/main/assets/examples/office/office-guide.", $ext)).as_slice()
+            };
+        }
+        for (bytes, format) in [(office!("docx"), "DOCX"), (office!("doc"), "DOC"),
+                                (office!("odt"), "ODT"), (office!("epub"), "EPUB")] {
+            let doc = read_external(bytes, &mut || false).unwrap();
+            assert_eq!(doc.format, format);
+            assert!(doc.sections.iter().flat_map(|s| &s.blocks).any(|b| b.text.contains("AllDoc field guide")));
+        }
+        for bytes in [office!("pdf"), office!("xlsx"), office!("pptx"), office!("ods"),
+                      office!("pages"), office!("fodt"), b"# Unnamed text".as_slice()] {
+            assert!(matches!(read_external(bytes, &mut || false),
+                Err(OpenError::Parse(Error { code: "UNSUPPORTED", .. }))));
+        }
+        // Keep the actual ZIP signature and local parts, lose the end record.
+        let docx = office!("docx");
+        assert!(matches!(read_external(&docx[..docx.len() - 22], &mut || false),
+            Err(OpenError::Parse(Error { code: "MALFORMED", .. }))));
+    }
+
+    #[test]
+    fn cancelled_and_oversized_external_streams_do_not_reach_decode() {
+        let mut bytes = GUIDE;
+        assert!(matches!(read_external(&mut bytes, &mut || true),
+            Err(OpenError::Parse(Error { code: "CANCELLED", .. }))));
+        assert_eq!(bytes.len(), GUIDE.len());
+        let mut extra = io::repeat(b' ').take(INPUT as u64 + 2);
+        assert!(matches!(read_external(&mut extra, &mut || false),
+            Err(OpenError::Parse(Error { code: "LIMIT", .. }))));
+        assert_eq!(extra.limit(), 1);
     }
 
     #[test]

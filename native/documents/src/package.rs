@@ -178,6 +178,8 @@ impl<'a> Package<'a> {
                 out.extend_from_slice(compressed);
             }
             8 => {
+                #[cfg(test)]
+                { cx.deflate_starts += 1; }
                 let mut decoder = flate2::read::DeflateDecoder::new(compressed);
                 let mut chunk = [0u8; 16384];
                 loop {

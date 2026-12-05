@@ -751,17 +751,36 @@ pub fn parse(package: &mut Package, cx: &mut Context, picker: bool) -> Result<Do
     // If a JPEG precedes a PNG, read the bounded PNG candidates first so JPEG
     // expansion cannot exhaust package capacity that the PNG reader could use.
     // Admission below still follows the original chapter and paragraph order.
-    let mut prepared_pngs = if pictures.pending.iter()
-        .skip_while(|item| item.picture.kind != ReflowImageKind::Jpeg)
-        .any(|item| item.picture.kind == ReflowImageKind::Png) {
+    let first_jpeg = pictures.pending.iter().position(|item| item.picture.kind == ReflowImageKind::Jpeg);
+    let mut prepared_pngs = if first_jpeg.is_some_and(|i| pictures.pending[i + 1..].iter()
+        .any(|item| item.picture.kind == ReflowImageKind::Png)) {
         pictures.pending.iter().filter(|item| item.picture.kind == ReflowImageKind::Png)
             .map(|item| read_picture(package, &item.picture.member, cx))
             .collect::<Result<VecDeque<_>>>()?
     } else { VecDeque::new() };
+    // Only this append-only PNG pass can prove the IDs won't be renumbered.
+    // A name enters the small table only after bounded ZIP read/CRC and
+    // successful resource admission from this immutable package.
+    let reuse_png = picker && first_jpeg.is_none();
+    let mut admitted: [Option<(String, usize)>; MAX_REFLOW_PICTURES] = Default::default();
+    let mut admitted_len = 0;
     let mut has_picture = false;
     let mut considered_jpeg = false;
     for AnchoredPicture { section, before_block, picture } in pictures.pending {
         cx.check()?;
+        let prior = admitted[..admitted_len].iter().flatten()
+            .find_map(|(member, id)| (member == &picture.member).then_some(*id));
+        if let Some(resource) = prior {
+            if doc.can_place_reflow_picture(section, before_block, picture.display_width)
+                && doc.reflow_fits(0, 0, false) {
+                if let Some(image) = doc.reflow_images.get(resource).filter(|image| image.kind == ReflowImageKind::Png) {
+                    if cx.charge_verified_package_bytes(image.encoded.len())? {
+                        doc.push_reflow_placement(section, before_block, picture.display_width, resource, picture.alt);
+                        continue;
+                    }
+                }
+            }
+        }
         let encoded = if picture.kind == ReflowImageKind::Png && !prepared_pngs.is_empty() {
             prepared_pngs.pop_front().unwrap()
         } else if doc.can_add_reflow_image() {
@@ -769,6 +788,11 @@ pub fn parse(package: &mut Package, cx: &mut Context, picker: bool) -> Result<Do
         } else { None };
         let shown = encoded.is_some_and(|bytes|
             doc.add_reflow_image_with_alt(section, before_block, picture.display_width, picture.kind, bytes, picture.alt));
+        if reuse_png && shown && prior.is_none() {
+            let resource = doc.reflow_pictures.last().unwrap().resource;
+            admitted[admitted_len] = Some((picture.member, resource));
+            admitted_len += 1;
+        }
         has_picture |= shown;
         pictures.omitted |= !shown;
         considered_jpeg |= picture.kind == ReflowImageKind::Jpeg;
@@ -862,15 +886,19 @@ mod tests {
         parse(&mut Package::open(&local, cx)?, cx, false)
     }
 
-    fn epub_bytes(first: &[u8], second: &[u8], image_manifest: &str, images: &[(&str, &[u8])]) -> Vec<u8> {
-        let opf = format!("<package xmlns='http://www.idpf.org/2007/opf'><manifest>\
+    fn test_opf(image_manifest: &str) -> String {
+        format!("<package xmlns='http://www.idpf.org/2007/opf'><manifest>\
             <item id='first' href='chapters/first.xhtml' media-type='application/xhtml+xml'/>\
             <item id='second' href='second.xhtml' media-type='application/xhtml+xml'/>\
-            {image_manifest}</manifest><spine><itemref idref='first'/><itemref idref='second'/></spine></package>");
-        epub_bytes_with_opf(first, second, opf.as_bytes(), images)
+            {image_manifest}</manifest><spine><itemref idref='first'/><itemref idref='second'/></spine></package>")
     }
 
-    fn epub_bytes_with_opf(first: &[u8], second: &[u8], opf: &[u8], images: &[(&str, &[u8])]) -> Vec<u8> {
+    fn epub_bytes(first: &[u8], second: &[u8], image_manifest: &str, images: &[(&str, &[u8])]) -> Vec<u8> {
+        epub_bytes_with_opf(first, second, test_opf(image_manifest).as_bytes(), images, false)
+    }
+
+    fn epub_bytes_with_opf(first: &[u8], second: &[u8], opf: &[u8], images: &[(&str, &[u8])],
+        deflate_png: bool) -> Vec<u8> {
         let required: [(&str, &[u8]); 5] = [
             ("mimetype", b"application/epub+zip"),
             ("META-INF/container.xml", b"<container><rootfile full-path='OPS/book.opf' media-type='application/oebps-package+xml'/></container>"),
@@ -882,18 +910,27 @@ mod tests {
         let mut local = Vec::new();
         let mut directory = Vec::new();
         for (name, body) in required.into_iter().chain(images.iter().copied()) {
+            let compressed;
+            let (method, payload) = if deflate_png && name.ends_with(".png") {
+                use std::io::Write;
+                let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+                encoder.write_all(body).unwrap();
+                compressed = encoder.finish().unwrap();
+                (8u16, compressed.as_slice())
+            } else { (0, body) };
             let size = (body.len() as u32).to_le_bytes();
             let name_len = (name.len() as u16).to_le_bytes();
             let offset = (local.len() as u32).to_le_bytes();
             let mut header = [0; 30];
             header[..4].copy_from_slice(b"PK\x03\x04");
+            header[8..10].copy_from_slice(&method.to_le_bytes());
             header[14..18].copy_from_slice(&crc32fast::hash(body).to_le_bytes());
-            header[18..22].copy_from_slice(&size);
+            header[18..22].copy_from_slice(&(payload.len() as u32).to_le_bytes());
             header[22..26].copy_from_slice(&size);
             header[26..28].copy_from_slice(&name_len);
             local.extend_from_slice(&header);
             local.extend_from_slice(name.as_bytes());
-            local.extend_from_slice(body);
+            local.extend_from_slice(payload);
             let mut entry = [0; 46];
             entry[..4].copy_from_slice(b"PK\x01\x02");
             entry[6..32].copy_from_slice(&header[4..30]);
@@ -1238,29 +1275,94 @@ mod tests {
         let source = format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"
             xmlns:other="urn:other"><body><p>Before.</p>
             <p><img src="../media/fixture.png" alt="Deck &amp; rail"/></p>
-            <figure><img src="../media/fixture.png" alt="Cabin"/></figure>
+            <figure><img src="../media/./%66ixture.png" width="96" alt="Cabin"/></figure>
             <p><img src="../media/fixture.png" other:alt="Not the authored attribute"/></p>
             <p><img src="../media/fixture.png" alt=""/></p>
             <p><img src="../media/fixture.png" alt="{oversized}"/></p>
             <p>After.</p><p><img src="../media/fixture.png" alt="Stern"/></p>
             </body></html>"#);
-        let bytes = epub_bytes(source.as_bytes(), SECOND_CHAPTER, PNG_ITEM,
-            &[("OPS/media/fixture.png", PNG)]);
-        let picker = crate::preview_for_picker(&bytes, &mut || false).unwrap();
+        let images = [("OPS/media/fixture.png", PNG)];
+        let bytes = epub_bytes_with_opf(source.as_bytes(), SECOND_CHAPTER,
+            test_opf(PNG_ITEM).as_bytes(), &images, true);
+        let run = |bytes: &[u8], picker, initial_charge| {
+            let mut cancel = || false;
+            let mut cx = Context::new(&mut cancel);
+            cx.inflated = initial_charge;
+            let mut package = Package::open(bytes, &mut cx).unwrap();
+            let doc = parse(&mut package, &mut cx, picker).unwrap();
+            (doc, cx.deflate_starts, cx.inflated)
+        };
+        let (legacy, old_deflates, old_charge) = run(&bytes, false, 0);
+        let (picker, new_deflates, new_charge) = run(&bytes, true, 0);
+        assert_eq!((old_deflates, new_deflates), (6, 1));
+        assert_eq!(old_charge, new_charge);
         let placements: Vec<_> = picker.reflow_pictures().map(|p| {
             assert_eq!(p.encoded, PNG);
-            (p.section, p.before_block, p.resource, p.alt)
+            (p.section, p.before_block, p.resource, p.display_width, p.alt)
         }).collect();
         assert_eq!(placements, [
-            (0, 1, 0, Some("Deck & rail")), (0, 1, 0, Some("Cabin")),
-            (0, 1, 0, None), (0, 1, 0, Some("")), (0, 1, 0, None),
-            (0, 2, 0, Some("Stern")),
+            (0, 1, 0, 0, Some("Deck & rail")), (0, 1, 0, 96, Some("Cabin")),
+            (0, 1, 0, 0, None), (0, 1, 0, 0, Some("")), (0, 1, 0, 0, None),
+            (0, 2, 0, 0, Some("Stern")),
         ]);
         assert!(picker.sections[0].blocks.iter().map(|b| b.text.as_str()).eq(["Before.", "After."]));
-        let legacy = crate::preview(&bytes, "", &mut || false).unwrap();
         assert!(legacy.reflow_pictures().all(|p| p.alt.is_none()));
         // The label is only on the retained Rust placement, not on the ZFD wire.
         assert_eq!(crate::encode(Ok(picker)), crate::encode(Ok(legacy)));
+
+        // Keep the original IDAT; a legal ancillary tEXt chunk makes this
+        // PNG expand across at least three ZIP reads without adding a fixture.
+        const CHUNK: usize = 16 * 1024;
+        const KEYWORD: &[u8] = b"Comment\0";
+        const COMMENT_LEN: usize = 40 * 1024;
+        let iend = PNG.len() - 12;
+        let mut large = Vec::with_capacity(PNG.len() + 12 + KEYWORD.len() + COMMENT_LEN);
+        large.extend_from_slice(&PNG[..iend]);
+        large.extend_from_slice(&((KEYWORD.len() + COMMENT_LEN) as u32).to_be_bytes());
+        let crc_start = large.len();
+        large.extend_from_slice(b"tEXt");
+        large.extend_from_slice(KEYWORD);
+        large.resize(large.len() + COMMENT_LEN, b'x');
+        let crc = crc32fast::hash(&large[crc_start..]);
+        large.extend_from_slice(&crc.to_be_bytes());
+        large.extend_from_slice(&PNG[iend..]);
+        assert!(large.len() > 2 * CHUNK && large.len() <= MAX_REFLOW_IMAGE_BYTES);
+        let two_repeats = br#"<html><body><p>Before.</p>
+            <p><img src="../media/fixture.png" alt="First"/></p>
+            <figure><img src="../media/./%66ixture.png" alt="Second"/></figure>
+            <p>After.</p></body></html>"#;
+        let big_book = epub_bytes_with_opf(two_repeats, SECOND_CHAPTER,
+            test_opf(PNG_ITEM).as_bytes(), &[("OPS/media/fixture.png", &large)], true);
+
+        // Leave one full PNG plus one read chunk. A bulk-charge regression
+        // would debit the entire second member instead of only the chunks
+        // reached before the limit. Compare to the actual old path's ledger.
+        let (_, full_starts, full_charge) = run(&big_book, false, 0);
+        assert_eq!(full_starts, 2);
+        let cap = crate::MAX_PACKAGE_EXPANSION;
+        let initial_charge = cap - full_charge + large.len() - CHUNK;
+        let (old_at_cap, old_starts_at_cap, old_at_cap_charge) = run(&big_book, false, initial_charge);
+        let (picker_at_cap, new_starts_at_cap, new_at_cap_charge) = run(&big_book, true, initial_charge);
+        assert_eq!((old_starts_at_cap, new_starts_at_cap), (2, 2));
+        assert!(old_at_cap_charge > cap && old_at_cap_charge < cap + large.len() - CHUNK);
+        assert_eq!(old_at_cap_charge, new_at_cap_charge);
+        for doc in [&old_at_cap, &picker_at_cap] {
+            let mut pictures = doc.reflow_pictures();
+            assert_eq!(pictures.next().unwrap().encoded, large.as_slice());
+            assert!(pictures.next().is_none());
+            assert!(doc.warnings.iter().any(|w| w == PICTURE_WARNING));
+        }
+        assert_eq!(crate::encode(Ok(old_at_cap)), crate::encode(Ok(picker_at_cap)));
+
+        // A JPEG before PNGs still uses the original prefetch/admission path.
+        let opf = test_opf(&format!("{PNG_ITEM}{JPEG_ITEM}"));
+        let mixed = source.replacen("<body>", r#"<body><p><img src="../media/reflow-checker.jpg"/></p>"#, 1);
+        let bytes = epub_bytes_with_opf(mixed.as_bytes(), SECOND_CHAPTER, opf.as_bytes(),
+            &[images[0], ("OPS/media/reflow-checker.jpg", JPEG)], true);
+        let (mixed, deflates, _) = run(&bytes, true, 0);
+        assert_eq!(deflates, 6);
+        assert!(mixed.has_reflow_jpeg());
+        assert_eq!(mixed.reflow_pictures().len(), 7);
     }
 
     #[test]
@@ -1420,7 +1522,7 @@ mod tests {
         const OPF: &str = "xmlns='http://www.idpf.org/2007/opf'";
         let images = [("OPS/media/fixture.png", PNG), ("OPS/media/large.png", PNG)];
         let count_opf = |opf: &[u8]| {
-            let bytes = epub_bytes_with_opf(CHAPTER, SECOND_CHAPTER, opf, &images);
+            let bytes = epub_bytes_with_opf(CHAPTER, SECOND_CHAPTER, opf, &images, false);
             let doc = crate::preview_for_picker(&bytes, &mut || false).unwrap();
             assert_eq!(doc.sections[0].blocks[0].text, "Text survives.");
             let mut pictures = doc.reflow_pictures();

@@ -71,10 +71,14 @@ pub fn cancelled() -> Error {
     }
 }
 
+const MAX_PACKAGE_EXPANSION: usize = 32 * 1024 * 1024;
+
 pub struct Context<'a> {
     cancel: &'a mut dyn FnMut() -> bool,
     events: usize,
     inflated: usize,
+    #[cfg(test)]
+    deflate_starts: usize,
 }
 impl<'a> Context<'a> {
     pub fn new(cancel: &'a mut dyn FnMut() -> bool) -> Self {
@@ -82,6 +86,8 @@ impl<'a> Context<'a> {
             cancel,
             events: 0,
             inflated: 0,
+            #[cfg(test)]
+            deflate_starts: 0,
         }
     }
     pub fn check(&mut self) -> Result<()> {
@@ -102,10 +108,22 @@ impl<'a> Context<'a> {
     }
     pub fn inflate(&mut self, size: usize) -> Result<()> {
         self.inflated += size;
-        if self.inflated > 32 * 1024 * 1024 {
+        if self.inflated > MAX_PACKAGE_EXPANSION {
             return Err(limit("Document expanded data limit exceeded"));
         }
         self.check()
+    }
+
+    // Preserve the logical charge for each occurrence. At the cap, let the
+    // caller use the normal read so chunk charges and error/cancel order agree.
+    fn charge_verified_package_bytes(&mut self, size: usize) -> Result<bool> {
+        if self.inflated.checked_add(size).is_none_or(|total| total > MAX_PACKAGE_EXPANSION) {
+            return Ok(false);
+        }
+        self.check()?;
+        self.inflate(size)?;
+        self.check()?;
+        Ok(true)
     }
 }
 
@@ -324,12 +342,16 @@ impl Document {
         self.add_reflow_image_with_alt(section, before_block, display_width, kind, encoded, None)
     }
 
+    fn can_place_reflow_picture(&self, section: usize, before_block: usize, display_width: u32) -> bool {
+        display_width <= 4096 && self.can_add_reflow_image()
+            && self.sections.get(section).is_some_and(|s| before_block <= s.blocks.len())
+            && self.reflow_pictures.last().is_none_or(|p| (section, before_block) >= (p.section, p.before_block))
+    }
+
     pub(crate) fn add_reflow_image_with_alt(&mut self, section: usize, before_block: usize,
         display_width: u32, kind: ReflowImageKind, encoded: Vec<u8>, alt: Option<Box<str>>) -> bool {
-        if !matches!(self.format.as_str(), "EPUB" | "RTF") || !self.can_add_reflow_image()
-            || self.sections.get(section).is_none_or(|s| before_block > s.blocks.len())
-            || self.reflow_pictures.last().is_some_and(|p| (section, before_block) < (p.section, p.before_block))
-            || display_width > 4096 || encoded.len() > MAX_REFLOW_IMAGE_BYTES { return false; }
+        if !matches!(self.format.as_str(), "EPUB" | "RTF") || encoded.len() > MAX_REFLOW_IMAGE_BYTES
+            || !self.can_place_reflow_picture(section, before_block, display_width) { return false; }
         let existing = self.reflow_images.iter().find(|image| image.kind == kind && image.encoded == encoded);
         let (width, height, new_bytes, new_pixels) = if let Some(image) = existing {
             (image.width, image.height, 0, 0)
@@ -360,9 +382,14 @@ impl Document {
                 *warning = (if kind == ReflowImageKind::Jpeg { MIXED_REFLOW_WARNING } else { REFLOW_WARNING }).into();
             }
         }
+        self.push_reflow_placement(section, before_block, display_width, resource, alt);
+        true
+    }
+
+    fn push_reflow_placement(&mut self, section: usize, before_block: usize,
+        display_width: u32, resource: usize, alt: Option<Box<str>>) {
         let alt = alt.filter(|value| value.len() <= MAX_REFLOW_ALT_BYTES);
         self.reflow_pictures.push(ReflowPicturePlacement { section, before_block, display_width, resource, alt });
-        true
     }
 
     pub fn warn(&mut self, text: &str) {

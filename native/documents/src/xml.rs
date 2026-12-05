@@ -196,7 +196,7 @@ impl<'a> Xml<'a> {
                 }
                 Event::Text(e) => {
                     if self.xml_root_space && self.stack.is_empty()
-                        && !e.as_ref().iter().all(|b| matches!(*b, b' ' | b'\t' | b'\r' | b'\n'))
+                        && !e.as_ref().bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
                     {
                         return Err(bad("Text outside XML root"));
                     }

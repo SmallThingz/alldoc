@@ -578,11 +578,16 @@ class NativePageAnchorGestureTest {
         coastAcrossPendingAspectBind(horizontal = true, detach = false)
     }
 
+    @Test fun fitWidthCoastDefersItsFinalStepAcrossAVisibleAspectBind() {
+        coastAcrossPendingAspectBind(horizontal = false, detach = false, fitWidthVisibleAspect = true)
+    }
+
     @Test fun detachingRetiresACoastWaitingForItsRow() {
         coastAcrossPendingAspectBind(horizontal = false, detach = true)
     }
 
-    private fun coastAcrossPendingAspectBind(horizontal: Boolean, detach: Boolean) {
+    private fun coastAcrossPendingAspectBind(horizontal: Boolean, detach: Boolean,
+        fitWidthVisibleAspect: Boolean = false) {
         val bitmap = Bitmap.createBitmap(24, if (horizontal) 24 else 768, Bitmap.Config.ARGB_8888)
         try {
             val pagesClass = NativeReaderPages::class.java
@@ -599,6 +604,9 @@ class NativePageAnchorGestureTest {
                 var settlements = 0
                 fun row() = requireNotNull(pages.findViewHolderForAdapterPosition(0)).itemView
                 fun origin(row: View) = if (horizontal) row.left else row.top
+                var releaseTop = 0
+                var sourceYFraction = 0f
+                val aspectUpdate = if (fitWidthVisibleAspect) 0 to 40f else 1 to 2f
                 val stepX = if (horizontal) -48 else 0
                 val stepY = if (horizontal) 0 else -48
 
@@ -615,7 +623,8 @@ class NativePageAnchorGestureTest {
                     pages.layoutDirection = View.LAYOUT_DIRECTION_LTR
                     host = FrameLayout(activity).apply { addView(pages, FrameLayout.LayoutParams(240, 320)) }
                     activity.setContentView(host)
-                    initial = NativeReaderPagesState(1, 2, 0, 0f, ViewportState(zoom = if (horizontal) 1f else 2f), 0,
+                    val zoom = if (horizontal || fitWidthVisibleAspect) 1f else 2f
+                    initial = NativeReaderPagesState(1, 2, 0, 0f, ViewportState(zoom = zoom), 0,
                         mapOf(0 to ReaderPageImage(bitmap)), mapOf(0 to if (horizontal) 1f else 32f),
                         emptyMap(), emptyMap(), emptySet(), null, horizontal, true, false, false,
                         Color.WHITE, 0, 0, ReaderSelectionToolbarInsets())
@@ -645,7 +654,16 @@ class NativePageAnchorGestureTest {
                         scroller.startScroll(0, 0, stepX, stepY, 0)
                         val oldRow = row()
                         val before = origin(oldRow)
-                        pages.bind(initial.copy(aspects = initial.aspects + (1 to 2f)))
+                        if (fitWidthVisibleAspect) {
+                            val focusY = pages.height / 2f
+                            assertTrue("Page 0 must contain the viewport center at release",
+                                oldRow.top < focusY && focusY < oldRow.bottom)
+                            val geometry = requireNotNull(pages.pageGeometry(0))
+                            releaseTop = oldRow.top
+                            sourceYFraction = geometry.sourceAt(pages.width / 2f - oldRow.left,
+                                focusY - releaseTop).y / geometry.fullHeight
+                        }
+                        pages.bind(initial.copy(aspects = initial.aspects + aspectUpdate))
                         assertTrue(pages.hasPendingAdapterUpdates())
                         assertEquals(RecyclerView.NO_POSITION, pages.getChildAdapterPosition(oldRow))
                         coast.run()
@@ -678,6 +696,14 @@ class NativePageAnchorGestureTest {
                         }
                         scenario.onActivity {
                             val before = origin(row())
+                            if (fitWidthVisibleAspect) {
+                                val geometry = requireNotNull(pages.pageGeometry(0))
+                                assertEquals(aspectUpdate.second, geometry.fullHeight, 0f)
+                                assertTrue("The visible aspect bind must reposition page 0", before < releaseTop)
+                                val anchoredY = before + geometry.itemAt(.5f, sourceYFraction * geometry.fullHeight).y
+                                assertEquals("The rebound row must preserve the source point before the coast step",
+                                    pages.height / 2f, anchoredY, 1f)
+                            }
                             coast.run()
                             assertEquals("The valid row must receive the entire deferred step",
                                 before + stepX + stepY, origin(row()))

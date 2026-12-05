@@ -572,7 +572,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             if (!coasting) return
             val value = state
             if (disposed || value == null || !value.active || !callbacks.allowed(value.identity)) { stopCoast(); return }
-            if ((value.horizontal || pose.zoom != 1f) && hasPendingAdapterUpdates()) {
+            if ((value.horizontal || pose.zoom != 1f || pendingSourceAnchor != null) && hasPendingAdapterUpdates()) {
                 val focus = if (value.horizontal) width / 2f else cameraCenterY()
                 val row = gesturePageChild(focus)
                 if (row == null || getChildAdapterPosition(row) == RecyclerView.NO_POSITION) {

@@ -11,6 +11,9 @@ pub mod reading_scene;
 pub mod selection;
 pub mod worksheet;
 
+#[path = "../../render/core/src/reader_limits.rs"]
+mod reader_limits;
+
 use library::{Home, HomeEffect, Load, Refresh, Scene};
 use native_ui::{
     IRect,

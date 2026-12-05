@@ -1,13 +1,15 @@
 //! Reader-side worksheet interaction. The existing Rust WorkbookReader owns import and raster;
 //! this module consumes its info()/sheet() metadata and shares the app's native-ui geometry.
-use alldoc_render::{
-    sheets::{COLUMNS, ROWS},
-    MAX_PAGES, OUTPUT_PIXELS, REGION_MAX_SIDE,
-};
+use crate::reader_limits::{MAX_PAGES, OUTPUT_PIXELS, REGION_MAX_SIDE};
 use native_ui::{IPoint, IRect};
 use serde_json::Value;
 
 pub type SheetId = u16;
+
+// Bounds for admitting WorkbookReader's sheet metadata, not the spreadsheet format's maxima.
+// The ordinary worksheet wire test checks these against the frozen exporter.
+const WIRE_MAX_ROWS: u32 = 16_384;
+const WIRE_MAX_COLUMNS: u32 = 512;
 const MAX_MERGES: usize = 4096;
 const MAX_COPY_CELLS: u64 = 65_536;
 const MAX_EXTENT: f64 = 1e9;
@@ -162,8 +164,8 @@ impl Geometry {
     /// Decode only the validated reader-side projection; do not re-open or re-interpret the workbook.
     pub fn from_sheet_metadata(value: &Value) -> Option<Self> {
         let sheet = read_sheet_id(&value["index"])?;
-        let row_count = natural(&value["rowCount"]).filter(|&n| (1..=ROWS).contains(&n))?;
-        let column_count = natural(&value["columnCount"]).filter(|&n| (1..=COLUMNS).contains(&n))?;
+        let row_count = natural(&value["rowCount"]).filter(|&n| (1..=WIRE_MAX_ROWS).contains(&n))?;
+        let column_count = natural(&value["columnCount"]).filter(|&n| (1..=WIRE_MAX_COLUMNS).contains(&n))?;
         let axis = |key: &str, extent_key: &str, count| {
             let extent = value[extent_key].as_f64().filter(|v| (1.0..=MAX_EXTENT).contains(v))?;
             Axis::read(&value[key], count, extent)
@@ -693,10 +695,10 @@ mod tests {
         assert_eq!(g.rows.visible(0.0, 25.0, 0.0).map(|b| b.index).collect::<Vec<_>>(), [1, 4]);
         assert_eq!(g.rows.visible(0.0, 48.0, 30.0).map(|b| b.index).collect::<Vec<_>>(), [1, 5]);
 
-        let mut edges = vec![0.0; ROWS as usize + 1];
-        edges[ROWS as usize] = 28.0;
+        let mut edges = vec![0.0; WIRE_MAX_ROWS as usize + 1];
+        edges[WIRE_MAX_ROWS as usize] = 28.0;
         let hidden = Axis(edges.into_boxed_slice());
-        assert_eq!(hidden.visible(0.0, 1.0, 0.0).next().unwrap().index, ROWS - 1);
+        assert_eq!(hidden.visible(0.0, 1.0, 0.0).next().unwrap().index, WIRE_MAX_ROWS - 1);
     }
 
     #[test]

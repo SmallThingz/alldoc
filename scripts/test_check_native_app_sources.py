@@ -5,14 +5,17 @@ import runpy
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 GATE = Path(__file__).with_name("check-native-app-sources.py")
 g = runpy.run_path(str(GATE))
 COMP = "79845aa500d2e0a210350aa23eb3fdef0a3d62d3"
 PIN = "237c1b6ffc14ee445ac218d054ab8bc3a925e6c9"
 PREVIOUS = "a8285b8d5f7818c944157254ccd683475ec759e9"
-ENTRY = """mod screen;
+WIRE_DECL = '#[path = "../../render/core/src/reader_limits.rs"] mod reader_limits;'
+ENTRY = WIRE_DECL + """
+mod worksheet;
+mod screen;
 #[cfg(target_os = "android")]
 fn start() -> Result<(), core_ui::android::LaunchError> {
     core_ui::run((), update, screen::view)
@@ -48,6 +51,12 @@ class SourcePolicy(unittest.TestCase):
         self.put("Cargo.toml", MANIFEST)
         self.put("src/lib.rs", ENTRY)
         self.put("src/screen.rs", SCREEN)
+        self.put("src/worksheet.rs", "use crate::reader_limits::{MAX_PAGES, OUTPUT_PIXELS, REGION_MAX_SIDE};")
+        self.leaf = self.root / g["LIMITS"]
+        self.leaf.parent.mkdir(parents=True)
+        self.leaf.write_text((GATE.resolve().parents[1] / g["LIMITS"]).read_text())
+        self.wire_check = Mock()
+        self.enterContext(patch.dict(g["source"].__globals__, check_worksheet_wire=self.wire_check))
         self.pin = PIN
 
         def local_git(root, *args):
@@ -129,6 +138,37 @@ impl Reader {
         self.put("src/lib.rs", root)
         self.put("Cargo.toml", candidate.replace(',"alldoc-reader"', ''))
         with self.assertRaisesRegex(ValueError, "without alldoc-reader"):
+            self.check()
+
+    def test_worksheet_constant_leaf(self):
+        self.assertEqual(self.check(), "candidate")
+        self.wire_check.assert_called_once_with(self.root)
+        modules = g["checked_modules"](self.app / "src/lib.rs", self.leaf)
+        self.assertEqual(set(modules), {self.leaf, *(self.app / "src" / f for f in ("lib.rs", "screen.rs", "worksheet.rs"))})
+
+        for decl in ("mod reader_limits;", WIRE_DECL.replace("core/src", "other/src"),
+                     WIRE_DECL.replace("mod reader_limits", "pub mod reader_limits"),
+                     "fn example() {" + WIRE_DECL + "}", "#[cfg(test)] " + WIRE_DECL):
+            self.put("src/lib.rs", ENTRY.replace(WIRE_DECL, decl))
+            with self.subTest(decl=decl), self.assertRaisesRegex(ValueError, "canonical reader_limits"):
+                self.check()
+        self.put("src/lib.rs", ENTRY)
+        for local in ("src/reader_limits.rs", "src/reader_limits/mod.rs"):
+            self.put(local, self.leaf.read_text())
+            with self.assertRaisesRegex(ValueError, "shadow reader_limits"):
+                self.check()
+            (self.app / local).unlink()
+        frozen = self.leaf.read_text()
+        for change in (frozen.replace("u64", "usize"), frozen + "#[cfg(test)] mod hidden {}",
+                       frozen + "pub const ROWS: u32 = 16_384;"):
+            self.leaf.write_text(change)
+            with self.assertRaisesRegex(ValueError, "four frozen constants"):
+                self.check()
+        self.leaf.unlink()
+        alternate = self.leaf.with_name("alternative.rs")
+        alternate.write_text(frozen)
+        self.leaf.symlink_to(alternate)
+        with self.assertRaisesRegex(ValueError, "redirected canonical"):
             self.check()
 
     def test_declarations(self):

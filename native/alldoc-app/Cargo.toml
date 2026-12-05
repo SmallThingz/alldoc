@@ -14,7 +14,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 alldoc-documents = { package = "alldoc", path = "../documents", default-features = false }
-alldoc_render = { path = "../render/core", default-features = false }
 serde_json = "1"
 quick-xml = { version = "=0.42.0", default-features = false }
 # AllDoc gitlink: SmallThingz/native-ui at 0f6bacfdb84f12787e9ce198b4b80756b6271dd3.

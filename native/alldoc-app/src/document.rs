@@ -298,9 +298,24 @@ mod tests {
             let [sheet] = doc.sections.as_slice() else { panic!("expected one sheet") };
             assert_eq!((sheet.kind, sheet.title.as_str()), ("sheet", "Reading plan"));
             assert_eq!(sheet.source_ordinal(), Some(1));
-            for (row, column, text) in [(0, 0, "AllDoc reading plan"), (1, 1, "15"), (3, 2, "Saved")] {
-                assert!(sheet.blocks.iter().any(|block|
-                    (block.kind, block.row, block.column, block.text.as_str()) == ("cell", row, column, text)));
+            if format == "FODS" {
+                let rows = [
+                    ["AllDoc reading plan", "Minutes", "Status"],
+                    ["Field guide", "15", "Read"],
+                    ["Research notes", "30", "Next"],
+                    ["Short story", "20", "Saved"],
+                ];
+                let expected: Vec<_> = rows.into_iter().enumerate().flat_map(|(r, row)| {
+                    row.into_iter().enumerate().map(move |(c, text)| ("cell", r as i32, c as i32, text))
+                }).collect();
+                let actual: Vec<_> = sheet.blocks.iter()
+                    .map(|b| (b.kind, b.row, b.column, b.text.as_str())).collect();
+                assert_eq!(actual, expected);
+            } else {
+                for (row, column, text) in [(0, 0, "AllDoc reading plan"), (1, 1, "15"), (3, 2, "Saved")] {
+                    assert!(sheet.blocks.iter().any(|block|
+                        (block.kind, block.row, block.column, block.text.as_str()) == ("cell", row, column, text)));
+                }
             }
         }
     }
@@ -410,8 +425,20 @@ mod tests {
             assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::DrawingPages));
             assert!(doc.sections.iter().map(|s| (s.kind, s.title.as_str(), s.source_ordinal()))
                 .eq([("page", "Page 1", Some(1)), ("page", "Page 2", Some(2))]));
-            assert!(doc.sections[0].blocks.iter().any(|b| b.text == "AllDoc field guide"));
-            assert!(doc.sections[1].blocks.iter().any(|b| b.text == "Read without interruption"));
+            if format == "FODG" {
+                assert!(!doc.truncated);
+                let paragraphs = [
+                    ["AllDoc field guide", "Five pages. Two ways to read.", "AllDoc / 1 of 5"],
+                    ["Read without interruption", "Normal view scrolls from top to bottom.", "AllDoc / 2 of 5"],
+                ];
+                for (page, expected) in doc.sections.iter().zip(paragraphs) {
+                    let actual: Vec<_> = page.blocks.iter().map(|b| (b.kind, b.text.as_str())).collect();
+                    assert_eq!(actual, expected.map(|text| ("paragraph", text)), "{}", page.title);
+                }
+            } else {
+                assert!(doc.sections[0].blocks.iter().any(|b| b.text == "AllDoc field guide"));
+                assert!(doc.sections[1].blocks.iter().any(|b| b.text == "Read without interruption"));
+            }
             assert!(doc.sections.iter().flat_map(|s| &s.blocks).all(|b| b.row == -1 && b.column == -1));
             let standard = load(bytes, "", &mut || false).unwrap();
             assert_eq!(standard.format, "ODG");

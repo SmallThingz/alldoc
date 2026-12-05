@@ -43,9 +43,32 @@ impl std::error::Error for OpenError {
     }
 }
 
+/// Scope of the selected document's semantic alternative, not a layout route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ExternalTextKind {
+    Document,
+    /// Stored cell values with zero-based worksheet coordinates, not number formats.
+    Sheet,
+    /// Text grouped by slide in source order; section names are not page geometry.
+    Slides,
+}
+
+/// Classify decoded content, not a filename, MIME type, or package signature.
+/// These are parser families, not verified extensions or OOXML subtypes.
+/// The parser does not distinguish hidden XLSX sheets or hidden PPTX slides here.
+pub(crate) fn external_text_kind(doc: &Document) -> Option<ExternalTextKind> {
+    match doc.format.as_str() {
+        "RTF" | "DOC" | "DOCX" | "ODT" | "EPUB" => Some(ExternalTextKind::Document),
+        "XLSX" | "ODS" => Some(ExternalTextKind::Sheet),
+        "PPTX" | "ODP" => Some(ExternalTextKind::Slides),
+        _ => None,
+    }
+}
+
 /// Worker entry for an unnamed provider stream, including a pipe with no length
 /// or seek support. Cancellation is cooperative between reads and in the parser;
 /// it cannot preempt a stalled provider syscall. The shell bounds its workers.
+/// Returns semantic data only; this does not replace the normal layout renderer.
 pub(crate) fn read_external(
     input: impl Read,
     cancel: &mut dyn FnMut() -> bool,
@@ -63,12 +86,15 @@ pub(crate) fn read_external(
         _ => return Err(not_readable()),
     };
     let doc = load(&bytes, "", cancel).map_err(OpenError::Parse)?;
-    let readable = match container {
+    let matches_container = match container {
         None => doc.format == "RTF",
-        Some(c) => matches!(c.decoded(&doc.format),
-            Some(Format::Doc | Format::Docx | Format::Odt | Format::Epub)),
+        Some(c) => c.decoded(&doc.format).is_some(),
     };
-    if readable { Ok(doc) } else { Err(not_readable()) }
+    if matches_container && external_text_kind(&doc).is_some() {
+        Ok(doc)
+    } else {
+        Err(not_readable())
+    }
 }
 
 /// Load a regular file from an app-controlled local path. Do not pass provider
@@ -145,6 +171,12 @@ mod tests {
 
     const GUIDE: &[u8] = include_bytes!("../../../app/src/main/assets/examples/office/office-guide.rtf");
 
+    macro_rules! office {
+        ($ext:literal) => {
+            include_bytes!(concat!("../../../app/src/main/assets/examples/office/office-guide.", $ext)).as_slice()
+        };
+    }
+
     #[test]
     fn bundled_rtf_returns_original_blocks_and_bold_title() {
         let doc = load(GUIDE, "not-an-rtf.epub", &mut || false).unwrap();
@@ -203,19 +235,16 @@ mod tests {
 
     #[test]
     fn unnamed_containers_must_decode_to_a_supported_text_family() {
-        macro_rules! office {
-            ($ext:literal) => {
-                include_bytes!(concat!("../../../app/src/main/assets/examples/office/office-guide.", $ext)).as_slice()
-            };
-        }
         for (bytes, format) in [(office!("docx"), "DOCX"), (office!("doc"), "DOC"),
                                 (office!("odt"), "ODT"), (office!("epub"), "EPUB")] {
             let doc = read_external(bytes, &mut || false).unwrap();
             assert_eq!(doc.format, format);
+            assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Document));
             assert!(doc.sections.iter().flat_map(|s| &s.blocks).any(|b| b.text.contains("AllDoc field guide")));
         }
-        for bytes in [office!("pdf"), office!("xlsx"), office!("pptx"), office!("ods"),
-                      office!("pages"), office!("fodt"), b"# Unnamed text".as_slice()] {
+        for bytes in [office!("pdf"), office!("xls"), office!("ppt"), office!("odg"),
+                      office!("pages"), office!("fodt"), office!("fods"), office!("fodp"),
+                      b"# Unnamed text".as_slice()] {
             assert!(matches!(read_external(bytes, &mut || false),
                 Err(OpenError::Parse(Error { code: "UNSUPPORTED", .. }))));
         }
@@ -223,6 +252,55 @@ mod tests {
         let docx = office!("docx");
         assert!(matches!(read_external(&docx[..docx.len() - 22], &mut || false),
             Err(OpenError::Parse(Error { code: "MALFORMED", .. }))));
+    }
+
+    #[test]
+    fn external_sheets_keep_authored_sheet_and_cell_coordinates() {
+        for (bytes, format) in [(office!("xlsx"), "XLSX"), (office!("ods"), "ODS")] {
+            let doc = read_external(bytes, &mut || false).unwrap();
+            assert_eq!(doc.format, format);
+            assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Sheet));
+            assert!(!doc.truncated);
+            let [sheet] = doc.sections.as_slice() else { panic!("expected one sheet") };
+            assert_eq!((sheet.kind, sheet.title.as_str()), ("sheet", "Reading plan"));
+            for (row, column, text) in [(0, 0, "AllDoc reading plan"), (1, 1, "15"), (3, 2, "Saved")] {
+                assert!(sheet.blocks.iter().any(|block|
+                    (block.kind, block.row, block.column, block.text.as_str()) == ("cell", row, column, text)));
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_external_sheet_keeps_its_partial_result() {
+        // Repeated ODF rows and cells exceed the parser's retained block budget.
+        let bytes = include_bytes!("../../documents/fixtures/repeated-cells.ods");
+        let doc = read_external(bytes.as_slice(), &mut || false).unwrap();
+        assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Sheet));
+        assert!(doc.truncated);
+        assert_eq!(doc.sections.iter().map(|sheet| sheet.blocks.len()).sum::<usize>(), 4096);
+    }
+
+    #[test]
+    fn external_slides_keep_authored_order_without_speaker_notes() {
+        let titles = ["AllDoc field guide", "Read without interruption", "One page at a time",
+                      "Keep the useful details", "Make room for questions"];
+        for (bytes, format) in [(office!("pptx"), "PPTX"), (office!("odp"), "ODP")] {
+            let doc = read_external(bytes, &mut || false).unwrap();
+            assert_eq!(doc.format, format);
+            assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Slides));
+            assert!(!doc.truncated);
+            assert_eq!(doc.sections.len(), titles.len());
+            for (i, (slide, title)) in doc.sections.iter().zip(titles).enumerate() {
+                assert_eq!(slide.kind, "slide");
+                if format == "PPTX" {
+                    assert_eq!(slide.title, format!("Slide {}", i + 1));
+                } else {
+                    assert_eq!(slide.title, format!("Page {}", i + 1));
+                }
+                assert!(slide.blocks.iter().any(|block| block.text == title));
+                assert!(slide.blocks.iter().all(|block| !block.text.contains("Speaker note")));
+            }
+        }
     }
 
     #[test]

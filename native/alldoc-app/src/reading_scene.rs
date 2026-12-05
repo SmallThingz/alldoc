@@ -1,6 +1,6 @@
 //! Step through decoded text blocks in document order, not original pages.
-use crate::document::{self, Document};
-use std::{cell::Cell, ops::Range};
+use crate::document::{self, Document, ExternalTextKind};
+use std::{cell::Cell, fmt, ops::Range};
 use native_ui::dsl::{ActionId, Node};
 use smallthingz_native_ui::alldoc::{
     ReaderAction, ReaderActions, ReaderLayout, ReaderPaging, ReaderPalette, ReaderText,
@@ -16,9 +16,41 @@ const EMPTY: &str = "This example has no readable text.";
 const EXTERNAL_EMPTY: &str = "No readable text blocks in this preview.";
 const FAILED: &str = "Could not read this bundled example.";
 
+#[derive(Clone, Copy)]
+enum Label {
+    Paragraph, Heading, TableCell, SheetCell { row: u32, column: u16 },
+    UnlocatedCell, Sheet, Slide,
+}
+
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Paragraph => f.write_str("Paragraph"),
+            Self::Heading => f.write_str("Heading"),
+            Self::TableCell => f.write_str("Table cell"),
+            Self::UnlocatedCell => f.write_str("Cell (address unavailable)"),
+            Self::Sheet => f.write_str("Sheet"),
+            Self::Slide => f.write_str("Slide"),
+            Self::SheetCell { row, column } => {
+                // Admitted coordinates are zero-based, A1 through XFD1048576.
+                let mut n = u32::from(column) + 1;
+                let mut letters = [0; 3];
+                let mut i = letters.len();
+                while n != 0 {
+                    i -= 1;
+                    n -= 1;
+                    letters[i] = b'A' + (n % 26) as u8;
+                    n /= 26;
+                }
+                write!(f, "Cell {}{}", std::str::from_utf8(&letters[i..]).unwrap(), row + 1)
+            }
+        }
+    }
+}
+
 struct TextBlock {
     section: usize,
-    kind: &'static str,
+    kind: Label,
     text: String,
 }
 
@@ -26,29 +58,68 @@ struct TextPreview {
     sections: Vec<String>,
     blocks: Vec<TextBlock>,
     partial: bool,
+    family: ExternalTextKind,
 }
 
-impl From<Document> for TextPreview {
-    fn from(doc: Document) -> Self {
+// Section titles appear in a one-line navigation label. Preserve ordinary
+// name spacing, but don't let line breaks or direction overrides hide the
+// address. This projection never touches the decoded cell/slide body.
+fn section_label(prefix: &str, ordinal: usize, title: String) -> String {
+    let mut label = format!("{prefix} {ordinal}");
+    if !title.trim().is_empty() && title != label {
+        label.push_str(": ");
+        label.extend(title.chars().map(|c| match c {
+            '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
+            _ if c.is_control() => '\u{fffd}',
+            _ => c,
+        }));
+    }
+    label
+}
+
+impl TextPreview {
+    fn new(doc: Document, family: ExternalTextKind) -> Self {
+        use ExternalTextKind::{Document as Prose, Sheet, Slides};
         let mut preview = Self {
             sections: Vec::with_capacity(doc.sections.len()),
             blocks: Vec::new(),
             partial: doc.truncated,
+            family,
         };
-        // Move authored strings once. Frames index the current block directly;
-        // pictures, styles and other unused parser data need not live in the UI.
-        for section in doc.sections {
+        // File order is meaningful. Never sort sheet names/cell addresses or
+        // infer visual order from slide text. Do not expand a sparse grid.
+        for (ordinal, section) in doc.sections.into_iter().enumerate() {
             let index = preview.sections.len();
-            preview.sections.push(section.title);
+            preview.sections.push(match (family, section.kind) {
+                (Sheet, "sheet") => section_label("Sheet", ordinal + 1, section.title),
+                (Slides, "slide") => section_label("Slide", ordinal + 1, section.title),
+                (Prose, _) => section.title,
+                _ => { preview.partial = true; continue; }
+            });
+            let first = preview.blocks.len();
             for block in section.blocks {
-                if block.text.trim().is_empty() { continue; }
-                let kind = match block.kind {
-                    "paragraph" => "Paragraph",
-                    "heading" => "Heading",
-                    "cell" => "Table cell",
+                if family == Prose && block.text.trim().is_empty() { continue; }
+                let kind = match (family, block.kind) {
+                    (Sheet, "cell") => {
+                        if (0..1_048_576).contains(&block.row) && (0..16_384).contains(&block.column) {
+                            Label::SheetCell { row: block.row as u32, column: block.column as u16 }
+                        } else {
+                            preview.partial = true;
+                            Label::UnlocatedCell
+                        }
+                    }
+                    (Prose | Slides, "paragraph") => Label::Paragraph,
+                    (Prose | Slides, "heading") => Label::Heading,
+                    (Prose, "cell") => Label::TableCell,
                     _ => { preview.partial = true; continue; }
                 };
                 preview.blocks.push(TextBlock { section: index, kind, text: block.text });
+            }
+            // Images or omitted material can leave a decoded section without
+            // text. Keep its place, without inventing a cell or paragraph.
+            if first == preview.blocks.len() && family != Prose {
+                let kind = if family == Sheet { Label::Sheet } else { Label::Slide };
+                preview.blocks.push(TextBlock { section: index, kind, text: String::new() });
             }
         }
         preview
@@ -125,14 +196,22 @@ impl Reader {
 
     fn decode(bytes: &[u8]) -> Self {
         let content = document::load(bytes, FILE_NAME, &mut || false)
-            .map(TextPreview::from).map_err(|error| error.message);
+            .map(|doc| TextPreview::new(doc, ExternalTextKind::Document)).map_err(|error| error.message);
         Self { content, external_scope: None, at: 0, anchor: 0, page_size: Cell::new(None) }
     }
 
     /// The worker has already admitted and decoded the selected stream.
     pub(crate) fn from_external(doc: Document) -> Self {
-        let scope = format!("Selected document ({})\nText preview; not original layout.", doc.format);
-        Self { content: Ok(doc.into()), external_scope: Some(scope), at: 0, anchor: 0, page_size: Cell::new(None) }
+        let family = document::external_text_kind(&doc);
+        // These semantic sections are not a visibility-filtered workbook/deck.
+        // The notice belongs to the opened reader, not Home, Recents or a picker.
+        let scope = match family {
+            Some(ExternalTextKind::Sheet) => format!("{} · May include hidden sheets\nCell text alternative; no grid or recalculation.", doc.format),
+            Some(ExternalTextKind::Slides) => format!("{} · May include hidden slides\nText alternative; not original slide layout.", doc.format),
+            _ => format!("Selected document ({})\nText preview; not original layout.", doc.format),
+        };
+        let content = family.map(|kind| TextPreview::new(doc, kind)).ok_or("No supported text alternative.");
+        Self { content, external_scope: Some(scope), at: 0, anchor: 0, page_size: Cell::new(None) }
     }
 
     fn count(&self) -> usize {
@@ -140,6 +219,7 @@ impl Reader {
     }
 
     fn page(&self, text: &str) -> Range<usize> {
+        if text.is_empty() { return 0..0; }
         self.page_size.get().map_or(0..text.len(), |size| size.page(text, self.anchor))
     }
 
@@ -158,7 +238,7 @@ impl Reader {
             }
             PREVIOUS if self.at > 0 => {
                 self.at -= 1;
-                self.anchor = preview.blocks[self.at].text.len() - 1;
+                self.anchor = preview.blocks[self.at].text.len().saturating_sub(1);
             }
             _ => return false,
         }
@@ -182,7 +262,7 @@ impl Reader {
         let mut has_next = self.at + 1 < count;
         let position;
         let (status, text) = match &self.content {
-            Err(message) => (FAILED, *message),
+            Err(message) => (if external { "Preview unavailable" } else { FAILED }, *message),
             Ok(preview) => match preview.blocks.get(self.at) {
                 None => (if preview.partial { "Partial text" } else { "" },
                     if external { EXTERNAL_EMPTY } else { EMPTY }),
@@ -197,11 +277,20 @@ impl Reader {
                     position = if external {
                         let part = if page.start > 0 { " · continued" }
                             else if page.end < block.text.len() { " · more" } else { "" };
-                        format!("{section} · Block {n} of {count}: {}{partial}{part}", block.kind)
+                        let noun = if preview.family == ExternalTextKind::Document { "Block" } else { "Item" };
+                        let empty = if block.text.is_empty() && !matches!(block.kind, Label::Sheet | Label::Slide) {
+                            " (empty)"
+                        } else { "" };
+                        format!("{section} · {noun} {n} of {count}: {}{empty}{partial}{part}", block.kind)
                     } else {
                         format!("{section} · Paragraph {n} of {count}{partial}")
                     };
-                    (position.as_str(), &block.text[page])
+                    let body = match block.kind {
+                        Label::Sheet => "No decoded cell text on this sheet.",
+                        Label::Slide => "No decoded text on this slide.",
+                        _ => &block.text[page],
+                    };
+                    (position.as_str(), body)
                 }
             },
         };
@@ -432,5 +521,180 @@ mod tests {
             assert_eq!(children.len(), 4);
             assert!(matches!(children[3].content, Content::Text { text: "This example has no readable text." }));
         });
+    }
+}
+
+#[cfg(test)]
+mod sheet_slide_scene_tests {
+    use super::*;
+    use native_ui::dsl::Content;
+
+    const HOME: ActionId = ActionId(9);
+    const XLSX: &[u8] = include_bytes!("../../../app/src/androidTest/assets/office/sample.xlsx");
+    const PPTX: &[u8] = include_bytes!("../../../app/src/androidTest/assets/office/sample.pptx");
+    const PPTX_SCOPE: &str = "PPTX · May include hidden slides\nText alternative; not original slide layout.";
+
+    fn parsed_flat_odf(bytes: &[u8]) -> Reader {
+        Reader::from_external(document::load(bytes, "", &mut || false).unwrap())
+    }
+
+    fn selected_package(bytes: &[u8]) -> Reader {
+        Reader::from_external(document::read_external(bytes, &mut || false).unwrap())
+    }
+
+    // Inspect the submitted controls, not the reader's cursor or parser structs.
+    fn frame(r: &Reader, scope: &str, w: i32, h: i32) -> (String, String, bool, bool) {
+        r.with_node(w, h, 1.0, HOME, ReaderPalette::Inherit, |root| {
+            let Content::Frame { children } = root.content else { panic!("missing reader frame") };
+            let [back, heading, status, body, prev, next] = children else { panic!("missing reader controls") };
+            assert!(matches!(back.content, Content::Button { label: "Back to Home", action: HOME, enabled: true, .. }));
+            let Content::Text { text } = heading.content else { panic!("missing scope") };
+            assert_eq!(text, scope);
+            let Content::Text { text: status } = status.content else { panic!("missing status") };
+            let Content::Text { text: body } = body.content else { panic!("missing body") };
+            let Content::Button { label: "Previous text", action: PREVIOUS, enabled: prev, .. } = prev.content
+                else { panic!("wrong previous control") };
+            let Content::Button { label: "Next text", action: NEXT, enabled: next, .. } = next.content
+                else { panic!("wrong next control") };
+            (status.to_owned(), body.to_owned(), prev, next)
+        })
+    }
+
+    fn round_trip(mut r: Reader, scope: &str, items: &[(&str, &str, &str)]) {
+        let count = items.len();
+        let check = |r: &Reader, i: usize| {
+            let (section, kind, value) = items[i];
+            let (status, body, prev, next) = frame(r, scope, 360, 640);
+            assert_eq!(status, format!("{section} · Item {} of {count}: {kind}", i + 1));
+            assert_eq!(body, value, "{status}");
+            assert_eq!((prev, next), (i > 0, i + 1 < count), "{status}");
+        };
+        assert!(!r.activate(PREVIOUS));
+        for i in 0..count {
+            assert!(!r.activate(HOME)); // Back belongs to the shell.
+            check(&r, i);
+            assert_eq!(r.activate(NEXT), i + 1 < count);
+        }
+        for i in (0..count).rev() {
+            check(&r, i);
+            assert_eq!(r.activate(PREVIOUS), i > 0);
+        }
+        check(&r, 0);
+    }
+
+    #[test]
+    fn costs_sheet_shows_stored_values_at_their_authored_addresses() {
+        let s = "Sheet 1: Costs";
+        round_trip(selected_package(XLSX), "XLSX · May include hidden sheets\nCell text alternative; no grid or recalculation.", &[
+            (s, "Cell A1", "Item"), (s, "Cell B1", "Amount"),
+            (s, "Cell A2", "Reader"), (s, "Cell B2", "42"),
+            (s, "Cell A3", "Renderer"), (s, "Cell B3", "7"),
+        ]);
+    }
+
+    #[test]
+    fn slides_keep_their_paragraphs_in_presentation_order() {
+        let subtitle = "Editable content, static reading preview";
+        round_trip(selected_package(PPTX), PPTX_SCOPE, &[
+            ("Slide 1", "Paragraph", "AllDoc slides"), ("Slide 1", "Paragraph", subtitle),
+            ("Slide 2", "Paragraph", "Second slide"), ("Slide 2", "Paragraph", subtitle),
+        ]);
+    }
+
+    // Flat ODF exercises real parser output here, not picker admission.
+    #[test]
+    fn sparse_cells_and_blank_sheet_keep_coordinates_whitespace_and_section_order() {
+        let ods = br#"<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:spreadsheet>
+            <table:table table:name="Zulu"><table:table-row table:number-rows-repeated="6"/>
+            <table:table-row><table:table-cell table:number-columns-repeated="26"/>
+            <table:table-cell><text:p><text:s text:c="2"/>late<text:tab/>fee<text:s/></text:p></table:table-cell>
+            <table:table-cell><text:p><text:s text:c="3"/></text:p></table:table-cell></table:table-row></table:table>
+            <table:table table:name="Blank"/>
+            <table:table table:name="Alpha"><table:table-row><table:table-cell><text:p>first</text:p></table:table-cell>
+            </table:table-row></table:table></office:spreadsheet></office:body></office:document>"#;
+        round_trip(parsed_flat_odf(ods), "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.", &[
+            ("Sheet 1: Zulu", "Cell AA7", "  late\tfee "), ("Sheet 1: Zulu", "Cell AB7", "   "),
+            ("Sheet 2: Blank", "Sheet", "No decoded cell text on this sheet."),
+            ("Sheet 3: Alpha", "Cell A1", "first"),
+        ]);
+    }
+
+    #[test]
+    fn last_sheet_address_and_status_controls_do_not_rewrite_the_value() {
+        let ods = br#"<o:document xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:t="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><o:body><o:spreadsheet>
+            <t:table t:name="Last&#10;sheet&#x202E;"><t:table-row t:number-rows-repeated="1048575"/>
+            <t:table-row><t:table-cell t:number-columns-repeated="16383"/>
+            <t:table-cell o:value-type="string" o:string-value=" =A1+1 "/></t:table-row></t:table>
+            <t:table t:name="Other"/></o:spreadsheet></o:body></o:document>"#;
+        round_trip(parsed_flat_odf(ods), "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.", &[
+            ("Sheet 1: Last�sheet�", "Cell XFD1048576", " =A1+1 "),
+            ("Sheet 2: Other", "Sheet", "No decoded cell text on this sheet."),
+        ]);
+    }
+
+    #[test]
+    fn named_slides_distinguish_an_empty_paragraph_from_an_empty_slide() {
+        let odp = br#"<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+            xmlns:p="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"><office:body><office:presentation>
+            <draw:page draw:name="Zulu"><draw:frame><draw:text-box>
+            <text:p><text:s/>Start<text:tab/>A<text:line-break/>next<text:s/></text:p><text:p/>
+            </draw:text-box></draw:frame><p:notes><text:p>Speaker notes are not body text</text:p></p:notes>
+            </draw:page><draw:page draw:name="Interlude"/>
+            <draw:page draw:name="Alpha"><draw:frame><draw:text-box><text:p>End</text:p>
+            </draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document>"#;
+        round_trip(parsed_flat_odf(odp), "ODP · May include hidden slides\nText alternative; not original slide layout.", &[
+            ("Slide 1: Zulu", "Paragraph", " Start\tA\nnext "), ("Slide 1: Zulu", "Paragraph (empty)", ""),
+            ("Slide 2: Interlude", "Slide", "No decoded text on this slide."),
+            ("Slide 3: Alpha", "Paragraph", "End"),
+        ]);
+    }
+
+    #[test]
+    fn truncated_sheet_does_not_claim_the_next_source_sheet_was_blank() {
+        let mut r = selected_package(include_bytes!("../../documents/fixtures/repeated-cells.ods"));
+        let scope = "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.";
+        for _ in 1..4096 { assert!(r.activate(NEXT)); }
+        let last = frame(&r, scope, 360, 640);
+        assert_eq!(last.0, "Sheet 1: Repeated values · Item 4096 of 4097: Cell FAN1 (partial text)");
+        assert_eq!(last.1, "Value");
+        assert!(r.activate(NEXT));
+        let (status, body, prev, next) = frame(&r, scope, 360, 640);
+        assert_eq!(status, "Sheet 2: After preview capacity · Item 4097 of 4097: Sheet (partial text)");
+        assert_eq!(body, "No decoded cell text on this sheet.");
+        assert!(prev && !next);
+        assert!(r.activate(PREVIOUS));
+        assert_eq!(frame(&r, scope, 360, 640), last);
+    }
+
+    #[test]
+    fn next_finishes_the_current_slide_paragraph_before_advancing() {
+        let mut r = selected_package(PPTX);
+        let mut rest = "AllDoc slides";
+        let mut pages = Vec::new();
+        while !rest.is_empty() {
+            let page = frame(&r, PPTX_SCOPE, 96, 160);
+            let (status, body, prev, next) = &page;
+            assert!(!body.is_empty());
+            rest = rest.strip_prefix(body.as_str()).expect("lost or duplicated slide text");
+            let suffix = if pages.is_empty() { " · more" } else { " · continued" };
+            assert_eq!(status, &format!("Slide 1 · Item 1 of 4: Paragraph{suffix}"));
+            assert_eq!((*prev, *next), (!pages.is_empty(), true));
+            pages.push(page);
+            assert!(r.activate(NEXT));
+        }
+        assert!(pages.len() > 1);
+        let (status, body, _, _) = frame(&r, PPTX_SCOPE, 96, 160);
+        assert_eq!(status, "Slide 1 · Item 2 of 4: Paragraph · more");
+        assert!(!body.is_empty() && "Editable content, static reading preview".starts_with(body.as_str()));
+        for page in pages.into_iter().rev() {
+            assert!(r.activate(PREVIOUS));
+            assert_eq!(frame(&r, PPTX_SCOPE, 96, 160), page);
+        }
+        assert!(!r.activate(PREVIOUS));
     }
 }

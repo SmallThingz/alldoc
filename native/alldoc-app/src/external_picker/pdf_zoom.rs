@@ -228,16 +228,68 @@ fn overlap(a: IRect, b: IRect) -> bool {
     a.left.max(b.left) < a.right.min(b.right) && a.top.max(b.top) < a.bottom.min(b.bottom)
 }
 
-/// Admit a real spare area beside Back, without moving the shared stock tree.
-pub(super) fn fit_entry(root: &Node<'_>, layout: ZoomLayout) -> Option<IRect> {
+/// A declaration-local offer, bound to the actual stock header geometry and
+/// font-scaled target budget. Flow also owns the Ready source and action epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FitEntry {
+    root: IRect,
+    minimum: (i32, i32),
+    slot: IRect,
+    header: [IRect; 3],
+    extra: i32,
+}
+
+impl FitEntry {
+    fn adjusted(self) -> [IRect; 3] {
+        let [mut back, mut scope, mut status] = self.header;
+        back.bottom += self.extra;
+        scope.top += self.extra;
+        scope.bottom += self.extra;
+        status.top += self.extra;
+        [back, scope, status]
+    }
+}
+
+pub(super) fn fit_entry(root: &Node<'_>, layout: ZoomLayout) -> Option<FitEntry> {
     if root.bounds != layout.root { return None; }
-    let [back, _, _, _, _, _] = stock_fit_children(root)?;
-    if !inside(root.bounds, back.bounds)
-        || !matches!(back.content, Content::Button { label: "Back", enabled: true, .. }) { return None; }
-    let (w, h) = layout.min_button;
-    let right = root.bounds.right - back.bounds.left;
-    let slot = IRect::new(right.saturating_sub(w), back.bounds.top, right, back.bounds.top.saturating_add(h));
-    (slot.left >= back.bounds.right && slot.bottom <= back.bounds.bottom && entry_free(root, slot)).then_some(slot)
+    measure_fit_entry(root, layout.min_button)
+}
+
+fn measure_fit_entry(root: &Node<'_>, minimum: (i32, i32)) -> Option<FitEntry> {
+    let stock = stock_fit_children(root)?;
+    let [back, scope, status, body, previous, next] = stock;
+    let header = [back.bounds, scope.bounds, status.bounds];
+    if !header.into_iter().all(|r| inside(root.bounds, r))
+        || !matches!(back.content, Content::Button { label: "Back", enabled: true, .. })
+        || !matches!(status.content, Content::Text { text: "" })
+    { return None; }
+    let (w, h) = minimum;
+    let left_inset = back.bounds.left.checked_sub(root.bounds.left)?;
+    let right = root.bounds.right.checked_sub(left_inset)?;
+    let bottom = back.bounds.top.checked_add(h)?;
+    let extra = bottom.checked_sub(back.bounds.bottom)?.max(0);
+    let right = if extra > 0 { right.min(scope.bounds.right) } else { right };
+    let slot = IRect::new(right.checked_sub(w)?, back.bounds.top, right, bottom);
+    if slot.left < back.bounds.right || !inside(root.bounds, slot) { return None; }
+    let entry = FitEntry { root: root.bounds, minimum, slot, header, extra };
+    if extra == 0 { return entry_free(root, slot).then_some(entry); }
+
+    // The only admitted extension spends existing, empty status height. No
+    // movement into the top gutter, no label truncation, no change to body/pager.
+    let [b, c, t] = header;
+    if b.bottom != c.top || c.bottom != t.top || c.left != t.left || c.right != t.right
+        || b.left != c.left || b.right > c.right
+        || status.background.is_some() || t.top.checked_add(extra)? > t.bottom || t.bottom > body.bounds.top
+    { return None; }
+    let untouched = [body.bounds, previous.bounds, next.bounds];
+    if !untouched.into_iter().all(|r| inside(root.bounds, r)) { return None; }
+    let [back, scope, status] = entry.adjusted();
+    let changed = [back, scope, status, slot];
+    if changed.iter().enumerate().any(|(i, &r)|
+        changed[..i].iter().any(|&other| overlap(r, other))
+            || untouched.iter().any(|&other| overlap(r, other)))
+    { return None; }
+    Some(entry)
 }
 
 fn entry_free(root: &Node<'_>, slot: IRect) -> bool {
@@ -272,13 +324,20 @@ fn borrow_stock_fit<'a>(node: &Node<'a>) -> Node<'a> {
 /// offers. Only an offer computed by fit_entry on this very root is eligible.
 /// Neither a new Fit/zoom visit nor a failed native bind promises focus retention.
 pub(super) fn with_stable_fit_zoom_node<R>(
-    root: &Node<'_>, offer: Option<(IRect, ActionId)>, submit: impl FnOnce(&Node<'_>) -> R,
+    root: &Node<'_>, offer: Option<(FitEntry, ActionId)>, submit: impl FnOnce(&Node<'_>) -> R,
 ) -> R {
     let Some([back, scope, status, body, previous, next]) = stock_fit_children(root) else { return submit(root); };
-    let offer = offer.filter(|&(slot, action)| action != ActionId(0) && slot.left >= back.bounds.right
-        && slot.top >= back.bounds.top && slot.bottom <= back.bounds.bottom && entry_free(root, slot));
+    let offer = offer.filter(|&(entry, action)| action != ActionId(0) && entry.root == root.bounds
+        && measure_fit_entry(root, entry.minimum) == Some(entry));
+    let [mut back, mut scope, mut status] = [borrow_stock_fit(back), borrow_stock_fit(scope), borrow_stock_fit(status)];
     const EMPTY: IRect = IRect::new(0, 0, 0, 0);
-    let (slot, id) = offer.unwrap_or((EMPTY, ActionId(0)));
+    let (slot, id) = if let Some((entry, id)) = offer {
+        let [b, c, t] = entry.adjusted();
+        back.bounds = b;
+        scope.bounds = c;
+        status.bounds = t;
+        (entry.slot, id)
+    } else { (EMPTY, ActionId(0)) };
     let button = ui!(button(IRect::new(0, 0, slot.right - slot.left, slot.bottom - slot.top), None,
         "Zoom in", id, offer.is_some()));
     // A zero-sized PassThroughFrame mounts and rebinds INVISIBLE on Core
@@ -288,8 +347,7 @@ pub(super) fn with_stable_fit_zoom_node<R>(
         bounds: slot, background: None,
         content: Content::PassThroughFrame { children: std::slice::from_ref(&button) },
     };
-    let children = [borrow_stock_fit(back), entry, borrow_stock_fit(scope), borrow_stock_fit(status),
-        borrow_stock_fit(body), borrow_stock_fit(previous), borrow_stock_fit(next)];
+    let children = [back, entry, scope, status, borrow_stock_fit(body), borrow_stock_fit(previous), borrow_stock_fit(next)];
     submit(&ui!(frame(root.bounds, root.background, &children)))
 }
 
@@ -381,7 +439,7 @@ mod tests {
                     assert_eq!(slot.is_some(), expected);
                     let Some(slot) = slot else { return; };
                     let Content::Frame { children: original } = &root.content else { panic!("stock frame"); };
-                    with_fit_zoom_node(root, slot, ActionId(55), |node| {
+                    with_fit_zoom_node(root, slot.slot, ActionId(55), |node| {
                         let Content::Frame { children: wrapped } = &node.content else { panic!("entry frame"); };
                         let Content::Frame { children: retained } = &wrapped[0].content else { panic!("stock retained"); };
                         assert!(std::ptr::eq(*original, *retained));
@@ -436,7 +494,7 @@ mod tests {
                         let slot = &children[1];
                         let Content::PassThroughFrame { children: child } = &slot.content else { panic!("same slot kind"); };
                         assert_eq!(child.len(), 1);
-                        let expected = offer.map(|(r, _)| r).unwrap_or(IRect::new(0, 0, 0, 0));
+                        let expected = offer.map(|(entry, _)| entry.slot).unwrap_or(IRect::new(0, 0, 0, 0));
                         assert_eq!(slot.bounds, expected);
                         assert_eq!(child[0].bounds,
                             IRect::new(0, 0, expected.right - expected.left, expected.bottom - expected.top));
@@ -446,6 +504,112 @@ mod tests {
                     });
                 });
         }
+    }
+
+    fn stock_root<R>(w: i32, h: i32, status: &str, inspect: impl FnOnce(&Node<'_>) -> R) -> R {
+        let reader = ReaderLayout::new(w, h, 1.0);
+        let (bw, bh) = reader.body_size();
+        let fitted_w = (600 * bh / 800).min(bw);
+        let left = (bw - fitted_w) / 2;
+        let body = [ui!(frame(IRect::new(left, 0, left + fitted_w, bh), None) {})];
+        reader.with_body_node(ReaderText { scope: "PDF · Page 5 of 12", status, body: "" },
+            ReaderActions {
+                back: ReaderAction { label: "Back", action: 9, enabled: true },
+                paging: Some(ReaderPaging {
+                    previous: ReaderAction { label: "Previous", action: 10, enabled: true },
+                    next: ReaderAction { label: "Next", action: 11, enabled: true },
+                }),
+            }, ReaderPalette::Inherit, |bounds, _| ui!(frame(bounds, None, &body)), inspect)
+    }
+
+    #[test]
+    fn font_two_fit_borrows_only_empty_status_without_changing_the_fitted_body() {
+        let layout = ZoomLayout::new(IRect::new(0, 0, 800, 1000), 1.0, 2.0).unwrap();
+        stock_root(800, 1000, "", |root| {
+            let stock = stock_fit_children(root).unwrap();
+            let entry = fit_entry(root, layout).unwrap();
+            assert_eq!((entry.slot, entry.extra), (IRect::new(544, 12, 720, 76), 8));
+            assert_eq!(stock[0].bounds, IRect::new(80, 12, 256, 68));
+            assert_eq!(stock[1].bounds, IRect::new(80, 68, 720, 122));
+            assert_eq!(stock[2].bounds, IRect::new(80, 122, 720, 162));
+            with_stable_fit_zoom_node(root, Some((entry, ActionId(55))), |node| {
+                let Content::Frame { children } = &node.content else { panic!("Fit frame"); };
+                assert_eq!((node.bounds, node.background, children.len()), (root.bounds, root.background, 7));
+                assert_eq!(children[0].bounds, IRect::new(80, 12, 256, 76));
+                assert!(matches!(children[0].content,
+                    Content::Button { label: "Back", action: ActionId(9), enabled: true, .. }));
+                assert_eq!(children[1].bounds, entry.slot);
+                let Content::PassThroughFrame { children: zoom } = &children[1].content else { panic!("Zoom slot"); };
+                assert_eq!(zoom[0].bounds, IRect::new(0, 0, 176, 64));
+                assert!(matches!(zoom[0].content, Content::Button { label: "Zoom in", action: ActionId(55), enabled: true, .. }));
+                assert_eq!(children[2].bounds, IRect::new(80, 76, 720, 130));
+                assert!(matches!(children[2].content, Content::Text { text: "PDF · Page 5 of 12" }));
+                assert_eq!(children[3].bounds, IRect::new(80, 130, 720, 162));
+                assert!(matches!(children[3].content, Content::Text { text: "" }));
+                let Content::Frame { children: old_body } = stock[3].content else { panic!("old body"); };
+                let Content::Frame { children: same_body } = children[4].content else { panic!("same body"); };
+                assert!(std::ptr::eq(old_body, same_body));
+                assert_eq!(same_body[0].bounds, IRect::new(37, 0, 602, 754));
+                for i in 3..6 {
+                    assert_eq!(children[i + 1].bounds, stock[i].bounds);
+                    assert_eq!(children[i + 1].background, stock[i].background);
+                }
+                assert!(matches!(children[5].content,
+                    Content::Button { label: "Previous", action: ActionId(10), enabled: true, .. }));
+                assert!(matches!(children[6].content,
+                    Content::Button { label: "Next", action: ActionId(11), enabled: true, .. }));
+            });
+        });
+    }
+
+    #[test]
+    fn borrowed_header_offer_is_rechecked_and_never_arms_on_an_unproven_root() {
+        fn dormant(root: &Node<'_>, entry: FitEntry, action: ActionId) {
+            let stock = stock_fit_children(root).unwrap();
+            with_stable_fit_zoom_node(root, Some((entry, action)), |node| {
+                let Content::Frame { children } = &node.content else { panic!("Fit frame"); };
+                assert_eq!(children.len(), 7);
+                assert_eq!(children[0].bounds, stock[0].bounds);
+                assert_eq!(children[2].bounds, stock[1].bounds);
+                assert_eq!(children[3].bounds, stock[2].bounds);
+                let Content::PassThroughFrame { children: zoom } = &children[1].content else { panic!("dormant slot"); };
+                assert_eq!(children[1].bounds, IRect::new(0, 0, 0, 0));
+                assert_eq!(zoom[0].bounds, IRect::new(0, 0, 0, 0));
+                assert!(matches!(zoom[0].content, Content::Button { action: ActionId(0), enabled: false, .. }));
+            });
+        }
+
+        let layout = ZoomLayout::new(IRect::new(0, 0, 800, 1000), 1.0, 2.0).unwrap();
+        let old = stock_root(800, 1000, "", |root| {
+            let entry = fit_entry(root, layout).unwrap();
+            dormant(root, entry, ActionId(0));
+            // Same outer bounds, but the current scope/status adjacency is no longer stock.
+            let mut children = stock_fit_children(root).unwrap().each_ref().map(borrow_stock_fit);
+            children[1].bounds.bottom -= 1;
+            let mismatch = ui!(frame(root.bounds, None, &children));
+            assert!(fit_entry(&mismatch, layout).is_none());
+            dormant(&mismatch, entry, ActionId(55));
+            entry
+        });
+        for status in ["Loading page 5…", "Could not load page 5.", " "] {
+            stock_root(800, 1000, status, |root| {
+                assert!(fit_entry(root, layout).is_none()); // Exactly empty, not trimmed.
+                dormant(root, old, ActionId(55));
+            });
+        }
+        stock_root(802, 1000, "", |root| {
+            let other = ZoomLayout::new(root.bounds, 1.0, 2.0).unwrap();
+            assert!(fit_entry(root, other).is_some());
+            dormant(root, old, ActionId(55)); // A real new grant does not revive this old one.
+        });
+        stock_root(1600, 1400, "", |root| {
+            let large = ZoomLayout::new(root.bounds, 1.0, 4.0).unwrap();
+            let stock = stock_fit_children(root).unwrap();
+            assert_eq!(large.min_button.1, 112);
+            assert_eq!(stock[0].bounds.bottom - stock[0].bounds.top, 56);
+            assert_eq!(stock[2].bounds.bottom - stock[2].bounds.top, 40);
+            assert!(fit_entry(root, large).is_none()); // Need 56px, but only 40px is empty.
+        });
     }
 
     #[test]

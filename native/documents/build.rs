@@ -1,4 +1,9 @@
+#[cfg(not(feature = "legacy-jni"))]
+fn main() {}
+
+#[cfg(feature = "legacy-jni")]
 use std::{env, path::PathBuf, process::Command};
+#[cfg(feature = "legacy-jni")]
 fn run(command: &mut Command) {
     assert!(
         command
@@ -8,6 +13,7 @@ fn run(command: &mut Command) {
         "native bridge compile failed"
     );
 }
+#[cfg(feature = "legacy-jni")]
 fn main() {
     for var in ["ALLDOC_DOC_CC", "ALLDOC_DOC_AR", "ALLDOC_DOC_JNI_INCLUDE"] {
         println!("cargo:rerun-if-env-changed={var}");

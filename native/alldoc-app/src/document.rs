@@ -1,0 +1,172 @@
+//! Portable loading for the existing bounded Rust semantic preview formats.
+//!
+//! Run I/O and parsing on a worker. Android/provider URI handling belongs to the
+//! platform adapter; pass its admitted document bytes to [`load`].
+
+use alldoc_documents::{cancelled, limit, INPUT};
+use std::{
+    fmt,
+    fs::{self, File, Metadata},
+    io::{self, Read},
+    path::Path,
+};
+
+pub use alldoc_documents::{Document, Error, Result};
+
+/// Load a semantic document directly from bytes; no bridge or transport encoding.
+pub fn load(input: &[u8], name: &str, cancel: &mut dyn FnMut() -> bool) -> Result<Document> {
+    alldoc_documents::preview(input, name, cancel)
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    Io(io::Error),
+    Parse(Error),
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::Parse(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Parse(error) => Some(error),
+        }
+    }
+}
+
+/// Load a regular file from an app-controlled local path. Do not pass provider
+/// URIs or paths that can concurrently be replaced with special files.
+pub fn open(
+    path: &Path,
+    cancel: &mut dyn FnMut() -> bool,
+) -> std::result::Result<Document, OpenError> {
+    check_cancelled(cancel)?;
+    regular_size(fs::metadata(path).map_err(OpenError::Io)?)?;
+    let file = File::open(path).map_err(OpenError::Io)?;
+    let size_hint = regular_size(file.metadata().map_err(OpenError::Io)?)?;
+    let bytes = read_bounded(file, size_hint, cancel)?;
+    let name = path.file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("");
+    load(&bytes, name, cancel).map_err(OpenError::Parse)
+}
+
+fn input_limit() -> OpenError {
+    OpenError::Parse(limit("Document input exceeds 16 MiB"))
+}
+
+fn regular_size(metadata: Metadata) -> std::result::Result<usize, OpenError> {
+    if !metadata.is_file() {
+        return Err(OpenError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Document path is not a regular file",
+        )));
+    }
+    if metadata.len() > INPUT as u64 {
+        return Err(input_limit());
+    }
+    Ok(metadata.len() as usize)
+}
+
+fn check_cancelled(cancel: &mut dyn FnMut() -> bool) -> std::result::Result<(), OpenError> {
+    if cancel() {
+        return Err(OpenError::Parse(cancelled()));
+    }
+    Ok(())
+}
+
+fn read_bounded(
+    mut input: impl Read,
+    size_hint: usize,
+    cancel: &mut dyn FnMut() -> bool,
+) -> std::result::Result<Vec<u8>, OpenError> {
+    let mut bytes = Vec::with_capacity(size_hint);
+    let mut chunk = [0; 32 * 1024];
+    loop {
+        check_cancelled(cancel)?;
+        // The extra byte distinguishes EOF at the exact bound from oversized input.
+        let available = (INPUT + 1 - bytes.len()).min(chunk.len());
+        let n = match input.read(&mut chunk[..available]) {
+            Ok(0) => return Ok(bytes),
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(OpenError::Io(error)),
+        };
+        let needed = bytes.len() + n;
+        if needed > INPUT {
+            return Err(input_limit());
+        }
+        if needed > bytes.capacity() {
+            let capacity = needed.max((bytes.capacity() * 2).min(INPUT));
+            bytes.reserve_exact(capacity - bytes.len());
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GUIDE: &[u8] = include_bytes!("../../../app/src/main/assets/examples/office/office-guide.rtf");
+
+    #[test]
+    fn bundled_rtf_returns_original_blocks_and_bold_title() {
+        let doc = load(GUIDE, "not-an-rtf.epub", &mut || false).unwrap();
+        assert_eq!(doc.format, "RTF");
+        assert!(!doc.truncated);
+        let [section] = doc.sections.as_slice() else { panic!("expected one section") };
+        assert_eq!((section.title.as_str(), section.kind), ("Document", "document"));
+        assert!(section.blocks.iter().map(|block| block.text.as_str()).eq([
+            "AllDoc field guide",
+            "Normal view scrolls vertically.",
+            "Present view shows one page at a time.",
+            "Second page",
+            "Keep a notebook close and a reading list short.",
+        ]));
+        let [style] = section.blocks[0].styles.as_slice() else { panic!("expected one style") };
+        assert_eq!((style.start, style.end, style.flags), (0, 18, 1));
+    }
+
+    #[test]
+    fn opens_bundled_word_package_from_a_local_path() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../app/src/main/assets/examples/office/office-guide.docx");
+        let doc = open(&path, &mut || false).unwrap();
+        assert_eq!(doc.format, "DOCX");
+        let blocks = &doc.sections[0].blocks;
+        assert!(blocks.iter().any(|block| block.text == "AllDoc field guide"));
+        assert!(blocks.iter().any(|block| block.text == "Second page"));
+    }
+
+    #[test]
+    fn distinguishes_unsupported_malformed_and_cancelled() {
+        // Valid empty ZIP, not an Office or EPUB package.
+        let mut empty_zip = [0; 22];
+        empty_zip[..4].copy_from_slice(b"PK\x05\x06");
+        for (bytes, code) in [
+            (b"not a document".as_slice(), "UNSUPPORTED"),
+            (empty_zip.as_slice(), "UNSUPPORTED"),
+            (b"PK\x03\x04".as_slice(), "MALFORMED"),
+            (b"{\\rtf1 unclosed".as_slice(), "MALFORMED"),
+        ] {
+            assert_eq!(load(bytes, "example.docx", &mut || false).unwrap_err().code, code);
+        }
+        assert_eq!(load(GUIDE, "guide.rtf", &mut || true).unwrap_err().code, "CANCELLED");
+    }
+
+    #[test]
+    fn honours_actual_read_bound_even_with_zero_size_hint() {
+        let exact = io::repeat(0).take(INPUT as u64);
+        assert_eq!(read_bounded(exact, 0, &mut || false).unwrap().len(), INPUT);
+        let oversized = io::repeat(0).take(INPUT as u64 + 1);
+        assert!(matches!(read_bounded(oversized, 0, &mut || false),
+            Err(OpenError::Parse(Error { code: "LIMIT", .. }))));
+    }
+}

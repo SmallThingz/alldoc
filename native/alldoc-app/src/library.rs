@@ -1,0 +1,1437 @@
+use native_ui::{
+    IRect,
+    dsl::{ActionId, ButtonLabelLayout, Content, Node, TextField, TextFieldChange, TextFieldDeclaration},
+};
+use nucleo_matcher::{
+    Config, Matcher, Utf32Str,
+    pattern::{CaseMatching, Normalization, Pattern},
+};
+use smallthingz_native_ui::common_action::CommonAction;
+use std::{
+    cell::{Cell, Ref, RefCell},
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+};
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Category {
+    Documents,
+    Presentations,
+    Spreadsheets,
+    Books,
+}
+
+impl Category {
+    const ALL: [Self; 4] = [Self::Documents, Self::Presentations, Self::Spreadsheets, Self::Books];
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Documents => "Documents",
+            Self::Presentations => "Presentations",
+            Self::Spreadsheets => "Spreadsheets",
+            Self::Books => "Books",
+        }
+    }
+    const fn bit(self) -> u8 { 1 << self as u8 }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Sort {
+    Type,
+    NameAsc,
+    NameDesc,
+    #[default]
+    ModifiedDesc,
+}
+
+impl Sort {
+    const ALL: [Self; 4] = [Self::ModifiedDesc, Self::Type, Self::NameAsc, Self::NameDesc];
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Type => "Type",
+            Self::NameAsc => "Name A–Z",
+            Self::NameDesc => "Name Z–A",
+            Self::ModifiedDesc => "Recently modified",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Query {
+    text: String,
+    sort: Sort,
+}
+
+#[derive(Debug)]
+pub struct Location {
+    pub uri: String,
+    pub title: String,
+    pub mime_hint: Option<String>,
+    /// Unknown modification dates are zero.
+    pub modified_ms: u64,
+    pub revision: u64,
+    /// Format-scope eligibility of this location, independent of the hidden-type preference.
+    pub eligible: bool,
+}
+
+#[derive(Debug)]
+pub struct IndexedDocument {
+    pub id: u64,
+    /// None for a candidate that has not been verified.
+    pub hash: Option<String>,
+    pub category: Category,
+    pub canonical_uri: String,
+    pub locations: Vec<Location>,
+}
+
+#[derive(Debug)]
+pub struct FolderEdge {
+    pub parent: String,
+    pub child: String,
+    /// The label belongs to this edge, not to a common child URI.
+    pub label: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct FolderSnapshot {
+    pub generation: u64,
+    pub root_folder: String,
+    pub previous_complete: bool,
+    pub links: Vec<FolderEdge>,
+    /// Complete scan's observed parent URIs for each file URI.
+    pub parents_by_location: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug)]
+pub struct Root {
+    pub uri: String,
+    pub title: String,
+    pub accessible: bool,
+    /// Live membership; an old complete scan must never resurrect pruned locations.
+    pub members: BTreeSet<String>,
+    pub hierarchy: Option<FolderSnapshot>,
+}
+
+#[derive(Debug, Default)]
+pub struct Catalog {
+    pub generation: u64,
+    /// Hydrated catalog records (one per stable ID, verified aliases already merged).
+    pub documents: Vec<IndexedDocument>,
+    pub roots: Vec<Root>,
+}
+
+#[derive(Clone, Copy)]
+struct DocumentRow<'a> {
+    doc: &'a IndexedDocument,
+    representative: &'a Location,
+    source: &'a Location,
+}
+
+// Three dense indices keep the cached projection small even with a large catalog.
+#[derive(Clone, Copy, Debug)]
+struct DocumentHit {
+    document: u32,
+    representative: u32,
+    source: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    root: &'a Root,
+    folder: Option<&'a str>,
+}
+
+impl Scope<'_> {
+    fn contains(self, uri: &str) -> bool {
+        self.root.members.contains(uri) && self.folder.is_none_or(|folder| {
+            self.root.hierarchy.as_ref()
+                .and_then(|snapshot| snapshot.parents_by_location.get(uri))
+                .is_some_and(|parents| parents.iter().any(|parent| parent == folder))
+        })
+    }
+}
+
+fn nocase(a: &str, b: &str) -> Ordering {
+    a.bytes().map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+}
+
+impl Catalog {
+    /// Attach a verified digest to the exact candidate that was probed. The
+    /// caller must check the scan/grant token and verify the bytes before calling.
+    /// A merge preserves the previously verified document ID and representative.
+    pub fn resolve_candidate(&mut self, candidate: &OpenLocation, hash: &str) -> Option<u64> {
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) ||
+            candidate.expected_hash.is_some() || candidate.catalog_generation > self.generation {
+            return None;
+        }
+        let position = self.documents.iter().position(|doc|
+            doc.id == candidate.id && doc.hash.is_none() && doc.locations.len() == 1 &&
+            doc.locations[0].uri == candidate.uri && doc.locations[0].revision == candidate.revision &&
+            doc.locations[0].eligible)?;
+        let generation = self.generation.checked_add(1)?;
+        let id = if let Some(existing) = self.documents.iter().position(|doc| doc.hash.as_deref() == Some(hash)) {
+            let mut source = self.documents.swap_remove(position);
+            let existing = if existing == self.documents.len() { position } else { existing };
+            let target = &mut self.documents[existing];
+            target.locations.append(&mut source.locations);
+            target.id
+        } else {
+            let doc = &mut self.documents[position];
+            doc.hash = Some(hash.into());
+            doc.id
+        };
+        self.generation = generation;
+        Some(id)
+    }
+
+    fn row(&self, hit: DocumentHit) -> DocumentRow<'_> {
+        let doc = &self.documents[hit.document as usize];
+        DocumentRow {
+            doc,
+            representative: &doc.locations[hit.representative as usize],
+            source: &doc.locations[hit.source as usize],
+        }
+    }
+
+    fn hits(&self, scope: Option<Scope<'_>>, query: &Query, hidden: u8) -> Vec<DocumentHit> {
+        let text = query.text.trim();
+        let mut fuzzy = (!text.is_empty()).then(|| (
+            Pattern::parse(text, CaseMatching::Ignore, Normalization::Smart),
+            Matcher::new(Config::DEFAULT),
+            Vec::new(),
+        ));
+        let mut hits = Vec::new();
+        for (document, doc) in self.documents.iter().enumerate() {
+            if hidden & doc.category.bit() != 0 { continue; }
+            let locations = || doc.locations.iter().enumerate().filter(|(_, loc)|
+                loc.eligible && scope.is_none_or(|scope| scope.contains(&loc.uri)));
+            let first = || locations().min_by(|(_, a), (_, b)| a.uri.cmp(&b.uri));
+            let representative = if scope.is_none() {
+                locations().find(|(_, loc)| loc.uri == doc.canonical_uri).or_else(first)
+            } else {
+                first()
+            };
+            let Some((representative, loc)) = representative else { continue; };
+            let source = if let Some((pattern, matcher, chars)) = fuzzy.as_mut() {
+                let mut matches = |loc: &Location| {
+                    pattern.score(Utf32Str::new(&loc.title, chars), matcher).is_some()
+                };
+                if matches(loc) { representative } else {
+                    let Some((alias, _)) = locations()
+                        .filter(|(index, loc)| *index != representative && matches(loc))
+                        .min_by(|(_, a), (_, b)| a.uri.cmp(&b.uri))
+                    else { continue; };
+                    alias
+                }
+            } else { representative };
+            // The legacy catalog admits at most one million entries.
+            hits.push(DocumentHit { document: document as u32, representative: representative as u32, source: source as u32 });
+        }
+        hits.sort_unstable_by(|&a, &b| {
+            let (a, b) = (self.row(a), self.row(b));
+            let id = || a.doc.id.cmp(&b.doc.id);
+            let name = || nocase(&a.representative.title, &b.representative.title).then_with(id);
+            match query.sort {
+                Sort::Type => a.doc.category.cmp(&b.doc.category).then_with(name),
+                Sort::NameAsc => name(),
+                Sort::NameDesc => name().reverse(),
+                Sort::ModifiedDesc => a.representative.modified_ms.cmp(&b.representative.modified_ms)
+                    .then_with(id).reverse(),
+            }
+        });
+        hits
+    }
+
+    fn root(&self, uri: &str) -> Option<&Root> {
+        self.roots.iter().find(|root| root.accessible && root.uri == uri)
+    }
+
+    fn location_counts(&self) -> Vec<(&Root, usize)> {
+        let mut result: Vec<_> = self.roots.iter().filter(|root| root.accessible).filter_map(|root| {
+            let count = self.documents.iter().filter(|doc|
+                doc.locations.iter().any(|loc| loc.eligible && root.members.contains(&loc.uri))).count();
+            (count != 0).then_some((root, count))
+        }).collect();
+        result.sort_unstable_by(|(a, _), (b, _)| a.uri.cmp(&b.uri));
+        result
+    }
+
+    fn occupied<'a>(&'a self, root: &'a Root, snapshot: &'a FolderSnapshot) -> BTreeSet<&'a str> {
+        let mut incoming = BTreeMap::<&str, Vec<&str>>::new();
+        for edge in &snapshot.links {
+            incoming.entry(&edge.child).or_default().push(&edge.parent);
+        }
+        let mut occupied = BTreeSet::new();
+        let mut stack = Vec::new();
+        for loc in self.documents.iter().flat_map(|doc| &doc.locations) {
+            if !loc.eligible || !root.members.contains(&loc.uri) { continue; }
+            if let Some(parents) = snapshot.parents_by_location.get(&loc.uri) {
+                for parent in parents {
+                    if occupied.insert(parent.as_str()) { stack.push(parent.as_str()); }
+                }
+            }
+        }
+        // Walk actual reverse edges from live files. Cycles and shared descendants terminate.
+        while let Some(child) = stack.pop() {
+            for &parent in incoming.get(child).into_iter().flatten() {
+                if occupied.insert(parent) { stack.push(parent); }
+            }
+        }
+        occupied
+    }
+
+    fn children<'a>(&'a self, scope: Scope<'a>) -> Vec<&'a FolderEdge> {
+        let (Some(snapshot), Some(current)) = (&scope.root.hierarchy, scope.folder) else {
+            return Vec::new();
+        };
+        let occupied = self.occupied(scope.root, snapshot);
+        let mut children: Vec<_> = snapshot.links.iter().filter(|edge|
+            edge.parent == current && occupied.contains(edge.child.as_str())).collect();
+        children.sort_unstable_by(|a, b|
+            nocase(a.label.as_deref().unwrap_or_default(), b.label.as_deref().unwrap_or_default())
+                .then_with(|| a.child.cmp(&b.child)));
+        children.dedup_by(|a, b| a.child == b.child);
+        children
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenLocation {
+    pub id: u64,
+    pub catalog_generation: u64,
+    pub revision: u64,
+    pub expected_hash: Option<String>,
+    pub uri: String,
+    pub mime_hint: Option<String>,
+}
+
+/// Already admitted by the recents/history owner (format, visibility and availability).
+#[derive(Debug)]
+pub struct RecentRow {
+    pub hash: String,
+    pub title: String,
+    pub opened_ms: u64,
+    pub revision: u64,
+    pub detail: Option<String>,
+    pub dismiss_pending: bool,
+}
+
+#[derive(Debug)]
+pub struct CurrentReading {
+    pub hash: Option<String>,
+    pub title: String,
+    pub detail: Option<String>,
+    pub available: bool,
+    pub recent_visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Tab {
+    #[default]
+    Recents,
+    Library,
+    Folders,
+}
+
+impl Tab {
+    const ALL: [Self; 3] = [Self::Recents, Self::Library, Self::Folders];
+    const fn title(self) -> &'static str {
+        match self { Self::Recents => "Recents", Self::Library => "Library", Self::Folders => "Folders" }
+    }
+}
+
+/// Receipt from the history owner after it actually commits a dismissal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecentUndo {
+    pub hash: String,
+    pub revision: u64,
+    pub title: String,
+    pub previous_revision: u64,
+}
+
+#[derive(Debug, Default)]
+pub enum Load {
+    #[default]
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Refresh {
+    Recents,
+    Library,
+    Locations,
+    Folder { root: String, folder: Option<String>, generation: Option<u64>, visit: u32 },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HomeAction {
+    SelectTab(Tab),
+    OpenPicker,
+    RequestAccess,
+    Settings,
+    OpenDrafts,
+    OpenOfficeGuideExample,
+    CancelResume,
+    ResumeCurrent,
+    OpenRecent(String),
+    DismissRecent { hash: String, revision: u64 },
+    UndoRecent(RecentUndo),
+    OpenDocument(OpenLocation),
+    EnterRoot(String),
+    EnterChild { root: String, generation: u64, parent: String, child: String },
+    FolderUp,
+    EditSearch,
+    SetQuery(String),
+    SetSort(Sort),
+    ToggleCategory(Category),
+    ShowAllTypes,
+    ShowFilters,
+    Page(usize),
+    Retry(Refresh),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HomeEffect {
+    OpenPicker,
+    RequestAccess,
+    Settings,
+    OpenDrafts,
+    OpenOfficeGuideExample,
+    CancelResume,
+    ResumeCurrent,
+    OpenRecent(String),
+    DismissRecent { hash: String, revision: u64 },
+    UndoRecent(RecentUndo),
+    OpenDocument(OpenLocation),
+    Refresh(Refresh),
+    StoreHiddenTypes(u8),
+    EditSearch { tab: Tab, value: String },
+}
+
+#[derive(Debug, Default)]
+struct Trail {
+    root: String,
+    visited: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct Home {
+    tab: Tab,
+    library: Query,
+    folder: Query,
+    hidden: u8,
+    trail: Option<Trail>,
+    folder_visit: u32,
+    page: [usize; 3],
+    browse_page: [Option<usize>; 3],
+    show_filters: bool,
+    catalog: Catalog,
+    library_load: Load,
+    folders_load: Load,
+    recents_load: Load,
+    scoped_load: Option<(Refresh, Load)>,
+    recents: Vec<RecentRow>,
+    recent_undo: Option<RecentUndo>,
+    current: Option<CurrentReading>,
+    resume_pending: bool,
+    access: bool,
+    has_drafts: bool,
+    revision: u64,
+    next_action: Cell<u32>,
+    last_scene: Cell<u32>,
+    editor: ActionId,
+    hits: [RefCell<Option<Vec<DocumentHit>>>; 2],
+}
+
+impl Default for Home {
+    fn default() -> Self {
+        Self {
+            tab: Tab::Recents, library: Query::default(), folder: Query::default(),
+            hidden: 0, trail: None, folder_visit: 0, page: [0; 3], browse_page: [None; 3], show_filters: false,
+            catalog: Catalog::default(), library_load: Load::Loading, folders_load: Load::Loading,
+            recents_load: Load::Loading, scoped_load: None, recents: Vec::new(), recent_undo: None, current: None,
+            resume_pending: false, access: false, has_drafts: false, revision: 0,
+            next_action: Cell::new(0x4000_0000), last_scene: Cell::new(0), editor: ActionId(0x3fff_ffff),
+            hits: [RefCell::new(None), RefCell::new(None)],
+        }
+    }
+}
+
+fn truncate_query(mut value: String) -> String {
+    value.retain(|ch| !matches!(ch, '\r' | '\n'));
+    let mut used = 0;
+    let end = value.char_indices().find_map(|(index, ch)| {
+        used += ch.len_utf16();
+        (used > 128).then_some(index)
+    });
+    if let Some(end) = end { value.truncate(end); }
+    value
+}
+
+impl Home {
+    fn changed(&mut self) { self.revision = self.revision.wrapping_add(1); }
+    fn action_id(&self) -> ActionId {
+        let next = self.next_action.get();
+        assert!(next < 0x8000_0000, "Home action identifier space exhausted");
+        self.next_action.set(next + 1);
+        ActionId(next)
+    }
+    fn rebind_editor(&mut self) { self.editor = self.action_id(); }
+
+    pub fn catalog(&self) -> &Catalog { &self.catalog }
+
+    pub fn replace_catalog(&mut self, catalog: Catalog) -> bool {
+        if catalog.generation < self.catalog.generation { return false; }
+        let had_scope = self.folder_refresh();
+        self.catalog = catalog;
+        self.hits.iter_mut().for_each(|hits| *hits.get_mut() = None);
+        if let Some(trail) = &mut self.trail {
+            if let Some(root) = self.catalog.root(&trail.root).filter(|root|
+                self.catalog.documents.iter().any(|doc| doc.locations.iter().any(|loc|
+                    loc.eligible && root.members.contains(&loc.uri)))) {
+                match &root.hierarchy {
+                    Some(snapshot) => {
+                        let valid = trail.visited.first() == Some(&snapshot.root_folder) &&
+                            trail.visited.windows(2).all(|pair| snapshot.links.iter().any(|edge|
+                                edge.parent == pair[0] && edge.child == pair[1]));
+                        if !valid { trail.visited = vec![snapshot.root_folder.clone()]; }
+                        if trail.visited.len() > 1 {
+                            let occupied = self.catalog.occupied(root, snapshot);
+                            let keep = trail.visited[1..].iter().take_while(|uri|
+                                occupied.contains(uri.as_str())).count();
+                            trail.visited.truncate(keep + 1);
+                        }
+                    }
+                    None => trail.visited.clear(),
+                }
+            } else {
+                self.trail = None;
+                self.folder.text.clear();
+                if self.tab == Tab::Folders { self.show_filters = false; }
+            }
+        }
+        if had_scope != self.folder_refresh() {
+            self.scope_changed();
+        }
+        self.changed();
+        true
+    }
+
+    pub fn resolve_candidate(&mut self, candidate: &OpenLocation, hash: &str) -> Option<u64> {
+        let id = self.catalog.resolve_candidate(candidate, hash)?;
+        self.hits.iter_mut().for_each(|hits| *hits.get_mut() = None);
+        self.changed();
+        Some(id)
+    }
+
+    pub fn replace_recents(&mut self, mut rows: Vec<RecentRow>, load: Load) {
+        rows.sort_unstable_by(|a, b| b.opened_ms.cmp(&a.opened_ms).then_with(|| b.hash.cmp(&a.hash)));
+        let mut seen = BTreeSet::new();
+        rows.retain(|row| seen.insert(row.hash.clone()));
+        rows.truncate(50);
+        self.recents = rows;
+        self.recents_load = load;
+        self.changed();
+    }
+
+    /// The history owner supplies a committed receipt, and clears it on expiry
+    /// or supersession. This never mutates saved history or invents a receipt.
+    pub fn set_recent_undo(&mut self, receipt: Option<RecentUndo>) {
+        self.recent_undo = receipt;
+        self.changed();
+    }
+
+    pub fn set_current(&mut self, current: Option<CurrentReading>, resume_pending: bool) {
+        self.current = current;
+        self.resume_pending = resume_pending;
+        self.changed();
+    }
+
+    pub fn set_access(&mut self, granted: bool) { self.access = granted; self.changed(); }
+    pub fn set_has_drafts(&mut self, has_drafts: bool) { self.has_drafts = has_drafts; self.changed(); }
+    pub fn set_hidden_types(&mut self, mask: u8) {
+        self.hidden = mask & 15;
+        self.hits.iter_mut().for_each(|hits| *hits.get_mut() = None);
+        for tab in [Tab::Library, Tab::Folders] {
+            self.page[tab as usize] = 0;
+            self.browse_page[tab as usize] = None;
+        }
+        self.changed();
+    }
+
+    pub fn set_load(&mut self, target: Refresh, load: Load) -> bool {
+        match target {
+            Refresh::Recents => self.recents_load = load,
+            Refresh::Library => self.library_load = load,
+            Refresh::Locations => self.folders_load = load,
+            scope @ Refresh::Folder { .. } if self.folder_refresh().as_ref() == Some(&scope) => {
+                self.scoped_load = Some((scope, load));
+            }
+            Refresh::Folder { .. } => return false,
+        }
+        self.changed();
+        true
+    }
+
+    fn visible_current(&self) -> Option<&CurrentReading> {
+        self.current.as_ref().filter(|row| row.available && row.recent_visible)
+    }
+
+    fn scope(&self) -> Option<Scope<'_>> {
+        let trail = self.trail.as_ref()?;
+        Some(Scope { root: self.catalog.root(&trail.root)?, folder: trail.visited.last().map(String::as_str) })
+    }
+
+    pub fn folder_refresh(&self) -> Option<Refresh> {
+        let scope = self.scope()?;
+        Some(Refresh::Folder {
+            root: scope.root.uri.clone(), folder: scope.folder.map(str::to_owned),
+            generation: scope.root.hierarchy.as_ref().map(|snapshot| snapshot.generation),
+            visit: self.folder_visit,
+        })
+    }
+
+    fn scope_changed(&mut self) {
+        self.folder_visit = self.folder_visit.checked_add(1).expect("folder visit identifier exhausted");
+        self.scoped_load = None;
+        *self.hits[1].get_mut() = None;
+        self.page[Tab::Folders as usize] = 0;
+        self.browse_page[Tab::Folders as usize] = None;
+        self.rebind_editor();
+    }
+
+    fn folder_up(&mut self) -> bool {
+        let Some(trail) = &mut self.trail else { return false; };
+        if trail.visited.len() > 1 { trail.visited.pop(); } else {
+            self.trail = None;
+            self.folder.text.clear();
+            self.show_filters = false;
+        }
+        self.scope_changed();
+        true
+    }
+
+    /// Handles in-Home Back; the shell owns system Back and reader navigation.
+    pub fn back(&mut self) -> bool {
+        if self.show_filters {
+            self.show_filters = false;
+        } else if self.tab != Tab::Folders || !self.folder_up() {
+            return false;
+        }
+        self.changed();
+        true
+    }
+
+    pub fn reduce(&mut self, action: HomeAction) -> Option<HomeEffect> {
+        let index = self.tab as usize;
+        let effect = match action {
+            HomeAction::SelectTab(tab) => {
+                if tab == self.tab {
+                    self.page[index] = 0;
+                } else {
+                    self.tab = tab;
+                    self.show_filters = false;
+                    self.rebind_editor();
+                }
+                if self.resume_pending {
+                    self.resume_pending = false;
+                    Some(HomeEffect::CancelResume)
+                } else { None }
+            }
+            HomeAction::OpenPicker => Some(HomeEffect::OpenPicker),
+            HomeAction::RequestAccess => Some(HomeEffect::RequestAccess),
+            HomeAction::Settings => Some(HomeEffect::Settings),
+            HomeAction::OpenDrafts if self.has_drafts => Some(HomeEffect::OpenDrafts),
+            HomeAction::OpenOfficeGuideExample => Some(HomeEffect::OpenOfficeGuideExample),
+            HomeAction::CancelResume if self.resume_pending => {
+                self.resume_pending = false;
+                Some(HomeEffect::CancelResume)
+            }
+            HomeAction::ResumeCurrent if self.tab == Tab::Recents && self.visible_current().is_some_and(|current|
+                !self.recents.iter().any(|row| Some(&row.hash) == current.hash.as_ref() && row.dismiss_pending)) =>
+                Some(HomeEffect::ResumeCurrent),
+            HomeAction::OpenRecent(hash) if self.tab == Tab::Recents && self.recents.iter()
+                .any(|row| row.hash == hash && !row.dismiss_pending) => Some(HomeEffect::OpenRecent(hash)),
+            HomeAction::DismissRecent { hash, revision } if self.tab == Tab::Recents && self.recents.iter()
+                .any(|row| row.hash == hash && row.revision == revision && !row.dismiss_pending) =>
+                Some(HomeEffect::DismissRecent { hash, revision }),
+            HomeAction::UndoRecent(receipt) if self.tab == Tab::Recents &&
+                self.recent_undo.as_ref() == Some(&receipt) => {
+                self.recent_undo = None;
+                Some(HomeEffect::UndoRecent(receipt))
+            }
+            HomeAction::OpenDocument(source) => {
+                let scope = match self.tab {
+                    Tab::Recents => return None,
+                    Tab::Library => None,
+                    Tab::Folders => Some(self.scope()?),
+                };
+                if source.catalog_generation != self.catalog.generation ||
+                    !self.catalog.documents.iter().any(|doc| doc.id == source.id &&
+                        doc.hash == source.expected_hash && self.hidden & doc.category.bit() == 0 &&
+                        doc.locations.iter().any(|loc| loc.eligible && loc.revision == source.revision &&
+                            loc.uri == source.uri && loc.mime_hint == source.mime_hint && scope.is_none_or(|scope| scope.contains(&loc.uri)))) {
+                    return None;
+                }
+                Some(HomeEffect::OpenDocument(source))
+            }
+            HomeAction::EnterRoot(uri) if self.tab == Tab::Folders => {
+                let root = self.catalog.root(&uri)?;
+                let visited = root.hierarchy.as_ref().map(|s| vec![s.root_folder.clone()]).unwrap_or_default();
+                self.trail = Some(Trail { root: uri, visited });
+                self.scope_changed();
+                None
+            }
+            HomeAction::EnterChild { root, generation, parent, child } if self.tab == Tab::Folders => {
+                let scope = self.scope()?;
+                if !self.folder.text.trim().is_empty() || scope.root.uri != root ||
+                    scope.folder != Some(parent.as_str()) || scope.root.hierarchy.as_ref()?.generation != generation ||
+                    !self.catalog.children(scope).iter().any(|edge| edge.child == child) { return None; }
+                let trail = self.trail.as_mut()?;
+                if let Some(index) = trail.visited.iter().position(|uri| uri == &child) {
+                    trail.visited.truncate(index + 1);
+                } else { trail.visited.push(child); }
+                self.scope_changed();
+                None
+            }
+            HomeAction::FolderUp if self.tab == Tab::Folders => {
+                if !self.folder_up() { return None; }
+                None
+            }
+            HomeAction::EditSearch if self.tab == Tab::Library || self.scope().is_some() => {
+                let query = if self.tab == Tab::Library { &self.library } else { &self.folder };
+                Some(HomeEffect::EditSearch { tab: self.tab, value: query.text.clone() })
+            }
+            HomeAction::SetQuery(value) if self.tab == Tab::Library || self.scope().is_some() => {
+                let query = if self.tab == Tab::Library { &mut self.library } else { &mut self.folder };
+                let value = truncate_query(value);
+                if query.text == value { return None; }
+                if query.text.trim() != value.trim() {
+                    *self.hits[index - 1].get_mut() = None;
+                    if query.text.trim().is_empty() { self.browse_page[index] = Some(self.page[index]); }
+                    self.page[index] = if value.trim().is_empty() {
+                        self.browse_page[index].take().unwrap_or(0)
+                    } else { 0 };
+                }
+                query.text = value;
+                None
+            }
+            HomeAction::SetSort(sort) if self.tab == Tab::Library || self.scope().is_some() => {
+                let query = if self.tab == Tab::Library { &mut self.library } else { &mut self.folder };
+                query.sort = sort;
+                *self.hits[index - 1].get_mut() = None;
+                self.page[index] = 0;
+                self.browse_page[index] = None;
+                self.show_filters = false;
+                None
+            }
+            HomeAction::ToggleCategory(category) => {
+                self.set_hidden_types(self.hidden ^ category.bit());
+                Some(HomeEffect::StoreHiddenTypes(self.hidden))
+            }
+            HomeAction::ShowAllTypes => {
+                self.set_hidden_types(0);
+                Some(HomeEffect::StoreHiddenTypes(0))
+            }
+            HomeAction::ShowFilters if self.tab == Tab::Library || self.scope().is_some() => {
+                self.show_filters = !self.show_filters;
+                None
+            }
+            HomeAction::Page(page) => { self.page[index] = page; None }
+            HomeAction::Retry(target) => {
+                if !self.set_load(target.clone(), Load::Loading) { return None; }
+                Some(HomeEffect::Refresh(target))
+            }
+            _ => return None,
+        };
+        self.changed();
+        effect
+    }
+
+    /// View-independent IDs for mounted controls are routed only through their originating scene.
+    pub fn activate(&mut self, scene: &Scene, action: ActionId) -> Option<HomeEffect> {
+        if !self.owns(scene) { return None; }
+        let index = action.0.checked_sub(scene.first_action.0)? as usize;
+        self.reduce(scene.actions.get(index)?.clone())
+    }
+
+    pub fn edit(&mut self, scene: &Scene, change: TextFieldChange<'_>) -> bool {
+        if !self.owns(scene) || scene.search.as_ref().map(|search| search.action) != Some(change.action) {
+            return false;
+        }
+        let before = self.revision;
+        self.reduce(HomeAction::SetQuery(change.value.to_owned()));
+        self.revision != before
+    }
+
+    fn owns(&self, scene: &Scene) -> bool {
+        scene.revision == self.revision && scene.first_action.0 == self.last_scene.get()
+    }
+
+    fn recent_items<'a>(&'a self, out: &mut Vec<Item<'a>>, cancel: &'static str) {
+        let current = self.visible_current();
+        let current_hash = current.and_then(|row| row.hash.as_deref());
+        out.push(Item::Text(if current.is_some() { "Continue reading" } else { "Recent documents" }));
+        if self.resume_pending {
+            out.push(Item::Text("Checking last document"));
+            out.push(Item::Action(cancel, HomeAction::CancelResume));
+        } else if matches!(self.recents_load, Load::Loading) && current.is_none() && self.recents.is_empty() {
+            out.push(Item::Text("Loading recents"));
+        }
+        if let Some(current) = current {
+            out.push(Item::Current(current, current_hash.and_then(|hash|
+                self.recents.iter().find(|row| row.hash == hash))));
+            if self.recents.iter().any(|row| Some(row.hash.as_str()) != current_hash) {
+                out.push(Item::Text("Recent documents"));
+            }
+        }
+        out.extend(self.recents.iter().filter(|row| Some(row.hash.as_str()) != current_hash).map(Item::Recent));
+        if !self.resume_pending {
+            match &self.recents_load {
+                Load::Failed(detail) => {
+                    out.push(Item::Text("Recent documents couldn't be loaded."));
+                    if !detail.is_empty() { out.push(Item::Text(detail)); }
+                    out.push(Item::Action("Retry recent documents", HomeAction::Retry(Refresh::Recents)));
+                }
+                Load::Ready if current.is_none() && self.recents.is_empty() => {
+                    out.push(Item::Text("No recent documents"));
+                    out.push(Item::Action("Open a document", HomeAction::OpenPicker));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn document_items<'a>(&'a self, out: &mut Vec<Item<'a>>, scope: Option<Scope<'a>>, query: &Query) {
+        let cache = &self.hits[scope.is_some() as usize];
+        if cache.borrow().is_none() {
+            *cache.borrow_mut() = Some(self.catalog.hits(scope, query, self.hidden));
+        }
+        let rows = Ref::map(cache.borrow(), |cache| cache.as_deref().unwrap_or_default());
+        let target = self.folder_refresh().filter(|_| scope.is_some()).unwrap_or(Refresh::Library);
+        let load = if scope.is_some() {
+            self.scoped_load.as_ref().map_or(&self.library_load, |(_, load)| load)
+        } else { &self.library_load };
+        match load {
+            Load::Loading => out.push(Item::Text("Loading documents")),
+            Load::Failed(detail) => {
+                out.push(Item::Text(if scope.is_some() { "Folder documents could not be loaded" }
+                    else { "Library documents could not be loaded" }));
+                if !detail.is_empty() { out.push(Item::Text(detail)); }
+                out.push(Item::Action(if scope.is_some() { "Retry folder documents" }
+                    else { "Retry library results" }, HomeAction::Retry(target)));
+            }
+            Load::Ready if rows.is_empty() => {
+                if !query.text.trim().is_empty() || self.hidden != 0 {
+                    out.push(Item::Text(if scope.is_some() { "No matching documents" } else { "No matches" }));
+                    if !query.text.trim().is_empty() {
+                        out.push(Item::Action("Clear search", HomeAction::SetQuery(String::new())));
+                    }
+                    if self.hidden != 0 { out.push(Item::Action("Show all types", HomeAction::ShowAllTypes)); }
+                } else if let Some(scope) = scope {
+                    out.push(Item::Text(if scope.folder.is_some() { "No indexed documents in this folder" }
+                        else { "No indexed documents in this location" }));
+                } else if self.access {
+                    out.push(Item::Text("No documents found"));
+                    out.push(Item::Action("Open a document", HomeAction::OpenPicker));
+                } else {
+                    out.push(Item::Text("Browse your documents"));
+                    out.push(Item::Action("Allow document access", HomeAction::RequestAccess));
+                }
+            }
+            Load::Ready => {}
+        }
+        if !rows.is_empty() { out.push(Item::Documents(rows)); }
+    }
+
+    fn folder_items<'a>(&'a self, out: &mut Vec<Item<'a>>) {
+        if let Some(scope) = self.scope() {
+            let snapshot = scope.root.hierarchy.as_ref();
+            let parent_edge = self.trail.as_ref().and_then(|trail| {
+                let [.., parent, child] = trail.visited.as_slice() else { return None; };
+                snapshot?.links.iter().find(|edge| &edge.parent == parent && &edge.child == child)
+            });
+            out.push(Item::Text(parent_edge.map_or(scope.root.title.as_str(), edge_title)));
+            match snapshot {
+                Some(snapshot) if snapshot.previous_complete =>
+                    out.push(Item::Text("Showing previously indexed folders")),
+                None => {
+                    out.push(Item::Text("Folders are not indexed yet"));
+                    out.push(Item::Text("Documents from this location remain available."));
+                    out.push(Item::Action("Refresh indexed locations", HomeAction::Retry(Refresh::Locations)));
+                }
+                _ => {}
+            }
+            if self.folder.text.trim().is_empty() {
+                if let Some(snapshot) = snapshot {
+                    out.extend(self.catalog.children(scope).into_iter().map(|edge|
+                        Item::Child { edge, root: &scope.root.uri, generation: snapshot.generation }));
+                }
+            }
+            out.push(Item::Text("Documents"));
+            self.document_items(out, Some(scope), &self.folder);
+        } else {
+            out.push(Item::Text("Folders"));
+            let locations = self.catalog.location_counts();
+            let empty = locations.is_empty();
+            out.extend(locations.into_iter().map(|(root, count)| Item::Root(root, count)));
+            match &self.folders_load {
+                Load::Loading => out.push(Item::Text("Loading locations")),
+                Load::Failed(detail) => {
+                    out.push(Item::Text("Some locations could not be loaded"));
+                    if !detail.is_empty() { out.push(Item::Text(detail)); }
+                    out.push(Item::Action("Retry locations", HomeAction::Retry(Refresh::Locations)));
+                }
+                Load::Ready if empty => {
+                    out.push(Item::Text("No indexed locations"));
+                    out.push(Item::Text("No accessible scan locations are currently available."));
+                    out.push(if self.access { Item::Action("Refresh indexed locations", HomeAction::Retry(Refresh::Locations)) }
+                        else { Item::Action("Allow document access", HomeAction::RequestAccess) });
+                }
+                Load::Ready => {}
+            }
+        }
+    }
+
+    pub fn scene(&self, width_px: u32, height_px: u32, density: f32, catalogs: &[&str]) -> Scene {
+        let width = width_px.min(i32::MAX as u32) as i32;
+        let height = height_px.min(i32::MAX as u32) as i32;
+        let density = if density.is_finite() && density > 0.0 { density.min(8.0) } else { 1.0 };
+        let px = |dp: u8| (f32::from(dp) * density).round().max(1.0) as i32;
+        let mut scene = Scene {
+            bounds: IRect::new(0, 0, width, height),
+            first_action: ActionId(self.next_action.get()), revision: self.revision,
+            actions: Vec::new(), parts: Vec::new(), search: None,
+        };
+
+        // Reserve at least half the height for results and their pager on short windows.
+        let row = px(48).min((height / if self.show_filters { 6 } else { 7 }).max(1));
+        let horizontal = px(12).min((width / 12).max(0));
+        let right = width - horizontal;
+        let bounds = |top: i32| IRect::new(horizontal, top, right, (top + row).min(height));
+        let mut top = 0;
+        scene.buttons(bounds(top), Tab::ALL.map(|tab| {
+            let label = if self.tab == tab { format!("{} (selected)", tab.title()) } else { tab.title().into() };
+            (label, HomeAction::SelectTab(tab))
+        }));
+        top += row;
+        if !self.show_filters {
+            scene.buttons(bounds(top), [
+                ("Open a document".into(), HomeAction::OpenPicker),
+                ("Settings".into(), HomeAction::Settings),
+            ]);
+            top += row;
+            if self.tab == Tab::Folders {
+                if let Some(trail) = &self.trail {
+                    let label = if trail.visited.len() > 1 { "Back to parent folder" } else { "Back to locations" };
+                    scene.button(bounds(top), label.into(), HomeAction::FolderUp);
+                    top += row;
+                }
+            }
+            if self.tab == Tab::Recents {
+                if let Some(receipt) = &self.recent_undo {
+                    scene.button(bounds(top), format!("Undo removal of {}", receipt.title), HomeAction::UndoRecent(receipt.clone()));
+                    top += row;
+                }
+            }
+        }
+        if let Some(query) = match self.tab {
+            Tab::Library => Some(&self.library),
+            Tab::Folders if self.scope().is_some() => Some(&self.folder),
+            _ => None,
+        } {
+            let area = bounds(top);
+            let cut = horizontal + (right - horizontal) / 2;
+            let search_bounds = IRect::new(horizontal, top, cut, area.bottom);
+            let button = scene.button(search_bounds,
+                if query.text.is_empty() { "Find a document".into() } else { format!("Find: {}", query.text) },
+                HomeAction::EditSearch);
+            scene.search = Some(Search { button, action: self.editor, value: query.text.clone(), bounds: search_bounds });
+            scene.button(IRect::new(cut, top, right, area.bottom),
+                if self.show_filters { "Done with filters".into() } else { format!("Sort and filter · {}", query.sort.title()) },
+                HomeAction::ShowFilters);
+            top += row;
+            if self.show_filters {
+                for pair in Sort::ALL.chunks_exact(2) {
+                    scene.buttons(bounds(top), [pair[0], pair[1]].map(|sort| (
+                        if sort == query.sort { format!("{} (selected)", sort.title()) } else { sort.title().into() },
+                        HomeAction::SetSort(sort),
+                    )));
+                    top += row;
+                }
+                for pair in Category::ALL.chunks_exact(2) {
+                    scene.buttons(bounds(top), [pair[0], pair[1]].map(|category| (
+                        format!("{} {}", if self.hidden & category.bit() == 0 { "Hide" } else { "Show" }, category.title()),
+                        HomeAction::ToggleCategory(category),
+                    )));
+                    top += row;
+                }
+            }
+        }
+        let mut items = Vec::new();
+        match self.tab {
+            _ if self.show_filters => {}
+            Tab::Recents => {
+                self.recent_items(&mut items, CommonAction::Cancel.label(catalogs));
+                if self.has_drafts { items.insert(0, Item::Action("Resume Markdown drafts", HomeAction::OpenDrafts)); }
+                // The bundled reader example is a real route, separate from indexed/history rows.
+                items.insert(0, Item::Action("Open Office guide example", HomeAction::OpenOfficeGuideExample));
+            }
+            Tab::Library => self.document_items(&mut items, None, &self.library),
+            Tab::Folders => self.folder_items(&mut items),
+        }
+        let physical_rows = height.saturating_sub(top) / row;
+        let per_page = ((physical_rows - 1).max(0) as usize).min(48);
+        let count: usize = items.iter().map(Item::len).sum();
+        if per_page > 0 && count > 0 {
+            let last_page = (count - 1) / per_page;
+            let page = self.page[self.tab as usize].min(last_page);
+            let mut skip = page * per_page;
+            let mut remaining = per_page;
+            for item in items {
+                let len = item.len();
+                if skip >= len {
+                    skip -= len;
+                    continue;
+                }
+                let visible = remaining.min(len - skip);
+                if let Item::Documents(hits) = item {
+                    for &hit in &hits[skip..skip + visible] {
+                        self.project_document(&mut scene, bounds(top), self.catalog.row(hit));
+                        top += row;
+                    }
+                } else {
+                    self.project(&mut scene, bounds(top), item);
+                    top += row;
+                }
+                skip = 0;
+                remaining -= visible;
+                if remaining == 0 { break; }
+            }
+            if last_page > 0 {
+                let paging = bounds(top);
+                let mid = horizontal + (right - horizontal) / 2;
+                if page > 0 {
+                    scene.button(IRect::new(horizontal, top, mid, paging.bottom),
+                        "Previous results".into(), HomeAction::Page(page - 1));
+                }
+                if page < last_page {
+                    scene.button(IRect::new(mid, top, right, paging.bottom),
+                        "Next results".into(), HomeAction::Page(page + 1));
+                }
+            }
+        }
+        self.last_scene.set(scene.first_action.0);
+        self.next_action.set(scene.first_action.0 + scene.actions.len() as u32);
+        scene
+    }
+
+    fn project_document(&self, scene: &mut Scene, rect: IRect, row: DocumentRow<'_>) {
+        let mut label = format!("{} · {}", row.representative.title, row.doc.category.title());
+        if row.source.title != row.representative.title {
+            use std::fmt::Write;
+            let _ = write!(label, " · Matched: {}", row.source.title);
+        }
+        scene.button(rect, label, HomeAction::OpenDocument(OpenLocation {
+            id: row.doc.id, catalog_generation: self.catalog.generation,
+            revision: row.source.revision, expected_hash: row.doc.hash.clone(), uri: row.source.uri.clone(),
+            mime_hint: row.source.mime_hint.clone(),
+        }));
+    }
+
+    fn project(&self, scene: &mut Scene, rect: IRect, item: Item<'_>) {
+        match item {
+            Item::Text(label) => scene.text(rect, label.into()),
+            Item::Action(label, action) => { scene.button(rect, label.into(), action); }
+            Item::Documents(_) => unreachable!("document windows are projected by the pager"),
+            Item::Current(current, saved) => project_recent(scene, rect,
+                &current.title, current.detail.as_deref(), HomeAction::ResumeCurrent, saved),
+            Item::Recent(row) => project_recent(scene, rect,
+                &row.title, row.detail.as_deref(), HomeAction::OpenRecent(row.hash.clone()), Some(row)),
+            Item::Root(root, count) => {
+                scene.button(rect, format!("{} · {count} {}", root.title,
+                    if count == 1 { "document" } else { "documents" }), HomeAction::EnterRoot(root.uri.clone()));
+            }
+            Item::Child { edge, root, generation } => {
+                scene.button(rect, format!("Open folder {}", edge_title(edge)), HomeAction::EnterChild {
+                    root: root.into(), generation, parent: edge.parent.clone(), child: edge.child.clone(),
+                });
+            }
+        }
+    }
+}
+
+fn edge_title(edge: &FolderEdge) -> &str {
+    edge.label.as_deref().filter(|label| !label.trim().is_empty()).unwrap_or(&edge.child)
+}
+
+enum Item<'a> {
+    Text(&'a str),
+    Action(&'static str, HomeAction),
+    Documents(Ref<'a, [DocumentHit]>),
+    Current(&'a CurrentReading, Option<&'a RecentRow>),
+    Recent(&'a RecentRow),
+    Root(&'a Root, usize),
+    Child { edge: &'a FolderEdge, root: &'a str, generation: u64 },
+}
+
+impl Item<'_> {
+    fn len(&self) -> usize {
+        match self { Self::Documents(rows) => rows.len(), _ => 1 }
+    }
+}
+
+fn project_recent(scene: &mut Scene, rect: IRect, title: &str, detail: Option<&str>, open: HomeAction, saved: Option<&RecentRow>) {
+    let title = if detail.is_some_and(|s| !s.trim().is_empty()) {
+        format!("{title} · {}", detail.unwrap_or_default())
+    } else { title.into() };
+    if saved.is_some_and(|row| row.dismiss_pending) {
+        scene.text(rect, format!("{title} · Removing from recents"));
+    } else if let Some(saved) = saved {
+        let split = rect.right - (rect.right - rect.left) / 4;
+        scene.button(IRect::new(rect.left, rect.top, split, rect.bottom), title, open);
+        scene.button(IRect::new(split, rect.top, rect.right, rect.bottom),
+            format!("Remove {} from recents", saved.title), HomeAction::DismissRecent {
+                hash: saved.hash.clone(), revision: saved.revision,
+            });
+    } else {
+        scene.button(rect, title, open);
+    }
+}
+
+struct Part {
+    label: String,
+    bounds: IRect,
+    action: Option<ActionId>,
+}
+
+struct Search {
+    button: usize,
+    bounds: IRect,
+    action: ActionId,
+    value: String,
+}
+
+pub struct Scene {
+    bounds: IRect,
+    first_action: ActionId,
+    revision: u64,
+    parts: Vec<Part>,
+    actions: Vec<HomeAction>,
+    search: Option<Search>,
+}
+
+impl Scene {
+    fn button(&mut self, bounds: IRect, label: String, action: HomeAction) -> usize {
+        let id = ActionId(self.first_action.0 + self.actions.len() as u32);
+        let index = self.parts.len();
+        self.parts.push(Part { label, bounds, action: Some(id) });
+        self.actions.push(action);
+        index
+    }
+
+    fn buttons<const N: usize>(&mut self, bounds: IRect, actions: [(String, HomeAction); N]) {
+        let width = i64::from(bounds.right - bounds.left);
+        let x = |i: usize| bounds.left + (width * i as i64 / N as i64) as i32;
+        for (i, (label, action)) in actions.into_iter().enumerate() {
+            self.button(IRect::new(x(i), bounds.top, x(i + 1), bounds.bottom), label, action);
+        }
+    }
+
+    fn text(&mut self, bounds: IRect, label: String) {
+        self.parts.push(Part { label, bounds, action: None });
+    }
+
+    /// Stock Android activity runner accepts the platform search request button,
+    /// not an editable TextField declaration.
+    pub fn with_node<T>(&self, render: impl FnOnce(&Node<'_>) -> T) -> T {
+        self.render(false, render)
+    }
+
+    /// Hosts with a native editor callback can replace that button with the field.
+    pub fn with_editable_node<T>(&self, render: impl FnOnce(&Node<'_>) -> T) -> T {
+        self.render(true, render)
+    }
+
+    fn render<T>(&self, editable: bool, render: impl FnOnce(&Node<'_>) -> T) -> T {
+        let search = self.search.as_ref().filter(|_| editable);
+        let field = search.map(|search| TextFieldDeclaration {
+            action: search.action, field: TextField::new(&search.value, "Find a document"),
+        });
+        let mut children = Vec::with_capacity(self.parts.len());
+        for (index, part) in self.parts.iter().enumerate() {
+            if let (Some(search), Some(field)) = (search, &field) {
+                if index == search.button {
+                    children.push(Node::text_field(search.bounds, None, field));
+                    continue;
+                }
+            }
+            let content = match part.action {
+                Some(action) => Content::Button {
+                    label_layout: ButtonLabelLayout::PlatformDefault,
+                    label: &part.label, action, enabled: true,
+                },
+                None => Content::Text { text: &part.label },
+            };
+            children.push(Node { bounds: part.bounds, background: None, content });
+        }
+        render(&Node { bounds: self.bounds, background: None, content: Content::Frame { children: &children } })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loc(uri: &str, title: &str, modified_ms: u64) -> Location {
+        Location { uri: uri.into(), title: title.into(), mime_hint: None, modified_ms, revision: 9, eligible: true }
+    }
+
+    fn document(id: u64, category: Category, locations: Vec<Location>) -> IndexedDocument {
+        IndexedDocument { id, category, hash: Some(format!("hash-{id}")),
+            canonical_uri: locations[0].uri.clone(), locations }
+    }
+
+    fn edge(parent: &str, child: &str, label: &str) -> FolderEdge {
+        FolderEdge { parent: parent.into(), child: child.into(), label: Some(label.into()) }
+    }
+
+    fn fixture() -> Catalog {
+        Catalog {
+            generation: 2,
+            documents: vec![
+                document(3, Category::Books, vec![
+                    loc("outside", "Zoo.epub", 10),
+                    loc("scoped-1", "Local Book.epub", 100),
+                    loc("scoped-2", "Design Guide.epub", 50),
+                ]),
+                document(7, Category::Documents, vec![loc("scope-note", "a Note.rtf", 10)]),
+                document(9, Category::Documents, vec![loc("scope-other", "A note.RTF", 0)]),
+            ],
+            roots: vec![Root {
+                uri: "root-grant".into(), title: "Library drive".into(), accessible: true,
+                members: ["scoped-1", "scoped-2", "scope-note"].map(String::from).into(),
+                hierarchy: Some(FolderSnapshot {
+                    generation: 11, root_folder: "opaque-root".into(), previous_complete: true,
+                    links: vec![
+                        edge("opaque-root", "opaque-child", "Reports"),
+                        edge("opaque-root", "empty", "Empty"),
+                        edge("opaque-child", "opaque-root", "Back above"),
+                    ],
+                    parents_by_location: BTreeMap::from([
+                        ("scoped-1".into(), vec!["opaque-root".into()]),
+                        ("scoped-2".into(), vec!["opaque-child".into()]),
+                        ("scope-note".into(), vec!["opaque-child".into()]),
+                        // Listed in the previous snapshot, but no longer a live member.
+                        ("scope-other".into(), vec!["empty".into()]),
+                    ]),
+                }),
+            }],
+        }
+    }
+
+    fn ids(catalog: &Catalog, sort: Sort) -> Vec<u64> {
+        let query = Query { sort, ..Query::default() };
+        catalog.hits(None, &query, 0).into_iter().map(|hit| catalog.row(hit).doc.id).collect()
+    }
+
+    fn draw(home: &Home) -> Scene { home.scene(440, 900, 1.0, &[]) }
+
+    fn control(scene: &Scene, label: &str) -> ActionId {
+        scene.parts.iter().find(|part| part.label == label).and_then(|part| part.action).unwrap()
+    }
+
+    fn labels(scene: &Scene) -> Vec<&str> {
+        scene.parts.iter().map(|part| part.label.as_str()).collect()
+    }
+
+    #[test]
+    fn verifying_a_candidate_merges_its_uri_into_the_existing_stable_id() {
+        let hash = "cafedead".repeat(8);
+        let mut catalog = Catalog { generation: 1, documents: vec![
+            IndexedDocument { hash: None, ..document(3, Category::Documents, vec![loc("alias", "B.rtf", 9)]) },
+            IndexedDocument { hash: Some(hash.clone()), ..document(9, Category::Documents, vec![loc("base", "A.rtf", 1)]) },
+        ], roots: vec![] };
+        let candidate = OpenLocation {
+            id: 3, catalog_generation: 1, revision: 9, expected_hash: None, uri: "alias".into(), mime_hint: None,
+        };
+        let stale = OpenLocation { revision: 8, ..candidate.clone() };
+        assert_eq!(catalog.resolve_candidate(&stale, &hash), None);
+        assert_eq!(catalog.resolve_candidate(&candidate, &hash), Some(9));
+        assert_eq!(catalog.documents.len(), 1);
+        let merged = &catalog.documents[0];
+        assert_eq!(merged.canonical_uri, "base");
+        assert_eq!(merged.locations[1].uri, "alias");
+        assert_eq!(catalog.generation, 2);
+        assert_eq!(catalog.resolve_candidate(&candidate, &hash), None);
+    }
+
+    #[test]
+    fn all_sorts_use_catalog_representative_and_stable_id_ties() {
+        let catalog = fixture();
+        assert_eq!(ids(&catalog, Sort::ModifiedDesc), [7, 3, 9]);
+        assert_eq!(ids(&catalog, Sort::Type), [7, 9, 3]);
+        assert_eq!(ids(&catalog, Sort::NameAsc), [7, 9, 3]);
+        assert_eq!(ids(&catalog, Sort::NameDesc), [3, 9, 7]);
+    }
+
+    #[test]
+    fn matching_alias_preserves_representative_order_title_and_open_identity() {
+        let mut home = Home::default();
+        home.replace_catalog(fixture());
+        home.set_load(Refresh::Library, Load::Ready);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.reduce(HomeAction::SetQuery("dsgn gd".into()));
+        let scene = draw(&home);
+        let id = control(&scene, "Zoo.epub · Books · Matched: Design Guide.epub");
+        assert_eq!(home.activate(&scene, id), Some(HomeEffect::OpenDocument(OpenLocation {
+            id: 3, catalog_generation: 2, revision: 9, expected_hash: Some("hash-3".into()),
+            uri: "scoped-2".into(), mime_hint: None,
+        })));
+        assert_eq!(home.activate(&scene, id), None);
+    }
+
+    #[test]
+    fn scoped_search_never_returns_an_alias_from_another_folder() {
+        let catalog = fixture();
+        let root = &catalog.roots[0];
+        let scope = Some(Scope { root, folder: Some("opaque-root") });
+        let text = |name: &str| Query { text: name.into(), ..Query::default() };
+        assert!(catalog.hits(scope, &text("Design"), 0).is_empty());
+        assert!(catalog.hits(scope, &text("Zoo"), 0).is_empty());
+        let hits = catalog.hits(scope, &text("Local"), 0);
+        assert_eq!(hits.len(), 1);
+        let row = catalog.row(hits[0]);
+        assert_eq!(row.source.uri, "scoped-1");
+        assert_eq!(row.representative.modified_ms, 100);
+        assert!(catalog.hits(scope, &text("Local"), Category::Books.bit()).is_empty());
+    }
+
+    #[test]
+    fn folder_counts_deduplicate_aliases_and_topology_respects_live_membership() {
+        let catalog = fixture();
+        let root = &catalog.roots[0];
+        assert_eq!(catalog.location_counts()[0].1, 2);
+        let children = catalog.children(Scope { root, folder: Some("opaque-root") });
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].child, "opaque-child");
+    }
+
+    #[test]
+    fn folder_cycles_truncate_visited_edges_and_obsolete_scope_results_are_rejected() {
+        let mut home = Home::default();
+        home.replace_catalog(fixture());
+        home.reduce(HomeAction::SelectTab(Tab::Folders));
+        home.reduce(HomeAction::EnterRoot("root-grant".into()));
+        let first_scope = home.folder_refresh().unwrap();
+        let root_scene = draw(&home);
+        home.activate(&root_scene, control(&root_scene, "Open folder Reports"));
+        let child_scene = draw(&home);
+        assert!(labels(&child_scene).contains(&"Showing previously indexed folders"));
+        home.activate(&child_scene, control(&child_scene, "Open folder Back above"));
+        assert_eq!(home.trail.as_ref().unwrap().visited.as_slice(), [String::from("opaque-root")]);
+        assert!(!home.set_load(first_scope, Load::Failed("old request".into())));
+        assert!(home.back());
+        assert!(home.scope().is_none());
+    }
+
+    #[test]
+    fn ready_empty_search_error_and_loading_present_distinct_recovery() {
+        let mut home = Home::default();
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        assert!(labels(&draw(&home)).contains(&"Loading documents"));
+        home.set_load(Refresh::Library, Load::Ready);
+        assert!(labels(&draw(&home)).contains(&"Allow document access"));
+        home.set_access(true);
+        assert!(labels(&draw(&home)).contains(&"No documents found"));
+        home.reduce(HomeAction::SetQuery("absent".into()));
+        assert!(labels(&draw(&home)).contains(&"Clear search"));
+        home.set_load(Refresh::Library, Load::Failed("Index damaged".into()));
+        let failed = draw(&home);
+        assert!(!labels(&failed).contains(&"No matches"));
+        assert_eq!(home.activate(&failed, control(&failed, "Retry library results")),
+            Some(HomeEffect::Refresh(Refresh::Library)));
+        assert!(labels(&draw(&home)).contains(&"Loading documents"));
+    }
+
+    #[test]
+    fn current_session_is_not_mistaken_for_most_recent_and_is_not_repeated() {
+        let mut home = Home::default();
+        let row = |hash: &str, title: &str, opened_ms| RecentRow {
+            hash: hash.into(), title: title.into(), opened_ms, revision: 3, detail: None, dismiss_pending: false,
+        };
+        home.replace_recents(vec![row("01", "Current", 10), row("02", "Tie A", 20), row("03", "Tie B", 20)], Load::Ready);
+        home.set_current(Some(CurrentReading {
+            hash: Some("01".into()), title: "Current".into(), detail: Some("Slide 3 of 7".into()),
+            available: true, recent_visible: true,
+        }), false);
+        let scene = draw(&home);
+        let labels = labels(&scene);
+        let at = |label: &str| labels.iter().position(|&s| s == label).unwrap();
+        assert!(at("Continue reading") < at("Current · Slide 3 of 7"));
+        assert!(at("Current · Slide 3 of 7") < at("Recent documents"));
+        assert!(at("Tie B") < at("Tie A"));
+        assert!(!labels.contains(&"Current"));
+        assert_eq!(home.activate(&scene, control(&scene, "Remove Current from recents")),
+            Some(HomeEffect::DismissRecent { hash: "01".into(), revision: 3 }));
+    }
+
+    #[test]
+    fn stock_scene_guide_button_is_accessible_and_dispatches_real_route_effect() {
+        let mut home = Home::default();
+        let old = draw(&home);
+        let scene = draw(&home);
+        assert_eq!(home.activate(&old, control(&old, "Open Office guide example")), None);
+        scene.with_node(|node| {
+            let Content::Frame { children } = &node.content else { panic!("missing frame"); };
+            assert!(children.iter().any(|node| matches!(&node.content,
+                Content::Button { label, enabled: true, .. } if *label == "Open Office guide example")));
+        });
+        assert_eq!(home.activate(&scene, control(&scene, "Open Office guide example")),
+            Some(HomeEffect::OpenOfficeGuideExample));
+    }
+
+    #[test]
+    fn editor_is_present_only_for_capable_host_and_never_cuts_utf16_pair() {
+        let mut home = Home::default();
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let scene = draw(&home);
+        scene.with_node(|root| {
+            let Content::Frame { children } = &root.content else { panic!("missing frame"); };
+            assert!(!children.iter().any(|node| matches!(&node.content, Content::TextField { .. })));
+        });
+        scene.with_editable_node(|root| {
+            let Content::Frame { children } = &root.content else { panic!("missing frame"); };
+            assert!(children.iter().any(|node| matches!(&node.content, Content::TextField { field } if
+                field.field.accessible_name == "Find a document")));
+        });
+        let change = format!("{}\n🚀", "x".repeat(127));
+        let editor = scene.search.as_ref().unwrap().action;
+        assert!(home.edit(&scene, TextFieldChange { action: editor, value: &change }));
+        assert_eq!(home.library.text, "x".repeat(127));
+        assert!(!home.edit(&scene, TextFieldChange { action: editor, value: "stale" }));
+    }
+
+    #[test]
+    fn paging_mounts_a_bounded_window_without_rebuilding_cached_hits() {
+        let mut home = Home::default();
+        let documents = (0..120).map(|id| document(id, Category::Documents, vec![
+            loc(&format!("uri-{id}"), &format!("Report {id}"), id),
+        ])).collect();
+        home.replace_catalog(Catalog { generation: 1, documents, roots: vec![] });
+        home.set_load(Refresh::Library, Load::Ready);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let first = home.scene(360, 600, 1.0, &[]);
+        assert!(labels(&first).contains(&"Report 119 · Documents"));
+        assert!(!labels(&first).contains(&"Report 0 · Documents"));
+        let hits = home.hits[0].borrow().as_ref().unwrap().as_ptr();
+        home.activate(&first, control(&first, "Next results"));
+        let next = home.scene(360, 600, 1.0, &[]);
+        assert!(labels(&next).contains(&"Previous results"));
+        assert!(!labels(&next).contains(&"Report 119 · Documents"));
+        assert_eq!(home.hits[0].borrow().as_ref().unwrap().as_ptr(), hits);
+    }
+}

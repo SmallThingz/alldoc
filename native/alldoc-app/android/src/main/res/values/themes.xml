@@ -1,0 +1,18 @@
+<resources>
+    <color name="launch_backdrop">#F6F6F6</color>
+
+    <style name="Theme.AllDoc.Platform" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="Theme.AllDoc.Window" parent="Theme.AllDoc.Platform">
+        <item name="android:colorBackground">@color/launch_backdrop</item>
+        <item name="android:windowBackground">@color/launch_backdrop</item>
+        <item name="android:statusBarColor">@color/launch_backdrop</item>
+        <item name="android:navigationBarColor">@color/launch_backdrop</item>
+        <item name="android:colorAccent">#425AC8</item>
+    </style>
+
+    <style name="Theme.AllDoc" parent="Theme.AllDoc.Window" />
+</resources>

@@ -9,6 +9,10 @@ build = "build.rs"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["legacy-jni"]
+legacy-jni = ["dep:nucleo-matcher"]
+
 [dependencies]
 quick-xml = { version = "=0.42.0", default-features = false }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
@@ -17,7 +21,7 @@ cfb = "=0.16.0"
 encoding_rs = "=0.8.44"
 unicode-bidi = { version = "=0.3.18", default-features = false, features = ["hardcoded-data"] }
 
-nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["unicode-casefold", "unicode-normalization"] }
+nucleo-matcher = { version = "=0.3.1", optional = true, default-features = false, features = ["unicode-casefold", "unicode-normalization"] }
 
 [profile.release]
 opt-level = 3

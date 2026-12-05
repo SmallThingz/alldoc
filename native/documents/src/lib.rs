@@ -1,4 +1,5 @@
 //! Bounded read-only semantic previews; no file, network, font or macro execution.
+#[cfg(feature = "legacy-jni")]
 mod fuzzy;
 mod binary_ppt;
 mod binary_word;
@@ -13,6 +14,9 @@ mod package;
 mod rtf;
 mod reflow_jpeg;
 mod xml;
+pub use epub_direction::{DirectionRun, ParagraphDirection};
+
+#[cfg(feature = "legacy-jni")]
 use std::{
     ffi::c_void,
     panic::{catch_unwind, AssertUnwindSafe},
@@ -26,6 +30,13 @@ pub struct Error {
     pub code: &'static str,
     pub message: &'static str,
 }
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message)
+    }
+}
+impl std::error::Error for Error {}
+
 pub fn bad(message: &'static str) -> Error {
     Error {
         code: "MALFORMED",
@@ -50,6 +61,12 @@ pub fn encrypted() -> Error {
         message: "Encrypted Office preview is unsupported",
     }
 }
+pub fn cancelled() -> Error {
+    Error {
+        code: "CANCELLED",
+        message: "Document preview cancelled",
+    }
+}
 
 pub struct Context<'a> {
     cancel: &'a mut dyn FnMut() -> bool,
@@ -66,10 +83,7 @@ impl<'a> Context<'a> {
     }
     pub fn check(&mut self) -> Result<()> {
         if (self.cancel)() {
-            return Err(Error {
-                code: "CANCELLED",
-                message: "Document preview cancelled",
-            });
+            return Err(cancelled());
         }
         Ok(())
     }
@@ -107,10 +121,12 @@ pub struct Document {
 }
 const STRUCTURE_WARNING: &str = "Text and structure preview; page layout, drawings and embedded objects are omitted.";
 const REFLOW_WARNING: &str = "Reflow preview supports bounded standalone PNG pictures. Original layout, other drawings and embedded objects may be omitted.";
+#[cfg(any(feature = "legacy-jni", test))]
 const REFLOW_WIRE_OMISSION: &str = "Embedded PNG pictures were omitted because the preview reached its 2 MiB transport limit.";
 const MIXED_REFLOW_WARNING: &str = "Reflow preview supports bounded standalone PNG and 8-bit grayscale or three-component JPEG pictures. Original layout, other drawings and embedded objects may be omitted.";
 const JPEG_BUDGET_WARNING: &str = "Some JPEG pictures were omitted to keep standalone PNG pictures within preview limits.";
 const JPEG_PROFILE_WARNING: &str = "Some JPEG pictures were omitted because their encoding or metadata is unsupported.";
+#[cfg(any(feature = "legacy-jni", test))]
 const MIXED_WIRE_OMISSION: &str = "Embedded pictures were omitted because the preview reached its 2 MiB transport limit.";
 pub(crate) const MAX_REFLOW_PICTURES: usize = 8;
 pub(crate) const MAX_REFLOW_IMAGE_BYTES: usize = 128 * 1024;
@@ -135,7 +151,23 @@ struct ReflowImage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum ReflowImageKind { Png = 1, Jpeg = 2 }
+pub enum ReflowImageKind { Png = 1, Jpeg = 2 }
+
+/// A retained picture placement and its shared, encoded image resource.
+#[derive(Debug, Clone, Copy)]
+pub struct ReflowPictureRef<'a> {
+    pub section: usize,
+    /// Can equal the number of blocks, placing the picture after all section text.
+    pub before_block: usize,
+    /// The requested display width in CSS pixels; zero means intrinsic width.
+    pub display_width: u32,
+    /// Resource index within this document; repeated placements can share it.
+    pub resource: usize,
+    pub kind: ReflowImageKind,
+    pub width: u32,
+    pub height: u32,
+    pub encoded: &'a [u8],
+}
 
 fn png_dimensions(png: &[u8]) -> Option<(u32, u32)> {
     if png.len() < 45 || !png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
@@ -159,13 +191,25 @@ pub struct Block {
     pub level: i32,
     odt: odt_styles::Paragraph,
     pub styles: Vec<InlineStyle>,
-    pub direction: Option<epub_direction::ParagraphDirection>,
+    pub direction: Option<ParagraphDirection>,
 }
 #[derive(Debug, PartialEq)]
 pub struct InlineStyle {
+    /// Inclusive start in UTF-16 code units (not a Rust string byte index).
     pub start: usize,
+    /// Exclusive end in UTF-16 code units.
     pub end: usize,
     pub flags: u8,
+}
+impl Block {
+    pub fn breaks_before_page(&self) -> bool {
+        self.odt.break_before
+    }
+
+    /// Whole-paragraph ODT text color, as packed 0xRRGGBB.
+    pub fn text_rgb(&self) -> Option<u32> {
+        self.odt.color.map(|rgb| rgb as u32)
+    }
 }
 fn prefix(s: &str, max: usize) -> &str {
     let mut n = s.len().min(max);
@@ -175,6 +219,23 @@ fn prefix(s: &str, max: usize) -> &str {
     &s[..n]
 }
 impl Document {
+    /// Pictures in document order, without copying their encoded bytes.
+    pub fn reflow_pictures(&self) -> impl ExactSizeIterator<Item = ReflowPictureRef<'_>> + '_ {
+        self.reflow_pictures.iter().map(|picture| {
+            let image = &self.reflow_images[picture.resource];
+            ReflowPictureRef {
+                section: picture.section,
+                before_block: picture.before_block,
+                display_width: picture.display_width,
+                resource: picture.resource,
+                kind: image.kind,
+                width: image.width,
+                height: image.height,
+                encoded: &image.encoded,
+            }
+        })
+    }
+
     pub fn full(&self) -> bool {
         self.blocks >= 4096 || self.bytes >= TEXT
     }
@@ -375,6 +436,8 @@ pub fn utf16(bytes: &[u8]) -> Result<String> {
     )
     .map_err(|_| bad("Malformed UTF-16 text"))
 }
+/// Parse bounded Office, EPUB, or RTF content into a semantic preview.
+/// Format detection uses content, not the caller's filename hint.
 pub fn preview(input: &[u8], _name: &str, cancel: &mut dyn FnMut() -> bool) -> Result<Document> {
     if input.len() > INPUT {
         return Err(limit("Document input exceeds 16 MiB"));
@@ -419,10 +482,12 @@ pub fn preview(input: &[u8], _name: &str, cancel: &mut dyn FnMut() -> bool) -> R
 fn put_int(out: &mut Vec<u8>, n: i32) {
     out.extend_from_slice(&n.to_be_bytes());
 }
+#[cfg(any(feature = "legacy-jni", test))]
 fn put_string(out: &mut Vec<u8>, s: &str) {
     put_int(out, s.len() as i32);
     out.extend_from_slice(s.as_bytes());
 }
+#[cfg(any(feature = "legacy-jni", test))]
 pub fn encode(result: Result<Document>) -> Vec<u8> {
     let styled = result.as_ref().is_ok_and(|doc| doc.sections.iter()
         .flat_map(|section| &section.blocks).any(|block| !block.styles.is_empty()));
@@ -538,12 +603,14 @@ pub fn encode(result: Result<Document>) -> Vec<u8> {
     out
 }
 
+#[cfg(feature = "legacy-jni")]
 #[repr(C)]
 pub struct Buffer {
     ptr: *mut u8,
     len: usize,
     capacity: usize,
 }
+#[cfg(feature = "legacy-jni")]
 #[no_mangle]
 pub unsafe extern "C" fn alldoc_doc_parse(
     input: *const u8,
@@ -573,10 +640,12 @@ pub unsafe extern "C" fn alldoc_doc_parse(
     std::mem::forget(out);
     answer
 }
+#[cfg(feature = "legacy-jni")]
 #[no_mangle]
 pub unsafe extern "C" fn alldoc_doc_free(buffer: Buffer) {
     drop(Vec::from_raw_parts(buffer.ptr, buffer.len, buffer.capacity));
 }
+#[cfg(feature = "legacy-jni")]
 extern "C" {
     fn alldoc_descriptor_fcntl(fd: i32, command: i32, argument: i32) -> i32;
     fn alldoc_doc_jni(
@@ -587,6 +656,7 @@ extern "C" {
         cancel: *mut c_void,
     ) -> *mut c_void;
 }
+#[cfg(feature = "legacy-jni")]
 #[no_mangle]
 pub unsafe extern "C" fn Java_app_smallthingz_alldoc_core_NativeDocuments_previewNative(
     env: *mut c_void,
@@ -598,6 +668,7 @@ pub unsafe extern "C" fn Java_app_smallthingz_alldoc_core_NativeDocuments_previe
     alldoc_doc_jni(env, cls, input, name, cancel)
 }
 
+#[cfg(feature = "legacy-jni")]
 #[no_mangle]
 pub unsafe extern "C" fn Java_app_smallthingz_alldoc_core_DescriptorFlags_fcntlNative(
     _env: *mut c_void,

@@ -1,0 +1,86 @@
+import javax.inject.Inject
+import org.gradle.api.file.FileSystemOperations
+
+plugins {
+    id 'com.android.application' version '9.5.0'
+}
+
+def inputPath = { String property ->
+    def value = providers.gradleProperty(property).orNull
+    if (!value || !new File(value).isAbsolute()) {
+        throw new GradleException("Supply an absolute path with -P${property}")
+    }
+    new File(value)
+}
+
+def appLibrary = inputPath('alldocAppSo')
+if (appLibrary.name != 'liballdoc_app.so' || !appLibrary.isFile()) {
+    throw new GradleException("Expected the arm64 liballdoc_app.so file at ${appLibrary}")
+}
+// Supply the output of native-ui a8285b8d5f7818c944157254ccd683475ec759e9
+// crates/native-ui/android/build-jar.sh with the features linked into appLibrary.
+def bridgeOutput = inputPath('nativeUiBridgeDir')
+def bridgeJar = new File(bridgeOutput, 'native-ui-android-bridge.jar')
+def bridgeRules = new File(bridgeOutput, 'consumer-rules.pro')
+[bridgeJar, bridgeRules].each { file ->
+    if (!file.isFile()) throw new GradleException("Missing native-ui bridge output: ${file}")
+}
+
+abstract class StageAppLibrary extends DefaultTask {
+    @InputFile
+    abstract RegularFileProperty getLibrary()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @Inject
+    abstract FileSystemOperations getFileSystem()
+
+    @TaskAction
+    void stage() {
+        def source = library.get().asFile
+        def destination = outputDirectory.get().asFile
+        fileSystem.sync {
+            from(source) { into 'arm64-v8a' }
+            into destination
+        }
+    }
+}
+
+android {
+    namespace 'app.smallthingz.alldoc'
+    compileSdk 37
+
+    defaultConfig {
+        applicationId 'app.smallthingz.alldoc.migration'
+        minSdk 28
+        targetSdk 37
+        versionCode 1
+        versionName '0.1.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    sourceSets.configureEach { jniLibs.setSrcDirs([]) }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), bridgeRules
+        }
+    }
+}
+
+androidComponents.onVariants { variant ->
+    def stage = tasks.register("stage${variant.name.capitalize()}AppLibrary", StageAppLibrary) {
+        library.fileValue(appLibrary)
+        inputs.file(bridgeJar).withPropertyName('bridgeJar')
+        inputs.file(bridgeRules).withPropertyName('bridgeRules')
+        // Sync also removes unrelated files left in this variant's staging directory.
+        outputs.upToDateWhen { false }
+    }
+    variant.sources.jniLibs.addGeneratedSourceDirectory(stage, { it.outputDirectory })
+}
+
+dependencies {
+    implementation files(bridgeJar)
+}

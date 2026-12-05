@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.AllDoc" parent="Theme.AllDoc.Window">
+        <item name="android:windowSplashScreenBackground">@color/launch_backdrop</item>
+    </style>
+</resources>

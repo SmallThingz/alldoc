@@ -21,3 +21,6 @@
 	path = upstream/craft-i18n
 	url = https://github.com/storytold/craft-i18n
 	shallow = true
+[submodule "third_party/native-ui-rust"]
+	path = third_party/native-ui-rust
+	url = https://github.com/SmallThingz/native-ui.git

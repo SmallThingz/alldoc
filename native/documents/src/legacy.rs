@@ -39,7 +39,7 @@ impl Seek for Guarded<'_, '_, '_> {
         self.inner.seek(p)
     }
 }
-pub fn parse(input: &[u8], cx: &mut Context) -> Result<Document> {
+pub fn parse(input: &[u8], picker: bool, cx: &mut Context) -> Result<Document> {
     let limited = Cell::new(false);
     let result = (|| {
         let reader = Guarded {
@@ -116,8 +116,8 @@ pub fn parse(input: &[u8], cx: &mut Context) -> Result<Document> {
     let (name, bytes, other) = result?;
     match name {
         "/WordDocument" => crate::binary_word::parse(&bytes, &other, cx),
-        "/PowerPoint Document" => crate::binary_ppt::parse(&bytes, &other, cx),
-        _ => workbook(&bytes, cx),
+        "/PowerPoint Document" => crate::binary_ppt::parse(&bytes, &other, picker, cx),
+        _ => workbook(&bytes, picker, cx),
     }
 }
 fn record(bytes: &[u8], offset: usize) -> Result<(u16, &[u8], usize)> {
@@ -265,7 +265,7 @@ fn number(bytes: &[u8]) -> Result<String> {
     }
     Ok(n.to_string())
 }
-fn workbook(bytes: &[u8], cx: &mut Context) -> Result<Document> {
+fn workbook(bytes: &[u8], picker: bool, cx: &mut Context) -> Result<Document> {
     let (kind, bof, _) = record(bytes, 0)?;
     if kind != 0x0809 || u16le(bof, 0)? != 0x0600 {
         return Err(unsupported("Only BIFF8 XLS workbooks are supported"));
@@ -297,7 +297,9 @@ fn workbook(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                     return Err(bad("Invalid sheet name flags"));
                 }
                 let name = string(&data[8..], n, flag != 0)?;
-                sheets.push((offset, kind, name));
+                // MS-XLS 2.4.28 BoundSheet8: hsState is only the low two bits;
+                // dt (sheet type) is the *next* byte. The six unused bits are ignored.
+                sheets.push((offset, kind, data[4] & 3, name));
             }
             0x00fc => {
                 let mut parts = vec![data];
@@ -327,13 +329,48 @@ fn workbook(bytes: &[u8], cx: &mut Context) -> Result<Document> {
     if sheets.len() > 64 {
         doc.truncated = true;
     }
-    for (offset, kind, name) in sheets.into_iter().take(64) {
+    // Keep logical tab order. Use physical offsets only to bound each picker read:
+    // a missing EOF must not let a visible tab consume a neighbouring hidden tab.
+    let mut physical_starts = Vec::new();
+    if picker {
+        doc.warn("Tabs marked hidden or very hidden are omitted; hidden rows and columns are not filtered.");
+        for (offset, _, state, _) in &sheets {
+            if *state == 3 {
+                return Err(bad("Invalid BIFF worksheet visibility"));
+            }
+            if *offset < pos || *offset >= bytes.len() {
+                return Err(bad("Invalid BIFF sheet offset"));
+            }
+            physical_starts.push(*offset);
+        }
+        physical_starts.sort_unstable();
+        if physical_starts.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(bad("Multiple BIFF tabs reference the same sheet"));
+        }
+        physical_starts.push(bytes.len());
+    }
+    for (index, (offset, kind, state, name)) in sheets.into_iter().take(64).enumerate() {
+        let emit = !picker || state == 0;
         if kind != 0 {
-            doc.warn("Non-worksheet legacy sheets are omitted.");
+            if emit {
+                doc.warn("Non-worksheet legacy sheets are omitted.");
+                if picker { doc.truncated = true; }
+            }
             continue;
         }
-        let section = doc.section(&name, "sheet");
-        sheet(bytes, offset, &shared, &mut doc, section, cx)?;
+        let section = if emit { doc.section(&name, "sheet") } else { None };
+        let end = if picker {
+            if let Some(s) = section {
+                // At most 64 original tabs visited, including chart and hidden tabs.
+                doc.sections[s].source_ordinal = (index + 1) as u16;
+            }
+            physical_starts[physical_starts.partition_point(|&start| start <= offset)]
+        } else {
+            bytes.len()
+        };
+        // None validates (including FILEPASS and record limits) without publishing
+        // the hidden tab's name, cells, formula warnings, or a truncation signal.
+        sheet(&bytes[..end], offset, &shared, &mut doc, section, cx)?;
     }
     Ok(doc)
 }
@@ -391,7 +428,7 @@ fn sheet(
                 if !seen.insert((r, c)) {
                     return Err(bad("Duplicate legacy cell"));
                 }
-                doc.push(section, "cell", &value, r, c, 0);
+                if section.is_some() { doc.push(section, "cell", &value, r, c, 0); }
             }
             continue;
         }
@@ -406,23 +443,32 @@ fn sheet(
         if c > 255 {
             return Err(bad("BIFF column out of range"));
         }
-        let mut values = vec![];
+        if kind == 0x0006 && section.is_some() {
+            doc.warn("Formula cells show saved values; formulas are not recalculated.");
+        }
+        // Keep validation independent of visibility and of the retained text budget.
+        // LABELSST borrows the decoded entry; only Document::push owns a retained prefix.
+        let mut emit = |col: i32, text: &str| -> Result<()> {
+            count += 1;
+            if count > 8192 {
+                return Err(limit("Legacy cell record limit exceeded"));
+            }
+            if !seen.insert((r, col)) {
+                return Err(bad("Duplicate legacy cell"));
+            }
+            if text.len() > TEXT {
+                return Err(limit("Legacy cell text exceeds bounds"));
+            }
+            if section.is_some() { doc.push(section, "cell", text, r, col, 0); }
+            Ok(())
+        };
         match kind {
             0x00fd => {
                 let i = u32le(data, 6)? as usize;
-                values.push((
-                    c,
-                    shared
-                        .get(i)
-                        .ok_or_else(|| bad("Invalid legacy shared string index"))?
-                        .clone(),
-                ));
+                emit(c, shared.get(i).ok_or_else(|| bad("Invalid legacy shared string index"))?)?;
             }
-            0x0203 => values.push((
-                c,
-                number(data.get(6..).ok_or_else(|| bad("Truncated number"))?)?,
-            )),
-            0x027e => values.push((c, rk(u32le(data, 6)?))),
+            0x0203 => emit(c, &number(data.get(6..).ok_or_else(|| bad("Truncated number"))?)?)?,
+            0x027e => emit(c, &rk(u32le(data, 6)?))?,
             0x00bd => {
                 let last = u16le(
                     data,
@@ -433,27 +479,21 @@ fn sheet(
                 if last < c || last > 255 || data.len() != 6 + 6 * (last - c + 1) as usize {
                     return Err(bad("Invalid MULRK cell range"));
                 }
+                // The checked extent covers every RK before any cell is emitted.
                 for col in c..=last {
-                    values.push((col, rk(u32le(data, 6 + 6 * (col - c) as usize)?)));
+                    emit(col, &rk(u32le(data, 6 + 6 * (col - c) as usize)?))?;
                 }
             }
             0x0205 => {
                 let v = *data.get(6).ok_or_else(|| bad("Truncated boolean cell"))?;
                 let error = *data.get(7).ok_or_else(|| bad("Truncated boolean cell"))?;
-                values.push((
-                    c,
-                    if error == 0 {
-                        if v == 0 {
-                            "FALSE".into()
-                        } else if v == 1 {
-                            "TRUE".into()
-                        } else {
-                            return Err(bad("Invalid boolean value"));
-                        }
-                    } else {
-                        format!("#ERROR({v})")
-                    },
-                ));
+                if error == 0 {
+                    emit(c, match v {
+                        0 => "FALSE", 1 => "TRUE", _ => return Err(bad("Invalid boolean value")),
+                    })?;
+                } else {
+                    emit(c, &format!("#ERROR({v})"))?;
+                }
             }
             0x0204 => {
                 let n = u16le(data, 6)? as usize;
@@ -461,48 +501,22 @@ fn sheet(
                 if flag > 1 {
                     return Err(unsupported("Rich legacy LABEL variant is unsupported"));
                 }
-                values.push((c, string(&data[9..], n, flag == 1)?));
+                emit(c, &string(&data[9..], n, flag == 1)?)?;
             }
             0x0006 => {
-                doc.warn("Formula cells show saved values; formulas are not recalculated.");
                 if data.get(12..14) == Some(&[255, 255]) {
                     match data.get(6) {
-                        Some(0) => {
-                            pending = Some((r, c));
-                        }
-                        Some(1) => values.push((
-                            c,
-                            if data.get(8) == Some(&0) {
-                                "FALSE".into()
-                            } else {
-                                "TRUE".into()
-                            },
-                        )),
-                        Some(2) => values.push((c, format!("#ERROR({})", data[8]))),
+                        Some(0) => pending = Some((r, c)),
+                        Some(1) => emit(c, if data.get(8) == Some(&0) { "FALSE" } else { "TRUE" })?,
+                        Some(2) => emit(c, &format!("#ERROR({})", data[8]))?,
                         Some(3) => {}
                         _ => return Err(bad("Invalid formula result")),
                     }
                 } else {
-                    values.push((
-                        c,
-                        number(data.get(6..).ok_or_else(|| bad("Truncated formula"))?)?,
-                    ));
+                    emit(c, &number(data.get(6..).ok_or_else(|| bad("Truncated formula"))?)?)?;
                 }
             }
             _ => {}
-        }
-        for (c, value) in values {
-            count += 1;
-            if count > 8192 {
-                return Err(limit("Legacy cell record limit exceeded"));
-            }
-            if !seen.insert((r, c)) {
-                return Err(bad("Duplicate legacy cell"));
-            }
-            if value.len() > TEXT {
-                return Err(limit("Legacy cell text exceeds bounds"));
-            }
-            doc.push(section, "cell", &value, r, c, 0);
         }
     }
     Err(bad("Missing BIFF worksheet end"))
@@ -566,7 +580,7 @@ mod regression_tests {
     fn parse_cells(cells: &[u8]) -> Result<Document> {
         let bytes = workbook_bytes(cells);
         let mut cancel = || false;
-        workbook(&bytes, &mut Context::new(&mut cancel))
+        workbook(&bytes, false, &mut Context::new(&mut cancel))
     }
     fn compound_workbook(
         version: cfb::Version,
@@ -589,6 +603,201 @@ mod regression_tests {
         compound.flush().unwrap();
         compound.into_inner().into_inner()
     }
+    #[test]
+    fn picker_biff8_real_workbook_honours_only_the_two_state_bits() {
+        let guide = include_bytes!("../../../app/src/main/assets/examples/office/office-guide.xls");
+        let mut cfb = cfb::OpenOptions::new().open_with(Cursor::new(guide.as_slice())).unwrap();
+        let mut bytes = Vec::new();
+        cfb.open_stream("/Workbook").unwrap().read_to_end(&mut bytes).unwrap();
+        // Change only hsState in the original LibreOffice workbook stream; keep
+        // its BoundSheet offset, SST and twelve addressed cells intact.
+        let mut pos = 0;
+        let state_at = loop {
+            let (kind, _, next) = super::record(&bytes, pos).unwrap();
+            if kind == 0x0085 { break pos + 4 + 4; }
+            assert_ne!(kind, 0x000a);
+            pos = next;
+        };
+        assert_eq!(bytes[state_at], 0);
+        for state in [0, 1, 2, 0xfc, 0xfd, 0xfe, 0xff] {
+            bytes[state_at] = state;
+            let input = compound_workbook(cfb::Version::V3, "/Workbook", &bytes, bytes.len() as u64);
+            let normal = crate::preview(&input, "", &mut || false).unwrap();
+            let [sheet] = normal.sections.as_slice() else { panic!("ordinary worksheet missing") };
+            assert_eq!(sheet.source_ordinal(), None);
+            assert_eq!(sheet.title, "Reading plan");
+            assert_eq!(sheet.blocks.len(), 12);
+            assert!(sheet.blocks.iter().any(|b| (b.row, b.column, b.text.as_str()) == (3, 2, "Saved")));
+
+            // L's OOXML-only API must not silently acquire BIFF filtering.
+            let ooxml_only = crate::preview_omitting_hidden_ooxml(&input, &mut || false).unwrap();
+            assert_eq!(ooxml_only.sections.len(), 1);
+            assert_eq!(ooxml_only.sections[0].source_ordinal(), None);
+            let picker = crate::preview_for_picker(&input, &mut || false);
+            if state == 0xff {
+                assert_eq!(picker.unwrap_err().code, "MALFORMED");
+                continue;
+            }
+            let picker = picker.unwrap();
+            assert!(!picker.truncated);
+            if state & 3 == 0 {
+                let [tab] = picker.sections.as_slice() else { panic!("visible worksheet missing") };
+                assert_eq!((tab.source_ordinal(), tab.title.as_str()), (Some(1), "Reading plan"));
+                assert!(tab.blocks.iter().map(|b| (b.row, b.column, &b.text))
+                    .eq(sheet.blocks.iter().map(|b| (b.row, b.column, &b.text))));
+            } else {
+                assert!(picker.sections.is_empty());
+            }
+        }
+    }
+
+    // Real BIFF8 BOFs, directory, cell records and EOFs. Deliberately reverse
+    // physical substream order: the order of BoundSheet8 records numbers tabs.
+    fn tab_book(tabs: &[(u8, u8)], payload: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
+        let mut globals = bof(5);
+        let mut streams = Vec::new();
+        let base = globals.len() + 15 * tabs.len() + 4; // 3-byte tab names
+        let mut offsets = vec![0u32; tabs.len()];
+        for i in (0..tabs.len()).rev() {
+            offsets[i] = (base + streams.len()) as u32;
+            streams.extend(bof(if tabs[i].1 == 2 { 0x0020 } else { 0x0010 }));
+            streams.extend(payload(i));
+            streams.extend(record(0x000a, &[]));
+        }
+        for (i, &(state, kind)) in tabs.iter().enumerate() {
+            let mut entry = Vec::from(offsets[i].to_le_bytes());
+            entry.extend_from_slice(&[state, kind, 3, 0]);
+            entry.extend_from_slice(format!("S{i:02}").as_bytes());
+            globals.extend(record(0x0085, &entry));
+        }
+        globals.extend(record(0x000a, &[]));
+        globals.extend(streams);
+        globals
+    }
+
+    #[test]
+    fn hidden_and_nonworksheet_biff_tabs_still_count_in_picker_ordinals() {
+        let bytes = tab_book(&[(1, 0), (0, 2), (0, 0), (2, 0), (0, 0)], |i| numeric(i as u16, 2));
+        let doc = workbook(&bytes, true, &mut Context::new(&mut || false)).unwrap();
+        assert!(doc.sections.iter().map(|s| (s.source_ordinal(), s.title.as_str(), s.blocks[0].row))
+            .eq([(Some(3), "S02", 2), (Some(5), "S04", 4)]));
+        assert!(doc.truncated); // visible chart tab not represented
+        let normal = workbook(&bytes, false, &mut Context::new(&mut || false)).unwrap();
+        assert!(normal.sections.iter().map(|s| (s.source_ordinal(), s.title.as_str()))
+            .eq([(None, "S00"), (None, "S02"), (None, "S03"), (None, "S04")]));
+        assert!(!normal.truncated);
+    }
+
+    #[test]
+    fn hidden_biff_tabs_do_not_suppress_errors_or_expand_the_64_tab_budget() {
+        let filepass = tab_book(&[(1, 0)], |_| record(0x002f, &[]));
+        assert_eq!(workbook(&filepass, true, &mut Context::new(&mut || false)).unwrap_err().code, "ENCRYPTED");
+
+        let mut bytes = tab_book(&[(0, 0), (2, 0)], |i| numeric(i as u16, 0));
+        let entry = bof(5).len() + 4;
+        let offset = u32le(&bytes, entry + 15).unwrap();
+        bytes[entry..entry + 4].copy_from_slice(&offset.to_le_bytes());
+        assert_eq!(workbook(&bytes, true, &mut Context::new(&mut || false)).unwrap_err().code, "MALFORMED");
+
+        // Missing EOF in the visible stream immediately before a hidden one:
+        // a bare scan to the end of the workbook would emit the hidden cells.
+        let mut unterminated = tab_book(&[(1, 0), (0, 0)], |i| numeric(i as u16, 0));
+        let hidden_start = u32le(&unterminated, entry).unwrap() as usize;
+        assert_eq!(&unterminated[hidden_start - 4..hidden_start], &[10, 0, 0, 0]);
+        unterminated[hidden_start - 4] = 0xff;
+        assert_eq!(workbook(&unterminated, true, &mut Context::new(&mut || false)).unwrap_err().code, "MALFORMED");
+
+        let mut tabs = [(2, 0); 65];
+        tabs[64] = (0, 0);
+        let bytes = tab_book(&tabs, |i| numeric(i as u16, 0));
+        let doc = workbook(&bytes, true, &mut Context::new(&mut || false)).unwrap();
+        assert!(doc.truncated && doc.sections.is_empty());
+    }
+
+    #[test]
+    fn repeated_labelsst_validates_hidden_tabs_and_preserves_hidden_row_cells() {
+        fn label(row: u16, col: u16, index: u32) -> Vec<u8> {
+            let mut body = [0; 10]; // row, column, XF, zero-based SST index
+            body[..2].copy_from_slice(&row.to_le_bytes());
+            body[2..4].copy_from_slice(&col.to_le_bytes());
+            body[6..].copy_from_slice(&index.to_le_bytes());
+            record(0x00fd, &body)
+        }
+        let long = "0123456789abcdef".repeat(256); // one 4096-byte compressed SST entry
+        let fixture = |hidden: u16, last_index: u32, duplicate: bool| {
+            let mut book = tab_book(&[(1, 0), (0, 0)], |tab| {
+                if tab == 0 {
+                    let mut cells = Vec::new();
+                    for row in 0..hidden {
+                        let last = row + 1 == hidden;
+                        cells.extend(label(if last && duplicate { 0 } else { row }, 0,
+                                           if last { last_index } else { 0 }));
+                    }
+                    return cells;
+                }
+                let mut row = [0; 16]; // BIFF8 ROW: rw=7, [colMic,colMac)=[2,6)
+                row[..8].copy_from_slice(&[7, 0, 2, 0, 6, 0, 255, 0]);
+                row[12..14].copy_from_slice(&0x0120u16.to_le_bytes()); // fDyZero + reserved bit 8
+                let mut cells = record(0x0208, &row);
+                for (r, c) in [(7, 2), (7, 5), (9, 1)] { cells.extend(label(r, c, 0)); }
+                cells
+            });
+            let mut sst = Vec::from((u32::from(hidden) + 3).to_le_bytes());
+            sst.extend(1u32.to_le_bytes()); // unique
+            sst.extend((long.len() as u16).to_le_bytes());
+            sst.push(0); // compressed characters
+            sst.extend_from_slice(long.as_bytes());
+            let extra = record(0x00fc, &sst);
+            // Insert SST before the globals EOF; relocate both BoundSheet8 stream offsets.
+            let mut pos = bof(5).len();
+            for _ in 0..2 {
+                let (kind, data, next) = super::record(&book, pos).unwrap();
+                assert_eq!(kind, 0x0085);
+                let offset = u32le(data, 0).unwrap() + extra.len() as u32;
+                book[pos + 4..pos + 8].copy_from_slice(&offset.to_le_bytes());
+                pos = next;
+            }
+            assert_eq!(super::record(&book, pos).unwrap().0, 0x000a);
+            drop(book.splice(pos..pos, extra));
+            compound_workbook(cfb::Version::V3, "/Workbook", &book, book.len() as u64)
+        };
+        let expected = [(7, 2), (7, 5), (9, 1)].map(|(r, c)| (r, c, long.as_str()));
+        let input = fixture(3, 0, false);
+        let ordinary = crate::preview(&input, "shared.xls", &mut || false).unwrap();
+        let [hidden, visible] = ordinary.sections.as_slice() else { panic!("expected both tabs") };
+        assert!(!ordinary.truncated);
+        assert_eq!((hidden.title.as_str(), visible.title.as_str()), ("S00", "S01"));
+        assert!(hidden.blocks.iter().map(|b| (b.row, b.column, b.text.as_str()))
+            .eq((0..3).map(|r| (r, 0, long.as_str()))));
+        assert!(visible.blocks.iter().map(|b| (b.row, b.column, b.text.as_str())).eq(expected));
+
+        // At the hidden sheet's record limit, its cells still consume no output budget.
+        let at_limit = fixture(8192, 0, false);
+        for bytes in [&input, &at_limit] {
+            let picker = crate::preview_for_picker(bytes, &mut || false).unwrap();
+            let [tab] = picker.sections.as_slice() else { panic!("expected only the visible tab") };
+            assert!(!picker.truncated);
+            assert_eq!((tab.source_ordinal(), tab.title.as_str()), (Some(2), "S01"));
+            assert!(tab.blocks.iter().map(|b| (b.row, b.column, b.text.as_str())).eq(expected));
+        }
+        let capped = crate::preview(&at_limit, "shared.xls", &mut || false).unwrap();
+        let [first, second] = capped.sections.as_slice() else { panic!("expected both tabs") };
+        assert!(capped.truncated && second.blocks.is_empty());
+        assert!(first.blocks.iter().map(|b| (b.row, b.column, b.text.as_str()))
+            .eq((0..TEXT.div_ceil(long.len())).map(|r| {
+                let len = (TEXT - r * long.len()).min(long.len());
+                (r as i32, 0, &long[..len])
+            })));
+
+        for (count, index, duplicate, code) in [
+            (8193, 0, false, "LIMIT"), (3, 0, true, "MALFORMED"), (3, 1, false, "MALFORMED"),
+        ] {
+            let bytes = fixture(count, index, duplicate);
+            assert_eq!(crate::preview_for_picker(&bytes, &mut || false).unwrap_err().code, code);
+            assert_eq!(crate::preview(&bytes, "shared.xls", &mut || false).unwrap_err().code, code);
+        }
+    }
+
     #[test]
     fn compound_workbooks_preserve_mini_and_regular_stream_text() {
         let mut short_cells = cached(2, 4, "Ω😀");

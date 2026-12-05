@@ -7,6 +7,7 @@ mod epub;
 mod epub_direction;
 mod legacy;
 mod odf;
+mod odf_visibility;
 mod odp_frames;
 mod odt_styles;
 mod office;
@@ -184,7 +185,7 @@ pub struct Section {
     source_ordinal: u16,
 }
 impl Section {
-    /// One-based position in the original OOXML sheet/slide list, when retained
+    /// One-based position in the original sheet/slide list, when retained
     /// by the picker preview. This is not an authored label or a dense index.
     pub fn source_ordinal(&self) -> Option<usize> {
         (self.source_ordinal != 0).then_some(usize::from(self.source_ordinal))
@@ -448,7 +449,7 @@ pub fn utf16(bytes: &[u8]) -> Result<String> {
 /// Parse bounded Office, EPUB, or RTF content into a semantic preview.
 /// Format detection uses content, not the caller's filename hint.
 pub fn preview(input: &[u8], _name: &str, cancel: &mut dyn FnMut() -> bool) -> Result<Document> {
-    preview_impl(input, cancel, false)
+    preview_impl(input, cancel, VisibilityScope::Standard)
 }
 
 /// Semantic preview omitting hidden XLSX worksheets and PPTX slides. This does
@@ -458,19 +459,29 @@ pub fn preview_omitting_hidden_ooxml(
     input: &[u8],
     cancel: &mut dyn FnMut() -> bool,
 ) -> Result<Document> {
-    preview_impl(input, cancel, true)
+    preview_impl(input, cancel, VisibilityScope::Ooxml)
 }
+
+/// Picker-only semantic text preview. Omits saved hidden OOXML and packaged
+/// ODF sheets/slides; this does not change standard parsing or export behavior.
+pub fn preview_for_picker(input: &[u8], cancel: &mut dyn FnMut() -> bool) -> Result<Document> {
+    preview_impl(input, cancel, VisibilityScope::Picker)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VisibilityScope { Standard, Ooxml, Picker }
 
 fn preview_impl(
     input: &[u8],
     cancel: &mut dyn FnMut() -> bool,
-    omit_hidden_ooxml: bool,
+    visibility: VisibilityScope,
 ) -> Result<Document> {
     if input.len() > INPUT {
         return Err(limit("Document input exceeds 16 MiB"));
     }
     let mut cx = Context::new(cancel);
     cx.check()?;
+    let omit_hidden_ooxml = visibility != VisibilityScope::Standard;
     let result = if input.starts_with(b"PK\x03\x04") || input.starts_with(b"PK\x05\x06") {
         let mut package = package::Package::open(input, &mut cx)?;
         if package.has("META-INF/container.xml") {
@@ -483,14 +494,18 @@ fn preview_impl(
             office::presentation(&mut package, omit_hidden_ooxml, &mut cx)
         } else if package.has("content.xml") {
             let bytes = package.read("content.xml", &mut cx)?;
-            odf::parse_with_package(&bytes, &mut cx, Some(&mut package))
+            if visibility == VisibilityScope::Picker {
+                odf::parse_for_picker(&bytes, &mut cx, Some(&mut package))
+            } else {
+                odf::parse_with_package(&bytes, &mut cx, Some(&mut package))
+            }
         } else {
             Err(unsupported(
                 "ZIP package is not a supported Office document",
             ))
         }
     } else if input.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
-        legacy::parse(input, &mut cx)
+        legacy::parse(input, visibility == VisibilityScope::Picker, &mut cx)
     } else if input.starts_with(b"{\\rtf") {
         rtf::parse(input, &mut cx)
     } else if input.starts_with(b"\xef\xbb\xbf")

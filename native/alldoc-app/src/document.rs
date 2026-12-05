@@ -56,7 +56,7 @@ pub(crate) enum ExternalTextKind {
 /// Classify decoded content, not a filename, MIME type, or package signature.
 /// These are parser families, not verified extensions or OOXML subtypes.
 /// Classifying a result alone does not establish visibility. The picker explicitly
-/// omits hidden OOXML sheets/slides; binary Office and ODF may include hidden content.
+/// omits hidden OOXML and ODF sheets/slides; binary Office may include hidden content.
 pub(crate) fn external_text_kind(doc: &Document) -> Option<ExternalTextKind> {
     match doc.format.as_str() {
         "RTF" | "DOC" | "DOCX" | "ODT" | "EPUB" => Some(ExternalTextKind::Document),
@@ -86,7 +86,7 @@ pub(crate) fn read_external(
         Admission::Validate { container: Container::Compound, hint: None } => Some(Container::Compound),
         _ => return Err(not_readable()),
     };
-    let doc = alldoc_documents::preview_omitting_hidden_ooxml(&bytes, cancel)
+    let doc = alldoc_documents::preview_for_picker(&bytes, cancel)
         .map_err(OpenError::Parse)?;
     let matches_container = match container {
         None => doc.format == "RTF",
@@ -265,7 +265,7 @@ mod tests {
             assert!(!doc.truncated);
             let [sheet] = doc.sections.as_slice() else { panic!("expected one sheet") };
             assert_eq!((sheet.kind, sheet.title.as_str()), ("sheet", "Reading plan"));
-            assert_eq!(sheet.source_ordinal(), (format == "XLSX").then_some(1));
+            assert_eq!(sheet.source_ordinal(), Some(1));
             for (row, column, text) in [(0, 0, "AllDoc reading plan"), (1, 1, "15"), (3, 2, "Saved")] {
                 assert!(sheet.blocks.iter().any(|block|
                     (block.kind, block.row, block.column, block.text.as_str()) == ("cell", row, column, text)));
@@ -358,7 +358,7 @@ mod tests {
             assert_eq!(doc.sections.len(), titles.len());
             for (i, (slide, title)) in doc.sections.iter().zip(titles).enumerate() {
                 assert_eq!(slide.kind, "slide");
-                assert_eq!(slide.source_ordinal(), (format == "PPTX").then_some(i + 1));
+                assert_eq!(slide.source_ordinal(), Some(i + 1));
                 if format == "PPTX" {
                     assert_eq!(slide.title, format!("Slide {}", i + 1));
                 } else {

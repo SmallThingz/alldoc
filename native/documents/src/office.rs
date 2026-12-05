@@ -887,11 +887,11 @@ pub fn workbook(package: &mut Package, omit_hidden: bool, cx: &mut Context) -> R
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::fmt::Write;
 
-    fn stored_test_package(parts: &[(&str, &str)]) -> Vec<u8> {
+    pub(crate) fn stored_test_package(parts: &[(&str, &str)]) -> Vec<u8> {
         let (mut zip, mut central) = (Vec::new(), Vec::new());
         for &(name, body) in parts {
             let offset = (zip.len() as u32).to_le_bytes();

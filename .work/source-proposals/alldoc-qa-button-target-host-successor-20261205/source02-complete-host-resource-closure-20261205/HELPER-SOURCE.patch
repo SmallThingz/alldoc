@@ -1,0 +1,11 @@
+--- /dev/shm/alldoc-control8a-build-c64cc5a/app-build/alldoc-ui-latest-integration/projected-source-table-selection-theme-0fe35364-20261204-01/src/androidTest/java/smallthingz/ui/components/NativeMenuAccessibilityIntegrationTest.kt
++++ /workspace/alldoc/.work/source-proposals/alldoc-qa-button-target-host-successor-20261205/source02-complete-host-resource-closure-20261205/projection/src/androidTest/java/smallthingz/ui/components/NativeMenuAccessibilityIntegrationTest.kt
+@@ -35,7 +35,7 @@
+             createFontFamilyResolver(context), icons) { false }
+     }
+     private fun withAttachedColumn(action: (NativeMenuColumn<Int>) -> Unit) {
+-        val activity = instrumentation.startActivitySync(Intent(instrumentation.context,
++        val activity = instrumentation.startActivitySync(Intent(instrumentation.targetContext,
+             NativeMenuAccessibilityTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+         val attached = CountDownLatch(1)
+         val attachment = object : View.OnAttachStateChangeListener {

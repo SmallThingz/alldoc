@@ -1,0 +1,22 @@
+--- /dev/shm/alldoc-control8a-build-c64cc5a/source-proposals/button-interrupted-ink-equality-20261204-dirac/projection/src/androidTest/java/smallthingz/ui/components/NativeMaterialButtonContrastIntegrationTest.kt
++++ /workspace/alldoc/.work/source-proposals/alldoc-qa-button-target-host-successor-20261205/projection/src/androidTest/java/smallthingz/ui/components/NativeMaterialButtonContrastIntegrationTest.kt
+@@ -297,15 +297,13 @@
+                 "markupDisplayId must identify the coordinator-owned nondefault display"
+             }.also { require(it > 0) { "The supplied fixture display must be nondefault" } }
+         } else null
+-        // The isolated consumer registers this private fixture in its target manifest so
+-        // startActivitySync stays in the instrumented process. Ordinary library runs keep
+-        // their existing test-package registration and launch behavior.
+-        val launchContext = if (displayId == null) instrumentation.context else instrumentation.targetContext
+-        val intent = Intent(launchContext, NativeMenuAccessibilityTestActivity::class.java)
++        // AllDoc QA registers this private fixture in the instrumented target APP.
++        // Default and owned-display launches must stay in that same process.
++        val intent = Intent(instrumentation.targetContext, NativeMenuAccessibilityTestActivity::class.java)
+             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+         if (displayId != null) intent.addFlags(
+             Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+-        // Keep ordinary library runs unchanged; Gallery supplies its owned display explicitly.
++        // Only an explicitly supplied owned display changes the native launch options.
+         val activity = if (displayId == null) instrumentation.startActivitySync(intent) else
+             instrumentation.startActivitySync(intent,
+                 ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle())

@@ -4,7 +4,7 @@ use std::{cell::{Cell, OnceCell}, fmt, ops::{Deref, Range}};
 use unicode_segmentation::UnicodeSegmentation;
 use native_ui::{app::WindowConfiguration, dsl::{ActionId, Node}};
 use smallthingz_native_ui::alldoc::{
-    ReaderAction, ReaderActions, ReaderLayout, ReaderPaging, ReaderPalette, ReaderText,
+    ReaderAction, ReaderActions, ReaderPaging, ReaderPalette, ReaderSectionLayout, ReaderText,
 };
 
 const OFFICE_GUIDE: &[u8] =
@@ -12,6 +12,9 @@ const OFFICE_GUIDE: &[u8] =
 const FILE_NAME: &str = "office-guide.rtf";
 const PREVIOUS: ActionId = ActionId(0x2500);
 const NEXT: ActionId = ActionId(0x2501);
+// 0x2502–0x2503 are the review PDF pager.
+const PREVIOUS_SHEET: ActionId = ActionId(0x2504);
+const NEXT_SHEET: ActionId = ActionId(0x2505);
 const SCOPE: &str = "Office guide (bundled RTF)\nText only; not original layout.";
 const EMPTY: &str = "This example has no readable text.";
 const EXTERNAL_EMPTY: &str = "No readable text blocks in this preview.";
@@ -94,6 +97,8 @@ impl BlockText {
 
 struct TextPreview {
     sections: Vec<String>,
+    // One entry per retained sheet, including its textless placeholder.
+    sheet_starts: Vec<usize>,
     blocks: Vec<TextBlock>,
     partial: bool,
     family: ExternalTextKind,
@@ -120,6 +125,7 @@ impl TextPreview {
         use ExternalTextKind::{Document as Prose, Sheet, Slides};
         let mut preview = Self {
             sections: Vec::with_capacity(doc.sections.len()),
+            sheet_starts: Vec::with_capacity(if family == Sheet { doc.sections.len() } else { 0 }),
             blocks: Vec::new(),
             partial: doc.truncated,
             family,
@@ -137,6 +143,9 @@ impl TextPreview {
                 _ => { preview.partial = true; continue; }
             });
             let first = preview.blocks.len();
+            if family == Sheet {
+                preview.sheet_starts.push(first);
+            }
             for block in section.blocks {
                 if family == Prose && block.text.trim().is_empty() { continue; }
                 let kind = match (family, block.kind) {
@@ -295,8 +304,43 @@ impl Reader {
         self.page_size.get().map_or(0..text.len(), |size| size.page(text, self.anchor))
     }
 
+    fn sheet_destination(&self, action: ActionId) -> Option<usize> {
+        let preview = self.content.as_ref().ok()?;
+        let section = preview.blocks.get(self.at)?.section;
+        let neighbor = match action {
+            PREVIOUS_SHEET => section.checked_sub(1)?,
+            NEXT_SHEET => section.checked_add(1)?,
+            _ => return None,
+        };
+        preview.sheet_starts.get(neighbor).copied()
+    }
+
+    fn sheet_paging(&self) -> Option<ReaderPaging<'static>> {
+        if self.content.as_ref().ok()?.sheet_starts.len() < 2 { return None; }
+        Some(ReaderPaging {
+            previous: ReaderAction {
+                label: "Previous sheet", action: PREVIOUS_SHEET.0,
+                enabled: self.sheet_destination(PREVIOUS_SHEET).is_some(),
+            },
+            next: ReaderAction {
+                label: "Next sheet", action: NEXT_SHEET.0,
+                enabled: self.sheet_destination(NEXT_SHEET).is_some(),
+            },
+        })
+    }
+
     /// Navigate only within the reader. The app shell owns Back to Home.
     pub fn activate(&mut self, action: ActionId) -> bool {
+        if matches!(action, PREVIOUS_SHEET | NEXT_SHEET) {
+            let Some(target) = self.sheet_destination(action) else { return false; };
+            self.at = target;
+            self.anchor = 0;
+            // A round trip before the destination is painted must not restore
+            // selection owned by the previous visit to the same cell.
+            #[cfg(target_os = "android")]
+            self.displayed.set(None);
+            return true;
+        }
         if !matches!(action, PREVIOUS | NEXT) { return false; }
         let Ok(preview) = &self.content else { return false };
         let Some(block) = preview.blocks.get(self.at) else { return false };
@@ -327,11 +371,11 @@ impl Reader {
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
         let density = crate::density(configuration);
-        let layout = ReaderLayout::new(width_px, height_px, density);
+        let font_scale = crate::font_scale(configuration);
+        let layout = ReaderSectionLayout::new(width_px, height_px, density, font_scale, self.sheet_paging());
         let count = self.count();
         let external = self.uses_text_slices();
         if external {
-            let font_scale = crate::font_scale(configuration);
             self.page_size.set(Some(PageSize::new(layout.body_size(), density, font_scale)));
         }
         let mut has_prev = self.at > 0;
@@ -773,20 +817,29 @@ mod sheet_slide_scene_tests {
         Reader::from_external(document::read_external(bytes, &mut || false).unwrap())
     }
 
+    fn control(node: &Node<'_>, expected: ActionId, name: &str) -> Option<bool> {
+        match node.content {
+            Content::Button { label, action, enabled, .. } if action == expected => {
+                assert_eq!(label, name);
+                Some(enabled)
+            }
+            Content::Frame { children } => children.iter().find_map(|child| control(child, expected, name)),
+            _ => None,
+        }
+    }
+
     // Inspect the submitted controls, not the reader's cursor or parser structs.
     fn frame(r: &Reader, scope: &str, w: i32, h: i32, authored: bool) -> (String, String, bool, bool) {
         r.with_node(w, h, None, HOME, ReaderPalette::Inherit, |root| {
             let Content::Frame { children } = root.content else { panic!("missing reader frame") };
-            let [back, heading, status, body, prev, next] = children else { panic!("missing reader controls") };
+            let [back, heading, status, body, ..] = children else { panic!("missing reader controls") };
             assert!(matches!(back.content, Content::Button { label: "Back to Home", action: HOME, enabled: true, .. }));
             let Content::Text { text } = heading.content else { panic!("missing scope") };
             assert_eq!(text, scope);
             let Content::Text { text: status } = status.content else { panic!("missing status") };
             let body = test_body_value(body, authored);
-            let Content::Button { label: "Previous text", action: PREVIOUS, enabled: prev, .. } = prev.content
-                else { panic!("wrong previous control") };
-            let Content::Button { label: "Next text", action: NEXT, enabled: next, .. } = next.content
-                else { panic!("wrong next control") };
+            let prev = control(root, PREVIOUS, "Previous text").expect("missing previous text");
+            let next = control(root, NEXT, "Next text").expect("missing next text");
             (status.to_owned(), body.to_owned(), prev, next)
         })
     }
@@ -893,7 +946,16 @@ mod sheet_slide_scene_tests {
             <table:table table:name="Blank"/>
             <table:table table:name="Alpha"><table:table-row><table:table-cell><text:p>first</text:p></table:table-cell>
             </table:table-row></table:table></office:spreadsheet></office:body></office:document>"#;
-        round_trip(parsed_flat_odf(ods), "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.", &[
+        let scope = "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.";
+        let mut r = parsed_flat_odf(ods);
+        assert!(r.activate(NEXT_SHEET));
+        assert_eq!(frame(&r, scope, 360, 640, false).1, "No decoded cell text on this sheet.");
+        assert!(r.activate(NEXT_SHEET));
+        let target = frame(&r, scope, 360, 640, true);
+        assert_eq!((&*target.0, &*target.1), ("Sheet 3: Alpha · Item 4 of 4: Cell A1", "first"));
+        assert!(r.activate(PREVIOUS_SHEET));
+        assert!(r.activate(PREVIOUS_SHEET));
+        round_trip(r, scope, &[
             ("Sheet 1: Zulu", "Cell AA7", "  late\tfee "), ("Sheet 1: Zulu", "Cell AB7", "   "),
             ("Sheet 2: Blank", "Sheet", "No decoded cell text on this sheet."),
             ("Sheet 3: Alpha", "Cell A1", "first"),
@@ -948,6 +1010,58 @@ mod sheet_slide_scene_tests {
         assert!(prev && !next);
         assert!(r.activate(PREVIOUS));
         assert_eq!(frame(&r, scope, 360, 640, true), last);
+    }
+
+    #[test]
+    fn real_repeated_sheet_jumps_once_to_the_partial_empty_section_and_back() {
+        let mut r = selected_package(include_bytes!("../../documents/fixtures/repeated-cells.ods"));
+        let scope = "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.";
+        let before = frame(&r, scope, 360, 640, true);
+        assert_eq!((&*before.0, &*before.1),
+            ("Sheet 1: Repeated values · Item 1 of 4097: Cell A1 (partial text)", "Value"));
+        let section_controls = |r: &Reader, config| {
+            r.with_node(240, 640, config, HOME, ReaderPalette::Inherit, |root| (
+                control(root, PREVIOUS_SHEET, "Previous sheet").expect("expected previous sheet button"),
+                control(root, NEXT_SHEET, "Next sheet").expect("expected next sheet button"),
+            ))
+        };
+        assert_eq!(section_controls(&r, WindowConfiguration::new(1.0, 2.0, None)), (false, true));
+        #[cfg(target_os = "android")]
+        let first_owner = r.displayed.get().unwrap().3;
+        assert!(!r.activate(PREVIOUS_SHEET));
+        #[cfg(target_os = "android")]
+        assert_eq!(r.displayed.get().unwrap().3, first_owner);
+        assert!(r.activate(NEXT_SHEET));
+        #[cfg(target_os = "android")]
+        assert!(r.displayed.get().is_none());
+        let last = frame(&r, scope, 360, 640, false);
+        assert_eq!((&*last.0, &*last.1),
+            ("Sheet 2: After preview capacity · Item 4097 of 4097: Sheet (partial text)",
+             "No decoded cell text on this sheet."));
+        assert_eq!(section_controls(&r, None), (true, false));
+        assert!(!r.activate(NEXT_SHEET));
+        assert!(r.activate(PREVIOUS_SHEET));
+        assert_eq!(frame(&r, scope, 360, 640, true), before);
+        #[cfg(target_os = "android")]
+        assert_ne!(r.displayed.get().unwrap().3, first_owner);
+        assert!(r.activate(NEXT)); // still the next cell, not the next sheet
+        let cell = frame(&r, scope, 360, 640, true);
+        assert_eq!((&*cell.0, &*cell.1),
+            ("Sheet 1: Repeated values · Item 2 of 4097: Cell B1 (partial text)", "Value"));
+    }
+
+    #[test]
+    fn prose_slides_and_single_sheet_have_no_section_actions() {
+        for mut r in [Reader::open_example(), selected_package(PPTX), selected_package(XLSX)] {
+            r.with_node(360, 640, None, HOME, ReaderPalette::Inherit, |root| {
+                assert_eq!(control(root, PREVIOUS_SHEET, "Previous sheet"), None);
+                assert_eq!(control(root, NEXT_SHEET, "Next sheet"), None);
+                let Content::Frame { children } = root.content else { panic!("missing reader frame") };
+                assert_eq!(children.len(), 6);
+            });
+            assert!(!r.activate(PREVIOUS_SHEET));
+            assert!(!r.activate(NEXT_SHEET));
+        }
     }
 
     #[test]

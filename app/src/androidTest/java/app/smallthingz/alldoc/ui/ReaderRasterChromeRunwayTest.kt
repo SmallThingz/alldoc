@@ -9,9 +9,12 @@ import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -183,6 +186,33 @@ class ReaderRasterChromeRunwayTest {
                         await(scenario, "First raster did not settle") {
                             pages.displayedPageBitmap(0) === paper && !pages.isLayoutRequested && row(0) != null
                         }
+                        scenario.onActivity { activity ->
+                            // Layout/source checkpoints yield to admitted input, not inherited
+                            // scrollBy/smoothScrollBy calls used below to place the landmark.
+                            val first = requireNotNull(row(0))
+                            val originalTop = first.top
+                            val x = pages.width / 2f
+                            val y = pages.paddingTop + (pages.height - pages.paddingTop - pages.paddingBottom) / 2f
+                            val slop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
+                            val distance = slop * 4f
+                            assertTrue("Owned drag must fit inside the reading viewport", y - distance > pages.paddingTop)
+                            val down = SystemClock.uptimeMillis()
+                            fun touch(action: Int, offset: Float, elapsed: Long): Boolean {
+                                val event = MotionEvent.obtain(down, down + elapsed, action, x, y + offset, 0)
+                                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                                return try { pages.dispatchTouchEvent(event) } finally { event.recycle() }
+                            }
+                            try {
+                                assertTrue("Reader must own the scroll contact", touch(MotionEvent.ACTION_DOWN, 0f, 0))
+                                assertTrue(touch(MotionEvent.ACTION_MOVE, -slop * 2f, 80))
+                                assertTrue(touch(MotionEvent.ACTION_MOVE, -distance, 160))
+                                assertTrue("Owned drag must move the first raster", first.top < originalTop)
+                            } finally {
+                                // End this bounded contact without adding a fling to landmark placement.
+                                touch(MotionEvent.ACTION_CANCEL, -distance, 240)
+                            }
+                        }
+                        frames(scenario)
                         scenario.onActivity { pages.scrollBy(0, requireNotNull(row(0)).height) }
                         await(scenario, "Middle raster did not attach") { pages.displayedPageBitmap(1) === marked }
                         scenario.onActivity {

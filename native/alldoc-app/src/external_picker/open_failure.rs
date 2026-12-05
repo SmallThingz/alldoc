@@ -91,7 +91,10 @@ mod tests {
                 let (tx, work) = sync_channel(1);
                 let mailbox = Arc::new(Mutex::new(None));
                 let stop = Arc::new(Stop::default());
-                let live = Live { owner, phase: Phase::Opening(ticket), stop: stop.clone(),
+                let live = Live {
+                    #[cfg(feature = "external-pdf-zoom")]
+                    zoom: Default::default(),
+                    owner, phase: Phase::Opening(ticket), stop: stop.clone(),
                     recent, work: tx, replies: Arc::downgrade(&mailbox) };
                 attempt = Some(Self { uri, ticket, work, mailbox, stop });
                 Some(Route::External(Flow(Ok(live))))

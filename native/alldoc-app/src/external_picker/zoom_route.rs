@@ -1,0 +1,341 @@
+//! UI-side single-slot regional raster protocol. A successful blank presentation
+//! wakes the reducer; presenting or repeatedly measuring a tree never submits work.
+use super::{
+    PdfPage, Work,
+    pdf_zoom::{fit_entry, with_stable_fit_zoom_node, ZoomActions, ZoomControl, ZoomLayout, ZoomPose,
+        ZoomSource, ZoomStage, ZoomUpdate},
+    zoom_mount::Gate,
+    zoom_worker::{ZoomCandidate, ZoomImage, ZoomReply, ZoomRequest, ZoomWork},
+};
+use native_ui::{android::ServiceWake, dsl::{ActionId, Content, Node}, ui, IRect};
+use std::{cell::Cell, sync::{Arc, atomic::{AtomicU32, Ordering}, mpsc::SyncSender}};
+
+const FIRST: u32 = 0x0800_0000;
+const END: u32 = 0x0900_0000;
+static IDS: AtomicU32 = AtomicU32::new(FIRST);
+const PAN: [ZoomControl; 4] = [ZoomControl::Left, ZoomControl::Right, ZoomControl::Up, ZoomControl::Down];
+
+// Enter, Fit, Left, Right, Up, Down. A block identifies one offered view;
+// do not reuse the last block on exhaustion, even in another Activity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Block(u32);
+impl Block {
+    fn take(next: &AtomicU32) -> Option<Self> {
+        next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v|
+            (FIRST..=END-6).contains(&v).then(|| v+6)).ok().map(Self)
+    }
+    fn id(self, offset: u32) -> ActionId { ActionId(self.0+offset) }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Offer { source: ZoomSource, layout: ZoomLayout, block: Block, mask: u8 }
+impl Offer {
+    // Authorize only enabled, nonempty buttons in the tree actually submitted.
+    fn declared(mut self, root: &Node<'_>) -> Self {
+        fn bits(n: &Node<'_>, base: u32) -> u8 {
+            if n.bounds.right <= n.bounds.left || n.bounds.bottom <= n.bounds.top { return 0; }
+            match &n.content {
+                Content::Button { action, enabled: true, .. } => action.0.checked_sub(base)
+                    .filter(|&i| i < 6).map_or(0, |i| 1 << i),
+                Content::Frame { children } | Content::PassThroughFrame { children } =>
+                    children.iter().fold(0, |bits_so_far, child| bits_so_far | bits(child, base)),
+                _ => 0,
+            }
+        }
+        self.mask &= bits(root, self.block.0);
+        self
+    }
+    fn offset(self, id: ActionId) -> Option<usize> {
+        let offset = id.0.checked_sub(self.block.0)?;
+        (offset < 6 && self.mask & (1 << offset) != 0).then_some(offset as usize)
+    }
+}
+
+enum Stage { Blank, Working, Image(Arc<ZoomImage>), Failed }
+struct Visit { req: ZoomRequest, layout: ZoomLayout, block: Block, stage: Stage }
+#[derive(Clone, Copy, PartialEq)]
+enum Flight { Rendering(ZoomRequest), Promoting(ZoomCandidate), Discarding(ZoomRequest) }
+
+#[derive(Default)]
+pub(super) struct ZoomRoute {
+    interest: Option<super::zoom_capacity::Interest>,
+    fit_not_restored: Cell<bool>,
+    host: Option<(std::rc::Rc<Gate>, ServiceWake)>,
+    layout: Option<ZoomLayout>,
+    config: Option<(IRect, u32, u32)>,
+    offered: Cell<Option<Offer>>,
+    host_failed: Cell<Option<u64>>,
+    visit: Option<Visit>,
+    flight: Option<Flight>,
+}
+
+impl ZoomRoute {
+    pub(super) fn with_interest(interest: super::zoom_capacity::Interest) -> Self {
+        Self { interest: Some(interest), ..Self::default() }
+    }
+    pub(super) fn attach(&mut self, gate: std::rc::Rc<Gate>, wake: ServiceWake) { self.host = Some((gate, wake)); }
+    pub(super) fn geometry(&mut self, bounds: IRect, scales: Option<(f32, f32)>) {
+        let key = scales.map(|(density, font)| (bounds, density.to_bits(), font.to_bits()));
+        if self.config != key {
+            self.retire_offer();
+            self.visit = None;
+            self.layout = scales.and_then(|(density, font)| ZoomLayout::new(bounds, density, font));
+            self.config = key;
+            // Do not release the worker's flight. The original reply alone settles it.
+        }
+    }
+    pub(super) fn retire_offer(&self) {
+        self.offered.set(None);
+        if let Some(i) = &self.interest { i.disarm(); }
+    }
+    pub(super) fn active(&self) -> bool { self.visit.is_some() }
+    pub(super) fn blocks_base(&self) -> bool {
+        self.active() || self.flight.is_some() || self.host.as_ref().is_some_and(|(g,_)| g.blocked())
+    }
+    // Leaving detail, dropping a flight or receiving a service wake does not
+    // restore the pager. Unmask it only after submitting the ordinary page.
+    pub(super) fn await_fit_submit(&self) { self.fit_not_restored.set(true); }
+    pub(super) fn confirm_fit_submit(&self) { self.fit_not_restored.set(false); }
+
+    pub(super) fn redraw(&self) -> bool {
+        let mount = self.host.as_ref().is_some_and(|(g,_)| g.take_redraw());
+        self.interest.as_ref().is_some_and(|i| i.take_redraw()) || mount
+    }
+
+    pub(super) fn activate(&mut self, page: &mut PdfPage, action: ActionId) -> Option<bool> {
+        // Even a stale zoom ID must not pump unrelated waiting base demand.
+        if !(FIRST..END).contains(&action.0) { return (self.fit_not_restored.get() || self.blocks_base()).then_some(false); }
+        Some(self.accept_action(page, action).unwrap_or(false))
+    }
+    fn accept_action(&mut self, page: &mut PdfPage, id: ActionId) -> Option<bool> {
+        let offer = self.offered.get()?;
+        let offset = offer.offset(id)?;
+        if self.layout != Some(offer.layout) || page.zoom_source() != Some(offer.source) { return None; }
+        let pose = match (&self.visit, offset) {
+            (None, 0) if self.flight.is_none() && !self.blocks_base() && self.interest.as_ref()?.solo() => ZoomPose::CENTER,
+            (Some(v), 1) if v.block == offer.block => {
+                self.offered.set(None); self.visit = None; return Some(true);
+            }
+            (Some(v), 2..=5) if v.block == offer.block && matches!(v.stage, Stage::Image(_)) =>
+                offer.layout.pan(offer.source, v.req.pose, PAN[offset-2])?,
+            _ => return None,
+        };
+        let plan = offer.layout.measure(offer.source, pose)?;
+        let block = Block::take(&IDS)?;
+        let req = ZoomRequest { id: u64::from(block.0), source: offer.source, pose, plan };
+        if !req.valid() { return None; }
+        page.release_zoom_neighbor();
+        self.await_fit_submit();
+        self.offered.set(None);
+        self.visit = Some(Visit { req, layout: offer.layout, block, stage: Stage::Blank });
+        Some(true)
+    }
+
+    fn current(&self, source: Option<ZoomSource>, req: ZoomRequest) -> bool {
+        self.visit.as_ref().is_some_and(|v| v.req == req && self.layout == Some(v.layout)
+            && source == Some(req.source))
+    }
+
+    pub(super) fn pump(&mut self, page: &PdfPage, send: &SyncSender<Work>) -> Result<(), &'static str> {
+        if self.visit.as_ref().is_some_and(|v| !self.current(page.zoom_source(), v.req)) {
+            self.visit = None; self.offered.set(None);
+        }
+        let Some(v) = self.visit.as_mut() else { return Ok(()) };
+        if self.host_failed.get() == Some(v.req.id) {
+            v.stage = Stage::Failed;
+            return Ok(());
+        }
+        if self.flight.is_some() || !matches!(v.stage, Stage::Blank) { return Ok(()); }
+        // A retired route can still own a worker raster. Do not add detail work
+        // until only this route owns a worker slot.
+        if !self.interest.as_ref().is_some_and(|i| i.solo()) { v.stage = Stage::Failed; return Ok(()); }
+        let (gate,wake) = self.host.as_ref().ok_or(super::UNAVAILABLE)?;
+        let Some(credit) = gate.credit(v.req.id, wake) else { return Ok(()) };
+        send.try_send(Work::Zoom(ZoomWork::Render(v.req, credit))).map_err(|_| super::UNAVAILABLE)?;
+        self.flight = Some(Flight::Rendering(v.req));
+        v.stage = Stage::Working;
+        Ok(())
+    }
+
+    pub(super) fn complete(&mut self, source: Option<ZoomSource>, reply: ZoomReply, send: &SyncSender<Work>)
+        -> Result<bool, &'static str>
+    {
+        match reply {
+            ZoomReply::Rendered(r, result) if self.flight == Some(Flight::Rendering(r)) => {
+                let current = self.current(source, r) && self.host_failed.get() != Some(r.id);
+                let cmd = match result {
+                    Ok(c) if current && c.request == r && c.admitted() => {
+                        self.flight = Some(Flight::Promoting(c)); ZoomWork::Promote(c)
+                    }
+                    Ok(_) => { self.flight = Some(Flight::Discarding(r)); ZoomWork::Discard(r) }
+                    Err(_) => {
+                        self.flight = None;
+                        if current { self.visit.as_mut().unwrap().stage = Stage::Failed; }
+                        return Ok(true);
+                    }
+                };
+                send.try_send(Work::Zoom(cmd)).map_err(|_| super::UNAVAILABLE)?;
+            }
+            ZoomReply::Promoted(r, result) if matches!(self.flight, Some(Flight::Promoting(c)) if c.request == r) => {
+                let Some(Flight::Promoting(candidate)) = self.flight.take() else { unreachable!() };
+                if self.current(source,r) && self.host_failed.get() != Some(r.id) {
+                    self.visit.as_mut().unwrap().stage = match result {
+                        Ok(image) if image.request == r && image.bytes == candidate.bytes =>
+                            Stage::Image(Arc::new(image)),
+                        _ => Stage::Failed,
+                    };
+                }
+            }
+            ZoomReply::Discarded(r) if self.flight == Some(Flight::Discarding(r)) => {
+                self.flight = None;
+                if self.current(source,r) { self.visit.as_mut().unwrap().stage = Stage::Failed; }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    // Return None only if this projection never consumed the frame callback.
+    pub(super) fn view<E>(&self, page:&PdfPage, bounds:IRect, density:f32, font:f32, back:ActionId,
+        draw: impl FnOnce(&Node<'_>)->Result<(),E>) -> Option<Result<(),E>> {
+        let (gate,wake) = self.host.as_ref()?;
+        let previous = self.offered.take();
+        if let Some(i) = &self.interest { i.disarm(); }
+        let layout = self.layout.filter(|_| self.config == Some((bounds,density.to_bits(),font.to_bits())));
+        if let Some(v) = &self.visit && layout == Some(v.layout) && self.current(page.zoom_source(),v.req) {
+            let mut mask = 2;
+            let mut pan = [None;4];
+            let (stage,actual,wait) = match &v.stage {
+                _ if gate.uncertain() || self.host_failed.get() == Some(v.req.id) => (ZoomStage::Failed, None, None),
+                Stage::Blank => (ZoomStage::Loading, None, Some((v.req.id,wake))),
+                Stage::Working => (ZoomStage::Loading, None, None),
+                Stage::Failed => (ZoomStage::Failed, None, None),
+                Stage::Image(im) => {
+                    for (i,&direction) in PAN.iter().enumerate() {
+                        if v.layout.pan(v.req.source, v.req.pose, direction).is_some() {
+                            mask |= 1 << (2+i);
+                            pan[i] = Some(v.block.id(2+i as u32));
+                        }
+                    }
+                    (ZoomStage::Displayed {plan:v.req.plan,image:&im.image,update:ZoomUpdate::Idle}, Some(im), None)
+                }
+            };
+            let offered = Offer {source:v.req.source, layout:v.layout, block:v.block, mask};
+            return Some(v.layout.with_node(back, ZoomActions { fit:v.block.id(1),pan }, stage,
+                Node::android_bitmap, |root| {
+                    let offered = offered.declared(root);
+                    let submitted = gate.present(root,actual,wait,Some(wake),|| draw(root));
+                    if matches!(submitted, Some(Ok(()))) { self.offered.set(Some(offered)); }
+                    if matches!(submitted, Some(Err(_))) { self.host_failed.set(Some(v.req.id)); }
+                    submitted.unwrap_or(Ok(()))
+                }));
+        }
+        if gate.blocked() {
+            self.await_fit_submit();
+            // The model may already be back on Fit while the native root still
+            // contains a crop. Do not declare an image before the blank barrier.
+            let h = bounds.bottom.clamp(0, (56.0*density).max(1.0) as i32);
+            let kids = [
+                ui!(button(IRect::new(0,0,bounds.right,h), None, "Back",back,true)),
+                ui!(text(IRect::new(0,h,bounds.right,bounds.bottom), None, "Returning to fit page…")),
+            ];
+            let n=ui!(frame(bounds,None,&kids));
+            return Some(gate.present(&n,None,None,Some(wake),||draw(&n)).unwrap_or(Ok(())));
+        }
+        Some(page.with_node(back,bounds,density,font,|root| {
+            let entry = if !self.blocks_base() && let (Some(source), Some(layout)) = (page.zoom_source(),layout)
+                && layout.measure(source, ZoomPose::CENTER).is_some()
+                && let Some(slot) = fit_entry(root,layout)
+                && self.interest.as_ref().is_some_and(|i| i.solo_or_arm())
+                && let Some(block) = previous.filter(|o| o.source == source && o.layout == layout && o.mask == 1)
+                    .map(|o| o.block).or_else(||Block::take(&IDS))
+            { Some((slot, Offer{source,layout,block,mask:1})) } else { None };
+            with_stable_fit_zoom_node(root, entry.map(|(slot,o)| (slot,o.block.id(0))), |node| {
+                let offer = entry.map(|(_,o)| o.declared(node)).filter(|o| o.mask != 0);
+                let submitted = gate.present(node,None,None,Some(wake),|| draw(node));
+                if matches!(submitted,Some(Ok(()))) {
+                    self.confirm_fit_submit();
+                    self.offered.set(offer);
+                }
+                submitted.unwrap_or(Ok(()))
+            })
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn request(b: Block) -> (ZoomLayout, ZoomRequest) {
+        use crate::{reader::{ReaderRasters,RenderScope},platform_contract::{Command,ContentUri,PlatformOwner}};
+        use smallthingz_native_ui::alldoc::pdf::{PageMetrics,RasterPlan};
+        let mut owner = PlatformOwner::new().unwrap();
+        let effect = owner.request(Command::OpenRead(ContentUri::parse("content://test/pdf").unwrap())).unwrap();
+        let document = owner.dispatch(effect).unwrap().0;
+        let mut rasters = ReaderRasters::open(RenderScope{document:1,lease:1,generation:0},0);
+        let base = rasters.begin_base(0).unwrap();
+        assert!(rasters.finish_base(base,true));
+        let metrics=PageMetrics::new(600,800).unwrap();
+        let base_size=RasterPlan::whole(metrics,450).unwrap().size();
+        let source=ZoomSource{document,base,page:0,epoch:1,metrics,base_size,
+            base_bytes:(base_size.pixel_count()*4) as u32,fit:(450,600)};
+        let layout=ZoomLayout::new(IRect::new(0,0,1144,1092),2.0,1.0).unwrap();
+        let pose=ZoomPose::CENTER;
+        (layout, ZoomRequest{id:u64::from(b.0),source,pose,plan:layout.measure(source,pose).unwrap()})
+    }
+
+    #[test]
+    fn abandoned_region_cannot_promote_or_release_a_newer_flight() {
+        use std::sync::mpsc::{sync_channel,TryRecvError};
+        let b=Block(FIRST); let (layout,r)=request(b);
+        let (_,foreign)=request(Block(FIRST+6));
+        let c=ZoomCandidate{request:r,bytes:(r.plan.size.pixel_count()*4) as u32};
+        let (tx,rx)=sync_channel(1);
+        let mut z=ZoomRoute{layout:Some(layout),visit:Some(Visit{layout,req:r,block:b,stage:Stage::Working}),
+            flight:Some(Flight::Rendering(r)),..Default::default()};
+        assert!(!z.complete(Some(r.source),ZoomReply::Discarded(foreign),&tx).unwrap());
+        assert!(matches!(rx.try_recv(),Err(TryRecvError::Empty)));
+        z.geometry(IRect::new(0,0,1146,1092),Some((2.0,1.0)));
+        assert!(z.complete(Some(r.source),ZoomReply::Rendered(r,Ok(c)),&tx).unwrap());
+        assert!(matches!(rx.try_recv(),Ok(Work::Zoom(ZoomWork::Discard(held))) if held==r));
+        assert!(!z.complete(Some(r.source),ZoomReply::Discarded(foreign),&tx).unwrap());
+        assert!(z.flight==Some(Flight::Discarding(r)));
+        assert!(z.complete(Some(r.source),ZoomReply::Discarded(r),&tx).unwrap());
+        assert!(z.flight.is_none() && !z.active());
+        assert!(!z.complete(None,ZoomReply::Rendered(r,Ok(c)),&tx).unwrap());
+        assert!(matches!(rx.try_recv(),Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn promotion_is_single_use_and_oversize_candidate_is_discarded() {
+        use std::sync::mpsc::{sync_channel,TryRecvError};
+        let b=Block(FIRST); let (layout,r)=request(b);
+        for valid in [false,true] {
+            let c=ZoomCandidate{request:r,bytes:if valid {(r.plan.size.pixel_count()*4) as u32} else {u32::MAX}};
+            let (tx,rx)=sync_channel(1);
+            let mut z=ZoomRoute{layout:Some(layout),visit:Some(Visit{layout,req:r,block:b,stage:Stage::Working}),
+                flight:Some(Flight::Rendering(r)),..Default::default()};
+            assert!(z.complete(Some(r.source),ZoomReply::Rendered(r,Ok(c)),&tx).unwrap());
+            match rx.try_recv().unwrap() {
+                Work::Zoom(ZoomWork::Promote(held)) => assert!(valid && held==c),
+                Work::Zoom(ZoomWork::Discard(held)) => assert!(!valid && held==r),
+                _=>panic!("unexpected raster command"),
+            }
+            assert!(!z.complete(Some(r.source),ZoomReply::Rendered(r,Ok(c)),&tx).unwrap());
+            let reply=if valid {ZoomReply::Promoted(r,Err("Transfer failed."))} else {ZoomReply::Discarded(r)};
+            assert!(z.complete(Some(r.source),reply,&tx).unwrap());
+            assert!(matches!(z.visit.unwrap().stage,Stage::Failed));
+            assert!(matches!(rx.try_recv(),Err(TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
+    fn an_action_block_cannot_wrap_or_authorize_another_offer() {
+        let n=AtomicU32::new(END-12);
+        let a=Block::take(&n).unwrap(); let b=Block::take(&n).unwrap();
+        assert_ne!(a.id(5),b.id(0));
+        assert_eq!(b.id(5).0,END-1);
+        assert!(Block::take(&n).is_none());
+        assert!(Block::take(&n).is_none());
+    }
+}

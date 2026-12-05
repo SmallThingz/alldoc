@@ -10,6 +10,18 @@ mod pdf_error;
 mod pdf_session;
 #[cfg(feature = "external-pdf-page")]
 mod pdf_jobs;
+#[cfg(feature = "external-pdf-zoom")]
+mod pdf_zoom;
+#[cfg(feature = "external-pdf-zoom")]
+mod zoom_route;
+#[cfg(feature = "external-pdf-zoom")]
+mod zoom_capacity;
+#[cfg(feature = "external-pdf-zoom")]
+use zoom_capacity::CapacitySlot as Slot;
+#[cfg(feature = "external-pdf-zoom")]
+pub(crate) mod zoom_mount;
+#[cfg(feature = "external-pdf-zoom")]
+mod zoom_worker;
 #[cfg(feature = "external-pdf-page")]
 use pdf_page::{BaseRequest, Candidate, PdfPage, PreparedBase, Promotion};
 #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
@@ -31,7 +43,7 @@ use smallthingz_native_ui::saf::{
 };
 use std::sync::{
     Arc, Mutex, TryLockError, Weak,
-    atomic::{AtomicUsize, Ordering},
+    atomic::Ordering,
     mpsc::{Receiver, SyncSender, sync_channel},
 };
 
@@ -49,20 +61,26 @@ const BUSY: &str = "Document access is busy. Try again later.";
 
 // A remote provider may never return from open/read. Back must not join it,
 // and repeatedly reopening must not create unbounded blocked native threads.
-// This is only a resource count; no Activity, callback or result is shared.
-static WORKERS: AtomicUsize = AtomicUsize::new(0);
+// Without regional rendering only the count is needed.
+#[cfg(not(feature = "external-pdf-zoom"))]
+static WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(not(feature = "external-pdf-zoom"))]
 struct Slot;
+#[cfg(not(feature = "external-pdf-zoom"))]
 impl Slot {
     fn claim() -> Result<Self, &'static str> {
         WORKERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 2).then(|| n + 1))
             .map(|_| Self).map_err(|_| BUSY)
     }
 }
+#[cfg(not(feature = "external-pdf-zoom"))]
 impl Drop for Slot {
     fn drop(&mut self) { WORKERS.fetch_sub(1, Ordering::Relaxed); }
 }
 
 enum Work {
+    #[cfg(feature = "external-pdf-zoom")]
+    Zoom(zoom_worker::ZoomWork),
     Await(Ticket, PickWaiter),
     Open(Ticket, ContentUri, SelectedDocument),
     Parse(Ticket, ReadResource),
@@ -75,6 +93,8 @@ enum Work {
 
 }
 enum Reply {
+    #[cfg(feature = "external-pdf-zoom")]
+    Zoom(zoom_worker::ZoomReply),
     #[cfg(feature = "external-pdf-page")]
     PdfRetired(Ticket, &'static str),
     #[cfg(feature = "external-pdf-page")]
@@ -149,6 +169,8 @@ impl Recent {
 }
 
 struct Live {
+    #[cfg(feature = "external-pdf-zoom")]
+    zoom: zoom_route::ZoomRoute,
     recent: Recent,
     owner: PlatformOwner,
     phase: Phase,
@@ -235,6 +257,8 @@ fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Opt
     while let Ok(job) = jobs.recv() {
         if cancelled() { break; }
         let reply = match job {
+            #[cfg(feature = "external-pdf-zoom")]
+            Work::Zoom(cmd) => pages.zoom(cmd, &stop),
             #[cfg(feature = "external-pdf-page")]
             Work::Render(req) => pages.render(req, &stop),
             #[cfg(feature = "external-pdf-page")]
@@ -324,6 +348,26 @@ impl Flow {
 
 #[cfg(feature = "external-pdf-page")]
 impl Flow {
+    #[cfg(feature = "external-pdf-zoom")]
+    pub(crate) fn attach_zoom(&mut self, gate: std::rc::Rc<zoom_mount::Gate>, wake: ServiceWake) {
+        if let Ok(live) = &mut self.0 { live.zoom.attach(gate, wake); }
+    }
+
+    #[cfg(feature = "external-pdf-zoom")]
+    pub(crate) fn zoom_geometry(&mut self, bounds: native_ui::IRect, scales: Option<(f32, f32)>) {
+        if let Ok(live) = &mut self.0 { live.zoom.geometry(bounds, scales); }
+    }
+
+    #[cfg(feature = "external-pdf-zoom")]
+    pub(crate) fn zoom_view<E>(&self, bounds: native_ui::IRect, density:f32, font:f32,
+        back:native_ui::dsl::ActionId, draw:impl FnOnce(&native_ui::dsl::Node<'_>)->Result<(),E>,
+    ) -> Option<Result<(),E>> {
+        let live = self.0.as_ref().ok()?;
+        if live.replies.strong_count() == 0 { return None; }
+        let Phase::Pdf(_, page) = &live.phase else { return None };
+        live.zoom.view(page,bounds,density,font,back,draw)
+    }
+
     pub(crate) fn with_pdf<R, F: FnOnce(&native_ui::dsl::Node<'_>) -> R>(
         &self, back: native_ui::dsl::ActionId, bounds: native_ui::IRect, density: f32, font_scale: f32,
         submit: F,
@@ -331,6 +375,12 @@ impl Flow {
         if let Ok(live) = &self.0 {
             if live.replies.strong_count() != 0 {
                 if let Phase::Pdf(_, page) = &live.phase {
+                    // Stock shape stays canonical even before a zoom host is attached;
+                    // the caller still owns actual submission and any retirement barrier.
+                    #[cfg(feature = "external-pdf-zoom")]
+                    return Ok(page.with_node(back, bounds, density, font_scale,
+                        |root| pdf_zoom::with_stable_fit_zoom_node(root, None, submit)));
+                    #[cfg(not(feature = "external-pdf-zoom"))]
                     return Ok(page.with_node(back, bounds, density, font_scale, submit));
                 }
             }
@@ -347,6 +397,13 @@ impl Flow {
         let Ok(live) = &mut self.0 else { return false };
         let Phase::Pdf(_, page) = &mut live.phase else { return false };
         if !change(page) { return false; }
+        #[cfg(feature = "external-pdf-zoom")]
+        {
+            if let Err(reason) = live.zoom.pump(page, &live.work) {
+                self.0 = Err(OpenFailure::new(reason)); return true;
+            }
+            if live.zoom.blocks_base() { return true; }
+        }
         if let Some(request) = page.take_request() {
             if live.work.try_send(Work::Render(request)).is_err() { self.0 = Err(OpenFailure::new(UNAVAILABLE)); }
         }
@@ -354,7 +411,14 @@ impl Flow {
     }
 
     pub(crate) fn navigate(&mut self, action: native_ui::dsl::ActionId) -> bool {
-        self.demand(|page| page.navigate(action))
+        #[cfg(feature = "external-pdf-zoom")]
+        if let Ok(live) = &mut self.0 && let Phase::Pdf(_, page) = &mut live.phase {
+            if let Some(accepted) = live.zoom.activate(page,action) { return accepted; }
+        }
+        let changed = self.demand(|page| page.navigate(action));
+        #[cfg(feature = "external-pdf-zoom")]
+        if changed && let Ok(live) = &self.0 { live.zoom.retire_offer(); }
+        changed
     }
 
     pub(crate) fn viewport(&mut self, width: i32, height: i32, density: f32) {
@@ -364,9 +428,16 @@ impl Flow {
     pub(crate) fn ready_at(&mut self, width: i32, height: i32, density: f32) -> Progress {
         // Invalidate a resized demand before preflight/commit. Dispatch the first
         // or replacement base only after the preceding worker reply has settled.
+        #[cfg(feature = "external-pdf-zoom")]
+        let was_live = self.0.is_ok();
         self.viewport(width, height, density);
         let progress = self.ready();
         self.viewport(width, height, density);
+        #[cfg(feature = "external-pdf-zoom")]
+        if (was_live && self.0.is_err() || self.0.as_ref().is_ok_and(|live| live.zoom.redraw()))
+            && matches!(progress, Progress::None) {
+            return Progress::Changed;
+        }
         progress
     }
 }
@@ -378,7 +449,10 @@ impl Live {
     ) -> Result<Self, &'static str> {
         let mut owner = PlatformOwner::new().map_err(|_| UNAVAILABLE)?;
         let effect = owner.request(Command::PickDocument).map_err(|_| UNAVAILABLE)?;
+        #[cfg(not(feature = "external-pdf-zoom"))]
         let slot = Slot::claim()?;
+        #[cfg(feature = "external-pdf-zoom")]
+        let (slot, interest) = Slot::claim(wake).ok_or(BUSY)?;
         let stop = Arc::new(Stop::default());
         let (work, jobs) = sync_channel(1);
         let out = Arc::new(Mutex::new(None));
@@ -395,7 +469,10 @@ impl Live {
             if error == saf::Error::Busy { BUSY } else { message(failure) }
         })?;
         work.try_send(Work::Await(ticket, waiter)).map_err(|_| UNAVAILABLE)?;
-        Ok(Self { recent: Recent::Selecting(expected_recent_uri), owner, phase: Phase::Picking(ticket, request), stop, work, replies })
+        Ok(Self {
+            #[cfg(feature = "external-pdf-zoom")]
+            zoom: zoom_route::ZoomRoute::with_interest(interest),
+            recent: Recent::Selecting(expected_recent_uri), owner, phase: Phase::Picking(ticket, request), stop, work, replies })
     }
 
     fn accept(&mut self, reply: Reply) -> Result<Progress, &'static str> {
@@ -447,6 +524,11 @@ impl Live {
                 self.phase = Phase::Pdf(ticket, Box::new(PdfPage::new(ticket, scope, count)
                     .ok_or("The PDF has no readable page.")?));
                 Ok(Progress::Changed)
+            }
+            #[cfg(feature = "external-pdf-zoom")]
+            (Phase::Pdf(_, page), Reply::Zoom(reply)) => {
+                self.zoom.complete(page.zoom_source(),reply,&self.work).map(|changed|
+                    if changed { Progress::Changed } else { Progress::None })
             }
             #[cfg(feature = "external-pdf-page")]
             (Phase::Pdf(document, _), Reply::PdfRetired(ticket, reason)) if *document == ticket =>
@@ -508,6 +590,8 @@ mod tests {
         let stop = Arc::new(Stop::default());
         let (work, jobs) = sync_channel(1);
         let mut flow = Flow(Ok(Live {
+            #[cfg(feature = "external-pdf-zoom")]
+            zoom: Default::default(),
             recent: Recent::Done, owner, phase: Phase::Parsing(current), work, replies: Arc::downgrade(&mailbox),
             stop: stop.clone(),
         }));
@@ -536,7 +620,10 @@ mod tests {
         // Bundled office-guide.pdf: three pages, each 600 x 800 points.
         let mailbox = Arc::new(Mutex::new(Some(Reply::PdfOpened(stale, Ok(3)))));
         let (work, jobs) = sync_channel(1);
-        let mut flow = Flow(Ok(Live { recent: Recent::Done, owner, phase: Phase::Parsing(current), work,
+        let mut flow = Flow(Ok(Live {
+            #[cfg(feature = "external-pdf-zoom")]
+            zoom: Default::default(),
+            recent: Recent::Done, owner, phase: Phase::Parsing(current), work,
             replies: Arc::downgrade(&mailbox), stop: Arc::new(Stop::default()) }));
 
         assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::None));
@@ -575,7 +662,10 @@ mod tests {
         let old = page.with_node(back, bounds, 2.0, 1.0, retry_button).unwrap();
         let mailbox = Arc::new(Mutex::new(None));
         let (work, jobs) = sync_channel(1);
-        let mut flow = Flow(Ok(Live { recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
+        let mut flow = Flow(Ok(Live {
+            #[cfg(feature = "external-pdf-zoom")]
+            zoom: Default::default(),
+            recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
             work, replies: Arc::downgrade(&mailbox), stop: Arc::default() }));
         assert!(flow.navigate(old));
         let Work::Render(b) = jobs.try_recv().unwrap() else { panic!("expected render") };
@@ -617,7 +707,10 @@ mod tests {
         page.set_viewport(480, 960, 1.0);
         let _pending = page.take_request().unwrap();
         assert!(page.navigate(native_ui::dsl::ActionId(0x2503)));
-        let mut flow = Flow(Ok(Live { recent: Recent::Done, owner, phase: Phase::Pdf(current, Box::new(page)), stop: stop.clone(),
+        let mut flow = Flow(Ok(Live {
+            #[cfg(feature = "external-pdf-zoom")]
+            zoom: Default::default(),
+            recent: Recent::Done, owner, phase: Phase::Pdf(current, Box::new(page)), stop: stop.clone(),
             work, replies: Arc::downgrade(&mailbox) }));
         *mailbox.lock().unwrap() = Some(Reply::PdfRetired(stale, "stale"));
         assert!(matches!(flow.ready(), Progress::None));
@@ -653,6 +746,8 @@ mod tests {
         let stale = dispatched(&mut PlatformOwner::new().unwrap());
         let (work, jobs) = sync_channel(1);
         let mut live = Live {
+            #[cfg(feature = "external-pdf-zoom")]
+            zoom: Default::default(),
             recent: Recent::Done, phase: Phase::Opening(ticket), owner, work, replies: Weak::new(),
             stop: Arc::new(Stop::default()),
         };
@@ -758,6 +853,55 @@ mod tests {
         assert_eq!(gate.take().unwrap().kind, RecentKind::OriginalPdfPage);
         gate.page_completed(ticket, Installed);
         assert!(gate.take().is_none());
+    }
+
+    #[cfg(feature = "external-pdf-zoom")]
+    #[test]
+    fn late_stock_pager_cannot_change_demand_before_fit_is_restored() {
+        use crate::reader::RenderScope;
+        use native_ui::dsl::{ActionId, Content};
+        use std::sync::mpsc::TryRecvError;
+
+        let mut owner = PlatformOwner::new().unwrap();
+        let document = dispatched(&mut owner);
+        let mut page = PdfPage::new(document, RenderScope { document: 1, lease: 1, generation: 0 }, 3).unwrap();
+        assert!(page.navigate(ActionId(0x2503))); // Middle page: both stock buttons are enabled.
+        let mailbox = Arc::new(Mutex::new(None));
+        let (work, jobs) = sync_channel(1);
+        let mut flow = Flow(Ok(Live { zoom: Default::default(), recent: Recent::Done, owner,
+            phase: Phase::Pdf(document, Box::new(page)), work, replies: Arc::downgrade(&mailbox),
+            stop: Arc::default() }));
+
+        flow.viewport(1144, 1092, 2.0);
+        let Work::Render(base) = jobs.try_recv().unwrap() else { panic!("expected base render") };
+        assert_eq!((base.document, base.page), (document, 1));
+        let bounds = native_ui::IRect::new(0, 0, 1144, 1092);
+        let [prev, next] = flow.with_pdf(ActionId(9), bounds, 2.0, 1.0, |root| {
+            let Content::Frame { children } = &root.content else { panic!("expected stock PDF frame") };
+            ["Previous", "Next"].map(|name| children.iter().find_map(|n| match n.content {
+                Content::Button { label, enabled: true, action, .. } if label == name => Some(action),
+                _ => None,
+            }).unwrap())
+        }).ok().unwrap();
+        let zoom = &flow.0.as_ref().ok().unwrap().zoom;
+        zoom.await_fit_submit();
+        assert!(!zoom.blocks_base()); // No visit, flight or credit to mask a missing input guard.
+        assert!(!flow.navigate(next));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        // A mutated target can stay hidden while a base request is pending.
+        // Settle that request through Ready without inventing bitmap pixels.
+        *mailbox.lock().unwrap() = Some(Reply::Rendered(base, Err("Page unavailable.")));
+        assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::Changed));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        assert!(!flow.navigate(prev)); // A worker reply is not a stock-frame acknowledgement.
+        assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::None));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+
+        // Acknowledging Fit, unlike draining the mailbox, restores the stock pager.
+        flow.0.as_ref().ok().unwrap().zoom.confirm_fit_submit();
+        assert!(flow.navigate(prev));
+        assert!(matches!(jobs.try_recv(), Ok(Work::Render(r)) if (r.document, r.page) == (document, 0)));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
     }
 
 }

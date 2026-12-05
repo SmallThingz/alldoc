@@ -18,6 +18,7 @@ external-document-picker = ["smallthingz-native-ui/saf-document"]
 
 external-pdf-reader = ["external-document-picker", "smallthingz-native-ui/alldoc-pdf"]
 external-pdf-page = ["external-pdf-reader", "smallthingz-native-ui/alldoc-pdf-bitmap-page"]
+external-pdf-zoom = ["external-pdf-page"]
 
 [dependencies]
 unicode-segmentation = { version = "=1.13.3", default-features = false }

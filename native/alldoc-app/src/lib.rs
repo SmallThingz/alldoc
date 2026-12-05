@@ -41,6 +41,8 @@ enum Route {
 }
 
 struct Shell {
+    #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
+    zoom_gate: std::rc::Rc<external_picker::zoom_mount::Gate>,
     home: Home,
     route: Route,
     metrics: WindowMetrics,
@@ -50,6 +52,8 @@ struct Shell {
 impl Default for Shell {
     fn default() -> Self {
         Self {
+            #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
+            zoom_gate: Default::default(),
             home: Home::session(cfg!(all(target_os = "android", feature = "external-document-picker"))),
             route: Route::Unmounted,
             metrics: WindowMetrics::new(0, 0),
@@ -68,6 +72,22 @@ fn font_scale(config: Option<WindowConfiguration>) -> f32 {
     config.map_or(1.0, WindowConfiguration::font_scale)
 }
 
+#[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
+fn zoom_scales(config: Option<WindowConfiguration>) -> Option<(f32, f32)> {
+    config.map(|c| (c.density(), c.font_scale()))
+}
+
+#[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
+fn update_zoom_controls(previous: Option<WindowConfiguration>, next: Option<WindowConfiguration>,
+    geometry: impl FnOnce(Option<(f32, f32)>),
+) -> AppChanges {
+    let scales = zoom_scales(next);
+    if zoom_scales(previous) == scales { return AppChanges::NONE; }
+    // No sample means no zoom controls, even when the ordinary page still fits at unit scale.
+    geometry(scales);
+    AppChanges::ALL
+}
+
 impl Shell {
     fn show_home(&mut self) {
         let size = self.metrics;
@@ -83,6 +103,8 @@ impl Shell {
     fn pdf_viewport(&mut self, size: WindowMetrics) {
         if let Route::External(flow) = &mut self.route {
             let bounds = size.bounds();
+            #[cfg(feature = "external-pdf-zoom")]
+            flow.zoom_geometry(bounds, zoom_scales(self.configuration));
             flow.viewport(bounds.right, bounds.bottom, density(self.configuration));
         }
     }
@@ -105,6 +127,11 @@ impl Shell {
                 let previous = self.configuration;
                 self.configuration = next;
                 let resized = density(previous) != density(next);
+                #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
+                if !resized && let Route::External(flow) = &mut self.route {
+                    let bounds = self.metrics.bounds();
+                    return update_zoom_controls(previous, next, |scales| flow.zoom_geometry(bounds, scales));
+                }
                 let font_changed = font_scale(previous) != font_scale(next);
                 let reflow = matches!(&self.route, Route::Reader(r) if r.uses_text_slices()) && font_changed;
                 #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
@@ -180,6 +207,8 @@ impl Shell {
             #[cfg(feature = "external-pdf-page")]
             let progress = {
                 let bounds = self.metrics.bounds();
+                #[cfg(feature = "external-pdf-zoom")]
+                flow.zoom_geometry(bounds, zoom_scales(self.configuration));
                 flow.ready_at(bounds.right, bounds.bottom, density(self.configuration))
             };
             #[cfg(not(feature = "external-pdf-page"))]
@@ -266,6 +295,20 @@ impl Shell {
 
     fn view<H: AppHost>(&self, frame: Frame<'_, H>) -> Result<(), H::Error> {
         // System night mode is not proof of the mounted controls’ Material foreground.
+        #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
+        {
+            let mut frame = Some(frame);
+            if let Route::External(flow) = &self.route && let Some(result) = flow.zoom_view(
+                self.metrics.bounds(), density(self.configuration), font_scale(self.configuration), BACK_TO_HOME,
+                |root| frame.take().unwrap().present(root),
+            ) { return result; }
+            // A replacement route also crosses the actual host boundary. None
+            // from with_node is NOT an image-free presentation.
+            return self.with_node(ReaderPalette::Inherit, |root| {
+                self.zoom_gate.present_stock(root,|| frame.take().unwrap().present(root)).unwrap_or(Ok(()))
+            }).unwrap_or(Ok(()));
+        }
+        #[cfg(not(all(target_os = "android", feature = "external-pdf-zoom")))]
         self.with_node(ReaderPalette::Inherit, |root| frame.present(root)).unwrap_or(Ok(()))
     }
 }
@@ -296,16 +339,26 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
         Shell::default(),
         None,
         bind,
-        |shell, event, activation| shell.reduce(event, |expected| match activation {
-            Some(ActivityActivation::Service(Ok((service, wake)))) => {
-                #[cfg(feature = "external-pdf-reader")]
-                let flow = external_picker::Flow::start(service.picker(), wake, service.pdf(), expected);
-                #[cfg(not(feature = "external-pdf-reader"))]
-                let flow = external_picker::Flow::start(service, wake, expected);
-                Some(Route::External(flow))
-            }
-            _ => None,
-        }),
+        |shell, event, activation| {
+            #[cfg(feature = "external-pdf-zoom")]
+            let gate = std::rc::Rc::clone(&shell.zoom_gate);
+            shell.reduce(event, |expected| match activation {
+                Some(ActivityActivation::Service(Ok((service, wake)))) => {
+                    #[cfg(feature = "external-pdf-reader")]
+                    let flow = external_picker::Flow::start(service.picker(), wake, service.pdf(), expected);
+                    #[cfg(not(feature = "external-pdf-reader"))]
+                    let flow = external_picker::Flow::start(service, wake, expected);
+                    #[cfg(feature = "external-pdf-zoom")]
+                    let flow = {
+                        let mut flow = flow;
+                        flow.attach_zoom(gate, wake.clone());
+                        flow
+                    };
+                    Some(Route::External(flow))
+                }
+                _ => None,
+            })
+        },
         Shell::ready,
         Shell::view,
     )
@@ -512,6 +565,22 @@ mod tests {
         assert!(shell.reduce(AppEvent::Action(before_close), unexpected).is_empty());
     }
 
+    #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
+    #[test]
+    fn zoom_controls_invalidate_on_unit_sample_withdrawal_and_return() {
+        let unit = WindowConfiguration::new(1.0, 1.0, Some(false));
+        let night = WindowConfiguration::new(1.0, 1.0, Some(true));
+        let mut geometry = Vec::new();
+        for (previous, next, redraw) in [
+            (None, unit, true), (unit, night, false), (night, None, true),
+            (None, None, false), (None, unit, true),
+        ] {
+            let changes = update_zoom_controls(previous, next, |scales| geometry.push(scales));
+            assert_eq!(!changes.is_empty(), redraw);
+        }
+        assert_eq!(geometry, [Some((1.0, 1.0)), None, Some((1.0, 1.0))]);
+    }
+
     #[test]
     fn font_only_configuration_keeps_current_home_action_but_new_density_replaces_it() {
         let mut shell = Shell::default();
@@ -519,6 +588,10 @@ mod tests {
         let action = |s: &Shell| s.with_node(ReaderPalette::Inherit,
             |root| button(root, "Open Office guide example")).flatten().unwrap();
         let initial = action(&shell);
+        for sample in [WindowConfiguration::new(1.0, 1.0, None), None] {
+            assert!(shell.update(AppEvent::WindowConfiguration(sample)).is_empty());
+            assert_eq!(action(&shell), initial);
+        }
         assert!(shell.update(AppEvent::WindowConfiguration(
             WindowConfiguration::new(1.0, 2.0, Some(true)))).is_empty());
         assert_eq!(action(&shell), initial);

@@ -162,6 +162,28 @@ impl<I> PdfPage<I> {
         width == plan.width && RasterPlan::whole(plan.metrics, width).is_ok_and(|p| p.size() == plan.size)
     }
 
+    /// Only the admitted ordinary whole-page receipt can seed discrete detail.
+    /// A same-fit translation can keep the original receipt while advancing the
+    /// current viewport epoch. Do not relabel the base ticket as that epoch.
+    #[cfg(feature = "external-pdf-zoom")]
+    pub(super) fn zoom_source(&self) -> Option<super::pdf_zoom::ZoomSource> {
+        let body = self.layout.body_size();
+        if !matches!(self.load, Load::Ready) || !self.shown_fits(body) { return None; }
+        let base = self.shown.as_ref()?;
+        let plan = base.candidate.plan;
+        let r = plan.request;
+        let fit = aspect_fit(plan.metrics, body)?;
+        Some(super::pdf_zoom::ZoomSource {
+            document: r.document, base: r.ticket, page: r.page, epoch: self.generation,
+            metrics: plan.metrics, base_size: plan.size, base_bytes: base.candidate.bytes,
+            fit: (fit.right - fit.left, fit.bottom - fit.top),
+        })
+    }
+
+    /// Release only the optional adjacent cache lease before detail demand.
+    #[cfg(feature = "external-pdf-zoom")]
+    pub(super) fn release_zoom_neighbor(&mut self) { self.drop_neighbor(); }
+
     fn destination(&self, action: ActionId) -> Option<u32> {
         match action {
             PREVIOUS => self.target.checked_sub(1),
@@ -465,6 +487,35 @@ mod tests {
     fn office_base(r: BaseRequest, image: u8) -> PreparedBase<u8> {
         let plan = r.plan(PageMetrics::new(600, 800).unwrap()).unwrap();
         PreparedBase { candidate: plan.charge((plan.size.pixel_count() * 4) as u32).unwrap(), image }
+    }
+
+    #[cfg(feature = "external-pdf-zoom")]
+    #[test]
+    fn zoom_source_admits_only_ready_whole_receipt_and_preserves_current_epoch() {
+        let mut page = reader();
+        assert!(page.zoom_source().is_none());
+        let a = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Ok(office_base(a, 1))), Completion::Installed);
+        assert!(page.navigate(NEXT));
+        let b = page.take_request().unwrap();
+        assert!(page.zoom_source().is_none());
+        assert_eq!(page.finish_idle(Ok(office_base(b, 2))), Completion::Installed);
+        let ready = page.zoom_source().unwrap();
+        assert_eq!((ready.document, ready.base, ready.page, ready.fit), (b.document, b.ticket, 1, (450, 600)));
+        assert!(page.neighbor.is_some());
+        page.release_zoom_neighbor();
+        assert!(page.neighbor.is_none());
+        assert_eq!(page.zoom_source(), Some(ready));
+        assert_displayed(&page, b, 2);
+
+        page.set_viewport(1208, 1092, 2.0);
+        let translated = page.zoom_source().unwrap();
+        assert_eq!((translated.base, translated.fit, translated.base_bytes), (ready.base, ready.fit, ready.base_bytes));
+        assert!(translated.epoch > ready.epoch);
+        assert!(page.take_request().is_none());
+        page.set_viewport(1208, 942, 2.0);
+        assert!(page.zoom_source().is_none());
+        assert_displayed(&page, b, 2);
     }
 
     // A demand pump like Flow::viewport: count real requests, installing a

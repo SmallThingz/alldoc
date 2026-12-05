@@ -17,7 +17,7 @@ def appLibrary = inputPath('alldocAppSo')
 if (appLibrary.name != 'liballdoc_app.so' || !appLibrary.isFile()) {
     throw new GradleException("Expected the arm64 liballdoc_app.so file at ${appLibrary}")
 }
-// Supply the output of native-ui affdab11b522d48b5049a232d3ca7cdbd7886def
+// Supply the output of native-ui 4d3a02695f06a5785dcc81ba42fc5f20d9fa7b0c
 // crates/native-ui/android/build-jar.sh. The baseline bridge and its paired
 // consumer rules supply the common focus helper; this app does not enable icon-action.
 def bridgeOutput = inputPath('nativeUiBridgeDir')

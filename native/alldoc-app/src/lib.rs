@@ -34,6 +34,8 @@ enum Route {
     Reader(reading_scene::Reader),
     #[cfg(all(target_os = "android", feature = "external-document-picker"))]
     External(external_picker::Flow),
+    #[cfg(all(target_os = "android", feature = "external-pdf-reader"))]
+    Pdf(external_picker::Page),
     NeedsHost(HomeEffect),
 }
 
@@ -125,6 +127,8 @@ impl Shell {
                 }
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
                 Route::External(_) if action == BACK_TO_HOME => self.show_home(),
+                #[cfg(all(target_os = "android", feature = "external-pdf-reader"))]
+                Route::Pdf(_) if action == BACK_TO_HOME => self.show_home(),
                 Route::Reader(reader) => {
                     if !reader.activate(action) {
                         return AppChanges::NONE;
@@ -149,6 +153,11 @@ impl Shell {
         match flow.ready() {
             Progress::None => AppChanges::NONE,
             Progress::Changed => AppChanges::ALL,
+            #[cfg(feature = "external-pdf-reader")]
+            Progress::Pdf(page) => {
+                self.route = Route::Pdf(page);
+                AppChanges::ALL
+            }
             Progress::Open(reader) => {
                 self.route = Route::Reader(reader);
                 AppChanges::ALL
@@ -170,6 +179,10 @@ impl Shell {
             }
             #[cfg(all(target_os = "android", feature = "external-document-picker"))]
             Route::External(flow) => flow.message(),
+            #[cfg(all(target_os = "android", feature = "external-pdf-reader"))]
+            Route::Pdf(page) => {
+                return Some(page.with_node(bounds.right, bounds.bottom, density(self.configuration), BACK_TO_HOME, reader_palette, submit));
+            }
             Route::NeedsHost(effect) => match effect {
                 HomeEffect::EditSearch { .. } => "Text entry requires a connected editor.",
                 HomeEffect::OpenPicker | HomeEffect::RequestAccess => {
@@ -201,16 +214,31 @@ impl Shell {
 pub static ALLDOC_SAF_PACKAGING: [u8; b"\0alldoc.require.saf-document.v1\0".len()] =
     *b"\0alldoc.require.saf-document.v1\0";
 
+// The PDF bridge is optional: its presence requires this capability, not vice versa.
+#[cfg(all(target_os = "android", feature = "external-pdf-reader"))]
+#[used]
+#[unsafe(no_mangle)]
+pub static ALLDOC_PDF_READER_CAPABILITY: [u8; b"\0alldoc.capability.pdf-reader.v1\0".len()] =
+    *b"\0alldoc.capability.pdf-reader.v1\0";
+
 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
 fn start() -> Result<(), native_ui::android::LaunchError> {
     use native_ui::android::ActivityActivation;
+    #[cfg(feature = "external-pdf-reader")]
+    let bind = smallthingz_native_ui::alldoc::AndroidReaderServices::bind;
+    #[cfg(not(feature = "external-pdf-reader"))]
+    let bind = smallthingz_native_ui::saf::DocumentPicker::bind;
     native_ui::android::run_with_service(
         Shell::default(),
         None,
-        smallthingz_native_ui::saf::DocumentPicker::bind,
+        bind,
         |shell, event, activation| shell.reduce(event, || match activation {
-            Some(ActivityActivation::Service(Ok((picker, wake)))) => {
-                Some(Route::External(external_picker::Flow::start(picker, wake)))
+            Some(ActivityActivation::Service(Ok((service, wake)))) => {
+                #[cfg(feature = "external-pdf-reader")]
+                let flow = external_picker::Flow::start(service.picker(), wake, service.pdf());
+                #[cfg(not(feature = "external-pdf-reader"))]
+                let flow = external_picker::Flow::start(service, wake);
+                Some(Route::External(flow))
             }
             _ => None,
         }),

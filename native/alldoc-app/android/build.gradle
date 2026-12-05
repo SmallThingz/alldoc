@@ -28,26 +28,38 @@ def bridgeRules = new File(bridgeOutput, 'consumer-rules.pro')
 }
 
 def safJar = providers.gradleProperty('alldocSafJar').isPresent() ? inputPath('alldocSafJar') : null
+def pdfJar = providers.gradleProperty('alldocPdfJar').isPresent() ? inputPath('alldocPdfJar') : null
 
 abstract class StageAppLibrary extends DefaultTask {
     @Input
     abstract Property<Boolean> getHasSafJar()
 
+    @Input
+    abstract Property<Boolean> getHasPdfJar()
+
     // A build-pairing check, not a signature or origin attestation. Scan in
     // bounded chunks with overlap; the marker can straddle a read boundary.
-    private static boolean requiresSaf(File so) {
-        String marker = '\u0000alldoc.require.saf-document.v1\u0000'
+    private static Set<String> adapterMarkers(File so) {
+        def markers = [
+            saf: '\u0000alldoc.require.saf-document.v1\u0000',
+            pdf: '\u0000alldoc.capability.pdf-reader.v1\u0000'
+        ]
+        int overlap = markers.values().collect { it.length() }.max() - 1
+        Set<String> found = new HashSet<>()
         so.withInputStream { stream ->
             byte[] buffer = new byte[65536]
             String carry = ''
             int n
             while ((n = stream.read(buffer)) != -1) {
                 String chunk = carry + new String(buffer, 0, n, java.nio.charset.StandardCharsets.ISO_8859_1)
-                if (chunk.contains(marker)) return true
-                carry = chunk.substring(Math.max(0, chunk.length() - marker.length() + 1))
+                markers.each { name, marker ->
+                    if (chunk.contains(marker)) found.add(name)
+                }
+                if (found.size() == markers.size()) break
+                carry = chunk.substring(Math.max(0, chunk.length() - overlap))
             }
-            return false
         }
+        return found
     }
 
     @InputFile
@@ -62,8 +74,12 @@ abstract class StageAppLibrary extends DefaultTask {
     @TaskAction
     void stage() {
         def source = library.get().asFile
-        if (requiresSaf(source) != hasSafJar.get()) {
+        def markers = adapterMarkers(source)
+        if (markers.contains('saf') != hasSafJar.get()) {
             throw new GradleException("Pair the picker-enabled .so with -PalldocSafJar; omit it for the default .so")
+        }
+        if (hasPdfJar.get() && !(hasSafJar.get() && markers.contains('pdf'))) {
+            throw new GradleException("Supply -PalldocPdfJar only with the PDF-capable .so and -PalldocSafJar")
         }
         def destination = outputDirectory.get().asFile
         fileSystem.sync {
@@ -100,6 +116,7 @@ androidComponents.onVariants { variant ->
     def stage = tasks.register("stage${variant.name.capitalize()}AppLibrary", StageAppLibrary) {
         library.fileValue(appLibrary)
         hasSafJar.set(safJar != null)
+        hasPdfJar.set(pdfJar != null)
         inputs.file(bridgeJar).withPropertyName('bridgeJar')
         inputs.file(bridgeRules).withPropertyName('bridgeRules')
         // Sync also removes unrelated files left in this variant's staging directory.
@@ -120,5 +137,13 @@ dependencies {
             throw new GradleException("Expected verified components SAF artifact at ${jar}")
         }
         implementation files(jar)
+    }
+    if (pdfJar != null) {
+        if (!pdfJar.isFile() || pdfJar.length() != 3882 ||
+            java.security.MessageDigest.getInstance('SHA-256').digest(pdfJar.bytes).encodeHex().toString() !=
+                '751fc8216bef8454870534d7dcc1377549b171a8371317b41495d199ee9ece93') {
+            throw new GradleException("Expected verified components PDF artifact at ${pdfJar}")
+        }
+        implementation files(pdfJar)
     }
 }

@@ -63,6 +63,12 @@ pub struct Selection {
 pub struct ReadResource(File);
 
 impl ReadResource {
+    /// Transfer the same opened descriptor to the document worker after ticket acceptance.
+    #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+    pub(crate) fn into_file(self) -> File {
+        self.0
+    }
+
     /// The host transfers ownership of a file it opened in read-only mode.
     pub fn from_read_only_file(file: File) -> Self {
         Self(file)

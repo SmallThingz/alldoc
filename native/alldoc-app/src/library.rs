@@ -449,6 +449,7 @@ pub struct Home {
     recents_load: Load,
     scoped_load: Option<(Refresh, Load)>,
     recents: Vec<RecentRow>,
+    current_recent: Option<usize>, // validated against both current and the retained sorted history
     recent_undo: Option<RecentUndo>,
     current: Option<CurrentReading>,
     resume_pending: bool,
@@ -468,7 +469,8 @@ impl Default for Home {
             hidden: 0, trail: None, folder_visit: 0, page: [0; 3], browse_page: [None; 3], show_filters: false,
             catalog: Catalog::default(), snapshot_generation: None, refresh_serial: 0, pending_refresh: [None; 4],
             library_load: Load::Loading, folders_load: Load::Loading,
-            recents_load: Load::Loading, scoped_load: None, recents: Vec::new(), recent_undo: None, current: None,
+            recents_load: Load::Loading, scoped_load: None, recents: Vec::new(), current_recent: None,
+            recent_undo: None, current: None,
             resume_pending: false, access: false, has_drafts: false, revision: 0,
             next_action: Cell::new(0x4000_0000), last_scene: Cell::new(0), editor: ActionId(0x3fff_ffff),
             hits: [RefCell::new(None), RefCell::new(None)],
@@ -552,9 +554,11 @@ impl Home {
     pub fn replace_recents(&mut self, mut rows: Vec<RecentRow>, load: Load) {
         rows.sort_unstable_by(|a, b| b.opened_ms.cmp(&a.opened_ms).then_with(|| b.hash.cmp(&a.hash)));
         let mut seen = BTreeSet::new();
-        rows.retain(|row| seen.insert(row.hash.clone()));
-        rows.truncate(50);
-        self.recents = rows;
+        self.recents = rows.into_iter()
+            .filter(|row| !seen.contains(row.hash.as_str()) && seen.insert(row.hash.clone()))
+            .take(50)
+            .collect();
+        self.index_current_recent();
         self.recents_load = load;
         self.pending_refresh[Refresh::Recents.slot()] = None;
         self.changed();
@@ -569,6 +573,7 @@ impl Home {
 
     pub fn set_current(&mut self, current: Option<CurrentReading>, resume_pending: bool) {
         self.current = current;
+        self.index_current_recent();
         self.resume_pending = resume_pending;
         self.changed();
     }
@@ -617,6 +622,13 @@ impl Home {
 
     fn visible_current(&self) -> Option<&CurrentReading> {
         self.current.as_ref().filter(|row| row.available && row.recent_visible)
+    }
+
+    fn index_current_recent(&mut self) {
+        self.current_recent = self.visible_current().and_then(|current| {
+            let hash = current.hash.as_deref()?;
+            self.recents.iter().position(|row| row.hash == hash)
+        });
     }
 
     fn scope(&self) -> Option<Scope<'_>> {
@@ -825,7 +837,10 @@ impl Home {
 
     fn recent_items<'a>(&'a self, out: &mut Vec<Item<'a>>, cancel: &'static str) {
         let current = self.visible_current();
-        let current_hash = current.and_then(|row| row.hash.as_deref());
+        let (before, saved, after) = match self.current_recent {
+            Some(index) => (&self.recents[..index], Some(&self.recents[index]), &self.recents[index + 1..]),
+            None => (self.recents.as_slice(), None, &[][..]),
+        };
         out.push(Item::Text(if current.is_some() { "Continue reading" } else { "Recent documents" }));
         if self.resume_pending {
             out.push(Item::Text("Checking last document"));
@@ -834,13 +849,14 @@ impl Home {
             out.push(Item::Text("Loading recents"));
         }
         if let Some(current) = current {
-            out.push(Item::Current(current, current_hash.and_then(|hash|
-                self.recents.iter().find(|row| row.hash == hash))));
-            if self.recents.iter().any(|row| Some(row.hash.as_str()) != current_hash) {
+            out.push(Item::Current(current, saved));
+            if !before.is_empty() || !after.is_empty() {
                 out.push(Item::Text("Recent documents"));
             }
         }
-        out.extend(self.recents.iter().filter(|row| Some(row.hash.as_str()) != current_hash).map(Item::Recent));
+        for rows in [before, after] {
+            if !rows.is_empty() { out.push(Item::Recents(rows)); }
+        }
         if !self.resume_pending {
             match &self.recents_load {
                 Load::Failed(detail) => {
@@ -1051,14 +1067,25 @@ impl Home {
                     continue;
                 }
                 let visible = remaining.min(len - skip);
-                if let Item::Documents(hits) = item {
-                    for &hit in &hits[skip..skip + visible] {
-                        self.project_document(&mut scene, bounds(top), self.catalog.row(hit));
+                match item {
+                    Item::Documents(hits) => {
+                        for &hit in &hits[skip..skip + visible] {
+                            self.project_document(&mut scene, bounds(top), self.catalog.row(hit));
+                            top += row;
+                        }
+                    }
+                    Item::Recents(rows) => {
+                        for recent in &rows[skip..skip + visible] {
+                            project_recent(&mut scene, bounds(top),
+                                &recent.title, recent.detail.as_deref(),
+                                HomeAction::OpenRecent(recent.hash.clone()), Some(recent));
+                            top += row;
+                        }
+                    }
+                    item => {
+                        self.project(&mut scene, bounds(top), item);
                         top += row;
                     }
-                } else {
-                    self.project(&mut scene, bounds(top), item);
-                    top += row;
                 }
                 skip = 0;
                 remaining -= visible;
@@ -1099,11 +1126,9 @@ impl Home {
         match item {
             Item::Text(label) => scene.text(rect, label.into()),
             Item::Action(label, action) => { scene.button(rect, label.into(), action); }
-            Item::Documents(_) => unreachable!("document windows are projected by the pager"),
+            Item::Documents(_) | Item::Recents(_) => unreachable!("row windows are projected by the pager"),
             Item::Current(current, saved) => project_recent(scene, rect,
                 &current.title, current.detail.as_deref(), HomeAction::ResumeCurrent, saved),
-            Item::Recent(row) => project_recent(scene, rect,
-                &row.title, row.detail.as_deref(), HomeAction::OpenRecent(row.hash.clone()), Some(row)),
             Item::Root(root, count) => {
                 scene.button(rect, format!("{} · {count} {}", root.title,
                     if count == 1 { "document" } else { "documents" }), HomeAction::EnterRoot(root.uri.clone()));
@@ -1126,14 +1151,18 @@ enum Item<'a> {
     Action(&'static str, HomeAction),
     Documents(Ref<'a, [DocumentHit]>),
     Current(&'a CurrentReading, Option<&'a RecentRow>),
-    Recent(&'a RecentRow),
+    Recents(&'a [RecentRow]),
     Root(&'a Root, usize),
     Child { edge: &'a FolderEdge, root: &'a str, generation: u64 },
 }
 
 impl Item<'_> {
     fn len(&self) -> usize {
-        match self { Self::Documents(rows) => rows.len(), _ => 1 }
+        match self {
+            Self::Documents(rows) => rows.len(),
+            Self::Recents(rows) => rows.len(),
+            _ => 1,
+        }
     }
 }
 
@@ -1449,6 +1478,96 @@ mod tests {
         assert!(!labels.contains(&"Current"));
         assert_eq!(home.activate(&scene, control(&scene, "Remove Current from recents")),
             Some(HomeEffect::DismissRecent { hash: "01".into(), revision: 3 }));
+    }
+
+    fn history_row(id: u64, opened_ms: u64) -> RecentRow {
+        RecentRow {
+            hash: format!("{id:04}"), title: format!("Recent {id}"), opened_ms,
+            revision: id, detail: None, dismiss_pending: false,
+        }
+    }
+
+    #[test]
+    fn recents_prefix_matches_eager_dedup_before_truncation() {
+        let input = || (0..300).rev().flat_map(|id| {
+            let newest = history_row(id, id / 3 + 100);
+            let same_key = RecentRow {
+                revision: id + 300, dismiss_pending: true, ..history_row(id, newest.opened_ms)
+            };
+            [newest, same_key, history_row(id, id / 3)]
+        }).collect::<Vec<_>>();
+        let mut eager = input();
+        eager.sort_unstable_by(|a, b| b.opened_ms.cmp(&a.opened_ms).then_with(|| b.hash.cmp(&a.hash)));
+        let mut seen = BTreeSet::new();
+        eager.retain(|row| seen.insert(row.hash.clone()));
+        eager.truncate(50);
+
+        let mut home = Home::default();
+        home.set_current(Some(CurrentReading {
+            hash: Some("0000".into()), title: "Outside the retained history".into(), detail: None,
+            available: true, recent_visible: true,
+        }), false);
+        home.replace_recents(input(), Load::Ready);
+        let identity = |row: &RecentRow| (row.opened_ms, row.revision, row.dismiss_pending);
+        for (actual, expected) in home.recents.iter().zip(&eager) {
+            assert_eq!(actual.hash, expected.hash);
+            assert_eq!(identity(actual), identity(expected));
+        }
+        assert_eq!(home.recents.len(), eager.len());
+        assert_eq!(home.current_recent, None);
+        let scene = draw(&home);
+        assert!(labels(&scene).contains(&"Outside the retained history"));
+    }
+
+    #[test]
+    fn recent_slices_preserve_eager_pages_and_action_ordinals() {
+        for (featured, pending) in [(None, false), (Some(6), true), (Some(0), false)] {
+            let mut home = Home::default();
+            let current = |recent_visible| CurrentReading {
+                hash: featured.map(|id| format!("{id:04}")), title: "Current".into(),
+                detail: Some("Page 2".into()), available: featured.is_some(), recent_visible,
+            };
+            // Set the feature before replacing the sorted history to exercise reindexing.
+            home.set_current(Some(current(true)), false);
+            let rows = (0..13).map(|id| {
+                let mut row = history_row(id, id);
+                row.dismiss_pending = pending && featured == Some(id);
+                row
+            }).collect();
+            home.replace_recents(rows, Load::Failed("Store unavailable".into()));
+
+            let dismiss = |id| HomeAction::DismissRecent { hash: format!("{id:04}"), revision: id };
+            let mut eager = vec![vec![HomeAction::OpenOfficeGuideExample], vec![]]; // guide, first heading
+            if let Some(id) = featured {
+                eager.push(if pending { vec![] } else { vec![HomeAction::ResumeCurrent, dismiss(id)] });
+                eager.push(vec![]); // secondary heading when there are other rows
+            }
+            eager.extend((0..13).rev().filter(|id| Some(*id) != featured)
+                .map(|id| vec![HomeAction::OpenRecent(format!("{id:04}")), dismiss(id)]));
+            eager.extend([vec![], vec![], vec![HomeAction::Retry(Refresh::Recents)]]);
+            // 360px at density 1: seven full rows, two fixed bars and one for pagination.
+            let last = (eager.len() - 1) / 4;
+            for requested in 0..=last + 1 {
+                home.reduce(HomeAction::Page(requested));
+                let scene = home.scene(360, 360, 1.0, &[]);
+                let page = requested.min(last);
+                let mut expected = vec![
+                    HomeAction::SelectTab(Tab::Recents), HomeAction::SelectTab(Tab::Library),
+                    HomeAction::SelectTab(Tab::Folders), HomeAction::OpenPicker, HomeAction::Settings,
+                ];
+                expected.extend(eager.iter().skip(page * 4).take(4).flatten().cloned());
+                if page > 0 { expected.push(HomeAction::Page(page - 1)); }
+                if page < last { expected.push(HomeAction::Page(page + 1)); }
+                assert_eq!(scene.actions, expected);
+                assert!(scene.parts.iter().filter_map(|part| part.action).enumerate().all(
+                    |(index, action)| action.0 == scene.first_action.0 + index as u32));
+                if pending && page == 0 {
+                    assert!(labels(&scene).contains(&"Current · Page 2 · Removing from recents"));
+                }
+            }
+            home.set_current(Some(current(false)), false);
+            assert_eq!(home.current_recent, None);
+        }
     }
 
     #[test]

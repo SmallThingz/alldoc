@@ -15,7 +15,8 @@ from xml.etree import ElementTree as ET
 
 APP = Path("native/alldoc-app")
 # Only published revisions reviewed for the app/alldoc reader API belong here.
-READER_COMPONENTS = {"dd565e1e4b927cf0ec7577df4e72607683995698"}
+READER_COMPONENTS = {"dd565e1e4b927cf0ec7577df4e72607683995698",
+                     "99e29f6abbd73380ed12cf83837d2df0424e85f8"}
 APPROVED_COMPONENTS = READER_COMPONENTS | {"79845aa500d2e0a210350aa23eb3fdef0a3d62d3",
                        "93fd412dfa1133f3abae1a14ac665e583b940999",
                        "55e3bf3ae0964b550bdaeb52cd78b57d39285359"}
@@ -86,6 +87,7 @@ def pins(root, app, m, tree, expected_core=None, expected_components=None):
                  "wrong components production origin/revision")
             print(f"Components pin: {dep['rev']}")
             features = set(dep.get("features", []))
+            need(not features.intersection({"alldoc-pdf", "saf-document"}), "unreviewed ordinary Android adapter profile")
             need("alldoc-reader" not in features or dep["rev"] in READER_COMPONENTS,
                  "alldoc-reader requires a reviewed reader-capable Components pin")
         else:

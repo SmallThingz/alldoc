@@ -1,0 +1,286 @@
+--- a/third_party/native-ui/source.json
++++ b/third_party/native-ui/source.json
+@@ -219,7 +219,7 @@
+   "bootstrap": {
+     "mode": "local-public-source-update-patch",
+     "patch": "patches/alldoc-owned-code67.patch",
+-    "patch_sha256": "cd8ac5ce745d8db009bf428901f25073390cf3c2e46f0f43cbecbc8defca9d94",
++    "patch_sha256": "11d8914f627a58502aa28fa8e169f7433fdebe3d0b026208bb7b3e4f00b3d709",
+     "public_base_commit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+     "public_base_tree": "aae849eb4292b878a3728f019b0f8a4772af8c3a",
+     "public_update": {
+@@ -238,7 +238,7 @@
+     "applications/alldoc/src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationFocusTest.kt": "e864535600c45dfcf1cc1c098d4d6ea38dd6114d410f2b1525e868e8b8ebf8f2",
+     "applications/alldoc/src/androidTest/java/smallthingz/ui/components/AllDocHomeNavigationLayoutTest.kt": "638ec0de55a1a30ed32a7f912d901719e7afed770fb8b8774a776f2bc9277004",
+     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocApi28MarkdownCaret.kt": "e16bc8dcbb4314df271981aa3987906ce03a146b5bb575051fd00e47f4ac5ee2",
+-    "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt": "02c8e7ac560ac8414ec70d0147d46d00a12d1eacb92eaa29e923a5f7a14d8d5b",
++    "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt": "c591a49ab9fb5ebd6e3834b399216b3fa7fee17dc13669a1c25c62176fedbce6",
+     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocEditableFields.kt": "a1008cdef48f7d8a5696c9f383b5efb25a29c11d8bc94e726f6e7dce1eb3d828",
+     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFieldLabels.kt": "a8902fb96f513751216066ed8329549a8b58ac96de75a055372934b0c5ff31b5",
+     "applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocFieldOutlines.kt": "46e758345a3fd0dceb87d594a7dd9ce115417cf2f6a355c6934fa9817ed0ca3b",
+@@ -954,7 +954,7 @@
+     "src/main/kotlin/smallthingz/ui/components/NativeCompactFieldRecipe.kt": "8f53cd22b75446c1547d13586d83e18c7395199ba961fdbe9f0303a86b113f4b",
+     "src/main/kotlin/smallthingz/ui/components/NativeComponentLineHeight.kt": "616b26ca9633e682e28ec9a4a66ea9cb8e675941343dd603784d276f79cb60ce",
+     "src/main/kotlin/smallthingz/ui/components/NativeControlRow.kt": "e364ed3d7e43b82be2cdd244a7ad50e815215b6186df536a6d1c068117e4e71f",
+-    "src/main/kotlin/smallthingz/ui/components/NativeControls.kt": "a7e0fe635f4db84f0bf638cbd289932318185a623d38bfd76ea08d2e90a9fcdb",
++    "src/main/kotlin/smallthingz/ui/components/NativeControls.kt": "67496782db57fb09ac1133eaf05aec9ec55771e72c78a99895241be50c2a91b6",
+     "src/main/kotlin/smallthingz/ui/components/NativeDarkSurfacePreset.kt": "88f955d8b8b0fb37c4ed2b08bb306eabdb44535da1e5e896d397d522137b497f",
+     "src/main/kotlin/smallthingz/ui/components/NativeDarkSurfaceRecipe.kt": "9853ac2e8a90da8c338f3a55f76283209e281596b9f3721b97b79e80913513b6",
+     "src/main/kotlin/smallthingz/ui/components/NativeDarkSurfaces.kt": "0a70e1d4b96875e23c59b06b4f725348e39af05f77ca74730c8c38f60df019c8",
+@@ -6603,7 +6603,7 @@
+     "kind": "local-public-base-plus-immutable-public-update-plus-retained-overlay",
+     "legacyIdentityRoles": "base_commit/source_tree and overlayCommit/TreeProvenance retain historical owned-overlay identity. The current71-section owned patch includes the two readable-selection updates; its full reconstructed projection has the independent tree field, without a new Git commit/ancestry claim.",
+     "overlayCommitProvenance": "1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b",
+-    "overlayPatchSha256": "cd8ac5ce745d8db009bf428901f25073390cf3c2e46f0f43cbecbc8defca9d94",
++    "overlayPatchSha256": "11d8914f627a58502aa28fa8e169f7433fdebe3d0b026208bb7b3e4f00b3d709",
+     "overlayTreeProvenance": "969273e56acc2ccbab307b29f3217a7d4c414965",
+     "publicCommit": "0c89035943edd2177c7bbef1669957468fec11bc",
+     "publicFoundationCommit": "88484a3e5e65c53e693f870ac7452d5ff2d2831c",
+@@ -6612,7 +6612,7 @@
+     "publicUpdateManifestSha256": "8ad0298d3926b7ea425fc70ea7621dd4fef3b7572af56217b07eefd5127d02ae",
+     "schema": 1,
+     "sourceFileCount": 1442,
+-    "tree": "b88964486fbf04e111e9b81fa109a41108481413",
++    "tree": "bca01ce14668b560ecefb3a4ce5e598fd383c1be",
+     "treeScope": "All reconstructed regular files including 23 retained attribution files. Git metadata and the bootstrap receipt are excluded. docs/appearance-controls.md uses public-base bytes."
+   },
+   "source_tree": "969273e56acc2ccbab307b29f3217a7d4c414965",
+--- a/third_party/native-ui/patches/alldoc-owned-code67.patch
++++ b/third_party/native-ui/patches/alldoc-owned-code67.patch
+@@ -1510,7 +1510,7 @@
+ +    }
+ +}
+ diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
+-index 4e3617e0d39bce694be6f49a552349f718c91162..7a74dbf6358c6894e9d959480b4cf4029f761282 100644
++index 4e3617e0d39bce694be6f49a552349f718c91162..994ede0e3b66784d059910914a892070e91f0f48 100644
+ --- a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
+ +++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
+ @@ -1,8 +1,16 @@
+@@ -1530,7 +1530,7 @@
+  
+  /** Compatibility facade; the common foreground policy and renderers own all paint bindings. */
+  object AllDocAppearance {
+-@@ -11,9 +19,16 @@ object AllDocAppearance {
++@@ -11,9 +19,16 @@
+      fun bindProgress(view: NativeCircularProgress, palette: ControlPalette) = NativeForeground.bindProgress(view, palette)
+      fun bindProgress(view: NativeLinearProgressView, palette: ControlPalette) = NativeForeground.bindProgress(view, palette)
+      fun bindToggleRow(view: NativeToggleRow, palette: ControlPalette) = NativeForeground.bindToggleRow(view, palette)
+@@ -1549,7 +1549,7 @@
+      internal fun menuColors(palette: ControlPalette): NativeMenuColors = NativeForeground.menuColors(palette)
+      fun foregroundDrawable(fill: Int, palette: ControlPalette): NoiseDrawable =
+          NativeForeground.foregroundDrawable(fill, palette)
+-@@ -21,11 +36,86 @@ object AllDocAppearance {
++@@ -21,11 +36,88 @@
+          NativeForeground.foregroundBackground(palette, color)
+      fun bindForegroundBackground(drawable: NoiseDrawable, palette: ControlPalette, color: Int = palette.raised) =
+          NativeForeground.bindForegroundBackground(drawable, palette, color)
+@@ -1569,6 +1569,8 @@
+ +    }
+      fun bindSurfaceLabel(label: NativeText, surface: NativeSurface, palette: ControlPalette) =
+          NativeForeground.bindSurfaceLabel(label, surface, palette)
+++    fun enableSingleLineDisplayLabelGrain(view: NativeText) =
+++        view.enableSingleLineDisplayLabelGrain()
+ +    /** Update a mounted text action's feedback without replacing its ripple. */
+ +    fun bindTextActionFeedback(view: NativeText, palette: ControlPalette) {
+ +        val style = ControlStyle(view.context, palette)
+@@ -10135,7 +10137,7 @@
+ +    }
+  }
+ diff --git a/src/main/kotlin/smallthingz/ui/components/NativeControls.kt b/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
+-index 4df7f0663f38a875cdc60525687adfba61bf715b..fccebec7af54a5235469977343d765d9650863b1 100644
++index 4df7f0663f38a875cdc60525687adfba61bf715b..6fe9ac9d22e78a6faff963f8acf63b16a35bd282 100644
+ --- a/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
+ +++ b/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
+ @@ -3,9 +3,26 @@
+@@ -10165,14 +10167,22 @@
+  import android.os.Build
+  import android.text.TextUtils
+  import android.text.InputType
+-@@ -190,8 +207,27 @@
++@@ -190,8 +207,35 @@
+      private var extraLineSpacingPx: Float? = null
+      private var inkMotion:ViewColorTransition?=null
+      private var inkTargets:ColorStateList?=null
+ +    private val labelGrain = NativeForegroundGrain()
+++    private var singleLineDisplayLabelGrain = false
+ +    private var selectableControlLabelGrain = false
+ +    private var selectionMotion: ViewColorTransition? = null
+ +    private var selectionHandleMotion: ViewColorTransition? = null
+++
+++    /** Opt in to glyph grain with the stock single-line transformation on display labels. */
+++    internal fun enableSingleLineDisplayLabelGrain() {
+++        if (singleLineDisplayLabelGrain) return
+++        singleLineDisplayLabelGrain = true
+++        invalidate()
+++    }
+ +
+ +    /** Explicit UI-control glyph/highlight opt-in; ordinary selectable NativeText stays flat. */
+ +    internal fun enableSelectableControlLabelGrain() {
+@@ -10193,7 +10203,7 @@
+          if (initializeOwnInk) applyColor()
+      }
+      /**
+-@@ -209,7 +245,21 @@
++@@ -209,7 +253,21 @@
+      fun applyPalette(palette: ControlPalette) {
+          refreshMetrics()
+          if (componentPalette == palette) return
+@@ -10215,7 +10225,7 @@
+          applyColor()
+      }
+      fun applyStyle(style: NativeTextStyle) {
+-@@ -236,6 +286,49 @@
++@@ -236,6 +294,54 @@
+          if (componentMetrics.update(context, textScaleX) || force) componentTypography(componentStyle)
+          restoreExtraLineSpacing()
+      }
+@@ -10234,7 +10244,12 @@
+ +        // Native Unicode shaping stays in the original draw. Only the explicit
+ +        // selectable control contract includes native highlight in the combined mask.
+ +        // Custom drawing spans and compound artwork remain excluded.
+-+        if (drawnLayout == null || text.isNullOrEmpty() || transformationMethod != null ||
+++        val transformation = transformationMethod
+++        if (transformation != null &&
+++            (!singleLineDisplayLabelGrain || isTextSelectable || text !is String ||
+++                transformation.javaClass != SingleLineTransformationMethod::class.java ||
+++                transformation !== SingleLineTransformationMethod.getInstance())) return false
+++        if (drawnLayout == null || text.isNullOrEmpty() ||
+ +            keyListener != null || onCheckIsTextEditor() || compoundDrawables.any { it != null } ||
+ +            compoundDrawablesRelative.any { it != null }) return false
+ +        if (isTextSelectable) {
+@@ -10265,7 +10280,7 @@
+      private fun restoreExtraLineSpacing() {
+          val extra = extraLineSpacingPx ?: return
+          applyNaturalExtraLineSpacing(extra)
+-@@ -269,6 +362,12 @@
++@@ -269,6 +375,12 @@
+          inkMotion?.close();inkMotion=null;inkTargets=null
+          super.setTextColor(color)
+      }
+@@ -10278,7 +10293,7 @@
+      override fun setTextColor(colors:ColorStateList?) {
+          inkMotion?.close();inkMotion=null;inkTargets=null
+          super.setTextColor(colors)
+-@@ -286,17 +385,45 @@
++@@ -286,17 +398,45 @@
+      }
+  }
+  
+@@ -10326,7 +10341,7 @@
+      private var componentPalette = palette
+      private var componentStyle = style
+      private val componentMetrics = ComponentMetrics()
+-@@ -313,6 +440,14 @@
++@@ -313,6 +453,14 @@
+      private var placeholderOwner: Any? = null
+      private var placeholderStyleChanged: (() -> Unit)? = null
+      private var placeholderRenderer: NativeTextFieldPlaceholder? = null
+@@ -10341,7 +10356,7 @@
+      private var placeholderPaintOwned = false
+      private var savedPlaceholderHintColors: ColorStateList? = null
+      internal var currentPlaceholderTextStyle: NativeTextStyle? = null
+-@@ -367,6 +502,78 @@
++@@ -367,6 +515,78 @@
+          applyGeometry()
+          applyPaint()
+          componentMetrics.update(context, textScaleX)
+@@ -10420,7 +10435,7 @@
+      }
+  
+      /** Null retains the wrapper's legacy API 28 fallback; it is not an inferred native mode. */
+-@@ -472,8 +679,12 @@
++@@ -472,8 +692,12 @@
+      override fun onDraw(canvas: Canvas) {
+          synchronizePlaceholderPaint()
+          if (text.isNullOrEmpty() && !hint.isNullOrEmpty()) preparePlaceholder(width)?.draw(canvas, this)
+@@ -10435,7 +10450,7 @@
+      }
+      override fun performClick(): Boolean = acceptsNativeInput() && super.performClick()
+      private fun refreshMetrics(force: Boolean = false) {
+-@@ -551,6 +762,8 @@
++@@ -551,6 +775,8 @@
+          val palette = componentPalette
+          val style = componentStyle
+          val controls = ControlStyle(context, palette)
+@@ -10444,7 +10459,7 @@
+          backgroundTintList = null
+          val states=arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf(android.R.attr.state_focused),intArrayOf())
+          val hasSurface = style.outlined || style.filled
+-@@ -573,7 +786,11 @@
++@@ -573,7 +799,11 @@
+          if(chrome==null) {
+              tintEditorChrome(palette.accent)
+              chromeMotion=ViewColorTransition(this,intArrayOf(palette.accent),{tintEditorChrome(checkNotNull(chromeMotion).color(0))})
+@@ -10457,7 +10472,7 @@
+      }
+      override fun drawableStateChanged() {
+          super.drawableStateChanged()
+-@@ -619,9 +836,32 @@
++@@ -619,9 +849,32 @@
+          // API 28 retains construction-theme chrome. Do not reflect into Editor or
+          // force a focus/selection change to refresh visible handles on newer APIs.
+          if (Build.VERSION.SDK_INT < 29) return
+--- a/scripts/bootstrap-native-ui.py
++++ b/scripts/bootstrap-native-ui.py
+@@ -25,9 +25,9 @@
+ # Historical overlay provenance, not a new combined-source commit.
+ TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
+ TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
+-PROJECTION_TREE = 'b88964486fbf04e111e9b81fa109a41108481413'
+-PIN_SHA = 'f78cefb1cb6e8198ce8af0b0c224527de5192395dbbfd04e92dee2eb3de789c0'  # Exact reviewed source manifest.
+-PATCH_SHA = 'cd8ac5ce745d8db009bf428901f25073390cf3c2e46f0f43cbecbc8defca9d94'
++PROJECTION_TREE = 'bca01ce14668b560ecefb3a4ce5e598fd383c1be'
++PIN_SHA = '299af09d3ff7cd671af335d71114f00518b81df5b9405193ed391606ca1694c3'  # Exact reviewed source manifest.
++PATCH_SHA = '11d8914f627a58502aa28fa8e169f7433fdebe3d0b026208bb7b3e4f00b3d709'
+ EXCLUDED = 'docs/appearance-controls.md'
+ EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
+ EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
+--- a/scripts/native-ui-notices.py
++++ b/scripts/native-ui-notices.py
+@@ -22,7 +22,7 @@
+     pin=json.loads(pin_bytes)
+     if (pin.get('base_commit') != '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b' or
+             pin.get('source_tree') != '969273e56acc2ccbab307b29f3217a7d4c414965' or
+-            pin.get('source_projection', {}).get('tree') != 'b88964486fbf04e111e9b81fa109a41108481413' or
++            pin.get('source_projection', {}).get('tree') != 'bca01ce14668b560ecefb3a4ce5e598fd383c1be' or
+             pin['source_projection'].get('commit') is not None):
+         raise ValueError('Notices require the reviewed AllDoc retained overlay and source projection')
+     texts=attribution.read_texts(source,pin)
+--- a/third_party/native-ui/assets/native-ui-notices.txt
++++ b/third_party/native-ui/assets/native-ui-notices.txt
+@@ -3,10 +3,10 @@
+ 
+ https://github.com/SmallThingz/kotlin-ui.git
+ Retained overlay revision (provenance only): 1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b
+-Source projection tree (no new commit): b88964486fbf04e111e9b81fa109a41108481413
++Source projection tree (no new commit): bca01ce14668b560ecefb3a4ce5e598fd383c1be
+ Public UI revision: 0c89035943edd2177c7bbef1669957468fec11bc
+ Historical Reverb UI gitlink: cf588df4429851d2c8a67d9f57e233022d81d629
+-Source manifest SHA-256: f78cefb1cb6e8198ce8af0b0c224527de5192395dbbfd04e92dee2eb3de789c0
++Source manifest SHA-256: 299af09d3ff7cd671af335d71114f00518b81df5b9405193ed391606ca1694c3
+ 
+ Native Android UI primitives, derived in part from AndroidX and the Android Open Source Project.
+ AllDoc retains 23 historical attribution files at their original names from b6320a24b117922edf992293c37207d23f2371d1.
+--- a/scripts/test_bootstrap_native_ui.py
++++ b/scripts/test_bootstrap_native_ui.py
+@@ -229,6 +229,20 @@
+         self.assertEqual('265897fe0e2795755859111ee83058ba1117fc857ffff95fc75fa944ebec7acf', pin['files']['applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt'])
+         self.assertEqual('d491e21aec0ed630882bf2b9d174591486fcf75f4c87041819a9d95680aad202', pin['files']['applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt'])
+         self.assertEqual(71, len(patches))
++        labels = {
++            'applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt':
++                ('c591a49ab9fb5ebd6e3834b399216b3fa7fee17dc13669a1c25c62176fedbce6',
++                 '4e3617e0d39bce694be6f49a552349f718c91162',
++                 '994ede0e3b66784d059910914a892070e91f0f48'),
++            'src/main/kotlin/smallthingz/ui/components/NativeControls.kt':
++                ('67496782db57fb09ac1133eaf05aec9ec55771e72c78a99895241be50c2a91b6',
++                 '4df7f0663f38a875cdc60525687adfba61bf715b',
++                 '6fe9ac9d22e78a6faff963f8acf63b16a35bd282'),
++        }
++        entries = {entry['path']: entry for entry in patches}
++        for name, expected in labels.items():
++            entry = entries[name]
++            self.assertEqual(expected, (pin['files'][name], entry['old'], entry['new']))
+         self.assertFalse(set(b.PUBLIC_UPDATE_NAMES) & patched_paths)
+         self.assertEqual(6, len(b.PUBLIC_UPDATE_NAMES))
+         self.assertEqual(b.PUBLIC_UPDATE_SHA, pin['bootstrap']['public_update']['sha256'])

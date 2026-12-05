@@ -229,6 +229,20 @@ class BoundInputsTests(unittest.TestCase):
         self.assertEqual('265897fe0e2795755859111ee83058ba1117fc857ffff95fc75fa944ebec7acf', pin['files']['applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt'])
         self.assertEqual('d491e21aec0ed630882bf2b9d174591486fcf75f4c87041819a9d95680aad202', pin['files']['applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt'])
         self.assertEqual(71, len(patches))
+        labels = {
+            'applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt':
+                ('c591a49ab9fb5ebd6e3834b399216b3fa7fee17dc13669a1c25c62176fedbce6',
+                 '4e3617e0d39bce694be6f49a552349f718c91162',
+                 '994ede0e3b66784d059910914a892070e91f0f48'),
+            'src/main/kotlin/smallthingz/ui/components/NativeControls.kt':
+                ('67496782db57fb09ac1133eaf05aec9ec55771e72c78a99895241be50c2a91b6',
+                 '4df7f0663f38a875cdc60525687adfba61bf715b',
+                 '6fe9ac9d22e78a6faff963f8acf63b16a35bd282'),
+        }
+        entries = {entry['path']: entry for entry in patches}
+        for name, expected in labels.items():
+            entry = entries[name]
+            self.assertEqual(expected, (pin['files'][name], entry['old'], entry['new']))
         self.assertFalse(set(b.PUBLIC_UPDATE_NAMES) & patched_paths)
         self.assertEqual(6, len(b.PUBLIC_UPDATE_NAMES))
         self.assertEqual(b.PUBLIC_UPDATE_SHA, pin['bootstrap']['public_update']['sha256'])

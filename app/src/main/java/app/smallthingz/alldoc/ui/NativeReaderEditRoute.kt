@@ -181,6 +181,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
         if (allowed()) handleBack()
     }
     private val title = text("Drafts", NativeTextStyle(17f, 24f, 600)).apply {
+        AllDocAppearance.enableSingleLineDisplayLabelGrain(this)
         gravity = Gravity.START; isSingleLine = true; ellipsize = TextUtils.TruncateAt.MIDDLE; isAccessibilityHeading = true
     }
     private val draftStatus = text("", NativeTextStyle(12f, 16f), NativeTextRole.MUTED).apply {

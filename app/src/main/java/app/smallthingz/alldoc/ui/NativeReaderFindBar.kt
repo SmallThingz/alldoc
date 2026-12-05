@@ -398,6 +398,7 @@ internal class NativeReaderFindBar(context: Context) : smallthingz.ui.scroll.Nat
         override fun getAccessibilityClassName(): CharSequence =
             if (isClickable) Button::class.java.name else super.getAccessibilityClassName()
     }.apply {
+        AllDocAppearance.enableSingleLineDisplayLabelGrain(this)
         minimumWidth = dp(48)
         minimumHeight = dp(48)
         isSingleLine = true

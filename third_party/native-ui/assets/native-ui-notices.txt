@@ -3,10 +3,10 @@ Apache License 2.0; retained Reverb domain artwork GPL-3.0 (see provenance)
 
 https://github.com/SmallThingz/kotlin-ui.git
 Retained overlay revision (provenance only): 1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b
-Source projection tree (no new commit): b88964486fbf04e111e9b81fa109a41108481413
+Source projection tree (no new commit): bca01ce14668b560ecefb3a4ce5e598fd383c1be
 Public UI revision: 0c89035943edd2177c7bbef1669957468fec11bc
 Historical Reverb UI gitlink: cf588df4429851d2c8a67d9f57e233022d81d629
-Source manifest SHA-256: f78cefb1cb6e8198ce8af0b0c224527de5192395dbbfd04e92dee2eb3de789c0
+Source manifest SHA-256: 299af09d3ff7cd671af335d71114f00518b81df5b9405193ed391606ca1694c3
 
 Native Android UI primitives, derived in part from AndroidX and the Android Open Source Project.
 AllDoc retains 23 historical attribution files at their original names from b6320a24b117922edf992293c37207d23f2371d1.

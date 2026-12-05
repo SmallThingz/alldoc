@@ -25,9 +25,9 @@ PUBLIC_UPDATE_NAMES = ('src/main/kotlin/smallthingz/ui/components/NativeAnchored
 # Historical overlay provenance, not a new combined-source commit.
 TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
 TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
-PROJECTION_TREE = 'b88964486fbf04e111e9b81fa109a41108481413'
-PIN_SHA = 'f78cefb1cb6e8198ce8af0b0c224527de5192395dbbfd04e92dee2eb3de789c0'  # Exact reviewed source manifest.
-PATCH_SHA = 'cd8ac5ce745d8db009bf428901f25073390cf3c2e46f0f43cbecbc8defca9d94'
+PROJECTION_TREE = 'bca01ce14668b560ecefb3a4ce5e598fd383c1be'
+PIN_SHA = '299af09d3ff7cd671af335d71114f00518b81df5b9405193ed391606ca1694c3'  # Exact reviewed source manifest.
+PATCH_SHA = '11d8914f627a58502aa28fa8e169f7433fdebe3d0b026208bb7b3e4f00b3d709'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'

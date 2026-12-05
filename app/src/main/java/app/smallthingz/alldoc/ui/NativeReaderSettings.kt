@@ -81,6 +81,7 @@ internal class NativeReaderSettings(
         tooltipText = "Back"
     }
     private val title = text("Settings", NativeTextStyle(22f, 28f, 700)).apply {
+        AllDocAppearance.enableSingleLineDisplayLabelGrain(this)
         gravity = Gravity.CENTER
         isSingleLine = true
         ellipsize = TextUtils.TruncateAt.END

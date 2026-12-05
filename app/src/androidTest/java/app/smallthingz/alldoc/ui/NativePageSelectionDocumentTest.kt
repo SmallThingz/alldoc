@@ -1510,12 +1510,64 @@ internal fun nativeTestSameRestorableClip(original: ClipData?, current: ClipData
         }
 }
 
+/** Focus and readback checks for the shared range Copy cleanup. */
+internal class NativeTestRangeClipboard(
+    private val focusedWindowToken: () -> Any?,
+    private val readClip: () -> ClipData?,
+    private val hasClip: () -> Boolean,
+    private val writeClip: (ClipData?) -> Unit,
+) {
+    private val originalWindowToken = checkNotNull(focusedWindowToken()) { "Range clipboard window is not focused" }
+
+    fun checkFocused() {
+        check(focusedWindowToken() == originalWindowToken) { "Range clipboard window lost focus or changed" }
+    }
+
+    fun restore(original: ClipData?, ownsWrite: (ClipData) -> Boolean, hasInvocationMark: (ClipData) -> Boolean,
+        assertOwner: () -> Unit, onRestored: () -> Unit, primaryFailure: Throwable?) {
+        try {
+            assertOwner()
+            checkFocused()
+            val current = readClip()
+            check(current != null && ownsWrite(current)) {
+                "Clipboard ownership changed; current contents preserved"
+            }
+            checkFocused()
+            writeClip(original)
+            checkFocused()
+            val readback = readClip()
+            // A matching clip still marked by this invocation is stale, even with a new timestamp.
+            check(nativeTestSameRestorableClip(original, readback) &&
+                (if (readback == null) !hasClip() else !hasInvocationMark(readback))) {
+                "Clipboard restoration readback differs"
+            }
+            checkFocused()
+            onRestored()
+        } catch (cleanup: Throwable) {
+            if (primaryFailure == null) throw cleanup
+            if (primaryFailure !== cleanup) primaryFailure.addSuppressed(cleanup)
+        }
+    }
+}
+
 /** Optional visible-toolbar action shares the same sentinel, ownership and restoration guard. */
 internal fun nativeTestCopyCrossElement(pages: NativeReaderPages, expected: String, onRestored: () -> Unit,
     onSentinelWritten: (ClipData?) -> Unit = {}, onExactCopy: () -> Unit = {}, afterCopyAction: () -> Unit = {},
     copyAction: (() -> Boolean)? = null, assertOwner: () -> Unit) {
     assertOwner()
+    val root = pages.rootView
     val clipboard = requireNotNull(pages.context.getSystemService(ClipboardManager::class.java))
+    val rangeClipboard = NativeTestRangeClipboard(
+        focusedWindowToken = {
+            pages.windowToken?.takeIf { token ->
+                pages.isAttachedToWindow && pages.rootView === root &&
+                    root.windowToken == token && root.hasWindowFocus()
+            }
+        },
+        readClip = { clipboard.primaryClip },
+        hasClip = clipboard::hasPrimaryClip,
+        writeClip = { if (it == null) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(it) },
+    )
     val original = clipboard.primaryClip
     check(original != null || !clipboard.hasPrimaryClip()) { "The original clipboard could not be read safely" }
     check(original?.let { clip -> (0 until clip.itemCount).all {
@@ -1541,6 +1593,7 @@ internal fun nativeTestCopyCrossElement(pages: NativeReaderPages, expected: Stri
     var primaryFailure: Throwable? = null
     try {
         assertOwner()
+        rangeClipboard.checkFocused()
         val prior = clipboard.primaryClip
         check(nativeTestSameRestorableClip(original, prior) &&
             original?.description?.timestamp == prior?.description?.timestamp &&
@@ -1548,14 +1601,17 @@ internal fun nativeTestCopyCrossElement(pages: NativeReaderPages, expected: Stri
         val sentinelClip = ClipData.newPlainText(sentinel, sentinel).apply {
             description.extras = PersistableBundle().apply { putString(NATIVE_READER_COPY_TEST_MARKER, sentinelMarker) }
         }
+        rangeClipboard.checkFocused()
         attemptedSentinel = true
         clipboard.setPrimaryClip(sentinelClip)
         onSentinelWritten(original)
         assertOwner()
+        rangeClipboard.checkFocused()
         val marker = requireNotNull(clipboard.primaryClip)
         check(marked(marker, sentinelMarker) && matches(marker, sentinel, sentinel)) { "Clipboard changed before Copy" }
         val writtenAt = marker.description.timestamp
         sentinelTime = writtenAt
+        rangeClipboard.checkFocused()
         val copied = pages.withSelectionCopyMarkerForTest(copyMarker) { action().also { afterCopyAction() } }
         val result = clipboard.primaryClip
         val observedResultTime = result?.takeIf { marked(it, copyMarker) }?.description?.timestamp
@@ -1564,23 +1620,19 @@ internal fun nativeTestCopyCrossElement(pages: NativeReaderPages, expected: Stri
             !matches(result, "Document text", expected))
             fail("Copy must produce the exact authored range in a new plain-text clip: " +
                 nativeTestRangeCopyReadback(copied, result, sentinel, writtenAt, expected))
+        rangeClipboard.checkFocused()
         onExactCopy()
     } catch (failure: Throwable) {
         primaryFailure = failure
         throw failure
     } finally {
-        if (attemptedSentinel) try {
-            assertOwner()
-            val current = clipboard.primaryClip
-            val timestamp = current?.description?.timestamp
+        if (attemptedSentinel) rangeClipboard.restore(original, ownsWrite = { current ->
+            val timestamp = current.description.timestamp
             // A write may have reached Android before an exception prevented its first readback.
             val ownSentinel = marked(current, sentinelMarker) && (sentinelTime == null || timestamp == sentinelTime)
             val ownResult = marked(current, copyMarker) && (resultTime == null || timestamp == resultTime)
-            check(ownSentinel || ownResult) { "Clipboard ownership changed; current contents preserved" }
-            if (original == null) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(original)
-            onRestored()
-        } catch (cleanup: Throwable) {
-            primaryFailure?.addSuppressed(cleanup) ?: throw cleanup
-        }
+            ownSentinel || ownResult
+        }, hasInvocationMark = { marked(it, sentinelMarker) || marked(it, copyMarker) },
+            assertOwner = assertOwner, onRestored = onRestored, primaryFailure = primaryFailure)
     }
 }

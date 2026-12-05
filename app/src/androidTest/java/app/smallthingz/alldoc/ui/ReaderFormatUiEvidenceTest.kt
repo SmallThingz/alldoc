@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -715,7 +716,8 @@ class ReaderFormatUiEvidenceTest {
                         }
                         val expectedText = if (binaryWordTemplate) "AllDoc" else when (extension) {
                             "mmd", "mermaid" -> "Review"
-                            "dot", "gv" -> "preview"
+                            "dot" -> "preview"
+                            "gv" -> "review"
                             "tex" -> "An integral measures the area"
                             else -> "AllDoc"
                         }
@@ -2135,6 +2137,8 @@ class ReaderFormatUiEvidenceTest {
         lateinit var clipboard: ClipboardManager
         var previous: ClipData? = null
         var clipboardDecor: View? = null
+        val fb2Range = rangeCopy && !useOwnedRangeClipboard && receipt.getString("extension") == "fb2"
+        var fb2: Fb2RangeClipboard? = null
         var wroteClipboard = false
         var ownedCopyText: String? = null
         var rangeSentinelTime: Long? = null
@@ -2151,13 +2155,7 @@ class ReaderFormatUiEvidenceTest {
             .put("input", "owned NativeReaderPages touch dispatch; accessibility Copy selected text")
             .put("scope", scope)
         receipt.put("normalSelectionCopy", evidence)
-        fun matchesClip(clip: ClipData?, label: String, text: String): Boolean {
-            if (clip == null || clip.itemCount != 1) return false
-            val item = clip.getItemAt(0)
-            return clip.description.label?.toString() == label &&
-                clip.description.mimeTypeCount == 1 && clip.description.getMimeType(0) == "text/plain" &&
-                item.uri == null && item.intent == null && item.htmlText == null && item.text?.toString() == text
-        }
+        if (fb2Range) evidence.put("clipboardRestored", false)
         fun owner(activity: ReaderTestActivity) {
             activity.verifyTestDisplay()
             assertTrue(activity.window.decorView.hasWindowFocus())
@@ -2206,10 +2204,22 @@ class ReaderFormatUiEvidenceTest {
                 if (pptxLayout == null) reader.requestPageText(0, epoch)
                 if (!useOwnedRangeClipboard) {
                     clipboard = activity.getSystemService(ClipboardManager::class.java)
+                    if (fb2Range) {
+                        val decor = activity.window.decorView
+                        fb2 = Fb2RangeClipboard(NativeTestRangeClipboard(
+                            focusedWindowToken = { pages.windowToken?.takeIf { token ->
+                                pages.isAttachedToWindow && pages.rootView === decor && activity.window.decorView === decor &&
+                                    decor.windowToken == token && decor.hasWindowFocus()
+                            } },
+                            readClip = { clipboard.primaryClip }, hasClip = clipboard::hasPrimaryClip,
+                            writeClip = { clip -> if (clip == null) clipboard.clearPrimaryClip() else clipboard.setPrimaryClip(clip) },
+                        ), sentinel, expectedCopy)
+                    }
                     previous = clipboard.primaryClip
                     if (rangeCopy) {
                         check(previous != null || !clipboard.hasPrimaryClip()) { "The original clipboard is unreadable" }
                         clipboardDecor = activity.window.decorView
+                        fb2?.window?.checkFocused()
                     }
                     check(previous?.let { clip -> (0 until clip.itemCount).all {
                         clip.getItemAt(it).uri == null && clip.getItemAt(it).intent == null && clip.getItemAt(it).text != null
@@ -2303,7 +2313,8 @@ class ReaderFormatUiEvidenceTest {
                     assertTrue(requireNotNull(nativeTestAction(pages, "Clear text selection"))())
                     assertNull(nativeTestAction(pages, "Copy selected text"))
                     owner(activity)
-                    evidence.put("status", "passed").put("copied", expectedCopy).put("textMode", reader.textMode)
+                    evidence.put("copied", expectedCopy).put("textMode", reader.textMode)
+                    if (!fb2Range) evidence.put("status", "passed")
                 }
                 if (useOwnedRangeClipboard) {
                     nativeTestCopyCrossElement(pages, expectedCopy,
@@ -2314,12 +2325,15 @@ class ReaderFormatUiEvidenceTest {
                     return@onActivity
                 }
                 fun writeSentinel() {
-                    clipboard.setPrimaryClip(ClipData.newPlainText(sentinel, sentinel))
+                    val clip = ClipData.newPlainText(sentinel, sentinel)
+                    val custody = fb2
+                    if (custody == null) clipboard.setPrimaryClip(clip) else custody.writeSentinel(clip, clipboard::setPrimaryClip)
                     wroteClipboard = true
                 }
                 if (rangeCopy) {
                     val action = requireNotNull(nativeTestAction(pages, "Copy selected text"))
                     val before = previous
+                    fb2?.window?.checkFocused()
                     val current = clipboard.primaryClip
                     val unchanged = if (before == null || current == null) before === current && !clipboard.hasPrimaryClip() else
                         before.itemCount == current.itemCount &&
@@ -2337,14 +2351,18 @@ class ReaderFormatUiEvidenceTest {
                             }
                     assertTrue("Clipboard changed before the range test's first write", unchanged)
                     writeSentinel()
+                    fb2?.window?.checkFocused()
                     val marker = requireNotNull(clipboard.primaryClip)
-                    check(matchesClip(marker, sentinel, sentinel)) { "Clipboard changed before Copy" }
+                    val ownedSentinel = fb2?.sentinel?.observe(marker) != false
+                    check(ownedSentinel && matchesClip(marker, sentinel, sentinel)) { "Clipboard changed before Copy" }
                     val writtenAt = marker.description.timestamp
                     rangeSentinelTime = writtenAt
-                    val copied = action()
+                    val copied = fb2?.copy { mark -> pages.withSelectionCopyMarkerForTest(mark, action) } ?: action()
+                    fb2?.window?.checkFocused()
                     val result = clipboard.primaryClip
+                    val ownedResult = fb2?.result?.observe(result) != false
                     val timestamp = result?.description?.timestamp
-                    if (copied && timestamp != null && timestamp >= writtenAt &&
+                    if (copied && ownedResult && timestamp != null && timestamp >= writtenAt &&
                         matchesClip(result, "Document text", expectedCopy)) rangeResultTime = timestamp
                     if (rangeResultTime == null && pptxLayout != null) {
                         evidence.put("copyReadback", nativeTestRangeCopyReadback(copied, result, sentinel,
@@ -2374,8 +2392,16 @@ class ReaderFormatUiEvidenceTest {
             evidence.put("status", "failed").put("failure", failure.toString())
             throw failure
         } finally {
-            if (wroteClipboard) try {
+            if (wroteClipboard || fb2?.sentinel?.attempted == true) try {
                 scenario.onActivity { activity ->
+                    fb2?.let { custody ->
+                        custody.restore(previous, {
+                            activity.verifyTestDisplay()
+                            check(activity.window.decorView === clipboardDecor) { "FB2 clipboard window changed" }
+                        }, { evidence.put("clipboardRestored", true) })
+                        if (primaryFailure == null) evidence.put("status", "passed")
+                        return@onActivity
+                    }
                     if (rangeCopy) {
                         activity.verifyTestDisplay()
                         val decor = activity.window.decorView
@@ -2406,7 +2432,11 @@ class ReaderFormatUiEvidenceTest {
             } catch (cleanup: Throwable) {
                 evidence.put("clipboardRestoreError", cleanup.toString())
                 val original = primaryFailure
-                if (original != null) original.addSuppressed(cleanup) else throw cleanup
+                if (original == null) {
+                    if (fb2Range) evidence.put("status", "failed").put("failure", cleanup.toString())
+                    throw cleanup
+                }
+                if (original !== cleanup) original.addSuppressed(cleanup)
             }
         }
     }
@@ -2730,4 +2760,62 @@ class ReaderFormatUiEvidenceTest {
 
     private fun sha(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
         .joinToString("") { "%02x".format(it.toInt() and 255) }
+}
+
+private fun matchesClip(clip: ClipData?, label: String, text: String): Boolean {
+    if (clip == null || clip.itemCount != 1) return false
+    val item = clip.getItemAt(0)
+    return clip.description.label?.toString() == label &&
+        clip.description.mimeTypeCount == 1 && clip.description.getMimeType(0) == "text/plain" &&
+        item.uri == null && item.intent == null && item.htmlText == null && item.text?.toString() == text
+}
+
+/** Each marker is armed before its Android call. A returned readback also pins that write's timestamp. */
+internal class Fb2RangeClipboard(val window: NativeTestRangeClipboard, sentinelLabel: String, expectedCopy: String) {
+    val sentinel = Write(sentinelLabel, sentinelLabel)
+    val result = Write("Document text", expectedCopy)
+
+    fun writeSentinel(clip: ClipData, write: (ClipData) -> Unit) {
+        window.checkFocused()
+        sentinel.attempt { mark ->
+            clip.description.extras = PersistableBundle().apply { putString(NATIVE_READER_COPY_TEST_MARKER, mark) }
+            write(clip)
+        }
+    }
+
+    fun copy(action: (String) -> Boolean): Boolean {
+        window.checkFocused()
+        return result.attempt(action)
+    }
+
+    class Write(private val label: String, private val text: String) {
+        private var marker: String? = null
+        private var timestamp: Long? = null
+        val attempted get() = marker != null
+
+        fun <T> attempt(action: (String) -> T): T {
+            check(!attempted)
+            val fresh = java.util.UUID.randomUUID().toString()
+            marker = fresh
+            return action(fresh)
+        }
+
+        fun marked(clip: ClipData?): Boolean = attempted &&
+            clip?.description?.extras?.getString(NATIVE_READER_COPY_TEST_MARKER) == marker
+
+        fun observe(clip: ClipData?): Boolean {
+            if (clip == null || !marked(clip)) return false
+            timestamp = clip.description.timestamp
+            return true
+        }
+
+        fun owns(clip: ClipData): Boolean = marked(clip) && matchesClip(clip, label, text) &&
+            (timestamp == null || timestamp == clip.description.timestamp)
+    }
+
+    fun restore(previous: ClipData?, assertOwner: () -> Unit, onRestored: () -> Unit) {
+        // The caller records a cleanup error before suppressing it on any primary failure.
+        window.restore(previous, { sentinel.owns(it) || result.owns(it) }, { sentinel.marked(it) || result.marked(it) },
+            assertOwner, onRestored, primaryFailure = null)
+    }
 }

@@ -1,7 +1,7 @@
 //! Step through decoded text blocks in document order, not original pages.
 use crate::document::{self, Document, ExternalTextKind};
 use std::{cell::Cell, fmt, ops::Range};
-use native_ui::dsl::{ActionId, Node};
+use native_ui::{app::WindowConfiguration, dsl::{ActionId, Node}};
 use smallthingz_native_ui::alldoc::{
     ReaderAction, ReaderActions, ReaderLayout, ReaderPaging, ReaderPalette, ReaderText,
 };
@@ -134,9 +134,16 @@ impl TextPreview {
 struct PageSize { columns: usize, rows: usize }
 
 impl PageSize {
-    fn new((width, height): (i32, i32), density: f32) -> Self {
-        let scale = if density.is_finite() && density > 0.0 { density } else { 1.0 };
-        let units = |px: i32, step: f32| (((px as f32 / scale - 16.0) / step) as usize).max(1);
+    const WINDOW: usize = 1024;
+
+    fn new((width, height): (i32, i32), density: f32, font_scale: f32) -> Self {
+        // Fixed dp padding; font preference only changes the estimated number
+        // of text columns/rows. Android may scale sp nonlinearly. This is a
+        // bounded slicing budget, not measured glyph widths or a fit guarantee.
+        let units = |px: i32, step: f64| {
+            let available_dp = f64::from(px) / f64::from(density) - 16.0;
+            ((available_dp / (step * f64::from(font_scale))) as usize).clamp(1, Self::WINDOW)
+        };
         Self { columns: units(width, 24.0), rows: units(height, 36.0) }
     }
 
@@ -164,11 +171,10 @@ impl PageSize {
     // window to find its canonical page in either direction, even when entering
     // a previous block at its end. No page directory or copied substrings.
     fn page(self, s: &str, anchor: usize) -> Range<usize> {
-        const WINDOW: usize = 1024;
         debug_assert!(!s.is_empty() && anchor < s.len());
-        let base = s.floor_char_boundary(anchor) / WINDOW * WINDOW;
+        let base = s.floor_char_boundary(anchor) / Self::WINDOW * Self::WINDOW;
         let mut start = s.ceil_char_boundary(base);
-        let limit = s.ceil_char_boundary((base + WINDOW).min(s.len()));
+        let limit = s.ceil_char_boundary((base + Self::WINDOW).min(s.len()));
         loop {
             let mut end = start;
             for _ in 0..self.rows {
@@ -218,6 +224,8 @@ impl Reader {
         Self { content, external_scope: Some(scope), at: 0, anchor: 0, page_size: Cell::new(None) }
     }
 
+    pub(crate) fn uses_text_slices(&self) -> bool { self.external_scope.is_some() }
+
     fn count(&self) -> usize {
         self.content.as_ref().map_or(0, |text| text.blocks.len())
     }
@@ -253,15 +261,19 @@ impl Reader {
         &self,
         width_px: i32,
         height_px: i32,
-        density: f32,
+        configuration: Option<WindowConfiguration>,
         back: ActionId,
         palette: ReaderPalette<'_>,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
+        let density = crate::density(configuration);
         let layout = ReaderLayout::new(width_px, height_px, density);
         let count = self.count();
-        let external = self.external_scope.is_some();
-        if external { self.page_size.set(Some(PageSize::new(layout.body_size(), density))); }
+        let external = self.uses_text_slices();
+        if external {
+            let font_scale = crate::font_scale(configuration);
+            self.page_size.set(Some(PageSize::new(layout.body_size(), density, font_scale)));
+        }
         let mut has_prev = self.at > 0;
         let mut has_next = self.at + 1 < count;
         let position;
@@ -332,9 +344,18 @@ mod tests {
         "Keep a notebook close and a reading list short.",
     ];
 
+    #[test]
+    fn slice_budget_stays_bounded_under_extreme_resource_scales() {
+        let huge = PageSize::new((i32::MAX, i32::MAX), f32::MIN_POSITIVE, 0.5);
+        assert_eq!((huge.columns, huge.rows), (PageSize::WINDOW, PageSize::WINDOW));
+        let tiny = PageSize::new((1, 1), 4.0, f32::MAX);
+        assert_eq!((tiny.columns, tiny.rows), (1, 1));
+        assert_eq!(tiny.page("日文", 0), 0..3);
+    }
+
     fn scene_at(reader: &Reader, index: usize) {
         let expected_position = format!("Document · Paragraph {} of {}", index + 1, AUTHORED.len());
-        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
+        reader.with_node(360, 640, None, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert!(matches!(children[0].content,
                 Content::Button { label: "Back to Home", action: BACK, enabled: true, .. }));
@@ -375,7 +396,7 @@ mod tests {
     }
 
     fn expect_external(reader: &Reader, scope: &str, position: &str, body: &str) {
-        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
+        reader.with_node(360, 640, None, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame") };
             for (child, expected) in children[1..4].iter().zip([scope, position, body]) {
                 assert!(matches!(child.content, Content::Text { text } if text == expected));
@@ -435,7 +456,7 @@ mod tests {
         // Inspect the actual slice sent to the scene and its enabled actions.
         let shown = |r: &Reader, w, h| {
             let block = &r.content.as_ref().unwrap().blocks[0].text;
-            r.with_node(w, h, 1.0, BACK, ReaderPalette::Inherit, |node| {
+            r.with_node(w, h, None, BACK, ReaderPalette::Inherit, |node| {
                 let Content::Frame { children } = node.content else { panic!("reader frame") };
                 let Content::Text { text } = children[3].content else { panic!("reader body") };
                 let Content::Button { action: PREVIOUS, enabled: prev, .. } = children[4].content
@@ -501,7 +522,7 @@ mod tests {
         let mut reader = Reader::decode(&bytes[..bytes.len() - 1]);
         assert!(!reader.activate(NEXT));
         assert!(!reader.activate(PREVIOUS));
-        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
+        reader.with_node(360, 640, None, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert_eq!(children.len(), 4);
             assert!(matches!(children[0].content,
@@ -520,7 +541,7 @@ mod tests {
         let mut reader = Reader::decode(&header_only);
         assert!(!reader.activate(NEXT));
         assert!(!reader.activate(PREVIOUS));
-        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
+        reader.with_node(360, 640, None, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert_eq!(children.len(), 4);
             assert!(matches!(children[3].content, Content::Text { text: "This example has no readable text." }));
@@ -548,7 +569,7 @@ mod sheet_slide_scene_tests {
 
     // Inspect the submitted controls, not the reader's cursor or parser structs.
     fn frame(r: &Reader, scope: &str, w: i32, h: i32) -> (String, String, bool, bool) {
-        r.with_node(w, h, 1.0, HOME, ReaderPalette::Inherit, |root| {
+        r.with_node(w, h, None, HOME, ReaderPalette::Inherit, |root| {
             let Content::Frame { children } = root.content else { panic!("missing reader frame") };
             let [back, heading, status, body, prev, next] = children else { panic!("missing reader controls") };
             assert!(matches!(back.content, Content::Button { label: "Back to Home", action: HOME, enabled: true, .. }));

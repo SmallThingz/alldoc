@@ -16,7 +16,7 @@ pub mod worksheet;
 use library::{Home, HomeEffect, Load, Refresh, Scene};
 use native_ui::{
     IRect,
-    app::{AppChanges, AppEvent, AppHost, Frame, WindowMetrics},
+    app::{AppChanges, AppEvent, AppHost, Frame, WindowConfiguration, WindowMetrics},
     dsl::{ActionId, Node},
     ui,
 };
@@ -38,6 +38,7 @@ struct Shell {
     home: Home,
     route: Route,
     metrics: WindowMetrics,
+    configuration: Option<WindowConfiguration>,
 }
 
 fn unavailable_library() -> Load {
@@ -54,20 +55,25 @@ impl Default for Shell {
             home,
             route: Route::Unmounted,
             metrics: WindowMetrics::new(0, 0),
+            configuration: None,
         }
     }
 }
 
-// This host reports physical window pixels but no display density. Keep both
-// scenes on the same bounded scale, including after rotation/split-screen resize.
-fn window_scale(metrics: WindowMetrics) -> f32 {
-    (metrics.width.min(metrics.height) as f32 / 360.0).clamp(1.0, 4.0)
+// Before the first resource sample (or after withdrawal), use unit scale.
+// Resizing a window is not a density change.
+fn density(config: Option<WindowConfiguration>) -> f32 {
+    config.map_or(1.0, WindowConfiguration::density)
+}
+
+fn font_scale(config: Option<WindowConfiguration>) -> f32 {
+    config.map_or(1.0, WindowConfiguration::font_scale)
 }
 
 impl Shell {
     fn show_home(&mut self) {
         let size = self.metrics;
-        self.route = Route::Home(self.home.scene(size.width, size.height, window_scale(size), &[]));
+        self.route = Route::Home(self.home.scene(size.width, size.height, density(self.configuration), &[]));
     }
 
     #[cfg(any(test, not(all(target_os = "android", feature = "external-document-picker"))))]
@@ -82,6 +88,18 @@ impl Shell {
                 if matches!(self.route, Route::Home(_) | Route::Unmounted) {
                     self.show_home();
                 }
+            }
+            AppEvent::WindowConfiguration(next) => {
+                if self.configuration == next { return AppChanges::NONE; }
+                let previous = self.configuration;
+                self.configuration = next;
+                let resized = density(previous) != density(next);
+                let reflow = matches!(&self.route, Route::Reader(r) if r.uses_text_slices())
+                    && font_scale(previous) != font_scale(next);
+                if (!resized && !reflow) || matches!(self.route, Route::Unmounted) {
+                    return AppChanges::NONE;
+                }
+                if matches!(self.route, Route::Home(_)) { self.show_home(); }
             }
             AppEvent::Action(action) => match &mut self.route {
                 Route::Home(scene) => match self.home.activate(scene, action) {
@@ -112,6 +130,7 @@ impl Shell {
                 _ => return AppChanges::NONE,
             },
             AppEvent::Closed => {
+                self.configuration = None;
                 self.route = Route::Unmounted;
                 return AppChanges::NONE;
             }
@@ -140,12 +159,11 @@ impl Shell {
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> Option<R> {
         let bounds = self.metrics.bounds();
-        let scale = window_scale(self.metrics);
         let message = match &self.route {
             Route::Unmounted => return None,
             Route::Home(scene) => return Some(scene.with_node(submit)),
             Route::Reader(reader) => {
-                return Some(reader.with_node(bounds.right, bounds.bottom, scale, BACK_TO_HOME, reader_palette, submit));
+                return Some(reader.with_node(bounds.right, bounds.bottom, self.configuration, BACK_TO_HOME, reader_palette, submit));
             }
             #[cfg(all(target_os = "android", feature = "external-document-picker"))]
             Route::External(flow) => flow.message(),
@@ -157,7 +175,7 @@ impl Shell {
                 _ => "This action is unavailable in this reader.",
             },
         };
-        let split = (bounds.bottom / 2).min((80.0 * scale) as i32);
+        let split = (bounds.bottom / 2).min((80.0 * density(self.configuration)) as i32);
         let controls = [
             ui!(text(IRect::new(0, 0, bounds.right, split), None, message)),
             ui!(button(IRect::new(0, split, bounds.right, 2 * split), None,
@@ -167,7 +185,7 @@ impl Shell {
     }
 
     fn view<H: AppHost>(&self, frame: Frame<'_, H>) -> Result<(), H::Error> {
-        // Frame metrics do not identify the native theme or its foreground.
+        // System night mode is not proof of the mounted controls’ Material foreground.
         self.with_node(ReaderPalette::Inherit, |root| frame.present(root)).unwrap_or(Ok(()))
     }
 }
@@ -345,10 +363,67 @@ mod tests {
     }
 
     #[test]
-    fn window_scale_tracks_short_side_and_is_bounded() {
-        for (width, height, expected) in [(0, 0, 1.0), (240, 900, 1.0),
-                (1080, 1920, 3.0), (1920, 1080, 3.0), (4800, 3200, 4.0)] {
-            assert_eq!(window_scale(WindowMetrics::new(width, height)), expected);
-        }
+    fn font_only_configuration_keeps_current_home_action_but_new_density_replaces_it() {
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(480, 960)));
+        let action = |s: &Shell| s.with_node(ReaderPalette::Inherit,
+            |root| button(root, "Open Office guide example")).flatten().unwrap();
+        let initial = action(&shell);
+        assert!(shell.update(AppEvent::WindowConfiguration(
+            WindowConfiguration::new(1.0, 2.0, Some(true)))).is_empty());
+        assert_eq!(action(&shell), initial);
+        shell.update(AppEvent::WindowConfiguration(WindowConfiguration::new(2.0, 2.0, None)));
+        assert_ne!(action(&shell), initial);
+        assert!(shell.update(AppEvent::Action(initial)).is_empty());
+    }
+
+    #[test]
+    fn reader_uses_resource_density_across_viewports_and_at_constant_size() {
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(480, 960)));
+        click(&mut shell, "Open Office guide example");
+        let back_height = |s: &Shell| s.with_node(ReaderPalette::Inherit, |root| {
+            assert_eq!(root.background, None);
+            let Content::Frame { children } = root.content else { panic!("reader frame") };
+            children[0].bounds.bottom - children[0].bounds.top
+        }).unwrap();
+        assert_eq!(back_height(&shell), 56);
+        let sampled = AppEvent::WindowConfiguration(WindowConfiguration::new(1.5, 1.0, Some(true)));
+        assert!(!shell.update(sampled).is_empty());
+        assert_eq!(back_height(&shell), 84);
+        assert!(shell.update(sampled).is_empty());
+        shell.update(AppEvent::Resized(WindowMetrics::new(1600, 800)));
+        assert_eq!(back_height(&shell), 84);
+        shell.update(AppEvent::WindowConfiguration(None));
+        assert_eq!(back_height(&shell), 56);
+    }
+
+    #[test]
+    fn font_only_change_reflows_the_current_external_slice_not_the_route() {
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
+        let bytes = format!(r"{{\rtf1 {}tail}}", r"\u26085?word ".repeat(1000));
+        let doc = document::read_external(bytes.as_bytes(), &mut || false).unwrap();
+        shell.route = Route::Reader(reading_scene::Reader::from_external(doc));
+        let scene = |s: &Shell| s.with_node(ReaderPalette::Inherit, |root| {
+            let Content::Frame { children } = root.content else { panic!("reader frame") };
+            let Content::Text { text } = children[3].content else { panic!("reader body") };
+            assert!(text.contains('日'));
+            (text.as_ptr(), text.len(), children[3].bounds)
+        }).unwrap();
+        let configure = |s: &mut Shell, font| s.update(AppEvent::WindowConfiguration(
+            WindowConfiguration::new(1.0, font, Some(false))));
+        configure(&mut shell, 1.0);
+        let first = scene(&shell);
+        click(&mut shell, "Next text");
+        let normal = scene(&shell);
+        assert_ne!(first.0, normal.0);
+        assert!(!configure(&mut shell, 2.0).is_empty());
+        let larger = scene(&shell);
+        assert_eq!(larger.2, normal.2); // dp geometry did not scale with the font
+        assert!(larger.1 < normal.1 && larger.1 > 0);
+        assert!((larger.0.addr()..larger.0.addr() + larger.1).contains(&normal.0.addr()));
+        configure(&mut shell, 1.0);
+        assert_eq!(scene(&shell), normal);
     }
 }

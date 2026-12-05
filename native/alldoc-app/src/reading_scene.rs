@@ -195,6 +195,8 @@ pub struct Reader {
     // activate() uses the geometry of the last presented scene, not a guessed
     // screen size. Before first presentation, only block navigation is known.
     page_size: Cell<Option<PageSize>>,
+    #[cfg(target_os = "android")]
+    displayed: Cell<Option<(usize, usize, usize, ActionId)>>,
 }
 
 impl Reader {
@@ -205,7 +207,11 @@ impl Reader {
     fn decode(bytes: &[u8]) -> Self {
         let content = document::load(bytes, FILE_NAME, &mut || false)
             .map(|doc| TextPreview::new(doc, ExternalTextKind::Document)).map_err(|error| error.message);
-        Self { content, external_scope: None, at: 0, anchor: 0, page_size: Cell::new(None) }
+        Self {
+            content, external_scope: None, at: 0, anchor: 0, page_size: Cell::new(None),
+            #[cfg(target_os = "android")]
+            displayed: Cell::new(None),
+        }
     }
 
     /// The worker has already admitted and decoded the selected stream.
@@ -221,10 +227,28 @@ impl Reader {
             _ => format!("Selected document ({})\nText preview; not original layout.", doc.format),
         };
         let content = family.map(|kind| TextPreview::new(doc, kind)).ok_or("No supported text alternative.");
-        Self { content, external_scope: Some(scope), at: 0, anchor: 0, page_size: Cell::new(None) }
+        Self {
+            content, external_scope: Some(scope), at: 0, anchor: 0, page_size: Cell::new(None),
+            #[cfg(target_os = "android")]
+            displayed: Cell::new(None),
+        }
     }
 
     pub(crate) fn uses_text_slices(&self) -> bool { self.external_scope.is_some() }
+
+    #[cfg(target_os = "android")]
+    fn slice_owner(&self, page: &Range<usize>) -> Option<ActionId> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        // Above the pager IDs and below the Home editor and action range.
+        static NEXT_OWNER: AtomicU32 = AtomicU32::new(0x1000_0000);
+        if let Some((block, start, end, owner)) = self.displayed.get() {
+            if (block, start, end) == (self.at, page.start, page.end) { return Some(owner); }
+        }
+        let owner = NEXT_OWNER.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id|
+            (id < 0x3000_0000).then(|| id + 1)).ok().map(ActionId);
+        self.displayed.set(owner.map(|id| (self.at, page.start, page.end, id)));
+        owner
+    }
 
     fn count(&self) -> usize {
         self.content.as_ref().map_or(0, |text| text.blocks.len())
@@ -276,6 +300,8 @@ impl Reader {
         }
         let mut has_prev = self.at > 0;
         let mut has_next = self.at + 1 < count;
+        #[cfg(target_os = "android")]
+        let mut owner = None;
         let position;
         let (status, text) = match &self.content {
             Err(message) => (if external { "Preview unavailable" } else { FAILED }, *message),
@@ -304,7 +330,12 @@ impl Reader {
                     let body = match block.kind {
                         Label::Sheet => "No decoded cell text on this sheet.",
                         Label::Slide => "No decoded text on this slide.",
-                        _ => &block.text[page],
+                        _ => {
+                            let slice = &block.text[page.start..page.end];
+                            #[cfg(target_os = "android")]
+                            if !slice.is_empty() { owner = self.slice_owner(&page); }
+                            slice
+                        }
                     };
                     (position.as_str(), body)
                 }
@@ -318,16 +349,40 @@ impl Reader {
             previous: ReaderAction { label: prev, action: PREVIOUS.0, enabled: has_prev },
             next: ReaderAction { label: next, action: NEXT.0, enabled: has_next },
         });
-        layout.with_node(
-            ReaderText { scope, status, body: text },
-            ReaderActions {
-                back: ReaderAction { label: "Back to Home", action: back.0, enabled: true },
-                paging,
-            },
-            palette,
-            submit,
-        )
+        let text = ReaderText { scope, status, body: text };
+        let actions = ReaderActions {
+            back: ReaderAction { label: "Back to Home", action: back.0, enabled: true },
+            paging,
+        };
+        #[cfg(target_os = "android")]
+        {
+            if let Some(action) = owner {
+                use native_ui::dsl::{TextField, TextFieldDeclaration};
+                let field = TextFieldDeclaration {
+                    action,
+                    field: TextField { read_only: true, ..TextField::new(text.body, "Document text") },
+                };
+                return layout.with_body_node(text, actions, palette,
+                    |bounds, _| Node::selectable_text(bounds, None, &field), submit);
+            }
+            self.displayed.set(None);
+        }
+        layout.with_node(text, actions, palette, submit)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_body_value<'a>(node: &Node<'a>, _authored: bool) -> &'a str {
+    use native_ui::dsl::Content;
+    #[cfg(target_os = "android")]
+    if _authored {
+        let Content::SelectableText { field } = node.content else { panic!("missing selectable body") };
+        assert!(field.field.enabled && field.field.read_only);
+        assert_eq!(field.field.accessible_name, "Document text");
+        return field.field.value;
+    }
+    let Content::Text { text } = node.content else { panic!("missing stock label") };
+    text
 }
 
 #[cfg(test)]
@@ -362,7 +417,7 @@ mod tests {
             assert!(matches!(children[1].content, Content::Text { text } if text == SCOPE));
             assert!(matches!(children[2].content,
                 Content::Text { text } if text == expected_position.as_str()));
-            assert!(matches!(children[3].content, Content::Text { text } if text == AUTHORED[index]));
+            assert_eq!(test_body_value(&children[3], true), AUTHORED[index]);
             assert!(matches!(children[4].content,
                 Content::Button { label: "Previous paragraph", action: PREVIOUS, enabled, .. }
                     if enabled == (index > 0)));
@@ -398,9 +453,10 @@ mod tests {
     fn expect_external(reader: &Reader, scope: &str, position: &str, body: &str) {
         reader.with_node(360, 640, None, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame") };
-            for (child, expected) in children[1..4].iter().zip([scope, position, body]) {
+            for (child, expected) in children[1..3].iter().zip([scope, position]) {
                 assert!(matches!(child.content, Content::Text { text } if text == expected));
             }
+            assert_eq!(test_body_value(&children[3], reader.count() != 0), body);
         });
     }
 
@@ -458,7 +514,7 @@ mod tests {
             let block = &r.content.as_ref().unwrap().blocks[0].text;
             r.with_node(w, h, None, BACK, ReaderPalette::Inherit, |node| {
                 let Content::Frame { children } = node.content else { panic!("reader frame") };
-                let Content::Text { text } = children[3].content else { panic!("reader body") };
+                let text = test_body_value(&children[3], true);
                 let Content::Button { action: PREVIOUS, enabled: prev, .. } = children[4].content
                     else { panic!("missing previous") };
                 let Content::Button { action: NEXT, enabled: next, .. } = children[5].content
@@ -516,6 +572,32 @@ mod tests {
         assert!(!reader.activate(PREVIOUS));
     }
 
+    #[cfg(target_os = "android")]
+    #[test]
+    fn displayed_range_owns_selection_across_redraw_resize_and_font_changes() {
+        let input = format!(r"{{\rtf1 {}}}", "x".repeat(1024));
+        let mut reader = external(input.as_bytes());
+        let owner = |r: &Reader, width, font| {
+            r.with_node(width, 320, WindowConfiguration::new(1.0, font, None),
+                BACK, ReaderPalette::Inherit, |root| {
+                    let Content::Frame { children } = root.content else { panic!("reader frame") };
+                    let Content::SelectableText { field } = children[3].content else { panic!("body") };
+                    (field.action, field.field.value.len())
+                })
+        };
+        let first = owner(&reader, 160, 1.0);
+        assert_eq!(owner(&reader, 160, 1.0), first);
+        let wider = owner(&reader, 320, 1.0);
+        assert!(wider.1 > first.1 && wider.0 != first.0);
+        let larger_font = owner(&reader, 320, 2.0);
+        assert!(larger_font.1 < wider.1 && larger_font.0 != wider.0);
+        assert!(reader.activate(NEXT));
+        let equal_text_page = owner(&reader, 320, 2.0);
+        assert_eq!(equal_text_page.1, larger_font.1);
+        assert_ne!(equal_text_page.0, larger_font.0);
+        assert_ne!(owner(&external(input.as_bytes()), 160, 1.0).0, first.0);
+    }
+
     #[test]
     fn truncated_existing_asset_keeps_back_but_does_not_offer_paging() {
         let bytes = OFFICE_GUIDE.trim_ascii_end();
@@ -568,7 +650,7 @@ mod sheet_slide_scene_tests {
     }
 
     // Inspect the submitted controls, not the reader's cursor or parser structs.
-    fn frame(r: &Reader, scope: &str, w: i32, h: i32) -> (String, String, bool, bool) {
+    fn frame(r: &Reader, scope: &str, w: i32, h: i32, authored: bool) -> (String, String, bool, bool) {
         r.with_node(w, h, None, HOME, ReaderPalette::Inherit, |root| {
             let Content::Frame { children } = root.content else { panic!("missing reader frame") };
             let [back, heading, status, body, prev, next] = children else { panic!("missing reader controls") };
@@ -576,7 +658,7 @@ mod sheet_slide_scene_tests {
             let Content::Text { text } = heading.content else { panic!("missing scope") };
             assert_eq!(text, scope);
             let Content::Text { text: status } = status.content else { panic!("missing status") };
-            let Content::Text { text: body } = body.content else { panic!("missing body") };
+            let body = test_body_value(body, authored);
             let Content::Button { label: "Previous text", action: PREVIOUS, enabled: prev, .. } = prev.content
                 else { panic!("wrong previous control") };
             let Content::Button { label: "Next text", action: NEXT, enabled: next, .. } = next.content
@@ -589,7 +671,7 @@ mod sheet_slide_scene_tests {
         let count = items.len();
         let check = |r: &Reader, i: usize| {
             let (section, kind, value) = items[i];
-            let (status, body, prev, next) = frame(r, scope, 360, 640);
+            let (status, body, prev, next) = frame(r, scope, 360, 640, !value.is_empty() && !matches!(kind, "Sheet" | "Slide"));
             assert_eq!(status, format!("{section} · Item {} of {count}: {kind}", i + 1));
             assert_eq!(body, value, "{status}");
             assert_eq!((prev, next), (i > 0, i + 1 < count), "{status}");
@@ -636,6 +718,42 @@ mod sheet_slide_scene_tests {
             ("Slide 2", "Paragraph", "Second slide"),
             ("Slide 2", "Paragraph", "Editable content, static reading preview"),
         ]);
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn sheet_notice_and_empty_cell_retire_selection_even_when_authored_bytes_match_notice() {
+        const NOTICE: &str = "No decoded cell text on this sheet.";
+        let mut doc = document::read_external(XLSX, &mut || false).unwrap();
+        let mut blank = document::read_external(XLSX, &mut || false).unwrap().sections.remove(0);
+        blank.blocks.clear();
+        doc.sections[0].blocks.truncate(2);
+        doc.sections[0].blocks[0].text.clear();
+        doc.sections[0].blocks[1].text = NOTICE.into();
+        doc.sections.insert(1, blank);
+        let mut reader = Reader::from_external(doc);
+        let check = |r: &Reader, expected: &str, authored| {
+            r.with_node(360, 640, None, HOME, ReaderPalette::Inherit, |root| {
+                let Content::Frame { children } = root.content else { panic!("reader frame") };
+                assert_eq!(test_body_value(&children[3], authored), expected);
+                match children[3].content {
+                    Content::SelectableText { field } => Some(field.action),
+                    _ => None,
+                }
+            })
+        };
+        assert_eq!(check(&reader, "", false), None);
+        assert!(reader.activate(NEXT));
+        let first = check(&reader, NOTICE, true).unwrap();
+        assert!(reader.activate(NEXT));
+        assert_eq!(check(&reader, NOTICE, false), None);
+        assert!(reader.activate(PREVIOUS));
+        let second = check(&reader, NOTICE, true).unwrap();
+        assert_ne!(first, second);
+        assert!(reader.activate(PREVIOUS));
+        assert_eq!(check(&reader, "", false), None);
+        assert!(reader.activate(NEXT));
+        assert_ne!(check(&reader, NOTICE, true).unwrap(), second);
     }
 
     // Flat ODF exercises real parser output here, not picker admission.
@@ -696,16 +814,16 @@ mod sheet_slide_scene_tests {
         let mut r = selected_package(include_bytes!("../../documents/fixtures/repeated-cells.ods"));
         let scope = "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.";
         for _ in 1..4096 { assert!(r.activate(NEXT)); }
-        let last = frame(&r, scope, 360, 640);
+        let last = frame(&r, scope, 360, 640, true);
         assert_eq!(last.0, "Sheet 1: Repeated values · Item 4096 of 4097: Cell FAN1 (partial text)");
         assert_eq!(last.1, "Value");
         assert!(r.activate(NEXT));
-        let (status, body, prev, next) = frame(&r, scope, 360, 640);
+        let (status, body, prev, next) = frame(&r, scope, 360, 640, false);
         assert_eq!(status, "Sheet 2: After preview capacity · Item 4097 of 4097: Sheet (partial text)");
         assert_eq!(body, "No decoded cell text on this sheet.");
         assert!(prev && !next);
         assert!(r.activate(PREVIOUS));
-        assert_eq!(frame(&r, scope, 360, 640), last);
+        assert_eq!(frame(&r, scope, 360, 640, true), last);
     }
 
     #[test]
@@ -714,7 +832,7 @@ mod sheet_slide_scene_tests {
         let mut rest = "AllDoc slides";
         let mut pages = Vec::new();
         while !rest.is_empty() {
-            let page = frame(&r, PPTX_SCOPE, 96, 160);
+            let page = frame(&r, PPTX_SCOPE, 96, 160, true);
             let (status, body, prev, next) = &page;
             assert!(!body.is_empty());
             rest = rest.strip_prefix(body.as_str()).expect("lost or duplicated slide text");
@@ -725,12 +843,12 @@ mod sheet_slide_scene_tests {
             assert!(r.activate(NEXT));
         }
         assert!(pages.len() > 1);
-        let (status, body, _, _) = frame(&r, PPTX_SCOPE, 96, 160);
+        let (status, body, _, _) = frame(&r, PPTX_SCOPE, 96, 160, true);
         assert_eq!(status, "Slide 1 · Item 2 of 4: Paragraph · more");
         assert!(!body.is_empty() && "Editable content, static reading preview".starts_with(body.as_str()));
         for page in pages.into_iter().rev() {
             assert!(r.activate(PREVIOUS));
-            assert_eq!(frame(&r, PPTX_SCOPE, 96, 160), page);
+            assert_eq!(frame(&r, PPTX_SCOPE, 96, 160, true), page);
         }
         assert!(!r.activate(PREVIOUS));
     }

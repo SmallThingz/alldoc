@@ -245,6 +245,8 @@ mod tests {
     fn contains(root: &Node<'_>, expected: &str) -> bool {
         match root.content {
             Content::Text { text } => text == expected,
+            #[cfg(target_os = "android")]
+            Content::SelectableText { field } => field.field.value == expected,
             Content::Frame { children } => children.iter().any(|child| contains(child, expected)),
             _ => false,
         }
@@ -407,7 +409,7 @@ mod tests {
         shell.route = Route::Reader(reading_scene::Reader::from_external(doc));
         let scene = |s: &Shell| s.with_node(ReaderPalette::Inherit, |root| {
             let Content::Frame { children } = root.content else { panic!("reader frame") };
-            let Content::Text { text } = children[3].content else { panic!("reader body") };
+            let text = reading_scene::test_body_value(&children[3], true);
             assert!(text.contains('日'));
             (text.as_ptr(), text.len(), children[3].bounds)
         }).unwrap();

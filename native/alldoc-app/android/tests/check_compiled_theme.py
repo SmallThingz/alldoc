@@ -1,0 +1,186 @@
+"""Optional SDK check: python3 check_compiled_theme.py <linked-package> [--aapt2 PATH]."""
+
+import argparse
+import re
+import subprocess
+from xml.etree.ElementTree import Element
+
+ANDROID = "http://schemas.android.com/apk/res/android:"
+PACKAGE = "app.smallthingz.alldoc.migration"
+THEME = "style/Theme.AllDoc"
+WINDOW = THEME + ".Window"
+PLATFORM = THEME + ".Platform"
+ACCENT = "color/window_accent"
+BACKDROP = "color/launch_backdrop"
+TRACKED = {THEME, WINDOW, PLATFORM, ACCENT, BACKDROP}
+
+# Stable android:color IDs in the binary, not device-resolved RGB values.
+ACCENTS = {
+    28: ("#ff6750a4", "#ffd0bcff"),
+    31: ("@0x0106003f", "@0x0106003b"),  # system_accent1_600 / system_accent1_200
+    34: ("@0x01060060", "@0x0106008b"),  # system_primary_light / system_primary_dark
+}
+
+
+def expect(actual, expected, context):
+    if actual != expected:
+        raise ValueError(f"{context}: expected {expected!r}, got {actual!r}")
+
+
+def decode_resources(dump):
+    ids, values = {}, {}
+    name = config = None
+    in_app = False
+    for line in dump.splitlines():
+        if line.startswith("Package name="):
+            in_app = line.split()[1] == f"name={PACKAGE}"
+            name = None
+        elif in_app and (entry := re.match(r"    resource (0x\w+) (\S+)", line)):
+            name = entry[2] if entry[2] in TRACKED else None
+            if name:
+                ids[name] = entry[1]
+                values[name] = {}
+        elif name and (variant := re.fullmatch(r"      \(([^)]*)\) (.+)", line)):
+            config = variant[1]
+            if not re.fullmatch(r"(?:(?:notnight|night)(?:-v\d+)?|v\d+)?", config):
+                raise ValueError(f"{name}: unsupported qualifier {config!r}")
+            expect(config in values[name], False, f"{name}: duplicate ({config})")
+            value = variant[2]
+            if name.startswith("style/"):
+                style = re.fullmatch(r"\(style\) size=\d+ parent=(\S+)(?: \(0x\w+\))?", value)
+                if not style:
+                    raise ValueError(f"{name} ({config}): unsupported style {value!r}")
+                value = (style[1], {})
+            values[name][config] = value
+        elif name and name.startswith("style/") and (item := re.fullmatch(r"        (0x\w+)=(.+)", line)):
+            values[name][config][1][item[1]] = item[2]
+    expect(set(values), TRACKED, "compiled migration resources")
+    return ids, values
+
+
+def effective(variants, api, night):
+    # For these configs, matching uiMode takes precedence over SDK version.
+    matches = []
+    for qualifier, value in variants.items():
+        mode, _, version = qualifier.rpartition("v") if "v" in qualifier else (qualifier, "", "0")
+        mode = mode.removesuffix("-")
+        sdk = int(version)
+        if sdk <= api and mode in ("", "night" if night else "notnight"):
+            matches.append((bool(mode), sdk, value))
+    if not matches:
+        raise ValueError(f"API {api} {'night' if night else 'day'}: missing resource variant")
+    return max(matches, key=lambda match: match[:2])[2]
+
+
+def check_theme(ids, values):
+    for api in range(28, 38):
+        for night in (False, True):
+            context = f"API {api} {'night' if night else 'day'}"
+            attrs = {}
+            for name, parent in (
+                (THEME, WINDOW),
+                (WINDOW, PLATFORM),
+                (PLATFORM, "0x0103022e" if night else "0x01030241"),
+            ):
+                actual_parent, items = effective(values[name], api, night)
+                expect(actual_parent, parent, f"{context} {name} parent")
+                attrs = items | attrs  # Child style attributes win.
+
+            for attr, label in (("0x010104e0", "windowLightStatusBar"),
+                                ("0x0101056c", "windowLightNavigationBar")):
+                expect(attrs.get(attr), "false" if night else "true", f"{context} {label}")
+
+            def check_attribute(attr, name):
+                target = attrs.get(attr)
+                if target == "@" + ids[name]:
+                    target = "@" + name
+                expect(target, "@" + name, f"{context} {attr}")
+
+            check_attribute("0x01010435", ACCENT)  # colorAccent
+            # colorBackground, windowBackground, statusBarColor, navigationBarColor
+            for attr in ("0x01010031", "0x01010054", "0x01010451", "0x01010452"):
+                check_attribute(attr, BACKDROP)
+            if api >= 31:
+                check_attribute("0x0101062c", BACKDROP)  # windowSplashScreenBackground
+
+            expect(effective(values[ACCENT], api, night),
+                   ACCENTS[34 if api >= 34 else 31 if api >= 31 else 28][night],
+                   f"{context} {ACCENT}")
+            expect(effective(values[BACKDROP], api, night),
+                   "#ff000000" if night else "#fff6f6f6", f"{context} {BACKDROP}")
+
+
+def check_manifest(dump, theme_id):
+    root = Element("dump")
+    stack = [(-1, root)]
+    for raw in dump.splitlines():
+        line = raw.lstrip()
+        if line.startswith("E: "):
+            indent = len(raw) - len(line)
+            while stack[-1][0] >= indent:
+                stack.pop()
+            child = Element(line.split()[1])
+            stack[-1][1].append(child)
+            stack.append((indent, child))
+        elif attr := re.match(r"A: ([^=(]+)(?:\(0x\w+\))?=(.*)", line):
+            stack[-1][1].set(attr[1], attr[2].partition(" (Raw: ")[0])
+
+    def one(nodes, context):
+        expect(len(nodes), 1, context)
+        return nodes[0]
+
+    manifest = one(root.findall("./manifest"), "manifest root")
+    expect(manifest.get("package"), f'"{PACKAGE}"', "manifest package")
+    app = one(manifest.findall("application"), "manifest application")
+    expect(app.get(ANDROID + "theme"), "@" + theme_id, "application theme")
+    native = one([activity for activity in app.findall("activity")
+                  if activity.get(ANDROID + "name") == '"android.app.NativeActivity"'],
+                 "NativeActivity")
+    expect(native.get(ANDROID + "theme", "@" + theme_id), "@" + theme_id, "NativeActivity theme")
+    expect(native.get(ANDROID + "exported"), "true", "NativeActivity exported")
+    lib = one([node for node in native.findall("meta-data")
+               if node.get(ANDROID + "name") == '"android.app.lib_name"'], "NativeActivity lib_name")
+    expect(lib.get(ANDROID + "value"), '"alldoc_app"', "NativeActivity library")
+    for intent in native.findall("intent-filter"):
+        actions = {node.get(ANDROID + "name") for node in intent.findall("action")}
+        categories = {node.get(ANDROID + "name") for node in intent.findall("category")}
+        if '"android.intent.action.MAIN"' in actions and '"android.intent.category.LAUNCHER"' in categories:
+            return
+    raise ValueError("NativeActivity has no MAIN/LAUNCHER intent filter")
+
+
+def check_negative(ids, values):
+    # Swap one decoded night reference for the already-present day reference.
+    # No marker counts change, and the input package is never written.
+    variants = values[ACCENT]
+    changed = values | {ACCENT: variants | {"night-v34": variants["v34"]}}
+    try:
+        check_theme(ids, changed)
+    except ValueError as error:
+        if str(error).startswith(f"API 34 night {ACCENT}:"):
+            return
+        raise
+    raise ValueError("night-v34 accent mutation went undetected")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", help="already linked Android resource package or APK")
+    parser.add_argument("--aapt2", default="aapt2", help="Android SDK build-tools aapt2")
+    args = parser.parse_args()
+
+    def dump(kind, *extra):
+        return subprocess.check_output([args.aapt2, "dump", kind, args.package, *extra], text=True)
+
+    try:
+        ids, values = decode_resources(dump("resources"))
+        check_theme(ids, values)
+        check_manifest(dump("xmltree", "--file", "AndroidManifest.xml"), ids[THEME])
+        check_negative(ids, values)
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        parser.exit(1, f"compiled theme check failed: {error}\n")
+    print("Compiled theme, launch backdrop and NativeActivity checks passed; accent mutation rejected.")
+
+
+if __name__ == "__main__":
+    main()

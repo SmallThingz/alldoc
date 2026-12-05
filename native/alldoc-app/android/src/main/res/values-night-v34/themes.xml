@@ -1,0 +1,3 @@
+<resources>
+    <color name="window_accent">@android:color/system_primary_dark</color>
+</resources>

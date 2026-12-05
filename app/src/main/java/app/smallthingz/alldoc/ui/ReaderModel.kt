@@ -3599,7 +3599,7 @@ class ReaderModel internal constructor(application: Application, private val sup
             viewport.zoom != 1f || hideMargins || rejected.document != documentId ||
             rejected.generation != renderGeneration || rejected.owner.get() !== current ||
             rejected.budget != budget ||
-            rejected.images.get() !== pageImages || rejected.recency !== pageImageRecency ||
+            rejected.images.get() !== pageImages || rejected.recency != pageImageRecency ||
             rejected.details != detailRequests || rejected.order != order ||
             rejected.appearance != effectiveSettings) return false
         return rejected.visible == order.filter { it == page || it in visiblePages } &&

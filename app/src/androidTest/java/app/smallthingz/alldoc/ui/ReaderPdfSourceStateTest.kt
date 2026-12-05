@@ -1077,6 +1077,31 @@ class ReaderPdfSourceStateTest {
                         return@use
                     }
 
+                    if (pressure && immutable) {
+                        // Drag the reading probe across the same two drawable rows and back.
+                        // Restoring their order also restores the reason page 3 was rejected.
+                        h.act { reader ->
+                            reader.setZoomAnimation(true)
+                            reader.requestMeasuredPageDemand(4..5, 4, true, reader.documentId)
+                            assertSame(retained.getValue(4).bitmap, reader.bitmap)
+                        }
+                        h.act { reader ->
+                            reader.requestMeasuredPageDemand(4..5, 5, true, reader.documentId)
+                            assertSame(retained.getValue(5).bitmap, reader.bitmap)
+                            assertEquals(1, page3Draws().size)
+                            reader.setZoomAnimation(false)
+                        }
+                        h.await { idle(it) }
+                        h.act { reader ->
+                            assertEquals("Settling after the reversal must reuse the page-3 rejection",
+                                1, page3Draws().size)
+                            assertEquals(listOf(1, 2, 0, 5, 4, 3), draws().map { it.page })
+                            assertSame(retained, reader.pageImages)
+                            assertNull(reader.pageImages[3])
+                            assertTrue(reader.failedPages.isEmpty())
+                        }
+                    }
+
                     // Both ranges project to wanted [5, 4, 3], visible [5, 4] and four slots.
                     for ((step, range) in listOf(4..4, 4..5, 4..4, 4..5).withIndex()) {
                         h.act { it.requestMeasuredPageDemand(range, 5, true, it.documentId) }

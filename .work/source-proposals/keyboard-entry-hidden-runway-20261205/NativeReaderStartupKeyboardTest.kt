@@ -1,8 +1,14 @@
 package app.smallthingz.alldoc.ui
 
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.pdf.PdfDocument
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -19,10 +25,15 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.ReaderTestActivity
+import app.smallthingz.alldoc.pdf.PageSize
 import app.smallthingz.alldoc.state.ViewportState
 import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -47,7 +58,9 @@ class NativeReaderStartupKeyboardTest {
 
     private fun checkKeyboardModeEntry(retainTouchFocus: Boolean) {
         ReaderPersistenceTest().Fixture().use { fixture ->
-            val file = File(fixture.context.root, "keyboard-entry.pdf").also { writeReaderPdf(it, pages = 1) }
+            val file = File(fixture.context.root, "keyboard-entry.pdf").also(::writeKeyboardEntryPdf)
+            assertAuthoredKeyboardEntryPage(file)
+            val fileHash = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).toHexString()
             fixture.launch(width = 0)
             fixture.act { it.open(Uri.fromFile(file)) }
             launchReaderTestActivity().use { scenario ->
@@ -131,6 +144,26 @@ class NativeReaderStartupKeyboardTest {
                         requireNotNull(pages.displayedPagePose(0)).copy(),
                     )
                 }
+                fun assertMountedKeyboardEntryPage(controlsShown: Boolean) {
+                    val row = pageRow()
+                    val density = pages.resources.displayMetrics.densityDpi
+                    val state = "chromeShown=$controlsShown viewport=${pages.width}x${pages.height} densityDpi=$density" +
+                        " row=${row.width}x${row.height} padding=${pages.paddingTop}/${pages.paddingBottom}"
+                    assertEquals(state, controlsShown, requireNotNull(find(route.view, "Home")).isShown)
+                    assertEquals(state, fileHash, fixture.reader.documentHash)
+                    assertEquals(state, 0.1f, requireNotNull(fixture.reader.pageAspects[0]), 0f)
+                    assertEquals(state, pages.width, row.width)
+                    assertEquals(state, (pages.width / 10f).roundToInt(), row.height)
+                    val image = requireNotNull(fixture.reader.pageImages[0]).bitmap
+                    assertSame(state, image, pages.displayedPageBitmap(0))
+                    assertTrue("Published PDF raster ${image.width}x${image.height}: $state",
+                        image.height in (image.width / 10)..((image.width + 9) / 10))
+                    assertKeyboardEntryLandmark("reader bitmap: $state", image.width, image.height, image::getPixel)
+                    val pixels = pagePixels()
+                    assertKeyboardEntryLandmark("mounted page: $state", row.width, row.height) { x, y ->
+                        pixels[y * row.width + x]
+                    }
+                }
                 fun assertDocumentUnchanged() {
                     assertDocumentStateUnchanged()
                     assertEquals("Keyboard controls must retain page size, crop and position in the Normal runway",
@@ -181,11 +214,38 @@ class NativeReaderStartupKeyboardTest {
                         chrome = generateSequence(requireNotNull(find(route.view, "Home"))) { it.parent as? View }
                             .filterIsInstance<NativeDocumentChrome>().single()
                     }
-                    await(scenario, "Reader pages and controls did not become ready") {
+                    var lastShownClearance = "phase=initial-shown/first-sample"
+                    await(scenario, "Reader pages and controls did not become ready", timeoutDetail = { lastShownClearance }) {
                         assertNull(fixture.reader.error)
-                        !fixture.reader.loading && fixture.reader.bitmap != null &&
-                            pages.pageGeometry(0) != null && pages.displayedPageBitmap(0) != null &&
-                            !pages.isLayoutRequested && find(route.view, "Home")?.isShown == true
+                        val actualTop = pages.paddingTop
+                        val actualBottom = pages.paddingBottom
+                        val insets = ViewCompat.getRootWindowInsets(route.view)
+                        if (insets == null) {
+                            lastShownClearance = "phase=initial-shown/insets expectedPadding=unavailable actualPadding=$actualTop/$actualBottom"
+                            return@await false
+                        }
+                        val safe = readerSafeInsets(insets)
+                        val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                        val expectedTop = safe.top + maxOf(pages.context.readerDp(64),
+                            chrome.occupiedHeaderHeight + pages.context.readerDp(8))
+                        val expectedBottom = maxOf(safe.bottom, ime) + maxOf(pages.context.readerDp(72),
+                            chrome.occupiedDockHeight + pages.context.readerDp(8))
+                        val row = pages.layoutManager?.findViewByPosition(0)
+                        val image = fixture.reader.pageImages[0]?.bitmap
+                        val layoutReady = row != null && !fixture.reader.loading && fixture.reader.bitmap != null &&
+                            pages.pageGeometry(0) != null && image != null && pages.displayedPageBitmap(0) === image &&
+                            pages.isLaidOut && !pages.isLayoutRequested && !pages.isComputingLayout &&
+                            !pages.hasPendingAdapterUpdates() && !row.isLayoutRequested &&
+                            !route.view.isLayoutRequested && !chrome.isLayoutRequested && find(route.view, "Home")?.isShown == true
+                        if (!layoutReady || actualTop != expectedTop || actualBottom != expectedBottom) {
+                            val phase = if (layoutReady) "padding" else "layout-bitmap-home"
+                            lastShownClearance = "phase=initial-shown/$phase expectedPadding=$expectedTop/$expectedBottom" +
+                                " actualPadding=$actualTop/$actualBottom"
+                            return@await false
+                        }
+                        readingPlacement()
+                        assertMountedKeyboardEntryPage(controlsShown = true)
+                        true
                     }
                     scenario.onActivity { originalTouchMode = pages.isInTouchMode }
                     instrumentation.setInTouchMode(true)
@@ -216,6 +276,7 @@ class NativeReaderStartupKeyboardTest {
                         beforeFraction = fixture.reader.pageFraction
                         beforePose = fixture.reader.viewport
                         beforePlacement = readingPlacement()
+                        assertMountedKeyboardEntryPage(controlsShown = false)
                     }
                     // Drive the framework touch-mode/focus lifecycle, not Window.callback's later key stage.
                     instrumentation.setInTouchMode(false)
@@ -226,6 +287,7 @@ class NativeReaderStartupKeyboardTest {
                     scenario.onActivity {
                         assertTrue("Revealing controls cannot transfer the platform-selected focus", pages.hasFocus())
                         assertDocumentUnchanged()
+                        assertMountedKeyboardEntryPage(controlsShown = true)
                         pages.isFocusableInTouchMode = true
                         origin.visibility = View.VISIBLE
                         assertTrue(origin.requestFocus())
@@ -468,6 +530,102 @@ class NativeReaderStartupKeyboardTest {
         }
     }
 
+    private fun writeKeyboardEntryPdf(file: File) {
+        val document = PdfDocument()
+        try {
+            val page = document.startPage(PdfDocument.PageInfo.Builder(640, 64, 0).create())
+            try {
+                val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 18f }
+                page.canvas.drawColor(Color.WHITE)
+                page.canvas.drawText("Keyboard entry page 1", 12f, 26f, ink)
+                ink.textSize = 14f
+                page.canvas.drawText(UUID.randomUUID().toString(), 12f, 51f, ink)
+                page.canvas.drawRect(496f, 12f, 560f, 52f, ink)
+                page.canvas.drawRect(560f, 12f, 592f, 28f, ink)
+            } finally { document.finishPage(page) }
+            file.outputStream().use(document::writeTo)
+        } finally { document.close() }
+    }
+
+    private fun assertAuthoredKeyboardEntryPage(file: File) {
+        val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try {
+            PdfRenderer(fd) // The renderer owns the descriptor after successful construction.
+        } catch (failure: Throwable) {
+            fd.close()
+            throw failure
+        }
+        renderer.use { pdf ->
+            assertEquals(1, pdf.pageCount)
+            pdf.openPage(0).use { page ->
+                assertEquals(640, page.width)
+                assertEquals(64, page.height)
+                fun verifyAt(width: Int, height: Int, expectedRow: Int, expectedRaster: Int,
+                    inspect: (Bitmap) -> Unit = {}) {
+                    val aspect = page.height.toFloat() / page.width
+                    val extent = nativePageImageExtent(width.toFloat(), height.toFloat(), aspect, ViewportState(),
+                        horizontal = false, inset = 0f)
+                    assertEquals("Normal row height at ${width}x$height", expectedRow, extent.roundToInt())
+                    val size = PageSize.fit(page.width, page.height, width)
+                    assertEquals(width, size.width)
+                    assertEquals(expectedRaster, size.height)
+                    val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        bitmap.eraseColor(Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        assertKeyboardEntryLandmark("decoded PDF at ${size.width}x${size.height}",
+                            bitmap.width, bitmap.height, bitmap::getPixel)
+                        inspect(bitmap)
+                    } finally { bitmap.recycle() }
+                }
+                verifyAt(640, 1280, expectedRow = 64, expectedRaster = 64) { bitmap ->
+                    val strip = IntArray(160)
+                    for (y in 0 until 64) {
+                        bitmap.getPixels(strip, 0, strip.size, 480, y, strip.size, 1)
+                        for (i in strip.indices) {
+                            val x = 480 + i
+                            val marked = (x in 496 until 560 && y in 12 until 52) ||
+                                (x in 560 until 592 && y in 12 until 28)
+                            val expected = if (marked) Color.BLACK else Color.WHITE
+                            if (strip[i] != expected) fail("Incorrect authored PDF landmark at ($x, $y)")
+                        }
+                    }
+                }
+                verifyAt(1536, 800, expectedRow = 154, expectedRaster = 153)
+            }
+        }
+    }
+
+    private fun assertKeyboardEntryLandmark(label: String, width: Int, height: Int, pixel: (Int, Int) -> Int) {
+        // Sample interiors in authored coordinates. The reader can map ink and paper to its active palette.
+        fun tone(x: Int, y: Int): Int {
+            val color = pixel(x, y)
+            return (299 * Color.red(color) + 587 * Color.green(color) + 114 * Color.blue(color)) / 1000
+        }
+        val paper = tone(616 * width / 640, 36 * height / 64)
+        val ink = tone(528 * width / 640, 36 * height / 64)
+        val contrast = abs(paper - ink)
+        assertTrue("Missing ink/paper contrast in $label", contrast >= 64)
+        fun expect(x: Int, y: Int, reference: Int) {
+            val cx = x * width / 640
+            val cy = y * height / 64
+            assertTrue("Landmark patch clipped at ($x, $y) in $label",
+                cx in 1 until width - 1 && cy in 1 until height - 1)
+            for (py in cy - 1..cy + 1) for (px in cx - 1..cx + 1) {
+                if (abs(tone(px, py) - reference) > contrast / 3)
+                    fail("Wrong landmark patch at ($px, $py) for ($x, $y) in $label")
+            }
+        }
+        expect(504, 18, ink)
+        expect(552, 46, ink)
+        expect(584, 20, ink)
+        expect(488, 36, paper)
+        expect(528, 6, paper)
+        expect(528, 58, paper)
+        expect(576, 36, paper)
+        expect(600, 20, paper)
+    }
+
     private fun action(view: View, label: String): Boolean {
         val node = view.createAccessibilityNodeInfo()
         val id = node.actionList.firstOrNull { it.label?.toString() == label }?.id ?: return false
@@ -495,13 +653,16 @@ class NativeReaderStartupKeyboardTest {
         callback.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_F, 0, meta))
         return result
     }
-    private fun await(scenario: ActivityScenario<ReaderTestActivity>, message: String, condition: () -> Boolean) {
+    private fun await(scenario: ActivityScenario<ReaderTestActivity>, message: String,
+        timeoutDetail: (() -> String)? = null, condition: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (true) {
             var ready = false
             scenario.onActivity { ready = condition() }
             if (ready) return
-            assertTrue(message, SystemClock.uptimeMillis() < deadline)
+            if (SystemClock.uptimeMillis() >= deadline) {
+                fail(timeoutDetail?.let { "$message: ${it()}" } ?: message)
+            }
             SystemClock.sleep(16)
         }
     }

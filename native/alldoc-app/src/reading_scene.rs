@@ -663,6 +663,33 @@ mod tests {
     }
 
     #[test]
+    fn selected_fb2_navigates_visible_table_cells_then_returns_to_prose() {
+        let mut reader = external(include_bytes!("../../documents/fixtures/fb2-visible-source.fb2"));
+        let scope = "Selected document (FB2)\nText preview; not original layout.";
+        let blocks = [
+            ("Heading", "Harbour log"),
+            ("Paragraph", "Read the tide."),
+            ("Paragraph", "Mind the shoals."),
+            ("Paragraph", "The sea remembers."),
+            ("Paragraph", "A sailor"),
+            ("Paragraph", "First light"),
+            ("Paragraph", "Last buoy"),
+            ("Paragraph", "Early April"),
+            ("Table cell", "Mark"),
+            ("Table cell", "Depth"),
+            ("Table cell", "Amber"),
+            ("Table cell", "Nine feet"),
+            ("Paragraph", "Back ashore."),
+        ];
+        assert!(!reader.activate(PREVIOUS));
+        for (i, (kind, body)) in blocks.iter().enumerate() {
+            let position = format!("Harbour log · Block {} of {}: {kind}", i + 1, blocks.len());
+            expect_external(&reader, scope, &position, body);
+            assert_eq!(reader.activate(NEXT), i + 1 < blocks.len());
+        }
+    }
+
+    #[test]
     fn selected_word_cell_is_text_not_a_paragraph_or_a_grid() {
         let mut reader = external(include_bytes!("../../../app/src/androidTest/assets/office/sample.docx"));
         assert!(reader.activate(NEXT));

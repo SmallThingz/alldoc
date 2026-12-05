@@ -1,0 +1,133 @@
+--- Source04/run_direct_sdk.py
++++ D8-parent-overlap/run_direct_sdk.py
+@@ -18,6 +18,7 @@
+ 
+ import sdk_recipes as r
+ import derived_lifecycle as lifecycle
++import d8_overlap_guard as d8g
+ 
+ SLOTS = {'PROCESS': 16384, 'TERMINAL': 16384, 'RESULT': 65536, 'RELEASE': 16384}
+ STAGES = ('PROGRAM_PLAN_APP', 'PROGRAM_APP', 'D8_APP', 'PLAN_APP', 'APP',
+@@ -48,7 +49,8 @@
+ 
+ def source_identity():
+     return dict(driver=r.pin(Path(__file__).resolve()),recipes=r.pin(Path(r.__file__).resolve()),
+-                lifecycle=r.pin(Path(lifecycle.__file__).resolve()))
++                lifecycle=r.pin(Path(lifecycle.__file__).resolve()),
++                d8Overlap=r.pin(Path(d8g.__file__).resolve()))
+ 
+ 
+ def predecessor(binding, stage):
+@@ -296,9 +298,42 @@
+         self.rows = []
+         self.observed = []
+         self.lock_check = lock_check
++        self.d8_overlap = False
+         self.frame_writer = frame if frame_writer is None else frame_writer
+ 
++    def run_guarded_d8(self, argv):
++        stem = 'command-' + str(len(self.rows)+1).zfill(2)
++        stdout = self.phase / (stem + '.stdout'); stderr = self.phase / (stem + '.stderr')
++        def started(pid, actual_argv, started_time, current):
++            self.frame_writer(self.process_frame,dict(status='ACTUAL_DIRECT_TOOL_STARTED',
++                pid=pid,session=pid,parentPid=os.getpid(),operatorPid=os.getppid(),
++                argv=actual_argv,startedMonotonic=started_time,observedChildren=self.observed,
++                parentMemory=dict(current=current,parentASBytes=d8g.PARENT_AS_BYTES)),SLOTS['PROCESS'])
++        def journal(observation):
++            self.rows.append(dict(argv=argv,**observation,stdout=None,stderr=None,
++                                  logFinalization='NOT_COMPLETED'))
++            self.frame_writer(self.process_frame,dict(status='ACTUAL_DIRECT_CHILD_EXIT_OBSERVED',
++                observedChildren=self.observed,driverPid=os.getpid(),operatorPid=os.getppid()),SLOTS['PROCESS'])
++        receipt = None
++        with stdout.open('xb') as out, stderr.open('xb') as err:
++            try:
++                receipt = d8g.guarded_launch(argv,str(self.phase),self.environment,out,err,
++                    self.deadline,self.observed,started,journal,self.lock_check)
++            finally:
++                # Observed is appended only AFTER wait returned. The guard has
++                # already attempted parent limit restoration before this SHM IO.
++                if self.observed:
++                    out.flush(); err.flush(); os.fsync(out.fileno()); os.fsync(err.fileno())
++                    self.rows[-1].update(stdout=r.pin(stdout),stderr=r.pin(stderr),
++                        logFinalization='COMPLETE',parentOverlap=receipt)
++                    r.emit(self.phase/(stem+'.json'),self.rows[-1]); self.lock_check()
++        r.need(receipt is not None and receipt['exitCode'] == 0,
++               'Actual D8 tool failed; original observations/logs retained')
++        return stdout.read_text(errors='replace')
++
+     def run(self, argv):
++        if self.d8_overlap:
++            return self.run_guarded_d8(argv)
+         stem = 'command-' + str(len(self.rows)+1).zfill(2)
+         stdout = self.phase / (stem + '.stdout')
+         stderr = self.phase / (stem + '.stderr')
+@@ -464,7 +499,20 @@
+         r.need({(x['container']['sha256'], x.get('member')) for x in source['sharedAPPOrigins']} <=
+                set(tuple(x) for x in app['runtimeOriginKeys']), 'TEST shared origins absent from APP')
+     argv += [program['file']['path']]
++    programme_file = r.identity(program['file'])
++    app_programme_file = r.identity(app['program']['file']) if role == 'TEST' else None
++    del program, source
++    if role == 'TEST':
++        del actual_app, app
++    commands.d8_overlap = binding.get('d8ParentOverlap') is not None
+     commands.run(argv)
++    _, source = predecessor(binding, 'PROGRAM_'+role)
++    program = source['program']
++    r.need(r.identity(program['file']) == programme_file, 'Programme identity changed across D8')
++    if role == 'TEST':
++        _, app = predecessor(binding, 'PROGRAM_APP')
++        r.need(r.identity(app['program']['file']) == app_programme_file,
++               'APP programme identity changed across TEST D8')
+     r.need(sum(p.stat().st_size for p in dex.glob('*.dex')) <= binding['program']['maxDexBytes'][role],
+            'Actual DEX exceeds candidate bound; retain failed outputs and reprice, no retry')
+     outputs = list(dex.iterdir())
+@@ -753,6 +801,10 @@
+            'Source template/unbound stage is not executable')
+     r.need(not any(k.startswith('_') for k in b), 'Caller-supplied internal tracking state forbidden')
+     expected_predecessors = declared_predecessor_keys(b)
++    overlap = b.get('d8ParentOverlap')
++    if overlap is not None:
++        r.need(args.stage.startswith('D8_'), 'Parent overlap option is D8-only')
++        d8g.require_profile(r.read(overlap),b['cohort'],b['predecessors'],d8g.runtime_identity(r.pin))
+     consumer_path = require_external_consumer_cli(args.stage,args.consumer_closure,b)
+     consumer_pin = r.pin(consumer_path) if consumer_path is not None else None
+     for name, source in b['sourceFiles'].items():
+@@ -798,9 +850,17 @@
+         r.need(all(type(v) is int and v >= 0 for v in vm.values())
+                and all(type(v) is int and v >= 0 for v in bill['simultaneousNewSHMComponents'].values()),
+                'Negative or untyped resource component')
+-        r.need(bill['fullRssBytes'] >= bill['pythonRssBytes'] + sum(vm[k] for k in
+-               ('heapBytes','metaspaceBytes','codeCacheBytes','directBytes','vmStackAndNativeBytes')),
+-               'Full simultaneous Python/JVM RSS components underpriced')
++        jvm_rss = sum(vm[k] for k in
++               ('heapBytes','metaspaceBytes','codeCacheBytes','directBytes','vmStackAndNativeBytes'))
++        if overlap is not None:
++            r.need(bill['pythonRssBytes'] == d8g.PARENT_AS_BYTES
++                   and bill['pythonPrePostRssBytes'] >= 512*1024*1024
++                   and bill['fullRssBytes'] >= max(bill['pythonPrePostRssBytes'],
++                                                  bill['pythonRssBytes']+jvm_rss),
++                   'Full 512 pre/post versus AS-guarded256 overlap envelope required')
++        else:
++            r.need(bill['fullRssBytes'] >= bill['pythonRssBytes'] + jvm_rss,
++                   'Full simultaneous Python/JVM RSS components underpriced')
+         r.need(bill['fullRssBytes'] >= bill['pythonRssBytes'] + bill['nonJvmChildRssBytes'],
+                'Serial aapt/zipalign native child RSS omitted')
+         r.need(bill['RootBytes'] >= sum(SLOTS.values()) + bill['rootClosureAndReserveBytes']
+@@ -832,7 +892,7 @@
+                and policy['signScratchBytes'] >= 32*1024*1024,
+                'Source prospective scratch/metadata/reserve floors cannot silently decrease')
+         r.need(bill['SHMBytes'] >= required_new_shm(b), 'Measured stage bill underprices new outputs')
+-        minimum_python = 768 if args.stage.startswith('INSPECT_') else 256 if args.stage.startswith(('SIGN_','RETIRE_')) else 512
++        minimum_python = 256 if overlap is not None else 768 if args.stage.startswith('INSPECT_') else 256 if args.stage.startswith(('SIGN_','RETIRE_')) else 512
+         r.need(bill['pythonRssBytes'] >= minimum_python*1024*1024,
+                'No unreviewed Python RSS reduction from frozen map/parser envelopes')
+         if args.stage.startswith(('SIGN_','INSPECT_')):
+@@ -886,6 +946,7 @@
+             elif args.stage.startswith('PROGRAM_'):
+                 context = program_stage(b, args.stage.rsplit('_',1)[1], c, phase)
+             elif args.stage.startswith('D8_'):
++                del c  # protected identities already materialized; no later D8 reader needs this validation view
+                 context = d8_stage(b, args.stage.rsplit('_',1)[1], phase, commands)
+             elif args.stage.startswith('PLAN_'):
+                 context = plan_stage(b, args.stage.rsplit('_',1)[1], c)

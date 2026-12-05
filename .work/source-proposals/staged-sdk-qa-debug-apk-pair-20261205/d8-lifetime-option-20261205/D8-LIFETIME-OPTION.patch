@@ -1,0 +1,36 @@
+--- Source04/run_direct_sdk.py
++++ D8-lifetime-option/run_direct_sdk.py
+@@ -464,7 +464,23 @@
+         r.need({(x['container']['sha256'], x.get('member')) for x in source['sharedAPPOrigins']} <=
+                set(tuple(x) for x in app['runtimeOriginKeys']), 'TEST shared origins absent from APP')
+     argv += [program['file']['path']]
++    # Prospective Source-only lifetime option. This does NOT lower any RSS bill.
++    # Retain only identities across wait; exact predecessor checks already ran.
++    programme_file = r.identity(program['file'])
++    app_programme_file = r.identity(app['program']['file']) if role == 'TEST' else None
++    del program, source
++    if role == 'TEST':
++        del actual_app, app
+     commands.run(argv)
++    # Reload only after the child is observed/reaped. Existing predecessor()
++    # revalidates actual closures, source identity and original launch chain.
++    _, source = predecessor(binding, 'PROGRAM_'+role)
++    program = source['program']
++    r.need(r.identity(program['file']) == programme_file, 'Programme identity changed across D8')
++    if role == 'TEST':
++        _, app = predecessor(binding, 'PROGRAM_APP')
++        r.need(r.identity(app['program']['file']) == app_programme_file,
++               'APP programme identity changed across TEST D8')
+     r.need(sum(p.stat().st_size for p in dex.glob('*.dex')) <= binding['program']['maxDexBytes'][role],
+            'Actual DEX exceeds candidate bound; retain failed outputs and reprice, no retry')
+     outputs = list(dex.iterdir())
+@@ -886,6 +902,9 @@
+             elif args.stage.startswith('PROGRAM_'):
+                 context = program_stage(b, args.stage.rsplit('_',1)[1], c, phase)
+             elif args.stage.startswith('D8_'):
++                # All cohort validation/protected identities are already built.
++                # The return/finally paths consume protected/before, not c.
++                del c
+                 context = d8_stage(b, args.stage.rsplit('_',1)[1], phase, commands)
+             elif args.stage.startswith('PLAN_'):
+                 context = plan_stage(b, args.stage.rsplit('_',1)[1], c)

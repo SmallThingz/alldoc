@@ -12,13 +12,19 @@ import android.os.OperationCanceledException
 import android.os.CancellationSignal
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.TextPaint
+import android.text.style.CharacterStyle
+import android.text.style.ForegroundColorSpan
+import android.text.style.MetricAffectingSpan
+import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
+import android.text.style.UnderlineSpan
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.core.Block
 import app.smallthingz.alldoc.core.BlockDirection
 import app.smallthingz.alldoc.core.DirectionRun
-import app.smallthingz.alldoc.core.Document
+import app.smallthingz.alldoc.core.DocumentParser
 import app.smallthingz.alldoc.core.InlineDirection
 import app.smallthingz.alldoc.core.NativeDocuments
 import app.smallthingz.alldoc.core.ParagraphDirection
@@ -40,6 +46,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.DataOutputStream
 import java.security.MessageDigest
+import java.util.Base64
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -412,23 +419,90 @@ class ReflowPictureTextTest {
         } finally { bitmap.recycle() }
     }
 
-    @Test fun pictureInsideFb2HeadingKeepsSplitWordGeometryAndExactCopy() {
-        val heading = "BeforeAfter"
-        val text = "Title\n$heading"
-        val image = ReflowEncodedImage(ReflowImageKind.PNG, 24, 24, ByteArray(0))
-        val document = Document("fb2", sections = listOf(Section("Title", blocks = listOf(Block("heading", heading, level = 1)))),
-            reflowPictures = listOf(ReflowPicture(0, 0, 24, image, offsetInBlock = 6)))
+    @Test fun splitHeadingStylesMeasureAndDrawOnlyTheirAuthoredSlices() {
+        val canonical = SpannableString("A🌱BCD\nBody")
+        val flags = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE or (2 shl Spanned.SPAN_PRIORITY_SHIFT)
+        canonical.setSpan(RelativeSizeSpan(1.5f), 0, 6, flags)
+        canonical.setSpan(StyleSpan(Typeface.BOLD), 0, 6, flags)
+        canonical.setSpan(ForegroundColorSpan(Color.RED), 0, 5, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        canonical.setSpan(UnderlineSpan(), 3, 6, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        val outside = Any()
+        canonical.setSpan(outside, 7, 11, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         val signal = CancellationSignal()
-        TextSession("heading.fb2", "application/x-fictionbook+xml", document, signal) {
-            Bitmap.createBitmap(it.width, it.height, Bitmap.Config.ARGB_8888)
-        }.use { reader ->
+        val directed = requireNotNull(EpubDirectionLayout.build(canonical, listOf(EpubParagraphDirection(0, 6,
+            BlockDirection(ParagraphDirection.RTL, emptyList()))), signal))
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        try {
+            val pictures = listOf(3, 3, 5).map { it to PageBitmapSpan(bitmap) }
+            val projection = requireNotNull(EpubDirectionLayout.withPictures(canonical, directed, pictures, signal))
+            val shown = projection.text as Spanned
+            assertEquals("\u2063A🌱\n\ufffc\n\ufffc\nBC\n\ufffc\nD\nBody", shown.toString())
+            assertBoundaryMap(projection, 0, 0, 1, 2, 3, 3, 3, 3, 3, 3, 4, 5, 5, 5, 5, 6, 7, 8, 9, 10, 11)
+            assertEquals(16, shown.getSpanStart(outside))
+            assertEquals(20, shown.getSpanEnd(outside))
+            for ((index, at) in listOf(5, 7, 12).withIndex()) {
+                assertEquals(at, shown.getSpanStart(pictures[index].second))
+                assertEquals(at + 1, shown.getSpanEnd(pictures[index].second))
+            }
+            fun paint() = TextPaint().apply { textSize = 20f; typeface = Typeface.DEFAULT; color = Color.BLACK }
+            for (at in shown.indices) {
+                val heading = at in 1..3 || at in 9..10 || at == 14
+                val red = at in 1..3 || at in 9..10
+                val underline = at in 9..10 || at == 14
+                val measure = paint()
+                val draw = paint()
+                val styles = shown.getSpans(at, at + 1, CharacterStyle::class.java).filterNot { it is PageBitmapSpan }
+                val expectedStyles = (if (heading) 2 else 0) + (if (red) 1 else 0) + (if (underline) 1 else 0)
+                assertEquals("styles at $at", expectedStyles, styles.size)
+                for (style in styles) {
+                    assertEquals(canonical.getSpanFlags(style.underlying), shown.getSpanFlags(style))
+                    if (style is MetricAffectingSpan) style.updateMeasureState(measure)
+                    style.updateDrawState(draw)
+                }
+                for (state in listOf(measure, draw)) {
+                    assertEquals("size at $at", if (heading) 30f else 20f, state.textSize, 0f)
+                    assertEquals("bold at $at", heading, state.typeface?.isBold == true || state.isFakeBoldText)
+                }
+                assertEquals("underline at $at", underline, draw.isUnderlineText)
+                assertEquals("ink at $at", if (red) Color.RED else Color.BLACK, draw.color)
+            }
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun pictureInsideFb2HeadingKeepsSplitWordGeometryAndExactCopy() {
+        val text = "Title\n🌱BeforeAfter\nBefore After"
+        val pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        val png = try {
+            pixel.eraseColor(Color.MAGENTA)
+            ByteArrayOutputStream().use { out ->
+                assertTrue(pixel.compress(Bitmap.CompressFormat.PNG, 100, out))
+                Base64.getEncoder().encodeToString(out.toByteArray())
+            }
+        } finally { pixel.recycle() }
+        val picture = "<image l:href='#paint'/>"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("inline-heading", ".fb2", context.cacheDir)
+        val document = try {
+            file.writeText("<FictionBook xmlns:l='http://www.w3.org/1999/xlink'><body><title><p>Title</p></title>" +
+                "<section><title><p>🌱Before${picture.repeat(2)}After</p></title><p>Before After</p></section></body>" +
+                "<binary id='paint' content-type='image/png'>$png</binary></FictionBook>")
+            DocumentParser.parse(file)
+        } finally { file.delete() }
+        assertEquals(listOf(1 to 8, 1 to 8), document.reflowPictures.map { it.beforeBlock to it.offsetInBlock })
+        assertEquals("heading", document.sections.single().blocks[1].kind)
+        val signal = CancellationSignal()
+        TextSession("heading.fb2", "application/x-fictionbook+xml", document, signal).use { reader ->
             assertEquals(1, reader.pageCount(signal))
             val page = reader.pageText(0, signal)
             assertEquals(text, page.text)
             assertEquals(text, requireNotNull(nativePageAllSelection(0, page)).text)
-            val before = page.boxes.single { it.start == 6 && it.end == 12 }
-            val after = page.boxes.single { it.start == 12 && it.end == 17 }
+            val before = page.boxes.single { it.start == 8 && it.end == 14 }
+            val after = page.boxes.single { it.start == 14 && it.end == 19 }
             assertTrue(before.bottom < after.top)
+            val plainBefore = page.boxes.single { it.start == 20 && it.end == 26 }
+            val plainAfter = page.boxes.single { it.start == 27 && it.end == 32 }
+            assertTrue(before.right - before.left > 1.3f * (plainBefore.right - plainBefore.left))
+            assertTrue(after.right - after.left > 1.3f * (plainAfter.right - plainAfter.left))
             for ((word, box) in listOf("Before" to before, "After" to after)) {
                 val selected = requireNotNull(nativePageWordSelection(0, page,
                     PointF((box.left + box.right) / 2f, (box.top + box.bottom) / 2f)))
@@ -436,6 +510,14 @@ class ReflowPictureTextTest {
                 assertEquals(box.start, selected.startOffset)
                 assertEquals(box.end, selected.endOffset)
             }
+            fun insideGlyph(offset: Int, fraction: Float): PointF {
+                val glyph = page.glyphs.single { it.start == offset }
+                return PointF(glyph.left + fraction * (glyph.right - glyph.left), (glyph.top + glyph.bottom) / 2f)
+            }
+            val across = requireNotNull(nativePageRangeSelection(0, page, insideGlyph(13, 0.2f), insideGlyph(14, 0.8f)))
+            assertEquals("eA", across.text)
+            assertEquals(13, across.startOffset)
+            assertEquals(15, across.endOffset)
         }
     }
 

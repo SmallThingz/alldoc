@@ -7,6 +7,8 @@ import android.text.Spanned
 import android.text.SpannedString
 import android.text.TextDirectionHeuristic
 import android.text.TextDirectionHeuristics
+import android.text.style.CharacterStyle
+import android.text.style.ReplacementSpan
 import app.smallthingz.alldoc.core.BlockDirection
 import app.smallthingz.alldoc.core.InlineDirection
 import app.smallthingz.alldoc.core.ParagraphDirection
@@ -199,6 +201,41 @@ internal class EpubDirectionLayout private constructor(
                 if (anchor < canonical.length && canonical[anchor] != '\n') insert('\n', anchor)
             }
             copy(original.length)
+            if (original is Spanned) {
+                var sliceEnd = original.length
+                var displayEnd = styled.length
+                for (index in pictures.indices.reversed()) {
+                    signal.throwIfCanceled()
+                    val anchor = pictures[index].first
+                    if (index < pictures.lastIndex && anchor == pictures[index + 1].first) continue
+                    val cut = directed?.displayEnd(anchor) ?: anchor
+                    val afterPictures = displayEnd - (sliceEnd - cut)
+                    val beforePictures = boundary(offsets, styled.length + 1, anchor, after = false)
+                    // append clips a span on its first slice and skips its identity on later slices.
+                    // Set the final ranges after insertion so even inclusive ends stop at the gap.
+                    for (style in original.getSpans(cut, cut, CharacterStyle::class.java)) {
+                        signal.throwIfCanceled()
+                        val from = original.getSpanStart(style)
+                        val to = original.getSpanEnd(style)
+                        val flags = original.getSpanFlags(style)
+                        if (from == to || style is ReplacementSpan ||
+                            (flags and Spanned.SPAN_PARAGRAPH) == Spanned.SPAN_PARAGRAPH) continue
+                        if (from < cut && styled.getSpanEnd(style) > beforePictures) {
+                            styled.setSpan(style, styled.getSpanStart(style), beforePictures, flags)
+                        }
+                        val length = minOf(to, sliceEnd) - cut
+                        if (length <= 0) continue
+                        if (from < cut) {
+                            styled.setSpan(CharacterStyle.wrap(style), afterPictures, afterPictures + length, flags)
+                        } else if (styled.getSpanStart(style) != afterPictures ||
+                            styled.getSpanEnd(style) != afterPictures + length) {
+                            styled.setSpan(style, afterPictures, afterPictures + length, flags)
+                        }
+                    }
+                    sliceEnd = cut
+                    displayEnd = beforePictures
+                }
+            }
             return EpubDirectionLayout(SpannedString(styled), canonical, offsets)
         }
 

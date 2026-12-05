@@ -373,10 +373,10 @@ impl Reader {
         let picker_sections = |kind: &str| !doc.sections.is_empty() && doc.sections.iter()
             .all(|section| section.kind == kind && section.source_ordinal().is_some());
         let scope = match family {
-            Some(ExternalTextKind::Sheet) if doc.format == "XLSX" => "XLSX · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.".to_owned(),
+            Some(ExternalTextKind::Sheet) if doc.format == "XLSX" => "XLSX · Picker omits sheets marked hidden\nCell text; formulas are not recalculated.".to_owned(),
             Some(ExternalTextKind::Slides) if doc.format == "PPTX" => "PPTX · Picker omits slides marked hidden\nText alternative; not original slide layout.".to_owned(),
             Some(ExternalTextKind::Sheet) if matches!(doc.format.as_str(), "ODS" | "FODS") && picker_sections("sheet") =>
-                format!("{} · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.", doc.format),
+                format!("{} · Picker omits sheets marked hidden\nCell text; formulas are not recalculated.", doc.format),
             Some(ExternalTextKind::Slides) if matches!(doc.format.as_str(), "ODP" | "FODP") && picker_sections("slide") =>
                 format!("{} · Picker omits slides marked hidden\nText alternative; not original slide layout.", doc.format),
             Some(ExternalTextKind::Sheet) if doc.format == "XLS" => {
@@ -385,7 +385,7 @@ impl Reader {
             }
             Some(ExternalTextKind::Slides) if doc.format == "PPT" && picker_sections("slide") =>
                 "PPT · Picker omits slides marked hidden\nHidden slides without visibility flags may appear; text only.".to_owned(),
-            Some(ExternalTextKind::Sheet) => format!("{} · May include hidden sheets\nCell text alternative; no grid or recalculation.", doc.format),
+            Some(ExternalTextKind::Sheet) => format!("{} · May include hidden sheets\nCell text; formulas are not recalculated.", doc.format),
             Some(ExternalTextKind::Slides) => format!("{} · May include hidden slides\nText alternative; not original slide layout.", doc.format),
             Some(ExternalTextKind::DrawingPages) =>
                 format!("{} · Drawing page text\nText alternative; not original page layout.", doc.format),
@@ -1225,7 +1225,7 @@ mod sheet_slide_scene_tests {
     const XLSX: &[u8] = include_bytes!("../../../app/src/androidTest/assets/office/sample.xlsx");
     const PPTX: &[u8] = include_bytes!("../../../app/src/androidTest/assets/office/sample.pptx");
     const PPTX_SCOPE: &str = "PPTX · Picker omits slides marked hidden\nText alternative; not original slide layout.";
-    const PICKER_ODS_SCOPE: &str = "ODS · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.";
+    const PICKER_ODS_SCOPE: &str = "ODS · Picker omits sheets marked hidden\nCell text; formulas are not recalculated.";
 
     fn parsed_flat_odf(bytes: &[u8]) -> Reader {
         Reader::from_external(document::load(bytes, "", &mut || false).unwrap())
@@ -1288,7 +1288,7 @@ mod sheet_slide_scene_tests {
     fn packaged_odf_scope_requires_picker_visibility_receipts() {
         let files: &[(&[u8], &str, &str, &str)] = &[
             (include_bytes!("../../../app/src/main/assets/examples/office/office-guide.ods"),
-             "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.",
+             "ODS · May include hidden sheets\nCell text; formulas are not recalculated.",
              PICKER_ODS_SCOPE, "AllDoc reading plan"),
             (include_bytes!("../../../app/src/main/assets/examples/office/office-guide.odp"),
              "ODP · May include hidden slides\nText alternative; not original slide layout.",
@@ -1303,10 +1303,32 @@ mod sheet_slide_scene_tests {
     }
 
     #[test]
+    fn stored_worksheet_scope_is_truthful_with_or_without_the_grid_action() {
+        let pick = |bytes: &[u8]| Reader::from_picked(document::read_external(bytes, &mut || false).unwrap());
+        let packaged: &[(&[u8], &str)] = &[
+            (include_bytes!("../../../app/src/main/assets/examples/office/office-guide.xlsx"),
+             "XLSX · Picker omits sheets marked hidden\nCell text; formulas are not recalculated."),
+            (include_bytes!("../../../app/src/main/assets/examples/office/office-guide.ods"), PICKER_ODS_SCOPE),
+        ];
+        for &(bytes, scope) in packaged {
+            pick(bytes).with_node(360, 640, None, HOME, ReaderPalette::Inherit, |root| {
+                let Content::Frame { children: [toggle, preview] } = root.content else { panic!("missing worksheet text controls") };
+                assert!(matches!(toggle.content, Content::Button { label: "Worksheet grid", enabled: true, .. }));
+                let Content::Frame { children: [_, heading, ..] } = preview.content else { panic!("missing worksheet text scope") };
+                assert!(matches!(heading.content, Content::Text { text } if text == scope));
+            });
+        }
+        let flat = pick(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.fods"));
+        // The ordinary text frame starts with Back, not a grid toggle or a nested preview.
+        frame(&flat, "FODS · Picker omits sheets marked hidden\nCell text; formulas are not recalculated.",
+            360, 640, true);
+    }
+
+    #[test]
     fn picked_flat_sheets_and_slides_use_visibility_receipts() {
         let sheet = selected_package(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.fods"));
         let slides = selected_package(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.fodp"));
-        assert_eq!(frame(&sheet, "FODS · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.",
+        assert_eq!(frame(&sheet, "FODS · Picker omits sheets marked hidden\nCell text; formulas are not recalculated.",
             360, 640, true).1, "AllDoc reading plan");
         assert_eq!(frame(&slides, "FODP · Picker omits slides marked hidden\nText alternative; not original slide layout.",
             360, 640, true).1, "AllDoc field guide");
@@ -1378,7 +1400,7 @@ mod sheet_slide_scene_tests {
     #[test]
     fn costs_sheet_shows_stored_values_at_their_authored_addresses() {
         let s = "Sheet 1: Costs";
-        round_trip(selected_package(XLSX), "XLSX · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.", &[
+        round_trip(selected_package(XLSX), "XLSX · Picker omits sheets marked hidden\nCell text; formulas are not recalculated.", &[
             (s, "Cell A1", "Item"), (s, "Cell B1", "Amount"),
             (s, "Cell A2", "Reader"), (s, "Cell B2", "42"),
             (s, "Cell A3", "Renderer"), (s, "Cell B3", "7"),
@@ -1455,7 +1477,7 @@ mod sheet_slide_scene_tests {
             <table:table table:name="Blank"/>
             <table:table table:name="Alpha"><table:table-row><table:table-cell><text:p>first</text:p></table:table-cell>
             </table:table-row></table:table></office:spreadsheet></office:body></office:document>"#;
-        let scope = "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.";
+        let scope = "ODS · May include hidden sheets\nCell text; formulas are not recalculated.";
         let mut r = parsed_flat_odf(ods);
         assert!(r.activate(NEXT_SHEET));
         assert_eq!(frame(&r, scope, 360, 640, false).1, "No decoded cell text on this sheet.");
@@ -1479,7 +1501,7 @@ mod sheet_slide_scene_tests {
             <t:table-row><t:table-cell t:number-columns-repeated="16383"/>
             <t:table-cell o:value-type="string" o:string-value=" =A1+1 "/></t:table-row></t:table>
             <t:table t:name="Other"/></o:spreadsheet></o:body></o:document>"#;
-        round_trip(parsed_flat_odf(ods), "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.", &[
+        round_trip(parsed_flat_odf(ods), "ODS · May include hidden sheets\nCell text; formulas are not recalculated.", &[
             ("Sheet 1: Last�sheet�", "Cell XFD1048576", " =A1+1 "),
             ("Sheet 2: Other", "Sheet", "No decoded cell text on this sheet."),
         ]);

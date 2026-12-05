@@ -1,9 +1,8 @@
 //! Read the bundled RTF as decoded text. These are paragraph steps, not RTF pages.
 use crate::document::{self, Document};
-use native_ui::{
-    IRect,
-    dsl::{ActionId, Node},
-    ui,
+use native_ui::dsl::{ActionId, Node};
+use smallthingz_native_ui::alldoc::{
+    ReaderAction, ReaderActions, ReaderLayout, ReaderPaging, ReaderPalette, ReaderText,
 };
 
 const OFFICE_GUIDE: &[u8] =
@@ -56,11 +55,10 @@ impl Reader {
         height_px: i32,
         density: f32,
         back: ActionId,
+        palette: ReaderPalette<'_>,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
-        let width = width_px.max(0);
-        let height = height_px.max(0);
-        let layout = Layout::new(width, height, density);
+        let layout = ReaderLayout::new(width_px, height_px, density);
         let position;
         let (status, text) = match &self.content {
             Err(message) => (FAILED, *message),
@@ -79,60 +77,19 @@ impl Reader {
             },
         };
 
-        // Stock TextViews receive the complete decoded string and wrap it. The
-        // Android Views backend at a828 does not accept ParagraphDeclaration
-        // or ButtonLabelLayout::Wrap. Keep the actual text unmodified.
-        let children = [
-            ui!(button(layout.back, None, "Back to Home", back, true)),
-            ui!(text(layout.scope, None, SCOPE)),
-            ui!(text(layout.status, None, status)),
-            ui!(text(layout.text, None, text)),
-            ui!(button(layout.previous, None, "Previous paragraph", PREVIOUS, self.at > 0)),
-            ui!(button(layout.next, None, "Next paragraph", NEXT, self.at + 1 < self.count)),
-        ];
-        let visible = if self.count > 1 { &children[..] } else { &children[..4] };
-        submit(&ui!(frame(IRect::new(0, 0, width, height), None, visible)))
-    }
-}
-
-struct Layout {
-    back: IRect,
-    scope: IRect,
-    status: IRect,
-    text: IRect,
-    previous: IRect,
-    next: IRect,
-}
-
-impl Layout {
-    fn new(width: i32, height: i32, density: f32) -> Self {
-        let density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
-        let dp = |value: f32| ((value * density).round() as i32).max(1);
-        let gutter = dp(16.0).min(width / 12);
-        let content = (width - 2 * gutter).min(dp(640.0));
-        let left = (width - content) / 2;
-        let right = left + content;
-        let top = dp(12.0).min(height / 24);
-        let button = dp(56.0).min(height / 4);
-        let footer = height - top - button;
-        let scope = dp(54.0).min(height / 6);
-        let status = dp(40.0).min(height / 8);
-        let back_end = top + button;
-        let scope_end = back_end + scope;
-        let status_end = scope_end + status;
-        let body_start = (status_end + dp(8.0).min(height / 24)).min(footer);
-        let body_end = (footer - dp(8.0).min(height / 24)).max(body_start);
-        let gap = dp(8.0).min(content / 8);
-        let split = left + (content - gap) / 2;
-
-        Self {
-            back: IRect::new(left, top, left + dp(176.0).min(content), back_end),
-            scope: IRect::new(left, back_end, right, scope_end),
-            status: IRect::new(left, scope_end, right, status_end),
-            text: IRect::new(left, body_start, right, body_end),
-            previous: IRect::new(left, footer, split, height - top),
-            next: IRect::new(split + gap, footer, right, height - top),
-        }
+        let paging = (self.count > 1).then_some(ReaderPaging {
+            previous: ReaderAction { label: "Previous paragraph", action: PREVIOUS.0, enabled: self.at > 0 },
+            next: ReaderAction { label: "Next paragraph", action: NEXT.0, enabled: self.at + 1 < self.count },
+        });
+        layout.with_node(
+            ReaderText { scope: SCOPE, status, body: text },
+            ReaderActions {
+                back: ReaderAction { label: "Back to Home", action: back.0, enabled: true },
+                paging,
+            },
+            palette,
+            submit,
+        )
     }
 }
 
@@ -152,7 +109,7 @@ mod tests {
 
     fn scene_at(reader: &Reader, index: usize) {
         let expected_position = format!("Document · Paragraph {} of {}", index + 1, AUTHORED.len());
-        reader.with_node(360, 640, 1.0, BACK, |node| {
+        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert!(matches!(children[0].content,
                 Content::Button { label: "Back to Home", action: BACK, enabled: true, .. }));
@@ -194,7 +151,7 @@ mod tests {
         let mut reader = Reader::decode(&bytes[..bytes.len() - 1]);
         assert!(!reader.activate(NEXT));
         assert!(!reader.activate(PREVIOUS));
-        reader.with_node(360, 640, 1.0, BACK, |node| {
+        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert_eq!(children.len(), 4);
             assert!(matches!(children[0].content,
@@ -213,7 +170,7 @@ mod tests {
         let mut reader = Reader::decode(&header_only);
         assert!(!reader.activate(NEXT));
         assert!(!reader.activate(PREVIOUS));
-        reader.with_node(360, 640, 1.0, BACK, |node| {
+        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert_eq!(children.len(), 4);
             assert!(matches!(children[3].content, Content::Text { text: EMPTY }));

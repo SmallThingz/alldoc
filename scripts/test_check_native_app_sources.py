@@ -81,6 +81,50 @@ class SourcePolicy(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "components production"):
                     g["source"](self.root, "HEAD", PIN, COMP)
 
+    def test_shared_reader_source_contract(self):
+        reader_pin = "dd565e1e4b927cf0ec7577df4e72607683995698"
+        candidate = MANIFEST.replace(COMP, reader_pin).replace('"window-palette"', '"window-palette","alldoc-reader"')
+        consumer = """use parts::alldoc::{ReaderText, ReaderActions, ReaderLayout};
+impl Reader {
+    fn with_node(&self, submit: impl FnOnce(&Node)) -> Node {
+        let layout = ReaderLayout::new(w, h, density);
+        layout.with_node(ReaderText { scope, status, body }, ReaderActions { back, paging }, palette, submit)
+    }
+}
+"""
+        dispatch = "fn view() { match route { Route::OfficeGuide(r) => { r.with_node(w,h,scale,back,palette,submit) } } }"
+        root = "mod reading_scene;\n" + ENTRY + dispatch
+        self.put("src/lib.rs", root)
+        self.put("src/reading_scene.rs", consumer)
+        self.put("Cargo.toml", candidate.replace(reader_pin, COMP))
+        with self.assertRaisesRegex(ValueError, "reader-capable"):
+            self.check()
+
+        self.put("Cargo.toml", candidate)
+        self.assertEqual(self.check(), "candidate")
+        for altered in ("", "#[cfg(test)] mod tests {" + consumer + "}",
+                        consumer.replace("parts::alldoc", "fixtures::alldoc"),
+                        consumer.replace("layout.with_node", "unrelated.with_node"),
+                        consumer.replace("fn with_node", "fn unused"),
+                        consumer.replace("impl Reader {", "impl Unused {"),
+                        consumer.replace("layout.with_node", "let layout = Fake::new(); layout.with_node"),
+                        consumer.replace("palette, submit)", "palette, |_| () )"),
+                        consumer.replace("ReaderLayout::new", "Fake::new")):
+            self.put("src/reading_scene.rs", altered)
+            with self.subTest(altered=altered), self.assertRaisesRegex(ValueError, "lib-rooted reading_scene"):
+                self.check()
+        self.put("src/reading_scene.rs", consumer)
+        self.put("src/lib.rs", ENTRY + dispatch)
+        with self.assertRaisesRegex(ValueError, "lib-rooted reading_scene"):
+            self.check()
+        self.put("src/lib.rs", root.replace("r.with_node(", "unused.with_node("))
+        with self.assertRaisesRegex(ValueError, "OfficeGuide"):
+            self.check()
+        self.put("src/lib.rs", root)
+        self.put("Cargo.toml", candidate.replace(',"alldoc-reader"', ''))
+        with self.assertRaisesRegex(ValueError, "without alldoc-reader"):
+            self.check()
+
     def test_declarations(self):
         for old, new in [
             ("[dependencies]", "[dev-dependencies]"),

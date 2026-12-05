@@ -14,7 +14,9 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 APP = Path("native/alldoc-app")
-APPROVED_COMPONENTS = {"79845aa500d2e0a210350aa23eb3fdef0a3d62d3",
+# Only published revisions reviewed for the app/alldoc reader API belong here.
+READER_COMPONENTS = {"dd565e1e4b927cf0ec7577df4e72607683995698"}
+APPROVED_COMPONENTS = READER_COMPONENTS | {"79845aa500d2e0a210350aa23eb3fdef0a3d62d3",
                        "93fd412dfa1133f3abae1a14ac665e583b940999",
                        "55e3bf3ae0964b550bdaeb52cd78b57d39285359"}
 CORE_URL = "https://github.com/SmallThingz/native-ui.git"
@@ -84,6 +86,8 @@ def pins(root, app, m, tree, expected_core=None, expected_components=None):
                  "wrong components production origin/revision")
             print(f"Components pin: {dep['rev']}")
             features = set(dep.get("features", []))
+            need("alldoc-reader" not in features or dep["rev"] in READER_COMPONENTS,
+                 "alldoc-reader requires a reviewed reader-capable Components pin")
         else:
             core = dep
     patches = m.get("patch", {})
@@ -272,6 +276,41 @@ def check_renderer(root):
             need(not re.search(r"\b(?:Command|cc|bindgen|jni)\b", read(build)), f"review native build glue: {build}")
 
 
+def bodies(code, signature):
+    for match in re.finditer(signature, code):
+        ts = code[match.end() - 1:].split()
+        yield " ".join(ts[1:group_end(ts, 0) - 1])
+
+
+def shared_reader(modules, entry, scene, comp, enabled):
+    """Recognize the reviewed consumer and dispatch, not runtime execution."""
+    layout = rf"{comp} :: alldoc :: ReaderLayout"
+    imported = rf"\buse {comp} :: alldoc :: (?:ReaderLayout|\{{ (?:\w+ , )*ReaderLayout (?:, \w+ )*(?:, )?\}}) ;"
+    mentions = any(re.search(imported, code) or re.search(rf"\b{layout}\b", code)
+                   for code in modules.values())
+    if not enabled:
+        need(not mentions, "shared ReaderLayout used without alldoc-reader")
+        return False
+    code = modules.get(scene, "")
+    ctor = rf"(?:ReaderLayout|{layout})" if re.search(imported, code) else layout
+    wired = re.search(r"\bRoute :: OfficeGuide \( (\w+) \) = > \{ \1 \. with_node \( [^;{}()]* submit \) \}",
+                      modules[entry])
+    need(wired, "alldoc-reader needs the shell's OfficeGuide reader dispatch")
+    for impl in bodies(code, r"\bimpl Reader \{"):
+        for body in bodies(impl, r"\bfn with_node\b[^;{}]*\bsubmit : impl FnOnce\b[^;{}]*\{"):
+            bind = re.match(rf"let (\w+) = {ctor} :: new \(", body)
+            if not bind:
+                continue
+            name = bind[1]
+            # Require the reviewed tail expression: the constructed layout sends
+            # the node to the caller's submit, not a discarded preview closure.
+            if (not re.search(rf"\blet (?:mut )?{name}\b", body[bind.end():])
+                    and re.search(rf"\b{name} \. with_node \( ReaderText \{{ [^{{}}]* \}} , ReaderActions \{{ "
+                                  r"[^;()]* \} , palette , submit (?:, )?\)$", body)):
+                return True
+    raise PolicyError("alldoc-reader needs a lib-rooted reading_scene.rs ReaderLayout constructor and returned with_node call")
+
+
 def source(root, tree, expected_core=None, expected_components=None):
     app = root / APP
     m = tomllib.loads(read(app / "Cargo.toml"))
@@ -303,10 +342,14 @@ def source(root, tree, expected_core=None, expected_components=None):
                 or (re.search(rf"\buse {comp} :: (?:\{{ [^;}}]*\b)?window_palette\b", code)
                     and "window_palette :: resolve (" in code)
                 or re.search(rf"\b{comp} :: window_palette :: resolve \(", code))
-    evidence = [p.relative_to(root) for p, code in modules.items() if component(code)]
+    dep = next(v for k, v in package_edges(m) if v.get("package", k) == "smallthingz-native-ui")
+    scene = app / "src/reading_scene.rs"
+    reader = shared_reader(modules, entry, scene, comp, "alldoc-reader" in dep.get("features", []))
+    evidence = [p.relative_to(root) for p, code in modules.items() if component(code) or (reader and p == scene)]
+    if reader:
+        print("Shared reader: ReaderLayout source call in reading_scene.rs (mount not verified).")
     need(evidence, "no reviewed production Components call site in the library module tree")
     if any("window_palette :: resolve (" in code for code in modules.values()):
-        dep = next(v for k, v in package_edges(m) if v.get("package", k) == "smallthingz-native-ui")
         need("window-palette" in dep.get("features", []), "window_palette use without window-palette feature")
     if any(v.get("package", k) == "alldoc_render" for k, v in package_edges(m)):
         check_renderer(root)

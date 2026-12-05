@@ -25,16 +25,16 @@ const FAILED: &str = "Could not read this bundled example.";
 
 #[derive(Clone, Copy)]
 enum Label {
-    Paragraph, Heading, TableCell, SheetCell { row: u32, column: u16 },
+    Paragraph(u32), Heading(u32), TableCell(u32), SheetCell { row: u32, column: u16 },
     UnlocatedCell, Sheet, Slide, Page,
 }
 
 impl fmt::Display for Label {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::Paragraph => f.write_str("Paragraph"),
-            Self::Heading => f.write_str("Heading"),
-            Self::TableCell => f.write_str("Table cell"),
+            Self::Paragraph(_) => f.write_str("Paragraph"),
+            Self::Heading(_) => f.write_str("Heading"),
+            Self::TableCell(_) => f.write_str("Table cell"),
             Self::UnlocatedCell => f.write_str("Cell (address unavailable)"),
             Self::Sheet => f.write_str("Sheet"),
             Self::Slide => f.write_str("Slide"),
@@ -66,7 +66,16 @@ struct TextBlock {
 #[derive(Default)]
 struct BlockText {
     value: Box<str>,
-    window_starts: OnceCell<Box<[usize]>>,
+    index: TextIndex,
+}
+
+enum TextIndex {
+    Windows(OnceCell<Box<[usize]>>),
+    Paragraphs(Box<[u16]>), // interior starts, immediately after each inserted LF
+}
+
+impl Default for TextIndex {
+    fn default() -> Self { Self::Windows(OnceCell::new()) }
 }
 
 impl Deref for BlockText {
@@ -75,12 +84,34 @@ impl Deref for BlockText {
 }
 
 impl BlockText {
-    fn new(value: String) -> Self { Self { value: value.into_boxed_str(), window_starts: OnceCell::new() } }
+    fn new(value: String) -> Self { Self { value: value.into_boxed_str(), index: TextIndex::default() } }
+
+    fn paragraphs(&self) -> &[u16] {
+        match &self.index {
+            TextIndex::Paragraphs(starts) => starts,
+            TextIndex::Windows(_) => &[],
+        }
+    }
+
+    // Both the display and the navigation cursor use authored bytes. A cut
+    // between paragraphs skips the inserted LF in either direction.
+    fn separator(&self, at: usize) -> bool {
+        u16::try_from(at + 1).is_ok_and(|next| self.paragraphs().binary_search(&next).is_ok())
+    }
+
+    #[cfg(test)]
+    fn indexed_windows(&self) -> Option<&[usize]> {
+        match &self.index {
+            TextIndex::Windows(index) => index.get().map(Box::as_ref),
+            TextIndex::Paragraphs(_) => None,
+        }
+    }
 
     fn window(&self, anchor: usize) -> Range<usize> {
         debug_assert!(anchor < self.len());
         if self.len() <= PageSize::WINDOW { return 0..self.len(); }
-        let starts = self.window_starts.get_or_init(|| {
+        let TextIndex::Windows(index) = &self.index else { unreachable!("passages fit one window") };
+        let starts = index.get_or_init(|| {
             // Keep only interior window starts. A single forward iterator
             // carries segmentation context across the tentative byte cuts.
             let mut starts = Vec::new();
@@ -104,6 +135,7 @@ struct TextPreview {
     // One entry per retained sheet, including its textless placeholder.
     sheet_starts: Vec<usize>,
     blocks: Vec<TextBlock>,
+    source_blocks: usize,
     partial: bool,
     family: ExternalTextKind,
 }
@@ -131,9 +163,22 @@ impl TextPreview {
             sections: Vec::with_capacity(doc.sections.len()),
             sheet_starts: Vec::with_capacity(if family == Sheet { doc.sections.len() } else { 0 }),
             blocks: Vec::new(),
+            source_blocks: 0,
             partial: doc.truncated,
             family,
         };
+        // A partial decoder result can omit intervening material without a
+        // placement. Keep its individual block boundaries in that case.
+        let group_prose = family == Prose && !doc.truncated;
+        let epub = doc.format == "EPUB";
+        let pictures: Vec<_> = doc.reflow_pictures()
+            .map(|picture| (picture.section, picture.before_block)).collect();
+        let plain = |block: &alldoc_documents::Block| {
+            block.kind == "paragraph" && block.row < 0 && block.column < 0 && block.level == 0
+                && block.styles.is_empty()
+                && block.direction.is_none() && block.text_rgb().is_none() && !block.breaks_before_page()
+        };
+        let readable = |text: &str| if epub { !text.is_empty() } else { !text.trim().is_empty() };
         // File order is meaningful. Never sort sheet names/cell addresses or
         // infer visual order from slide text. Do not expand a sparse grid.
         for (ordinal, section) in doc.sections.into_iter().enumerate() {
@@ -151,8 +196,14 @@ impl TextPreview {
             if family == Sheet {
                 preview.sheet_starts.push(first);
             }
-            for block in section.blocks {
-                if family == Prose && block.text.trim().is_empty() { continue; }
+            let preceding = preview.source_blocks;
+            preview.source_blocks += section.blocks.len();
+            let mut blocks = section.blocks.into_iter().enumerate().peekable();
+            while let Some((source, block)) = blocks.next() {
+                if family == Prose && !readable(&block.text) { continue; }
+                // The decoder retains at most 4096 blocks. Keep the ordinal
+                // in the label union alongside the cell-coordinate variants.
+                let number = (preceding + source + 1) as u32;
                 let kind = match (family, block.kind) {
                     (Sheet, "cell") => {
                         if (0..1_048_576).contains(&block.row) && (0..16_384).contains(&block.column) {
@@ -162,12 +213,29 @@ impl TextPreview {
                             Label::UnlocatedCell
                         }
                     }
-                    (Prose | Slides | DrawingPages, "paragraph") => Label::Paragraph,
-                    (Prose | Slides | DrawingPages, "heading") => Label::Heading,
-                    (Prose, "cell") => Label::TableCell,
+                    (Prose | Slides | DrawingPages, "paragraph") => Label::Paragraph(number),
+                    (Prose | Slides | DrawingPages, "heading") => Label::Heading(number),
+                    (Prose, "cell") => Label::TableCell(number),
                     _ => { preview.partial = true; continue; }
                 };
-                preview.blocks.push(TextBlock { section: index, kind, text: BlockText::new(block.text) });
+                let join = group_prose && section.kind == "document" && plain(&block);
+                let mut value = block.text;
+                let mut starts = Vec::new();
+                if join {
+                    while let Some((at, next)) = blocks.peek() {
+                        // A final authored CR would combine with an inserted LF
+                        // in the stock field. Present the two paragraphs apart.
+                        if value.len() + 1 + next.text.len() > PageSize::WINDOW
+                            || value.ends_with('\r') || !plain(next) || !readable(&next.text)
+                            || pictures.binary_search(&(ordinal, *at)).is_ok() { break; }
+                        value.push('\n');
+                        starts.push(value.len() as u16);
+                        value.push_str(&blocks.next().unwrap().1.text);
+                    }
+                }
+                let mut text = BlockText::new(value);
+                if !starts.is_empty() { text.index = TextIndex::Paragraphs(starts.into_boxed_slice()); }
+                preview.blocks.push(TextBlock { section: index, kind, text });
             }
             // Images or omitted material can leave a decoded section without
             // text. Keep its place, without inventing a cell or paragraph.
@@ -223,9 +291,36 @@ impl PageSize {
         s.len()
     }
 
+    // Layout restarts at each source paragraph. A synthetic LF ends the
+    // paragraph's last row, or costs an extra row after an authored hard break.
+    // Publish it only when both neighbors actually appear on this page.
+    fn passage(self, text: &str, starts: &[u16], anchor: usize) -> Range<usize> {
+        let mut start = 0;
+        let mut at = 0;
+        let mut rows = self.rows;
+        for next in starts.iter().map(|&n| usize::from(n)).chain([text.len() + 1]) {
+            let end = next - 1;
+            while at < end {
+                at += self.line(&text[at..end]);
+                rows -= 1;
+                if at == end && text[..end].ends_with(['\r', '\n', '\x0b', '\x0c', '\u{85}', '\u{2028}', '\u{2029}']) {
+                    rows = rows.saturating_sub(1);
+                }
+                if rows == 0 || at == text.len() {
+                    if anchor < at { return start..at; }
+                    start = if at == end { next } else { at };
+                    rows = self.rows;
+                }
+            }
+            at = next;
+        }
+        unreachable!("anchor must belong to this passage")
+    }
+
     // The anchor may be any byte, including inside a scalar on Back. Only
     // short windows need line layout. An oversized window is exactly one EGC.
     fn page(self, text: &BlockText, anchor: usize) -> Range<usize> {
+        if let TextIndex::Paragraphs(starts) = &text.index { return self.passage(text, starts, anchor); }
         let window = text.window(anchor);
         if window.len() > Self::WINDOW { return window; }
         let mut start = window.start;
@@ -320,7 +415,7 @@ impl Reader {
         if let Some(grid) = &mut self.grid { grid.get_mut().invalidate_layout(); }
     }
 
-    pub(crate) fn uses_text_slices(&self) -> bool { self.external_scope.is_some() }
+    pub(crate) fn uses_text_slices(&self) -> bool { self.external_scope.is_some() || self.count() != 0 }
 
     #[cfg(target_os = "android")]
     fn slice_owner(&self, page: &Range<usize>) -> Option<ActionId> {
@@ -410,8 +505,8 @@ impl Reader {
         let Some(block) = preview.blocks.get(self.at) else { return false };
         let page = self.page(&block.text);
         match action {
-            NEXT if page.end < block.text.len() => self.anchor = page.end,
-            PREVIOUS if page.start > 0 => self.anchor = page.start - 1,
+            NEXT if page.end < block.text.len() => self.anchor = page.end + usize::from(block.text.separator(page.end)),
+            PREVIOUS if page.start > 0 => self.anchor = page.start - 1 - usize::from(block.text.separator(page.start - 1)),
             NEXT if self.at + 1 < preview.blocks.len() => {
                 self.at += 1;
                 self.anchor = 0;
@@ -422,6 +517,8 @@ impl Reader {
             }
             _ => return false,
         }
+        #[cfg(target_os = "android")]
+        if preview.family == ExternalTextKind::Document { self.displayed.set(None); }
         true
     }
 
@@ -476,10 +573,9 @@ impl Reader {
         let font_scale = crate::font_scale(configuration);
         let layout = ReaderSectionLayout::new(width_px, height_px, density, font_scale, self.sheet_paging());
         let count = self.count();
-        let external = self.uses_text_slices();
-        if external {
-            self.page_size.set(Some(PageSize::new(layout.body_size(), density, font_scale)));
-        }
+        let external = self.external_scope.is_some();
+        let body_size = layout.body_size();
+        self.page_size.set(Some(PageSize::new(body_size, density, font_scale)));
         let mut has_prev = self.at > 0;
         let mut has_next = self.at + 1 < count;
         #[cfg(target_os = "android")]
@@ -498,16 +594,28 @@ impl Reader {
                     let page = self.page(&block.text);
                     has_prev |= page.start > 0;
                     has_next |= page.end < block.text.len();
-                    position = if external {
+                    position = if let (ExternalTextKind::Document,
+                        Label::Paragraph(ordinal) | Label::Heading(ordinal) | Label::TableCell(ordinal)
+                    ) = (preview.family, block.kind) {
+                        let starts = block.text.paragraphs();
+                        let first = ordinal as usize + starts.partition_point(|&n| usize::from(n) <= page.start);
+                        let last = ordinal as usize + starts.partition_point(|&n| usize::from(n) < page.end);
+                        let total = preview.source_blocks;
+                        let part = if page.start > 0 && !block.text.separator(page.start - 1) { " · continued" }
+                            else if page.end < block.text.len() && !block.text.separator(page.end) { " · more" }
+                            else { "" };
+                        if first != last {
+                            format!("{section} · Blocks {first}–{last} of {total}: Paragraphs{partial}{part}")
+                        } else {
+                            format!("{section} · Block {first} of {total}: {}{partial}{part}", block.kind)
+                        }
+                    } else {
                         let part = if page.start > 0 { " · continued" }
                             else if page.end < block.text.len() { " · more" } else { "" };
-                        let noun = if preview.family == ExternalTextKind::Document { "Block" } else { "Item" };
                         let empty = if block.text.is_empty() && !matches!(block.kind, Label::Sheet | Label::Slide | Label::Page) {
                             " (empty)"
                         } else { "" };
-                        format!("{section} · {noun} {n} of {count}: {}{empty}{partial}{part}", block.kind)
-                    } else {
-                        format!("{section} · Paragraph {n} of {count}{partial}")
+                        format!("{section} · Item {n} of {count}: {}{empty}{partial}{part}", block.kind)
                     };
                     let body = match block.kind {
                         Label::Sheet => "No decoded cell text on this sheet.",
@@ -516,7 +624,7 @@ impl Reader {
                         _ => {
                             let slice = &block.text[page.start..page.end];
                             #[cfg(target_os = "android")]
-                            if !slice.is_empty() { owner = self.slice_owner(&page); }
+                            if !slice.is_empty() && body_size.0 > 0 && body_size.1 > 0 { owner = self.slice_owner(&page); }
                             slice
                         }
                     };
@@ -525,12 +633,10 @@ impl Reader {
             },
         };
         let scope = self.external_scope.as_deref().unwrap_or(SCOPE);
-        let (prev, next) = if external { ("Previous text", "Next text") }
-            else { ("Previous paragraph", "Next paragraph") };
 
         let paging = (has_prev || has_next).then_some(ReaderPaging {
-            previous: ReaderAction { label: prev, action: PREVIOUS.0, enabled: has_prev },
-            next: ReaderAction { label: next, action: NEXT.0, enabled: has_next },
+            previous: ReaderAction { label: "Previous text", action: PREVIOUS.0, enabled: has_prev },
+            next: ReaderAction { label: "Next text", action: NEXT.0, enabled: has_next },
         });
         let text = ReaderText { scope, status, body: text };
         let actions = ReaderActions {
@@ -574,13 +680,7 @@ mod tests {
     use native_ui::dsl::Content;
 
     const BACK: ActionId = ActionId(9);
-    const AUTHORED: [&str; 5] = [
-        "AllDoc field guide",
-        "Normal view scrolls vertically.",
-        "Present view shows one page at a time.",
-        "Second page",
-        "Keep a notebook close and a reading list short.",
-    ];
+    const GUIDE_TITLE: &str = "AllDoc field guide";
 
     #[test]
     fn slice_budget_stays_bounded_under_extreme_resource_scales() {
@@ -631,11 +731,11 @@ mod tests {
         let end = prefix.len() + giant.len();
         let text = BlockText::new(format!("{prefix}{giant}z"));
         let tiny = PageSize { columns: 1, rows: 1 };
-        assert!(text.window_starts.get().is_none());
+        assert!(text.indexed_windows().is_none());
         for i in (0..prefix.len()).rev() {
             assert_eq!(tiny.page(&text, i), i..i + 1);
         }
-        assert_eq!(text.window_starts.get().unwrap().as_ref(), &[prefix.len(), end]);
+        assert_eq!(text.indexed_windows().unwrap(), &[prefix.len(), end]);
         for size in [tiny, PageSize { columns: 160, rows: 50 }] {
             for anchor in [prefix.len(), prefix.len() + 1, end - 1] {
                 assert_eq!(size.page(&text, anchor), prefix.len()..end);
@@ -652,7 +752,7 @@ mod tests {
         let size = PageSize { columns: 1024, rows: 1 };
         reader.page_size.set(Some(size));
         let starts = |r: &Reader, index: usize| {
-            r.content.as_ref().unwrap().blocks[index].text.window_starts.get().map(|v| v.as_ptr())
+            r.content.as_ref().unwrap().blocks[index].text.indexed_windows().map(|v| v.as_ptr())
         };
         assert_eq!(starts(&reader, 1), None);
         assert!(reader.activate(NEXT)); // last page of first block
@@ -679,22 +779,21 @@ mod tests {
         }
     }
 
-    fn scene_at(reader: &Reader, index: usize) {
-        let expected_position = format!("Document · Paragraph {} of {}", index + 1, AUTHORED.len());
+    fn scene_at(reader: &Reader, expected_position: &str, body: &str, prev: bool, next: bool) {
         reader.with_node(360, 640, None, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert!(matches!(children[0].content,
                 Content::Button { label: "Back to Home", action: BACK, enabled: true, .. }));
             assert!(matches!(children[1].content, Content::Text { text } if text == SCOPE));
             assert!(matches!(children[2].content,
-                Content::Text { text } if text == expected_position.as_str()));
-            assert_eq!(test_body_value(&children[3], true), AUTHORED[index]);
+                Content::Text { text } if text == expected_position));
+            assert_eq!(test_body_value(&children[3], true), body);
             assert!(matches!(children[4].content,
-                Content::Button { label: "Previous paragraph", action: PREVIOUS, enabled, .. }
-                    if enabled == (index > 0)));
+                Content::Button { label: "Previous text", action: PREVIOUS, enabled, .. }
+                    if enabled == prev));
             assert!(matches!(children[5].content,
-                Content::Button { label: "Next paragraph", action: NEXT, enabled, .. }
-                    if enabled == (index + 1 < AUTHORED.len())));
+                Content::Button { label: "Next text", action: NEXT, enabled, .. }
+                    if enabled == next));
             let body = children[3].bounds;
             assert!(body.top < body.bottom && body.bottom <= children[4].bounds.top);
             assert!(children[4].bounds.right <= children[5].bounds.left);
@@ -706,13 +805,19 @@ mod tests {
         let mut reader = Reader::open_example();
         assert!(!reader.activate(PREVIOUS));
         assert!(!reader.activate(BACK));
-        for index in 0..AUTHORED.len() {
-            scene_at(&reader, index);
-            assert_eq!(reader.activate(NEXT), index + 1 < AUTHORED.len());
+        let pages = [
+            ("Document · Block 1 of 5: Paragraph", GUIDE_TITLE),
+            ("Document · Blocks 2–5 of 5: Paragraphs · more",
+                "Normal view scrolls vertically.\nPresent view shows one page at a time.\nSecond page\nKeep a notebook "),
+            ("Document · Block 5 of 5: Paragraph · continued", "close and a reading list short."),
+        ];
+        for (i, &(position, body)) in pages.iter().enumerate() {
+            scene_at(&reader, position, body, i > 0, i + 1 < pages.len());
+            assert_eq!(reader.activate(NEXT), i + 1 < pages.len());
         }
-        for index in (0..AUTHORED.len() - 1).rev() {
+        for i in (0..pages.len() - 1).rev() {
             assert!(reader.activate(PREVIOUS));
-            scene_at(&reader, index);
+            scene_at(&reader, pages[i].0, pages[i].1, i > 0, true);
         }
         assert!(!reader.activate(PREVIOUS));
     }
@@ -747,36 +852,218 @@ mod tests {
     fn selected_fb2_navigates_visible_table_cells_then_returns_to_prose() {
         let mut reader = external(include_bytes!("../../documents/fixtures/fb2-visible-source.fb2"));
         let scope = "Selected document (FB2)\nText preview; not original layout.";
-        let blocks = [
-            ("Heading", "Harbour log"),
-            ("Paragraph", "Read the tide."),
-            ("Paragraph", "Mind the shoals."),
-            ("Paragraph", "The sea remembers."),
-            ("Paragraph", "A sailor"),
-            ("Paragraph", "First light"),
-            ("Paragraph", "Last buoy"),
-            ("Paragraph", "Early April"),
-            ("Table cell", "Mark"),
-            ("Table cell", "Depth"),
-            ("Table cell", "Amber"),
-            ("Table cell", "Nine feet"),
-            ("Paragraph", "Back ashore."),
+        let pages = [
+            ("Block 1 of 13: Heading", "Harbour log"),
+            ("Blocks 2–8 of 13: Paragraphs",
+                "Read the tide.\nMind the shoals.\nThe sea remembers.\nA sailor\nFirst light\nLast buoy\nEarly April"),
+            ("Block 9 of 13: Table cell", "Mark"),
+            ("Block 10 of 13: Table cell", "Depth"),
+            ("Block 11 of 13: Table cell", "Amber"),
+            ("Block 12 of 13: Table cell", "Nine feet"),
+            ("Block 13 of 13: Paragraph", "Back ashore."),
         ];
         assert!(!reader.activate(PREVIOUS));
-        for (i, (kind, body)) in blocks.iter().enumerate() {
-            let position = format!("Harbour log · Block {} of {}: {kind}", i + 1, blocks.len());
-            expect_external(&reader, scope, &position, body);
-            assert_eq!(reader.activate(NEXT), i + 1 < blocks.len());
+        let check = |r: &Reader, (status, body)| {
+            expect_external(r, scope, &format!("Harbour log · {status}"), body);
+        };
+        for (i, &page) in pages.iter().enumerate() {
+            check(&reader, page);
+            assert_eq!(reader.activate(NEXT), i + 1 < pages.len());
         }
+        for &page in pages[..pages.len() - 1].iter().rev() {
+            assert!(reader.activate(PREVIOUS));
+            check(&reader, page);
+        }
+        assert!(!reader.activate(PREVIOUS));
+    }
+
+    #[test]
+    fn epub_preserves_nonempty_whitespace_and_skips_the_empty_chapter() {
+        let mut doc = Document::new("EPUB");
+        let first = doc.section("Chapter 1", "document");
+        for text in ["Harbour", " \t ", "\n\u{a0}\r\n"] { doc.paragraph(first, text); }
+        doc.section("Chapter 2", "document");
+        let last = doc.section("Chapter 3", "document");
+        doc.push(last, "heading", "Landfall", -1, -1, 1);
+        doc.paragraph(last, "  Far shore.\u{a0}");
+        let mut reader = Reader::from_external(doc);
+        let scope = "Selected document (EPUB)\nText preview; not original layout.";
+        let first = |r: &Reader| expect_external(r, scope, "Chapter 1 · Blocks 1–3 of 5: Paragraphs",
+            "Harbour\n \t \n\n\u{a0}\r\n");
+        let heading = |r: &Reader| expect_external(r, scope, "Chapter 3 · Block 4 of 5: Heading", "Landfall");
+        first(&reader);
+        assert!(!reader.activate(PREVIOUS));
+        assert!(reader.activate(NEXT));
+        heading(&reader);
+        assert!(reader.activate(NEXT));
+        expect_external(&reader, scope, "Chapter 3 · Block 5 of 5: Paragraph", "  Far shore.\u{a0}");
+        assert!(!reader.activate(NEXT));
+        assert!(reader.activate(PREVIOUS));
+        heading(&reader);
+        assert!(reader.activate(PREVIOUS));
+        first(&reader);
+        assert!(!reader.activate(PREVIOUS));
+    }
+
+    #[test]
+    fn duplicate_titles_skipped_blocks_and_direction_records_end_a_passage() {
+        let mut doc = Document::new("RTF");
+        let section = doc.section("Tide", "document");
+        for value in ["A", " \t ", "B"] { doc.paragraph(section, value); }
+        doc.push(section, "unknown", "excluded", -1, -1, 0);
+        doc.paragraph(section, "C");
+        doc.section("Tide", "document");
+        let tail = doc.section("Tide", "document");
+        for value in ["D", "אב", "E", "F"] { doc.paragraph(tail, value); }
+        doc.sections[2].blocks[1].direction = Some(alldoc_documents::ParagraphDirection {
+            base: 2, runs: Vec::new(),
+        });
+        let mut reader = Reader::from_external(doc);
+        let scope = "Selected document (RTF)\nText preview; not original layout.";
+        for (status, body, next) in [
+            ("Block 1 of 9: Paragraph", "A", true),
+            ("Block 3 of 9: Paragraph", "B", true),
+            ("Block 5 of 9: Paragraph", "C", true),
+            ("Block 6 of 9: Paragraph", "D", true),
+            ("Block 7 of 9: Paragraph", "אב", true),
+            ("Blocks 8–9 of 9: Paragraphs", "E\nF", false),
+        ] {
+            expect_external(&reader, scope, &format!("Tide · {status} (partial text)"), body);
+            assert_eq!(reader.activate(NEXT), next);
+        }
+    }
+
+    #[test]
+    fn grouped_pages_retrace_authored_clusters_and_charge_structural_line_breaks() {
+        let mut doc = Document::new("EPUB");
+        let chapter = doc.section("Chapter", "document");
+        for p in ["e\u{301}\r\n", "\u{301}🇺🇸", "x\r", "y"] { doc.paragraph(chapter, p); }
+        let mut reader = Reader::from_external(doc);
+        let scope = "Selected document (EPUB)\nText preview; not original layout.";
+        expect_external(&reader, scope, "Chapter · Blocks 1–3 of 4: Paragraphs", "e\u{301}\r\n\n\u{301}🇺🇸\nx\r");
+        assert!(reader.activate(NEXT)); // avoid joining the final authored CR to a synthetic LF
+        expect_external(&reader, scope, "Chapter · Block 4 of 4: Paragraph", "y");
+        assert!(reader.activate(PREVIOUS));
+        let slice = |r: &Reader, columns, rows| {
+            r.page_size.set(Some(PageSize { columns, rows }));
+            let text = &r.content.as_ref().unwrap().blocks[r.at].text;
+            text[r.page(text)].to_owned()
+        };
+        assert_eq!(slice(&reader, 8, 2), "\u{301}🇺🇸\nx\r");
+        assert!(reader.activate(PREVIOUS));
+        assert_eq!(slice(&reader, 8, 2), "e\u{301}\r\n");
+        assert!(!reader.activate(PREVIOUS));
+        assert!(reader.activate(NEXT));
+        assert_eq!(slice(&reader, 1, 1), "\u{301}");
+        assert!(reader.activate(NEXT));
+        assert_eq!(slice(&reader, 1, 1), "🇺🇸");
+        assert!(reader.activate(PREVIOUS));
+        assert_eq!(slice(&reader, 1, 1), "\u{301}");
+        assert!(reader.activate(PREVIOUS));
+        assert_eq!(slice(&reader, 1, 1), "e\u{301}\r\n");
+        assert!(!reader.activate(PREVIOUS));
+    }
+
+    #[test]
+    fn retained_odt_page_break_remains_a_separate_body() {
+        let doc = document::read_external(
+            &include_bytes!("../../../app/src/main/assets/examples/office/office-guide.fodt")[..],
+            &mut || false).unwrap();
+        assert!(doc.sections[0].blocks[3].breaks_before_page());
+        let reader = Reader::from_external(doc);
+        let blocks = &reader.content.as_ref().unwrap().blocks;
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(&*blocks[0].text, "AllDoc field guide");
+        assert_eq!(&*blocks[2].text, "Second page");
+        assert_eq!(&*blocks[3].text, "Keep a short reading list. Mark the ideas worth revisiting.\nUnicode: café, Ω, 日本, क्षि, 😀.");
+    }
+
+    #[test]
+    fn passage_budget_splits_complete_paragraphs_and_keeps_long_neighbors_reachable() {
+        let first = "x".repeat(PageSize::WINDOW - 2);
+        let long = "y".repeat(PageSize::WINDOW + 19);
+        let input = format!(r"{{\rtf1 {first}\par z\par b\par {long}\par c\par d}}");
+        let mut reader = external(input.as_bytes());
+        let blocks = &reader.content.as_ref().unwrap().blocks;
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0].text.len(), PageSize::WINDOW);
+        assert_eq!(&*blocks[0].text, format!("{first}\nz"));
+        assert_eq!(&*blocks[1].text, "b");
+        assert_eq!(&*blocks[2].text, long);
+        assert_eq!(&*blocks[3].text, "c\nd");
+        reader.page_size.set(Some(PageSize { columns: PageSize::WINDOW, rows: 8 }));
+        let shown = |r: &Reader| {
+            let text = &r.content.as_ref().unwrap().blocks[r.at].text;
+            (r.at, r.page(text))
+        };
+        let pages = [(0, 0..PageSize::WINDOW), (1, 0..1),
+            (2, 0..PageSize::WINDOW), (2, PageSize::WINDOW..long.len()), (3, 0..3)];
+        for (i, page) in pages.iter().enumerate() {
+            assert_eq!(&shown(&reader), page);
+            assert_eq!(reader.activate(NEXT), i + 1 < pages.len());
+        }
+        for page in pages[..pages.len() - 1].iter().rev() {
+            assert!(reader.activate(PREVIOUS));
+            assert_eq!(&shown(&reader), page);
+        }
+        assert!(!reader.activate(PREVIOUS));
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn passage_owner_and_hit_area_follow_the_visible_authored_range() {
+        let mut reader = external(br"{\rtf1 ink\par ink\par {\b Title}}");
+        let frame = |r: &Reader, w, h, font| {
+            r.with_node(w, h, WindowConfiguration::new(1.0, font, None), BACK, ReaderPalette::Inherit, |root| {
+                let Content::Frame { children } = root.content else { panic!("frame") };
+                let body = &children[3];
+                let active = children.iter().filter(|n| matches!(n.content, Content::SelectableText { .. })).count();
+                let rect = body.bounds;
+                if rect.right == rect.left || rect.bottom == rect.top {
+                    assert_eq!(active, 0);
+                    return None;
+                }
+                assert_eq!(active, 1);
+                assert!(rect.left >= 0 && rect.right <= w && rect.top >= children[2].bounds.bottom);
+                assert!(rect.bottom <= children[4].bounds.top && rect.bottom <= children[5].bounds.top);
+                let Content::SelectableText { field } = body.content else { panic!("selectable body") };
+                Some((field.action, test_body_value(body, true).to_owned(), rect))
+            })
+        };
+        let initial = frame(&reader, 360, 640, 1.0).unwrap();
+        assert_eq!(initial.1, "ink\nink");
+        assert_eq!(initial.2, native_ui::IRect::new(16, 170, 344, 564));
+        assert!(!reader.activate(PREVIOUS));
+        assert_eq!(frame(&reader, 360, 640, 1.0).unwrap(), initial);
+        let narrow = frame(&reader, 32, 160, 2.0).unwrap();
+        assert_eq!(narrow.1, "i");
+        assert_ne!(narrow.0, initial.0);
+        let wide = frame(&reader, 720, 640, 1.25).unwrap();
+        assert_eq!(wide.1, initial.1);
+        assert_ne!(wide.0, narrow.0);
+        assert_eq!(frame(&reader, 360, 640, 1.0).unwrap().0, wide.0);
+        assert!(reader.activate(NEXT));
+        assert!(reader.activate(PREVIOUS));
+        let revisit = frame(&reader, 360, 640, 1.0).unwrap();
+        assert_eq!(revisit.1, initial.1);
+        assert_ne!(revisit.0, wide.0);
+        for (w, h) in [(0, 640), (360, 0)] {
+            assert!(frame(&reader, w, h, 1.0).is_none());
+            assert!(reader.displayed.get().is_none());
+        }
+        assert_ne!(frame(&reader, 360, 640, 1.0).unwrap().0, revisit.0);
     }
 
     #[test]
     fn selected_word_cell_is_text_not_a_paragraph_or_a_grid() {
         let mut reader = external(include_bytes!("../../../app/src/androidTest/assets/office/sample.docx"));
+        let scope = "Selected document (DOCX)\nText preview; not original layout.";
+        expect_external(&reader, scope, "Document · Blocks 1–2 of 8: Paragraphs",
+            "AllDoc reader\nUnicode text: café — document preview.");
         assert!(reader.activate(NEXT));
+        expect_external(&reader, scope, "Document · Block 3 of 8: Table cell", "Table cell");
         assert!(reader.activate(NEXT));
-        expect_external(&reader, "Selected document (DOCX)\nText preview; not original layout.",
-            "Document · Block 3 of 4: Table cell", "Table cell");
+        expect_external(&reader, scope, "Document · Block 8 of 8: Heading", "Second page");
     }
 
     #[test]
@@ -789,12 +1076,12 @@ mod tests {
         // Actual RTF paragraphs crossing the semantic decoder's block limit.
         let mut bytes = br"{\rtf1 ".to_vec();
         for _ in 0..4097 {
-            bytes.extend_from_slice(AUTHORED[0].as_bytes());
+            bytes.extend_from_slice(GUIDE_TITLE.as_bytes());
             bytes.extend_from_slice(br"\par ");
         }
         bytes.push(b'}');
         let reader = external(&bytes);
-        expect_external(&reader, scope, "Document · Block 1 of 4096: Paragraph (partial text)", AUTHORED[0]);
+        expect_external(&reader, scope, "Document · Block 1 of 4096: Paragraph (partial text)", GUIDE_TITLE);
     }
 
     #[test]

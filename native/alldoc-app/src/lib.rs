@@ -332,7 +332,7 @@ mod tests {
         let scene = |palette| shell.with_node(palette, |root| {
             assert!(contains(root, "AllDoc field guide"));
             assert_eq!(button(root, "Back to Home"), Some(BACK_TO_HOME));
-            assert_eq!(button(root, "Next paragraph"), Some(ActionId(0x2501)));
+            assert_eq!(button(root, "Next text"), Some(ActionId(0x2501)));
             (root.bounds, root.background)
         }).expect("reader scene");
         let (bounds, inherited) = scene(ReaderPalette::Inherit);
@@ -347,9 +347,10 @@ mod tests {
         shell.update(AppEvent::Opened(WindowMetrics::new(1080, 1920)));
         click(&mut shell, "Open Office guide example");
         assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| contains(root, "AllDoc field guide")), Some(true));
-        click(&mut shell, "Next paragraph");
+        click(&mut shell, "Next text");
         shell.update(AppEvent::Resized(WindowMetrics::new(1920, 1080)));
-        assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| (root.bounds, contains(root, "Normal view scrolls vertically."))),
+        assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| (root.bounds, contains(root,
+            "Normal view scrolls vertically.\nPresent view shows one page at a time.\nSecond page\nKeep a notebook close and a reading list short."))),
                    Some((IRect::new(0, 0, 1920, 1080), true)));
         click(&mut shell, "Back to Home");
         click(&mut shell, "Open Office guide example");

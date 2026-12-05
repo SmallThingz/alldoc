@@ -10,6 +10,10 @@ use smallthingz_native_ui::alldoc::{
     pdf::{Error, PageMetrics, PdfBitmap, RasterPlan, RasterSize},
 };
 
+// Preserve the pre-cache replacement envelope: one shown lease and one worker
+// lease, each validated by Components. Android/GPU lifetimes are not an RSS cap.
+const LIVE_BITMAP_BYTES: u64 = 2 * RasterSize::MAX_RETAINED_ARGB_BYTES;
+
 const PREVIOUS: ActionId = ActionId(0x2502);
 const NEXT: ActionId = ActionId(0x2503);
 const RETRY: ActionId = ActionId(0x2506);
@@ -19,6 +23,7 @@ pub(super) struct BaseRequest {
     pub(super) document: Ticket,
     pub(super) ticket: BaseTicket,
     pub(super) page: u32,
+    shown_bytes: u32,
     body: (i32, i32),
     generation: u64,
 }
@@ -33,6 +38,10 @@ pub(super) struct BasePlan {
 }
 
 impl BaseRequest {
+    fn fits_live(self, incoming: u32) -> bool {
+        u64::from(self.shown_bytes) + u64::from(incoming) <= LIVE_BITMAP_BYTES
+    }
+
     pub(super) fn plan(self, metrics: PageMetrics) -> Result<BasePlan, Error> {
         let fit = aspect_fit(metrics, self.body).ok_or(Error::InvalidRaster)?;
         let width = ((fit.right - fit.left) as u32).min(RasterSize::WHOLE_MAX_WIDTH);
@@ -51,11 +60,14 @@ pub(super) struct Candidate {
 
 impl BasePlan {
     pub(super) fn candidate(self, bitmap: &PdfBitmap) -> Option<Candidate> {
-        let bytes = bitmap.allocation_bytes();
-        let min_bytes = u64::from(self.size.width()) * u64::from(self.size.height()) * 4;
-        (bitmap.page_index() == self.request.page && bitmap.region().is_none()
-            && bitmap.page_metrics() == self.metrics && bitmap.size() == self.size
-            && (min_bytes..=RasterSize::MAX_RETAINED_ARGB_BYTES).contains(&u64::from(bytes)))
+        if bitmap.page_index() != self.request.page || bitmap.region().is_some()
+            || bitmap.page_metrics() != self.metrics || bitmap.size() != self.size { return None; }
+        self.charge(bitmap.allocation_bytes())
+    }
+
+    fn charge(self, bytes: u32) -> Option<Candidate> {
+        let min = u64::from(self.size.width()) * u64::from(self.size.height()) * 4;
+        (self.request.fits_live(bytes) && (min..=RasterSize::MAX_RETAINED_ARGB_BYTES).contains(&u64::from(bytes)))
             .then_some(Candidate { plan: self, bytes })
     }
 }
@@ -99,6 +111,8 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
     rasters: ReaderRasters,
     load: Load,
     shown: Option<PreparedBase<I>>,
+    // Only the last shown adjacent page, never speculative. Empty during worker raster work.
+    neighbor: Option<PreparedBase<I>>,
 }
 
 impl<I> PdfPage<I> {
@@ -106,13 +120,14 @@ impl<I> PdfPage<I> {
         (1..=i32::MAX as u32).contains(&page_count).then(|| Self {
             document, count: page_count, target: 0, generation: 0,
             layout: ReaderLayout::new(0, 0, 1.0), retry_height: 0,
-            rasters: ReaderRasters::open(scope, 0), load: Load::Needed, shown: None,
+            rasters: ReaderRasters::open(scope, 0), load: Load::Needed, shown: None, neighbor: None,
         })
     }
 
     pub(super) fn set_viewport(&mut self, width: i32, height: i32, density: f32) {
         let layout = ReaderLayout::new(width, height, density);
         if layout.body_size() != self.layout.body_size() {
+            self.drop_neighbor();
             self.generation = self.generation.checked_add(1).expect("PDF viewport generation exhausted");
             if matches!(self.load, Load::Ready) { self.load = Load::Needed; }
         }
@@ -147,27 +162,58 @@ impl<I> PdfPage<I> {
         true
     }
 
+    fn same_viewport(&self, r: BaseRequest) -> bool {
+        r.document == self.document && r.generation == self.generation && r.body == self.layout.body_size()
+    }
+
     fn wanted(&self, r: BaseRequest) -> bool {
-        r.page == self.target && r.generation == self.generation && r.body == self.layout.body_size()
+        r.page == self.target && self.same_viewport(r)
+    }
+
+    fn hit(&self, base: &PreparedBase<I>) -> bool {
+        let r = base.candidate.request();
+        self.wanted(r) && self.rasters.base(r.page) == Some(r.ticket)
+    }
+
+    fn shown_bytes(&self) -> u32 {
+        self.shown.as_ref().map_or(0, |base| base.candidate.bytes)
+    }
+
+    fn shown_page(&self) -> Option<u32> {
+        self.shown.as_ref().map(|base| base.candidate.request().page)
+    }
+
+    fn drop_neighbor(&mut self) {
+        if let Some(old) = self.neighbor.take() {
+            self.rasters.evict(old.candidate.request().page);
+        }
     }
 
     pub(super) fn take_request(&mut self) -> Option<BaseRequest> {
         let body = self.layout.body_size();
         if !matches!(self.load, Load::Needed) || body.0 <= 0 || body.1 <= 0 { return None; }
-        if self.shown.as_ref().is_some_and(|base| self.wanted(base.candidate.request())) {
+        if self.shown.as_ref().is_some_and(|base| self.hit(base)) {
             self.load = Load::Ready;
             return None;
         }
+        if self.neighbor.as_ref().is_some_and(|base| self.hit(base)) {
+            std::mem::swap(&mut self.shown, &mut self.neighbor);
+            self.load = Load::Ready;
+            return None;
+        }
+        // Reserve the entire existing worker bitmap allowance on a miss. Keep the
+        // visible lease until installation; never retain a third app-owned raster.
+        self.drop_neighbor();
         let r = BaseRequest {
             document: self.document, ticket: self.rasters.begin_base(self.target)?,
-            page: self.target, body, generation: self.generation,
+            page: self.target, body, generation: self.generation, shown_bytes: self.shown_bytes(),
         };
         self.load = Load::Pending(r);
         Some(r)
     }
 
     fn admissible(&self, r: BaseRequest) -> bool {
-        self.wanted(r) && self.rasters.base_completion_current(r.ticket)
+        self.wanted(r) && r.shown_bytes == self.shown_bytes() && self.rasters.base_completion_current(r.ticket)
     }
 
     /// On rejection, discard on the originating worker and await its idle acknowledgment.
@@ -195,9 +241,17 @@ impl<I> PdfPage<I> {
                 return Completion::Failed;
             }
         };
+        let bytes = u64::from(prepared.candidate.bytes);
         if let Some(old) = self.shown.replace(prepared) {
-            let old_page = old.candidate.request().page;
-            if old_page != r.page { self.rasters.evict(old_page); }
+            let prior = old.candidate.request();
+            if prior.page.abs_diff(r.page) == 1 && self.same_viewport(prior)
+                && self.rasters.base(prior.page) == Some(prior.ticket)
+                && bytes + u64::from(old.candidate.bytes) <= RasterSize::MAX_RETAINED_ARGB_BYTES
+            {
+                self.neighbor = Some(old);
+            } else if prior.page != r.page {
+                self.rasters.evict(prior.page);
+            }
         }
         self.load = Load::Ready;
         Completion::Installed
@@ -224,7 +278,7 @@ impl PdfPage {
             (Some(image), Some(button)) => { both = [image, button]; &both[..] }
             (image, button) => { single = image.or(button); single.as_slice() }
         };
-        let shown = self.shown.as_ref().map(|base| base.candidate.request().page);
+        let shown = self.shown_page();
         let scope = format!("PDF · Page {} of {}", shown.unwrap_or(self.target) + 1, self.count);
         let page = self.target + 1;
         let status = match self.load {
@@ -285,7 +339,7 @@ mod tests {
 
     fn candidate(r: BaseRequest) -> Candidate {
         let plan = r.plan(portrait()).unwrap();
-        Candidate { plan, bytes: (plan.size.pixel_count() * 4) as u32 }
+        plan.charge((plan.size.pixel_count() * 4) as u32).unwrap()
     }
 
     // An identifiable payload exercises the same owner-side swap without an Android VM.
@@ -463,5 +517,177 @@ mod tests {
         assert_eq!(page.finish_idle(Err((retry, "Still unavailable."))), Completion::Failed);
         assert!(page.navigate(PREVIOUS));
         assert_eq!(page.take_request().unwrap().page, 1);
+    }
+
+    fn install_adjacent(page: &mut PdfPage<u8>, index: u32, image: u8) -> BaseRequest {
+        let r = page.take_request().expect("one Work::Render");
+        assert_eq!(r.page, index);
+        assert!(page.preflight(candidate(r)).is_some());
+        assert_eq!(page.finish_idle(Ok(prepared(r, image))), Completion::Installed);
+        r
+    }
+
+    fn assert_displayed(page: &PdfPage<u8>, r: BaseRequest, image: u8) {
+        let base = page.shown.as_ref().unwrap();
+        assert_eq!((base.candidate.request(), base.image), (r, image));
+        assert_eq!(page.shown_page(), Some(r.page)); // Source of the UI scope caption.
+        assert_eq!(page.rasters.base(r.page), Some(r.ticket));
+    }
+
+    #[test]
+    fn adjacent_round_trip_dispatches_only_the_first_two_renders() {
+        let mut page = reader();
+        let one = install_adjacent(&mut page, 0, 31);
+        assert!(page.navigate(NEXT));
+        assert_displayed(&page, one, 31);
+        let two = install_adjacent(&mut page, 1, 92);
+        for (action, original, image) in [(PREVIOUS, one, 31), (NEXT, two, 92)] {
+            assert!(page.navigate(action));
+            assert!(page.take_request().is_none());
+            assert_displayed(&page, original, image);
+        }
+    }
+
+    #[test]
+    fn adjacent_ticket_misses_after_resize_even_when_original_geometry_returns() {
+        for resize_back in [false, true] {
+            let mut page = reader();
+            let old = install_adjacent(&mut page, 0, 11);
+            assert!(page.navigate(NEXT));
+            install_adjacent(&mut page, 1, 22);
+            page.set_viewport(1144, 942, 2.0);
+            if resize_back { page.set_viewport(1144, 1092, 2.0); }
+            assert!(page.navigate(PREVIOUS));
+            let new = install_adjacent(&mut page, 0, 33);
+            assert_eq!(new.body == old.body, resize_back);
+            assert_ne!(new.ticket, old.ticket);
+            assert_displayed(&page, new, 33);
+        }
+    }
+
+    #[test]
+    fn stale_adjacent_ack_neither_swaps_pixels_nor_releases_pending_render() {
+        let mut page = reader();
+        let one = install_adjacent(&mut page, 0, 11);
+        assert!(page.navigate(NEXT));
+        let two = install_adjacent(&mut page, 1, 22);
+        assert!(page.navigate(NEXT));
+        let three = page.take_request().unwrap();
+        assert_eq!(three.page, 2);
+        assert!(page.preflight(candidate(three)).is_some());
+        // Miss for page three evicted the neighbor, not the visible page two.
+        assert!(page.navigate(PREVIOUS));
+        assert!(page.take_request().is_none());
+        assert_eq!(page.finish_idle(Ok(prepared(three, 99))), Completion::Stale);
+        assert!(page.take_request().is_none());
+        assert_displayed(&page, two, 22);
+        assert_eq!(page.rasters.base(one.page), None);
+        assert!(page.navigate(NEXT));
+        let current = page.take_request().unwrap();
+        assert_eq!(current.page, three.page);
+        assert_ne!(current.ticket, three.ticket);
+        assert_eq!(page.finish_idle(Ok(prepared(three, 99))), Completion::Stale);
+        assert_eq!(page.finish_idle(Err((three, "duplicate"))), Completion::Stale);
+        assert_displayed(&page, two, 22);
+        assert!(page.take_request().is_none());
+        assert!(page.preflight(candidate(current)).is_some());
+        assert_eq!(page.finish_idle(Ok(prepared(current, 33))), Completion::Installed);
+        assert_displayed(&page, current, 33);
+    }
+
+    #[test]
+    fn reopened_reader_never_inherits_either_adjacent_ticket() {
+        let mut old = reader();
+        let one = install_adjacent(&mut old, 0, 11);
+        assert!(old.navigate(NEXT));
+        let two = install_adjacent(&mut old, 1, 22);
+        let document = reader().document;
+        assert_ne!(document, one.document);
+        let scope = RenderScope { document: 4, lease: 2, generation: 3 };
+        let mut fresh = PdfPage::new(document, scope, 3).unwrap();
+        fresh.set_viewport(1144, 1092, 2.0);
+        assert_eq!(fresh.shown_page(), None);
+        for prior in [one, two] {
+            let r = fresh.take_request().expect("fresh document must render");
+            assert_eq!((r.document, r.page), (document, prior.page));
+            assert_ne!(r.ticket, prior.ticket);
+            assert!(fresh.preflight(candidate(prior)).is_none());
+            assert_eq!(fresh.finish_idle(Ok(prepared(prior, 99))), Completion::Stale);
+            assert_eq!(fresh.finish_idle(Ok(prepared(r, 44))), Completion::Installed);
+            assert_displayed(&fresh, r, 44);
+            if prior == one { assert!(fresh.navigate(NEXT)); }
+        }
+    }
+
+    #[test]
+    fn backing_out_of_transient_failure_keeps_original_pixels_and_ticket() {
+        let mut page = reader();
+        let one = install_adjacent(&mut page, 0, 61);
+        assert!(page.navigate(NEXT));
+        let failed = page.take_request().unwrap();
+        assert_eq!(failed.page, 1);
+        assert_eq!(page.finish_idle(Err((failed, "transient"))), Completion::Failed);
+        assert_displayed(&page, one, 61);
+        assert!(page.navigate(PREVIOUS));
+        assert!(page.take_request().is_none());
+        assert_displayed(&page, one, 61);
+        assert!(page.navigate(NEXT));
+        let retry = install_adjacent(&mut page, 1, 62);
+        assert_ne!(retry.ticket, failed.ticket);
+    }
+
+    #[test]
+    fn replacement_charges_the_shown_receipt_until_install_even_at_the_live_limit() {
+        let mut page = reader();
+        let first = page.take_request().unwrap();
+        assert_eq!(first.shown_bytes, 0);
+        let limit = RasterSize::MAX_RETAINED_ARGB_BYTES as u32;
+        let mut old = prepared(first, 7);
+        old.candidate = old.candidate.plan.charge(limit).unwrap();
+        assert_eq!(page.finish_idle(Ok(old)), Completion::Installed);
+        assert!(page.navigate(NEXT));
+        let next = page.take_request().unwrap();
+        assert_eq!(next.shown_bytes, limit);
+        assert!(next.fits_live(limit));
+        assert!(!next.fits_live(limit + 4));
+        assert!(!next.fits_live(u32::MAX));
+        let mut new = prepared(next, 8);
+        assert!(new.candidate.plan.charge(limit + 4).is_none());
+        new.candidate = new.candidate.plan.charge(limit).unwrap();
+        assert!(page.preflight(new.candidate).is_some());
+        assert_displayed(&page, first, 7);
+        assert_eq!(page.finish_idle(Ok(new)), Completion::Installed);
+        assert_displayed(&page, next, 8);
+        assert!(page.neighbor.is_none());
+    }
+
+    #[test]
+    fn actual_allocation_charge_limits_idle_pair_and_reserves_worker_on_miss() {
+        // Same nominal pages. Real allocation bytes, including padding, decide the tie.
+        let half = (RasterSize::MAX_RETAINED_ARGB_BYTES / 2) as u32;
+        for extra in [0, 4] {
+            let mut page = reader();
+            let install = |page: &mut PdfPage<u8>, bytes, image| {
+                let r = page.take_request().unwrap();
+                let mut base = prepared(r, image);
+                base.candidate = base.candidate.plan.charge(bytes).unwrap();
+                assert_eq!(page.finish_idle(Ok(base)), Completion::Installed);
+                r
+            };
+            let a = install(&mut page, half, 1);
+            assert!(page.navigate(NEXT));
+            let b = install(&mut page, half + extra, 2);
+            assert_eq!(page.neighbor.is_some(), extra == 0);
+            assert_eq!(page.rasters.base(a.page).is_some(), extra == 0);
+            assert_displayed(&page, b, 2);
+            assert!(page.navigate(NEXT));
+            let pending = page.take_request().unwrap();
+            assert!(page.neighbor.is_none());
+            assert_eq!(pending.shown_bytes, half + extra);
+            assert_eq!(page.rasters.base(a.page), None);
+            assert_displayed(&page, b, 2);
+            assert_eq!(page.finish_idle(Err((pending, "allocation failed"))), Completion::Failed);
+            assert_displayed(&page, b, 2);
+        }
     }
 }

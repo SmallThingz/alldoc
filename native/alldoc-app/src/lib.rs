@@ -140,6 +140,11 @@ impl Shell {
                 }
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
                 Route::External(_) if action == BACK_TO_HOME => self.show_home(),
+                #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+                Route::External(flow) if flow.failure().is_some_and(|f| f.chooses(action)) => {
+                    // A new foreground selection, even if the failed open began from Recents.
+                    self.route = open_picker(None).unwrap_or(Route::NeedsHost(HomeEffect::OpenPicker));
+                }
                 #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
                 Route::External(flow) => {
                     if !flow.navigate(action) { return AppChanges::NONE; }
@@ -226,6 +231,9 @@ impl Shell {
                     Ok(result) => return Some(result),
                     Err(submit) => submit,
                 };
+                if let Some(failure) = flow.failure() {
+                    return Some(failure.with_node(bounds, density(self.configuration), BACK_TO_HOME, submit));
+                }
                 (flow.message(), submit)
             }
             #[cfg(all(target_os = "android", feature = "external-pdf-reader", not(feature = "external-pdf-page")))]

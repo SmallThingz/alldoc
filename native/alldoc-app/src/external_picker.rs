@@ -43,7 +43,7 @@ impl Stop {
 }
 
 const UNAVAILABLE: &str = "Document access is unavailable.";
-const BUSY: &str = "Document access is busy. Go back to try again.";
+const BUSY: &str = "Document access is busy. Try again later.";
 
 // A remote provider may never return from open/read. Back must not join it,
 // and repeatedly reopening must not create unbounded blocked native threads.
@@ -164,7 +164,10 @@ impl Drop for Live {
     }
 }
 
-pub(crate) struct Flow(Result<Live, &'static str>);
+mod open_failure;
+use open_failure::OpenFailure;
+
+pub(crate) struct Flow(Result<Live, OpenFailure>);
 
 // G's close-only handle remains owned after failure. Retry once here, never
 // from Drop or another worker; a failed first close still retires this read.
@@ -273,16 +276,18 @@ impl Flow {
         #[cfg(feature = "external-pdf-reader")] pdf: Option<Arc<PdfService>>,
         expected_recent_uri: Option<ContentUri>,
     ) -> Self {
-        Self(Live::start(picker, wake, #[cfg(feature = "external-pdf-reader")] pdf, expected_recent_uri))
+        Self(Live::start(picker, wake, #[cfg(feature = "external-pdf-reader")] pdf, expected_recent_uri).map_err(OpenFailure::new))
     }
 
     pub(crate) fn take_recent_success(&mut self) -> Option<RecentSuccess> {
         self.0.as_mut().ok()?.recent.take()
     }
 
+    pub(super) fn failure(&self) -> Option<&OpenFailure> { self.0.as_ref().err() }
+
     pub(crate) fn message(&self) -> &'static str {
         match &self.0 {
-            Err(error) => error,
+            Err(error) => error.message(),
             Ok(live) if live.replies.strong_count() == 0 => UNAVAILABLE,
             Ok(live) => match live.phase {
                 Phase::Picking(..) => "Choose a document to read.",
@@ -297,7 +302,7 @@ impl Flow {
     pub(crate) fn ready(&mut self) -> Progress {
         let Ok(live) = &mut self.0 else { return Progress::None };
         let Some(slot) = live.replies.upgrade() else {
-            self.0 = Err(UNAVAILABLE);
+            self.0 = Err(OpenFailure::new(UNAVAILABLE));
             return Progress::Changed;
         };
         // A wake from an earlier route can race this worker's publication.
@@ -310,7 +315,7 @@ impl Flow {
         let Some(reply) = reply else { return Progress::None };
         match live.accept(reply) {
             Ok(progress) => progress,
-            Err(error) => { self.0 = Err(error); Progress::Changed }
+            Err(error) => { self.0 = Err(OpenFailure::new(error)); Progress::Changed }
         }
     }
 }
@@ -333,7 +338,7 @@ impl Flow {
         let Phase::Pdf(_, page) = &mut live.phase else { return false };
         if !change(page) { return false; }
         if let Some(request) = page.take_request() {
-            if live.work.try_send(Work::Render(request)).is_err() { self.0 = Err(UNAVAILABLE); }
+            if live.work.try_send(Work::Render(request)).is_err() { self.0 = Err(OpenFailure::new(UNAVAILABLE)); }
         }
         true
     }

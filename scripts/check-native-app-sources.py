@@ -14,7 +14,11 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 APP = Path("native/alldoc-app")
-APPROVED_COMPONENTS = {"79845aa500d2e0a210350aa23eb3fdef0a3d62d3",
+# Only published revisions reviewed for the app/alldoc reader API belong here.
+READER_COMPONENTS = {"dd565e1e4b927cf0ec7577df4e72607683995698",
+                     "99e29f6abbd73380ed12cf83837d2df0424e85f8",
+                     "92ef5733eaaaa13c69f8c469cad8b56dfbec1e73"}
+APPROVED_COMPONENTS = READER_COMPONENTS | {"79845aa500d2e0a210350aa23eb3fdef0a3d62d3",
                        "93fd412dfa1133f3abae1a14ac665e583b940999",
                        "55e3bf3ae0964b550bdaeb52cd78b57d39285359"}
 CORE_URL = "https://github.com/SmallThingz/native-ui.git"
@@ -84,6 +88,9 @@ def pins(root, app, m, tree, expected_core=None, expected_components=None):
                  "wrong components production origin/revision")
             print(f"Components pin: {dep['rev']}")
             features = set(dep.get("features", []))
+            need(not features.intersection({"alldoc-pdf", "saf-document"}), "unreviewed ordinary Android adapter profile")
+            need("alldoc-reader" not in features or dep["rev"] in READER_COMPONENTS,
+                 "alldoc-reader requires a reviewed reader-capable Components pin")
         else:
             core = dep
     patches = m.get("patch", {})
@@ -182,8 +189,30 @@ def group_end(ts, i):
     raise PolicyError("unterminated source group")
 
 
-def production(path):
+LIMITS = Path("native/render/core/src/reader_limits.rs")
+LIMITS_DECL = '#[path = "../../render/core/src/reader_limits.rs"] mod reader_limits;'
+LIMITS_ITEMS = """pub const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
+pub const MAX_PAGES: usize = 1024;
+pub const OUTPUT_PIXELS: u64 = 8_000_000;
+pub const REGION_MAX_SIDE: u32 = 4096;"""
+
+
+def strip_limits_attribute(ts):
+    """Recognize only the unguarded private module item at crate scope."""
+    decl = list(tokens(LIMITS_DECL))
+    i = count = 0
+    while i < len(ts):
+        if ts[i:i+len(decl)] == decl and (i == 0 or ts[i-1] in (";", "}")):
+            del ts[i:i+len(decl)-3]  # Keep the actual mod item for the module walk.
+            count += 1
+        i = group_end(ts, i) if ts[i] in ("[", "(", "{") else i + 1
+    need(count == 1, "lib entry must declare exactly one unconditional canonical reader_limits module")
+
+
+def production(path, *, wire_entry=False):
     ts = list(tokens(read(path)))
+    if wire_entry:
+        strip_limits_attribute(ts)
     result = []
     i = 0
     while i < len(ts):
@@ -222,7 +251,7 @@ def linkage_marker(token):
     return JNI.fullmatch(token) or re.fullmatch(r'(?:b?r#*)?"(?:Java_|JNI_On)\w+"#*', token)
 
 
-def checked_modules(entry):
+def checked_modules(entry, limits=None):
     """Walk conventional external module declarations rooted at the selected library."""
     pending = [(entry, entry.parent)]
     result = {}
@@ -231,9 +260,21 @@ def checked_modules(entry):
         need(path.is_file() and not path.is_symlink(), f"missing or redirected module: {path}")
         if path in result:
             continue
-        code = result[path] = production(path)
+        if path == limits:
+            items = list(tokens(read(path)))
+            need(items == list(tokens(LIMITS_ITEMS)), "reader_limits leaf must contain only the four frozen constants")
+            result[path] = " ".join(items)
+            continue
+        code = result[path] = production(path, wire_entry=limits is not None and path == entry)
         need(not re.search(r"\b(?:include !|mod \w+ \{)", code), f"review generated Rust in {path}")
-        for name in re.findall(r"\bmod (\w+) ;", code):
+        names = re.findall(r"\bmod (\w+) ;", code)
+        if limits is not None:
+            need(names.count("reader_limits") == int(path == entry), f"shadow reader_limits module: {path}")
+        for name in names:
+            if limits is not None and name == "reader_limits":
+                need(limits.resolve() == limits, "redirected canonical reader_limits path")
+                pending.append((limits, limits.parent))
+                continue
             sub = base / name
             candidates = [p for p in (sub.with_suffix(".rs"), sub / "mod.rs") if p.is_file()]
             need(len(candidates) == 1, f"unresolved module {name} from {path}")
@@ -272,6 +313,45 @@ def check_renderer(root):
             need(not re.search(r"\b(?:Command|cc|bindgen|jni)\b", read(build)), f"review native build glue: {build}")
 
 
+def bodies(code, signature):
+    for match in re.finditer(signature, code):
+        ts = code[match.end() - 1:].split()
+        yield " ".join(ts[1:group_end(ts, 0) - 1])
+
+
+def shared_reader(modules, entry, scene, comp, enabled):
+    """Recognize the reviewed consumer and dispatch, not runtime execution."""
+    layout = rf"{comp} :: alldoc :: ReaderLayout"
+    imported = rf"\buse {comp} :: alldoc :: (?:ReaderLayout|\{{ (?:\w+ , )*ReaderLayout (?:, \w+ )*(?:, )?\}}) ;"
+    mentions = any(re.search(imported, code) or re.search(rf"\b{layout}\b", code)
+                   for code in modules.values())
+    if not enabled:
+        need(not mentions, "shared ReaderLayout used without alldoc-reader")
+        return False
+    code = modules.get(scene, "")
+    ctor = rf"(?:ReaderLayout|{layout})" if re.search(imported, code) else layout
+    wired = re.search(r"\bRoute :: OfficeGuide \( (\w+) \) = > \{ \1 \. with_node \( [^;{}()]* submit \) \}",
+                      modules[entry])
+    need(wired, "alldoc-reader needs the shell's OfficeGuide reader dispatch")
+    for impl in bodies(code, r"\bimpl Reader \{"):
+        for body in bodies(impl, r"\bfn with_node\b[^;{}]*\bsubmit : impl FnOnce\b[^;{}]*\{"):
+            bind = re.match(rf"let (\w+) = {ctor} :: new \(", body)
+            if not bind:
+                continue
+            name = bind[1]
+            # Require the reviewed tail expression: the constructed layout sends
+            # the node to the caller's submit, not a discarded preview closure.
+            if (not re.search(rf"\blet (?:mut )?{name}\b", body[bind.end():])
+                    and re.search(rf"\b{name} \. with_node \( ReaderText \{{ [^{{}}]* \}} , ReaderActions \{{ "
+                                  r"[^;()]* \} , palette , submit (?:, )?\)$", body)):
+                return True
+    raise PolicyError("alldoc-reader needs a lib-rooted reading_scene.rs ReaderLayout constructor and returned with_node call")
+
+
+def check_worksheet_wire(root):
+    subprocess.run([sys.executable, "-B", root / "scripts/test_worksheet_wire_limits.py"], cwd=root, check=True)
+
+
 def source(root, tree, expected_core=None, expected_components=None):
     app = root / APP
     m = tomllib.loads(read(app / "Cargo.toml"))
@@ -280,7 +360,14 @@ def source(root, tree, expected_core=None, expected_components=None):
     need("cdylib" in lib.get("crate-type", []), "production lib must produce a cdylib")
     entry = (app / lib.get("path", "src/lib.rs")).resolve()
     need(entry.is_relative_to(app / "src") and entry.suffix == ".rs", "lib entry outside production src")
+    renderer = any(v.get("package", k) == "alldoc_render" for k, v in package_edges(m))
+    limits = None if renderer else root / LIMITS
+    if limits is not None:
+        need(entry == app / "src/lib.rs", "reader_limits path exception requires canonical app lib entry")
     for p in target_files(app):
+        if limits is not None:
+            need(p.name != "reader_limits.rs" and p.relative_to(app).parts[-2:] != ("reader_limits", "mod.rs"),
+                 f"shadow reader_limits source: {p}")
         need(p.suffix.lower() not in FOREIGN, f"non-Rust app code or opaque package input: {p}")
         need(".cargo" not in p.relative_to(app).parts and (p.name != "Cargo.toml" or p.parent == app),
              f"review nested Cargo inputs: {p}")
@@ -290,7 +377,7 @@ def source(root, tree, expected_core=None, expected_components=None):
             hit = next((t for t in ts if linkage_marker(t)), None)
             need(not hit, f"JNI marker {hit}: {p}")
     need(not m.get("package", {}).get("build"), "review app build script")
-    modules = checked_modules(entry)
+    modules = checked_modules(entry, limits)
     core = re.escape(aliases["native-ui"])
     comp = re.escape(aliases["smallthingz-native-ui"])
     boot = re.search(rf"\b{core} :: android_activity ! \( (\w+) \)", modules[entry])
@@ -303,13 +390,21 @@ def source(root, tree, expected_core=None, expected_components=None):
                 or (re.search(rf"\buse {comp} :: (?:\{{ [^;}}]*\b)?window_palette\b", code)
                     and "window_palette :: resolve (" in code)
                 or re.search(rf"\b{comp} :: window_palette :: resolve \(", code))
-    evidence = [p.relative_to(root) for p, code in modules.items() if component(code)]
+    dep = next(v for k, v in package_edges(m) if v.get("package", k) == "smallthingz-native-ui")
+    scene = app / "src/reading_scene.rs"
+    reader = shared_reader(modules, entry, scene, comp, "alldoc-reader" in dep.get("features", []))
+    evidence = [p.relative_to(root) for p, code in modules.items() if component(code) or (reader and p == scene)]
+    if reader:
+        print("Shared reader: ReaderLayout source call in reading_scene.rs (mount not verified).")
     need(evidence, "no reviewed production Components call site in the library module tree")
     if any("window_palette :: resolve (" in code for code in modules.values()):
-        dep = next(v for k, v in package_edges(m) if v.get("package", k) == "smallthingz-native-ui")
         need("window-palette" in dep.get("features", []), "window_palette use without window-palette feature")
-    if any(v.get("package", k) == "alldoc_render" for k, v in package_edges(m)):
+    if renderer:
         check_renderer(root)
+    else:
+        wire = modules.get(app / "src/worksheet.rs", "")
+        need("use crate :: reader_limits ::" in wire, "worksheet must consume the canonical reader_limits module")
+        check_worksheet_wire(root)
     if any(v.get("package", k) == "alldoc" for k, v in package_edges(m)):
         docs = root / "native/documents"
         inputs = tomllib.loads(read(docs / "Cargo.toml"))

@@ -5,14 +5,17 @@ import runpy
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 GATE = Path(__file__).with_name("check-native-app-sources.py")
 g = runpy.run_path(str(GATE))
 COMP = "79845aa500d2e0a210350aa23eb3fdef0a3d62d3"
 PIN = "237c1b6ffc14ee445ac218d054ab8bc3a925e6c9"
 PREVIOUS = "a8285b8d5f7818c944157254ccd683475ec759e9"
-ENTRY = """mod screen;
+WIRE_DECL = '#[path = "../../render/core/src/reader_limits.rs"] mod reader_limits;'
+ENTRY = WIRE_DECL + """
+mod worksheet;
+mod screen;
 #[cfg(target_os = "android")]
 fn start() -> Result<(), core_ui::android::LaunchError> {
     core_ui::run((), update, screen::view)
@@ -48,6 +51,12 @@ class SourcePolicy(unittest.TestCase):
         self.put("Cargo.toml", MANIFEST)
         self.put("src/lib.rs", ENTRY)
         self.put("src/screen.rs", SCREEN)
+        self.put("src/worksheet.rs", "use crate::reader_limits::{MAX_PAGES, OUTPUT_PIXELS, REGION_MAX_SIDE};")
+        self.leaf = self.root / g["LIMITS"]
+        self.leaf.parent.mkdir(parents=True)
+        self.leaf.write_text((GATE.resolve().parents[1] / g["LIMITS"]).read_text())
+        self.wire_check = Mock()
+        self.enterContext(patch.dict(g["source"].__globals__, check_worksheet_wire=self.wire_check))
         self.pin = PIN
 
         def local_git(root, *args):
@@ -80,6 +89,87 @@ class SourcePolicy(unittest.TestCase):
                 self.assertEqual(g["source"](self.root, "HEAD", PIN, successor), "candidate")
                 with self.assertRaisesRegex(ValueError, "components production"):
                     g["source"](self.root, "HEAD", PIN, COMP)
+
+    def test_shared_reader_source_contract(self):
+        reader_pin = "92ef5733eaaaa13c69f8c469cad8b56dfbec1e73"
+        candidate = MANIFEST.replace(COMP, reader_pin).replace('"window-palette"', '"window-palette","alldoc-reader"')
+        consumer = """use parts::alldoc::{ReaderText, ReaderActions, ReaderLayout};
+impl Reader {
+    fn with_node(&self, submit: impl FnOnce(&Node)) -> Node {
+        let layout = ReaderLayout::new(w, h, density);
+        layout.with_node(ReaderText { scope, status, body }, ReaderActions { back, paging }, palette, submit)
+    }
+}
+"""
+        dispatch = "fn view() { match route { Route::OfficeGuide(r) => { r.with_node(w,h,scale,back,palette,submit) } } }"
+        root = "mod reading_scene;\n" + ENTRY + dispatch
+        self.put("src/lib.rs", root)
+        self.put("src/reading_scene.rs", consumer)
+        self.put("Cargo.toml", candidate.replace(reader_pin, COMP))
+        with self.assertRaisesRegex(ValueError, "reader-capable"):
+            self.check()
+
+        for extra in ("alldoc-pdf", "saf-document"):
+            self.put("Cargo.toml", candidate.replace('"alldoc-reader"', f'"alldoc-reader","{extra}"'))
+            with self.assertRaisesRegex(ValueError, "adapter profile"):
+                self.check()
+        for pin in (reader_pin, "99e29f6abbd73380ed12cf83837d2df0424e85f8", "dd565e1e4b927cf0ec7577df4e72607683995698"):
+            self.put("Cargo.toml", candidate.replace(reader_pin, pin))
+            self.assertEqual(self.check(), "candidate")
+        self.put("Cargo.toml", candidate)
+        for altered in ("", "#[cfg(test)] mod tests {" + consumer + "}",
+                        consumer.replace("parts::alldoc", "fixtures::alldoc"),
+                        consumer.replace("layout.with_node", "unrelated.with_node"),
+                        consumer.replace("fn with_node", "fn unused"),
+                        consumer.replace("impl Reader {", "impl Unused {"),
+                        consumer.replace("layout.with_node", "let layout = Fake::new(); layout.with_node"),
+                        consumer.replace("palette, submit)", "palette, |_| () )"),
+                        consumer.replace("ReaderLayout::new", "Fake::new")):
+            self.put("src/reading_scene.rs", altered)
+            with self.subTest(altered=altered), self.assertRaisesRegex(ValueError, "lib-rooted reading_scene"):
+                self.check()
+        self.put("src/reading_scene.rs", consumer)
+        self.put("src/lib.rs", ENTRY + dispatch)
+        with self.assertRaisesRegex(ValueError, "lib-rooted reading_scene"):
+            self.check()
+        self.put("src/lib.rs", root.replace("r.with_node(", "unused.with_node("))
+        with self.assertRaisesRegex(ValueError, "OfficeGuide"):
+            self.check()
+        self.put("src/lib.rs", root)
+        self.put("Cargo.toml", candidate.replace(',"alldoc-reader"', ''))
+        with self.assertRaisesRegex(ValueError, "without alldoc-reader"):
+            self.check()
+
+    def test_worksheet_constant_leaf(self):
+        self.assertEqual(self.check(), "candidate")
+        self.wire_check.assert_called_once_with(self.root)
+        modules = g["checked_modules"](self.app / "src/lib.rs", self.leaf)
+        self.assertEqual(set(modules), {self.leaf, *(self.app / "src" / f for f in ("lib.rs", "screen.rs", "worksheet.rs"))})
+
+        for decl in ("mod reader_limits;", WIRE_DECL.replace("core/src", "other/src"),
+                     WIRE_DECL.replace("mod reader_limits", "pub mod reader_limits"),
+                     "fn example() {" + WIRE_DECL + "}", "#[cfg(test)] " + WIRE_DECL):
+            self.put("src/lib.rs", ENTRY.replace(WIRE_DECL, decl))
+            with self.subTest(decl=decl), self.assertRaisesRegex(ValueError, "canonical reader_limits"):
+                self.check()
+        self.put("src/lib.rs", ENTRY)
+        for local in ("src/reader_limits.rs", "src/reader_limits/mod.rs"):
+            self.put(local, self.leaf.read_text())
+            with self.assertRaisesRegex(ValueError, "shadow reader_limits"):
+                self.check()
+            (self.app / local).unlink()
+        frozen = self.leaf.read_text()
+        for change in (frozen.replace("u64", "usize"), frozen + "#[cfg(test)] mod hidden {}",
+                       frozen + "pub const ROWS: u32 = 16_384;"):
+            self.leaf.write_text(change)
+            with self.assertRaisesRegex(ValueError, "four frozen constants"):
+                self.check()
+        self.leaf.unlink()
+        alternate = self.leaf.with_name("alternative.rs")
+        alternate.write_text(frozen)
+        self.leaf.symlink_to(alternate)
+        with self.assertRaisesRegex(ValueError, "redirected canonical"):
+            self.check()
 
     def test_declarations(self):
         for old, new in [

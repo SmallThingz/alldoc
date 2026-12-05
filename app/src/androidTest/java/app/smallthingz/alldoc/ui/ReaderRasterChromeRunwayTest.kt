@@ -189,7 +189,8 @@ class ReaderRasterChromeRunwayTest {
                             val middle = requireNotNull(row(1))
                             pages.smoothScrollBy(0, middle.top + middle.height / 2 - pages.height / 2 - pages.height / 12)
                         }
-                        await(scenario, "Normal reader did not publish the settled interior position") {
+                        await(scenario, "Normal reader did not publish the settled interior position",
+                            failureSnapshot = { normalRunwayFailureSnapshot(pages, fixture.reader) }) {
                             pages.scrollState == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE &&
                                 fixture.reader.anchorPage == 1 && fixture.reader.pageFraction > 0f &&
                                 fixture.reader.pageFraction < 1f
@@ -546,6 +547,86 @@ class ReaderRasterChromeRunwayTest {
             .get(model) as ReadWriteProperty<Any?, Any?>
         delegate.setValue(model, property, value)
     }
+    private fun normalRunwayFailureSnapshot(pages: NativeReaderPages, model: ReaderModel): String {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val values = mutableListOf<String>()
+        fun record(label: String, read: () -> Any?) {
+            try { values += "$label=${read()}" }
+            catch (problem: Throwable) { values += "$label=<unavailable:${problem.javaClass.simpleName}>" }
+        }
+        fun <T> probe(label: String, read: () -> T): T? = try { read() }
+        catch (problem: Throwable) {
+            values += "$label=<unavailable:${problem.javaClass.simpleName}>"
+            null
+        }
+        fun field(owner: Any, name: String): Any? = owner.javaClass.getDeclaredField(name)
+            .apply { isAccessible = true }.get(owner)
+        fun row(index: Int): String? = pages.findViewHolderForAdapterPosition(index)?.itemView?.let {
+            "bounds=${Rect(it.left, it.top, it.right, it.bottom).toShortString()}," +
+                "measured=${it.measuredWidth}x${it.measuredHeight},laidOut=${it.isLaidOut}," +
+                "layoutRequested=${it.isLayoutRequested},attached=${it.isAttachedToWindow}"
+        }
+        record("scrollState") { pages.scrollState }
+        record("scrollIdle") { pages.scrollState == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE }
+        record("modelAnchorPage") { model.anchorPage }
+        record("modelPageFraction") { model.pageFraction }
+        // Owner tokens are numeric lifecycle identities, never document names, URIs or text.
+        record("modelDocumentId") { model.documentId }
+        record("modelPageCount") { model.info?.pageCount }
+        record("modelReaderVisible") { model.readerVisible }
+        record("modelLoading") { model.loading }
+        record("modelErrorPresent") { model.error != null }
+        record("viewportWindow") { windowBounds(pages).toShortString() }
+        record("listSize") { "${pages.width}x${pages.height}" }
+        record("padding") { "${pages.paddingLeft},${pages.paddingTop},${pages.paddingRight},${pages.paddingBottom}" }
+        record("layoutRequested") { pages.isLayoutRequested }
+        record("pendingAdapterUpdates") { pages.hasPendingAdapterUpdates() }
+        record("computingLayout") { pages.isComputingLayout }
+        record("attached") { pages.isAttachedToWindow }
+        record("shown") { pages.isShown }
+        record("windowFocus") { pages.hasWindowFocus() }
+        record("row0") { row(0) }
+        record("row1") { row(1) }
+        val state = probe("stateRead") { field(pages, "state") as NativeReaderPagesState? }
+        val placement = probe("placementRead") { field(pages, "pendingPlacement") as NativeReaderPagesState? }
+        val checkpoint = probe("checkpointRead") { field(pages, "sourceCheckpoint") as NativeReaderPageCheckpoint? }
+        val search = probe("searchPlacementRead") { field(pages, "pendingSearchPlacement") }
+        record("stateIdentity") { state?.identity }
+        record("stateMatchesModel") { state?.let { it.identity == model.documentId } }
+        record("stateActive") { state?.active }
+        record("stateCount") { state?.count }
+        record("statePage") { state?.page }
+        record("stateFraction") { state?.fraction }
+        record("statePositionRevision") { state?.positionRevision }
+        record("stateHorizontal") { state?.horizontal }
+        record("pendingPlacementPresent") { field(pages, "pendingPlacement") != null }
+        record("placementIdentity") { placement?.identity }
+        record("placementMatchesState") { placement?.let { it.identity == state?.identity } }
+        record("placementPositionRevision") { placement?.positionRevision }
+        record("placementPage") { placement?.page }
+        record("placementFraction") { placement?.fraction }
+        record("pendingPlacementCommitPresent") { field(pages, "pendingPlacementCommit") != null }
+        record("pendingSearchPlacementPresent") { field(pages, "pendingSearchPlacement") != null }
+        record("searchPlacementIdentity") { search?.let { field(it, "identity") as Long } }
+        record("searchPlacementRevision") { search?.let { field(it, "positionRevision") as Long } }
+        record("preservePlacedAnchor") { field(pages, "preservePlacedAnchor") as Boolean }
+        record("sourceCheckpointPresent") { field(pages, "sourceCheckpoint") != null }
+        record("checkpointPlacementPending") { field(pages, "checkpointPlacementPending") as Boolean }
+        record("checkpointIdentity") { checkpoint?.identity }
+        record("checkpointMatchesModel") { checkpoint?.let { it.identity == model.documentId } }
+        record("checkpointRevision") { checkpoint?.revision }
+        record("checkpointAnchorPage") { checkpoint?.anchorPage }
+        record("checkpointAnchorFraction") { checkpoint?.anchorFraction }
+        record("sourceCheckpointMatchesState") {
+            if (checkpoint == null || state == null) null else {
+                // This exact private predicate only reads immutable checkpoint/state values.
+                NativeReaderPages::class.java.getDeclaredMethod("checkpointMatches",
+                    NativeReaderPageCheckpoint::class.java, NativeReaderPagesState::class.java)
+                    .apply { isAccessible = true }.invoke(pages, checkpoint, state) as Boolean
+            }
+        }
+        return values.joinToString("; ")
+    }
     private fun isMagenta(color: Int) = Color.red(color) > 170 && Color.blue(color) > 170 && Color.green(color) < 100
     private fun magentaPixels(bitmap: Bitmap, area: Rect): List<Int> = buildList {
         for (y in area.top.coerceAtLeast(0) until area.bottom.coerceAtMost(bitmap.height))
@@ -606,13 +687,28 @@ class ReaderRasterChromeRunwayTest {
             throw failure
         }
     }
-    private fun await(scenario: ActivityScenario<ReaderTestActivity>, message: String, condition: () -> Boolean) {
+    private fun await(scenario: ActivityScenario<ReaderTestActivity>, message: String,
+        failureSnapshot: (() -> String)? = null, condition: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 8_000
         while (true) {
             var ready = false
             scenario.onActivity { ready = condition() }
             if (ready) return
-            assertTrue(message, SystemClock.uptimeMillis() < deadline)
+            try { assertTrue(message, SystemClock.uptimeMillis() < deadline) }
+            catch (failure: AssertionError) {
+                if (failureSnapshot != null) {
+                    try {
+                        var details: String? = null
+                        scenario.onActivity { details = failureSnapshot() }
+                        failure.addSuppressed(AssertionError("Normal runway failure snapshot: ${checkNotNull(details)}"))
+                    } catch (problem: Throwable) {
+                        try {
+                            failure.addSuppressed(AssertionError("Normal runway failure snapshot unavailable: ${problem.javaClass.simpleName}"))
+                        } catch (_: Throwable) { /* Preserve the original timeout even if reporting fails. */ }
+                    }
+                }
+                throw failure
+            }
             SystemClock.sleep(20)
         }
     }

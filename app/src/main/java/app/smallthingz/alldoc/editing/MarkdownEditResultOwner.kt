@@ -182,6 +182,13 @@ internal class MarkdownEditResultOwner internal constructor(
                 lastFailure = failure
                 closeAfterFailure(failure)
                 if (!shutdown) mutable.value = Phase.Failed(failure)
+            } catch (failure: OutOfMemoryError) {
+                // The route can survive this error; retire the retained publication owner too.
+                // Keep acceptance and all staged files so recovery cannot publish different edits.
+                val retainedFailure = IOException("Not enough memory to return edits. Your saved draft is preserved.", failure)
+                lastFailure = retainedFailure
+                closeAfterFailure(retainedFailure)
+                if (!shutdown) mutable.value = Phase.Failed(retainedFailure)
             }
         }
         operation = work

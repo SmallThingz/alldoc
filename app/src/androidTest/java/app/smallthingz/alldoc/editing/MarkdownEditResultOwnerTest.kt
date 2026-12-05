@@ -133,6 +133,54 @@ class MarkdownEditResultOwnerTest {
         }
     }
 
+    @Test fun publicationMemoryFailureLeavesPublishingAndReleasesTheLeaseWithoutReturningEdits() = runBlocking {
+        val fixture = Fixture("publish-memory-failure")
+        val injected = OutOfMemoryError("Controlled retained publication memory failure")
+        val armed = AtomicBoolean(true)
+        try {
+            val token = fixture.start(publicationFailure = {
+                if (armed.compareAndSet(true, false)) throw injected
+            })
+            val editing = fixture.openEditor()
+            val text = "# Retained after memory failure\nExact accepted bytes remain recoverable.\n"
+            val snapshot = fixture.saveSnapshot(editing.model, text)
+            assertFalse(withContext(Dispatchers.Main) { fixture.owner.publish(token, snapshot) })
+            val failed = withTimeout(20_000) {
+                fixture.owner.state.first { it is MarkdownEditResultOwner.Phase.Failed }
+            } as MarkdownEditResultOwner.Phase.Failed
+            assertFalse("The real payload-sync seam must have injected the failure", armed.get())
+            assertSame(injected, failed.failure.cause)
+            withTimeout(20_000) { fixture.leaseClosed.await() }
+            withContext(Dispatchers.Main) {
+                assertNull(fixture.owner.takePublished(token))
+                assertNull(fixture.owner.takeReconciled(token))
+                assertFalse(fixture.owner.publish(token, snapshot))
+                fixture.owner.cancel(token)
+            }
+            withTimeout(20_000) { fixture.owner.state.first { it is MarkdownEditResultOwner.Phase.Terminal } }
+            withContext(Dispatchers.Main) {
+                val result = requireNotNull(fixture.owner.takeTerminal(token))
+                assertTrue(result is Wire.Error)
+                assertEquals(Wire.ErrorCode.PUBLICATION_FAILED, (result as Wire.Error).code)
+                assertNull(fixture.owner.takeTerminal(token))
+            }
+            // Reacquire the real lease and recover the exact accepted publication, not a new edit.
+            fixture.reopenRetained { session ->
+                assertEquals(text, session.draft.text)
+                val result = requireNotNull(session.published())
+                assertTrue(result is Wire.Edited)
+                assertEquals(MarkdownSourceCodec.hash(snapshot.codec.encode(text)),
+                    (result as Wire.Edited).resultSha256)
+            }
+            assertArrayEquals(snapshot.codec.encode(text), fixture.file("edited.md").readBytes())
+            assertArrayEquals(fixture.input, fixture.file("input.md").readBytes())
+            assertEquals(1, fixture.opens.get())
+            assertEquals(1, fixture.inputReads.get())
+        } finally {
+            fixture.finish()
+        }
+    }
+
     @Test fun cancellationDuringAcceptedInputWaitsForTheWorkerBeforeReleasingItsLease() = runBlocking {
         for (respectsCancellation in listOf(false, true)) {
             val gate = Gate()
@@ -318,9 +366,13 @@ class MarkdownEditResultOwnerTest {
         private var cleared = false
 
         suspend fun start(inputGate: Gate? = null, publicationGate: Gate? = null,
-            checkpointGate: Gate? = null, respectInputCancellation: Boolean = false): Any {
+            checkpointGate: Gate? = null, respectInputCancellation: Boolean = false,
+            publicationFailure: (() -> Unit)? = null): Any {
             val io = MarkdownEditTransferIo(requests, syncFile = { file, output ->
-                if (file.name == "edited.md.pending") publicationGate?.hold()
+                if (file.name == "edited.md.pending") {
+                    publicationGate?.hold()
+                    publicationFailure?.invoke()
+                }
                 output.fd.sync()
             })
             return withContext(Dispatchers.Main) {

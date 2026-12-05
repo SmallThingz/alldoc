@@ -1,6 +1,7 @@
 //! Step through decoded text blocks in document order, not original pages.
 use crate::document::{self, Document, ExternalTextKind};
-use std::{cell::Cell, fmt, ops::Range};
+use std::{cell::{Cell, OnceCell}, fmt, ops::{Deref, Range}};
+use unicode_segmentation::UnicodeSegmentation;
 use native_ui::{app::WindowConfiguration, dsl::{ActionId, Node}};
 use smallthingz_native_ui::alldoc::{
     ReaderAction, ReaderActions, ReaderLayout, ReaderPaging, ReaderPalette, ReaderText,
@@ -51,7 +52,44 @@ impl fmt::Display for Label {
 struct TextBlock {
     section: usize,
     kind: Label,
-    text: String,
+    text: BlockText,
+}
+
+// The owned string is immutable once the reader has admitted the block.
+#[derive(Default)]
+struct BlockText {
+    value: String,
+    window_starts: OnceCell<Box<[usize]>>,
+}
+
+impl Deref for BlockText {
+    type Target = str;
+    fn deref(&self) -> &str { &self.value }
+}
+
+impl BlockText {
+    fn new(value: String) -> Self { Self { value, window_starts: OnceCell::new() } }
+
+    fn window(&self, anchor: usize) -> Range<usize> {
+        debug_assert!(anchor < self.len());
+        if self.len() <= PageSize::WINDOW { return 0..self.len(); }
+        let starts = self.window_starts.get_or_init(|| {
+            // Keep only interior window starts. A single forward iterator
+            // carries segmentation context across the tentative byte cuts.
+            let mut starts = Vec::new();
+            let mut start = 0;
+            for (at, cluster) in self.grapheme_indices(true) {
+                if at != start && at + cluster.len() - start > PageSize::WINDOW {
+                    starts.push(at);
+                    start = at;
+                }
+            }
+            starts.into_boxed_slice()
+        });
+        let i = starts.partition_point(|&start| start <= anchor);
+        let start = if i == 0 { 0 } else { starts[i - 1] };
+        start..starts.get(i).copied().unwrap_or(self.len())
+    }
 }
 
 struct TextPreview {
@@ -115,13 +153,13 @@ impl TextPreview {
                     (Prose, "cell") => Label::TableCell,
                     _ => { preview.partial = true; continue; }
                 };
-                preview.blocks.push(TextBlock { section: index, kind, text: block.text });
+                preview.blocks.push(TextBlock { section: index, kind, text: BlockText::new(block.text) });
             }
             // Images or omitted material can leave a decoded section without
             // text. Keep its place, without inventing a cell or paragraph.
             if first == preview.blocks.len() && family != Prose {
                 let kind = if family == Sheet { Label::Sheet } else { Label::Slide };
-                preview.blocks.push(TextBlock { section: index, kind, text: String::new() });
+                preview.blocks.push(TextBlock { section: index, kind, text: BlockText::default() });
             }
         }
         preview
@@ -150,35 +188,33 @@ impl PageSize {
     fn line(self, s: &str) -> usize {
         let mut columns = 0;
         let mut word_break = 0;
-        for (at, c) in s.char_indices() {
-            let end = at + c.len_utf8();
-            match c {
-                '\r' => return end + usize::from(s.as_bytes().get(end) == Some(&b'\n')),
-                '\n' | '\x0b' | '\x0c' | '\u{85}' | '\u{2028}' | '\u{2029}' => return end,
+        for (at, cluster) in s.grapheme_indices(true) {
+            let end = at + cluster.len();
+            match cluster {
+                "\r\n" | "\r" | "\n" | "\x0b" | "\x0c" | "\u{85}" | "\u{2028}" | "\u{2029}" => return end,
                 _ => {}
             }
-            let advance = if c == '\t' { 8.min(self.columns) } else { 1 };
+            let advance = if cluster == "\t" { 8.min(self.columns) } else { 1 };
             if columns + advance > self.columns {
                 return if word_break > 0 { word_break } else { at };
             }
             columns += advance;
-            if c == ' ' || c == '\t' { word_break = end; }
+            if cluster.starts_with(' ') || cluster == "\t" { word_break = end; }
         }
         s.len()
     }
 
-    // A byte anchor survives resize. Rescan at most one small, scalar-aligned
-    // window to find its canonical page in either direction, even when entering
-    // a previous block at its end. No page directory or copied substrings.
-    fn page(self, s: &str, anchor: usize) -> Range<usize> {
-        debug_assert!(!s.is_empty() && anchor < s.len());
-        let base = s.floor_char_boundary(anchor) / Self::WINDOW * Self::WINDOW;
-        let mut start = s.ceil_char_boundary(base);
-        let limit = s.ceil_char_boundary((base + Self::WINDOW).min(s.len()));
+    // The anchor may be any byte, including inside a scalar on Back. Only
+    // short windows need line layout. An oversized window is exactly one EGC.
+    fn page(self, text: &BlockText, anchor: usize) -> Range<usize> {
+        let window = text.window(anchor);
+        if window.len() > Self::WINDOW { return window; }
+        let mut start = window.start;
+        let limit = window.end;
         loop {
             let mut end = start;
             for _ in 0..self.rows {
-                end += self.line(&s[end..limit]);
+                end += self.line(&text[end..limit]);
                 if end == limit { break; }
             }
             if anchor < end { return start..end; }
@@ -254,7 +290,7 @@ impl Reader {
         self.content.as_ref().map_or(0, |text| text.blocks.len())
     }
 
-    fn page(&self, text: &str) -> Range<usize> {
+    fn page(&self, text: &BlockText) -> Range<usize> {
         if text.is_empty() { return 0..0; }
         self.page_size.get().map_or(0..text.len(), |size| size.page(text, self.anchor))
     }
@@ -405,7 +441,95 @@ mod tests {
         assert_eq!((huge.columns, huge.rows), (PageSize::WINDOW, PageSize::WINDOW));
         let tiny = PageSize::new((1, 1), 4.0, f32::MAX);
         assert_eq!((tiny.columns, tiny.rows), (1, 1));
-        assert_eq!(tiny.page("日文", 0), 0..3);
+        assert_eq!(tiny.page(&BlockText::new("日文".into()), 0), 0..3);
+    }
+
+    #[test]
+    fn page_edges_follow_whole_block_graphemes_and_back_retraces_reflow() {
+        // Byte 1024 falls between the two regional indicators of one flag.
+        let text = BlockText::new(format!("abcd{}{}", "🇦".repeat(701),
+            " e\u{301}\t👩🏽‍💻क्\u{200d}ष\r\n".repeat(90)));
+        let mut edges: Vec<_> = text.grapheme_indices(true).map(|(at, _)| at).collect();
+        edges.push(text.len());
+        assert!(edges.binary_search(&1024).is_err());
+        let inside = 1025;
+        assert!(!text.is_char_boundary(inside));
+        let tiny = PageSize { columns: 1, rows: 1 };
+        assert_eq!(tiny.page(&text, inside), 1020..1028);
+        for size in [tiny, PageSize { columns: 13, rows: 3 }] {
+            let mut pages = Vec::new();
+            let mut start = 0;
+            while start < text.len() {
+                let page = size.page(&text, start);
+                assert_eq!(page.start, start);
+                assert!(page.end > start && edges.binary_search(&page.end).is_ok());
+                start = page.end;
+                pages.push(page);
+            }
+            let expected = pages.iter().find(|p| p.contains(&inside)).unwrap();
+            assert_eq!(&size.page(&text, inside), expected);
+            for page in pages.into_iter().rev() {
+                assert_eq!(size.page(&text, start - 1), page);
+                start = page.start;
+            }
+            assert_eq!(start, 0);
+        }
+        assert_eq!(tiny.page(&text, inside), 1020..1028);
+    }
+
+    #[test]
+    fn oversized_cluster_stands_alone_between_short_windows() {
+        let prefix = "a".repeat(511);
+        let giant = format!("👩{}‍💻", "\u{301}".repeat(8192));
+        let end = prefix.len() + giant.len();
+        let text = BlockText::new(format!("{prefix}{giant}z"));
+        let tiny = PageSize { columns: 1, rows: 1 };
+        assert!(text.window_starts.get().is_none());
+        for i in (0..prefix.len()).rev() {
+            assert_eq!(tiny.page(&text, i), i..i + 1);
+        }
+        assert_eq!(text.window_starts.get().unwrap().as_ref(), &[prefix.len(), end]);
+        for size in [tiny, PageSize { columns: 160, rows: 50 }] {
+            for anchor in [prefix.len(), prefix.len() + 1, end - 1] {
+                assert_eq!(size.page(&text, anchor), prefix.len()..end);
+            }
+            assert_eq!(size.page(&text, end), end..text.len());
+        }
+    }
+
+    #[test]
+    fn returning_to_a_block_reuses_its_index_and_last_page() {
+        let unit = "a".repeat(PageSize::WINDOW + 1);
+        let input = format!(r"{{\rtf1 {unit}\par {unit}}}");
+        let mut reader = external(input.as_bytes());
+        let size = PageSize { columns: 1024, rows: 1 };
+        reader.page_size.set(Some(size));
+        let starts = |r: &Reader, index: usize| {
+            r.content.as_ref().unwrap().blocks[index].text.window_starts.get().map(|v| v.as_ptr())
+        };
+        assert_eq!(starts(&reader, 1), None);
+        assert!(reader.activate(NEXT)); // last page of first block
+        let first_index = starts(&reader, 0).unwrap();
+        assert!(reader.activate(NEXT)); // enter second block
+        assert_eq!(reader.at, 1);
+        assert!(reader.activate(PREVIOUS));
+        assert_eq!(reader.at, 0);
+        let first = &reader.content.as_ref().unwrap().blocks[0].text;
+        assert_eq!(reader.page(first), PageSize::WINDOW..unit.len());
+        assert_eq!(starts(&reader, 0), Some(first_index));
+        assert!(starts(&reader, 1).is_some());
+    }
+
+    #[test]
+    fn wrapping_keeps_crlf_tabs_and_decorated_spaces_whole() {
+        let line = PageSize { columns: 3, rows: 1 };
+        for (text, expected) in [
+            ("abc\r\nz", "abc\r\n"), ("a\tb", "a"), ("\tb", "\t"),
+            ("a \u{301}bc", "a \u{301}"), ("👩🏽‍💻क्षe\u{301}z", "👩🏽‍💻क्षe\u{301}"),
+        ] {
+            let block = BlockText::new(text.into());
+            assert_eq!(&block[line.page(&block, 0)], expected);
+        }
     }
 
     fn scene_at(reader: &Reader, index: usize) {

@@ -62,7 +62,7 @@ struct TextBlock {
 // The owned string is immutable once the reader has admitted the block.
 #[derive(Default)]
 struct BlockText {
-    value: String,
+    value: Box<str>,
     window_starts: OnceCell<Box<[usize]>>,
 }
 
@@ -72,7 +72,7 @@ impl Deref for BlockText {
 }
 
 impl BlockText {
-    fn new(value: String) -> Self { Self { value, window_starts: OnceCell::new() } }
+    fn new(value: String) -> Self { Self { value: value.into_boxed_str(), window_starts: OnceCell::new() } }
 
     fn window(&self, anchor: usize) -> Range<usize> {
         debug_assert!(anchor < self.len());

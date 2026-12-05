@@ -385,15 +385,15 @@ fn declared_office(xml: &[u8]) -> Option<Format> {
             Event::Eof | Event::DocType(_) => return None,
             _ => continue,
         };
-        if depth == 0 && tag.local_name().as_ref() != b"Types" { return None; }
-        if depth == 1 && tag.local_name().as_ref() == b"Override" {
+        if depth == 0 && tag.local_name().as_ref() != "Types" { return None; }
+        if depth == 1 && tag.local_name().as_ref() == "Override" {
             for attr in tag.attributes() {
                 let attr = attr.ok()?;
-                if attr.key.as_ref() == b"PartName" {
+                if attr.key.as_ref() == "PartName" {
                     match attr.value.as_ref() {
-                        b"/word/document.xml" => return Some(Format::Docx),
-                        b"/xl/workbook.xml" => return Some(Format::Xlsx),
-                        b"/ppt/presentation.xml" => return Some(Format::Pptx),
+                        "/word/document.xml" => return Some(Format::Docx),
+                        "/xl/workbook.xml" => return Some(Format::Xlsx),
+                        "/ppt/presentation.xml" => return Some(Format::Pptx),
                         _ => {}
                     }
                 }

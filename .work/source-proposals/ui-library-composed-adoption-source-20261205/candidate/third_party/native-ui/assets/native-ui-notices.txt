@@ -1,0 +1,2906 @@
+smallthingz.ui 0.1.0
+Apache License 2.0; retained Reverb domain artwork GPL-3.0 (see provenance)
+
+https://github.com/SmallThingz/kotlin-ui.git
+Retained overlay revision (provenance only): 1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b
+Source projection tree (no new commit): b88964486fbf04e111e9b81fa109a41108481413
+Public UI revision: 0c89035943edd2177c7bbef1669957468fec11bc
+Historical Reverb UI gitlink: cf588df4429851d2c8a67d9f57e233022d81d629
+Source manifest SHA-256: f78cefb1cb6e8198ce8af0b0c224527de5192395dbbfd04e92dee2eb3de789c0
+
+Native Android UI primitives, derived in part from AndroidX and the Android Open Source Project.
+AllDoc retains 23 historical attribution files at their original names from b6320a24b117922edf992293c37207d23f2371d1.
+Those retained files are local AllDoc overlay material, not content present in the public UI base.
+LICENSE.txt, docs/icons.md and docs/provenance.md are pinned to the current public UI revision.
+Historical notes and prior validation results do not qualify this application build.
+
+LICENSE
+========================================================================
+Current public attribution from 0c89035943edd2177c7bbef1669957468fec11bc.
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+========================================================================
+AndroidX Material Rounded icon copyright notice
+src/main/kotlin/smallthingz/ui/icons/MaterialRoundedPaths.kt
+
+/*
+ * Copyright 2025 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+========================================================================
+ORIGIN.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: d1c1851f242d960b19d6b773139e539d26946c0dc5785cea311fe279abb7ac64
+
+{
+  "source_repository": "https://github.com/SmallThingz/reverb",
+  "source_snapshot": "16f220f9cd24f925513f915350abc56ec8c4a93c",
+  "source_subdirectory": "native-ui",
+  "source_tree": "342cb369e87587912cefe91def318c46ecfea297",
+  "split_commit": "1b323a56309032141bc5c519bb677f77cefefdcc",
+  "extraction": "git subtree split, retaining module-only author/history records",
+  "source_files": 195,
+  "first_party_license": "Apache-2.0",
+  "upstream_licenses": "Existing file notices and SOURCE-* records retained unchanged",
+  "publication": "Local extraction only; the snapshot and new library have not been published by this operation"
+}
+
+========================================================================
+SOURCE-appearance-controls.md
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: cae2d66b1df144b5845ecd58dbe279a73055da3e1e72f1c8e67dbf43505166b2
+
+# Appearance control sources
+
+The button presets, paired field layout, and single-line field outline use the
+Reverb snapshot `88446459ac2ce5e43ad224eb27af18fa80208e98`. The files below lived
+in `app/src/main/java/app/smallthingz/reverb/nativeui/` in that snapshot. The
+first-party source is included in smallthingz.ui under Apache-2.0. Existing
+Android Open Source Project notices remain on the adapted code.
+
+| Reverb source | Git blob | Shared owner |
+| --- | --- | --- |
+| `LibrarySheetButton.kt` | `d9d5fe426588f523af739653d69ae99c0d70fc68` | `NativeButtonRecipes` natural filled, destructive, and text |
+| `ReverbLibraryTextAction.kt` | `0b30cf0d9536a376c6a6637bd46541b0085ef3b9` | `NativeButtonRecipes` natural text |
+| `ReverbLibraryUndoCard.kt` | `be3186aa63d0ffccf20238df41e248883a4af420` | `NativeButtonRecipes` neutral text |
+| `OnboardingFooterView.kt` | `89bda4c0eb0dbb22884e751c79789a5419335e0d` | `NativeButtonRecipes` assigned footer, `NativeOnboardingFooterRecipe` and `NativePageIndicator` |
+| `NativePermissionRequiredView.kt` | `aa1c512bee1929aa60f5e17fb45ad8c2ad6af9ec` | `NativeButtonRecipes` raised glyph action and `NativeRectangularViewport` |
+| `SettingsStorageActionView.kt` | `085c50d95a57eee4d29b331b22a1f987b2c844a1` | `NativeButtonRecipes` raised text and glyph action |
+| `ReverbRenameFieldView.kt` | `9dadbe43b395302ebdad60bb2f8d0fd916604c94` | `NativeOutlinedFieldRecipe` and `NativeOutlinedFieldOutline` |
+| `NativeRenameFieldMetrics.kt` | `80297895a962be018e5794ed69b2461a197b2f62` | `NativeOutlinedFieldRecipe.height` |
+| `SettingsSectionLayouts.kt` | `10a04d3121e7d29be6e37bb2b84a98ca4bd0323d` | `NativePairedFieldRecipe` and `NativePairedFieldLayout` |
+| `ReverbRangeExportControls.kt` | `e302ccf117d95a5b64695ed197ef511db4ccad43` | `NativeButtonRecipes.rangeExport` export action and pending indicator role |
+| `ReverbLibraryPlayerControls.kt` | `c1974f86149a70fa1dbd67ccd9b93085e08f2f96` | `NativeButtonRecipes.trimActions` joined Cancel and Save action style |
+
+The no-label outline follows AndroidX Material3 1.4.0 and foundation 1.11.2.
+The extracted source and test provenance are also recorded in Reverb's
+`nativeui/library-sheets/SOURCE.md` and `SOURCE.json`. Button typography follows
+the shared inherited body-to-label rule. The new tonal action uses the same
+natural geometry with the scheme's secondary container roles.
+
+`NativeHorizontalPagerViewport` preserves the child clip from the same
+snapshot's `app/src/main/java/app/smallthingz/reverb/NativeOnboardingPlacedPagerViewport.kt`
+(blob `40174d7bd2827e4e47a96b3958b802134c5e8610`). The caller still owns page
+placement and the overscroll draw boundary.
+
+Default matching is covered by `NativeButtonRecipeTest` and Reverb's
+`NativeRenameFieldMetricsTest`. `NativeSettingsRowIntegrationTest` exercises
+selected row fill, foreground, and the separate close action on actual Views.
+`NativeOnboardingPresentationIntegrationTest` checks raster geometry and
+viewport clipping on Android canvases.
+`NativeButtonWindowRecipeIntegrationTest` mounts the range and trim recipes
+under default and alternate window typography and checks their native paint
+and input admission. It also checks disabled opacity on the independent close
+button's external glyph.
+These fixtures cover source contracts and require a separate rendering and
+interaction qualification run for release or device claims.
+
+========================================================================
+SOURCE-audio-blob.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 3d03f3ef11a284b603d33949acfc750f08402c0bad5d8bc5e98f929f5108c882
+
+{
+  "source_repository": "https://github.com/SmallThingz/reverb",
+  "source_commit": "88446459ac2ce5e43ad224eb27af18fa80208e98",
+  "license": "Apache-2.0",
+  "files": {
+    "app/src/main/java/app/smallthingz/reverb/AudioBlobView.kt": {
+      "source_sha256": "fc228b2434721949e7f579f5a8835b23efdf28eed797e1771f47e7312cbe68c3",
+      "target": "src/main/kotlin/smallthingz/ui/components/blob/AudioReactiveBlobView.kt",
+      "scope": "View body, motion and renderers. Reverb keeps its controller and its audio frame type."
+    },
+    "app/src/main/java/app/smallthingz/reverb/AudioBlobMaterial.kt": {
+      "source_sha256": "046fa855960a60c9b9ff36baf417f3b5b3686978adf5648a4c9df8832f8fe68d",
+      "target": "src/main/kotlin/smallthingz/ui/components/blob/AudioBlobMaterial.kt"
+    },
+    "app/src/main/java/app/smallthingz/reverb/AudioBlobMotion.kt": {
+      "source_sha256": "b9ee21662191e6f826c85b33df6dec65d4d46948b0b73fe9deede8c5f158e8d5",
+      "target": "src/main/kotlin/smallthingz/ui/components/blob/AudioBlobMotion.kt"
+    },
+    "app/src/main/java/app/smallthingz/reverb/SilenceBlobColor.kt": {
+      "source_sha256": "64bc837670808bffa8826e81ee1e965eb4dc7844bca00a1a59f4d2605c71e4e2",
+      "target": "src/main/kotlin/smallthingz/ui/components/blob/SilenceBlobColor.kt"
+    },
+    "app/src/test/java/app/smallthingz/reverb/AudioBlobMaterialTest.kt": {
+      "source_sha256": "9fda08d598fab9bf1163f328fe989251e61a6e7d85c8b084d34fdf46cee26044",
+      "target": "src/test/kotlin/smallthingz/ui/components/blob/AudioBlobMaterialTest.kt"
+    },
+    "app/src/test/java/app/smallthingz/reverb/AudioBlobMotionTest.kt": {
+      "source_sha256": "f2c280752d2449ef10bff86d46d9119eae671e5721e38c6d09cfc58c0e015e91",
+      "target": "src/test/kotlin/smallthingz/ui/components/blob/AudioBlobMotionTest.kt"
+    },
+    "app/src/test/java/app/smallthingz/reverb/SilenceBlobFeedbackTest.kt": {
+      "source_sha256": "9aa36d67d6f11ba454cf30154c355e5fd98a2fc055f2a83188ae2024adcf5717",
+      "target": "src/test/kotlin/smallthingz/ui/components/blob/AudioBlobSilenceTest.kt",
+      "scope": "Five visual cases. The two PCM gate cases stay in Reverb."
+    },
+    "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbHomeBlobControl.kt": {
+      "source_sha256": "7abd03c6232a458e984a2777741c9f1f226efeae5c4f1a9b5cb922abfdcedc65",
+      "targets": [
+        "src/main/kotlin/smallthingz/ui/components/blob/NativeAudioBlobReadout.kt",
+        "src/main/kotlin/smallthingz/ui/components/blob/NativeAudioBlobControlView.kt",
+        "src/main/kotlin/smallthingz/ui/components/blob/NativeAudioBlobAppearance.kt"
+      ],
+      "scope": "Readout measurement/support/drawable presentation, focus geometry, control composition, and default visual transform/press style. Reverb retains input, strings and asset bindings.",
+      "previous_migration_sha256": "740566d3bfdb5e58a51a7f21fb891a8e0f6a8b576eebcb1614af66c487651096"
+    },
+    "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbRangeExportContent.kt": {
+      "source_sha256": "94a96d552ce5adaf22d6ac7ea916576713fa834cd4fa8b45bcc50052c85f6e57",
+      "target": "src/main/kotlin/smallthingz/ui/components/blob/NativeBlobHandoffLayer.kt",
+      "scope": "Only the above-child handoff circle, whose scale and color match the initial waveform frame. Reverb supplies frozen coordinates and switching state."
+    }
+  },
+  "notes": [
+    "First-party live Reverb blob renderer and visual math from ItsMeSamey and Codex authored source with owner authorization.",
+    "The library owns paint, shader, frame scheduling, material sampling and band peak copying. The application keeps recorder frames, subscriptions and attachment lifetime.",
+    "Four exact originals remain only in the Reverb reliability source set for fixtures naming the old renderer. Current-UI fixtures use the actual library renderer."
+  ]
+}
+
+========================================================================
+SOURCE-buffer-segment.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 805bbf36ed7b62d1aec5e5720933a02a478cf1b57a04e43fb3866d61269d9d0c
+
+{
+  "source_repository": "https://github.com/SmallThingz/reverb",
+  "source_commit": "88446459ac2ce5e43ad224eb27af18fa80208e98",
+  "license": "Apache-2.0",
+  "files": {
+    "app/src/main/java/app/smallthingz/reverb/nativeui/HomeBufferInk.kt": {
+      "source_sha256": "cd0d76a1c55d708d2b506263efcff989e44a863162c719e87c988fe658ea5053",
+      "target": "src/main/kotlin/smallthingz/ui/components/NativeBufferSegmentInk.kt"
+    },
+    "app/src/main/java/app/smallthingz/reverb/nativeui/SrgbLuminance.kt": {
+      "source_sha256": "469ef8a956e2bc90ea2a8c6ae9769b68a857b361d8026b4a74886c9d567f34d7",
+      "target": "src/main/kotlin/smallthingz/ui/components/NativeBufferSegmentInk.kt"
+    },
+    "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbHomeControls.kt": {
+      "source_sha256": "442d0e91e2ef8a9fb7ee9410b4b7a096be021e3fe9698942aef88c86b6cddf9e",
+      "targets": [
+        "src/main/kotlin/smallthingz/ui/components/NativeBufferSegmentStyle.kt",
+        "src/main/kotlin/smallthingz/ui/components/NativeRoundedControlSurface.kt"
+      ]
+    },
+    "app/src/testReliability/java/app/smallthingz/reverb/nativeui/SrgbLuminanceTest.kt": {
+      "source_sha256": "5ba3e0580a7f905d4764b477579f0e26c105b752bb23f867795de57fbfabe356",
+      "target": "src/test/kotlin/smallthingz/ui/components/SrgbLuminanceTest.kt"
+    }
+  },
+  "scope": "First-party Home rounded fill, clip, hit geometry, selector appearance and retained contrast policy. App actions, state authority and motion clock stay with the host."
+}
+
+========================================================================
+SOURCE-capture-control-surface.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 8bffd3941060353919e11a7a8fc8e762e0412cfd49f23fe64561f4183b335091
+
+{
+  "source_repository": "https://github.com/SmallThingz/reverb",
+  "source_commit": "88446459ac2ce5e43ad224eb27af18fa80208e98",
+  "license": "Apache-2.0",
+  "files": {
+    "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbHomeControlSurface.kt": {
+      "source_sha256": "1e03850552b8bb4a72899493dd7d51f83aecf4a9e5ef44705c474ab7299dde36",
+      "target": "src/main/kotlin/smallthingz/ui/components/NativeCaptureControlSurface.kt"
+    },
+    "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbHomeGeometry.kt": {
+      "source_sha256": "970f89b6552d8a13885f6bcde169bb3dd1e049cd5f82a041aa12757c8763a278",
+      "target": "src/main/kotlin/smallthingz/ui/components/NativeCaptureControlSurface.kt"
+    },
+    "app/src/main/java/app/smallthingz/reverb/NativeHomePointerRoot.kt": {
+      "source_sha256": "f1597715e958df991c0de144d9b90625903260170f02446f0f518836662ac8d4",
+      "target": "src/main/kotlin/smallthingz/ui/input/phase/NativeNestedPointerRoot.kt"
+    }
+  },
+  "scope": "Two-lobe control surface path, alpha border cache, content clip, retained pointer shape and nested phase root. App content, placements and actions stay in their owners.",
+  "upstream_provenance": "Generic border drawing adapted from AndroidX foundation 1.11.2 Border.kt, Copyright 2020 The Android Open Source Project. The Apache-2.0 source notice is retained."
+}
+
+========================================================================
+SOURCE-click-interactions.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 94736e00a94be9a574f5c9320df6aaec293d31ebbac658117efd4999b886654a
+
+{
+  "status": "ownership extraction only; no new input/frame/raster qualification",
+  "original_sources": [
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbClickController.kt",
+      "sha256": "a84216a6d1b4cd6b4d825a9921b52bc4192486b3b512c5d2986189333f9b9ae5",
+      "lines": 488
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbRowIndication.kt",
+      "sha256": "d0ab57998ec4ea434b78b20f5e655d486d3b4058dc933cbc41d12ef389c84fba",
+      "lines": 353
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbRowIndicationSink.kt",
+      "sha256": "704424581b1c2fcce7efc3697f528dd61d6475b07b54c3f985c9e628b88c1efa",
+      "lines": 37
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbButtonElevation.kt",
+      "sha256": "64a45ada9462ad4c5d454389c8295959fa8d324d9c8f0f209bc67bf4ff7eea37",
+      "lines": 312
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbAnimatorDurationScale.kt",
+      "sha256": "ca33e9503cfb1a0bcbf0992b92bf418072758dde8bb717fcf8df7bdb3d657d92",
+      "lines": 72
+    }
+  ],
+  "symbol_renames": {
+    "ReverbClickController": "ViewClickController",
+    "ReverbRowIndication": "RowIndication",
+    "ReverbRowIndicationSink": "RowIndicationSink",
+    "ReverbFilledButtonElevation": "FilledButtonElevation",
+    "ReverbFilledButtonElevationState": "FilledButtonElevationState",
+    "ReverbButtonElevationInteraction": "ButtonElevationInteraction",
+    "ReverbButtonElevationToken": "ButtonElevationToken",
+    "ReverbButtonCapsuleOutline": "ButtonCapsuleOutline",
+    "configureReverbButtonShadowHost": "configureButtonShadowHost",
+    "reverbAnimatorDurationScale": "readCachedAnimatorDurationScale"
+  },
+  "public_symbols": [
+    "ButtonElevationInteraction",
+    "ButtonElevationToken",
+    "FilledButtonElevation",
+    "FilledButtonElevationState",
+    "NativeClickBinding",
+    "NativeClickEnvironment",
+    "NativeClickIndication",
+    "NativePressToken",
+    "NativeStateToken",
+    "RowIndication",
+    "RowIndicationSink",
+    "ViewClickController",
+    "configureButtonShadowHost",
+    "readCachedAnimatorDurationScale"
+  ],
+  "button_configuration": "NativeMaterialButtonView uses the shared elevation owner and an optional NativeButtonInputPolicy",
+  "intrinsic_copy": "none; labels/accessibility remain host-owned",
+  "duration_policy": "existing app cached observer/retry contract preserved; existing library direct reader is not equivalent",
+  "alpha_policy": "exact original reverbColorWithAlpha formula copied into a private indication helper; no palette dependency"
+}
+
+========================================================================
+SOURCE-controls.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 701dfd26141946d754a50c8877cfd1d0578821abb64a176bf9524621b4080ab7
+
+{
+  "extracted_from_app_commit": "1edddf65a3fd662fe7fc1eabd438fac40d9a5056",
+  "library_base": "b18f9e0875f6b9e148353f78a71cdc7b1943da1d",
+  "sources": [
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbGroupLayout.kt",
+      "sha256": "2d6d756c0bfbaa437a46319adc2fc2854f0ff46d3d87189825367bfceda89301"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbRecordingGroupGeometry.kt",
+      "sha256": "eeaa5d30ffbd9240e7d0caeb291f2cb2a15a032d3431d098504b497cf3f8cd68"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbRecordingGroupShape.kt",
+      "sha256": "a3a407e0b87a3aee39a71e6daeeb6ac181083c55a81b9e882f2a492e9e9167ca"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbAppTopBarView.kt",
+      "sha256": "033a9ca629dfbc199ad90795045c20db97eca9adde225a023fe2da6d6d4f2132"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbTopBarHitTest.kt",
+      "sha256": "b4f77a040b039ee9e52a5e9011210975ea97ba03a4adfcc07a706075fbff8299"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeSettingsTopBarGeometry.kt",
+      "sha256": "502822f4d30671d41b43f017efe0f52d98a020ad60ba78cce77313d6eafe9712"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbSettingsTopBarView.kt",
+      "sha256": "b751bfa05a3f4b1cb8a05221e2a56459d5d030e24d1e00b6b0d0638aa2bc952f"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbStandardIconButtonView.kt",
+      "sha256": "2ac8748f97693de76970b1823fe0b59d6db10f7b78fa599c0b5602dff0d4160f"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativePointerLayerShape.kt",
+      "sha256": "af2cdf31a4babb792b36acd7b878b1e794c102ef6d1fc5c2020d3e93f56b3305"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeHomeLayoutMath.kt",
+      "sha256": "47fefe565230c3c483cd44fca86034adcc0a3f375608a13e83c1fb737f9f7027"
+    }
+  ],
+  "owners": {
+    "groups": [
+      "NativeGroupLayout",
+      "NativeDividerLayout",
+      "NativeGroupEdges"
+    ],
+    "toolbar": [
+      "NativeTopBarLayout",
+      "NativeTopBarAction",
+      "NativeCenteredTopBarLayout",
+      "NativeTopBarInsets",
+      "NativeTopBarHitTarget"
+    ],
+    "circular_action": [
+      "NativeStandardIconButtonView"
+    ],
+    "accessibility": [
+      "NativeActionDescriptionView",
+      "bindActionDescriptionAccessibility"
+    ],
+    "input": [
+      "NativePointerLayerShape"
+    ]
+  },
+  "preserved_contract": "Retained View ownership, rounded/joined clipping and border order, sampled theme colors, device animation scale, density/RTL rounding, direct-before-near hit routing, source accessibility leases and component lifetime. Reverb glyphs/palette and recording/navigation policies remain in app.",
+  "removed_api": [
+    "NativeSettingsGroup",
+    "NativeSwitch",
+    "NativeSwitchStyle",
+    "NativeButton",
+    "NativeButtonStyle",
+    "NativeButtonTone",
+    "NativeIconButton",
+    "NativeIconButtonStyle",
+    "NativeCheckBox",
+    "NativeRadioButton"
+  ],
+  "qualification": "Source extraction. Existing moved tests and retained reliability fixtures require current build/runtime qualification; no measured speed, memory or battery claim."
+}
+
+========================================================================
+SOURCE-detail-cards.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: dc60b82268e128b160e98ed782bbd1cb1eda6df857c5bad3e3aaff10086acfbb
+
+{
+  "source_repository": "https://github.com/SmallThingz/reverb",
+  "source_commit": "88446459ac2ce5e43ad224eb27af18fa80208e98",
+  "license": "Apache-2.0",
+  "files": {
+    "app/src/main/java/app/smallthingz/reverb/nativeui/OnboardingContentViews.kt": {
+      "source_sha256": "1e5dd40022f220ee2e43c8369e976e5afb293b99e11a1162952adf68ebe2a3c2",
+      "target": "src/main/kotlin/smallthingz/ui/components/NativeDetailCardRow.kt",
+      "scope": "Onboarding marker and card presentation and responsive geometry. App supplies existing glyph views."
+    },
+    "app/src/main/java/app/smallthingz/reverb/nativeui/OnboardingPermissionGroup.kt": {
+      "source_sha256": "3d19755b787524ed0ce0e20d358cad52f88d7ade151a426607cfe9f2c5dce205",
+      "target": "src/main/kotlin/smallthingz/ui/components/NativePermissionRow.kt",
+      "scope": "Permission card display/action semantics. App retains permission identities, action admission, lifecycle and launcher requests."
+    }
+  },
+  "notes": [
+    "First-party presentation migration. Default marker and row dimensions and paint roles are retained.",
+    "Granted state uses one app-supplied localized status, without exposing a request action. Independent accessory identity and activation remain separate."
+  ]
+}
+
+========================================================================
+SOURCE-dialogs.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 34242d549fdd8246f8f921517d1762ad8c4f153fb35e7959cd6bb7ce4c8d393b
+
+{
+  "app_base_commit": "1edddf65a3fd662fe7fc1eabd438fac40d9a5056",
+  "library_base_commit": "b18f9e0875f6b9e148353f78a71cdc7b1943da1d",
+  "extraction_inputs": [
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeAboutWindowRuntime.kt",
+      "sha256": "d35c999c7819d1b5d83e3ede78ebd926b130486154730996f2b2730c10d66c83"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeActionSheetAccessibility.kt",
+      "sha256": "bc7fc5ece117149bb608505a407e95ef5449bc87dd47076f05283630e6f9f1ff"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeActionSheetInput.kt",
+      "sha256": "05de4df0332dc9bba31c5bf398b16bd0466588781f16b0db0840880b4fd6f875"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeActionSheetState.kt",
+      "sha256": "cd743762758e9c5cd349815464789a8ed36d25a891470150c0c6f7ff50356202"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeActionSheetSurface.kt",
+      "sha256": "fbc203bebbf9cc4865b0a6c90705e8da861c10586d4dbc9432fb12842f7ef8b2"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeSheetDragHandle.kt",
+      "sha256": "a61dbcef3e8794a194661fa1fdd0e9289e948eaa7f2b5057dfe234c108c0b645"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeSheetTooltip.kt",
+      "sha256": "afa782317e318bfe2c86637f8bc8cdb284edaaaa729be9bfe0d0293a7793b1d9"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeWindowInsetsBinding.kt",
+      "sha256": "2fcfa2a0fc11f333c849bbc89660fa674c61f5258ba831ca027dfb979e720091"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbAboutDialog.kt",
+      "sha256": "e5f37bfd0ccec5a70f22434e3076d59cd62ba9f6f02a4344550005d0309fd9c4"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbAboutMotion.kt",
+      "sha256": "87224983d6901328f0f2b6bcb475ea9974e7fefc750607e9fdc3e2aad4549cc0"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbActionSheetDialog.kt",
+      "sha256": "7c94c53f21a820e5ea94119ef9e2e490761d733bcc20546a8366a0c39937cb25"
+    }
+  ],
+  "ownership": {
+    "NativeRetainedViewHitLayout": "Local reuse of the sheet real-View hit layout by menu rows; live geometry, placement, children and clips remain caller-owned. A primitive Size-returning SAM preserves live minimum targets without a generic Function0 result bridge.",
+    "NativeWindowShadowOutline": "Stateless full-bounds zero-alpha outline shared by sheet, floating dialog, menu and tooltip roots; caller elevation, clipping and window policy remain separate.",
+    "NativeActionSheet": "Moved active sheet state, input, window, surface, accessibility, drag handle and tooltip; app supplies colors/typography/glyph/background and domain content.",
+    "NativeFloatingDialog": "Moved active About window/root and visibility/predictive motion; app retains About content, links, scroll restoration and appearance.",
+    "NativeModalWindowRuntime": "Moved native window dispatcher/frame clock/lifecycle gate; existing cached duration-scale reader is shared.",
+    "NativeWindowInsetsBinding": "Moved native root inset/IME stream owner.",
+    "shared_helpers": "closePreservingPrimaryFailure and predictiveBackCommitDurationMillis moved once; app imports same implementation."
+  },
+  "retained_upstream_records": [
+    "docs/resource-provenance/sheets/SOURCE.md",
+    "docs/resource-provenance/sheets/LICENSE.txt",
+    "docs/resource-provenance/dialog-window/SOURCE.json",
+    "docs/resource-provenance/dialog-window/APACHE-2.0.txt"
+  ],
+  "source_versions": [
+    "AndroidX Material3 1.4.0",
+    "AndroidX Compose UI/animation/foundation 1.11.2",
+    "AndroidX activity 1.13.0"
+  ],
+  "tests_moved": [
+    "NativeActionSheetGeometryTest",
+    "NativeActionSheetStateTest",
+    "NativeTooltipReleaseLifetimeTest",
+    "NativeFloatingDialogMotionTest (formerly ReverbAboutMotionTest)"
+  ],
+  "qualification": "Source extraction only. No build, tests, device qualification or runtime performance claim is made by this manifest.",
+  "shared_helper_inputs": [
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/CloseableOwnership.kt",
+      "baseline_sha256": "79ab416b1b99effd303e6a85b8c4e98b32e503765dede378cbaf08785f185412"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/PredictiveBackMotion.kt",
+      "baseline_sha256": "e3481c572c732843e80f0e94bc6d3f70ba377c9183ddebeb15f8d73cb6783482"
+    }
+  ]
+}
+
+========================================================================
+SOURCE-foundation.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 0aa0aac5147ebebd81f05c55bb9e019d719c4b533b0be3f9f9f076ea852ba75d
+
+{
+  "version": "AndroidX leaf math1.11.2",
+  "scope": "Selected leaf geometry, units, scalar math, color conversion and Android frame dispatch; no composition/rendering framework",
+  "adaptations": [
+    "VelocityTracker LSQ2 fitting is private and quadratic-only: the uncalled internal generic polynomial wrapper and unreachable null-workspace, arbitrary-degree and nonunit-weight branches are removed. Public planar/1D and Impulse APIs, floating-point operation order and reused scratch arrays are retained.",
+    "Matrix rectangle mapping shares one private inline arithmetic body across immutable and mutable outputs. Float expression order and short-array guards are retained; plain rectangle fields are sampled before matrix coefficients rather than after. No concurrent mutation contract is added.",
+    "Own package",
+    "Remove Compose stability/compiler annotations",
+    "Android-only actual bodies",
+    "SparseArray platform cache",
+    "The identical graphics and unit requirePrecondition helpers share util/Preconditions.kt; contract, lazy message and non-inline exception path are unchanged. Original upstream source entries below remain provenance records.",
+    "Local overlaps contract correction in Rect, MutableRect and IntRect: empty or inverted bounds do not overlap; NaN coordinates return false; positive ordered finite/infinite bounds retain upstream results. This intentionally corrects the documented nonzero-area API contract and is not an exact upstream edge-case behavior claim.",
+    "Local rectangle center correction: IntRect midpoints widen the delta before truncating toward zero; Rect/MutableRect retain the original Float operation order unless finite endpoint subtraction overflows, then use a Double midpoint. Width/height ABI and nonfinite endpoint behavior remain unchanged."
+  ],
+  "files": [
+    {
+      "jar": "ui-geometry-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/geometry/GeometryUtils.kt",
+      "source_sha256": "3bee49379f12809d0c126370cc0c05ec98e1ee89259a6a7ab808e5e1d725775c",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/geometry/GeometryUtils.kt"
+    },
+    {
+      "jar": "ui-geometry-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/geometry/InlineClassHelper.kt",
+      "source_sha256": "321c1f0295787258230152594d37d87755fc74831fe223522de65b3ec55e206f",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/geometry/InlineClassHelper.kt"
+    },
+    {
+      "jar": "ui-geometry-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/geometry/Offset.kt",
+      "source_sha256": "cc113338a6aecdb7873debf0c8bbc76f48e19878e02e2c9df563d380f0c2b98e",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/geometry/Offset.kt"
+    },
+    {
+      "jar": "ui-geometry-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/geometry/Size.kt",
+      "source_sha256": "fddc127753b43ecf052d77fbb1a786e2ea523e2984e5ab8affea2f9d0efde5d4",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/geometry/Size.kt"
+    },
+    {
+      "jar": "ui-geometry-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/geometry/Rect.kt",
+      "source_sha256": "8538310d40627d704b903794d71752bb205d254148db6d223c2615dcd5fede45",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/geometry/Rect.kt"
+    },
+    {
+      "jar": "ui-geometry-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/geometry/MutableRect.kt",
+      "source_sha256": "c7cf50b3e17789822c5d3b6da2a1d9f14c15f35ef27b7d424396784a78211f52",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/geometry/MutableRect.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/Constraints.kt",
+      "source_sha256": "21ead836bf0912bd183b300e012a3b9e42e915adad070ef1971b33787f11d2fb",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/Constraints.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/Density.kt",
+      "source_sha256": "a5d58a98d88dcd823e76cb608ffa96c316f1c87e825f629994efdfbb9398c290",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/Density.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/Dp.kt",
+      "source_sha256": "573146950fec9e356e9bc549350d331aa6fb1537cd367822711cd2d234c3fde0",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/Dp.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/InlineClassHelper.kt",
+      "source_sha256": "650fca8cdd02e912287a842e3bc9a762570a23df36e5031293b6b5cd3888a3f9",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/InlineClassHelper.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/IntOffset.kt",
+      "source_sha256": "12685f7195e0f38b6839bb201a6466ba21b8995070e4a8980e63b862ceb8e5d1",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/IntOffset.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/IntRect.kt",
+      "source_sha256": "edfbbeb51ef19ab3d3a4cdd7b75556a1549ba4ae3a64da4d9b619f6f28d9a9e2",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/IntRect.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/IntSize.kt",
+      "source_sha256": "d1e8b1f9fd7be44800269496379f9d00580c842f6df460706b0f881dc56a9d47",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/IntSize.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/LayoutDirection.kt",
+      "source_sha256": "d1bcca3402db25abf19b80efdc029c21d9c1df69a1b0cf8a70dffe5fef43ee21",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/LayoutDirection.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/TextUnit.kt",
+      "source_sha256": "d8102ed0444570e4a5da18ecc717ca4037f7401b9666d5760b6b2e1513ef6d84",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/TextUnit.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/Velocity.kt",
+      "source_sha256": "1bae2ccb9282d1e051546c2195d75a484438b2be140424c7bde493b1ab96bf4d",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/Velocity.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/unit/ExperimentalUnitApi.kt",
+      "source_sha256": "fcc00cba4886a3611c7e6a207c04091865fc8b87f252e0853e19197a7fd78629",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/ExperimentalUnitApi.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "androidMain/androidx/compose/ui/unit/AndroidDensity.android.kt",
+      "source_sha256": "dc5364115bb62acba184798ceb9c83cacf6e39a0531c0fe015e51f7d3b4f7c24",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/AndroidDensity.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "androidMain/androidx/compose/ui/unit/FontScaling.android.kt",
+      "source_sha256": "69fc5f63d02169f180bb5638c63121a80df540eb8e6f9cdf318103cf64623230",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/FontScaling.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "androidMain/androidx/compose/ui/unit/fontscaling/FontScaleConverter.android.kt",
+      "source_sha256": "4f98c04374adc68b69ddc8505f1012c834a759f36b30b84ed4fc5792092e76ad",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/fontscaling/FontScaleConverter.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "androidMain/androidx/compose/ui/unit/fontscaling/FontScaleConverterFactory.android.kt",
+      "source_sha256": "1a79cbae080b41111e8e330f7d55554816d80f3145f798aeef065d25080907cc",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/fontscaling/FontScaleConverterFactory.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "androidMain/androidx/compose/ui/unit/fontscaling/FontScaleConverterTable.android.kt",
+      "source_sha256": "321b12704cb69b38d9ab61ed5981a922b22f456126033076c61982e353d3f73b",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/fontscaling/FontScaleConverterTable.kt"
+    },
+    {
+      "jar": "ui-unit-android-1.11.2-sources.jar",
+      "entry": "androidMain/androidx/compose/ui/unit/fontscaling/MathUtils.android.kt",
+      "source_sha256": "1bbd3c1f4d06c39f0f641fd40716caeb104122ee2a081a5916edd87dba3f1893",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/unit/fontscaling/MathUtils.kt"
+    },
+    {
+      "jar": "ui-util-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/util/InlineClassHelper.kt",
+      "source_sha256": "7476a2aac1483f6d369a61c2520c0d502319f2eb1bdc1f300b1a596c20a7a6b2",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/util/InlineClassHelper.kt"
+    },
+    {
+      "jar": "ui-util-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/util/MathHelpers.kt",
+      "source_sha256": "6786287f1faca98254974b3d6d3c0ac9f905ca8a18d4bd592430e9c15458e8db",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/util/MathHelpers.kt"
+    },
+    {
+      "jar": "ui-util-android-1.11.2-sources.jar",
+      "entry": "jvmAndAndroidMain/androidx/compose/ui/util/InlineClassHelper.jvmAndAndroid.kt",
+      "source_sha256": "c4ef740e80652061cc5d3b3995ae322fdda241d08051000d0ddf1201ffeb7af9",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/util/JvmMath.kt"
+    },
+    {
+      "jar": "/home/a/kotlin/reverb/.tmp/perf-critique-20261022/native-dsl/upstream/runtime-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/runtime/MonotonicFrameClock.kt",
+      "source_sha256": "3700d936837fae6d98252ec44e4c9c9b002912e40df9134cd6943e337fa2c1f1",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/runtime/MonotonicFrameClock.kt"
+    },
+    {
+      "jar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-android-1.11.2-sources.jar",
+      "entry": "androidMain/androidx/compose/ui/platform/AndroidUiDispatcher.android.kt",
+      "source_sha256": "0a5dc529325cb5ea56e91ed7548ebccdaccd420b1eda837849ce2b9e44f05b2d",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/platform/AndroidUiDispatcher.kt"
+    },
+    {
+      "jar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-android-1.11.2-sources.jar",
+      "entry": "androidMain/androidx/compose/ui/platform/AndroidUiFrameClock.android.kt",
+      "source_sha256": "ce42a7c02b4974f5af0b74c96f66277eed85802b05dcbbb0eb1c6ffd986e13bb",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/platform/AndroidUiFrameClock.kt"
+    },
+    {
+      "jar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/input/pointer/util/VelocityTracker.kt",
+      "source_sha256": "e8db0497644380b35d595289f3fafcf15c531fb770023e6e8a100af4266ee846",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/input/pointer/util/VelocityTracker.kt",
+      "adaptation": "Original-position API only; LSQ2 data and fit algorithms unchanged, no pointer-event framework"
+    },
+    {
+      "jar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "entry": "commonMain/androidx/compose/ui/graphics/Matrix.kt",
+      "source_sha256": "36cb7aa36bbf77b154976a7c59075526d4e05126c82657d586e2c0a1fc17540f",
+      "target": "native-ui/src/main/kotlin/app/smallthingz/nativeui/graphics/Matrix.kt"
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/Color.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/Color.kt",
+      "sourceSha256": "74b7d6e52f4a1c69a14bd58ef4479502addbd53824c0c11040327c910fdda256",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/InlineClassHelper.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/InlineClassHelper.kt",
+      "sourceSha256": "49fc52f1ba75f646ee6909ef346542039929bb9bb224600638c3e92963f27e19",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/Shadow.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/Shadow.kt",
+      "sourceSha256": "ec90920c78d135d6312d9f2ea703b9498df70dc7cf6a948758d7636c519e41f8",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/Adaptation.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/Adaptation.kt",
+      "sourceSha256": "8b9b2a1c56c9e82698b1ac6a946f6d865eb8f4df4ec378e50440dd8442837fbc",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/ColorModel.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/ColorModel.kt",
+      "sourceSha256": "bbbd49186e9b3680218ef042f9dc4360c12745664c92314a0be274b638f544c1",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/ColorSpace.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/ColorSpace.kt",
+      "sourceSha256": "f8fe7ddf3172ab0ee51cb48e2dbd62c3868b929684ee8ce958e9f3e434a6303a",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/Connector.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/Connector.kt",
+      "sourceSha256": "d857a3b8db7f56c3d78a0c567d318dc86fff7c08e936e0612d3bf79989ba1715",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/Illuminant.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/Illuminant.kt",
+      "sourceSha256": "85ca4d5f07eccac963d585e3dfdf57cfe6c2db72faed420c8c6d76c2d10e8c48",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/Rgb.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/Rgb.kt",
+      "sourceSha256": "2c97e1e1f937b13fe155066a0813f02dbdbe1e4318c97c147856b033902c185e",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/TransferParameters.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/TransferParameters.kt",
+      "sourceSha256": "e527eeb69d3be9a8aade70653058d19f9354101317f343e5e28871e2bbfdff85",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/WhitePoint.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/WhitePoint.kt",
+      "sourceSha256": "6457382070145269ede14b998fae960506ed1fde989c284efb44117d46ad766c",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/RenderIntent.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/RenderIntent.kt",
+      "sourceSha256": "90f60f338465168630404499fb01e0746182460377639f4fad1e66e47b401904",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/Oklab.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/Oklab.kt",
+      "sourceSha256": "9a44dd54caed071c9722bf1d3dab07b3a07ffe7ae998e6e50395684b956c6075",
+      "adaptation": "Own namespace; stripped declarative annotations; only scalar color/transform algorithms, no rendering tree. HSV/HSL unused constructors omitted; connector cache uses a bounded 36-entry AtomicReferenceArray (no boxed keys)."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/HalfFloat.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/Float16.kt",
+      "sourceSha256": "336df8e7f1841b777b9ce98b91908a134ebb5e9d14da9add2f1a207ff2261c33",
+      "adaptation": "Exact half conversion functions/constants only, no numeric object API."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/colorspace/ColorSpaces.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "commonMain/androidx/compose/ui/graphics/colorspace/ColorSpaces.kt",
+      "sourceSha256": "9539f3b4c68cadf98bf6cf8c30d8f5b16f47173de3b64c5f23ab5fec1dafbd52",
+      "adaptation": "Registers only application-used sRGB, Unspecified and Oklab; transfer algorithms unchanged."
+    },
+    {
+      "destination": "src/main/kotlin/app/smallthingz/nativeui/graphics/AndroidMatrixConversions.kt",
+      "sourceJar": "/home/a/kotlin/reverb/.worktree/native-views-20261021/.tmp/native-palette-source/ui-graphics-android-1.11.2-sources.jar",
+      "sourceEntry": "androidMain/androidx/compose/ui/graphics/AndroidMatrixConversions.android.kt",
+      "sourceSha256": "701daee969b0c2eaa1b537c106824e2227b16aca8c5cf76cddfd9ee145b0c6b2",
+      "adaptation": "Own namespace only; exact Android Matrix array ordering."
+    }
+  ]
+}
+
+========================================================================
+SOURCE-motion.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: afa51cf184cff7977f5349ad5401dcb3653d941944a20681d76280360b4e1cd8
+
+{
+  "version": "AndroidX animation-core/animation1.11.2 selected leaf math; Apache2.0",
+  "adaptations": [
+    "The identical animation-core argument preconditions use ui.util.Preconditions; inline contract, lazy message and non-inline throw path are retained. State/null helpers and original upstream file records remain local and unchanged."
+  ],
+  "files": [
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/ColorAnimation.kt",
+      "sha256": "070d17b3889fd5f837d1ab08da7f91fd8ae78ee77fb49ed7ac790ccba50d9b50",
+      "reference": "SingleValueAnimation.kt",
+      "referenceSha256": "e9e130f48de5a411abb21c7c1055e43ee8af5f37a9d76828d14cfbaaf6c478d8"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/ColorVectorConverter.kt",
+      "sha256": "70e311227277baa4a78c89d50cde2f02910e8bccf1fb5bdde824cafc36b94357",
+      "reference": "ColorVectorConverter.kt",
+      "referenceSha256": "3ff31ad9217f13e9421a4dee0ad0cbf3cc8a1284879dd2b021323bba737d7f93"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/FlingCalculator.kt",
+      "sha256": "db1ca80e54f87295a6273b419ca7c524d83efde4f19bffd5f2ffec8b36ac7cf5",
+      "reference": "FlingCalculator.kt",
+      "referenceSha256": "40fa8d3a1e78a9160b57a1ef777dd1f8e77a701cf4a77479e94c6680776d6522"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/SplineBasedDecay.kt",
+      "sha256": "1c3110e9d30bb90f7d065617027adcb7a96a33813232a2bc026e000495320cac",
+      "reference": "SplineBasedDecay.kt",
+      "referenceSha256": "abfb366fe94b09a97f88011439f761282101d42bfe161bb1bfe6c3357965861c"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/SplineBasedFloatDecayAnimationSpec.kt",
+      "sha256": "06b9effc548407753066a94181d94ad893870372951c753a3892ee404abd1651",
+      "reference": "SplineBasedFloatDecayAnimationSpec.kt",
+      "referenceSha256": "dce7fd07521bb118185eca66e2d20bf7d6a172c9522c9c92abee638e710e124d"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/Animatable.kt",
+      "sha256": "86cb0b880da55fba8b3e3922512d3841b6026a27e19efc219210a6f135f70267",
+      "reference": "Animatable.kt",
+      "referenceSha256": "1561378b721a147fd9b016fc1ec70cfe7bd3f89f64abf0aac92ebb538179bcc7"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/Animation.kt",
+      "sha256": "510ded000dc304472708a6a5842d33acdb1332662c3b76df9e7b25d532d27950",
+      "reference": "Animation.kt",
+      "referenceSha256": "8d396494fd09afc5dda90b6e48327cf86f07b823539e25cbfac9248e23dae6ca"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/AnimationEndReason.kt",
+      "sha256": "ae2797f7167515d3f33435175053536adccd7fd6b743de271c30a88ac3b9de0b",
+      "reference": "AnimationEndReason.kt",
+      "referenceSha256": "ec51f94e02bd6c2fa50b0a65c8cbe9a78594bc7a0bc9c24e4f3a775d0be4260c"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/AnimationSpec.kt",
+      "sha256": "ebb1a765b4debedef077666e0036b00adc0eab2b05d00c35a4b94f5f16efc955",
+      "reference": "AnimationSpec.kt",
+      "referenceSha256": "0c12a2063f4149fcdd0f51d315f40800c74352549d586531cb0cffa8d7366c42"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/AnimationState.kt",
+      "sha256": "861e55a3b8273c1b8e7bedb4c263df80e39a1bf5661b1e5560b4caecc740138b",
+      "reference": "AnimationState.kt",
+      "referenceSha256": "39dde170279e858e17efc5490a90a4fd62248040ad38ccc35b7d9bfb5705c1c9"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/AnimationVectors.kt",
+      "sha256": "6d28295bdf5163b5c0e3528f4149c1d361f846d442c4f5b9e5e6625ab6c93872",
+      "reference": "AnimationVectors.kt",
+      "referenceSha256": "ec86b71dc22e8e4e47e7d9f48e9687e05d5e4e8e33af1b71e69bbd86dfe83e90"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/CubicEasingMath.kt",
+      "sha256": "a1c37af6077fa3ccc1db327b90f31767b534f9cb7957ef1b7a537bdf8654a7e6",
+      "reference": "Bezier.kt",
+      "referenceSha256": "97b1aa9e22370c2a411f86e4d667d974069a3198499419ee6f069b489c1d1d3b"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/DecayAnimationSpec.kt",
+      "sha256": "9c3696efb9186e1ed4d96be2e2037df4c97cb6d85212d05df861f1820bdf67f6",
+      "reference": "DecayAnimationSpec.kt",
+      "referenceSha256": "a58091f3b1c11e2c401fc283f0f076f36410617ba6ef5d467c649cdc0d5c1f53"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/Easing.kt",
+      "sha256": "b433e7c7c65e8a6ecda7d3cebb9f71b87a6fb8210b60f04a4c335482107b0fb5",
+      "reference": "Easing.kt",
+      "referenceSha256": "4a00295b76f9dad81eccb3f9e36e7968bd05802a8b29451226954ecee831b755"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/FloatAnimationSpec.kt",
+      "sha256": "099d34dc19c68ec91c5ec66349a4bdac3e07500e98cfc1bd79a6f7f8dc8a7fc2",
+      "reference": "FloatAnimationSpec.kt",
+      "referenceSha256": "7ffb94a9a8b62bbb65d653bdb21a71d974e57174513aae8fddb68cd183a33513"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/FloatDecayAnimationSpec.kt",
+      "sha256": "50921743d56070ea52e73174c0c2be73d21b0baad66e32655cca90933a70a917",
+      "reference": "FloatDecayAnimationSpec.kt",
+      "referenceSha256": "a06aa26a5b4058d36a48f34187e7b884f0ecc4a6ac00a56ada5b8382f62ccf43"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/InfiniteAnimationPolicy.kt",
+      "sha256": "f2e0ae86f5acdbb84db60b0482ce752100bd3e4deacc13cb1be4efcbe081e3a0",
+      "reference": "InfiniteAnimationPolicy.kt",
+      "referenceSha256": "8971153b6127fbdbcf9e1cb13fd45d1226d3a84f92fe2099e30ec738eeacdf8e"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/Keyframes.kt",
+      "sha256": "682a0c1dd98acd37818946ca676f596e6940996da34cdac8da5afa7713304b1e",
+      "reference": "VectorizedAnimationSpec.kt",
+      "referenceSha256": "ade95e54daad03dbec4e67666c257bf2c6a2c1e836a067187836548bf68a9f56"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/Preconditions.kt",
+      "sha256": "39af4445f19b96691ee0c1789c80f4c4a6b52af3f81af8922491e09d93c391dd",
+      "reference": "Preconditions.kt",
+      "referenceSha256": "27e32a86bf4bae4f05be513afcfb2334d37aef1c6674e289e281be8f868ebce8"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/SpringEstimation.kt",
+      "sha256": "374790a4f5f47eb85d6bb51a0d06090a88a03e5c01fee58eb327fd0cd95e8e03",
+      "reference": "SpringEstimation.kt",
+      "referenceSha256": "7527111793fa8946d37fa684421f245a8d38b9c2445619a9bc784ca5c7367b12"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/SpringSimulation.kt",
+      "sha256": "3673fdafa0fe8f80407f451f9862c3846ff41ee87b6b45758ead1e718a2cb604",
+      "reference": "SpringSimulation.kt",
+      "referenceSha256": "78ccee541bba54e71666376819ec8b5e961421f0ea21ec34965da493827bf721"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/SuspendAnimation.kt",
+      "sha256": "bbceb482175e2b14175ecf031e0f018e7f06618e43a4f27590dcb945211ee08b",
+      "reference": "SuspendAnimation.kt",
+      "referenceSha256": "4301f943eae91b09f85855e889b1cf96f35c59bb3aafbd4809650de2ecde911a"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/VectorConverters.kt",
+      "sha256": "1a21747220e37662281d8de61fab14ae94d545f67f8c4985befcffb8b178e6f6",
+      "reference": "VectorConverters.kt",
+      "referenceSha256": "6cf233e50830c83521a9a4bc8ec7e76f1217fd45f4b6d6d3133ac4d3e938c901"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/VectorizedAnimationSpec.kt",
+      "sha256": "100784e6a3330542963fbec1b00f8d202b4c8401a3f0e3eabe02e3b1feb4fee1",
+      "reference": "VectorizedAnimationSpec.kt",
+      "referenceSha256": "ade95e54daad03dbec4e67666c257bf2c6a2c1e836a067187836548bf68a9f56"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/VectorizedDecayAnimationSpec.kt",
+      "sha256": "7f016f7f7573d0d57221d5a6c3e55a320fb73f20d9a47de2a9a2ed86d832fdb0",
+      "reference": "VectorizedDecayAnimationSpec.kt",
+      "referenceSha256": "f287b4f9413b6720acf2f3076b3858c02f7ab5cbf2355a1ca9bbc67a4ae4746b"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/animation/core/VisibilityThresholds.kt",
+      "sha256": "5d34895edb962e9701eebfa3b579203207428e0c4ca30e80716f23b8287b09f3",
+      "reference": "VisibilityThresholds.kt",
+      "referenceSha256": "3330c11167539495b682bd8eb6bc43708cf9ec0e580a8c3a8921b64e887b9e41"
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/foundation/MutatorMutex.kt",
+      "sha256": "72e672e5e2f2bcefbcae27667b5aa5829d9d06e900ddc0301887326186a18685",
+      "reference": "own API glue or pinned foundation source recorded separately",
+      "referenceSha256": null
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/foundation/gestures/BringIntoViewSpec.kt",
+      "sha256": "dbe2fea4500a960fcae92f939d3db446d9ab9e5111165a16f33ff569d731b3a7",
+      "reference": "own API glue or pinned foundation source recorded separately",
+      "referenceSha256": null
+    },
+    {
+      "path": "native-ui/src/main/java/app/smallthingz/nativeui/foundation/gestures/ScrollScope.kt",
+      "sha256": "9b5b39685b3866038291db73606dd2501d4d485edb6343060bd014c6a2b4f7c0",
+      "reference": "own API glue or pinned foundation source recorded separately",
+      "referenceSha256": null
+    }
+  ]
+}
+
+========================================================================
+SOURCE-motion.md
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 7c0c4c5361a2ee9283edf33ed59d392a017d38d3e346c757397308bb1db45919
+
+# Native motion and gesture primitives
+
+This module contains the small motion/gesture algorithm families used by Reverb's explicit Android View owners. It has no Compose runtime, Composition, Recomposer, Transition, modifier tree or Material dependency. Frame callbacks and state cells come from this module's native runtime; the existing app owners continue to determine layout, invalidation and animation lifetime.
+
+The mathematical source reference is AndroidX animation-core/animation **1.11.2**, matching the prior resolved implementation. Retained source-derived files keep their Apache 2.0 notices. The selected families are scalar/vector spring, tween, snap, linear/eased keyframes, infinite repeat, decay, cubic easing root solving, Oklab color vectors, coroutine Animatable/AnimationState lifecycle, mutation priority and minimum bring-into-view distance. Unused arc/spline keyframes, finite repeat/composition families and composition APIs are omitted. Android fling retains the platform's ViewConfiguration friction and the original spline sampling math.
+
+Delayed tween velocity intentionally corrects an inherited double subtraction of the delay. Value sampling is unchanged; the velocity estimate now samples both positions on the same delay-adjusted timeline. Interrupted and terminal momentum for delayed tweens can therefore differ from the pinned reference. Zero-delay sampling, the one-millisecond difference convention, and initial velocity at or before the start remain unchanged. `FloatTweenDelayTest` covers these boundaries and a delayed fade interrupted by a spring.
+
+`Keyframes.kt` implements only the linear/eased path used by Reverb. It retains the source timestamp clamping, endpoint precedence, easing order and cached-vector velocity behavior. `CubicEasingMath.kt` contains only the scalar Bezier helpers that this path requires. Native state cells are direct values, with explicit View owners handling notifications; there is no snapshot machinery.
+
+Qualification must compare actual compiled implementations. The first frozen core subset passed 76,380 exact raw-bit comparisons against the pinned binaries and 129 deterministic Animatable frame/state/cancellation trace events. This proves the exercised mathematical/lifecycle cases, not rendered pixels or native dispatch smoothness. Color, gesture-priority and actual Android fling probes are separate checks. The Android fling probe uses the real platform method; an SDK stub is not accepted as a native result.
+
+The release/reference renderers live only in the reliability variant. Their mutable models retain the pinned Compose state/animation implementation in separately bound Legacy classes, while native renderers use this module. Read-only QA projections adapt observations without replacing either engine.
+
+========================================================================
+SOURCE-paragraph-views.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: a78cde071be5e7fbcd917c2c7b10a6eabf08e94ccc98eaa612e5e3f50898a30b
+
+{
+  "status": "ownership extraction candidate; no new TalkBack/translation qualification",
+  "original_package": "app.smallthingz.reverb.nativeui",
+  "library_package": "smallthingz.ui.text.view",
+  "sources": [
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbParagraphView.kt",
+      "source_lines": 680,
+      "move_body_lines": 680,
+      "sha256": "a413657bc4e1350a2bd002660c24bd8ba3ff3926e2847d1258b6057aea44e787"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativePlainTextSegments.kt",
+      "source_lines": 535,
+      "move_body_lines": 535,
+      "sha256": "552816be136cdbaeb669fbeb7fa2d82e4ca5133bb35910cfd10613c3182089d8"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/PlainTextAccessibility.kt",
+      "source_lines": 312,
+      "move_body_lines": 312,
+      "sha256": "88c039180640aae792b5a72e7e446e45ed5ad5e1ca09b1e53bfc19d1b9057355"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativePlainTextViewGeometry.kt",
+      "source_lines": 181,
+      "move_body_lines": 181,
+      "sha256": "a554bb60ce6809292ed72dd0329551ffe87c5c736cc6541abb67293dd30e0bec"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativePlainTextGeometry.kt",
+      "source_lines": 89,
+      "move_body_lines": 89,
+      "sha256": "ae6bd47d3ec7112cd7aa61c2e8b9f5e424ceb606d50e29507a305b27597a410c"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbTextTranslationApi31.kt",
+      "source_lines": 72,
+      "move_body_lines": 72,
+      "sha256": "e4ccf16c6ce1770fcc693468c33adabe10a9023cc40116214573cdf8aa565a67"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbTextSubstitutionState.kt",
+      "source_lines": 50,
+      "move_body_lines": 50,
+      "sha256": "11f25f1a4c1d47b777e190dba44c0594ca1717bfbe4c73eea1b5510d7094da42"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/NativeSourceAccessibilityNode.kt",
+      "source_lines": 42,
+      "move_body_lines": 29,
+      "sha256": "50621ab8341798b1a0f3178b66966db2d4986dbb671b041a57a465ecb3abf699"
+    },
+    {
+      "path": "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbMergedRowAccessibility.kt",
+      "source_lines": 407,
+      "move_body_lines": 407,
+      "sha256": "15a49e51dba8867f3f1ada8056ba3bcb4aaa704b2e7c1da344ba1c916b14e0e4"
+    }
+  ],
+  "symbol_renames": {
+    "ReverbParagraphView": "ParagraphView",
+    "ReverbMergedRowAccessibility": "MergedRowAccessibility",
+    "ReverbTextTranslationApi31": "TextTranslationApi31",
+    "ReverbTextSubstitutionState": "TextSubstitutionState"
+  },
+  "public_top_level_symbols": [
+    "MergedRowAccessibility",
+    "NativeMergedRowAccessibilityHost",
+    "NativeMergedRowAccessibilityState",
+    "NativeMergedRowRole",
+    "NativePlainTextViewGeometry",
+    "NativeSourceAccessibilityNode",
+    "NativeSourceAccessibilityNodeProvider",
+    "NativeTextSemanticsClip",
+    "NativeTextSemanticsClipPolicy",
+    "NativeTextSemanticsTransformPolicy",
+    "ParagraphView",
+    "PlainTextAccessibility",
+    "PlainTextAccessibilityGeometry",
+    "PlainTextAccessibilitySnapshot",
+    "PlainTextAccessibilityWindowScope",
+    "nativeMergedRoleBoundsInScreen",
+    "nativeTextSemanticsMatrix"
+  ],
+  "paragraph_read_only_queries_promoted": [
+    "createOriginalSemanticsParagraph",
+    "isAccessibilityNodePresent",
+    "originalAccessibilityBoundsInView"
+  ],
+  "app_retained": [
+    "NativeSurfaceInputAdmission",
+    "nativeSurfaceInputAllowed",
+    "NativePointerLayerShape",
+    "NativePageTextAccessibilityOwner",
+    "ReverbViewEnvironment",
+    "ReverbParagraphStyles",
+    "ReverbPalette"
+  ],
+  "intrinsic_resources_already_library_owned": [
+    "state_on",
+    "state_off",
+    "selected",
+    "not_selected",
+    "switch_role",
+    "tab"
+  ]
+}
+
+========================================================================
+SOURCE-path-icon-mask.md
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: c2b56ec3a2817706fd601afc763f93e6c4d0399aa75942db0bd66b91c2f4ff06
+
+# Typed native icon masks
+
+The generic paint reset and path draw order are based on the first-party mask logic at Reverb `88446459ac2ce5e43ad224eb27af18fa80208e98`, `app/src/main/java/app/smallthingz/reverb/nativeui/ReverbIconPaths.kt`. Its source SHA-256 is `f27d6bce9519e639ea3d0dfad6b4a75e0041e80b3b8416a45024b92e08eb23ae`.
+
+`NativePathIconMask` consumes immutable paths owned by the library and draws one or two ordered parts with fill or round stroke before the existing ALPHA_8 mask composite. The generated AndroidX commands now live in `icons/MaterialRoundedPaths.kt`; Reverb domain paths remain in `reverb/ReverbIconPaths.kt`. Their original generation manifest and licenses live in `docs/resource-provenance/reverb-icons/`. The claim here covers only the generic mask painting and wiring.
+
+The Browser glyph uses Google's filled Material Icons Language 24px path
+under Apache-2.0
+([source](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/action/language/materialicons/24px.svg)).
+
+========================================================================
+SOURCE-text.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 1bf34dbc9365deeef5bad13f2a32c09b1077fc4aa125ae39db60b5151535f944
+
+{
+  "module": "app.smallthingz.nativeui.text",
+  "purpose": "Native Android plain-text layout and editing; no Compose production runtime",
+  "reference": {
+    "version": "androidx.compose.ui:ui-text-android:1.11.2",
+    "sha256": "6b19bce917b4725973ce0365b797644e14610729f0084818163e05ddb360ab59"
+  },
+  "derived_contracts": [
+    "intrinsic rounding and candidate selection",
+    "line-height allocation and edge trimming",
+    "fallback and empty-final-line metrics",
+    "upstream bidi cursor geometry",
+    "Layout draw clipping traversal",
+    "text selection/composition edit semantics"
+  ],
+  "implementation": "Android TextPaint, BoringLayout/StaticLayout, system Typeface, EmojiCompat callbacks, native EditText/InputConnection; no Composition/LayoutNode/Snapshot engine",
+  "unsupported_unneeded_features": [
+    "annotated or inline paragraph content",
+    "downloadable or resource fonts",
+    "brush/shadow paragraph styles"
+  ],
+  "validation": "not yet compiled or native-qualified; reliability-only independent Compose Paragraph metric/pixel oracle added"
+}
+
+========================================================================
+SOURCE-theme.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 63c371bbba2fb9205c17ea4427c58104187a4f304d5f1c88b5fe6b29101cc9ab
+
+{
+  "extracted_from_app_commit": "86d4d0ec0cd1e6b49a6228e2898b0471bacbb9f8",
+  "baseline": "3e16f8ddb78dca15df4b436d34d330801ce83ffd",
+  "appIconsSha256": "baeb2191e2c0e3c98de368c2ab112044abc719f2888fe5527c23d3fab4643273",
+  "generatorSha256": "1664cf0de7c12d4ab62079760cb1e7c9ac66b339bb4e24a349270df43d48ec8a",
+  "artifacts": [
+    {
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/material/material-icons-core-android/1.7.8/material-icons-core-android-1.7.8-sources.jar",
+      "sha256": "14db888d2f698178799a4c18a58bb134b3e98063c6748c443b339044e0145432",
+      "bytes": 284036
+    },
+    {
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/material/material-icons-extended-android/1.7.8/material-icons-extended-android-1.7.8-sources.jar",
+      "sha256": "77b7e782a519a3e074fc91e09d59334ac1b815edd87d2e89c0c9ca7c95678e93",
+      "bytes": 12086044
+    }
+  ],
+  "sources": [
+    {
+      "glyph": "themeSystem",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Devices.kt",
+      "sha256": "f104d9fec546f387558cc6f07b1a07b66f7ff8306e48dd910d06f6dcc6f00e1e",
+      "paths": 1,
+      "commands": 32
+    },
+    {
+      "glyph": "themeLight",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/LightMode.kt",
+      "sha256": "52686725250b4b9d6a49c5f838ed45402f75acf56bdd86c82c15368326719203",
+      "paths": 1,
+      "commands": 71
+    },
+    {
+      "glyph": "themeDark",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/DarkMode.kt",
+      "sha256": "01ae3303519c48a829b9604369a4d0de23e5a42deb42c0bcf16cdef2a90facbd",
+      "paths": 1,
+      "commands": 10
+    }
+  ],
+  "unchanged_path_block_sha256": "e0aec1e18127224ba6e935baab4cfdab1ef8ab64105db1662bcea1ce76839a73",
+  "cached_renderer_source_sha256": "a4267e7885604fccc5f1974e49a57de8d9f71ddeb439d6c40f554137ccd4c306",
+  "geometry_policy": "Unchanged Float32 Path commands; cached software ALPHA_8/SrcIn renderer shared with app glyphs.",
+  "qualification": "Source extraction only; existing 32-glyph parity probe remains required for current rendered parity."
+}
+
+========================================================================
+SOURCE-view-animation.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 6adc130bfb3af413c2acc2ce3de161a563733340de206added65bd33b4e230cb
+
+{
+  "source_repository": "https://github.com/SmallThingz/reverb",
+  "source_commit": "8c08c8c1b87fc915612f07a9d9f5b4037b4c97a8",
+  "source_directory": "app/src/main/java/app/smallthingz/reverb/nativeui",
+  "files": {
+    "ReleasedSpringValue.kt": {
+      "source_sha256": "d85adeaa5a83757b7e5d48f052efa6c146b58c33b9b889c6cf6f5be1cd5e16f6",
+      "targets": [
+        "src/main/kotlin/smallthingz/ui/animation/SpringValue.kt",
+        "src/main/kotlin/smallthingz/ui/animation/view/ViewSpringDriver.kt"
+      ]
+    },
+    "HomeFrameLoop.kt": {
+      "source_sha256": "a3c4b863d09f1f822d94a5a96425edfb8d149719dab6f0671fa4a093aa6efb1d",
+      "target": "src/main/kotlin/smallthingz/ui/animation/view/ViewFrameLoop.kt"
+    },
+    "SettingsExpansionFrames.kt": {
+      "source_sha256": "8877b0a41b6ca0901b5a58db750fadb06da829f5a3a489cf20da4cd6d4bc6216",
+      "target": "src/main/kotlin/smallthingz/ui/animation/view/AttachedFrameLoop.kt"
+    },
+    "NativeUpdatableScrollAnimation.kt": {
+      "source_sha256": "99acfd0843db0b3deb0209e8899d1fa7a48f91c040755907eb824dc816c2af2e",
+      "target": "src/main/kotlin/smallthingz/ui/animation/UpdatableScrollAnimation.kt"
+    },
+    "LibraryRowMotion.kt": {
+      "source_sha256": "f892110cc6402c8df4407e9a754832520d98425e65999f26e307cd19a02ac0a8",
+      "targets": [
+        "src/main/kotlin/smallthingz/ui/animation/AnimatedValue.kt",
+        "src/main/kotlin/smallthingz/ui/animation/TransitionValue.kt"
+      ],
+      "scope": "Only generic LibraryTweenValue and LibraryTransitionValue; timing/visibility policy stays in the app."
+    }
+  },
+  "upstream_provenance": [
+    "motion/PROVENANCE.json",
+    "motion/SOURCE.md",
+    "library/MOTION-SOURCE.md",
+    "scroll/PROVENANCE.json"
+  ],
+  "license": "Apache-2.0; upstream notices retained",
+  "notes": [
+    "SpringValue shares AnimatedValue sampling state while retaining its equal-target admission and public var/private-set properties through value-only internal write bridges. Private backing fields become accessors; source getter/factory/default-argument APIs remain, with one additional construction-time delegate object.",
+    "Typed velocity round-trips and raw-vector transition momentum remain separate contracts.",
+    "ViewFrameLoop rejects captured callbacks after cancellation or owner replacement; AttachedFrameLoop rejects them after scope cancellation.",
+    "UpdatableScrollAnimation checks its captured coroutine context before either captured-frame mutation or delivery.",
+    "Other sampling algorithms are extracted without behavior changes; app-specific durations remain app policy."
+  ]
+}
+
+========================================================================
+SOURCE-waveform.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: b31d9d2afe91ec71e32c20669d45e5c71eee80637e7ef1bb257b4cf37d11590d
+
+{
+  "source_repository": "https://github.com/SmallThingz/reverb",
+  "source_commit": "88446459ac2ce5e43ad224eb27af18fa80208e98",
+  "license": "Apache-2.0",
+  "files": {
+    "app/src/main/java/app/smallthingz/reverb/nativeui/ProgressiveWaveformView.kt": {
+      "source_sha256": "539d718e9e0591654f76efe63ffc7ee8edaf5edbb4c35226d3ce11a2613ed5ba",
+      "target": "src/main/kotlin/smallthingz/ui/components/waveform/ProgressiveWaveformView.kt"
+    },
+    "app/src/main/java/app/smallthingz/reverb/nativeui/ProgressiveWaveformGeometry.kt": {
+      "source_sha256": "5851c70884e94a2c6efb29fb23e4cbc324ac8ac8d954e2e4dbf4a1e9fc97bb5f",
+      "target": "src/main/kotlin/smallthingz/ui/components/waveform/ProgressiveWaveformGeometry.kt"
+    },
+    "app/src/main/java/app/smallthingz/reverb/nativeui/ProgressiveWaveformContourCache.kt": {
+      "source_sha256": "25dbeceeb9e5f20fa8df198e24af852b328191a07edbec732a22c61ac204c9cc",
+      "target": "src/main/kotlin/smallthingz/ui/components/waveform/ProgressiveWaveformContourCache.kt"
+    },
+    "app/src/main/java/app/smallthingz/reverb/nativeui/ReverbTimelineMarkerView.kt": {
+      "source_sha256": "3d17973d1e2504dde563b2e17524785f6acbeff0b9c18ef7a959088fcb298872",
+      "target": "src/main/kotlin/smallthingz/ui/components/waveform/WaveformMarkerView.kt"
+    },
+    "app/src/main/java/app/smallthingz/reverb/nativeui/PlaybackPlayheadLine.kt": {
+      "source_sha256": "b024ca2f9e79c11923bffa15812bb2f6aae16f8d4077008b8592136eea9d8351",
+      "target": "src/main/kotlin/smallthingz/ui/components/waveform/WaveformPlayheadView.kt"
+    },
+    "app/src/test/java/app/smallthingz/reverb/nativeui/ProgressiveWaveformGeometryTest.kt": {
+      "source_sha256": "1090b9145e3116cb4810bcd00dacbc6cb42199ad91434944059f4ac7837722c8",
+      "target": "src/test/kotlin/smallthingz/ui/components/waveform/ProgressiveWaveformGeometryTest.kt"
+    },
+    "app/src/test/java/app/smallthingz/reverb/nativeui/ProgressiveWaveformContourCacheTest.kt": {
+      "source_sha256": "a73c28c7a49b512dcc0f2445b6b7c652b3a5018d26c8d77f913f9866a1037770",
+      "target": "src/test/kotlin/smallthingz/ui/components/waveform/ProgressiveWaveformContourCacheTest.kt"
+    }
+  },
+  "other_source": {
+    "app/src/main/java/app/smallthingz/reverb/ProgressiveWaveform.kt": {
+      "source_sha256": "b2d348e73fa9b173c63384c0b62ec7bc8ad5691477cc4090c6d8fbe84ecf8f4c",
+      "target": "src/main/kotlin/smallthingz/ui/components/waveform/ProgressiveWaveformGeometry.kt",
+      "scope": "Only contour point budgets and settled geometry. PCM work and historical parity inputs stay in Reverb."
+    }
+  },
+  "notes": [
+    "First-party Reverb renderer, selected from ItsMeSamey and Codex authored history with the repository owner's authorization. Released Compose fixtures and the upstream animation/text dependencies retain their original provenance.",
+    "The renderer consumes immutable envelope snapshots and scalar frames. The host retains the sampled-audio pass, actual playback position, selection, accessibility actions and transport.",
+    "The waveform, boundary and playhead share a resolved color style and renderer-owned geometry."
+  ]
+}
+
+========================================================================
+docs/icons.md
+Current public attribution from 0c89035943edd2177c7bbef1669957468fec11bc.
+SHA-256: 3bd7d7cbe1350ff11e31c564c6f02dd9958229992681e2d88f330790c2ea2993
+
+# Shared icons
+
+Use `smallthingz.ui.icons.MaterialRoundedIcon` for common actions across library
+applications. This is the existing, pinned **AndroidX Material Rounded 1.7.8**
+subset, with upstream names (`ContentCopy`, `FormatListBulleted`, `GraphicEq`,
+`Devices`, etc.). It is not a new drawing style or the complete extended pack.
+
+```kotlin
+val icon = MaterialRoundedIconDrawable(
+    MaterialRoundedIcon.ContentCopy,
+    context.resources.displayMetrics.density,
+    contentColor,
+)
+// Retain the drawable; update its tint and bounds when the host binds/layouts.
+icon.setTint(nextContentColor)
+```
+
+Library components own icon choice and presentation. Apps supply semantic actions,
+labels and state. The host owns accessibility descriptions, padding, touch targets
+and drawable layout direction. Only `ArrowBack`, `FormatListBulleted` and `Undo`
+automatically mirror in RTL. All common glyphs use a 24 × 24 viewport.
+
+`MaterialRoundedIcon.mask` shares lazy immutable geometry. `MaterialRoundedIconDrawable`
+uses the existing `CachedPathIconDrawable` ALPHA_8 cache and SrcIn tint contract;
+retain one drawable per host rather than sharing a mutable drawable across Views.
+No Compose/icon-extended runtime dependency or runtime SVG parser is needed.
+`NativeThemeIconDrawable` and the shared dropdown use this same set. Email uses
+shared controls; it does not own a competing glyph set.
+
+`ReverbIcon` and `ReverbIconDrawable` remain compatibility/semantic adapters in
+`smallthingz.ui.reverb`. Standard entries delegate to the same common masks. The
+Library/Incidents morph receives private copies of the common paths. Existing app
+typealiases remain valid. Prefer upstream names in new common components rather
+than introducing Reverb names as the standard API.
+
+The credential Reveal action uses `MaterialRoundedIcon.Visibility` /
+`VisibilityOff`. Its revealed Boolean
+chooses the glyph; the localized Show/Hide label remains an accessibility
+description. Both use AndroidX Material Rounded 1.7.8.
+
+## Provenance and exceptions
+
+- Material Rounded paths retain the Android Open Source Project notice in
+  `MaterialRoundedPaths.kt`. Use the same upstream pack for additional glyphs.
+- Reverb's OneShot and ExportRange glyphs retain GPL-3.0. Browser uses Google's
+  filled Language glyph. The Android regression compares its direct path with
+  the original parser input. See [sources and licenses](provenance.md).
+- GitHub is the retained GitHub mark from the Reverb baseline, not a Material
+  glyph or a new artwork/license claim. Reverb's canonical mark is
+  `applications/reverb/src/main/brand/reverb.svg`. Brand and service marks retain their identity.
+- `NativeTileIcon` owns the existing custom amount/unit tile composition. The app's
+  `QuickSaveTileIcon` supplies domain state and delegates rendering to it.
+- Reverb owns its platform drawables for GitHub, Quick Settings tiles and
+  notifications under the app's original resource IDs.
+
+Use the common Material glyphs for shared UI. Keep application-specific platform
+artwork in its consuming app. The library and app icon ownership tests verify
+their respective drawing inputs.
+
+========================================================================
+docs/provenance.md
+Current public attribution from 0c89035943edd2177c7bbef1669957468fec11bc.
+SHA-256: 617a7d85c1cff97f1dcbf619cac26f0a13a1b204d318b8b75704f068cc575934
+
+# Sources and licenses
+
+The library originated in the `native-ui` directory of [Reverb](https://github.com/SmallThingz/reverb/tree/16f220f9cd24f925513f915350abc56ec8c4a93c/native-ui). First-party library code uses the [Apache License 2.0](../LICENSE.txt).
+
+- AndroidX Compose UI, UI Text, Foundation and Animation 1.11.2 supplied text, gesture, motion and window behavior and localized platform resources. The adaptations retain Android Open Source Project notices. The Hindi empty-state translation was corrected to `खाली`, and delayed tween velocity uses the delay-adjusted timeline.
+- AndroidX Material3 1.4.0 supplied floating-sheet styles, the API 30 cutout value, localized sheet strings and field outline behavior. Sheet resource identifiers were renamed. These AndroidX adaptations use Apache-2.0.
+- Rounded icon paths come from AndroidX Material Icons Core and Extended 1.7.8 under Apache-2.0. The Browser glyph uses Google's Apache-2.0 [filled Language path](https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/action/language/materialicons/24px.svg).
+- Reverb's OneShot and ExportRange artwork retains its [GPL-3.0 license](../applications/reverb/docs/provenance/GPL-3.0.txt). The GitHub mark and Reverb brand artwork retain their respective identities.
+
+The shared [NativeSourceRecyclerView](../src/main/kotlin/smallthingz/ui/scroll/NativeSourceRecyclerView.kt) retains an Apache-2.0 notice for its AndroidX portions and a [GPL-3.0 notice](../applications/reverb/docs/provenance/GPL-3.0.txt) for its Reverb integration.
+
+========================================================================
+docs/resource-provenance/reverb-icons/APACHE-2.0.txt
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+========================================================================
+docs/resource-provenance/reverb-icons/GPL-3.0.txt
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 12ac5047f2af0522f06798b1589ffc4599bc29c91f954d7874e0320634e777c0
+
+GNU GENERAL PUBLIC LICENSE
+                       Version 3, 29 June 2007
+
+ Copyright (C) 2007 Free Software Foundation, Inc. <http://fsf.org/>
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+                            Preamble
+
+  The GNU General Public License is a free, copyleft license for
+software and other kinds of works.
+
+  The licenses for most software and other practical works are designed
+to take away your freedom to share and change the works.  By contrast,
+the GNU General Public License is intended to guarantee your freedom to
+share and change all versions of a program--to make sure it remains free
+software for all its users.  We, the Free Software Foundation, use the
+GNU General Public License for most of our software; it applies also to
+any other work released this way by its authors.  You can apply it to
+your programs, too.
+
+  When we speak of free software, we are referring to freedom, not
+price.  Our General Public Licenses are designed to make sure that you
+have the freedom to distribute copies of free software (and charge for
+them if you wish), that you receive source code or can get it if you
+want it, that you can change the software or use pieces of it in new
+free programs, and that you know you can do these things.
+
+  To protect your rights, we need to prevent others from denying you
+these rights or asking you to surrender the rights.  Therefore, you have
+certain responsibilities if you distribute copies of the software, or if
+you modify it: responsibilities to respect the freedom of others.
+
+  For example, if you distribute copies of such a program, whether
+gratis or for a fee, you must pass on to the recipients the same
+freedoms that you received.  You must make sure that they, too, receive
+or can get the source code.  And you must show them these terms so they
+know their rights.
+
+  Developers that use the GNU GPL protect your rights with two steps:
+(1) assert copyright on the software, and (2) offer you this License
+giving you legal permission to copy, distribute and/or modify it.
+
+  For the developers' and authors' protection, the GPL clearly explains
+that there is no warranty for this free software.  For both users' and
+authors' sake, the GPL requires that modified versions be marked as
+changed, so that their problems will not be attributed erroneously to
+authors of previous versions.
+
+  Some devices are designed to deny users access to install or run
+modified versions of the software inside them, although the manufacturer
+can do so.  This is fundamentally incompatible with the aim of
+protecting users' freedom to change the software.  The systematic
+pattern of such abuse occurs in the area of products for individuals to
+use, which is precisely where it is most unacceptable.  Therefore, we
+have designed this version of the GPL to prohibit the practice for those
+products.  If such problems arise substantially in other domains, we
+stand ready to extend this provision to those domains in future versions
+of the GPL, as needed to protect the freedom of users.
+
+  Finally, every program is threatened constantly by software patents.
+States should not allow patents to restrict development and use of
+software on general-purpose computers, but in those that do, we wish to
+avoid the special danger that patents applied to a free program could
+make it effectively proprietary.  To prevent this, the GPL assures that
+patents cannot be used to render the program non-free.
+
+  The precise terms and conditions for copying, distribution and
+modification follow.
+
+                       TERMS AND CONDITIONS
+
+  0. Definitions.
+
+  "This License" refers to version 3 of the GNU General Public License.
+
+  "Copyright" also means copyright-like laws that apply to other kinds of
+works, such as semiconductor masks.
+
+  "The Program" refers to any copyrightable work licensed under this
+License.  Each licensee is addressed as "you".  "Licensees" and
+"recipients" may be individuals or organizations.
+
+  To "modify" a work means to copy from or adapt all or part of the work
+in a fashion requiring copyright permission, other than the making of an
+exact copy.  The resulting work is called a "modified version" of the
+earlier work or a work "based on" the earlier work.
+
+  A "covered work" means either the unmodified Program or a work based
+on the Program.
+
+  To "propagate" a work means to do anything with it that, without
+permission, would make you directly or secondarily liable for
+infringement under applicable copyright law, except executing it on a
+computer or modifying a private copy.  Propagation includes copying,
+distribution (with or without modification), making available to the
+public, and in some countries other activities as well.
+
+  To "convey" a work means any kind of propagation that enables other
+parties to make or receive copies.  Mere interaction with a user through
+a computer network, with no transfer of a copy, is not conveying.
+
+  An interactive user interface displays "Appropriate Legal Notices"
+to the extent that it includes a convenient and prominently visible
+feature that (1) displays an appropriate copyright notice, and (2)
+tells the user that there is no warranty for the work (except to the
+extent that warranties are provided), that licensees may convey the
+work under this License, and how to view a copy of this License.  If
+the interface presents a list of user commands or options, such as a
+menu, a prominent item in the list meets this criterion.
+
+  1. Source Code.
+
+  The "source code" for a work means the preferred form of the work
+for making modifications to it.  "Object code" means any non-source
+form of a work.
+
+  A "Standard Interface" means an interface that either is an official
+standard defined by a recognized standards body, or, in the case of
+interfaces specified for a particular programming language, one that
+is widely used among developers working in that language.
+
+  The "System Libraries" of an executable work include anything, other
+than the work as a whole, that (a) is included in the normal form of
+packaging a Major Component, but which is not part of that Major
+Component, and (b) serves only to enable use of the work with that
+Major Component, or to implement a Standard Interface for which an
+implementation is available to the public in source code form.  A
+"Major Component", in this context, means a major essential component
+(kernel, window system, and so on) of the specific operating system
+(if any) on which the executable work runs, or a compiler used to
+produce the work, or an object code interpreter used to run it.
+
+  The "Corresponding Source" for a work in object code form means all
+the source code needed to generate, install, and (for an executable
+work) run the object code and to modify the work, including scripts to
+control those activities.  However, it does not include the work's
+System Libraries, or general-purpose tools or generally available free
+programs which are used unmodified in performing those activities but
+which are not part of the work.  For example, Corresponding Source
+includes interface definition files associated with source files for
+the work, and the source code for shared libraries and dynamically
+linked subprograms that the work is specifically designed to require,
+such as by intimate data communication or control flow between those
+subprograms and other parts of the work.
+
+  The Corresponding Source need not include anything that users
+can regenerate automatically from other parts of the Corresponding
+Source.
+
+  The Corresponding Source for a work in source code form is that
+same work.
+
+  2. Basic Permissions.
+
+  All rights granted under this License are granted for the term of
+copyright on the Program, and are irrevocable provided the stated
+conditions are met.  This License explicitly affirms your unlimited
+permission to run the unmodified Program.  The output from running a
+covered work is covered by this License only if the output, given its
+content, constitutes a covered work.  This License acknowledges your
+rights of fair use or other equivalent, as provided by copyright law.
+
+  You may make, run and propagate covered works that you do not
+convey, without conditions so long as your license otherwise remains
+in force.  You may convey covered works to others for the sole purpose
+of having them make modifications exclusively for you, or provide you
+with facilities for running those works, provided that you comply with
+the terms of this License in conveying all material for which you do
+not control copyright.  Those thus making or running the covered works
+for you must do so exclusively on your behalf, under your direction
+and control, on terms that prohibit them from making any copies of
+your copyrighted material outside their relationship with you.
+
+  Conveying under any other circumstances is permitted solely under
+the conditions stated below.  Sublicensing is not allowed; section 10
+makes it unnecessary.
+
+  3. Protecting Users' Legal Rights From Anti-Circumvention Law.
+
+  No covered work shall be deemed part of an effective technological
+measure under any applicable law fulfilling obligations under article
+11 of the WIPO copyright treaty adopted on 20 December 1996, or
+similar laws prohibiting or restricting circumvention of such
+measures.
+
+  When you convey a covered work, you waive any legal power to forbid
+circumvention of technological measures to the extent such circumvention
+is effected by exercising rights under this License with respect to
+the covered work, and you disclaim any intention to limit operation or
+modification of the work as a means of enforcing, against the work's
+users, your or third parties' legal rights to forbid circumvention of
+technological measures.
+
+  4. Conveying Verbatim Copies.
+
+  You may convey verbatim copies of the Program's source code as you
+receive it, in any medium, provided that you conspicuously and
+appropriately publish on each copy an appropriate copyright notice;
+keep intact all notices stating that this License and any
+non-permissive terms added in accord with section 7 apply to the code;
+keep intact all notices of the absence of any warranty; and give all
+recipients a copy of this License along with the Program.
+
+  You may charge any price or no price for each copy that you convey,
+and you may offer support or warranty protection for a fee.
+
+  5. Conveying Modified Source Versions.
+
+  You may convey a work based on the Program, or the modifications to
+produce it from the Program, in the form of source code under the
+terms of section 4, provided that you also meet all of these conditions:
+
+    a) The work must carry prominent notices stating that you modified
+    it, and giving a relevant date.
+
+    b) The work must carry prominent notices stating that it is
+    released under this License and any conditions added under section
+    7.  This requirement modifies the requirement in section 4 to
+    "keep intact all notices".
+
+    c) You must license the entire work, as a whole, under this
+    License to anyone who comes into possession of a copy.  This
+    License will therefore apply, along with any applicable section 7
+    additional terms, to the whole of the work, and all its parts,
+    regardless of how they are packaged.  This License gives no
+    permission to license the work in any other way, but it does not
+    invalidate such permission if you have separately received it.
+
+    d) If the work has interactive user interfaces, each must display
+    Appropriate Legal Notices; however, if the Program has interactive
+    interfaces that do not display Appropriate Legal Notices, your
+    work need not make them do so.
+
+  A compilation of a covered work with other separate and independent
+works, which are not by their nature extensions of the covered work,
+and which are not combined with it such as to form a larger program,
+in or on a volume of a storage or distribution medium, is called an
+"aggregate" if the compilation and its resulting copyright are not
+used to limit the access or legal rights of the compilation's users
+beyond what the individual works permit.  Inclusion of a covered work
+in an aggregate does not cause this License to apply to the other
+parts of the aggregate.
+
+  6. Conveying Non-Source Forms.
+
+  You may convey a covered work in object code form under the terms
+of sections 4 and 5, provided that you also convey the
+machine-readable Corresponding Source under the terms of this License,
+in one of these ways:
+
+    a) Convey the object code in, or embodied in, a physical product
+    (including a physical distribution medium), accompanied by the
+    Corresponding Source fixed on a durable physical medium
+    customarily used for software interchange.
+
+    b) Convey the object code in, or embodied in, a physical product
+    (including a physical distribution medium), accompanied by a
+    written offer, valid for at least three years and valid for as
+    long as you offer spare parts or customer support for that product
+    model, to give anyone who possesses the object code either (1) a
+    copy of the Corresponding Source for all the software in the
+    product that is covered by this License, on a durable physical
+    medium customarily used for software interchange, for a price no
+    more than your reasonable cost of physically performing this
+    conveying of source, or (2) access to copy the
+    Corresponding Source from a network server at no charge.
+
+    c) Convey individual copies of the object code with a copy of the
+    written offer to provide the Corresponding Source.  This
+    alternative is allowed only occasionally and noncommercially, and
+    only if you received the object code with such an offer, in accord
+    with subsection 6b.
+
+    d) Convey the object code by offering access from a designated
+    place (gratis or for a charge), and offer equivalent access to the
+    Corresponding Source in the same way through the same place at no
+    further charge.  You need not require recipients to copy the
+    Corresponding Source along with the object code.  If the place to
+    copy the object code is a network server, the Corresponding Source
+    may be on a different server (operated by you or a third party)
+    that supports equivalent copying facilities, provided you maintain
+    clear directions next to the object code saying where to find the
+    Corresponding Source.  Regardless of what server hosts the
+    Corresponding Source, you remain obligated to ensure that it is
+    available for as long as needed to satisfy these requirements.
+
+    e) Convey the object code using peer-to-peer transmission, provided
+    you inform other peers where the object code and Corresponding
+    Source of the work are being offered to the general public at no
+    charge under subsection 6d.
+
+  A separable portion of the object code, whose source code is excluded
+from the Corresponding Source as a System Library, need not be
+included in conveying the object code work.
+
+  A "User Product" is either (1) a "consumer product", which means any
+tangible personal property which is normally used for personal, family,
+or household purposes, or (2) anything designed or sold for incorporation
+into a dwelling.  In determining whether a product is a consumer product,
+doubtful cases shall be resolved in favor of coverage.  For a particular
+product received by a particular user, "normally used" refers to a
+typical or common use of that class of product, regardless of the status
+of the particular user or of the way in which the particular user
+actually uses, or expects or is expected to use, the product.  A product
+is a consumer product regardless of whether the product has substantial
+commercial, industrial or non-consumer uses, unless such uses represent
+the only significant mode of use of the product.
+
+  "Installation Information" for a User Product means any methods,
+procedures, authorization keys, or other information required to install
+and execute modified versions of a covered work in that User Product from
+a modified version of its Corresponding Source.  The information must
+suffice to ensure that the continued functioning of the modified object
+code is in no case prevented or interfered with solely because
+modification has been made.
+
+  If you convey an object code work under this section in, or with, or
+specifically for use in, a User Product, and the conveying occurs as
+part of a transaction in which the right of possession and use of the
+User Product is transferred to the recipient in perpetuity or for a
+fixed term (regardless of how the transaction is characterized), the
+Corresponding Source conveyed under this section must be accompanied
+by the Installation Information.  But this requirement does not apply
+if neither you nor any third party retains the ability to install
+modified object code on the User Product (for example, the work has
+been installed in ROM).
+
+  The requirement to provide Installation Information does not include a
+requirement to continue to provide support service, warranty, or updates
+for a work that has been modified or installed by the recipient, or for
+the User Product in which it has been modified or installed.  Access to a
+network may be denied when the modification itself materially and
+adversely affects the operation of the network or violates the rules and
+protocols for communication across the network.
+
+  Corresponding Source conveyed, and Installation Information provided,
+in accord with this section must be in a format that is publicly
+documented (and with an implementation available to the public in
+source code form), and must require no special password or key for
+unpacking, reading or copying.
+
+  7. Additional Terms.
+
+  "Additional permissions" are terms that supplement the terms of this
+License by making exceptions from one or more of its conditions.
+Additional permissions that are applicable to the entire Program shall
+be treated as though they were included in this License, to the extent
+that they are valid under applicable law.  If additional permissions
+apply only to part of the Program, that part may be used separately
+under those permissions, but the entire Program remains governed by
+this License without regard to the additional permissions.
+
+  When you convey a copy of a covered work, you may at your option
+remove any additional permissions from that copy, or from any part of
+it.  (Additional permissions may be written to require their own
+removal in certain cases when you modify the work.)  You may place
+additional permissions on material, added by you to a covered work,
+for which you have or can give appropriate copyright permission.
+
+  Notwithstanding any other provision of this License, for material you
+add to a covered work, you may (if authorized by the copyright holders of
+that material) supplement the terms of this License with terms:
+
+    a) Disclaiming warranty or limiting liability differently from the
+    terms of sections 15 and 16 of this License; or
+
+    b) Requiring preservation of specified reasonable legal notices or
+    author attributions in that material or in the Appropriate Legal
+    Notices displayed by works containing it; or
+
+    c) Prohibiting misrepresentation of the origin of that material, or
+    requiring that modified versions of such material be marked in
+    reasonable ways as different from the original version; or
+
+    d) Limiting the use for publicity purposes of names of licensors or
+    authors of the material; or
+
+    e) Declining to grant rights under trademark law for use of some
+    trade names, trademarks, or service marks; or
+
+    f) Requiring indemnification of licensors and authors of that
+    material by anyone who conveys the material (or modified versions of
+    it) with contractual assumptions of liability to the recipient, for
+    any liability that these contractual assumptions directly impose on
+    those licensors and authors.
+
+  All other non-permissive additional terms are considered "further
+restrictions" within the meaning of section 10.  If the Program as you
+received it, or any part of it, contains a notice stating that it is
+governed by this License along with a term that is a further
+restriction, you may remove that term.  If a license document contains
+a further restriction but permits relicensing or conveying under this
+License, you may add to a covered work material governed by the terms
+of that license document, provided that the further restriction does
+not survive such relicensing or conveying.
+
+  If you add terms to a covered work in accord with this section, you
+must place, in the relevant source files, a statement of the
+additional terms that apply to those files, or a notice indicating
+where to find the applicable terms.
+
+  Additional terms, permissive or non-permissive, may be stated in the
+form of a separately written license, or stated as exceptions;
+the above requirements apply either way.
+
+  8. Termination.
+
+  You may not propagate or modify a covered work except as expressly
+provided under this License.  Any attempt otherwise to propagate or
+modify it is void, and will automatically terminate your rights under
+this License (including any patent licenses granted under the third
+paragraph of section 11).
+
+  However, if you cease all violation of this License, then your
+license from a particular copyright holder is reinstated (a)
+provisionally, unless and until the copyright holder explicitly and
+finally terminates your license, and (b) permanently, if the copyright
+holder fails to notify you of the violation by some reasonable means
+prior to 60 days after the cessation.
+
+  Moreover, your license from a particular copyright holder is
+reinstated permanently if the copyright holder notifies you of the
+violation by some reasonable means, this is the first time you have
+received notice of violation of this License (for any work) from that
+copyright holder, and you cure the violation prior to 30 days after
+your receipt of the notice.
+
+  Termination of your rights under this section does not terminate the
+licenses of parties who have received copies or rights from you under
+this License.  If your rights have been terminated and not permanently
+reinstated, you do not qualify to receive new licenses for the same
+material under section 10.
+
+  9. Acceptance Not Required for Having Copies.
+
+  You are not required to accept this License in order to receive or
+run a copy of the Program.  Ancillary propagation of a covered work
+occurring solely as a consequence of using peer-to-peer transmission
+to receive a copy likewise does not require acceptance.  However,
+nothing other than this License grants you permission to propagate or
+modify any covered work.  These actions infringe copyright if you do
+not accept this License.  Therefore, by modifying or propagating a
+covered work, you indicate your acceptance of this License to do so.
+
+  10. Automatic Licensing of Downstream Recipients.
+
+  Each time you convey a covered work, the recipient automatically
+receives a license from the original licensors, to run, modify and
+propagate that work, subject to this License.  You are not responsible
+for enforcing compliance by third parties with this License.
+
+  An "entity transaction" is a transaction transferring control of an
+organization, or substantially all assets of one, or subdividing an
+organization, or merging organizations.  If propagation of a covered
+work results from an entity transaction, each party to that
+transaction who receives a copy of the work also receives whatever
+licenses to the work the party's predecessor in interest had or could
+give under the previous paragraph, plus a right to possession of the
+Corresponding Source of the work from the predecessor in interest, if
+the predecessor has it or can get it with reasonable efforts.
+
+  You may not impose any further restrictions on the exercise of the
+rights granted or affirmed under this License.  For example, you may
+not impose a license fee, royalty, or other charge for exercise of
+rights granted under this License, and you may not initiate litigation
+(including a cross-claim or counterclaim in a lawsuit) alleging that
+any patent claim is infringed by making, using, selling, offering for
+sale, or importing the Program or any portion of it.
+
+  11. Patents.
+
+  A "contributor" is a copyright holder who authorizes use under this
+License of the Program or a work on which the Program is based.  The
+work thus licensed is called the contributor's "contributor version".
+
+  A contributor's "essential patent claims" are all patent claims
+owned or controlled by the contributor, whether already acquired or
+hereafter acquired, that would be infringed by some manner, permitted
+by this License, of making, using, or selling its contributor version,
+but do not include claims that would be infringed only as a
+consequence of further modification of the contributor version.  For
+purposes of this definition, "control" includes the right to grant
+patent sublicenses in a manner consistent with the requirements of
+this License.
+
+  Each contributor grants you a non-exclusive, worldwide, royalty-free
+patent license under the contributor's essential patent claims, to
+make, use, sell, offer for sale, import and otherwise run, modify and
+propagate the contents of its contributor version.
+
+  In the following three paragraphs, a "patent license" is any express
+agreement or commitment, however denominated, not to enforce a patent
+(such as an express permission to practice a patent or covenant not to
+sue for patent infringement).  To "grant" such a patent license to a
+party means to make such an agreement or commitment not to enforce a
+patent against the party.
+
+  If you convey a covered work, knowingly relying on a patent license,
+and the Corresponding Source of the work is not available for anyone
+to copy, free of charge and under the terms of this License, through a
+publicly available network server or other readily accessible means,
+then you must either (1) cause the Corresponding Source to be so
+available, or (2) arrange to deprive yourself of the benefit of the
+patent license for this particular work, or (3) arrange, in a manner
+consistent with the requirements of this License, to extend the patent
+license to downstream recipients.  "Knowingly relying" means you have
+actual knowledge that, but for the patent license, your conveying the
+covered work in a country, or your recipient's use of the covered work
+in a country, would infringe one or more identifiable patents in that
+country that you have reason to believe are valid.
+
+  If, pursuant to or in connection with a single transaction or
+arrangement, you convey, or propagate by procuring conveyance of, a
+covered work, and grant a patent license to some of the parties
+receiving the covered work authorizing them to use, propagate, modify
+or convey a specific copy of the covered work, then the patent license
+you grant is automatically extended to all recipients of the covered
+work and works based on it.
+
+  A patent license is "discriminatory" if it does not include within
+the scope of its coverage, prohibits the exercise of, or is
+conditioned on the non-exercise of one or more of the rights that are
+specifically granted under this License.  You may not convey a covered
+work if you are a party to an arrangement with a third party that is
+in the business of distributing software, under which you make payment
+to the third party based on the extent of your activity of conveying
+the work, and under which the third party grants, to any of the
+parties who would receive the covered work from you, a discriminatory
+patent license (a) in connection with copies of the covered work
+conveyed by you (or copies made from those copies), or (b) primarily
+for and in connection with specific products or compilations that
+contain the covered work, unless you entered into that arrangement,
+or that patent license was granted, prior to 28 March 2007.
+
+  Nothing in this License shall be construed as excluding or limiting
+any implied license or other defenses to infringement that may
+otherwise be available to you under applicable patent law.
+
+  12. No Surrender of Others' Freedom.
+
+  If conditions are imposed on you (whether by court order, agreement or
+otherwise) that contradict the conditions of this License, they do not
+excuse you from the conditions of this License.  If you cannot convey a
+covered work so as to satisfy simultaneously your obligations under this
+License and any other pertinent obligations, then as a consequence you may
+not convey it at all.  For example, if you agree to terms that obligate you
+to collect a royalty for further conveying from those to whom you convey
+the Program, the only way you could satisfy both those terms and this
+License would be to refrain entirely from conveying the Program.
+
+  13. Use with the GNU Affero General Public License.
+
+  Notwithstanding any other provision of this License, you have
+permission to link or combine any covered work with a work licensed
+under version 3 of the GNU Affero General Public License into a single
+combined work, and to convey the resulting work.  The terms of this
+License will continue to apply to the part which is the covered work,
+but the special requirements of the GNU Affero General Public License,
+section 13, concerning interaction through a network will apply to the
+combination as such.
+
+  14. Revised Versions of this License.
+
+  The Free Software Foundation may publish revised and/or new versions of
+the GNU General Public License from time to time.  Such new versions will
+be similar in spirit to the present version, but may differ in detail to
+address new problems or concerns.
+
+  Each version is given a distinguishing version number.  If the
+Program specifies that a certain numbered version of the GNU General
+Public License "or any later version" applies to it, you have the
+option of following the terms and conditions either of that numbered
+version or of any later version published by the Free Software
+Foundation.  If the Program does not specify a version number of the
+GNU General Public License, you may choose any version ever published
+by the Free Software Foundation.
+
+  If the Program specifies that a proxy can decide which future
+versions of the GNU General Public License can be used, that proxy's
+public statement of acceptance of a version permanently authorizes you
+to choose that version for the Program.
+
+  Later license versions may give you additional or different
+permissions.  However, no additional obligations are imposed on any
+author or copyright holder as a result of your choosing to follow a
+later version.
+
+  15. Disclaimer of Warranty.
+
+  THERE IS NO WARRANTY FOR THE PROGRAM, TO THE EXTENT PERMITTED BY
+APPLICABLE LAW.  EXCEPT WHEN OTHERWISE STATED IN WRITING THE COPYRIGHT
+HOLDERS AND/OR OTHER PARTIES PROVIDE THE PROGRAM "AS IS" WITHOUT WARRANTY
+OF ANY KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE.  THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE PROGRAM
+IS WITH YOU.  SHOULD THE PROGRAM PROVE DEFECTIVE, YOU ASSUME THE COST OF
+ALL NECESSARY SERVICING, REPAIR OR CORRECTION.
+
+  16. Limitation of Liability.
+
+  IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN WRITING
+WILL ANY COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MODIFIES AND/OR CONVEYS
+THE PROGRAM AS PERMITTED ABOVE, BE LIABLE TO YOU FOR DAMAGES, INCLUDING ANY
+GENERAL, SPECIAL, INCIDENTAL OR CONSEQUENTIAL DAMAGES ARISING OUT OF THE
+USE OR INABILITY TO USE THE PROGRAM (INCLUDING BUT NOT LIMITED TO LOSS OF
+DATA OR DATA BEING RENDERED INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD
+PARTIES OR A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER PROGRAMS),
+EVEN IF SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGES.
+
+  17. Interpretation of Sections 15 and 16.
+
+  If the disclaimer of warranty and limitation of liability provided
+above cannot be given local legal effect according to their terms,
+reviewing courts shall apply local law that most closely approximates
+an absolute waiver of all civil liability in connection with the
+Program, unless a warranty or assumption of liability accompanies a
+copy of the Program in return for a fee.
+
+                     END OF TERMS AND CONDITIONS
+
+            How to Apply These Terms to Your New Programs
+
+  If you develop a new program, and you want it to be of the greatest
+possible use to the public, the best way to achieve this is to make it
+free software which everyone can redistribute and change under these terms.
+
+  To do so, attach the following notices to the program.  It is safest
+to attach them to the start of each source file to most effectively
+state the exclusion of warranty; and each file should have at least
+the "copyright" line and a pointer to where the full notice is found.
+
+    {one line to give the program's name and a brief idea of what it does.}
+    Copyright (C) {year}  {name of author}
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+Also add information on how to contact you by electronic and paper mail.
+
+  If the program does terminal interaction, make it output a short
+notice like this when it starts in an interactive mode:
+
+    {project}  Copyright (C) {year}  {fullname}
+    This program comes with ABSOLUTELY NO WARRANTY; for details type `show w'.
+    This is free software, and you are welcome to redistribute it
+    under certain conditions; type `show c' for details.
+
+The hypothetical commands `show w' and `show c' should show the appropriate
+parts of the General Public License.  Of course, your program's commands
+might be different; for a GUI interface, you would use an "about box".
+
+  You should also get your employer (if you work as a programmer) or school,
+if any, to sign a "copyright disclaimer" for the program, if necessary.
+For more information on this, and how to apply and follow the GNU GPL, see
+<http://www.gnu.org/licenses/>.
+
+  The GNU General Public License does not permit incorporating your program
+into proprietary programs.  If your program is a subroutine library, you
+may consider it more useful to permit linking proprietary applications with
+the library.  If this is what you want to do, use the GNU Lesser General
+Public License instead of this License.  But first, please read
+<http://www.gnu.org/philosophy/why-not-lgpl.html>.
+
+========================================================================
+docs/resource-provenance/reverb-icons/OWNERSHIP.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 4409ce44806f80465977d37e637f3e65b7dcb89017afb8cc60789f9e062eb822
+
+{
+  "baselineUiCommit": "785c29a1942c8c026108181fd1cdf74a0af4dd23",
+  "pack": "AndroidX Material Rounded 1.7.8",
+  "paths": {
+    "browserPath": "45b13e2cc30bbf5d70f1c3ca435c06258dc3568cf78d05c9bc902a434dd5fbf0",
+    "settingsPath0": "6a186cde25543f25747c52e36e41bc759b1a9c7075b1bdf1546addff75c0aefb",
+    "incidentsPath0": "7e504f262feafc7b03cc8a88e3a619f3579497535d61462d33bc084a8b9622b1",
+    "sharePath0": "4f5716610fd8c11e765a1b3320aa595eccbb81dec064a1e54d46529b651861ce",
+    "copyPath0": "570c26f3fdacc334b9d279f03bbfc6b00b458c4a549082178d3c4afc0f594403",
+    "deletePath0": "285dee6e645c27463a7c75b2f2dc80d19808d432afd711cc75163a045aaad7a7",
+    "editPath0": "0cf23501ce29cff88ba73df396d24cb69e0aba989acfc580611d67061249efb4",
+    "infoPath0": "e0b469b0197c3d6b757212aef4ed86b796f708215dd56d0c4fd9be069ddebbfe",
+    "closePath0": "86bd88d1eee7a5632b61d6115ed749c01a896aa2cab1231de34c7cb66a5ff017",
+    "trimPath0": "10014cfee33ee1bb020b26362ddb3dd036785e74e30895ffaf4c7927318aa1c8",
+    "backPath0": "6f361b05556d219704812f3746cc96bcc4742240dc05dcc7c47776f665fa0fc5",
+    "checkPath0": "b3c7cdc2e2ff920f7ab489096a95d8265c8b55b56a61da8c8d3cb0a1296d37b2",
+    "checkedPath0": "df7850dd450d7e46ee8bf032968a92c1b6ece2b8d5efa90dc60a22d5490d8668",
+    "uncheckedPath0": "4722e55588fed9bec110646ba0cb254cb7a48796808044475856050671f6f421",
+    "multiSelectPath0": "056b0dc68ad55ef4ab2b2a118a18068b0bbd395541f7e246670bab0615e1ae66",
+    "playPath0": "eda28d8a51051a632882eca68039b3154046491c75956677d1e49b6a6e7502fb",
+    "pausePath0": "d6ebb0cbaeacc30e52ca63d9c0ea52a81121b377b7db19e66f8ab0adabc4e75f",
+    "savePath0": "0170e0748cdb95fa80e55a44ebf7c755811f8691dd288510a2a6c76c568081d5",
+    "exportRangePath0": "4ed2ed9133be0f2c29735eb42053b008fc9b71fa974b26472c5f31985002092c",
+    "libraryPath0": "20301b4e7d349fb7dd442436a32020ac09422a62a01177d130b9da3f483ef0e7",
+    "audioFilePath0": "a77373eaa67e62d516b6be4de687b0b7011fb1a72fe9a9add61507b61b62fc25",
+    "capturePath0": "66e09f69879d1ac1017864b19ce8af236f10996029ed411c1731e8be60e11052",
+    "oneShotPath0": "364874c0dbdcc2c95bde5583bb33841e4934633b56aaa2b240f882444e51d136",
+    "loopingPath0": "039f2317effcd660873a73e0f99eddb53f71d83262b268a1be72600d1112764f",
+    "resetPath0": "8152c84717a84523bb8e1a55d58b5c63d749a661991d62179d231673008b5f57",
+    "resetPath1": "6a7ad20ba06f9cdf152c2449d33a4f2509b4b175f5c615722b5aac9a67c1d057",
+    "folderPath0": "43853207e4ff16528b884771122faa0f5a89dd9e3a41a5edd4c9fecf6c4684c0",
+    "undoPath0": "06e5a43973c6986249106acfd466242afefa911eb16bbd72939df6ed41433d6d",
+    "backgroundWarningPath0": "b8d0df8a382597fe700c550c1b292d5a546155a75b9cddb519814b5904af5a24",
+    "addPath0": "f39243baa7e1043cceb25170b76c235bdf6bf0b3b63f9e480802b11e4ff95f03",
+    "githubPath": "097541dfd01b574dc360724638c581923daa8694957bfcd47011fec4ac38ab2b",
+    "themeSystemPath0": "8d7ae733e27e1591ad5e7af7e2933d637eba245717732923a293bbe0e3dfdd3b",
+    "themeLightPath0": "0bdfda30dac3fdca74131755ac7e806353a48efc251b1d9c2d095f3212904b1e",
+    "themeDarkPath0": "524177d9596a4918090bdc4f21cb2890f0d354489c3807fa9f7c2595865a2578",
+    "arrowDropDownPath0": "42e99ade33f10e0208d929899d1c4e38923cd6d746ffa6cfd1f8721627741545"
+  },
+  "platformResources": {
+    "ic_github": {
+      "resource": "native_reverb_github",
+      "sha256": "46cd349d917e22cd8e86a15a1658e079668ee5acafa077b28f19745899f842c8"
+    },
+    "ic_qs_quick_save": {
+      "resource": "native_reverb_qs_quick_save",
+      "sha256": "529f1ff398afc235ee79d1f81e08155d68f63f4f181c43ad52193a6980ee31f2"
+    },
+    "ic_qs_looping": {
+      "resource": "native_reverb_qs_looping",
+      "sha256": "4542d191b313a556f708b896779c072bd9be8dba46b12f1363dc9f9d7af58c0b"
+    },
+    "ic_qs_one_shot": {
+      "resource": "native_reverb_qs_one_shot",
+      "sha256": "61c2935080dfb6a01eb1cbf66eec067c68b48dbbe60b623de6b4969bac17201e"
+    },
+    "ic_notification_recording": {
+      "resource": "native_reverb_notification_recording",
+      "sha256": "ef19c6d1906595e1112868c16988723b819177fc515248765702e58d0fed2fda"
+    },
+    "ic_notification_saved": {
+      "resource": "native_reverb_notification_saved",
+      "sha256": "955919032700d5e0012f8e40e711c7354b81fb8891a9aa3cdb77cefc239766f3"
+    }
+  },
+  "originalBrowserPathBlockSha256": "0c31677b127cafd6ab027dd3bb0ccd9cf6ed51ca7f9f472c6105295d8181272a",
+  "browserPathDataSha256": "54805d6fd3c755411a86de741aee88a24cf5e7bad46fc39b99ee7b43a4e3c79f",
+  "baselineAppCommit": "13b5fe0ccacb42a61b6cbf7d594f1e6b1a9934a2"
+}
+
+========================================================================
+docs/resource-provenance/reverb-icons/README.md
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: 21bb38028bc4925b00719111f7bb39b377e0d8f3601a841b2a6c5a24c7a34901
+
+# Icon provenance
+
+The recommended shared API is `smallthingz.ui.icons.MaterialRoundedIcon`.
+Generated AndroidX commands live in `icons/MaterialRoundedPaths.kt`; Reverb domain
+artwork remains in `reverb/ReverbIconPaths.kt`. Theme and dropdown adapters share
+these masks. See [conventions](../../icons.md) for mappings and exceptions.
+
+SOURCE.json is the original generation manifest, not a hash of the relocated
+Kotlin file. AndroidX Material Rounded 1.7.8 retains Apache-2.0 (APACHE-2.0.txt).
+Reverb's OneShot and ExportRange retain GPL-3.0 (GPL-3.0.txt). Relocation does not
+relicense artwork. OWNERSHIP.json records path-block and moved platform-resource
+hashes against the baseline commits. Browser's historical filled Language input
+is retained in browser-path.txt; its direct expansion has a pixel parity test.
+
+The shared CachedPathIconDrawable retains cached mask rendering, tint, fit and RTL.
+
+========================================================================
+docs/resource-provenance/reverb-icons/SOURCE.json
+Historical attribution retained by AllDoc from b6320a24b117922edf992293c37207d23f2371d1; not public 0c89035943edd2177c7bbef1669957468fec11bc content.
+SHA-256: c036420faab0c68a1fccf0d40a7baaacf24ff8f9914b152d3dd6fb5c0e20451a
+
+{
+  "baseline": "3e16f8ddb78dca15df4b436d34d330801ce83ffd",
+  "appIconsSha256": "baeb2191e2c0e3c98de368c2ab112044abc719f2888fe5527c23d3fab4643273",
+  "generatorSha256": "1664cf0de7c12d4ab62079760cb1e7c9ac66b339bb4e24a349270df43d48ec8a",
+  "artifacts": [
+    {
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/material/material-icons-core-android/1.7.8/material-icons-core-android-1.7.8-sources.jar",
+      "sha256": "14db888d2f698178799a4c18a58bb134b3e98063c6748c443b339044e0145432",
+      "bytes": 284036
+    },
+    {
+      "url": "https://dl.google.com/dl/android/maven2/androidx/compose/material/material-icons-extended-android/1.7.8/material-icons-extended-android-1.7.8-sources.jar",
+      "sha256": "77b7e782a519a3e074fc91e09d59334ac1b815edd87d2e89c0c9ca7c95678e93",
+      "bytes": 12086044
+    }
+  ],
+  "glyphCount": 32,
+  "pathCount": 33,
+  "upstreamCommandCount": 827,
+  "sources": [
+    {
+      "glyph": "settings",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Settings.kt",
+      "sha256": "91251f59989ac0ef77a96f2ff1f63f9923207b0acdbd84c250f9daa97836324a",
+      "paths": 1,
+      "commands": 46
+    },
+    {
+      "glyph": "incidents",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Warning.kt",
+      "sha256": "85113cd90ba56402bed881e4a66debba59dfe00067a1a71be8be7fdb4bc9227b",
+      "paths": 1,
+      "commands": 22
+    },
+    {
+      "glyph": "share",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Share.kt",
+      "sha256": "4517d030b64eeaf17849551c1bbe3bad161e8548f09d9a667f2d41d7f7754ffa",
+      "paths": 1,
+      "commands": 22
+    },
+    {
+      "glyph": "copy",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/ContentCopy.kt",
+      "sha256": "6c65c47081187902f62d9f57fc78ee21f05446b4b213b0a5212613bc8f2c24da",
+      "paths": 1,
+      "commands": 29
+    },
+    {
+      "glyph": "delete",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Delete.kt",
+      "sha256": "2674c077dc5d2ef5d836cdd5bc074fe67b5cc17c90b57b6550bd270f9cdc70aa",
+      "paths": 1,
+      "commands": 24
+    },
+    {
+      "glyph": "edit",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Edit.kt",
+      "sha256": "cc1e204ad78532e98ab9699f6a0f1dc48c584603e2cac93e02e62ad32f99c228",
+      "paths": 1,
+      "commands": 18
+    },
+    {
+      "glyph": "info",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Info.kt",
+      "sha256": "b313240fd6fca07a9038aeed04cbf52616c828adbbe3e35807ca7cc32f326b4b",
+      "paths": 1,
+      "commands": 20
+    },
+    {
+      "glyph": "close",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Close.kt",
+      "sha256": "183f41b004e80106e116bbe58a195335af07ace9fa12cb3ef91510d0099bbf7a",
+      "paths": 1,
+      "commands": 18
+    },
+    {
+      "glyph": "trim",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/ContentCut.kt",
+      "sha256": "9004a82bc791aed777ddd670db22fcde2342a6e4cde1ddb68d1ca2ef0968e77b",
+      "paths": 1,
+      "commands": 46
+    },
+    {
+      "glyph": "back",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/automirrored/rounded/ArrowBack.kt",
+      "sha256": "34f96675fe75dd5e62a079f5a9d4fc811acc4cac7d6289dc242a0ca7c94f24a4",
+      "paths": 1,
+      "commands": 15
+    },
+    {
+      "glyph": "check",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Check.kt",
+      "sha256": "a20b550779642c562a5bb61cebf52d1adc9ac7ee886b133bc4f7802136cc6876",
+      "paths": 1,
+      "commands": 11
+    },
+    {
+      "glyph": "checked",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/CheckCircle.kt",
+      "sha256": "38e3fe2d8325838faed07bdcca5a658aa03306a2f95ed057d96dc432dd3f892b",
+      "paths": 1,
+      "commands": 17
+    },
+    {
+      "glyph": "unchecked",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/RadioButtonUnchecked.kt",
+      "sha256": "cfca39d0b27866d00f8e2bfaa42512f1ef1e7d8c857df1129bcfa9a3ce884520",
+      "paths": 1,
+      "commands": 12
+    },
+    {
+      "glyph": "multiSelect",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/SelectAll.kt",
+      "sha256": "bae4eaddded82c0cb6aaf122d046b52406e9d48ebb7b0685bf755078a638c193",
+      "paths": 1,
+      "commands": 108
+    },
+    {
+      "glyph": "play",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/PlayArrow.kt",
+      "sha256": "9e96f82b44cc2c43b155c06f95cae12c9605fced0fa4ef1e52594528be687f06",
+      "paths": 1,
+      "commands": 8
+    },
+    {
+      "glyph": "pause",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Pause.kt",
+      "sha256": "dca601bad598d99b9cc77941ffea60c1621488d7683ae8fe1f52c11f321c7c9c",
+      "paths": 1,
+      "commands": 16
+    },
+    {
+      "glyph": "save",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Save.kt",
+      "sha256": "6643f849548c074f1c8c712390d5b12fdbbbb85359abac92d60b1c8b9b04acdd",
+      "paths": 1,
+      "commands": 26
+    },
+    {
+      "glyph": "library",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/automirrored/rounded/FormatListBulleted.kt",
+      "sha256": "b011727f8468c294cbacc0e92f103af3284014bc221f8807110fbc181bc2c3bc",
+      "paths": 1,
+      "commands": 42
+    },
+    {
+      "glyph": "audioFile",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/AudioFile.kt",
+      "sha256": "3704f01eb6cbf3fb6e0d3cd458cac79bb88bad0b1c78db1c65dd45d5609aa7dd",
+      "paths": 1,
+      "commands": 31
+    },
+    {
+      "glyph": "capture",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/GraphicEq.kt",
+      "sha256": "6b486a0e1afa8aeca807ecc456dc35bd9da6bea6122963a4086247d6e3f902aa",
+      "paths": 1,
+      "commands": 40
+    },
+    {
+      "glyph": "looping",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Loop.kt",
+      "sha256": "8f8d2aa77673f7ca98fe1833fcae5a41541a7a2d236b429bfa3ba610091939df",
+      "paths": 1,
+      "commands": 30
+    },
+    {
+      "glyph": "reset",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/RestartAlt.kt",
+      "sha256": "69f13a06ff57c948b4497437e1ecdde598283246bf460657c3730340cf7cc980",
+      "paths": 2,
+      "commands": 28
+    },
+    {
+      "glyph": "folder",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Folder.kt",
+      "sha256": "8fc6b098f2ca6a58f71cb640ef08fc6578d476e6376a2475910dd34be665b991",
+      "paths": 1,
+      "commands": 13
+    },
+    {
+      "glyph": "undo",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/automirrored/rounded/Undo.kt",
+      "sha256": "80e66ebc6a11de478ec70cbd023c455c42539c68f25f58fa7382028a35f937de",
+      "paths": 1,
+      "commands": 15
+    },
+    {
+      "glyph": "backgroundWarning",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/GppMaybe.kt",
+      "sha256": "cb9f5b6fd5eb0313892d22edf85aeeeccfa915342079ef4f5215e0596b5009c9",
+      "paths": 1,
+      "commands": 31
+    },
+    {
+      "glyph": "themeSystem",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Devices.kt",
+      "sha256": "f104d9fec546f387558cc6f07b1a07b66f7ff8306e48dd910d06f6dcc6f00e1e",
+      "paths": 1,
+      "commands": 32
+    },
+    {
+      "glyph": "themeLight",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/LightMode.kt",
+      "sha256": "52686725250b4b9d6a49c5f838ed45402f75acf56bdd86c82c15368326719203",
+      "paths": 1,
+      "commands": 71
+    },
+    {
+      "glyph": "themeDark",
+      "artifact": "extended",
+      "path": "commonMain/androidx/compose/material/icons/rounded/DarkMode.kt",
+      "sha256": "01ae3303519c48a829b9604369a4d0de23e5a42deb42c0bcf16cdef2a90facbd",
+      "paths": 1,
+      "commands": 10
+    },
+    {
+      "glyph": "arrowDropDown",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/ArrowDropDown.kt",
+      "sha256": "0b1ffa90e5dcf3c7301541e823491d41b461a4043a151bc0bd6aa528569fbb70",
+      "paths": 1,
+      "commands": 8
+    },
+    {
+      "glyph": "add",
+      "artifact": "core",
+      "path": "commonMain/androidx/compose/material/icons/rounded/Add.kt",
+      "sha256": "bdbeafeec823bf55730da580bca6b9b1fed018298d463bbdeee3ceb05c394cb7",
+      "paths": 1,
+      "commands": 18
+    },
+    {
+      "glyph": "exportRange",
+      "path": "app/src/main/java/app/smallthingz/reverb/AppIcons.kt",
+      "sha256": "baeb2191e2c0e3c98de368c2ab112044abc719f2888fe5527c23d3fab4643273",
+      "paths": 1,
+      "commands": 11
+    },
+    {
+      "glyph": "oneShot",
+      "path": "app/src/main/java/app/smallthingz/reverb/AppIcons.kt",
+      "sha256": "baeb2191e2c0e3c98de368c2ab112044abc719f2888fe5527c23d3fab4643273",
+      "paths": 1,
+      "commands": 7
+    }
+  ],
+  "generatedSha256": "df966d079cbe44a22531b37adbec7a84184f685bddbf0c113ae52f1423f838d0"
+}

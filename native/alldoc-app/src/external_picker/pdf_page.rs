@@ -1,10 +1,11 @@
 //! One worker owns the bitmap until promotion. Resizing changes demand immediately,
 //! but only the worker's terminal reply releases its outstanding request.
+use super::pdf_error::{ErrorLayout, ErrorSizing};
 use crate::{
     platform_contract::Ticket,
     reader::{BaseTicket, ReaderRasters, RenderScope},
 };
-use native_ui::{IRect, android::AndroidBitmap, dsl::{ActionId, Node}, ui};
+use native_ui::{IRect, android::AndroidBitmap, dsl::{ActionId, Content, Node}, ui};
 use smallthingz_native_ui::alldoc::{
     ReaderAction, ReaderActions, ReaderLayout, ReaderPaging, ReaderPalette, ReaderText,
     pdf::{Error, PageMetrics, PdfBitmap, RasterPlan, RasterSize},
@@ -116,7 +117,6 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
     target: u32,
     generation: u64,
     layout: ReaderLayout,
-    retry_height: i32,
     rasters: ReaderRasters,
     load: Load,
     shown: Option<PreparedBase<I>>,
@@ -128,7 +128,7 @@ impl<I> PdfPage<I> {
     pub(super) fn new(document: Ticket, scope: RenderScope, page_count: u32) -> Option<Self> {
         (1..=i32::MAX as u32).contains(&page_count).then(|| Self {
             document, count: page_count, target: 0, generation: 0,
-            layout: ReaderLayout::new(0, 0, 1.0), retry_height: 0,
+            layout: ReaderLayout::new(0, 0, 1.0),
             rasters: ReaderRasters::open(scope, 0), load: Load::Needed, shown: None, neighbor: None,
         })
     }
@@ -140,8 +140,6 @@ impl<I> PdfPage<I> {
             self.generation = self.generation.checked_add(1).expect("PDF viewport generation exhausted");
             if matches!(self.load, Load::Ready) { self.load = Load::Needed; }
         }
-        let density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
-        self.retry_height = ((48.0 * density).round() as i32).max(1);
         self.layout = layout;
     }
 
@@ -271,28 +269,38 @@ impl<I> PdfPage<I> {
 }
 
 impl PdfPage {
-    pub(super) fn with_node<R>(&self, back: ActionId, submit: impl FnOnce(&Node<'_>) -> R) -> R {
+    pub(super) fn with_node<R>(&self, back: ActionId, bounds: IRect, density: f32, font_scale: f32,
+        submit: impl FnOnce(&Node<'_>) -> R,
+    ) -> R {
+        self.with_preview(back, bounds, density, font_scale, Node::android_bitmap, submit)
+    }
+}
+
+impl<I> PdfPage<I> {
+    pub(super) fn is_failed(&self) -> bool { matches!(self.load, Load::Failed(..)) }
+
+    fn with_preview<'a, R>(&'a self, back: ActionId, bounds: IRect, density: f32, font_scale: f32,
+        image_node: impl FnOnce(IRect, &'a I) -> Node<'a>,
+        submit: impl FnOnce(&Node<'_>) -> R,
+    ) -> R {
         let (width, height) = self.layout.body_size();
-        // Keep Back and both paging buttons in their usual slots. On failure,
-        // fit the retained image above Retry rather than obscuring its pixels.
-        let retry_action = self.retry_action();
-        let row = if retry_action.is_some() {
-            self.retry_height.min(if self.shown.is_some() { height / 2 + height % 2 } else { height })
+        let retry = self.retry_action();
+        // Preserve the ordinary stock split when it already has room. The
+        // compact branch below never presents the retained image at all.
+        let density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+        let row = if retry.is_some() {
+            let touch = ((48.0 * density).round() as i32).max(1);
+            touch.min(if self.shown.is_some() { height / 2 + height % 2 } else { height })
         } else { 0 };
-        let leaf = self.shown.as_ref().and_then(|base| {
-            let bounds = aspect_fit(base.candidate.plan.metrics, (width, height - row))?;
-            Some(Node::android_bitmap(bounds, &base.image))
+        let retry_bounds = IRect::new(0, height - row, width, height);
+        let placed = self.shown.as_ref().and_then(|base| {
+            Some((aspect_fit(base.candidate.plan.metrics, (width, height - row))?, &base.image))
         });
-        let retry = retry_action.map(|action| ui!(button(IRect::new(0, height - row, width, height), None,
-            "Retry page", action, true)));
-        let (both, single);
-        let children = match (leaf, retry) {
-            (Some(image), Some(button)) => { both = [image, button]; &both[..] }
-            (image, button) => { single = image.or(button); single.as_slice() }
-        };
-        let shown = self.shown_page();
-        let scope = format!("PDF · Page {} of {}", shown.unwrap_or(self.target) + 1, self.count);
         let page = self.target + 1;
+        let shown = self.shown_page();
+        let scope = if self.is_failed() && (placed.is_none() || shown == Some(self.target)) {
+            "PDF".into()
+        } else { format!("PDF · Page {} of {}", shown.unwrap_or(self.target) + 1, self.count) };
         let status = match self.load {
             Load::Ready => String::new(),
             Load::Failed(reason, _) => format!("Could not load page {page}: {reason}"),
@@ -302,16 +310,65 @@ impl PdfPage {
         let pager = |label, action: ActionId| ReaderAction {
             label, action: action.0, enabled: self.destination(action).is_some(),
         };
-        self.layout.with_body_node(
-            ReaderText { scope: &scope, status: &status, body: "" },
-            ReaderActions {
-                back: ReaderAction { label: "Back", action: back.0, enabled: true },
-                paging: Some(ReaderPaging { previous: pager("Previous", PREVIOUS), next: pager("Next", NEXT) }),
-            },
-            ReaderPalette::Inherit,
-            |bounds, _| ui!(frame(bounds, None, children)),
-            submit,
-        )
+        let text = ReaderText { scope: &scope, status: &status, body: "" };
+        let actions = ReaderActions {
+            back: ReaderAction { label: "Back", action: back.0, enabled: true },
+            paging: Some(ReaderPaging { previous: pager("Previous", PREVIOUS), next: pager("Next", NEXT) }),
+        };
+        if self.is_failed() {
+            let size = ErrorSizing::new(density, font_scale);
+            // Inspect the actual shared ReaderLayout slots, not reconstructed
+            // header/footer math. This probe never calls the image factory.
+            let stock_fits = (retry.is_none() || size.fits_action(retry_bounds))
+                && self.layout.with_body_node(text, actions, ReaderPalette::Inherit,
+                    |bounds, _| ui!(frame(bounds, None) {}), |root| {
+                        let Content::Frame { children } = &root.content else { return false; };
+                        let [back, title, notice, _, previous, next] = *children else { return false; };
+                        size.fits_back(back.bounds) && size.fits_text(title.bounds, &scope)
+                            && size.fits_text(notice.bounds, &status)
+                            && (self.destination(PREVIOUS).is_none() || size.fits_action(previous.bounds))
+                            && (self.destination(NEXT).is_none() || size.fits_action(next.bounds))
+                    });
+            if !stock_fits {
+                return self.with_compact_error(bounds, size, &status, back, retry, submit);
+            }
+        }
+        let leaf = placed.map(|(fit, image)| image_node(fit, image));
+        let retry = retry.map(|action| ui!(button(retry_bounds, None, "Retry page", action, true)));
+        let (both, single);
+        let children = match (leaf, retry) {
+            (Some(image), Some(button)) => { both = [image, button]; &both[..] }
+            (image, button) => { single = image.or(button); single.as_slice() }
+        };
+        self.layout.with_body_node(text, actions, ReaderPalette::Inherit,
+            |bounds, _| ui!(frame(bounds, None, children)), submit)
+    }
+
+    fn with_compact_error<R>(&self, bounds: IRect, size: ErrorSizing, status: &str,
+        back: ActionId, retry: Option<ActionId>, submit: impl FnOnce(&Node<'_>) -> R,
+    ) -> R {
+        let layout = ErrorLayout::new(bounds, size, status, retry.is_some());
+        let button = |slot: IRect, label, action, enabled| ui!(button(slot, None, label, action, enabled));
+        let mut primary = [
+            layout.back.map(|slot| button(slot, "Back", back, true)),
+            layout.notice.map(|(slot, label)| ui!(text(slot, None, label))),
+            retry.zip(layout.retry).map(|(action, slot)| button(slot, "Retry page", action, true)),
+        ];
+        // Keep declared order aligned to top-to-bottom, then left-to-right.
+        // Actual native accessibility traversal remains host-owned.
+        primary.sort_unstable_by_key(|node| node.as_ref().map(|node| (node.bounds.top, node.bounds.left)));
+        let pager = layout.pager.map(|[previous, next]| [
+            button(previous, "Previous", PREVIOUS, self.destination(PREVIOUS).is_some()),
+            button(next, "Next", NEXT, self.destination(NEXT).is_some()),
+        ]);
+        const EMPTY: IRect = IRect::new(0, 0, 0, 0);
+        let mut nodes: [Node<'_>; 5] = std::array::from_fn(|_| ui!(frame(EMPTY, None) {}));
+        let mut len = 0;
+        for node in primary.into_iter().flatten().chain(pager.into_iter().flatten()) {
+            nodes[len] = node;
+            len += 1;
+        }
+        submit(&ui!(frame(bounds, None, &nodes[..len])))
     }
 }
 
@@ -543,18 +600,86 @@ mod tests {
                 _ => None,
             }
         }
-        assert_eq!(page.with_node(back, retry_button), None);
+        assert_eq!(page.with_node(back, IRect::new(0, 0, 1144, 1092), 2.0, 1.0, retry_button), None);
         assert_eq!(page.finish_idle(Err((r, "Render failed."))), Completion::Failed);
-        let action = page.with_node(back, retry_button).unwrap();
-        page.with_node(back, |node| {
+        let action = page.with_node(back, IRect::new(0, 0, 1144, 1092), 2.0, 1.0, retry_button).unwrap();
+        page.with_node(back, IRect::new(0, 0, 1144, 1092), 2.0, 1.0, |node| {
             assert_eq!(retry_button(node), Some(action));
             assert!(visible(node, "Could not load page 2: Render failed.", None));
+            assert!(visible(node, "PDF", None));
+            assert!(!visible(node, "PDF · Page 2 of 3", None));
             for (label, id) in [("Back", back), ("Previous", PREVIOUS), ("Next", NEXT)] {
                 assert!(visible(node, label, Some(id)));
             }
         });
         assert!(page.navigate(action));
-        assert_eq!(page.with_node(back, retry_button), None);
+        assert_eq!(page.with_node(back, IRect::new(0, 0, 1144, 1092), 2.0, 1.0, retry_button), None);
+    }
+
+    #[test]
+    fn failed_preview_names_the_actual_old_page_only_when_submitted() {
+        fn has_text(root: &Node<'_>, label: &str) -> bool {
+            match root.content {
+                Content::Text { text } => text == label,
+                Content::Frame { children } => children.iter().any(|n| has_text(n, label)),
+                _ => false,
+            }
+        }
+        fn retry_button(root: &Node<'_>) -> Option<ActionId> {
+            match root.content {
+                Content::Button { label: "Retry page", action, enabled: true, .. } => Some(action),
+                Content::Frame { children } => children.iter().find_map(retry_button),
+                _ => None,
+            }
+        }
+        for (width, height, density, old_page_visible) in [
+            (1144, 1092, 2.0, true), (640, 160, 1.0, false),
+            (360, 320, 1.0, false), (720, 216, 2.0, false),
+        ] {
+            let mut page = reader();
+            page.set_viewport(width, height, density);
+            let shown = install_adjacent(&mut page, 0, 11);
+            assert!(page.navigate(NEXT));
+            let failed = page.take_request().unwrap();
+            assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
+            let failed_action = page.retry_action().unwrap();
+            let mut painted = false;
+            page.with_preview(ActionId(9), IRect::new(0, 0, width, height), density, 1.0, |fit, image| {
+                assert_eq!(*image, 11);
+                assert_eq!(fit, aspect_fit(portrait(), (shown.body.0, shown.body.1 - 96)).unwrap());
+                painted = true; // Generic image factory only, not a native pixel claim.
+                ui!(frame(fit, None) {})
+            }, |root| {
+                assert_eq!(retry_button(root), Some(failed_action));
+                assert!(has_text(root, "Could not load page 2: Render failed."));
+                assert_eq!(has_text(root, "PDF · Page 1 of 3"), old_page_visible);
+                assert!(!has_text(root, "PDF · Page 2 of 3"));
+            });
+            assert_eq!(painted, old_page_visible);
+            assert_displayed(&page, shown, 11);
+            assert_eq!(page.generation, shown.generation);
+            assert!(page.take_request().is_none());
+            assert!(page.navigate(failed_action));
+            let retry = page.take_request().unwrap();
+            assert_eq!((retry.page, retry.body, retry.generation), (failed.page, failed.body, failed.generation));
+            assert_ne!(retry.ticket, failed.ticket);
+        }
+
+        // A failed resize replacement of the same page is not an old-page claim.
+        let mut page = reader();
+        let shown = install_adjacent(&mut page, 0, 11);
+        page.set_viewport(1160, 1092, 2.0);
+        let failed = page.take_request().unwrap();
+        assert_eq!(failed.page, shown.page);
+        assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
+        page.with_preview(ActionId(9), IRect::new(0, 0, 1160, 1092), 2.0, 1.0,
+            |fit, image| { assert_eq!(*image, 11); ui!(frame(fit, None) {}) },
+            |root| {
+                assert!(has_text(root, "PDF"));
+                assert!(!has_text(root, "PDF · Page 1 of 3"));
+                assert!(has_text(root, "Could not load page 1: Render failed."));
+            });
+        assert_displayed(&page, shown, 11);
     }
 
     #[test]

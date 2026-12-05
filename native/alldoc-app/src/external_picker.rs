@@ -5,6 +5,8 @@ mod accepted_input;
 #[cfg(feature = "external-pdf-page")]
 mod pdf_page;
 #[cfg(feature = "external-pdf-page")]
+mod pdf_error;
+#[cfg(feature = "external-pdf-page")]
 mod pdf_session;
 #[cfg(feature = "external-pdf-page")]
 mod pdf_jobs;
@@ -323,14 +325,22 @@ impl Flow {
 #[cfg(feature = "external-pdf-page")]
 impl Flow {
     pub(crate) fn with_pdf<R, F: FnOnce(&native_ui::dsl::Node<'_>) -> R>(
-        &self, back: native_ui::dsl::ActionId, submit: F,
+        &self, back: native_ui::dsl::ActionId, bounds: native_ui::IRect, density: f32, font_scale: f32,
+        submit: F,
     ) -> Result<R, F> {
         if let Ok(live) = &self.0 {
             if live.replies.strong_count() != 0 {
-                if let Phase::Pdf(_, page) = &live.phase { return Ok(page.with_node(back, submit)); }
+                if let Phase::Pdf(_, page) = &live.phase {
+                    return Ok(page.with_node(back, bounds, density, font_scale, submit));
+                }
             }
         }
         Err(submit)
+    }
+
+    pub(crate) fn pdf_failure_visible(&self) -> bool {
+        matches!(&self.0, Ok(live) if live.replies.strong_count() != 0
+            && matches!(&live.phase, Phase::Pdf(_, page) if page.is_failed()))
     }
 
     fn demand(&mut self, change: impl FnOnce(&mut PdfPage) -> bool) -> bool {
@@ -561,7 +571,8 @@ mod tests {
         let a = page.take_request().unwrap();
         page.finish_idle(Err((a, "A failed.")));
         let back = ActionId(9);
-        let old = page.with_node(back, retry_button).unwrap();
+        let bounds = native_ui::IRect::new(0, 0, 1144, 1092);
+        let old = page.with_node(back, bounds, 2.0, 1.0, retry_button).unwrap();
         let mailbox = Arc::new(Mutex::new(None));
         let (work, jobs) = sync_channel(1);
         let mut flow = Flow(Ok(Live { recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
@@ -570,7 +581,7 @@ mod tests {
         let Work::Render(b) = jobs.try_recv().unwrap() else { panic!("expected render") };
         *mailbox.lock().unwrap() = Some(Reply::Rendered(b, Err("B failed.")));
         assert!(matches!(flow.ready(), Progress::Changed));
-        let current = flow.with_pdf(back, retry_button).ok().flatten().unwrap();
+        let current = flow.with_pdf(back, bounds, 2.0, 1.0, retry_button).ok().flatten().unwrap();
         assert_ne!(old, current);
         assert!(!flow.navigate(old));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));

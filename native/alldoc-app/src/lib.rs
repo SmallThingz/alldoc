@@ -105,8 +105,11 @@ impl Shell {
                 let previous = self.configuration;
                 self.configuration = next;
                 let resized = density(previous) != density(next);
-                let reflow = matches!(&self.route, Route::Reader(r) if r.uses_text_slices())
-                    && font_scale(previous) != font_scale(next);
+                let font_changed = font_scale(previous) != font_scale(next);
+                let reflow = matches!(&self.route, Route::Reader(r) if r.uses_text_slices()) && font_changed;
+                #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
+                let reflow = reflow || (font_changed && matches!(&self.route,
+                    Route::External(flow) if flow.pdf_failure_visible()));
                 if (!resized && !reflow) || matches!(self.route, Route::Unmounted) {
                     return AppChanges::NONE;
                 }
@@ -227,7 +230,9 @@ impl Shell {
             #[cfg(all(target_os = "android", feature = "external-document-picker"))]
             Route::External(flow) => {
                 #[cfg(feature = "external-pdf-page")]
-                let submit = match flow.with_pdf(BACK_TO_HOME, submit) {
+                let submit = match flow.with_pdf(
+                    BACK_TO_HOME, bounds, density(self.configuration), font_scale(self.configuration), submit,
+                ) {
                     Ok(result) => return Some(result),
                     Err(submit) => submit,
                 };

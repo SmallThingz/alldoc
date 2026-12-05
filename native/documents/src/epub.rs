@@ -1,13 +1,13 @@
 //! EPUB semantic chapters in OPF spine order. No CSS, scripts or external fetches.
 use crate::{bad, limit, unsupported, Context, Document, ReflowImageKind, Result, TextBuffer,
-    MAX_REFLOW_IMAGE_BYTES, MAX_REFLOW_PICTURES};
+    MAX_REFLOW_ALT_BYTES, MAX_REFLOW_IMAGE_BYTES, MAX_REFLOW_PICTURES};
 use crate::epub_direction::Directions;
 use crate::{
     office::path,
     package::Package,
     xml::{self, attr, Token, Xml},
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 // Static text retains searchable until-found content, but not ordinary hidden subtrees.
 fn omitted(name: &str, attrs: &[(String, String)]) -> bool {
@@ -26,9 +26,17 @@ const PICTURE_WARNING: &str = "Some EPUB pictures were omitted. The preview supp
 const PICTURE_WITH_JPEG_WARNING: &str = "Some EPUB pictures were omitted. The preview supports standalone local PNG and bounded 8-bit JPEG images.";
 const PICTURE_INSPECTION_WARNING: &str = "Some EPUB picture markup could not be inspected. Text preview was retained.";
 
+#[derive(Clone, Copy)]
+struct PicturePart {
+    kind: ReflowImageKind,
+    within_encoded_bound: bool,
+    density_opf_declaration: bool,
+}
+
 #[derive(Default)]
 struct Pictures {
-    parts: BTreeMap<String, ReflowImageKind>,
+    parts: BTreeMap<String, PicturePart>,
+    picker: bool,
     pending: Vec<AnchoredPicture>,
     omitted: bool,
     inspection_failed: bool,
@@ -39,6 +47,7 @@ struct Picture {
     member: String,
     display_width: u32,
     kind: ReflowImageKind,
+    alt: Option<Box<str>>,
 }
 
 struct AnchoredPicture {
@@ -55,30 +64,79 @@ fn image_dimension(attrs: &[(String, String)], key: &str) -> Option<u32> {
     plain_attr(attrs, key)?.trim().parse().ok()
 }
 
+// Picker-only subset: explicit integral densities, bounded list, and only
+// same-type manifest-local members. No companion is opened by this check.
+const MAX_DENSITY_LIST_BYTES: usize = 1024;
+const MAX_DENSITY: usize = 4;
+
+fn density_relative_href(href: &str) -> bool {
+    !href.is_empty() && !href.starts_with('/') && !href.as_bytes().iter().any(u8::is_ascii_whitespace)
+        && !href.as_bytes().windows(3).any(|bytes| bytes.eq_ignore_ascii_case(b"%2f"))
+}
+
+fn density_member(part: &str, href: &str) -> Option<String> {
+    if !density_relative_href(href) { return None; }
+    path(part, href).ok()
+}
+
+fn fixed_one_x(
+    list: &str, part: &str, source: &str, kind: ReflowImageKind,
+    parts: &BTreeMap<String, PicturePart>,
+) -> Option<()> {
+    if list.len() > MAX_DENSITY_LIST_BYTES { return None; }
+    let mut seen = [None; MAX_DENSITY];
+    for entry in list.split(',') {
+        let mut words = entry.split_ascii_whitespace();
+        let member = density_member(part, words.next()?)?;
+        let slot = match words.next()? {
+            "1x" => 0, "2x" => 1, "3x" => 2, "4x" => 3, _ => return None,
+        };
+        if words.next().is_some() { return None; }
+        let (canonical, declaration) = parts.get_key_value(&member)?;
+        let canonical = canonical.as_str();
+        if declaration.kind != kind || !declaration.within_encoded_bound
+            || !declaration.density_opf_declaration || seen[slot].is_some()
+            || seen.iter().flatten().any(|&prior| prior == canonical) {
+            return None;
+        }
+        seen[slot] = Some(canonical);
+    }
+    (seen[0] == Some(source)).then_some(())
+}
+
 fn standalone_picture(
-    attrs: &[(String, String)], part: &str, parts: &BTreeMap<String, ReflowImageKind>, start_index: usize,
+    attrs: &[(String, String)], part: &str, pictures: &Pictures, start_index: usize,
 ) -> Option<Picture> {
     let src = plain_attr(attrs, "src")?;
-    if src.is_empty() || src.starts_with("//") || plain_attr(attrs, "srcset").is_some() {
-        return None;
-    }
-    let member = path(part, src).ok()?;
-    let kind = *parts.get(&member)?;
+    if src.is_empty() || src.starts_with("//") { return None; }
+    let srcset = plain_attr(attrs, "srcset");
+    let member = match srcset {
+        Some(_) if !pictures.picker => return None,
+        Some(_) => density_member(part, src)?,
+        None => path(part, src).ok()?,
+    };
+    let kind = pictures.parts.get(&member)?.kind;
+    if let Some(list) = srcset { fixed_one_x(list, part, &member, kind, &pictures.parts)?; }
     let display_width = image_dimension(attrs, "width")
         .filter(|width| *width <= 4096).unwrap_or(0);
-    Some(Picture { start_index, member, display_width, kind })
+    let alt = if pictures.picker {
+        plain_attr(attrs, "alt").filter(|value| value.len() <= MAX_REFLOW_ALT_BYTES).map(Box::<str>::from)
+    } else { None };
+    Some(Picture { start_index, member, display_width, kind, alt })
 }
 
 fn picture_parts(
-    rootfile: &str, items: &BTreeMap<String, (String, String)>, package: &Package, cx: &mut Context,
-) -> Result<BTreeMap<String, ReflowImageKind>> {
+    rootfile: &str, items: &BTreeMap<String, (String, String)>, package: &Package,
+    picker: bool, cx: &mut Context,
+) -> Result<BTreeMap<String, PicturePart>> {
     let mut declarations = BTreeMap::new();
     for (href, media) in items.values() {
         cx.check()?;
         if href.starts_with("//") { continue; }
         let Ok(member) = path(rootfile, href) else { continue; };
         let media = Some(media.as_str());
-        // Check all declarations before filtering. None permanently marks an ambiguous path.
+        // Check all previously considered aliases for MIME conflicts, even
+        // if an alias cannot qualify a density list. None stays poisoned.
         declarations.entry(member).and_modify(|previous| {
             if *previous != media { *previous = None; }
         }).or_insert(media);
@@ -89,14 +147,91 @@ fn picture_parts(
             "image/jpeg" => ReflowImageKind::Jpeg,
             _ => return None,
         };
-        package.has(&member).then_some((member, kind))
+        if !package.has(&member) { return None; }
+        // Metadata only. Ordinary src placements keep their existing read
+        // and warning behavior; the density-list gate also checks companions.
+        let within_encoded_bound = picker && package.has_bounded_image_part(&member, MAX_REFLOW_IMAGE_BYTES);
+        Some((member, PicturePart { kind, within_encoded_bound, density_opf_declaration: false }))
     }).collect())
+}
+
+const MAX_DENSITY_OPF_BYTES: usize = 256 * 1024;
+
+// This density subset accepts only ASCII namespace prefixes, not arbitrary
+// XML QNames. In particular, local-tail tokenization cannot certify :item or
+// a prefixed name with a second colon.
+fn density_qname(raw: &str, local: &str) -> bool {
+    match raw.split_once(':') {
+        None => raw == local,
+        Some((prefix, tail)) => {
+            let mut prefix = prefix.bytes();
+            tail == local
+                && prefix.next().is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+                && prefix.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        }
+    }
+}
+
+// Prove only the density exception. The established permissive OPF pass still
+// owns document/text admission and MIME conflicts. On an incomplete optional
+// scan, none of these positive receipts escape.
+fn density_opf_members(
+    source: &str, rootfile: &str, items: &BTreeMap<String, (String, String)>, cx: &mut Context,
+) -> Result<BTreeSet<String>> {
+    const OPF: &str = "http://www.idpf.org/2007/opf";
+    const XML: &str = "http://www.w3.org/XML/1998/namespace";
+    let mut xml = Xml::picker_namespaced(source);
+    let mut saw_manifest = false;
+    let mut manifest = false;
+    let mut proven = BTreeSet::new();
+    loop {
+        match xml.next(cx)? {
+            Token::Start(name, attrs) => {
+                let unbased = || plain_attr(&attrs, "xml:base").is_none()
+                    && xml.attr_in(&attrs, XML, "base").is_none();
+                match (xml.depth(), name.as_str()) {
+                    (1, "package") if density_qname(xml.start_qname(), "package")
+                        && xml.element_in(OPF) && unbased() => {}
+                    (1, _) => return Ok(BTreeSet::new()),
+                    (2, "manifest") => {
+                        // Count genuine manifests even if based. Never merge two.
+                        if !density_qname(xml.start_qname(), "manifest") {
+                            return Ok(BTreeSet::new());
+                        }
+                        manifest = false;
+                        if xml.element_in(OPF) {
+                            if saw_manifest { return Ok(BTreeSet::new()); }
+                            saw_manifest = true;
+                            manifest = unbased();
+                        }
+                    }
+                    (3, "item") if manifest => {
+                        if !density_qname(xml.start_qname(), "item") {
+                            return Ok(BTreeSet::new());
+                        }
+                        if !xml.element_in(OPF) || !unbased() { continue; }
+                        let (Some(id), Some(href), Some(media)) = (
+                            plain_attr(&attrs, "id"), plain_attr(&attrs, "href"), plain_attr(&attrs, "media-type"),
+                        ) else { continue; };
+                        if !matches!(media, "image/png" | "image/jpeg") { continue; }
+                        if items.get(id).is_some_and(|(h, m)| h.as_str() == href && m.as_str() == media) {
+                            if let Some(member) = density_member(rootfile, href) { proven.insert(member); }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Token::End(_) if xml.depth() == 1 => manifest = false,
+            Token::Done => return Ok(proven),
+            _ => {}
+        }
+    }
 }
 
 // Only a paragraph or figure with one direct image child and whitespace is a
 // picture boundary here. The legacy parser still owns all text and block counts.
 fn picture_slots(
-    source: &str, part: &str, parts: &BTreeMap<String, ReflowImageKind>,
+    source: &str, part: &str, pictures: &Pictures,
     mut png_room: usize, mut jpeg_room: usize,
     image_count: &mut usize, cx: &mut Context,
 ) -> Result<Vec<Picture>> {
@@ -140,7 +275,7 @@ fn picture_slots(
                 if body_depth.is_none() { continue; }
                 if let Some((parent, image)) = &mut wrapper {
                     if n == "img" && depth == *parent + 1 && image.is_none() {
-                        *image = standalone_picture(&attrs, part, parts, start_index);
+                        *image = standalone_picture(&attrs, part, pictures, start_index);
                         if image.is_none() { wrapper = None; }
                     } else {
                         wrapper = None;
@@ -255,7 +390,7 @@ fn chapter(
             let png_count = pictures.pending.iter()
                 .filter(|item| item.picture.kind == ReflowImageKind::Png).count();
             let jpeg_count = pictures.pending.len() - png_count;
-            match picture_slots(&source, *part, &pictures.parts,
+            match picture_slots(&source, *part, pictures,
                 MAX_REFLOW_PICTURES - png_count, MAX_REFLOW_PICTURES - jpeg_count,
                 &mut image_count, &mut Context::new(&mut cancel)) {
                 Ok(found) => slots = found,
@@ -476,7 +611,7 @@ fn read_picture(package: &Package, member: &str, cx: &mut Context) -> Result<Opt
     }
 }
 
-pub fn parse(package: &mut Package, cx: &mut Context) -> Result<Document> {
+pub fn parse(package: &mut Package, cx: &mut Context, picker: bool) -> Result<Document> {
     if !package.has("mimetype") || package.read("mimetype", cx)? != b"application/epub+zip" {
         return Err(unsupported("Unsupported book package type"));
     }
@@ -575,9 +710,27 @@ pub fn parse(package: &mut Package, cx: &mut Context) -> Result<Document> {
     let mut doc = Document::new("EPUB");
     doc.warn(SPINE_WARNING);
     let mut pictures = Pictures {
-        parts: picture_parts(&rootfile, &items, package, cx)?,
+        parts: picture_parts(&rootfile, &items, package, picker, cx)?,
+        picker,
         ..Pictures::default()
     };
+    if picker && data.len() <= MAX_DENSITY_OPF_BYTES && source.len() <= MAX_DENSITY_OPF_BYTES
+        && pictures.parts.values().any(|part| part.within_encoded_bound) {
+        // Use the OPF bytes already read above, and a separate bounded work
+        // allowance so optional proof cannot exhaust the text parser's budget.
+        let proof = {
+            let mut cancel = || cx.check().is_err();
+            density_opf_members(&source, &rootfile, &items, &mut Context::new(&mut cancel))
+        };
+        match proof {
+            Ok(members) => for member in members {
+                if let Some(part) = pictures.parts.get_mut(&member) { part.density_opf_declaration = true; }
+            },
+            Err(error) if error.code == "CANCELLED" => return Err(error),
+            Err(_) => {} // Incomplete proof: only ordinary src placements remain eligible.
+        }
+        cx.check()?;
+    }
     for (i, id) in spine.iter().take(64).enumerate() {
         let (href, media) = items
             .get(id)
@@ -615,7 +768,7 @@ pub fn parse(package: &mut Package, cx: &mut Context) -> Result<Document> {
             read_picture(package, &picture.member, cx)?
         } else { None };
         let shown = encoded.is_some_and(|bytes|
-            doc.add_reflow_image(section, before_block, picture.display_width, picture.kind, bytes));
+            doc.add_reflow_image_with_alt(section, before_block, picture.display_width, picture.kind, bytes, picture.alt));
         has_picture |= shown;
         pictures.omitted |= !shown;
         considered_jpeg |= picture.kind == ReflowImageKind::Jpeg;
@@ -705,14 +858,23 @@ mod tests {
     fn book_with_media(
         first: &[u8], second: &[u8], image_manifest: &str, images: &[(&str, &[u8])], cx: &mut Context,
     ) -> Result<Document> {
-        let opf = format!("<package><manifest>\
+        let local = epub_bytes(first, second, image_manifest, images);
+        parse(&mut Package::open(&local, cx)?, cx, false)
+    }
+
+    fn epub_bytes(first: &[u8], second: &[u8], image_manifest: &str, images: &[(&str, &[u8])]) -> Vec<u8> {
+        let opf = format!("<package xmlns='http://www.idpf.org/2007/opf'><manifest>\
             <item id='first' href='chapters/first.xhtml' media-type='application/xhtml+xml'/>\
             <item id='second' href='second.xhtml' media-type='application/xhtml+xml'/>\
             {image_manifest}</manifest><spine><itemref idref='first'/><itemref idref='second'/></spine></package>");
+        epub_bytes_with_opf(first, second, opf.as_bytes(), images)
+    }
+
+    fn epub_bytes_with_opf(first: &[u8], second: &[u8], opf: &[u8], images: &[(&str, &[u8])]) -> Vec<u8> {
         let required: [(&str, &[u8]); 5] = [
             ("mimetype", b"application/epub+zip"),
             ("META-INF/container.xml", b"<container><rootfile full-path='OPS/book.opf' media-type='application/oebps-package+xml'/></container>"),
-            ("OPS/book.opf", opf.as_bytes()),
+            ("OPS/book.opf", opf),
             ("OPS/chapters/first.xhtml", first),
             ("OPS/second.xhtml", second),
         ];
@@ -747,7 +909,7 @@ mod tests {
         end[16..20].copy_from_slice(&(local.len() as u32).to_le_bytes());
         local.extend_from_slice(&directory);
         local.extend_from_slice(&end);
-        parse(&mut Package::open(&local, cx)?, cx)
+        local
     }
 
     fn take<'a>(input: &mut &'a [u8], size: usize) -> &'a [u8] {
@@ -1036,7 +1198,9 @@ mod tests {
             <figure><img src='../media/fixture.png' width='48'/></figure>\
             <p>After.</p><p><img src='../media/fixture.png'/></p></body></html>";
         let mut pictures = Pictures {
-            parts: BTreeMap::from([("OPS/media/fixture.png".into(), ReflowImageKind::Png)]),
+            parts: BTreeMap::from([("OPS/media/fixture.png".into(),
+                PicturePart { kind: ReflowImageKind::Png, within_encoded_bound: true,
+                    density_opf_declaration: true })]),
             ..Pictures::default()
         };
         let mut chapter_doc = Document::new("EPUB");
@@ -1066,6 +1230,292 @@ mod tests {
         table.extend([3i32, 0, 1, 96, 0, 0, 1, 48, 0, 0, 2, 0, 0]
             .into_iter().flat_map(i32::to_be_bytes));
         assert_eq!(body, table.as_slice());
+    }
+
+    #[test]
+    fn epub_authored_image_alt_is_bounded_and_owned_by_each_placement() {
+        let oversized = "é".repeat(MAX_REFLOW_ALT_BYTES / 2 + 1);
+        let source = format!(r#"<html xmlns="http://www.w3.org/1999/xhtml"
+            xmlns:other="urn:other"><body><p>Before.</p>
+            <p><img src="../media/fixture.png" alt="Deck &amp; rail"/></p>
+            <figure><img src="../media/fixture.png" alt="Cabin"/></figure>
+            <p><img src="../media/fixture.png" other:alt="Not the authored attribute"/></p>
+            <p><img src="../media/fixture.png" alt=""/></p>
+            <p><img src="../media/fixture.png" alt="{oversized}"/></p>
+            <p>After.</p><p><img src="../media/fixture.png" alt="Stern"/></p>
+            </body></html>"#);
+        let bytes = epub_bytes(source.as_bytes(), SECOND_CHAPTER, PNG_ITEM,
+            &[("OPS/media/fixture.png", PNG)]);
+        let picker = crate::preview_for_picker(&bytes, &mut || false).unwrap();
+        let placements: Vec<_> = picker.reflow_pictures().map(|p| {
+            assert_eq!(p.encoded, PNG);
+            (p.section, p.before_block, p.resource, p.alt)
+        }).collect();
+        assert_eq!(placements, [
+            (0, 1, 0, Some("Deck & rail")), (0, 1, 0, Some("Cabin")),
+            (0, 1, 0, None), (0, 1, 0, Some("")), (0, 1, 0, None),
+            (0, 2, 0, Some("Stern")),
+        ]);
+        assert!(picker.sections[0].blocks.iter().map(|b| b.text.as_str()).eq(["Before.", "After."]));
+        let legacy = crate::preview(&bytes, "", &mut || false).unwrap();
+        assert!(legacy.reflow_pictures().all(|p| p.alt.is_none()));
+        // The label is only on the retained Rust placement, not on the ZFD wire.
+        assert_eq!(crate::encode(Ok(picker)), crate::encode(Ok(legacy)));
+    }
+
+    #[test]
+    fn epub_authored_image_take_moves_buffers_and_keeps_semantic_text() {
+        let source = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <p>Before.</p><p><img src="../media/fixture.png" alt="First"/></p>
+            <p><img src="../media/fixture.png" alt="Second"/></p><p>After.</p>
+            </body></html>"#;
+        let bytes = epub_bytes(source, SECOND_CHAPTER, PNG_ITEM,
+            &[("OPS/media/fixture.png", PNG)]);
+        let mut doc = crate::preview_for_picker(&bytes, &mut || false).unwrap();
+        let original = doc.reflow_pictures().next().unwrap().encoded.as_ptr();
+        let table = doc.take_reflow_pictures();
+        assert_eq!(table.resources.len(), 1);
+        let resource = &table.resources[0];
+        assert_eq!((resource.kind, resource.width, resource.height), (ReflowImageKind::Png, 16, 16));
+        assert_eq!(resource.encoded.as_ptr(), original);
+        assert_eq!(resource.encoded.as_slice(), PNG);
+        assert!(table.placements.iter().map(|p| (p.section, p.before_block, p.display_width, p.resource, p.alt.as_deref()))
+            .eq([(0, 1, 0, 0, Some("First")), (0, 1, 0, 0, Some("Second"))]));
+        assert_eq!(doc.reflow_pictures().len(), 0);
+        let second = doc.take_reflow_pictures();
+        assert!(second.resources.is_empty() && second.placements.is_empty());
+        assert_eq!(doc.format, "EPUB");
+        assert!(doc.sections[0].blocks.iter().map(|b| b.text.as_str()).eq(["Before.", "After."]));
+    }
+
+    #[test]
+    fn epub_authored_image_density_list_checks_all_local_candidates() {
+        let part = "OPS/chapters/first.xhtml";
+        let png = PicturePart { kind: ReflowImageKind::Png, within_encoded_bound: true,
+            density_opf_declaration: true };
+        let parts = BTreeMap::from([
+            ("OPS/media/fixture.png".into(), png),
+            ("OPS/media/large.png".into(), png),
+            ("OPS/media/extra.png".into(), png),
+            ("OPS/media/oversized.png".into(), PicturePart { within_encoded_bound: false, ..png }),
+            ("OPS/media/other.jpg".into(), PicturePart { kind: ReflowImageKind::Jpeg, ..png }),
+        ]);
+        let select = |set: &str| fixed_one_x(set, part, "OPS/media/fixture.png", ReflowImageKind::Png, &parts);
+        assert!(select("../media/large.png 2x, ../media/./%66ixture.png 1x").is_some());
+        assert!(select("../media/fixture.png 1x").is_some());
+        for rejected in [
+            "",
+            "../media/large.png 2x", // no explicit 1x
+            "../media/large.png 1x", // must match src
+            "../media/fixture.png", // no implicit density
+            "../media/fixture.png 1w", // width descriptors are not densities
+            "../media/fixture.png 1.0x", // only exact integral descriptors in this subset
+            "../media/fixture.png 0x",
+            "../media/fixture.png 1x, ../media/large.png 900w",
+            "../media/fixture.png 1x, ../media/large.png 2x 3x",
+            "../media/fixture.png 1x, ../media/large.png 1x",
+            "../media/fixture.png 1x, ../media/%66ixture.png 2x",
+            "../media/fixture.png 1x, ../media/large.png 2x, ../media/extra.png 2x",
+            "../media/fixture.png 1x, ../media/large.png 5x",
+            "../media/fixture.png 1x, https://example.test/large.png 2x",
+            "../media/fixture.png 1x, //example.test/large.png 2x",
+            "../media/fixture.png 1x, %2F%2FOPS/media/large.png 2x",
+            "../media/fixture.png 1x, ../../../../OPS/media/large.png 2x",
+            "../media/fixture.png 1x, /OPS/media/large.png 2x",
+            "../media/fixture.png 1x, ../media/large.png?query 2x",
+            "../media/fixture.png 1x, ../media/large.png#fragment 2x",
+            "../media/fixture.png 1x, ../media/unmanifested.png 2x",
+            "../media/fixture.png 1x, ../media/oversized.png 2x",
+            "../media/fixture.png 1x, ../media/other.jpg 2x",
+            "../media/fixture.png 1x,",
+        ] {
+            assert!(select(rejected).is_none(), "{rejected}");
+        }
+        let over_cap = format!("{}../media/fixture.png 1x", " ".repeat(MAX_DENSITY_LIST_BYTES));
+        assert!(select(&over_cap).is_none());
+    }
+
+    #[test]
+    fn epub_authored_image_picker_reads_only_the_one_x_member() {
+        let manifest = format!("{PNG_ITEM}<item id='large' href='media/large.png' media-type='image/png'/>");
+        let chapter = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Before.</p>
+            <figure><img src="../media/fixture.png" alt="A test diagram"
+              srcset="../media/large.png 2x, ../media/./fixture.png 1x"/></figure>
+            <p><img src="../media/fixture.png" srcset="../media/fixture.png 1x, https://example.test/large.png 2x"/></p>
+            <p>After.</p></body></html>"#;
+        // The companion exists and is a PNG. Resource dedup would hide a
+        // spurious read of it; the expansion ledger must not be charged.
+        let bytes = epub_bytes(chapter, SECOND_CHAPTER, &manifest,
+            &[("OPS/media/fixture.png", PNG), ("OPS/media/large.png", PNG)]);
+        let mut cancel = || false;
+        let mut legacy_cx = Context::new(&mut cancel);
+        let legacy = parse(&mut Package::open(&bytes, &mut legacy_cx).unwrap(), &mut legacy_cx, false).unwrap();
+        assert_eq!(legacy.reflow_pictures().len(), 0);
+        let legacy_inflated = legacy_cx.inflated;
+        let mut picker_cx = Context::new(&mut cancel);
+        let picker = parse(&mut Package::open(&bytes, &mut picker_cx).unwrap(), &mut picker_cx, true).unwrap();
+        assert_eq!(picker_cx.inflated, legacy_inflated + PNG.len());
+        let mut pictures = picker.reflow_pictures();
+        let p = pictures.next().unwrap();
+        assert_eq!((p.section, p.before_block, p.alt, p.encoded), (0, 1, Some("A test diagram"), PNG));
+        assert!(pictures.next().is_none());
+        assert!(picker.sections[0].blocks.iter().map(|b| b.text.as_str()).eq(["Before.", "After."]));
+
+        // Present in the ZIP and mentioned as PNG, but outside the encoded
+        // bound. This cannot fall back to the otherwise valid src.
+        let oversize = vec![0; MAX_REFLOW_IMAGE_BYTES + 1];
+        let bytes = epub_bytes(chapter, SECOND_CHAPTER, &manifest,
+            &[("OPS/media/fixture.png", PNG), ("OPS/media/large.png", &oversize)]);
+        assert_eq!(crate::preview_for_picker(&bytes, &mut || false).unwrap().reflow_pictures().len(), 0);
+
+        let ambiguous = format!("{manifest}<item id='other' href='media/%6carge.png' media-type='image/jpeg'/>");
+        let bytes = epub_bytes(chapter, SECOND_CHAPTER, &ambiguous,
+            &[("OPS/media/fixture.png", PNG), ("OPS/media/large.png", PNG)]);
+        assert_eq!(crate::preview_for_picker(&bytes, &mut || false).unwrap().reflow_pictures().len(), 0);
+    }
+
+    #[test]
+    fn epub_authored_image_density_requires_relative_opf_declarations() {
+        const DENSITY_CHAPTER: &[u8] = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <p>Before.</p><figure><img src="../media/fixture.png"
+                srcset="../media/large.png 2x, ../media/fixture.png 1x"/></figure>
+            <p>After.</p></body></html>"#;
+        const PLAIN_CHAPTER: &[u8] = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <figure><img src="../media/fixture.png"/></figure></body></html>"#;
+        let images = [("OPS/media/fixture.png", PNG), ("OPS/media/large.png", PNG)];
+        let picker_count = |manifest: &str, chapter: &[u8]| {
+            let bytes = epub_bytes(chapter, SECOND_CHAPTER, manifest, &images);
+            crate::preview_for_picker(&bytes, &mut || false).unwrap().reflow_pictures().len()
+        };
+        let manifest = |id: &str, href: &str, mime: &str|
+            format!(r#"<item id="{id}" href="{href}" media-type="{mime}"/>"#);
+        let valid_source = manifest("one", "media/fixture.png", "image/png");
+        let valid_companion = manifest("two", "media/large.png", "image/png");
+        assert_eq!(picker_count(&format!("{valid_source}{valid_companion}"), DENSITY_CHAPTER), 1);
+
+        for href in ["/OPS/media/large.png", "%2f%2fOPS/media/large.png"] {
+            // These previously accepted OPF spellings canonicalize to the
+            // actual archive member, but have no package-relative declaration.
+            assert_eq!(path("OPS/book.opf", href).unwrap(), "OPS/media/large.png");
+            let alias = manifest("alias", href, "image/png");
+            assert_eq!(picker_count(&format!("{valid_source}{alias}"), DENSITY_CHAPTER), 0);
+            assert_eq!(picker_count(&format!("{valid_source}{alias}{valid_companion}"), DENSITY_CHAPTER), 1);
+            let conflicting = manifest("conflict", href, "image/jpeg");
+            assert_eq!(picker_count(&format!("{valid_source}{valid_companion}{conflicting}"), DENSITY_CHAPTER), 0);
+        }
+
+        let rooted_source = manifest("rooted", "/OPS/media/fixture.png", "image/png");
+        assert_eq!(picker_count(&format!("{rooted_source}{valid_companion}"), DENSITY_CHAPTER), 0);
+        assert_eq!(picker_count(&rooted_source, PLAIN_CHAPTER), 1); // ordinary src unchanged
+        let bytes = epub_bytes(PLAIN_CHAPTER, SECOND_CHAPTER, &rooted_source, &images);
+        assert_eq!(crate::preview(&bytes, "", &mut || false).unwrap().reflow_pictures().len(), 1);
+    }
+
+    #[test]
+    fn epub_authored_image_density_requires_qualified_unbased_opf_declarations() {
+        const CHAPTER: &[u8] = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <p><img src="../media/fixture.png" srcset="../media/large.png 2x, ../media/fixture.png 1x"/></p>
+            <p>Text survives.</p><p><img src="../media/fixture.png" alt="Plain src"/></p></body></html>"#;
+        const GOOD: &str = "<item id='large' href='media/large.png' media-type='image/png'/>";
+        const OPF: &str = "xmlns='http://www.idpf.org/2007/opf'";
+        let images = [("OPS/media/fixture.png", PNG), ("OPS/media/large.png", PNG)];
+        let count_opf = |opf: &[u8]| {
+            let bytes = epub_bytes_with_opf(CHAPTER, SECOND_CHAPTER, opf, &images);
+            let doc = crate::preview_for_picker(&bytes, &mut || false).unwrap();
+            assert_eq!(doc.sections[0].blocks[0].text, "Text survives.");
+            let mut pictures = doc.reflow_pictures();
+            let first = pictures.next().expect("plain-src image survives");
+            let (density_count, plain) = if first.before_block == 0 {
+                assert_eq!(first.section, 0);
+                (1, pictures.next().expect("plain-src image follows prose"))
+            } else {
+                (0, first)
+            };
+            assert_eq!((plain.section, plain.before_block, plain.alt), (0, 1, Some("Plain src")));
+            assert_eq!(plain.encoded, PNG);
+            assert!(pictures.next().is_none());
+            density_count
+        };
+        let opf_for = |root: &str, manifest: &str, companion: &str| {
+            format!("<package {root} xmlns:ext='urn:foreign' xmlns:o='http://www.idpf.org/2007/opf'>\
+                <manifest {manifest}><item id='first' href='chapters/first.xhtml' media-type='application/xhtml+xml'/>\
+                <item id='second' href='second.xhtml' media-type='application/xhtml+xml'/>\
+                {PNG_ITEM}{companion}</manifest>\
+                <spine><itemref idref='first'/><itemref idref='second'/></spine></package>")
+        };
+        let count = |root: &str, manifest: &str, companion: &str| count_opf(opf_for(root, manifest, companion).as_bytes());
+        assert_eq!(count(OPF, "", GOOD), 1);
+        assert_eq!(count(OPF, "", "<o:item id='large' href='media/large.png' media-type='image/png'/>"), 1);
+        assert_eq!(count("xmlns='urn:foreign'", "", GOOD), 0); // foreign root
+        assert_eq!(count(OPF, "xmlns='urn:foreign'", GOOD), 0); // redeclared manifest
+        assert_eq!(count(&format!("{OPF} xml:base='other/'"), "", GOOD), 0);
+        assert_eq!(count(OPF, "xml:base='other/'", GOOD), 0);
+        for forged in [
+            "<ext:item id='large' href='media/large.png' media-type='image/png'/>",
+            "<:item id='large' href='media/large.png' media-type='image/png'/>",
+            "<o:x:item id='large' href='media/large.png' media-type='image/png'/>",
+            "<o:item xmlns:o='urn:foreign' id='large' href='media/large.png' media-type='image/png'/>",
+            "<item id='large' ext:href='media/large.png' media-type='image/png'/>",
+            "<item id='large' href='media/large.png' ext:media-type='image/png'/>",
+            "<item ext:id='large' href='media/large.png' media-type='image/png'/>",
+            "<item id='large' href='media/large.png' media-type='image/png' xml:base='other/'/>",
+        ] {
+            assert_eq!(count(OPF, "", forged), 0, "{forged}");
+        }
+        let bad_scope = format!("{GOOD}<item id='bad' href='unused.png' media-type='image/png' xmlns:xml='urn:invalid'/>");
+        assert_eq!(count(OPF, "", &bad_scope), 0); // no partial proof escapes
+
+        let ordinary = opf_for(OPF, "", GOOD);
+        let split = ordinary.replace(GOOD, &format!("</manifest><manifest>{GOOD}"));
+        assert_eq!(count_opf(split.as_bytes()), 0); // do not merge two genuine manifests
+        let based_second = ordinary.replace("</manifest>", "</manifest><manifest xml:base='later/'/>");
+        assert_eq!(count_opf(based_second.as_bytes()), 0); // even after complete first proof
+
+        let utf16 = |source: &str| {
+            let mut bytes = vec![0xff, 0xfe];
+            bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+            bytes
+        };
+        assert_eq!(count_opf(&utf16(&ordinary)), 1);
+        let padded = ordinary.replacen(
+            "</manifest>", &format!("</manifest><!--{}-->", "x".repeat(150_000)), 1,
+        );
+        let raw = utf16(&padded);
+        assert!(padded.len() <= MAX_DENSITY_OPF_BYTES && raw.len() > MAX_DENSITY_OPF_BYTES);
+        assert_eq!(count_opf(&raw), 0); // ordinary prose and plain-src image survive
+    }
+
+    #[test]
+    #[ignore = "requires the pinned publisher EPUB in ALLDOC_FLATLAND_EPUB"]
+    fn epub_authored_image_flatland_picker_retains_original_one_x_at_the_prose_edge() {
+        use std::{fs::File, io::Read};
+        const SIZE: usize = 1_004_499;
+        const MEMBER: &str = "epub/images/illustration-1.png";
+        const ALT: &str = "A diagram of three triangles, points downwards. They all have the same width, but the second has a smaller height than the first, and the third has a smaller height again.";
+        let path = std::env::var_os("ALLDOC_FLATLAND_EPUB").expect("set the exact retained compatible EPUB");
+        let file = File::open(path).expect("open retained publisher EPUB");
+        let mut bytes = Vec::with_capacity(SIZE);
+        file.take(SIZE as u64 + 1).read_to_end(&mut bytes).expect("read bounded publisher EPUB");
+        assert_eq!(bytes.len(), SIZE);
+        let doc = crate::preview_for_picker(&bytes, &mut || false).expect("admit original EPUB through picker");
+        assert_eq!(doc.format, "EPUB");
+        assert_eq!(doc.sections.len(), 33);
+        let c = &doc.sections[6];
+        assert_eq!(c.title, "Chapter 7");
+        assert!(c.blocks[7].text.starts_with("The same thing would happen"));
+        assert!(c.blocks[8].text.starts_with("When I was in Spaceland"));
+        let mut placed = doc.reflow_pictures().filter(|p| (p.section, p.before_block) == (6, 8));
+        let p = placed.next().unwrap_or_else(|| panic!("missing chapter-1 PNG at (6,8): {:?}", doc.warnings));
+        assert!(placed.next().is_none());
+        assert_eq!((p.kind, p.width, p.height, p.display_width, p.alt),
+            (ReflowImageKind::Png, 592, 140, 0, Some(ALT)));
+        let mut cancel = || false;
+        let mut cx = Context::new(&mut cancel);
+        let package = Package::open(&bytes, &mut cx).expect("open the same original ZIP");
+        let original = package.read_bounded(MEMBER, MAX_REFLOW_IMAGE_BYTES, &mut cx).expect("read exact 1x member");
+        assert_eq!(original.len(), 4_903);
+        assert_eq!(crc32fast::hash(&original), 0x6ebe_1f13);
+        assert_eq!(p.encoded, original.as_slice());
     }
 
     #[test]

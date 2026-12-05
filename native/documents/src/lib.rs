@@ -119,8 +119,8 @@ pub struct Document {
     blocks: usize,
     epub_direction_runs: usize,
     odp_placement: Option<Vec<u8>>,
-    reflow_pictures: Vec<ReflowPicture>,
-    reflow_images: Vec<ReflowImage>,
+    reflow_pictures: Vec<ReflowPicturePlacement>,
+    reflow_images: Vec<ReflowPictureResource>,
 }
 const STRUCTURE_WARNING: &str = "Text and structure preview; page layout, drawings and embedded objects are omitted.";
 const REFLOW_WARNING: &str = "Reflow preview supports bounded standalone PNG pictures. Original layout, other drawings and embedded objects may be omitted.";
@@ -133,23 +133,34 @@ const JPEG_PROFILE_WARNING: &str = "Some JPEG pictures were omitted because thei
 const MIXED_WIRE_OMISSION: &str = "Embedded pictures were omitted because the preview reached its 2 MiB transport limit.";
 pub(crate) const MAX_REFLOW_PICTURES: usize = 8;
 pub(crate) const MAX_REFLOW_IMAGE_BYTES: usize = 128 * 1024;
+pub(crate) const MAX_REFLOW_ALT_BYTES: usize = 512;
 const REFLOW_ENCODED_BUDGET: usize = 512 * 1024;
 const REFLOW_PIXEL_BUDGET: usize = 1024 * 1024;
 
+/// One authored occurrence, before the named decoded block (or at section end).
 #[derive(Debug)]
-struct ReflowPicture {
-    section: usize,
-    before_block: usize,
-    display_width: u32,
-    resource: usize,
+pub struct ReflowPicturePlacement {
+    pub section: usize,
+    pub before_block: usize,
+    pub display_width: u32,
+    /// Index into the resource table. Multiple placements can share this ID.
+    pub resource: usize,
+    pub alt: Option<Box<str>>,
+}
+
+/// An admitted immutable source image, before any platform decoding.
+#[derive(Debug)]
+pub struct ReflowPictureResource {
+    pub kind: ReflowImageKind,
+    pub width: u32,
+    pub height: u32,
+    pub encoded: Vec<u8>,
 }
 
 #[derive(Debug)]
-struct ReflowImage {
-    kind: ReflowImageKind,
-    width: u32,
-    height: u32,
-    encoded: Vec<u8>,
+pub struct ReflowPictures {
+    pub placements: Vec<ReflowPicturePlacement>,
+    pub resources: Vec<ReflowPictureResource>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +181,9 @@ pub struct ReflowPictureRef<'a> {
     pub width: u32,
     pub height: u32,
     pub encoded: &'a [u8],
+    /// Authored alternative text on this picker placement, not on the shared
+    /// image. None means absent or over budget; Some("") is explicitly empty.
+    pub alt: Option<&'a str>,
 }
 
 fn png_dimensions(png: &[u8]) -> Option<(u32, u32)> {
@@ -230,6 +244,17 @@ fn prefix(s: &str, max: usize) -> &str {
     &s[..n]
 }
 impl Document {
+    /// Move only the admitted picture sidecar out of a semantic preview.
+    /// Preserves placement order and resource IDs. The reader must use the
+    /// returned placements for its ordering fences; the remaining document
+    /// has no picture table. Text, warnings and other semantic data stay put.
+    pub fn take_reflow_pictures(&mut self) -> ReflowPictures {
+        ReflowPictures {
+            placements: std::mem::take(&mut self.reflow_pictures),
+            resources: std::mem::take(&mut self.reflow_images),
+        }
+    }
+
     /// Pictures in document order, without copying their encoded bytes.
     pub fn reflow_pictures(&self) -> impl ExactSizeIterator<Item = ReflowPictureRef<'_>> + '_ {
         self.reflow_pictures.iter().map(|picture| {
@@ -243,6 +268,7 @@ impl Document {
                 width: image.width,
                 height: image.height,
                 encoded: &image.encoded,
+                alt: picture.alt.as_deref(),
             }
         })
     }
@@ -295,6 +321,11 @@ impl Document {
 
     pub(crate) fn add_reflow_image(&mut self, section: usize, before_block: usize,
         display_width: u32, kind: ReflowImageKind, encoded: Vec<u8>) -> bool {
+        self.add_reflow_image_with_alt(section, before_block, display_width, kind, encoded, None)
+    }
+
+    pub(crate) fn add_reflow_image_with_alt(&mut self, section: usize, before_block: usize,
+        display_width: u32, kind: ReflowImageKind, encoded: Vec<u8>, alt: Option<Box<str>>) -> bool {
         if !matches!(self.format.as_str(), "EPUB" | "RTF") || !self.can_add_reflow_image()
             || self.sections.get(section).is_none_or(|s| before_block > s.blocks.len())
             || self.reflow_pictures.last().is_some_and(|p| (section, before_block) < (p.section, p.before_block))
@@ -321,7 +352,7 @@ impl Document {
                 .expect("existing resource retained")
         } else {
             let index = self.reflow_images.len();
-            self.reflow_images.push(ReflowImage { kind, width, height, encoded });
+            self.reflow_images.push(ReflowPictureResource { kind, width, height, encoded });
             index
         };
         if self.reflow_pictures.is_empty() || kind == ReflowImageKind::Jpeg {
@@ -329,7 +360,8 @@ impl Document {
                 *warning = (if kind == ReflowImageKind::Jpeg { MIXED_REFLOW_WARNING } else { REFLOW_WARNING }).into();
             }
         }
-        self.reflow_pictures.push(ReflowPicture { section, before_block, display_width, resource });
+        let alt = alt.filter(|value| value.len() <= MAX_REFLOW_ALT_BYTES);
+        self.reflow_pictures.push(ReflowPicturePlacement { section, before_block, display_width, resource, alt });
         true
     }
 
@@ -487,7 +519,7 @@ fn preview_impl(
     let result = if input.starts_with(b"PK\x03\x04") || input.starts_with(b"PK\x05\x06") {
         let mut package = package::Package::open(input, &mut cx)?;
         if package.has("META-INF/container.xml") {
-            epub::parse(&mut package, &mut cx)
+            epub::parse(&mut package, &mut cx, visibility == VisibilityScope::Picker)
         } else if package.has("word/document.xml") {
             office::word(&mut package, &mut cx)
         } else if package.has("xl/workbook.xml") {

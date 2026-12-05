@@ -142,6 +142,15 @@ impl<'a> Package<'a> {
     pub fn has(&self, name: &str) -> bool {
         self.members.contains_key(name)
     }
+    /// Central-directory check for optional image references. Does not read,
+    /// inflate or validate CRC/image bytes, including density companions.
+    pub(crate) fn has_bounded_image_part(&self, name: &str, max_size: usize) -> bool {
+        self.members.get(name).is_some_and(|m| {
+            (match m.method { 0 => m.compressed == m.size, 8 => true, _ => false })
+                && m.size <= max_size.min(8 * 1024 * 1024)
+                && m.compressed <= max_size.saturating_add(1024)
+        })
+    }
     pub fn read(&mut self, name: &str, cx: &mut Context) -> Result<Vec<u8>> {
         self.read_bounded(name, usize::MAX, cx)
     }

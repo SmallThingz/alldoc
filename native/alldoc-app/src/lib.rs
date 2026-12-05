@@ -20,6 +20,7 @@ use native_ui::{
     dsl::{ActionId, Node},
     ui,
 };
+use smallthingz_native_ui::alldoc::ReaderPalette;
 
 // Home allocates in 0x4000_0000..0x8000_0000. Reader owns 0x2500 and 0x2501.
 const BACK_TO_HOME: ActionId = ActionId(0xff00_0001);
@@ -133,14 +134,18 @@ impl Shell {
         }
     }
 
-    fn with_node<R>(&self, submit: impl FnOnce(&Node<'_>) -> R) -> Option<R> {
+    fn with_node<R>(
+        &self,
+        reader_palette: ReaderPalette<'_>,
+        submit: impl FnOnce(&Node<'_>) -> R,
+    ) -> Option<R> {
         let bounds = self.metrics.bounds();
         let scale = window_scale(self.metrics);
         let message = match &self.route {
             Route::Unmounted => return None,
             Route::Home(scene) => return Some(scene.with_node(submit)),
             Route::Reader(reader) => {
-                return Some(reader.with_node(bounds.right, bounds.bottom, scale, BACK_TO_HOME, submit));
+                return Some(reader.with_node(bounds.right, bounds.bottom, scale, BACK_TO_HOME, reader_palette, submit));
             }
             #[cfg(all(target_os = "android", feature = "external-document-picker"))]
             Route::External(flow) => flow.message(),
@@ -162,7 +167,8 @@ impl Shell {
     }
 
     fn view<H: AppHost>(&self, frame: Frame<'_, H>) -> Result<(), H::Error> {
-        self.with_node(|root| frame.present(root)).unwrap_or(Ok(()))
+        // Frame metrics do not identify the native theme or its foreground.
+        self.with_node(ReaderPalette::Inherit, |root| frame.present(root)).unwrap_or(Ok(()))
     }
 }
 
@@ -214,7 +220,7 @@ mod tests {
     }
 
     fn click(shell: &mut Shell, label: &str) {
-        let action = shell.with_node(|root| button(root, label)).flatten().expect(label);
+        let action = shell.with_node(ReaderPalette::Inherit, |root| button(root, label)).flatten().expect(label);
         assert!(!shell.update(AppEvent::Action(action)).is_empty());
     }
 
@@ -227,20 +233,42 @@ mod tests {
     }
 
     #[test]
+    fn reader_palette_changes_only_the_root_fill_when_the_host_matches() {
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
+        click(&mut shell, "Open Office guide example");
+        let appearance = appearance::AppAppearance::default();
+        let unneeded_resource = |_| -> Result<u32, ()> { Err(()) };
+        let day = appearance.resolve(false, 30, unneeded_resource);
+        let night = appearance.resolve(true, 30, unneeded_resource);
+        assert_ne!(day.theme.background, night.theme.background);
+        let scene = |palette| shell.with_node(palette, |root| {
+            assert!(contains(root, "AllDoc field guide"));
+            assert_eq!(button(root, "Back to Home"), Some(BACK_TO_HOME));
+            assert_eq!(button(root, "Next paragraph"), Some(ActionId(0x2501)));
+            (root.bounds, root.background)
+        }).expect("reader scene");
+        let (bounds, inherited) = scene(ReaderPalette::Inherit);
+        assert_eq!(inherited, None);
+        assert_eq!(scene(ReaderPalette::HostMatched(&day.theme)), (bounds, Some(day.theme.background)));
+        assert_eq!(scene(ReaderPalette::HostMatched(&night.theme)), (bounds, Some(night.theme.background)));
+    }
+
+    #[test]
     fn visible_home_action_opens_real_rtf_and_keeps_paragraph_on_rotation() {
         let mut shell = Shell::default();
         shell.update(AppEvent::Opened(WindowMetrics::new(1080, 1920)));
         click(&mut shell, "Open Office guide example");
-        assert_eq!(shell.with_node(|root| contains(root, "AllDoc field guide")), Some(true));
+        assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| contains(root, "AllDoc field guide")), Some(true));
         click(&mut shell, "Next paragraph");
         shell.update(AppEvent::Resized(WindowMetrics::new(1920, 1080)));
-        assert_eq!(shell.with_node(|root| (root.bounds, contains(root, "Normal view scrolls vertically."))),
+        assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| (root.bounds, contains(root, "Normal view scrolls vertically."))),
                    Some((IRect::new(0, 0, 1920, 1080), true)));
         click(&mut shell, "Back to Home");
         click(&mut shell, "Open Office guide example");
-        assert_eq!(shell.with_node(|root| contains(root, "AllDoc field guide")), Some(true));
+        assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| contains(root, "AllDoc field guide")), Some(true));
         shell.update(AppEvent::Closed);
-        assert!(shell.with_node(|_| ()).is_none());
+        assert!(shell.with_node(ReaderPalette::Inherit, |_| ()).is_none());
     }
 
     #[test]
@@ -248,16 +276,16 @@ mod tests {
         let mut shell = Shell::default();
         shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
         let guide = "Open Office guide example";
-        let old = shell.with_node(|root| button(root, guide)).flatten().unwrap();
+        let old = shell.with_node(ReaderPalette::Inherit, |root| button(root, guide)).flatten().unwrap();
         shell.update(AppEvent::Resized(WindowMetrics::new(640, 360)));
-        let current = shell.with_node(|root| button(root, guide)).flatten().unwrap();
+        let current = shell.with_node(ReaderPalette::Inherit, |root| button(root, guide)).flatten().unwrap();
         assert_ne!(old, current);
         for stale in [old, BACK_TO_HOME] {
             assert!(shell.update(AppEvent::Action(stale)).is_empty());
-            assert_eq!(shell.with_node(|root| button(root, guide)).flatten(), Some(current));
+            assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| button(root, guide)).flatten(), Some(current));
         }
         assert!(!shell.update(AppEvent::Action(current)).is_empty());
-        assert_eq!(shell.with_node(|root| contains(root, "AllDoc field guide")), Some(true));
+        assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| contains(root, "AllDoc field guide")), Some(true));
     }
 
     #[test]
@@ -268,7 +296,7 @@ mod tests {
         click(&mut shell, "Open a document");
         assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::OpenPicker)));
         click(&mut shell, "Back to Home");
-        assert!(shell.with_node(|root| button(root, "Library (selected)")).flatten().is_some());
+        assert!(shell.with_node(ReaderPalette::Inherit, |root| button(root, "Library (selected)")).flatten().is_some());
     }
 
     #[test]
@@ -277,7 +305,7 @@ mod tests {
         let unexpected = || panic!("unexpected picker launch");
         shell.reduce(AppEvent::Opened(WindowMetrics::new(360, 640)), unexpected);
         click(&mut shell, "Library");
-        let picker = |shell: &Shell| shell.with_node(|n| button(n, "Open a document")).flatten().unwrap();
+        let picker = |shell: &Shell| shell.with_node(ReaderPalette::Inherit, |n| button(n, "Open a document")).flatten().unwrap();
         let stale = picker(&shell);
         shell.reduce(AppEvent::Resized(WindowMetrics::new(640, 360)), unexpected);
         let current = picker(&shell);
@@ -290,7 +318,7 @@ mod tests {
         assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::OpenPicker)));
         assert!(shell.reduce(AppEvent::Action(current), unexpected).is_empty());
         shell.reduce(AppEvent::Action(BACK_TO_HOME), unexpected);
-        assert!(shell.with_node(|n| button(n, "Library (selected)")).flatten().is_some());
+        assert!(shell.with_node(ReaderPalette::Inherit, |n| button(n, "Library (selected)")).flatten().is_some());
         shell.reduce(AppEvent::Closed, unexpected);
     }
 
@@ -312,8 +340,8 @@ mod tests {
         let mut shell = Shell::default();
         shell.update(AppEvent::Opened(WindowMetrics::new(360, 800)));
         click(&mut shell, "Retry recent documents");
-        assert_eq!(shell.with_node(|root| contains(root, "Local library access is unavailable.")), Some(true));
-        assert!(shell.with_node(|root| button(root, "Retry recent documents")).flatten().is_some());
+        assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| contains(root, "Local library access is unavailable.")), Some(true));
+        assert!(shell.with_node(ReaderPalette::Inherit, |root| button(root, "Retry recent documents")).flatten().is_some());
     }
 
     #[test]

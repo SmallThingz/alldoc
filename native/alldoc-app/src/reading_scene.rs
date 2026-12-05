@@ -1,10 +1,9 @@
 //! Step through decoded text blocks in document order, not original pages.
 use crate::document::{self, Document};
 use std::{cell::Cell, ops::Range};
-use native_ui::{
-    IRect,
-    dsl::{ActionId, Node},
-    ui,
+use native_ui::dsl::{ActionId, Node};
+use smallthingz_native_ui::alldoc::{
+    ReaderAction, ReaderActions, ReaderLayout, ReaderPaging, ReaderPalette, ReaderText,
 };
 
 const OFFICE_GUIDE: &[u8] =
@@ -62,10 +61,10 @@ impl From<Document> for TextPreview {
 struct PageSize { columns: usize, rows: usize }
 
 impl PageSize {
-    fn new(body: IRect, density: f32) -> Self {
+    fn new((width, height): (i32, i32), density: f32) -> Self {
         let scale = if density.is_finite() && density > 0.0 { density } else { 1.0 };
         let units = |px: i32, step: f32| (((px as f32 / scale - 16.0) / step) as usize).max(1);
-        Self { columns: units(body.right - body.left, 24.0), rows: units(body.bottom - body.top, 36.0) }
+        Self { columns: units(width, 24.0), rows: units(height, 36.0) }
     }
 
     fn line(self, s: &str) -> usize {
@@ -172,14 +171,13 @@ impl Reader {
         height_px: i32,
         density: f32,
         back: ActionId,
+        palette: ReaderPalette<'_>,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
-        let width = width_px.max(0);
-        let height = height_px.max(0);
-        let layout = Layout::new(width, height, density);
+        let layout = ReaderLayout::new(width_px, height_px, density);
         let count = self.count();
         let external = self.external_scope.is_some();
-        if external { self.page_size.set(Some(PageSize::new(layout.text, density))); }
+        if external { self.page_size.set(Some(PageSize::new(layout.body_size(), density))); }
         let mut has_prev = self.at > 0;
         let mut has_next = self.at + 1 < count;
         let position;
@@ -211,60 +209,19 @@ impl Reader {
         let (prev, next) = if external { ("Previous text", "Next text") }
             else { ("Previous paragraph", "Next paragraph") };
 
-        // Stock TextViews wrap the borrowed text slice. The
-        // Android Views backend at a828 does not accept ParagraphDeclaration
-        // or ButtonLabelLayout::Wrap. Keep the actual text unmodified.
-        let children = [
-            ui!(button(layout.back, None, "Back to Home", back, true)),
-            ui!(text(layout.scope, None, scope)),
-            ui!(text(layout.status, None, status)),
-            ui!(text(layout.text, None, text)),
-            ui!(button(layout.previous, None, prev, PREVIOUS, has_prev)),
-            ui!(button(layout.next, None, next, NEXT, has_next)),
-        ];
-        let visible = if has_prev || has_next { &children[..] } else { &children[..4] };
-        submit(&ui!(frame(IRect::new(0, 0, width, height), None, visible)))
-    }
-}
-
-struct Layout {
-    back: IRect,
-    scope: IRect,
-    status: IRect,
-    text: IRect,
-    previous: IRect,
-    next: IRect,
-}
-
-impl Layout {
-    fn new(width: i32, height: i32, density: f32) -> Self {
-        let density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
-        let dp = |value: f32| ((value * density).round() as i32).max(1);
-        let gutter = dp(16.0).min(width / 12);
-        let content = (width - 2 * gutter).min(dp(640.0));
-        let left = (width - content) / 2;
-        let right = left + content;
-        let top = dp(12.0).min(height / 24);
-        let button = dp(56.0).min(height / 4);
-        let footer = height - top - button;
-        let scope = dp(54.0).min(height / 6);
-        let status = dp(40.0).min(height / 8);
-        let back_end = top + button;
-        let scope_end = back_end + scope;
-        let status_end = scope_end + status;
-        let body_start = (status_end + dp(8.0).min(height / 24)).min(footer);
-        let body_end = (footer - dp(8.0).min(height / 24)).max(body_start);
-        let gap = dp(8.0).min(content / 8);
-        let split = left + (content - gap) / 2;
-
-        Self {
-            back: IRect::new(left, top, left + dp(176.0).min(content), back_end),
-            scope: IRect::new(left, back_end, right, scope_end),
-            status: IRect::new(left, scope_end, right, status_end),
-            text: IRect::new(left, body_start, right, body_end),
-            previous: IRect::new(left, footer, split, height - top),
-            next: IRect::new(split + gap, footer, right, height - top),
-        }
+        let paging = (has_prev || has_next).then_some(ReaderPaging {
+            previous: ReaderAction { label: prev, action: PREVIOUS.0, enabled: has_prev },
+            next: ReaderAction { label: next, action: NEXT.0, enabled: has_next },
+        });
+        layout.with_node(
+            ReaderText { scope, status, body: text },
+            ReaderActions {
+                back: ReaderAction { label: "Back to Home", action: back.0, enabled: true },
+                paging,
+            },
+            palette,
+            submit,
+        )
     }
 }
 
@@ -284,7 +241,7 @@ mod tests {
 
     fn scene_at(reader: &Reader, index: usize) {
         let expected_position = format!("Document · Paragraph {} of {}", index + 1, AUTHORED.len());
-        reader.with_node(360, 640, 1.0, BACK, |node| {
+        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert!(matches!(children[0].content,
                 Content::Button { label: "Back to Home", action: BACK, enabled: true, .. }));
@@ -325,7 +282,7 @@ mod tests {
     }
 
     fn expect_external(reader: &Reader, scope: &str, position: &str, body: &str) {
-        reader.with_node(360, 640, 1.0, BACK, |node| {
+        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame") };
             for (child, expected) in children[1..4].iter().zip([scope, position, body]) {
                 assert!(matches!(child.content, Content::Text { text } if text == expected));
@@ -385,7 +342,7 @@ mod tests {
         // Inspect the actual slice sent to the scene and its enabled actions.
         let shown = |r: &Reader, w, h| {
             let block = &r.content.as_ref().unwrap().blocks[0].text;
-            r.with_node(w, h, 1.0, BACK, |node| {
+            r.with_node(w, h, 1.0, BACK, ReaderPalette::Inherit, |node| {
                 let Content::Frame { children } = node.content else { panic!("reader frame") };
                 let Content::Text { text } = children[3].content else { panic!("reader body") };
                 let Content::Button { action: PREVIOUS, enabled: prev, .. } = children[4].content
@@ -451,7 +408,7 @@ mod tests {
         let mut reader = Reader::decode(&bytes[..bytes.len() - 1]);
         assert!(!reader.activate(NEXT));
         assert!(!reader.activate(PREVIOUS));
-        reader.with_node(360, 640, 1.0, BACK, |node| {
+        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert_eq!(children.len(), 4);
             assert!(matches!(children[0].content,
@@ -470,7 +427,7 @@ mod tests {
         let mut reader = Reader::decode(&header_only);
         assert!(!reader.activate(NEXT));
         assert!(!reader.activate(PREVIOUS));
-        reader.with_node(360, 640, 1.0, BACK, |node| {
+        reader.with_node(360, 640, 1.0, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert_eq!(children.len(), 4);
             assert!(matches!(children[3].content, Content::Text { text: "This example has no readable text." }));

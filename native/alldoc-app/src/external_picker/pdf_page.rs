@@ -138,9 +138,28 @@ impl<I> PdfPage<I> {
         if layout.body_size() != self.layout.body_size() {
             self.drop_neighbor();
             self.generation = self.generation.checked_add(1).expect("PDF viewport generation exhausted");
-            if matches!(self.load, Load::Ready) { self.load = Load::Needed; }
+            if matches!(self.load, Load::Ready) && !self.shown_fits(layout.body_size()) {
+                self.load = Load::Needed;
+            }
         }
         self.layout = layout;
+    }
+
+    // Only an installed, still-shown whole page can remain Ready. Its immutable
+    // receipt stays in its original generation; hit/preflight stay strict.
+    fn shown_fits(&self, body: (i32, i32)) -> bool {
+        let Some(shown) = &self.shown else { return false };
+        let plan = shown.candidate.plan;
+        let r = plan.request;
+        if r.document != self.document || r.page != self.target || self.rasters.base(r.page) != Some(r.ticket) {
+            return false;
+        }
+        let extent = |body| aspect_fit(plan.metrics, body)
+            .map(|fit| (fit.right - fit.left, fit.bottom - fit.top));
+        let Some((w, h)) = extent(body) else { return false };
+        if extent(r.body) != Some((w, h)) { return false; }
+        let width = (w as u32).min(RasterSize::WHOLE_MAX_WIDTH);
+        width == plan.width && RasterPlan::whole(plan.metrics, width).is_ok_and(|p| p.size() == plan.size)
     }
 
     fn destination(&self, action: ActionId) -> Option<u32> {
@@ -442,6 +461,119 @@ mod tests {
         assert!(plan.size.width() < plan.width);
     }
 
+    // All three MediaBoxes of the checked-in office/office-guide.pdf are 600 x 800 pt.
+    fn office_base(r: BaseRequest, image: u8) -> PreparedBase<u8> {
+        let plan = r.plan(PageMetrics::new(600, 800).unwrap()).unwrap();
+        PreparedBase { candidate: plan.charge((plan.size.pixel_count() * 4) as u32).unwrap(), image }
+    }
+
+    // A demand pump like Flow::viewport: count real requests, installing a
+    // verified-size opaque token for each. Shared verbatim with the preimage control.
+    fn office_resize_work<const N: usize>(changes: [(i32, i32, f32); N]) -> [bool; N] {
+        let mut page = reader();
+        changes.map(|(w, h, d)| {
+            page.set_viewport(w, h, d);
+            let Some(r) = page.take_request() else { return false };
+            let base = office_base(r, 7);
+            assert!(page.preflight(base.candidate).is_some());
+            assert_eq!(page.finish_idle(Ok(base)), Completion::Installed);
+            true
+        })
+    }
+
+    #[test]
+    fn shown_fit_letterbox_work_and_changed_extent() {
+        // At density 2 the body heights are 600 and 601. A one-pixel
+        // increase keeps the nominal raster width 450 but changes the fit.
+        assert_eq!(office_resize_work([
+            (1144, 1092, 2.0), (1208, 1092, 2.0), (1240, 1092, 2.0),
+            (1240, 1093, 2.0), (1240, 1092, 2.0),
+        ]), [true, false, false, true, true]);
+        // Both whole raster plans are capped to the same size. An actual
+        // screen fit change still requires a fresh render.
+        let capped = [(6000, 30000, 10.0), (6300, 30000, 10.0)];
+        let [a, b] = capped.map(|(w, h, d)| {
+            let mut cold = reader();
+            cold.set_viewport(w, h, d);
+            office_base(cold.take_request().unwrap(), 0).candidate.plan
+        });
+        assert_eq!((a.width, b.width), (RasterSize::WHOLE_MAX_WIDTH, RasterSize::WHOLE_MAX_WIDTH));
+        assert_eq!(a.size, b.size);
+        assert_eq!(office_resize_work(capped), [true, true]);
+    }
+
+    #[test]
+    fn shown_fit_keeps_only_the_installed_receipt_and_drops_neighbor() {
+        let mut page = reader();
+        let old = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Ok(office_base(old, 11))), Completion::Installed);
+        assert!(page.navigate(NEXT));
+        let r = page.take_request().unwrap();
+        let base = office_base(r, 22);
+        let original = base.candidate;
+        assert_eq!(page.finish_idle(Ok(base)), Completion::Installed);
+        assert!(page.neighbor.is_some());
+        let fit = |body| aspect_fit(original.plan.metrics, body).unwrap();
+        let before = fit(r.body);
+        page.set_viewport(1208, 1092, 2.0);
+        let after = fit(page.layout.body_size());
+        assert_ne!(before.left, after.left);
+        assert_eq!((after.right - after.left, after.bottom - after.top), (450, 600));
+        assert!(page.generation > r.generation);
+        assert!(page.take_request().is_none());
+        assert_displayed(&page, r, 22);
+        assert_eq!(page.shown.as_ref().unwrap().candidate, original);
+        assert!(page.neighbor.is_none());
+        assert_eq!(page.rasters.base(old.page), None);
+        assert!(page.preflight(original).is_none());
+        assert_eq!(page.finish_idle(Ok(office_base(r, 99))), Completion::Stale);
+
+        // Changed fit -> Needed; returning before dispatch cannot revive r.
+        page.set_viewport(1208, 942, 2.0);
+        page.set_viewport(1144, 1092, 2.0);
+        let pending = page.take_request().unwrap();
+        assert_ne!(pending.ticket, r.ticket);
+        let work = office_base(pending, 33);
+        assert!(page.preflight(work.candidate).is_some());
+        page.set_viewport(1240, 1092, 2.0); // Translation only, but work is outstanding.
+        assert!(page.take_request().is_none());
+        assert!(page.preflight(work.candidate).is_none());
+        assert_eq!(page.finish_idle(Ok(work)), Completion::Stale);
+        let fresh = page.take_request().unwrap();
+        assert_ne!(fresh.ticket, pending.ticket);
+        assert_eq!(page.finish_idle(Err((fresh, "Render failed."))), Completion::Failed);
+        let retry = page.retry_action().unwrap();
+        page.set_viewport(1208, 1092, 2.0);
+        assert_eq!(page.retry_action(), Some(retry));
+        assert!(page.take_request().is_none());
+        assert!(page.navigate(retry));
+        assert!(page.take_request().is_some());
+    }
+
+    #[test]
+    fn shown_fit_translation_does_not_renew_adjacent_cache_authority() {
+        let mut page = reader();
+        let a = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Ok(office_base(a, 1))), Completion::Installed);
+        assert!(page.navigate(NEXT));
+        let b = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Ok(office_base(b, 2))), Completion::Installed);
+        for w in [1208, 1240, 1144] {
+            page.set_viewport(w, 1092, 2.0);
+            assert!(page.take_request().is_none());
+            assert_displayed(&page, b, 2);
+        }
+        assert!(page.navigate(PREVIOUS));
+        let fresh_a = page.take_request().unwrap(); // evicted on the first resize
+        assert_ne!(a.ticket, fresh_a.ticket);
+        assert_eq!(page.finish_idle(Ok(office_base(fresh_a, 3))), Completion::Installed);
+        assert!(page.neighbor.is_none()); // b was shown, not admitted in this generation
+        assert!(page.navigate(NEXT));
+        let fresh_b = page.take_request().unwrap();
+        assert_eq!((fresh_b.page, fresh_b.body), (b.page, b.body));
+        assert_ne!(fresh_b.ticket, b.ticket);
+    }
+
     #[test]
     fn same_width_height_change_then_return_rejects_the_original_even_after_preflight() {
         let mut page = reader();
@@ -668,11 +800,11 @@ mod tests {
         // A failed resize replacement of the same page is not an old-page claim.
         let mut page = reader();
         let shown = install_adjacent(&mut page, 0, 11);
-        page.set_viewport(1160, 1092, 2.0);
+        page.set_viewport(1144, 942, 2.0);
         let failed = page.take_request().unwrap();
         assert_eq!(failed.page, shown.page);
         assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
-        page.with_preview(ActionId(9), IRect::new(0, 0, 1160, 1092), 2.0, 1.0,
+        page.with_preview(ActionId(9), IRect::new(0, 0, 1144, 942), 2.0, 1.0,
             |fit, image| { assert_eq!(*image, 11); ui!(frame(fit, None) {}) },
             |root| {
                 assert!(has_text(root, "PDF"));

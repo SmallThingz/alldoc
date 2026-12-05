@@ -637,6 +637,50 @@ pub fn parse(package: &mut Package, cx: &mut Context) -> Result<Document> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn picker_epub_keeps_spine_order_authored_whitespace_and_empty_chapter_distinct() {
+        // Neither manifest order nor physical ZIP member order is reading order.
+        let bytes = crate::office::tests::stored_test_package(&[
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/container.xml", r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+                <rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#),
+            ("OPS/book.opf", r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:alldoc:test:spine</dc:identifier>
+                <dc:title>Spine order</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2026-12-05T00:00:00Z</meta></metadata>
+                <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                <item id="empty" href="z.xhtml" media-type="application/xhtml+xml"/>
+                <item id="after" href="a.xhtml" media-type="application/xhtml+xml"/>
+                <item id="before" href="m.xhtml" media-type="application/xhtml+xml"/>
+                <item id="appendix" href="appendix.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="before"/><itemref idref="appendix" linear="no"/>
+                <itemref idref="empty"/><itemref idref="after"/></spine></package>"#),
+            ("OPS/m.xhtml", concat!(r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>First resource</title></head>
+                <body><h1>First chapter</h1><pre>"#, " \t ", r#"</pre><p>   </p>
+                <p id="later">Still in chapter one.</p></body></html>"#)),
+            ("OPS/a.xhtml", r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Last resource</title></head>
+                <body><h2>Last chapter</h2><p>After the empty chapter.</p></body></html>"#),
+            ("OPS/z.xhtml", r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Empty resource</title></head><body/></html>"#),
+            ("OPS/appendix.xhtml", r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Appendix</title></head><body><p>Nonlinear appendix.</p></body></html>"#),
+            ("OPS/nav.xhtml", r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                <head><title>Navigation</title></head><body><nav epub:type="toc"><ol>
+                <li><a href="m.xhtml">First</a><ol><li><a href="m.xhtml#later">Later in the first chapter</a></li></ol></li>
+                <li><a href="appendix.xhtml">Appendix</a></li><li><a href="z.xhtml">Empty</a></li>
+                <li><a href="a.xhtml">Last</a></li></ol></nav></body></html>"#),
+        ]);
+        let doc = crate::preview_for_picker(&bytes, &mut || false).unwrap();
+        assert_eq!(doc.format, "EPUB");
+        assert!(!doc.truncated);
+        let [first, empty, last] = doc.sections.as_slice() else { panic!("expected three linear spine sections") };
+        assert_eq!([first.title.as_str(), empty.title.as_str(), last.title.as_str()], ["Chapter 1", "Chapter 2", "Chapter 3"]);
+        assert!(first.blocks.iter().map(|b| (b.kind, b.text.as_str())).eq([
+            ("heading", "First chapter"), ("paragraph", " \t "), ("paragraph", "Still in chapter one."),
+        ]));
+        assert!(empty.blocks.is_empty());
+        assert!(last.blocks.iter().map(|b| (b.kind, b.text.as_str())).eq([
+            ("heading", "Last chapter"), ("paragraph", "After the empty chapter."),
+        ]));
+    }
+
     // Exact 16 × 16 PNG from the frozen EPUB picture fixture.
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x10\x08\x02\0\0\0\x90\x91h6\
         \0\0\0!IDATx\x9ccx\xa1\xc9\x8d\x15q$\x9d\xc3\x8a\x18F5\xd0D\x03.\x09\\\x06\x8dj\xa0\x89\x06\0yH*\x10Q\xa7\x82N\

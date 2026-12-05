@@ -34,7 +34,7 @@ enum Route {
     Reader(reading_scene::Reader),
     #[cfg(all(target_os = "android", feature = "external-document-picker"))]
     External(external_picker::Flow),
-    #[cfg(all(target_os = "android", feature = "external-pdf-reader"))]
+    #[cfg(all(target_os = "android", feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
     Pdf(external_picker::Page),
     NeedsHost(HomeEffect),
 }
@@ -86,9 +86,21 @@ impl Shell {
         self.reduce(event, || None)
     }
 
+    #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
+    fn pdf_viewport(&mut self, size: WindowMetrics) {
+        if let Route::External(flow) = &mut self.route {
+            let bounds = size.bounds();
+            flow.viewport(bounds.right, bounds.bottom, density(self.configuration));
+        }
+    }
+
     fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce() -> Option<Route>) -> AppChanges {
         match event {
             AppEvent::Opened(size) | AppEvent::Resized(size) => {
+                #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
+                if (size.width, size.height) != (self.metrics.width, self.metrics.height) {
+                    self.pdf_viewport(size);
+                }
                 self.metrics = size;
                 if matches!(self.route, Route::Home(_) | Route::Unmounted) {
                     self.show_home();
@@ -104,6 +116,8 @@ impl Shell {
                 if (!resized && !reflow) || matches!(self.route, Route::Unmounted) {
                     return AppChanges::NONE;
                 }
+                #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
+                if resized { self.pdf_viewport(self.metrics); }
                 if matches!(self.route, Route::Home(_)) { self.show_home(); }
             }
             AppEvent::Action(action) => match &mut self.route {
@@ -127,7 +141,11 @@ impl Shell {
                 }
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
                 Route::External(_) if action == BACK_TO_HOME => self.show_home(),
-                #[cfg(all(target_os = "android", feature = "external-pdf-reader"))]
+                #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
+                Route::External(flow) => {
+                    if !flow.navigate(action) { return AppChanges::NONE; }
+                }
+                #[cfg(all(target_os = "android", feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
                 Route::Pdf(_) if action == BACK_TO_HOME => self.show_home(),
                 Route::Reader(reader) => {
                     if !reader.activate(action) {
@@ -150,10 +168,17 @@ impl Shell {
     fn ready(&mut self) -> AppChanges {
         use external_picker::Progress;
         let Route::External(flow) = &mut self.route else { return AppChanges::NONE };
-        match flow.ready() {
+        #[cfg(feature = "external-pdf-page")]
+        let progress = {
+            let bounds = self.metrics.bounds();
+            flow.ready_at(bounds.right, bounds.bottom, density(self.configuration))
+        };
+        #[cfg(not(feature = "external-pdf-page"))]
+        let progress = flow.ready();
+        match progress {
             Progress::None => AppChanges::NONE,
             Progress::Changed => AppChanges::ALL,
-            #[cfg(feature = "external-pdf-reader")]
+            #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
             Progress::Pdf(page) => {
                 self.route = Route::Pdf(page);
                 AppChanges::ALL
@@ -171,25 +196,34 @@ impl Shell {
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> Option<R> {
         let bounds = self.metrics.bounds();
-        let message = match &self.route {
+        let (message, submit) = match &self.route {
             Route::Unmounted => return None,
             Route::Home(scene) => return Some(scene.with_node(submit)),
             Route::Reader(reader) => {
                 return Some(reader.with_node(bounds.right, bounds.bottom, self.configuration, BACK_TO_HOME, reader_palette, submit));
             }
             #[cfg(all(target_os = "android", feature = "external-document-picker"))]
-            Route::External(flow) => flow.message(),
-            #[cfg(all(target_os = "android", feature = "external-pdf-reader"))]
-            Route::Pdf(page) => {
-                return Some(page.with_node(bounds.right, bounds.bottom, density(self.configuration), BACK_TO_HOME, reader_palette, submit));
+            Route::External(flow) => {
+                #[cfg(feature = "external-pdf-page")]
+                let submit = match flow.with_pdf(BACK_TO_HOME, submit) {
+                    Ok(result) => return Some(result),
+                    Err(submit) => submit,
+                };
+                (flow.message(), submit)
             }
-            Route::NeedsHost(effect) => match effect {
+            #[cfg(all(target_os = "android", feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
+            Route::Pdf(page) => {
+                return Some(page.with_node(
+                    bounds.right, bounds.bottom, density(self.configuration), BACK_TO_HOME, reader_palette, submit,
+                ));
+            }
+            Route::NeedsHost(effect) => (match effect {
                 HomeEffect::EditSearch { .. } => "Text entry requires a connected editor.",
                 HomeEffect::OpenPicker | HomeEffect::RequestAccess => {
                     "Opening files requires a connected document provider."
                 }
                 _ => "This action is unavailable in this reader.",
-            },
+            }, submit),
         };
         let split = (bounds.bottom / 2).min((80.0 * density(self.configuration)) as i32);
         let controls = [

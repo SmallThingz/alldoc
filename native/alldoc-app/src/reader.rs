@@ -1251,6 +1251,12 @@ impl ReaderRasters {
         }
     }
 
+    /// Check a pending base before converting its worker-owned pixels for presentation.
+    pub(crate) fn base_completion_current(&self, ticket: BaseTicket) -> bool {
+        self.active && ticket.scope == self.scope
+            && self.pages.get(&ticket.page).is_some_and(|slot| slot.pending == Some(ticket))
+    }
+
     /// Only call with success after validating that the renderer returned usable pixels.
     pub fn finish_base(&mut self, ticket: BaseTicket, success: bool) -> bool {
         if !self.active || ticket.scope != self.scope { return false; }
@@ -1641,7 +1647,11 @@ mod tests {
         let draw = gate.begin_draw(base).unwrap();
         assert!(!gate.mark_drawn(draw, false));
         let next = gate.begin_base(6).unwrap();
+        assert!(!gate.base_completion_current(base));
+        assert!(gate.base_completion_current(next));
+        assert_eq!(gate.base(6), Some(base));
         assert!(gate.finish_base(next, true));
+        assert!(!gate.base_completion_current(next));
         assert!(!gate.mark_drawn(draw, true));
         let draw = gate.begin_draw(next).unwrap();
         gate.bind(raster_scope(), false, true, 6);

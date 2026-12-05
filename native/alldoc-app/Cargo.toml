@@ -13,28 +13,24 @@ name = "alldoc_app"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# Android-only integration; opt in only with an owner-approved merged core.
+# Optional Android integrations; the reader page requires the paired library topics.
 external-document-picker = ["smallthingz-native-ui/saf-document"]
 
 external-pdf-reader = ["external-document-picker", "smallthingz-native-ui/alldoc-pdf"]
+external-pdf-page = ["external-pdf-reader", "smallthingz-native-ui/alldoc-pdf-bitmap-page"]
 
 [dependencies]
 unicode-segmentation = { version = "=1.13.3", default-features = false }
 alldoc-documents = { package = "alldoc", path = "../documents", default-features = false }
 serde_json = "1"
 quick-xml = { version = "=0.42.0", default-features = false }
-# AllDoc gitlink: SmallThingz/native-ui at 4d3a02695f06a5785dcc81ba42fc5f20d9fa7b0c.
-native-ui = { path = "../../third_party/native-ui-rust/crates/native-ui", default-features = false, features = ["text-field-declaration"] }
-smallthingz-native-ui = { git = "https://github.com/SmallThingz/native-ui-components.git", rev = "4c8cc0937c99a5b0da49b9532254ebc3b8f7979c", default-features = false, features = ["window-palette", "alldoc-reader"] }
+native-ui = { git = "https://github.com/SmallThingz/native-ui.git", rev = "54ec6a66b5e3521d507950ad45683e6e6bb7a7eb", default-features = false, features = ["text-field-declaration"] }
+smallthingz-native-ui = { git = "https://github.com/SmallThingz/native-ui-components.git", rev = "5fc9354649fdfc028364f693dfa0fcd3dc73c504", default-features = false, features = ["window-palette", "alldoc-reader"] }
 nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["unicode-casefold", "unicode-normalization"] }
-
-# Route the components crate's Git dependency to the very same core package.
-[patch."https://github.com/SmallThingz/native-ui.git"]
-native-ui = { path = "../../third_party/native-ui-rust/crates/native-ui" }
 
 # Patches in dependency workspaces do not propagate to this application.
 [patch.crates-io]
-jni-macros = { path = "../../third_party/native-ui-rust/third_party/jni-macros" }
+jni-macros = { git = "https://github.com/SmallThingz/native-ui.git", rev = "54ec6a66b5e3521d507950ad45683e6e6bb7a7eb" }
 html5ever = { path = "../render/vendor/html5ever", version = "=0.40.1" }
 subsetter = { path = "../render/vendor/subsetter", version = "=0.2.6" }
 image = { path = "../render/vendor/image", version = "=0.25.10" }

@@ -2,9 +2,17 @@
 //! tickets; workers never look up a current Activity, route, URI, or selection.
 #[cfg(feature = "external-pdf-reader")]
 mod accepted_input;
-#[cfg(feature = "external-pdf-reader")]
+#[cfg(feature = "external-pdf-page")]
+mod pdf_page;
+#[cfg(feature = "external-pdf-page")]
+mod pdf_session;
+#[cfg(feature = "external-pdf-page")]
+mod pdf_jobs;
+#[cfg(feature = "external-pdf-page")]
+use pdf_page::{BaseRequest, Candidate, PdfPage, PreparedBase, Promotion};
+#[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
 mod pdf_info;
-#[cfg(feature = "external-pdf-reader")]
+#[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
 pub(crate) use pdf_info::Page;
 #[cfg(feature = "external-pdf-reader")]
 use smallthingz_native_ui::alldoc::pdf::{Cancellation as Stop, PdfService};
@@ -56,11 +64,29 @@ enum Work {
     Await(Ticket, PickWaiter),
     Open(Ticket, ContentUri, SelectedDocument),
     Parse(Ticket, ReadResource),
+    #[cfg(feature = "external-pdf-page")]
+    Render(BaseRequest),
+    #[cfg(feature = "external-pdf-page")]
+    Promote(Promotion),
+    #[cfg(feature = "external-pdf-page")]
+    Discard(BaseRequest),
+
 }
 enum Reply {
+    #[cfg(feature = "external-pdf-page")]
+    PdfRetired(Ticket, &'static str),
+    #[cfg(feature = "external-pdf-page")]
+    PdfOpened(Ticket, Result<u32, &'static str>),
+    #[cfg(feature = "external-pdf-page")]
+    Rendered(BaseRequest, Result<Candidate, &'static str>),
+    #[cfg(feature = "external-pdf-page")]
+    Promoted(BaseRequest, Result<PreparedBase, &'static str>),
+    #[cfg(feature = "external-pdf-page")]
+    Discarded(BaseRequest),
+
     Pick(Ticket, PickCompletion),
     Open(HostReply),
-    #[cfg(feature = "external-pdf-reader")]
+    #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
     Pdf(Ticket, Result<Page, &'static str>),
     Parse(Ticket, Result<Reader, &'static str>),
 }
@@ -68,10 +94,12 @@ enum Phase {
     Picking(Ticket, PickRequest),
     Opening(Ticket),
     Parsing(Ticket),
+    #[cfg(feature = "external-pdf-page")]
+    Pdf(Ticket, Box<PdfPage>),
 }
 pub(crate) enum Progress {
     None, Changed, Open(Reader),
-    #[cfg(feature = "external-pdf-reader")]
+    #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
     Pdf(Page),
 }
 
@@ -152,10 +180,18 @@ fn parse(
 fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Option<Reply>>>, wake: ServiceWake,
     #[cfg(feature = "external-pdf-reader")] pdf: Option<Arc<PdfService>>,
 ) {
+    #[cfg(feature = "external-pdf-page")]
+    let mut pages = pdf_jobs::PdfJobs::default();
     let mut cancelled = || stop.is_cancelled();
     while let Ok(job) = jobs.recv() {
         if cancelled() { break; }
         let reply = match job {
+            #[cfg(feature = "external-pdf-page")]
+            Work::Render(req) => pages.render(req, &stop),
+            #[cfg(feature = "external-pdf-page")]
+            Work::Promote(p) => pages.promote(p, &stop),
+            #[cfg(feature = "external-pdf-page")]
+            Work::Discard(req) => pages.discard(req),
             Work::Await(ticket, waiter) => Reply::Pick(ticket, waiter.wait()),
             Work::Open(ticket, uri, selected) => {
                 // Only this selection object can open its provider. URI text is
@@ -170,7 +206,10 @@ fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Opt
             Work::Parse(ticket, file) => Reply::Parse(ticket, semantic(file, &mut cancelled)),
             #[cfg(feature = "external-pdf-reader")]
             Work::Parse(ticket, file) => parse(ticket, file, &mut cancelled, |file, ticket| {
-                Reply::Pdf(ticket, pdf_info::inspect(file, pdf.as_deref(), &stop))
+                #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
+                { Reply::Pdf(ticket, pdf_info::inspect(file, pdf.as_deref(), &stop)) }
+                #[cfg(feature = "external-pdf-page")]
+                { pages.open(file, ticket, pdf.as_deref(), &stop) }
             }),
         };
         // One reply per admitted phase; the owner consumes it before issuing
@@ -198,6 +237,8 @@ impl Flow {
             Ok(live) if live.replies.strong_count() == 0 => UNAVAILABLE,
             Ok(live) => match live.phase {
                 Phase::Picking(..) => "Choose a document to read.",
+                #[cfg(feature = "external-pdf-page")]
+                Phase::Pdf(..) => "Loading PDF page…",
                 Phase::Opening(_) => "Opening the selected document…",
                 Phase::Parsing(_) => "Reading the selected document…",
             },
@@ -222,6 +263,47 @@ impl Flow {
             Ok(progress) => progress,
             Err(error) => { self.0 = Err(error); Progress::Changed }
         }
+    }
+}
+
+#[cfg(feature = "external-pdf-page")]
+impl Flow {
+    pub(crate) fn with_pdf<R, F: FnOnce(&native_ui::dsl::Node<'_>) -> R>(
+        &self, back: native_ui::dsl::ActionId, submit: F,
+    ) -> Result<R, F> {
+        if let Ok(live) = &self.0 {
+            if live.replies.strong_count() != 0 {
+                if let Phase::Pdf(_, page) = &live.phase { return Ok(page.with_node(back, submit)); }
+            }
+        }
+        Err(submit)
+    }
+
+    fn demand(&mut self, change: impl FnOnce(&mut PdfPage) -> bool) -> bool {
+        let Ok(live) = &mut self.0 else { return false };
+        let Phase::Pdf(_, page) = &mut live.phase else { return false };
+        if !change(page) { return false; }
+        if let Some(request) = page.take_request() {
+            if live.work.try_send(Work::Render(request)).is_err() { self.0 = Err(UNAVAILABLE); }
+        }
+        true
+    }
+
+    pub(crate) fn navigate(&mut self, action: native_ui::dsl::ActionId) -> bool {
+        self.demand(|page| page.navigate(action))
+    }
+
+    pub(crate) fn viewport(&mut self, width: i32, height: i32, density: f32) {
+        self.demand(|page| { page.set_viewport(width, height, density); true });
+    }
+
+    pub(crate) fn ready_at(&mut self, width: i32, height: i32, density: f32) -> Progress {
+        // Invalidate a resized demand before preflight/commit. Dispatch the first
+        // or replacement base only after the preceding worker reply has settled.
+        self.viewport(width, height, density);
+        let progress = self.ready();
+        self.viewport(width, height, density);
+        progress
     }
 }
 
@@ -252,7 +334,7 @@ impl Live {
     }
 
     fn accept(&mut self, reply: Reply) -> Result<Progress, &'static str> {
-        match (&self.phase, reply) {
+        match (&mut self.phase, reply) {
             (Phase::Picking(expected, request), Reply::Pick(ticket, completion)) if *expected == ticket => {
                 let selected = match request.receive(completion) {
                     Ok(selected) => selected,
@@ -284,7 +366,45 @@ impl Live {
                 self.work.try_send(Work::Parse(ticket, file)).map_err(|_| UNAVAILABLE)?;
                 Ok(Progress::Changed)
             }
-            #[cfg(feature = "external-pdf-reader")]
+            #[cfg(feature = "external-pdf-page")]
+            (Phase::Parsing(expected), Reply::PdfOpened(ticket, result)) if *expected == ticket => {
+                use crate::reader::RenderScope;
+                use std::sync::atomic::AtomicU64;
+                static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
+                let count = result?;
+                let document = NEXT_SCOPE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                    .map_err(|_| UNAVAILABLE)?;
+                let scope = RenderScope { document, lease: 1, generation: 0 };
+                self.phase = Phase::Pdf(ticket, Box::new(PdfPage::new(ticket, scope, count)
+                    .ok_or("The PDF has no readable page.")?));
+                Ok(Progress::Changed)
+            }
+            #[cfg(feature = "external-pdf-page")]
+            (Phase::Pdf(document, _), Reply::PdfRetired(ticket, reason)) if *document == ticket =>
+                Err(reason),
+            #[cfg(feature = "external-pdf-page")]
+            (Phase::Pdf(_, page), Reply::Rendered(request, result)) => {
+                match result {
+                    Ok(candidate) => {
+                        let permit = (candidate.request() == request).then(|| page.preflight(candidate)).flatten();
+                        let job = permit.map(Work::Promote).unwrap_or(Work::Discard(request));
+                        self.work.try_send(job).map_err(|_| UNAVAILABLE)?;
+                    }
+                    Err(reason) => { page.finish_idle(Err((request, reason))); }
+                }
+                Ok(Progress::Changed)
+            }
+            #[cfg(feature = "external-pdf-page")]
+            (Phase::Pdf(_, page), Reply::Promoted(request, result)) => {
+                page.finish_idle(result.map_err(|reason| (request, reason)));
+                Ok(Progress::Changed)
+            }
+            #[cfg(feature = "external-pdf-page")]
+            (Phase::Pdf(_, page), Reply::Discarded(request)) => {
+                page.finish_idle(Err((request, "The PDF page preview was discarded.")));
+                Ok(Progress::Changed)
+            }
+            #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
             (Phase::Parsing(expected), Reply::Pdf(ticket, result)) if *expected == ticket =>
                 result.map(Progress::Pdf),
             (Phase::Parsing(expected), Reply::Parse(ticket, result)) if *expected == ticket =>
@@ -328,6 +448,58 @@ mod tests {
         *mailbox.lock().unwrap() = Some(Reply::Parse(current, Err("current error")));
         assert!(matches!(flow.ready(), Progress::Changed));
         assert_eq!(flow.message(), "current error");
+        assert!(stop.is_cancelled());
+        assert!(jobs.recv().is_err());
+    }
+
+    #[cfg(feature = "external-pdf-page")]
+    #[test]
+    fn only_current_pdf_open_dispatches_page_zero_on_the_same_wake() {
+        use smallthingz_native_ui::alldoc::pdf::PageMetrics;
+        use std::sync::mpsc::TryRecvError;
+
+        let mut owner = PlatformOwner::new().unwrap();
+        let current = dispatched(&mut owner);
+        let stale = dispatched(&mut PlatformOwner::new().unwrap());
+        // Bundled office-guide.pdf: three pages, each 600 x 800 points.
+        let mailbox = Arc::new(Mutex::new(Some(Reply::PdfOpened(stale, Ok(3)))));
+        let (work, jobs) = sync_channel(1);
+        let mut flow = Flow(Ok(Live { owner, phase: Phase::Parsing(current), work,
+            replies: Arc::downgrade(&mailbox), stop: Arc::new(Stop::default()) }));
+
+        assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::None));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        *mailbox.lock().unwrap() = Some(Reply::PdfOpened(current, Ok(3)));
+        assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::Changed));
+        let Work::Render(r) = jobs.try_recv().unwrap() else { panic!("expected first render") };
+        assert_eq!((r.document, r.page, r.ticket.page()), (current, 0, 0));
+        assert_eq!(r.plan(PageMetrics::new(600, 800).unwrap()).unwrap().width, 450);
+
+        assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::None));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[cfg(feature = "external-pdf-page")]
+    #[test]
+    fn terminal_renderer_failure_retires_the_document_not_just_a_page() {
+        use crate::reader::RenderScope;
+        let mut owner = PlatformOwner::new().unwrap();
+        let current = dispatched(&mut owner);
+        let stale = dispatched(&mut PlatformOwner::new().unwrap());
+        let mailbox = Arc::new(Mutex::new(None));
+        let stop = Arc::new(Stop::default());
+        let (work, jobs) = sync_channel(1);
+        let mut page = PdfPage::new(current, RenderScope { document: 1, lease: 1, generation: 0 }, 3).unwrap();
+        page.set_viewport(480, 960, 1.0);
+        let _pending = page.take_request().unwrap();
+        assert!(page.navigate(native_ui::dsl::ActionId(0x2503)));
+        let mut flow = Flow(Ok(Live { owner, phase: Phase::Pdf(current, Box::new(page)), stop: stop.clone(),
+            work, replies: Arc::downgrade(&mailbox) }));
+        *mailbox.lock().unwrap() = Some(Reply::PdfRetired(stale, "stale"));
+        assert!(matches!(flow.ready(), Progress::None));
+        *mailbox.lock().unwrap() = Some(Reply::PdfRetired(current, "close failed"));
+        assert!(matches!(flow.ready_at(480, 960, 1.0), Progress::Changed));
+        assert_eq!(flow.message(), "close failed");
         assert!(stop.is_cancelled());
         assert!(jobs.recv().is_err());
     }

@@ -1,5 +1,6 @@
 import javax.inject.Inject
 import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.tasks.Optional
 
 plugins {
     id 'com.android.application' version '9.5.0'
@@ -85,12 +86,33 @@ NativeUiBridgeInput.verify(bridgeJar, bridgeRules)
 def safJar = providers.gradleProperty('alldocSafJar').isPresent() ? inputPath('alldocSafJar') : null
 def pdfJar = providers.gradleProperty('alldocPdfJar').isPresent() ? inputPath('alldocPdfJar') : null
 
-abstract class StageAppLibrary extends DefaultTask {
-    @Input
-    abstract Property<Boolean> getHasSafJar()
+final class StockAdapterInputs {
+    static void verify(File saf, File pdf) {
+        if (saf != null) {
+            verifyJar(saf, 'SAF', 10583, '15d2a21b644dde93f9ded5b8d2c811e99defdee3a3a66df1493fde2f86b36afd')
+        }
+        if (pdf != null) {
+            verifyJar(pdf, 'PDF', 3882, '751fc8216bef8454870534d7dcc1377549b171a8371317b41495d199ee9ece93')
+        }
+    }
 
-    @Input
-    abstract Property<Boolean> getHasPdfJar()
+    private static void verifyJar(File jar, String adapter, long size, String sha256) {
+        if (!jar.name.endsWith('.jar') || !jar.isFile() || jar.length() != size ||
+                java.security.MessageDigest.getInstance('SHA-256').digest(jar.bytes).encodeHex().toString() != sha256) {
+            throw new GradleException("Expected verified components ${adapter} artifact at ${jar}")
+        }
+    }
+}
+StockAdapterInputs.verify(safJar, pdfJar)
+
+abstract class StageAppLibrary extends DefaultTask {
+    @Optional
+    @InputFile
+    abstract RegularFileProperty getSafJar()
+
+    @Optional
+    @InputFile
+    abstract RegularFileProperty getPdfJar()
 
     // A build-pairing check, not a signature or origin attestation. Scan in
     // bounded chunks with overlap; the marker can straddle a read boundary.
@@ -138,12 +160,15 @@ abstract class StageAppLibrary extends DefaultTask {
         NativeUiBridgeInput.verify(bridgeJar.get().asFile, bridgeRules.get().asFile)
         def source = library.get().asFile
         def markers = adapterMarkers(source)
-        if (markers.contains('saf') != hasSafJar.get()) {
+        def saf = getSafJar().orNull?.asFile
+        def pdf = getPdfJar().orNull?.asFile
+        if (markers.contains('saf') != (saf != null)) {
             throw new GradleException("Pair the picker-enabled .so with -PalldocSafJar; omit it for the default .so")
         }
-        if (hasPdfJar.get() && !(hasSafJar.get() && markers.contains('pdf'))) {
+        if (pdf != null && (saf == null || !markers.contains('pdf'))) {
             throw new GradleException("Supply -PalldocPdfJar only with the PDF-capable .so and -PalldocSafJar")
         }
+        StockAdapterInputs.verify(saf, pdf)
         def destination = outputDirectory.get().asFile
         fileSystem.sync {
             from(source) { into 'arm64-v8a' }
@@ -178,8 +203,8 @@ android {
 androidComponents.onVariants { variant ->
     def stage = tasks.register("stage${variant.name.capitalize()}AppLibrary", StageAppLibrary) {
         library.fileValue(appLibrary)
-        hasSafJar.set(safJar != null)
-        hasPdfJar.set(pdfJar != null)
+        if (safJar != null) getSafJar().fileValue(safJar)
+        if (pdfJar != null) getPdfJar().fileValue(pdfJar)
         getBridgeJar().fileValue(bridgeJar)
         getBridgeRules().fileValue(bridgeRules)
         // Sync also removes unrelated files left in this variant's staging directory.
@@ -192,21 +217,6 @@ dependencies {
     implementation files(bridgeJar)
     // Paired with the external-document-picker Rust feature. No app-owned
     // classes/rules: only the verified components artifact contains SAF glue.
-    if (safJar != null) {
-        def jar = safJar
-        if (!jar.isFile() || jar.length() != 10583 ||
-            java.security.MessageDigest.getInstance('SHA-256').digest(jar.bytes).encodeHex().toString() !=
-                '15d2a21b644dde93f9ded5b8d2c811e99defdee3a3a66df1493fde2f86b36afd') {
-            throw new GradleException("Expected verified components SAF artifact at ${jar}")
-        }
-        implementation files(jar)
-    }
-    if (pdfJar != null) {
-        if (!pdfJar.isFile() || pdfJar.length() != 3882 ||
-            java.security.MessageDigest.getInstance('SHA-256').digest(pdfJar.bytes).encodeHex().toString() !=
-                '751fc8216bef8454870534d7dcc1377549b171a8371317b41495d199ee9ece93') {
-            throw new GradleException("Expected verified components PDF artifact at ${pdfJar}")
-        }
-        implementation files(pdfJar)
-    }
+    if (safJar != null) implementation files(safJar)
+    if (pdfJar != null) implementation files(pdfJar)
 }

@@ -17,15 +17,70 @@ def appLibrary = inputPath('alldocAppSo')
 if (appLibrary.name != 'liballdoc_app.so' || !appLibrary.isFile()) {
     throw new GradleException("Expected the arm64 liballdoc_app.so file at ${appLibrary}")
 }
-// Supply the output of native-ui 4d3a02695f06a5785dcc81ba42fc5f20d9fa7b0c
-// crates/native-ui/android/build-jar.sh. The baseline bridge and its paired
-// consumer rules supply the common focus helper; this app does not enable icon-action.
+final class NativeUiBridgeInput {
+    // crates/native-ui/android/build-jar.sh: deterministic classes and copied rules,
+    // with toolchain-dependent JAR metadata.
+    private static final String REVISION = '54ec6a66b5e3521d507950ad45683e6e6bb7a7eb'
+
+    static void verify(File jar, File rules) {
+        def sha256 = { java.security.MessageDigest.getInstance('SHA-256') }
+        if (!rules.isFile() || rules.length() != 3143 ||
+                sha256().digest(rules.bytes).encodeHex().toString() != '460844b027edaf58ea3d87e41c6c4e93aff4782d9a85f905815ac12f067115eb') {
+            throw new GradleException("Expected native-ui ${REVISION} consumer rules at ${rules}")
+        }
+        if (!jar.isFile()) {
+            throw new GradleException("Expected native-ui ${REVISION} bridge JAR at ${jar}")
+        }
+        try {
+            new java.util.zip.ZipFile(jar).withCloseable { archive ->
+                def entries = Collections.list(archive.entries())
+                def files = entries.findAll { !it.directory }
+                def manifest = files.find { it.name == 'META-INF/MANIFEST.MF' }
+                if (files.size() != 17 || entries*.name.toSet().size() != entries.size() || manifest == null) {
+                    throw new IOException('unexpected bridge entries')
+                }
+                if (entries.any { it.directory && (it.size != 0 ||
+                        !(it.name in ['META-INF/', 'io/', 'io/smallthingz/', 'io/smallthingz/nativeui/'])) }) {
+                    throw new IOException('unexpected bridge directory')
+                }
+                byte[] rawManifest = archive.getInputStream(manifest).withCloseable { it.bytes }
+                def headers = new String(rawManifest, java.nio.charset.StandardCharsets.ISO_8859_1)
+                    .readLines().findAll { it && !it.startsWith(' ') }
+                    .collect { it.split(':', 2)[0].toLowerCase(Locale.ROOT) }
+                def info = new java.util.jar.Manifest(new ByteArrayInputStream(rawManifest))
+                if (headers.count('manifest-version') != 1 || headers.count('created-by') > 1 ||
+                        headers.any { !(it in ['manifest-version', 'created-by']) } ||
+                        info.mainAttributes.getValue('Manifest-Version') != '1.0' || !info.entries.isEmpty()) {
+                    throw new IOException('unexpected bridge manifest')
+                }
+                // Bind the full class payload; ignore ZIP time, order and compression.
+                def payload = sha256()
+                files.findAll { it != manifest }.sort { it.name }.each { entry ->
+                    if (!(entry.name ==~ /io\/smallthingz\/nativeui\/[A-Za-z0-9]+\.class/)) {
+                        throw new IOException("unexpected bridge entry: ${entry.name}")
+                    }
+                    payload.update(entry.name.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                    payload.update((byte) 0)
+                    def entryHash = sha256()
+                    new java.security.DigestInputStream(archive.getInputStream(entry), entryHash).withCloseable {
+                        it.transferTo(OutputStream.nullOutputStream())
+                    }
+                    payload.update(entryHash.digest())
+                }
+                if (payload.digest().encodeHex().toString() != '9c12c760ee7dadf2e3d0c85ae908b1723c24ce6b8882a255fcc3527da49f00ae') {
+                    throw new IOException('bridge class bytes do not match')
+                }
+            }
+        } catch (IOException error) {
+            throw new GradleException("Invalid native-ui ${REVISION} bridge JAR at ${jar}: ${error.message}", error)
+        }
+    }
+}
+
 def bridgeOutput = inputPath('nativeUiBridgeDir')
 def bridgeJar = new File(bridgeOutput, 'native-ui-android-bridge.jar')
 def bridgeRules = new File(bridgeOutput, 'consumer-rules.pro')
-[bridgeJar, bridgeRules].each { file ->
-    if (!file.isFile()) throw new GradleException("Missing native-ui bridge output: ${file}")
-}
+NativeUiBridgeInput.verify(bridgeJar, bridgeRules)
 
 def safJar = providers.gradleProperty('alldocSafJar').isPresent() ? inputPath('alldocSafJar') : null
 def pdfJar = providers.gradleProperty('alldocPdfJar').isPresent() ? inputPath('alldocPdfJar') : null
@@ -65,6 +120,12 @@ abstract class StageAppLibrary extends DefaultTask {
     @InputFile
     abstract RegularFileProperty getLibrary()
 
+    @InputFile
+    abstract RegularFileProperty getBridgeJar()
+
+    @InputFile
+    abstract RegularFileProperty getBridgeRules()
+
     @OutputDirectory
     abstract DirectoryProperty getOutputDirectory()
 
@@ -73,6 +134,8 @@ abstract class StageAppLibrary extends DefaultTask {
 
     @TaskAction
     void stage() {
+        // Recheck on the always-run staging task, including configuration-cache hits.
+        NativeUiBridgeInput.verify(bridgeJar.get().asFile, bridgeRules.get().asFile)
         def source = library.get().asFile
         def markers = adapterMarkers(source)
         if (markers.contains('saf') != hasSafJar.get()) {
@@ -117,8 +180,8 @@ androidComponents.onVariants { variant ->
         library.fileValue(appLibrary)
         hasSafJar.set(safJar != null)
         hasPdfJar.set(pdfJar != null)
-        inputs.file(bridgeJar).withPropertyName('bridgeJar')
-        inputs.file(bridgeRules).withPropertyName('bridgeRules')
+        getBridgeJar().fileValue(bridgeJar)
+        getBridgeRules().fileValue(bridgeRules)
         // Sync also removes unrelated files left in this variant's staging directory.
         outputs.upToDateWhen { false }
     }

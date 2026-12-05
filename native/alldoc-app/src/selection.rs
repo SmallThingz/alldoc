@@ -62,6 +62,8 @@ pub enum PageSlice<'a> {
     Unavailable,
     /// Positive proof of an image-only page with no authored text.
     CompleteImage,
+    /// Complete buffers must be producer-validated to MAX_CHARACTERS UTF-16
+    /// units. The byte guard bounds work without scanning untouched suffixes.
     Page {
         text: &'a str,
         complete: bool,
@@ -79,6 +81,9 @@ pub enum PageSlice<'a> {
 
 /// Supplies slices from one immutable view pinned at admission. Implementations
 /// must keep text and geometry stable across calls, even across step yields.
+/// Resolve each requested clip against the admitted view. When choosing from
+/// retained entries, choose the current entry before consulting its cached page
+/// and then the published fallback from that same view.
 /// Cached page assembly admits complete views and authoritative exact fragments.
 /// Create a fresh engine when replacing the document or its selection session.
 pub trait PageSnapshot {
@@ -512,4 +517,325 @@ fn blank_units(text: &str) -> Option<usize> {
         units += 1;
     }
     Some(units)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::marker::PhantomData;
+
+    const BOX: Highlight = [0.1, 0.2, 0.8, 0.9];
+    const BOXES: &[Highlight] = &[BOX];
+    const FLAT: &[Highlight] = &[[0.1, 0.2, 0.1, 0.9], [0.1, 0.2, 0.8, 0.2]];
+
+    struct Snapshot<'a, F> {
+        session: Session,
+        slices: F,
+        visits: Cell<usize>,
+        buffers: PhantomData<&'a ()>,
+    }
+
+    impl<'a, F: Fn(PageClip) -> PageSlice<'a>> PageSnapshot for Snapshot<'a, F> {
+        fn session(&self) -> &Session {
+            &self.session
+        }
+
+        fn slice(&self, clip: PageClip) -> PageSlice<'_> {
+            self.visits.set(self.visits.get() + 1);
+            (self.slices)(clip)
+        }
+    }
+
+    fn view<'a, F: Fn(PageClip) -> PageSlice<'a>>(engine: &SelectionEngine, slices: F) -> Snapshot<'a, F> {
+        Snapshot { session: engine.session().clone(), slices, visits: Cell::new(0), buffers: PhantomData }
+    }
+
+    fn point(page: u32, offset: u32) -> Endpoint {
+        Endpoint::utf16(page, offset)
+    }
+
+    fn measured<'a>(text: &'a str, utf16: Range<u32>, source_start: Option<u64>, boxes: &'a [Highlight])
+        -> PageSlice<'a>
+    {
+        PageSlice::Page { text, complete: true, source_start, selection: Some(Span { utf16, boxes }) }
+    }
+
+    fn blank(text: &str, source_start: Option<u64>) -> PageSlice<'_> {
+        PageSlice::Page { text, complete: true, source_start, selection: None }
+    }
+
+    fn release<'a>(engine: &'a mut SelectionEngine, snapshot: &dyn PageSnapshot, anchor: Endpoint, tip: Endpoint)
+        -> Result<&'a Selection, SelectionError>
+    {
+        let drag = engine.begin_drag(anchor);
+        let resolved = engine.request_release(&drag, tip, snapshot)?.resolve();
+        engine.commit(resolved)
+    }
+
+    fn seed(engine: &mut SelectionEngine) {
+        let snapshot = view(engine, |_| measured("prior", 0..5, None, BOXES));
+        release(engine, &snapshot, point(0, 0), point(0, 5)).unwrap();
+    }
+
+    #[test]
+    fn exact_source_copy_in_both_directions_and_trailing_blank() {
+        let mut engine = SelectionEngine::new();
+        let fixture = |base| move |clip: PageClip| match clip.page {
+            0 => measured("pre😀A ", 5..7, Some(40), BOXES),
+            1 => blank("\r\n\t\u{a0}", Some(base)),
+            2 => measured("B😀tail", 0..3, Some(51), BOXES),
+            _ => PageSlice::Unavailable,
+        };
+        let good = view(&engine, fixture(47));
+        for (anchor, tip, moving) in [
+            (point(0, 5), point(2, 3), Handle::End),
+            (point(2, 3), point(0, 5), Handle::Start),
+        ] {
+            let selection = release(&mut engine, &good, anchor, tip).unwrap();
+            assert_eq!(selection.copy_text(), "A \r\n\t\u{a0}B😀");
+            assert_eq!(selection.copy_text().encode_utf16().count(), 9);
+            assert_eq!(selection.page_ranges().len(), 2);
+            assert_eq!(selection.handle(Handle::Start).source_start, Some(45));
+            assert_eq!(selection.handle(Handle::End).page, 2);
+            assert!(selection.range_on(1).is_none());
+            assert_eq!(selection.moving_side(), moving);
+        }
+        let mismatch = view(&engine, fixture(49));
+        assert_eq!(release(&mut engine, &mismatch, point(0, 5), point(2, 3)),
+            Err(SelectionError::SourceMismatch(1)));
+        assert_eq!(engine.copy_text(), Some("A \r\n\t\u{a0}B😀"));
+        assert_eq!(engine.selection().unwrap().page_ranges().len(), 2);
+        assert_eq!(release(&mut engine, &good, point(0, 5), point(1, 0)).unwrap().copy_text(), "A ");
+    }
+
+    #[test]
+    fn independent_fragments_keep_spaces_and_insert_one_lf_across_image() {
+        let mut engine = SelectionEngine::new();
+        let snapshot = view(&engine, |clip| match clip.page {
+            0 => PageSlice::ExactFragment { text: "A ", boxes: BOXES },
+            1 => PageSlice::CompleteImage,
+            _ => PageSlice::ExactFragment { text: " B", boxes: BOXES },
+        });
+        let opaque = |page| Endpoint { page, order: 0, offset: None };
+        let selected = release(&mut engine, &snapshot, opaque(2), opaque(0)).unwrap();
+        assert_eq!(selected.copy_text(), "A \n B");
+        assert!(selected.shows_handle(0, Handle::Start));
+        assert!(selected.handle(Handle::End).fragment_local);
+        assert_eq!(selected.handle(Handle::End).utf16, 0..2);
+        assert_eq!(selected.handle(Handle::End).copy_bytes, 3..5);
+        assert_eq!(release(&mut engine, &snapshot, opaque(1), opaque(2)),
+            Err(SelectionError::Unresolved(1)));
+    }
+
+    #[test]
+    fn null_requires_positive_blank_proof_and_an_accepted_anchor() {
+        let mut engine = SelectionEngine::new();
+        seed(&mut engine);
+        let cases: [fn() -> PageSlice<'static>; 4] = [
+            || PageSlice::Unavailable,
+            || blank("\u{85}", None),
+            || PageSlice::Page { text: "", complete: false, source_start: None, selection: None },
+            || PageSlice::Page { text: "A", complete: false, source_start: None,
+                selection: Some(Span { utf16: 0..1, boxes: BOXES }) },
+        ];
+        for page_one in cases {
+            let snapshot = view(&engine, move |clip| {
+                if clip.page == 1 { page_one() } else { measured("A", 0..1, None, BOXES) }
+            });
+            assert_eq!(release(&mut engine, &snapshot, point(0, 0), point(1, 1)),
+                Err(SelectionError::Unresolved(1)));
+            assert_eq!(engine.copy_text(), Some("prior"));
+        }
+        let snapshot = view(&engine, |clip| {
+            if clip.page == 1 { blank("\u{1c}\u{1f}", None) } else { measured("A", 0..1, None, BOXES) }
+        });
+        assert_eq!(release(&mut engine, &snapshot, point(0, 0), point(1, 1)).unwrap().copy_text(), "A");
+        assert_eq!(release(&mut engine, &snapshot, point(1, 0), point(0, 1)),
+            Err(SelectionError::Unresolved(1)));
+    }
+
+    #[test]
+    fn invalid_scalar_spans_and_geometry_preserve_prior_selection() {
+        let mut engine = SelectionEngine::new();
+        seed(&mut engine);
+        for (from, to) in [(2, 4), (1, 2), (1, 5)] {
+            let snapshot = view(&engine, move |_| measured("x😀a", from..to, None, BOXES));
+            assert_eq!(release(&mut engine, &snapshot, point(0, from), point(0, to)),
+                Err(SelectionError::InvalidSpan(0)));
+        }
+        for boxes in [&[][..], &FLAT[..1], &FLAT[1..]] {
+            let measured_view = view(&engine, move |_| measured("A", 0..1, None, boxes));
+            let exact_view = view(&engine, move |_| PageSlice::ExactFragment { text: "A", boxes });
+            for snapshot in [&measured_view as &dyn PageSnapshot, &exact_view] {
+                assert_eq!(release(&mut engine, snapshot, point(0, 0), point(0, 1)),
+                    Err(SelectionError::InvalidGeometry(0)));
+                assert_eq!(engine.copy_text(), Some("prior"));
+            }
+        }
+    }
+
+    #[test]
+    fn open_clip_edges_must_cover_the_actual_page_edge() {
+        let mut engine = SelectionEngine::new();
+        seed(&mut engine);
+        for bad_page in 0..3 {
+            let snapshot = view(&engine, move |clip| {
+                if clip.page != bad_page {
+                    return measured("A", 0..1, None, BOXES);
+                }
+                match clip.page {
+                    0 => measured("XY", 0..1, None, BOXES),
+                    1 => measured("XmiddleY", 1..7, None, BOXES),
+                    _ => measured("XX", 1..2, None, BOXES),
+                }
+            });
+            assert_eq!(release(&mut engine, &snapshot, point(0, 0), point(2, 2)),
+                Err(SelectionError::InvalidSpan(bad_page)));
+            assert_eq!(engine.copy_text(), Some("prior"));
+        }
+    }
+
+    #[test]
+    fn crossing_reuses_the_original_anchor_and_selects_in_document_order() {
+        let mut engine = SelectionEngine::new();
+        let snapshot = view(&engine, |clip| {
+            let start = clip.start.and_then(|edge| edge.offset).unwrap();
+            let end = clip.end.and_then(|edge| edge.offset).unwrap();
+            measured("abcde", start..end, Some(10), BOXES)
+        });
+        let drag = engine.begin_drag(point(0, 2));
+        let forward = engine.request_move(&drag, point(0, 5), &snapshot).unwrap().resolve();
+        assert_eq!(engine.commit(forward).unwrap().copy_text(), "cde");
+        assert_eq!(engine.copy_text(), None);
+        let reverse = engine.request_release(&drag, point(0, 0), &snapshot).unwrap().resolve();
+        let selected = engine.commit(reverse).unwrap();
+        assert_eq!(selected.copy_text(), "ab");
+        assert_eq!(selected.moving_side(), Handle::Start);
+        assert_eq!(engine.copy_text(), Some("ab"));
+    }
+
+    #[test]
+    fn pinned_snapshot_and_request_ownership_survive_replacement_and_reentry() {
+        let mut engine = SelectionEngine::new();
+        seed(&mut engine);
+        let original = view(&engine, |_| measured("old", 0..3, None, BOXES));
+        let replacement = view(&engine, |_| measured("new", 0..3, None, BOXES));
+        let other_engine = SelectionEngine::new();
+        let foreign = view(&other_engine, |_| measured("bad", 0..3, None, BOXES));
+        let drag = engine.begin_drag(point(0, 0));
+        let first = engine.request_move(&drag, point(0, 3), &original).unwrap();
+        assert!(matches!(engine.request_move(&drag, point(0, 3), &foreign), Err(SelectionError::WrongSession)));
+        assert!(engine.is_pending(&first));
+        assert_eq!(engine.copy_text(), None);
+        assert_eq!(engine.selection().unwrap().copy_text(), "prior");
+        assert_eq!(engine.commit(first.resolve()).unwrap().copy_text(), "old");
+        assert_eq!(replacement.visits.get(), 0);
+
+        let stale = engine.request_move(&drag, point(0, 3), &original).unwrap();
+        let latest = engine.request_release(&drag, point(0, 3), &replacement).unwrap().resolve();
+        assert!(matches!(engine.request_move(&drag, point(0, 3), &replacement), Err(SelectionError::Stale)));
+        assert_eq!(engine.commit(latest).unwrap().copy_text(), "new");
+        assert_eq!(engine.commit(stale.resolve()), Err(SelectionError::Stale));
+
+        let drag = engine.begin_drag(point(0, 0));
+        let engine = std::cell::RefCell::new(engine);
+        let reentrant = view(&engine.borrow(), |_| {
+            assert!(engine.borrow_mut().cancel_drag(&drag));
+            measured("bad", 0..3, None, BOXES)
+        });
+        let pending = engine.borrow_mut().request_move(&drag, point(0, 3), &reentrant).unwrap();
+        let result = pending.resolve();
+        assert_eq!(engine.borrow_mut().commit(result), Err(SelectionError::Stale));
+        assert_eq!(engine.borrow().copy_text(), Some("new"));
+    }
+
+    #[test]
+    fn late_results_cannot_cross_drags_clear_or_engine_instances() {
+        let mut engine = SelectionEngine::new();
+        let mut other = SelectionEngine::new();
+        let snapshot = view(&engine, |_| measured("A", 0..1, None, BOXES));
+        let other_snapshot = view(&other, |_| measured("B", 0..1, None, BOXES));
+        let previous = engine.begin_drag(point(0, 0));
+        let late = engine.request_move(&previous, point(0, 1), &snapshot).unwrap();
+        let new = engine.begin_drag(point(0, 0));
+        assert!(!engine.cancel_drag(&previous));
+        assert_eq!(engine.commit(late.resolve()), Err(SelectionError::Stale));
+
+        let other_drag = other.begin_drag(point(0, 0));
+        let foreign = other.request_move(&other_drag, point(0, 1), &other_snapshot).unwrap();
+        let local = engine.request_move(&new, point(0, 1), &snapshot).unwrap();
+        assert_eq!(engine.commit(foreign.resolve()), Err(SelectionError::Stale));
+        assert!(engine.is_pending(&local));
+        engine.clear();
+        assert_eq!(engine.commit(local.resolve()), Err(SelectionError::Stale));
+        assert!(engine.selection().is_none());
+    }
+
+    #[test]
+    fn trailing_over_budget_whitespace_is_deferred_and_cannot_join_more_text() {
+        let mut engine = SelectionEngine::new();
+        let buffer = "A".repeat(MAX_CHARACTERS);
+        let text = buffer.as_str();
+        let snapshot = view(&engine, move |clip| match clip.page {
+            0 => measured(text, 0..MAX_CHARACTERS as u32, Some(0), BOXES),
+            1 => blank(" \t", Some(MAX_CHARACTERS as u64)),
+            _ => measured("B", 0..1, Some(MAX_CHARACTERS as u64 + 2), BOXES),
+        });
+        let selected = release(&mut engine, &snapshot, point(0, 0), point(1, 1)).unwrap();
+        assert_eq!(selected.copy_text(), text);
+        assert_eq!(release(&mut engine, &snapshot, point(0, 0), point(2, 1)), Err(SelectionError::CharacterLimit));
+        assert_eq!(engine.copy_text(), Some(text));
+        let mut copy = CopyText::default();
+        copy.append(0, text, MAX_CHARACTERS, Some(0), true).unwrap();
+        copy.append(1, " \t", 2, Some(MAX_CHARACTERS as u64), false).unwrap();
+        assert_eq!(copy.text.len(), MAX_CHARACTERS);
+        assert_eq!(copy.previous_end, Some(MAX_CHARACTERS as u64 + 2));
+    }
+
+    #[test]
+    fn separator_and_aggregate_boxes_are_charged() {
+        let mut engine = SelectionEngine::new();
+        seed(&mut engine);
+        let buffer = "A".repeat(MAX_CHARACTERS - 1);
+        let text = buffer.as_str();
+        let snapshot = view(&engine, move |clip| {
+            if clip.page == 0 { measured(text, 0..(MAX_CHARACTERS - 1) as u32, None, BOXES) }
+            else { measured("B", 0..1, None, BOXES) }
+        });
+        assert_eq!(release(&mut engine, &snapshot, point(0, 0), point(1, 1)), Err(SelectionError::CharacterLimit));
+        let geometry = vec![BOX; MAX_BOXES];
+        let boxes = geometry.as_slice();
+        let snapshot = view(&engine, move |clip| {
+            measured("A", 0..1, None, if clip.page == 0 { boxes } else { BOXES })
+        });
+        assert_eq!(release(&mut engine, &snapshot, point(0, 0), point(1, 1)), Err(SelectionError::BoxLimit));
+        assert_eq!(engine.copy_text(), Some("prior"));
+    }
+
+    #[test]
+    fn bounded_steps_have_no_document_wide_page_or_input_cutoff() {
+        let mut engine = SelectionEngine::new();
+        let snapshot = view(&engine, |_| measured("A", 0..1, None, BOXES));
+        let drag = engine.begin_drag(point(0, 0));
+        let mut request = engine.request_release(&drag, point(PAGES_PER_STEP as u32, 1), &snapshot).unwrap();
+        assert!(request.step().is_none());
+        assert_eq!(snapshot.visits.get(), PAGES_PER_STEP);
+        assert!(engine.selection().is_none());
+        let resolved = request.step().unwrap();
+        assert_eq!(engine.commit(resolved).unwrap().page_ranges().len(), PAGES_PER_STEP + 1);
+        assert!(request.step().is_none());
+
+        let buffer = "字".repeat(MAX_CHARACTERS);
+        let text = buffer.as_str();
+        let last = MAX_CHARACTERS as u32;
+        let snapshot = view(&engine, move |clip| {
+            measured(text, if clip.page == 0 { last - 1..last } else { 0..1 }, None, BOXES)
+        });
+        let drag = engine.begin_drag(point(0, last - 1));
+        let mut request = engine.request_release(&drag, point(1, 1), &snapshot).unwrap();
+        assert!(request.step().is_none());
+        assert_eq!(snapshot.visits.get(), 1);
+        assert_eq!(engine.commit(request.step().unwrap()).unwrap().copy_text(), "字\n字");
+    }
 }

@@ -78,8 +78,8 @@ impl Shell {
                     Some(HomeEffect::OpenOfficeGuideExample) => {
                         self.route = Route::OfficeGuide(reading_scene::Reader::open_example());
                     }
-                    Some(HomeEffect::Refresh(target)) => {
-                        self.home.set_load(target, unavailable_library());
+                    Some(HomeEffect::Refresh(request)) => {
+                        self.home.finish_refresh(request, unavailable_library());
                         self.show_home();
                     }
                     Some(effect) => self.route = Route::NeedsHost(effect),
@@ -215,6 +215,15 @@ mod tests {
         assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::OpenPicker)));
         click(&mut shell, "Back to Home");
         assert!(shell.with_node(|root| button(root, "Library (selected)")).flatten().is_some());
+    }
+
+    #[test]
+    fn retry_without_a_provider_returns_to_a_settled_home() {
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(360, 800)));
+        click(&mut shell, "Retry recent documents");
+        assert_eq!(shell.with_node(|root| contains(root, "Local library access is unavailable.")), Some(true));
+        assert!(shell.with_node(|root| button(root, "Retry recent documents")).flatten().is_some());
     }
 
     #[test]

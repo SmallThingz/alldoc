@@ -494,7 +494,7 @@ fn worksheet(
     let text = xml::source(bytes)?;
     let mut xml = Xml::new(&text);
     let (mut root, mut active, mut capture, mut phonetic) = (false, false, false, false);
-    let (mut row, mut col) = (-1, -1);
+    let (mut row, mut col) = (-1i32, -1i32);
     let (mut typ, mut value) = (String::new(), TextBuffer::default());
     let mut seen = BTreeSet::new();
     let mut records = 0usize;
@@ -509,11 +509,16 @@ fn worksheet(
                 }
                 match n.as_str() {
                     "row" => {
-                        row = if let Some(r) = attr(&a, "r") {
-                            r.parse::<i32>().map_err(|_| bad("Invalid row"))? - 1
-                        } else {
-                            row + 1
-                        };
+                        // A cell can supply its own coordinate. Keep the existing grid
+                        // validation at cell admission, but reject overflow here.
+                        row = match attr(&a, "r") {
+                            Some(r) => r
+                                .parse::<i32>()
+                                .map_err(|_| bad("Invalid row"))?
+                                .checked_sub(1),
+                            None => row.checked_add(1),
+                        }
+                        .ok_or_else(|| bad("Worksheet row is out of range"))?;
                         col = -1;
                     }
                     "c" => {
@@ -763,6 +768,90 @@ mod tests {
         let doc = word_xml(xml, &mut Context::new(&mut || false)).unwrap();
         assert_eq!(doc.sections[0].blocks[0].text, "Before\nBox\nAfter");
         assert_eq!(doc.sections[0].blocks[1].text, "Fallback only");
+    }
+
+    #[test]
+    fn worksheet_rejects_explicit_and_inferred_row_overflow() {
+        // The maximum explicit seed and one implicit row still fit in i32.
+        let mut doc = Document::new("XLSX");
+        assert!(worksheet(
+            br#"<worksheet><sheetData><row r="2147483647"/><row/></sheetData></worksheet>"#,
+            &[],
+            &mut doc,
+            None,
+            &mut Context::new(&mut || false),
+        )
+        .unwrap());
+        for text in [
+            // The original overflow: i32::MIN minus one for the zero-based row.
+            r#"<worksheet><sheetData><row r="-2147483648"/></sheetData></worksheet>"#,
+            r#"<worksheet><sheetData><row r="2147483647"/><row/><row/></sheetData></worksheet>"#,
+        ] {
+            let mut doc = Document::new("XLSX");
+            let section = doc.section("Data", "sheet");
+            let error = worksheet(
+                text.as_bytes(),
+                &[],
+                &mut doc,
+                section,
+                &mut Context::new(&mut || false),
+            )
+            .unwrap_err();
+            assert_eq!(
+                (error.code, error.message),
+                ("MALFORMED", "Worksheet row is out of range")
+            );
+        }
+    }
+
+    #[test]
+    fn worksheet_checks_grid_at_cell_admission() {
+        let xml = br#"<worksheet><sheetData>
+            <row r="0"><c r="A1"><v>1</v></c></row>
+            <row r="1048576"><c><v>2</v></c></row>
+            <row r="1048577"/>
+            <row><c><v>3</v></c></row>
+            </sheetData></worksheet>"#;
+        let mut doc = Document::new("XLSX");
+        let section = doc.section("Data", "sheet");
+        let error = worksheet(xml, &[], &mut doc, section, &mut Context::new(&mut || false))
+            .unwrap_err();
+        assert_eq!(
+            (error.code, error.message),
+            ("MALFORMED", "Cell reference out of range")
+        );
+        assert!(doc.sections[0]
+            .blocks
+            .iter()
+            .map(|b| (b.row, b.column, b.text.as_str()))
+            .eq([(0, 0, "1"), (1_048_575, 0, "2")]));
+    }
+
+    #[test]
+    fn worksheet_keeps_sparse_and_inferred_cell_positions_through_last_row() {
+        let xml = br#"<worksheet><sheetData>
+            <row><c><v>10</v></c><c r="C1"><v>11</v></c><c><v>12</v></c></row>
+            <row r="3"><c><v>30</v></c></row>
+            <row><c><v>40</v></c></row>
+            <row r="1048575"><c r="XFD1048575"><v>49</v></c></row>
+            <row><c><v>50</v></c></row>
+            </sheetData></worksheet>"#;
+        let mut doc = Document::new("XLSX");
+        let section = doc.section("Data", "sheet");
+        assert!(worksheet(xml, &[], &mut doc, section, &mut Context::new(&mut || false)).unwrap());
+        assert!(doc.sections[0]
+            .blocks
+            .iter()
+            .map(|b| (b.row, b.column, b.text.as_str()))
+            .eq([
+                (0, 0, "10"),
+                (0, 2, "11"),
+                (0, 3, "12"),
+                (2, 0, "30"),
+                (3, 0, "40"),
+                (1_048_574, 16_383, "49"),
+                (1_048_575, 0, "50"),
+            ]));
     }
 
     #[test]

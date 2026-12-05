@@ -144,7 +144,7 @@ pub struct Fullscreen {
     start: f32,
     elapsed_ms: f64,
     last_ms: u64,
-    tap_reveal: Option<u64>,
+    pending_tap: Option<(u64, bool)>,
 }
 
 impl Fullscreen {
@@ -154,7 +154,7 @@ impl Fullscreen {
         let alpha = if chrome_shown { 1.0 } else { 0.0 };
         Self {
             frame: ChromeFrame { shown: chrome_shown, alpha, running: false },
-            start: alpha, elapsed_ms: 0.0, last_ms: 0, tap_reveal: None,
+            start: alpha, elapsed_ms: 0.0, last_ms: 0, pending_tap: None,
         }
     }
 
@@ -179,7 +179,7 @@ impl Fullscreen {
     }
 
     pub fn set_chrome(&mut self, shown: bool, now_ms: u64, duration_scale: f32) -> ChromeFrame {
-        self.tap_reveal = None;
+        self.pending_tap = None;
         self.frame(now_ms, duration_scale);
         if self.frame.shown != shown {
             self.frame.shown = shown;
@@ -203,29 +203,37 @@ impl Fullscreen {
     /// Reveal on the first UP, without waiting on the double-tap timeout. The root
     /// only calls for a live, admitted tap, never for retry, a modal or selection.
     pub fn tap_up(&mut self, sequence: u64, now_ms: u64, scale: f32) -> Option<ChromeFrame> {
-        if self.frame.shown { return None; }
-        let frame = self.set_chrome(true, now_ms, scale);
-        self.tap_reveal = Some(sequence);
-        Some(frame)
+        let reveal = !self.frame.shown;
+        let frame = reveal.then(|| self.set_chrome(true, now_ms, scale));
+        self.pending_tap = Some((sequence, reveal));
+        frame
     }
+
+    pub fn cancel_tap(&mut self) { self.pending_tap = None; }
 
     /// Confirmation hides chrome that was already shown; it does not undo the
     /// matching tentative reveal.
     pub fn confirm_tap(&mut self, sequence: u64, now_ms: u64, scale: f32) -> ChromeFrame {
-        match self.tap_reveal {
-            Some(pending) if pending == sequence => {
-                self.tap_reveal = None;
+        match self.pending_tap {
+            Some((id, false)) if id == sequence => self.set_chrome(false, now_ms, scale),
+            Some((id, true)) if id == sequence => {
+                self.cancel_tap();
                 self.frame(now_ms, scale)
             }
-            Some(_) => self.frame(now_ms, scale),
-            None => self.set_chrome(!self.frame.shown, now_ms, scale),
+            _ => self.frame(now_ms, scale),
         }
     }
 
     /// A double tap keeps the initial chrome state while the viewport zooms.
     pub fn double_tap(&mut self, sequence: u64, now_ms: u64, scale: f32) -> ChromeFrame {
-        if self.tap_reveal == Some(sequence) { self.set_chrome(false, now_ms, scale) }
-        else { self.frame(now_ms, scale) }
+        match self.pending_tap {
+            Some((id, true)) if id == sequence => self.set_chrome(false, now_ms, scale),
+            Some((id, false)) if id == sequence => {
+                self.cancel_tap();
+                self.frame(now_ms, scale)
+            }
+            _ => self.frame(now_ms, scale),
+        }
     }
 
 }
@@ -325,7 +333,10 @@ impl LayoutInput {
         let dock_painted = (self.chrome.alpha > 0.0 && !searching) || shown_dock;
         let actual_top = if header_painted {
             self.painted_header.filter(|r| r.valid()).map_or(shown_top + header, |r| r.bottom - window.top)
-        } else if reclaim { caption } else { hidden_top };
+        } else {
+            // Transient bars may overlay reclaimed Normal paint, but are not exposed pixels.
+            (if reclaim { caption } else { hidden_top }).max(nonnegative(self.insets.visible_bars.top))
+        };
         let visible = self.insets.visible_bars.max(self.insets.cutout);
         let actual_bottom = physical_bottom.max(visible.bottom);
         // Unlike fitting, exposure must really be empty if obstructions overlap.
@@ -534,7 +545,8 @@ fn quarter_turn(p: Point, turns: i32) -> Point {
 pub struct MotionOwner {
     pub document: u64,
     pub position_revision: u64,
-    /// Advance on mode, crop, laid-out frame or rotation changes, not a detail paint.
+    /// Zoom validity only: advance on conflicting mode, crop, frame or rotation
+    /// changes, not on a detail paint or a layout caused by the same zoom.
     pub geometry_revision: u64,
 }
 
@@ -570,7 +582,8 @@ impl PageFrame {
         source.finite().then_some(SourceAnchor { page: self.page.page, source })
     }
 
-    /// Preserve a visible pixel shared by the old and new Normal runways. If the
+    /// Preserve an interior Normal page pixel across a chrome-only change. At the
+    /// document head/tail the host instead preserves its boundary alignment. If the
     /// revealed header covers the probe, move it to the nearest shared paper pixel.
     pub fn shared_chrome_anchor(
         self, placed: Placement, next: ReaderLayout, probe: Point,
@@ -685,7 +698,9 @@ impl SavedPage {
         self, frame: PageFrame, pixels_ready: bool, gap_after: f32, tail: impl IntoIterator<Item = f32>,
     ) -> Option<Placement> {
         if frame.page.page != self.page { return None; }
-        let fraction = finite_or(self.fraction, 0.0).clamp(-1.0, 1.0);
+        let fraction = if self.fraction == -1.0 { -1.0 } else {
+            finite_or(self.fraction, 0.0).clamp(0.0, 1.0)
+        };
         if (fraction > 0.0 && !positive(frame.page.aspect)) || (fraction < 0.0 && !pixels_ready) {
             return None;
         }
@@ -744,6 +759,17 @@ pub struct CoastOwner {
     pub device: i32,
 }
 
+impl CoastOwner {
+    fn same_motion(self, other: Self) -> bool {
+        // An aspect rebind can change geometry and defer the frame without
+        // changing the owner of its pending coast delta.
+        self.motion.document == other.motion.document
+            && self.motion.position_revision == other.motion.position_revision
+            && self.mode == other.mode && self.zoom == other.zoom
+            && self.rotation == other.rotation && self.device == other.device
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AxisRunway {
     pub x: bool,
@@ -771,7 +797,7 @@ pub struct FlingRelease {
     pub up_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct FlingCarry {
     owner: CoastOwner,
     down_ms: u64,
@@ -823,6 +849,13 @@ impl SplineAxis {
             if bound { 0.0 } else { (segment * 100_000.0 * self.distance / self.duration_ms) as f32 }, bound)
     }
 
+    fn catch_velocity(self, elapsed_ms: u64, has_runway: bool) -> f32 {
+        if !has_runway { return 0.0; }
+        let (position, velocity, done) = self.sample(elapsed_ms);
+        if done || position == self.distance.clamp(-1_000_000.0, 1_000_000.0) { 0.0 }
+        else { velocity }
+    }
+
     fn advance(&mut self, elapsed_ms: u64) -> f32 {
         let (next, _, done) = self.sample(elapsed_ms);
         let delta = (next - self.applied) as f32;
@@ -854,7 +887,7 @@ fn spline_table() -> &'static [f64; 101] {
     })
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct Coast {
     owner: CoastOwner,
     x: SplineAxis,
@@ -871,7 +904,7 @@ impl Coast {
             || !release.velocity.finite() || !positive(config.maximum_velocity)
             || !owner.zoom.is_finite() || release.up_ms < release.down_ms
         { return None; }
-        let carry = carry.filter(|c| c.owner == owner && c.down_ms == release.down_ms
+        let carry = carry.filter(|c| c.owner.same_motion(owner) && c.down_ms == release.down_ms
             && release.up_ms - release.down_ms <= config.carry_timeout_ms);
         let residual = carry.map_or(Point::default(), |c| c.residual);
         let max = config.maximum_velocity;
@@ -895,10 +928,10 @@ impl Coast {
     pub fn catch(
         self, owner: CoastOwner, down_ms: u64, single_pointer: bool, selection_active: bool, runway: AxisRunway,
     ) -> Option<FlingCarry> {
-        if self.owner != owner || !single_pointer || selection_active || down_ms < self.sampled_ms { return None; }
+        if !self.owner.same_motion(owner) || !single_pointer || selection_active || down_ms < self.sampled_ms { return None; }
         let elapsed = down_ms - self.start_ms;
-        let vx = if runway.x { self.x.sample(elapsed).1 } else { 0.0 };
-        let vy = if runway.y { self.y.sample(elapsed).1 } else { 0.0 };
+        let vx = self.x.catch_velocity(elapsed, runway.x);
+        let vy = self.y.catch_velocity(elapsed, runway.y);
         (vx != 0.0 || vy != 0.0).then_some(FlingCarry { owner, down_ms, residual: Point::new(vx, vy) })
     }
 
@@ -907,7 +940,7 @@ impl Coast {
     /// Use retire_axes only after the root has measured a genuine edge.
     pub fn advance(&mut self, owner: CoastOwner, now_ms: u64, frame_ready: bool) -> CoastFrame {
         let idle = CoastFrame { delta: Point::default(), running: false };
-        if self.owner != owner {
+        if !self.owner.same_motion(owner) {
             self.retire_axes(AxisRunway { x: true, y: true });
             return idle;
         }
@@ -1287,8 +1320,9 @@ impl ReaderRasters {
         Some(ticket)
     }
 
-    /// Gate again at native dispatch and at completion; coverage is against the
-    /// latest demand, not exact equality to the request's old viewport.
+    /// Gate dispatch against current visible bases and the latest demand, not exact
+    /// equality to the request's old viewport. If deferred, retain the ticket or
+    /// call finish_tile with no pixels to release its pending slot.
     pub fn tile_allowed(&self, ticket: TileTicket, visible: &[u32]) -> bool {
         !self.missing_visible_base(visible) && self.tile_current(ticket)
     }
@@ -1442,6 +1476,8 @@ mod tests {
         assert!(!frame.shown && frame.alpha == alpha);
         assert!(chrome.tap_up(8, 80, 1.0).unwrap().shown);
         assert!(chrome.confirm_tap(8, 380, 1.0).shown);
+        assert!(chrome.confirm_tap(8, 381, 1.0).shown);
+        assert!(chrome.tap_up(9, 390, 1.0).is_none());
         assert!(!chrome.confirm_tap(9, 400, 1.0).shown);
     }
 
@@ -1557,10 +1593,11 @@ mod tests {
         let mut coast = Coast::launch(o, fling(), release(), None).unwrap();
         let initial = coast.advance(o, 90, true);
         assert!(initial.delta.x < initial.delta.y && initial.delta.y < 0.0);
-        let deferred = coast.advance(o, 10_000, false);
+        let rebound = CoastOwner { motion: MotionOwner { geometry_revision: 8, ..o.motion }, ..o };
+        let deferred = coast.advance(rebound, 10_000, false);
         assert!(deferred.running && deferred.delta == Point::default());
         coast.retire_axes(AxisRunway { x: false, y: true });
-        let last = coast.advance(o, 10_000, true);
+        let last = coast.advance(rebound, 10_000, true);
         assert!(!last.running && last.delta.x < 0.0 && last.delta.y == 0.0);
         assert_eq!(coast.advance(o, 10_001, true).delta, Point::default());
     }
@@ -1578,7 +1615,8 @@ mod tests {
         let b = bare.advance(o, 205, true).delta;
         assert!(a.x < b.x);
         assert_eq!(a.y, b.y);
-        assert!(coast.catch(CoastOwner { device: 8, ..o }, 95, true, false, next.runway).is_none());
+        let other = Coast::launch(o, fling(), release(), None).unwrap();
+        assert!(other.catch(CoastOwner { device: 8, ..o }, 95, true, false, next.runway).is_none());
         assert!(Coast::launch(o, fling(), FlingRelease { velocity_samples: 2, ..next }, None).is_none());
     }
 

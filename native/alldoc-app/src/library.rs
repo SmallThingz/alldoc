@@ -366,6 +366,18 @@ pub enum Refresh {
     Folder { root: String, folder: Option<String>, generation: Option<u64>, visit: u32 },
 }
 
+impl Refresh {
+    const fn slot(&self) -> usize {
+        match self { Self::Recents => 0, Self::Library => 1, Self::Locations => 2, Self::Folder { .. } => 3 }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RefreshRequest {
+    pub target: Refresh,
+    id: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HomeAction {
     SelectTab(Tab),
@@ -406,9 +418,9 @@ pub enum HomeEffect {
     DismissRecent { hash: String, revision: u64 },
     UndoRecent(RecentUndo),
     OpenDocument(OpenLocation),
-    Refresh(Refresh),
+    Refresh(RefreshRequest),
     StoreHiddenTypes(u8),
-    EditSearch { tab: Tab, value: String },
+    EditSearch { tab: Tab, editor: ActionId, value: String },
 }
 
 #[derive(Debug, Default)]
@@ -429,6 +441,9 @@ pub struct Home {
     browse_page: [Option<usize>; 3],
     show_filters: bool,
     catalog: Catalog,
+    snapshot_generation: Option<u64>,
+    refresh_serial: u64,
+    pending_refresh: [Option<u64>; 4],
     library_load: Load,
     folders_load: Load,
     recents_load: Load,
@@ -451,7 +466,8 @@ impl Default for Home {
         Self {
             tab: Tab::Recents, library: Query::default(), folder: Query::default(),
             hidden: 0, trail: None, folder_visit: 0, page: [0; 3], browse_page: [None; 3], show_filters: false,
-            catalog: Catalog::default(), library_load: Load::Loading, folders_load: Load::Loading,
+            catalog: Catalog::default(), snapshot_generation: None, refresh_serial: 0, pending_refresh: [None; 4],
+            library_load: Load::Loading, folders_load: Load::Loading,
             recents_load: Load::Loading, scoped_load: None, recents: Vec::new(), recent_undo: None, current: None,
             resume_pending: false, access: false, has_drafts: false, revision: 0,
             next_action: Cell::new(0x4000_0000), last_scene: Cell::new(0), editor: ActionId(0x3fff_ffff),
@@ -483,8 +499,14 @@ impl Home {
 
     pub fn catalog(&self) -> &Catalog { &self.catalog }
 
-    pub fn replace_catalog(&mut self, catalog: Catalog) -> bool {
-        if catalog.generation < self.catalog.generation { return false; }
+    /// Publish a newer authoritative snapshot. Transport generation and the
+    /// local row epoch differ when candidate verification happens in memory.
+    pub fn replace_catalog(&mut self, mut catalog: Catalog) -> bool {
+        let incoming = catalog.generation;
+        if self.snapshot_generation.is_some_and(|generation| incoming <= generation) { return false; }
+        let Some(epoch) = self.catalog.generation.checked_add(1) else { return false; };
+        self.snapshot_generation = Some(incoming);
+        catalog.generation = incoming.max(epoch);
         let had_scope = self.folder_refresh();
         self.catalog = catalog;
         self.hits.iter_mut().for_each(|hits| *hits.get_mut() = None);
@@ -534,6 +556,7 @@ impl Home {
         rows.truncate(50);
         self.recents = rows;
         self.recents_load = load;
+        self.pending_refresh[Refresh::Recents.slot()] = None;
         self.changed();
     }
 
@@ -562,7 +585,9 @@ impl Home {
         self.changed();
     }
 
+    /// Publish authoritative status not associated with a refresh request.
     pub fn set_load(&mut self, target: Refresh, load: Load) -> bool {
+        let slot = target.slot();
         match target {
             Refresh::Recents => self.recents_load = load,
             Refresh::Library => self.library_load = load,
@@ -572,8 +597,22 @@ impl Home {
             }
             Refresh::Folder { .. } => return false,
         }
+        self.pending_refresh[slot] = None;
         self.changed();
         true
+    }
+
+    pub fn finish_refresh(&mut self, request: RefreshRequest, load: Load) -> bool {
+        if self.pending_refresh[request.target.slot()] != Some(request.id) { return false; }
+        self.set_load(request.target, load)
+    }
+
+    fn search_slot(&self) -> Option<usize> {
+        match self.tab {
+            Tab::Library => Some(0),
+            Tab::Folders if self.scope().is_some() => Some(1),
+            _ => None,
+        }
     }
 
     fn visible_current(&self) -> Option<&CurrentReading> {
@@ -597,6 +636,7 @@ impl Home {
     fn scope_changed(&mut self) {
         self.folder_visit = self.folder_visit.checked_add(1).expect("folder visit identifier exhausted");
         self.scoped_load = None;
+        self.pending_refresh[3] = None;
         *self.hits[1].get_mut() = None;
         self.page[Tab::Folders as usize] = 0;
         self.browse_page[Tab::Folders as usize] = None;
@@ -701,16 +741,18 @@ impl Home {
                 if !self.folder_up() { return None; }
                 None
             }
-            HomeAction::EditSearch if self.tab == Tab::Library || self.scope().is_some() => {
-                let query = if self.tab == Tab::Library { &self.library } else { &self.folder };
-                Some(HomeEffect::EditSearch { tab: self.tab, value: query.text.clone() })
+            HomeAction::EditSearch => {
+                let slot = self.search_slot()?;
+                let query = if slot == 0 { &self.library } else { &self.folder };
+                Some(HomeEffect::EditSearch { tab: self.tab, editor: self.editor, value: query.text.clone() })
             }
-            HomeAction::SetQuery(value) if self.tab == Tab::Library || self.scope().is_some() => {
-                let query = if self.tab == Tab::Library { &mut self.library } else { &mut self.folder };
+            HomeAction::SetQuery(value) => {
+                let slot = self.search_slot()?;
+                let query = if slot == 0 { &mut self.library } else { &mut self.folder };
                 let value = truncate_query(value);
                 if query.text == value { return None; }
                 if query.text.trim() != value.trim() {
-                    *self.hits[index - 1].get_mut() = None;
+                    *self.hits[slot].get_mut() = None;
                     if query.text.trim().is_empty() { self.browse_page[index] = Some(self.page[index]); }
                     self.page[index] = if value.trim().is_empty() {
                         self.browse_page[index].take().unwrap_or(0)
@@ -719,10 +761,11 @@ impl Home {
                 query.text = value;
                 None
             }
-            HomeAction::SetSort(sort) if self.tab == Tab::Library || self.scope().is_some() => {
-                let query = if self.tab == Tab::Library { &mut self.library } else { &mut self.folder };
+            HomeAction::SetSort(sort) => {
+                let slot = self.search_slot()?;
+                let query = if slot == 0 { &mut self.library } else { &mut self.folder };
                 query.sort = sort;
-                *self.hits[index - 1].get_mut() = None;
+                *self.hits[slot].get_mut() = None;
                 self.page[index] = 0;
                 self.browse_page[index] = None;
                 self.show_filters = false;
@@ -736,14 +779,17 @@ impl Home {
                 self.set_hidden_types(0);
                 Some(HomeEffect::StoreHiddenTypes(0))
             }
-            HomeAction::ShowFilters if self.tab == Tab::Library || self.scope().is_some() => {
+            HomeAction::ShowFilters if self.search_slot().is_some() => {
                 self.show_filters = !self.show_filters;
                 None
             }
             HomeAction::Page(page) => { self.page[index] = page; None }
             HomeAction::Retry(target) => {
+                let id = self.refresh_serial.checked_add(1)?;
                 if !self.set_load(target.clone(), Load::Loading) { return None; }
-                Some(HomeEffect::Refresh(target))
+                self.refresh_serial = id;
+                self.pending_refresh[target.slot()] = Some(id);
+                Some(HomeEffect::Refresh(RefreshRequest { target, id }))
             }
             _ => return None,
         };
@@ -759,11 +805,17 @@ impl Home {
     }
 
     pub fn edit(&mut self, scene: &Scene, change: TextFieldChange<'_>) -> bool {
-        if !self.owns(scene) || scene.search.as_ref().map(|search| search.action) != Some(change.action) {
+        if scene.search.as_ref().map(|search| search.action) != Some(change.action) {
             return false;
         }
+        self.commit_search(change.action, change.value.to_owned())
+    }
+
+    /// An external text input request must return its original editor binding.
+    pub fn commit_search(&mut self, editor: ActionId, value: String) -> bool {
+        if editor != self.editor || self.search_slot().is_none() { return false; }
         let before = self.revision;
-        self.reduce(HomeAction::SetQuery(change.value.to_owned()));
+        self.reduce(HomeAction::SetQuery(value));
         self.revision != before
     }
 
@@ -907,7 +959,8 @@ impl Home {
             actions: Vec::new(), parts: Vec::new(), search: None,
         };
 
-        // Reserve at least half the height for results and their pager on short windows.
+        // On short windows prefer reachable controls to clipping; the sort/type
+        // panel replaces the results instead of consuming their viewport.
         let row = px(48).min((height / if self.show_filters { 6 } else { 7 }).max(1));
         let horizontal = px(12).min((width / 12).max(0));
         let right = width - horizontal;
@@ -1206,7 +1259,7 @@ mod tests {
                 document(3, Category::Books, vec![
                     loc("outside", "Zoo.epub", 10),
                     loc("scoped-1", "Local Book.epub", 100),
-                    loc("scoped-2", "Design Guide.epub", 50),
+                    Location { mime_hint: Some("application/epub+zip".into()), ..loc("scoped-2", "Design Guide.epub", 50) },
                 ]),
                 document(7, Category::Documents, vec![loc("scope-note", "a Note.rtf", 10)]),
                 document(9, Category::Documents, vec![loc("scope-other", "A note.RTF", 0)]),
@@ -1270,6 +1323,25 @@ mod tests {
     }
 
     #[test]
+    fn local_digest_does_not_make_newer_transport_snapshot_look_old() {
+        let mut home = Home::default();
+        assert!(home.replace_catalog(Catalog { generation: 8, documents: vec![
+            IndexedDocument { hash: None, ..document(2, Category::Documents, vec![loc("a", "A.rtf", 1)]) },
+            IndexedDocument { hash: None, ..document(3, Category::Documents, vec![loc("b", "B.rtf", 1)]) },
+        ], roots: vec![] }));
+        for (id, uri, digit) in [(2, "a", "a"), (3, "b", "b")] {
+            let probe = OpenLocation { id, catalog_generation: 8, revision: 9,
+                expected_hash: None, uri: uri.into(), mime_hint: None };
+            assert_eq!(home.resolve_candidate(&probe, &digit.repeat(64)), Some(id));
+        }
+        assert_eq!(home.catalog().generation, 10);
+        assert!(!home.replace_catalog(Catalog { generation: 8, ..Catalog::default() }));
+        assert!(home.replace_catalog(Catalog { generation: 9, ..Catalog::default() }));
+        assert!(home.catalog().documents.is_empty());
+        assert_eq!(home.catalog().generation, 11);
+    }
+
+    #[test]
     fn all_sorts_use_catalog_representative_and_stable_id_ties() {
         let catalog = fixture();
         assert_eq!(ids(&catalog, Sort::ModifiedDesc), [7, 3, 9]);
@@ -1289,7 +1361,7 @@ mod tests {
         let id = control(&scene, "Zoo.epub · Books · Matched: Design Guide.epub");
         assert_eq!(home.activate(&scene, id), Some(HomeEffect::OpenDocument(OpenLocation {
             id: 3, catalog_generation: 2, revision: 9, expected_hash: Some("hash-3".into()),
-            uri: "scoped-2".into(), mime_hint: None,
+            uri: "scoped-2".into(), mime_hint: Some("application/epub+zip".into()),
         })));
         assert_eq!(home.activate(&scene, id), None);
     }
@@ -1352,8 +1424,8 @@ mod tests {
         home.set_load(Refresh::Library, Load::Failed("Index damaged".into()));
         let failed = draw(&home);
         assert!(!labels(&failed).contains(&"No matches"));
-        assert_eq!(home.activate(&failed, control(&failed, "Retry library results")),
-            Some(HomeEffect::Refresh(Refresh::Library)));
+        assert!(matches!(home.activate(&failed, control(&failed, "Retry library results")),
+            Some(HomeEffect::Refresh(RefreshRequest { target: Refresh::Library, .. }))));
         assert!(labels(&draw(&home)).contains(&"Loading documents"));
     }
 
@@ -1412,7 +1484,74 @@ mod tests {
         let editor = scene.search.as_ref().unwrap().action;
         assert!(home.edit(&scene, TextFieldChange { action: editor, value: &change }));
         assert_eq!(home.library.text, "x".repeat(127));
+        assert!(home.edit(&scene, TextFieldChange { action: editor, value: "settled" }));
+        home.reduce(HomeAction::SelectTab(Tab::Recents));
         assert!(!home.edit(&scene, TextFieldChange { action: editor, value: "stale" }));
+    }
+
+    #[test]
+    fn committed_recent_undo_receipt_is_not_reusable_after_supersession() {
+        let mut home = Home::default();
+        let receipt = RecentUndo { hash: "hash-7".into(), revision: 9, title: "A".into(), previous_revision: 4 };
+        home.set_recent_undo(Some(receipt.clone()));
+        let scene = draw(&home);
+        assert_eq!(home.activate(&scene, control(&scene, "Undo removal of A")),
+            Some(HomeEffect::UndoRecent(receipt.clone())));
+        assert_eq!(home.reduce(HomeAction::UndoRecent(receipt)), None);
+    }
+
+    #[test]
+    fn pruning_last_child_document_falls_back_before_showing_stale_folder_rows() {
+        let mut home = Home::default();
+        home.replace_catalog(fixture());
+        home.reduce(HomeAction::SelectTab(Tab::Folders));
+        home.reduce(HomeAction::EnterRoot("root-grant".into()));
+        let scene = draw(&home);
+        home.activate(&scene, control(&scene, "Open folder Reports"));
+        let mut snapshot = fixture();
+        snapshot.generation += 1;
+        snapshot.roots[0].members.retain(|uri| uri == "scoped-1");
+        snapshot.roots[0].hierarchy.as_mut().unwrap().links.retain(|edge| edge.child != "opaque-root");
+        home.replace_catalog(snapshot);
+        assert_eq!(home.scope().unwrap().folder, Some("opaque-root"));
+        assert!(!labels(&draw(&home)).contains(&"Open folder Reports"));
+    }
+
+    #[test]
+    fn search_reply_for_previous_tab_cannot_edit_the_new_scope() {
+        let mut home = Home::default();
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let Some(HomeEffect::EditSearch { editor, .. }) = home.reduce(HomeAction::EditSearch) else {
+            panic!("missing editor effect");
+        };
+        home.reduce(HomeAction::SelectTab(Tab::Recents));
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        assert!(!home.commit_search(editor, "stale".into()));
+        assert!(home.library.text.is_empty());
+    }
+
+    #[test]
+    fn outstanding_refresh_can_only_finish_the_same_request() {
+        let mut home = Home::default();
+        let Some(HomeEffect::Refresh(prior)) = home.reduce(HomeAction::Retry(Refresh::Library)) else { panic!() };
+        let Some(HomeEffect::Refresh(newer)) = home.reduce(HomeAction::Retry(Refresh::Library)) else { panic!() };
+        assert!(home.finish_refresh(newer, Load::Ready));
+        assert!(!home.finish_refresh(prior, Load::Failed("stale".into())));
+        assert!(matches!(home.library_load, Load::Ready));
+    }
+
+    #[test]
+    fn retained_folder_does_not_make_recents_searchable() {
+        let mut home = Home::default();
+        home.replace_catalog(fixture());
+        home.reduce(HomeAction::SelectTab(Tab::Folders));
+        home.reduce(HomeAction::EnterRoot("root-grant".into()));
+        home.reduce(HomeAction::SelectTab(Tab::Recents));
+        assert_eq!(home.reduce(HomeAction::EditSearch), None);
+        home.reduce(HomeAction::SetQuery("must not land in retained folder".into()));
+        home.reduce(HomeAction::SetSort(Sort::NameDesc));
+        assert!(home.folder.text.is_empty());
+        assert_eq!(home.folder.sort, Sort::ModifiedDesc);
     }
 
     #[test]

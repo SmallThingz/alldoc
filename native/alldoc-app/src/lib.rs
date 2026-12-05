@@ -16,7 +16,8 @@ pub mod worksheet;
 #[path = "../../render/core/src/reader_limits.rs"]
 mod reader_limits;
 
-use library::{Home, HomeEffect, Load, Refresh, Scene};
+use library::{Home, HomeEffect, Load, Scene};
+use platform_contract::ContentUri;
 use native_ui::{
     IRect,
     app::{AppChanges, AppEvent, AppHost, Frame, WindowConfiguration, WindowMetrics},
@@ -46,18 +47,10 @@ struct Shell {
     configuration: Option<WindowConfiguration>,
 }
 
-fn unavailable_library() -> Load {
-    Load::Failed("Local library access is unavailable.".into())
-}
-
 impl Default for Shell {
     fn default() -> Self {
-        let mut home = Home::default();
-        for target in [Refresh::Recents, Refresh::Library, Refresh::Locations] {
-            home.set_load(target, unavailable_library());
-        }
         Self {
-            home,
+            home: Home::session(cfg!(all(target_os = "android", feature = "external-document-picker"))),
             route: Route::Unmounted,
             metrics: WindowMetrics::new(0, 0),
             configuration: None,
@@ -83,7 +76,7 @@ impl Shell {
 
     #[cfg(any(test, not(all(target_os = "android", feature = "external-document-picker"))))]
     fn update(&mut self, event: AppEvent) -> AppChanges {
-        self.reduce(event, || None)
+        self.reduce(event, |_| None)
     }
 
     #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
@@ -94,7 +87,7 @@ impl Shell {
         }
     }
 
-    fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce() -> Option<Route>) -> AppChanges {
+    fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce(Option<ContentUri>) -> Option<Route>) -> AppChanges {
         match event {
             AppEvent::Opened(size) | AppEvent::Resized(size) => {
                 if (size.width, size.height) != (self.metrics.width, self.metrics.height) {
@@ -128,11 +121,15 @@ impl Shell {
                         self.route = Route::Reader(reading_scene::Reader::open_example());
                     }
                     Some(HomeEffect::Refresh(request)) => {
-                        self.home.finish_refresh(request, unavailable_library());
+                        self.home.finish_refresh(request, Load::Unavailable);
                         self.show_home();
                     }
-                    Some(HomeEffect::OpenPicker) => {
-                        self.route = open_picker().unwrap_or(Route::NeedsHost(HomeEffect::OpenPicker));
+                    Some(effect @ (HomeEffect::OpenPicker | HomeEffect::RepickRecent(_))) => {
+                        let expected = match &effect {
+                            HomeEffect::RepickRecent(target) => Some(target.uri().clone()),
+                            _ => None,
+                        };
+                        self.route = open_picker(expected).unwrap_or(Route::NeedsHost(effect));
                     }
                     Some(effect) => self.route = Route::NeedsHost(effect),
                     None if self.home.owns(scene) => return AppChanges::NONE,
@@ -157,6 +154,7 @@ impl Shell {
                 _ => return AppChanges::NONE,
             },
             AppEvent::Closed => {
+                self.home.clear_session_recents();
                 self.configuration = None;
                 self.route = Route::Unmounted;
                 return AppChanges::NONE;
@@ -169,14 +167,20 @@ impl Shell {
     #[cfg(all(target_os = "android", feature = "external-document-picker"))]
     fn ready(&mut self) -> AppChanges {
         use external_picker::Progress;
-        let Route::External(flow) = &mut self.route else { return AppChanges::NONE };
-        #[cfg(feature = "external-pdf-page")]
-        let progress = {
-            let bounds = self.metrics.bounds();
-            flow.ready_at(bounds.right, bounds.bottom, density(self.configuration))
+        let (progress, success) = {
+            let Route::External(flow) = &mut self.route else { return AppChanges::NONE };
+            #[cfg(feature = "external-pdf-page")]
+            let progress = {
+                let bounds = self.metrics.bounds();
+                flow.ready_at(bounds.right, bounds.bottom, density(self.configuration))
+            };
+            #[cfg(not(feature = "external-pdf-page"))]
+            let progress = flow.ready();
+            (progress, flow.take_recent_success())
         };
-        #[cfg(not(feature = "external-pdf-page"))]
-        let progress = flow.ready();
+        if let Some(success) = success {
+            self.remember_external(success);
+        }
         match progress {
             Progress::None => AppChanges::NONE,
             Progress::Changed => AppChanges::ALL,
@@ -190,6 +194,17 @@ impl Shell {
                 AppChanges::ALL
             }
         }
+    }
+
+    #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+    fn remember_external(&mut self, success: external_picker::RecentSuccess) {
+        // The current Flow already validated the originating ticket; never store it.
+        let external_picker::RecentSuccess { ticket: _origin, uri, display_name, kind } = success;
+        let fallback = match kind {
+            external_picker::RecentKind::SemanticReader => "Unnamed document",
+            external_picker::RecentKind::OriginalPdfPage => "Unnamed PDF document",
+        };
+        self.home.record_session_open(uri, display_name, fallback);
     }
 
     fn with_node<R>(
@@ -221,7 +236,7 @@ impl Shell {
             }
             Route::NeedsHost(effect) => (match effect {
                 HomeEffect::EditSearch { .. } => "Text entry requires a connected editor.",
-                HomeEffect::OpenPicker | HomeEffect::RequestAccess => {
+                HomeEffect::OpenPicker | HomeEffect::RepickRecent(_) | HomeEffect::RequestAccess => {
                     "Opening files requires a connected document provider."
                 }
                 _ => "This action is unavailable in this reader.",
@@ -268,12 +283,12 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
         Shell::default(),
         None,
         bind,
-        |shell, event, activation| shell.reduce(event, || match activation {
+        |shell, event, activation| shell.reduce(event, |expected| match activation {
             Some(ActivityActivation::Service(Ok((service, wake)))) => {
                 #[cfg(feature = "external-pdf-reader")]
-                let flow = external_picker::Flow::start(service.picker(), wake, service.pdf());
+                let flow = external_picker::Flow::start(service.picker(), wake, service.pdf(), expected);
                 #[cfg(not(feature = "external-pdf-reader"))]
-                let flow = external_picker::Flow::start(service, wake);
+                let flow = external_picker::Flow::start(service, wake, expected);
                 Some(Route::External(flow))
             }
             _ => None,
@@ -376,9 +391,13 @@ mod tests {
         assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| contains(root, "AllDoc field guide")), Some(true));
     }
 
+    fn shell_with_picker() -> Shell {
+        Shell { home: Home::session(true), ..Shell::default() }
+    }
+
     #[test]
     fn unavailable_picker_retains_request_and_returns_to_selected_library_tab() {
-        let mut shell = Shell::default();
+        let mut shell = shell_with_picker();
         shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
         click(&mut shell, "Library");
         click(&mut shell, "Open a document");
@@ -389,8 +408,8 @@ mod tests {
 
     #[test]
     fn only_a_current_home_picker_action_consumes_the_launcher() {
-        let mut shell = Shell::default();
-        let unexpected = || panic!("unexpected picker launch");
+        let mut shell = shell_with_picker();
+        let unexpected = |_| panic!("unexpected picker launch");
         shell.reduce(AppEvent::Opened(WindowMetrics::new(360, 640)), unexpected);
         click(&mut shell, "Library");
         let picker = |shell: &Shell| shell.with_node(ReaderPalette::Inherit, |n| button(n, "Open a document")).flatten().unwrap();
@@ -401,7 +420,11 @@ mod tests {
         assert!(shell.reduce(AppEvent::Action(stale), unexpected).is_empty());
 
         let mut launches = 0;
-        shell.reduce(AppEvent::Action(current), || { launches += 1; None });
+        shell.reduce(AppEvent::Action(current), |expected| {
+            assert!(expected.is_none());
+            launches += 1;
+            None
+        });
         assert_eq!(launches, 1);
         assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::OpenPicker)));
         assert!(shell.reduce(AppEvent::Action(current), unexpected).is_empty());
@@ -424,12 +447,56 @@ mod tests {
     }
 
     #[test]
-    fn retry_without_a_provider_returns_to_a_settled_home() {
-        let mut shell = Shell::default();
+    fn cold_home_reports_empty_session_and_unavailable_catalogs_without_retry() {
+        let mut shell = shell_with_picker();
         shell.update(AppEvent::Opened(WindowMetrics::new(360, 800)));
-        click(&mut shell, "Retry recent documents");
-        assert_eq!(shell.with_node(ReaderPalette::Inherit, |root| contains(root, "Local library access is unavailable.")), Some(true));
-        assert!(shell.with_node(ReaderPalette::Inherit, |root| button(root, "Retry recent documents")).flatten().is_some());
+        let check = |shell: &Shell, message, retry| {
+            shell.with_node(ReaderPalette::Inherit, |root| {
+                assert!(contains(root, message));
+                assert!(button(root, retry).is_none());
+                assert!(button(root, "Open a document").is_some());
+            }).unwrap();
+        };
+        check(&shell, "No documents opened this session.", "Retry recent documents");
+        click(&mut shell, "Library");
+        check(&shell, "Library browsing is unavailable.", "Retry library results");
+        click(&mut shell, "Folders");
+        check(&shell, "Folder browsing is unavailable.", "Retry locations");
+
+        let mut shell = Shell { home: Home::session(false), ..Shell::default() };
+        shell.update(AppEvent::Opened(WindowMetrics::new(360, 800)));
+        shell.with_node(ReaderPalette::Inherit, |root| {
+            assert!(contains(root, "Document picking is unavailable."));
+            assert!(button(root, "Open a document").is_none());
+        }).unwrap();
+    }
+
+    #[test]
+    fn recent_scene_requests_only_its_exact_target_and_clears_on_close() {
+        let mut shell = shell_with_picker();
+        let size = WindowMetrics::new(360, 800);
+        let uri = ContentUri::parse("content://opaque/document/a%2Fb").unwrap();
+        let repick = |shell: &Shell| shell.with_node(ReaderPalette::Inherit, |root|
+            button(root, "Recent 1 · Select again: Notes.rtf")).flatten();
+        shell.home.record_session_open(uri.clone(), Some("Notes.rtf".into()), "Unnamed document");
+        shell.update(AppEvent::Opened(size));
+        let stale = repick(&shell).unwrap();
+        shell.update(AppEvent::Resized(WindowMetrics::new(800, 360)));
+        let current = repick(&shell).unwrap();
+        assert_ne!(stale, current);
+        let unexpected = |_| panic!("stale action must not launch any picker");
+        assert!(shell.reduce(AppEvent::Action(stale), unexpected).is_empty());
+        shell.reduce(AppEvent::Action(current), |expected| {
+            assert!(expected.as_ref() == Some(&uri));
+            None // provider is not attached
+        });
+        assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::RepickRecent(_))));
+        click(&mut shell, "Back to Home");
+        let before_close = repick(&shell).expect("unavailable launch did not change history");
+        shell.update(AppEvent::Closed);
+        shell.update(AppEvent::Opened(size));
+        assert!(repick(&shell).is_none());
+        assert!(shell.reduce(AppEvent::Action(before_close), unexpected).is_empty());
     }
 
     #[test]

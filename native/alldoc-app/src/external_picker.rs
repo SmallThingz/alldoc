@@ -103,7 +103,51 @@ pub(crate) enum Progress {
     Pdf(Page),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RecentKind { SemanticReader, OriginalPdfPage }
+
+pub(crate) struct RecentSuccess {
+    pub(crate) ticket: Ticket,
+    pub(crate) uri: ContentUri,
+    pub(crate) display_name: Option<String>,
+    pub(crate) kind: RecentKind,
+}
+
+// Route-local, in-memory evidence only. A provider name is never a target
+// and neither a successful open nor a later repick proves identical bytes.
+enum Recent {
+    Selecting(Option<ContentUri>),
+    Accepted { ticket: Ticket, uri: ContentUri },
+    Ready(RecentSuccess),
+    Done,
+}
+
+impl Recent {
+    fn accepts_selection(&self, uri: &ContentUri) -> bool {
+        matches!(self, Self::Selecting(expected) if expected.as_ref().is_none_or(|target| target == uri))
+    }
+
+    fn complete(&mut self, ticket: Ticket, kind: RecentKind) {
+        if !matches!(self, Self::Accepted { ticket: open, .. } if *open == ticket) { return; }
+        if let Self::Accepted { ticket, uri } = std::mem::replace(self, Self::Done) {
+            // The ordinary picker open carries no name. Do not query or reopen for one.
+            *self = Self::Ready(RecentSuccess { ticket, uri, display_name: None, kind });
+        }
+    }
+
+    #[cfg(feature = "external-pdf-page")]
+    fn page_completed(&mut self, document: Ticket, outcome: pdf_page::Completion) {
+        if outcome == pdf_page::Completion::Installed { self.complete(document, RecentKind::OriginalPdfPage); }
+    }
+
+    fn take(&mut self) -> Option<RecentSuccess> {
+        if !matches!(self, Self::Ready(_)) { return None; }
+        match std::mem::replace(self, Self::Done) { Self::Ready(success) => Some(success), _ => None }
+    }
+}
+
 struct Live {
+    recent: Recent,
     owner: PlatformOwner,
     phase: Phase,
     stop: Arc<Stop>,
@@ -227,8 +271,13 @@ fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Opt
 impl Flow {
     pub(crate) fn start(picker: &DocumentPicker, wake: &ServiceWake,
         #[cfg(feature = "external-pdf-reader")] pdf: Option<Arc<PdfService>>,
+        expected_recent_uri: Option<ContentUri>,
     ) -> Self {
-        Self(Live::start(picker, wake, #[cfg(feature = "external-pdf-reader")] pdf))
+        Self(Live::start(picker, wake, #[cfg(feature = "external-pdf-reader")] pdf, expected_recent_uri))
+    }
+
+    pub(crate) fn take_recent_success(&mut self) -> Option<RecentSuccess> {
+        self.0.as_mut().ok()?.recent.take()
     }
 
     pub(crate) fn message(&self) -> &'static str {
@@ -310,6 +359,7 @@ impl Flow {
 impl Live {
     fn start(picker: &DocumentPicker, wake: &ServiceWake,
         #[cfg(feature = "external-pdf-reader")] pdf: Option<Arc<PdfService>>,
+        expected_recent_uri: Option<ContentUri>,
     ) -> Result<Self, &'static str> {
         let mut owner = PlatformOwner::new().map_err(|_| UNAVAILABLE)?;
         let effect = owner.request(Command::PickDocument).map_err(|_| UNAVAILABLE)?;
@@ -330,7 +380,7 @@ impl Live {
             if error == saf::Error::Busy { BUSY } else { message(failure) }
         })?;
         work.try_send(Work::Await(ticket, waiter)).map_err(|_| UNAVAILABLE)?;
-        Ok(Self { owner, phase: Phase::Picking(ticket, request), stop, work, replies })
+        Ok(Self { recent: Recent::Selecting(expected_recent_uri), owner, phase: Phase::Picking(ticket, request), stop, work, replies })
     }
 
     fn accept(&mut self, reply: Reply) -> Result<Progress, &'static str> {
@@ -352,6 +402,9 @@ impl Live {
                 let observed = Receipt::Selected(Selection { target: SafTarget::Document(uri), read });
                 let Ok(Ok(Receipt::Selected(Selection { target: SafTarget::Document(uri), .. }))) =
                     self.owner.receive(HostReply { ticket, result: Ok(observed) }) else { return Err(UNAVAILABLE) };
+                if !self.recent.accepts_selection(&uri) {
+                    return Err("The selected document does not match this recent item.");
+                }
                 let effect = self.owner.request(Command::OpenRead(uri)).map_err(|_| UNAVAILABLE)?;
                 let Some((ticket, Command::OpenRead(uri))) = self.owner.dispatch(effect) else { return Err(UNAVAILABLE) };
                 self.phase = Phase::Opening(ticket);
@@ -360,8 +413,9 @@ impl Live {
             }
             (Phase::Opening(expected), Reply::Open(reply)) if *expected == reply.ticket => {
                 let ticket = reply.ticket;
-                let Receipt::Opened(_, file) = self.owner.receive(reply).map_err(|_| UNAVAILABLE)?
+                let Receipt::Opened(uri, file) = self.owner.receive(reply).map_err(|_| UNAVAILABLE)?
                     .map_err(message)? else { return Err(UNAVAILABLE) };
+                self.recent = Recent::Accepted { ticket, uri };
                 self.phase = Phase::Parsing(ticket);
                 self.work.try_send(Work::Parse(ticket, file)).map_err(|_| UNAVAILABLE)?;
                 Ok(Progress::Changed)
@@ -395,8 +449,8 @@ impl Live {
                 Ok(Progress::Changed)
             }
             #[cfg(feature = "external-pdf-page")]
-            (Phase::Pdf(_, page), Reply::Promoted(request, result)) => {
-                page.finish_idle(result.map_err(|reason| (request, reason)));
+            (Phase::Pdf(document, page), Reply::Promoted(request, result)) if *document == request.document => {
+                self.recent.page_completed(*document, page.finish_idle(result.map_err(|reason| (request, reason))));
                 Ok(Progress::Changed)
             }
             #[cfg(feature = "external-pdf-page")]
@@ -407,8 +461,11 @@ impl Live {
             #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
             (Phase::Parsing(expected), Reply::Pdf(ticket, result)) if *expected == ticket =>
                 result.map(Progress::Pdf),
-            (Phase::Parsing(expected), Reply::Parse(ticket, result)) if *expected == ticket =>
-                result.map(Progress::Open),
+            (Phase::Parsing(expected), Reply::Parse(ticket, result)) if *expected == ticket => {
+                let reader = result?;
+                self.recent.complete(ticket, RecentKind::SemanticReader);
+                Ok(Progress::Open(reader))
+            }
             // Includes any stale reader/error/file. Drop it without disturbing a
             // newer operation or guessing which route is currently visible.
             _ => Ok(Progress::None),
@@ -436,7 +493,7 @@ mod tests {
         let stop = Arc::new(Stop::default());
         let (work, jobs) = sync_channel(1);
         let mut flow = Flow(Ok(Live {
-            owner, phase: Phase::Parsing(current), work, replies: Arc::downgrade(&mailbox),
+            recent: Recent::Done, owner, phase: Phase::Parsing(current), work, replies: Arc::downgrade(&mailbox),
             stop: stop.clone(),
         }));
         let publishing = mailbox.lock().unwrap();
@@ -464,7 +521,7 @@ mod tests {
         // Bundled office-guide.pdf: three pages, each 600 x 800 points.
         let mailbox = Arc::new(Mutex::new(Some(Reply::PdfOpened(stale, Ok(3)))));
         let (work, jobs) = sync_channel(1);
-        let mut flow = Flow(Ok(Live { owner, phase: Phase::Parsing(current), work,
+        let mut flow = Flow(Ok(Live { recent: Recent::Done, owner, phase: Phase::Parsing(current), work,
             replies: Arc::downgrade(&mailbox), stop: Arc::new(Stop::default()) }));
 
         assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::None));
@@ -493,7 +550,7 @@ mod tests {
         page.set_viewport(480, 960, 1.0);
         let _pending = page.take_request().unwrap();
         assert!(page.navigate(native_ui::dsl::ActionId(0x2503)));
-        let mut flow = Flow(Ok(Live { owner, phase: Phase::Pdf(current, Box::new(page)), stop: stop.clone(),
+        let mut flow = Flow(Ok(Live { recent: Recent::Done, owner, phase: Phase::Pdf(current, Box::new(page)), stop: stop.clone(),
             work, replies: Arc::downgrade(&mailbox) }));
         *mailbox.lock().unwrap() = Some(Reply::PdfRetired(stale, "stale"));
         assert!(matches!(flow.ready(), Progress::None));
@@ -521,19 +578,21 @@ mod tests {
     }
 
     #[test]
-    fn only_matching_open_hands_the_same_descriptor_to_parse() {
-        use std::{fs::File, os::fd::{AsRawFd, OwnedFd}};
+    fn only_matching_open_hands_the_same_descriptor_to_parse_and_records_success_once() {
+        use std::{fs::File, io::Write, os::fd::{AsRawFd, OwnedFd}};
         let uri = ContentUri::parse("content://test/document/id").unwrap();
         let mut owner = PlatformOwner::new().unwrap();
         let ticket = dispatched(&mut owner);
         let stale = dispatched(&mut PlatformOwner::new().unwrap());
         let (work, jobs) = sync_channel(1);
         let mut live = Live {
-            phase: Phase::Opening(ticket), owner, work, replies: Weak::new(),
+            recent: Recent::Done, phase: Phase::Opening(ticket), owner, work, replies: Weak::new(),
             stop: Arc::new(Stop::default()),
         };
         let opened = |t| {
-            let (r, _) = std::io::pipe().unwrap();
+            let (r, mut writer) = std::io::pipe().unwrap();
+            writer.write_all(br"{\rtf1 Real provider text}").unwrap();
+            drop(writer);
             let fd = r.as_raw_fd();
             let file = ReadResource::from_read_only_file(File::from(OwnedFd::from(r)));
             (fd, Reply::Open(HostReply { ticket: t, result: Ok(Receipt::Opened(uri.clone(), file)) }))
@@ -544,7 +603,18 @@ mod tests {
         assert!(matches!(live.accept(reply), Ok(Progress::Changed)));
         let Work::Parse(t, resource) = jobs.try_recv().unwrap() else { panic!("expected parse") };
         assert_eq!(t, ticket);
-        assert_eq!(resource.into_file().as_raw_fd(), fd);
+        let file = resource.into_file();
+        assert_eq!(file.as_raw_fd(), fd);
+        assert!(live.recent.take().is_none()); // Opened, not yet read.
+        assert!(matches!(live.accept(Reply::Parse(stale, Err("late"))), Ok(Progress::None)));
+        let parsed = semantic(file, &mut || false);
+        assert!(matches!(live.accept(Reply::Parse(t, parsed)), Ok(Progress::Open(_))));
+        let success = live.recent.take().unwrap();
+        assert_eq!(success.ticket, ticket);
+        assert_eq!(success.uri.as_str(), uri.as_str());
+        assert!(success.display_name.is_none());
+        assert_eq!(success.kind, RecentKind::SemanticReader);
+        assert!(live.recent.take().is_none());
     }
 
     #[test]
@@ -568,6 +638,59 @@ mod tests {
             Ok(reused) => assert_ne!(reused, pipe),
             Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
         }
+    }
+    #[test]
+    fn repick_matches_the_encoded_uri_exactly() {
+        let parse = |s: &str| ContentUri::parse(s).unwrap();
+        let exact = "content://test/document/folder%2Fitem";
+        let gate = Recent::Selecting(Some(parse(exact)));
+        assert!(!gate.accepts_selection(&parse("content://test/document/folder/item")));
+        assert!(!gate.accepts_selection(&parse("content://test/document/folder%2fitem")));
+        assert!(gate.accepts_selection(&parse(exact)));
+        assert!(Recent::Selecting(None).accepts_selection(&parse(exact)));
+    }
+
+    #[test]
+    fn recent_success_belongs_to_the_first_current_completion_only() {
+        use RecentKind::{OriginalPdfPage, SemanticReader};
+        let stale = dispatched(&mut PlatformOwner::new().unwrap());
+        let uri = ContentUri::parse("content://test/document/folder%2Fitem").unwrap();
+        for (first, duplicate) in [(SemanticReader, OriginalPdfPage), (OriginalPdfPage, SemanticReader)] {
+            let ticket = dispatched(&mut PlatformOwner::new().unwrap());
+            let mut gate = Recent::Accepted {
+                ticket, uri: uri.clone(),
+            };
+            gate.complete(stale, SemanticReader);
+            assert!(gate.take().is_none());
+            gate.complete(ticket, first);
+            gate.complete(ticket, duplicate);
+            let success = gate.take().unwrap();
+            assert_eq!(success.ticket, ticket);
+            assert_eq!(success.uri.as_str(), uri.as_str());
+            assert!(success.display_name.is_none());
+            assert_eq!(success.kind, first);
+            assert!(gate.take().is_none());
+            gate.complete(ticket, OriginalPdfPage); // another page, same document ticket
+            assert!(gate.take().is_none());
+        }
+    }
+
+    #[cfg(feature = "external-pdf-page")]
+    #[test]
+    fn only_installed_page_of_the_accepted_document_completes_a_recent() {
+        use pdf_page::Completion::{Failed, Installed, Stale};
+        let ticket = dispatched(&mut PlatformOwner::new().unwrap());
+        let old = dispatched(&mut PlatformOwner::new().unwrap());
+        let uri = ContentUri::parse("content://test/document/page").unwrap();
+        let mut gate = Recent::Accepted { ticket, uri };
+        gate.page_completed(ticket, Failed);
+        gate.page_completed(ticket, Stale);
+        gate.page_completed(old, Installed);
+        assert!(gate.take().is_none());
+        gate.page_completed(ticket, Installed);
+        assert_eq!(gate.take().unwrap().kind, RecentKind::OriginalPdfPage);
+        gate.page_completed(ticket, Installed);
+        assert!(gate.take().is_none());
     }
 
 }

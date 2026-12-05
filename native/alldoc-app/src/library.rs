@@ -1,3 +1,4 @@
+use crate::platform_contract::ContentUri;
 use native_ui::{
     IRect,
     dsl::{ActionId, ButtonLabelLayout, Content, Node, TextField, TextFieldChange, TextFieldDeclaration},
@@ -356,6 +357,7 @@ pub enum Load {
     Loading,
     Ready,
     Failed(String),
+    Unavailable,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -378,6 +380,58 @@ pub struct RefreshRequest {
     id: u64,
 }
 
+const MAX_RECENTS: usize = 50;
+
+/// Exact provider identifier, redacted in diagnostics; not content identity or authority.
+#[derive(Clone, Eq, PartialEq)]
+pub struct RecentTarget(ContentUri);
+
+impl RecentTarget {
+    pub(crate) fn uri(&self) -> &ContentUri { &self.0 }
+}
+
+impl std::fmt::Debug for RecentTarget {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("RecentTarget(..)")
+    }
+}
+
+#[derive(Debug)]
+struct SessionRow {
+    target: RecentTarget,
+    revision: u64,
+    number: u64,
+    label: String,
+}
+
+#[derive(Debug, Default)]
+struct SessionRecents {
+    rows: Vec<SessionRow>,
+    serial: u64,
+}
+
+impl SessionRecents {
+    #[cfg(any(test, all(target_os = "android", feature = "external-document-picker")))]
+    fn record(&mut self, uri: ContentUri, display_name: Option<String>, unnamed: &'static str) {
+        let Some(revision) = self.serial.checked_add(1) else { return; };
+        self.serial = revision;
+        let mut label = display_name.unwrap_or_default();
+        // Provider display names are labels only; never expose the opaque URI.
+        label.retain(|ch| !ch.is_control() && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+        let name = label.trim();
+        let title = if name.is_empty() || name.contains("content://") { unnamed.into() } else if let Some((end, _)) = name.char_indices().nth(160) {
+            format!("{}…", &name[..end])
+        } else { name.into() };
+        let number = if let Some(old) = self.rows.iter().position(|row| row.target.uri() == &uri) {
+            self.rows.remove(old).number
+        } else {
+            self.rows.truncate(MAX_RECENTS - 1);
+            revision
+        };
+        self.rows.insert(0, SessionRow { target: RecentTarget(uri), revision, number, label: title });
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HomeAction {
     SelectTab(Tab),
@@ -389,6 +443,7 @@ pub enum HomeAction {
     CancelResume,
     ResumeCurrent,
     OpenRecent(String),
+    RepickRecent(u64),
     DismissRecent { hash: String, revision: u64 },
     UndoRecent(RecentUndo),
     OpenDocument(OpenLocation),
@@ -415,6 +470,7 @@ pub enum HomeEffect {
     CancelResume,
     ResumeCurrent,
     OpenRecent(String),
+    RepickRecent(RecentTarget),
     DismissRecent { hash: String, revision: u64 },
     UndoRecent(RecentUndo),
     OpenDocument(OpenLocation),
@@ -449,6 +505,8 @@ pub struct Home {
     recents_load: Load,
     scoped_load: Option<(Refresh, Load)>,
     recents: Vec<RecentRow>,
+    session_recents: Option<SessionRecents>,
+    picker_available: bool,
     current_recent: Option<usize>, // validated against both current and the retained sorted history
     recent_undo: Option<RecentUndo>,
     current: Option<CurrentReading>,
@@ -470,6 +528,7 @@ impl Default for Home {
             catalog: Catalog::default(), snapshot_generation: None, refresh_serial: 0, pending_refresh: [None; 4],
             library_load: Load::Loading, folders_load: Load::Loading,
             recents_load: Load::Loading, scoped_load: None, recents: Vec::new(), current_recent: None,
+            session_recents: None, picker_available: true,
             recent_undo: None, current: None,
             resume_pending: false, access: false, has_drafts: false, revision: 0,
             next_action: Cell::new(0x4000_0000), last_scene: Cell::new(0), editor: ActionId(0x3fff_ffff),
@@ -498,6 +557,35 @@ impl Home {
         ActionId(next)
     }
     fn rebind_editor(&mut self) { self.editor = self.action_id(); }
+
+    pub(crate) fn session(picker_available: bool) -> Self {
+        Self {
+            session_recents: Some(SessionRecents::default()),
+            picker_available,
+            recents_load: Load::Ready,
+            library_load: Load::Unavailable,
+            folders_load: Load::Unavailable,
+            ..Self::default()
+        }
+    }
+
+    /// Called only for a completed external reader, not for a picked or opened descriptor.
+    #[cfg(any(test, all(target_os = "android", feature = "external-document-picker")))]
+    pub(crate) fn record_session_open(&mut self, uri: ContentUri, name: Option<String>, unnamed: &'static str) {
+        if let Some(session) = &mut self.session_recents {
+            session.record(uri, name, unnamed);
+            self.page[Tab::Recents as usize] = 0;
+            self.changed();
+        }
+    }
+
+    pub(crate) fn clear_session_recents(&mut self) {
+        if let Some(session) = &mut self.session_recents {
+            session.rows.clear(); // Keep the row serial; never recycle an old action target.
+            self.page[Tab::Recents as usize] = 0;
+            self.changed();
+        }
+    }
 
     pub fn catalog(&self) -> &Catalog { &self.catalog }
 
@@ -556,7 +644,7 @@ impl Home {
         let mut seen = BTreeSet::new();
         self.recents = rows.into_iter()
             .filter(|row| !seen.contains(row.hash.as_str()) && seen.insert(row.hash.clone()))
-            .take(50)
+            .take(MAX_RECENTS)
             .collect();
         self.index_current_recent();
         self.recents_load = load;
@@ -693,7 +781,7 @@ impl Home {
                     Some(HomeEffect::CancelResume)
                 } else { None }
             }
-            HomeAction::OpenPicker => Some(HomeEffect::OpenPicker),
+            HomeAction::OpenPicker if self.picker_available => Some(HomeEffect::OpenPicker),
             HomeAction::RequestAccess => Some(HomeEffect::RequestAccess),
             HomeAction::Settings => Some(HomeEffect::Settings),
             HomeAction::OpenDrafts if self.has_drafts => Some(HomeEffect::OpenDrafts),
@@ -707,6 +795,10 @@ impl Home {
                 Some(HomeEffect::ResumeCurrent),
             HomeAction::OpenRecent(hash) if self.tab == Tab::Recents && self.recents.iter()
                 .any(|row| row.hash == hash && !row.dismiss_pending) => Some(HomeEffect::OpenRecent(hash)),
+            HomeAction::RepickRecent(revision) if self.tab == Tab::Recents && self.picker_available => {
+                let row = self.session_recents.as_ref()?.rows.iter().find(|row| row.revision == revision)?;
+                Some(HomeEffect::RepickRecent(row.target.clone()))
+            }
             HomeAction::DismissRecent { hash, revision } if self.tab == Tab::Recents && self.recents.iter()
                 .any(|row| row.hash == hash && row.revision == revision && !row.dismiss_pending) =>
                 Some(HomeEffect::DismissRecent { hash, revision }),
@@ -797,6 +889,12 @@ impl Home {
             }
             HomeAction::Page(page) => { self.page[index] = page; None }
             HomeAction::Retry(target) => {
+                if match &target {
+                    Refresh::Recents => self.session_recents.is_some(),
+                    Refresh::Library => matches!(self.library_load, Load::Unavailable),
+                    Refresh::Locations => matches!(self.folders_load, Load::Unavailable),
+                    Refresh::Folder { .. } => false,
+                } { return None; }
                 let id = self.refresh_serial.checked_add(1)?;
                 if !self.set_load(target.clone(), Load::Loading) { return None; }
                 self.refresh_serial = id;
@@ -836,6 +934,17 @@ impl Home {
     }
 
     fn recent_items<'a>(&'a self, out: &mut Vec<Item<'a>>, cancel: &'static str) {
+        if let Some(session) = &self.session_recents {
+            out.push(Item::Text("Documents opened this session"));
+            if session.rows.is_empty() {
+                out.push(Item::Text("No documents opened this session."));
+                if !self.picker_available { out.push(Item::Text("Document picking is unavailable.")); }
+            } else {
+                out.push(Item::SessionRows(&session.rows));
+            }
+            return;
+        }
+
         let current = self.visible_current();
         let (before, saved, after) = match self.current_recent {
             Some(index) => (&self.recents[..index], Some(&self.recents[index]), &self.recents[index + 1..]),
@@ -884,6 +993,7 @@ impl Home {
             self.scoped_load.as_ref().map_or(&self.library_load, |(_, load)| load)
         } else { &self.library_load };
         match load {
+            Load::Unavailable => out.push(Item::Text("Library browsing is unavailable.")),
             Load::Loading => out.push(Item::Text("Loading documents")),
             Load::Failed(detail) => {
                 out.push(Item::Text(if scope.is_some() { "Folder documents could not be loaded" }
@@ -947,6 +1057,7 @@ impl Home {
             let empty = locations.is_empty();
             out.extend(locations.into_iter().map(|(root, count)| Item::Root(root, count)));
             match &self.folders_load {
+                Load::Unavailable => out.push(Item::Text("Folder browsing is unavailable.")),
                 Load::Loading => out.push(Item::Text("Loading locations")),
                 Load::Failed(detail) => {
                     out.push(Item::Text("Some locations could not be loaded"));
@@ -988,10 +1099,14 @@ impl Home {
         }));
         top += row;
         if !self.show_filters {
-            scene.buttons(bounds(top), [
-                ("Open a document".into(), HomeAction::OpenPicker),
-                ("Settings".into(), HomeAction::Settings),
-            ]);
+            if self.picker_available {
+                scene.buttons(bounds(top), [
+                    ("Open a document".into(), HomeAction::OpenPicker),
+                    ("Settings".into(), HomeAction::Settings),
+                ]);
+            } else {
+                scene.button(bounds(top), "Settings".into(), HomeAction::Settings);
+            }
             top += row;
             if self.tab == Tab::Folders {
                 if let Some(trail) = &self.trail {
@@ -1000,7 +1115,7 @@ impl Home {
                     top += row;
                 }
             }
-            if self.tab == Tab::Recents {
+            if self.tab == Tab::Recents && self.session_recents.is_none() {
                 if let Some(receipt) = &self.recent_undo {
                     scene.button(bounds(top), format!("Undo removal of {}", receipt.title), HomeAction::UndoRecent(receipt.clone()));
                     top += row;
@@ -1074,6 +1189,13 @@ impl Home {
                             top += row;
                         }
                     }
+                    Item::SessionRows(rows) => {
+                        for recent in &rows[skip..skip + visible] {
+                            scene.button(bounds(top), format!("Recent {} · Select again: {}", recent.number, recent.label),
+                                HomeAction::RepickRecent(recent.revision));
+                            top += row;
+                        }
+                    }
                     Item::Recents(rows) => {
                         for recent in &rows[skip..skip + visible] {
                             project_recent(&mut scene, bounds(top),
@@ -1126,7 +1248,7 @@ impl Home {
         match item {
             Item::Text(label) => scene.text(rect, label.into()),
             Item::Action(label, action) => { scene.button(rect, label.into(), action); }
-            Item::Documents(_) | Item::Recents(_) => unreachable!("row windows are projected by the pager"),
+            Item::Documents(_) | Item::Recents(_) | Item::SessionRows(_) => unreachable!("row windows are projected by the pager"),
             Item::Current(current, saved) => project_recent(scene, rect,
                 &current.title, current.detail.as_deref(), HomeAction::ResumeCurrent, saved),
             Item::Root(root, count) => {
@@ -1152,6 +1274,7 @@ enum Item<'a> {
     Documents(Ref<'a, [DocumentHit]>),
     Current(&'a CurrentReading, Option<&'a RecentRow>),
     Recents(&'a [RecentRow]),
+    SessionRows(&'a [SessionRow]),
     Root(&'a Root, usize),
     Child { edge: &'a FolderEdge, root: &'a str, generation: u64 },
 }
@@ -1161,6 +1284,7 @@ impl Item<'_> {
         match self {
             Self::Documents(rows) => rows.len(),
             Self::Recents(rows) => rows.len(),
+            Self::SessionRows(rows) => rows.len(),
             _ => 1,
         }
     }
@@ -1267,6 +1391,47 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_recent_rows_are_bounded_and_revisioned_by_exact_uri() {
+        let mut home = Home::session(true);
+        let uri = |path: &str| ContentUri::parse(&format!("content://opaque/document/{path}")).unwrap();
+        let a = uri("a%2Fb");
+        let b = uri("a/b");
+        for target in [&a, &b] {
+            home.record_session_open(target.clone(), Some("同じ.rtf".into()), "Unnamed document");
+        }
+        let rows = &home.session_recents.as_ref().unwrap().rows;
+        let retired = rows[1].revision;
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].target.uri() == &b);
+        let scene = home.scene(480, 920, 1.0, &[]);
+        assert!(scene.parts.iter().any(|p| p.label == "Recent 1 · Select again: 同じ.rtf"));
+        assert!(scene.parts.iter().any(|p| p.label == "Recent 2 · Select again: 同じ.rtf"));
+        let provider_label = format!("Reference {}", a.as_str());
+        home.record_session_open(a.clone(), Some(provider_label), "Unnamed document");
+        assert!(home.reduce(HomeAction::RepickRecent(retired)).is_none());
+        let rows = &home.session_recents.as_ref().unwrap().rows;
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].target.uri() == &a);
+        assert_eq!(rows[0].label, "Unnamed document");
+        assert_eq!((rows[0].number, rows[1].number), (1, 2)); // newest first, labels unchanged
+
+        for i in 0..MAX_RECENTS {
+            home.record_session_open(uri(&i.to_string()), Some("\n 猫.rtf \r".into()), "Unnamed document");
+        }
+        let rows = &home.session_recents.as_ref().unwrap().rows;
+        assert_eq!(rows.len(), MAX_RECENTS);
+        assert_eq!(rows[0].label, "猫.rtf");
+        assert!(rows.iter().all(|row| row.target.uri() != &a && row.target.uri() != &b));
+        let prior = rows[0].revision;
+        home.clear_session_recents();
+        home.record_session_open(a, Some("猫".repeat(161)), "Unnamed document");
+        let rows = &home.session_recents.as_ref().unwrap().rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, format!("{}…", "猫".repeat(160)));
+        assert!(rows[0].revision > prior);
+    }
 
     fn loc(uri: &str, title: &str, modified_ms: u64) -> Location {
         Location { uri: uri.into(), title: title.into(), mime_hint: None, modified_ms, revision: 9, eligible: true }

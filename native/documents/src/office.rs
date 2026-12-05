@@ -56,7 +56,7 @@ pub(crate) fn path(base: &str, target: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 fn rels(package: &mut Package, base: &str, cx: &mut Context) -> Result<BTreeMap<String, String>> {
-    rels_with_type(package, base, None, cx)
+    rels_with_type(package, base, None, None, cx)
 }
 
 const SLIDE_REL: [&str; 2] = [
@@ -67,25 +67,32 @@ const WORKSHEET_REL: [&str; 2] = [
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet",
     "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet",
 ];
+const CHARTSHEET_REL: [&str; 2] = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/chartsheet",
+];
 const OPC_RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 fn rels_with_type(
     package: &mut Package,
     base: &str,
     expected: Option<[&str; 2]>,
+    chartsheets: Option<&mut BTreeMap<String, String>>,
     cx: &mut Context,
 ) -> Result<BTreeMap<String, String>> {
     let (directory, file) = base
         .rsplit_once('/')
         .ok_or_else(|| bad("Invalid package base"))?;
     let bytes = package.read(&format!("{directory}/_rels/{file}.rels"), cx)?;
-    relationship_xml(&bytes, base, expected, cx)
+    relationship_xml(&bytes, base, expected, chartsheets, cx)
 }
 
 fn relationship_xml(
     bytes: &[u8],
     base: &str,
     expected: Option<[&str; 2]>,
+    mut chartsheets: Option<&mut BTreeMap<String, String>>,
     cx: &mut Context,
 ) -> Result<BTreeMap<String, String>> {
     let text = xml::source(bytes)?;
@@ -117,11 +124,14 @@ fn relationship_xml(
                     if id.len() > 128 {
                         return Err(limit("Relationship ID is too long"));
                     }
+                    let mut chart = false;
                     if let Some(types) = expected {
                         if !seen.insert(id.to_owned()) {
                             return Err(bad("Duplicate relationship ID"));
                         }
-                        if !get("Type").is_some_and(|ty| types.contains(&ty)) {
+                        let Some(ty) = get("Type") else { continue };
+                        chart = chartsheets.is_some() && CHARTSHEET_REL.contains(&ty);
+                        if !chart && !types.contains(&ty) {
                             continue;
                         }
                     }
@@ -131,7 +141,8 @@ fn relationship_xml(
                     } else {
                         path(base, target)?
                     };
-                    if result.insert(id.into(), value).is_some() {
+                    let entries = chartsheets.as_deref_mut().filter(|_| chart).unwrap_or(&mut result);
+                    if entries.insert(id.into(), value).is_some() {
                         return Err(bad("Duplicate relationship ID"));
                     }
                 }
@@ -404,6 +415,45 @@ fn visibility_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a 
     unqualified_attr(attrs, name).map(str::trim_ascii)
 }
 
+fn check_alternate_list(
+    xml: &Xml<'_>,
+    name: &str,
+    attrs: &[(String, String)],
+    ns: &str,
+    list_and_item: [&str; 2],
+    in_list: bool,
+    alternate_scope: &mut Option<(usize, bool)>,
+) -> Result<()> {
+    let depth = xml.depth();
+    if alternate_scope.is_some_and(|(start, _)| depth <= start) {
+        *alternate_scope = None;
+    }
+    let alternate = name == "AlternateContent" && xml.element_in(MC);
+    if alternate && (depth == 2 || (in_list && depth == 3)) {
+        *alternate_scope = Some((depth, false));
+    }
+    let mut in_branch_payload = false;
+    if let Some((start, in_branch)) = alternate_scope {
+        if depth == *start + 1 {
+            *in_branch = matches!(name, "Choice" | "Fallback") && xml.element_in(MC);
+        }
+        in_branch_payload = *in_branch && depth <= *start + 2;
+        // Examine only potential insertions from a compatibility branch, not
+        // list-shaped tags nested inside its opaque extension metadata.
+        if *in_branch && depth == *start + 2
+            && (alternate || (list_and_item.contains(&name) && xml.element_in(ns)))
+        {
+            return Err(unsupported("Text preview cannot verify visibility or order with alternate sheet or slide lists"));
+        }
+    }
+    if (depth <= 2 || (in_list && depth == 3) || in_branch_payload)
+        && xml.attr_in(attrs, MC, "ProcessContent").is_some()
+    {
+        return Err(unsupported("Text preview cannot verify sheet or slide order with markup compatibility wrappers"));
+    }
+    Ok(())
+}
+
 fn slide_text(
     bytes: &[u8],
     doc: &mut Document,
@@ -475,6 +525,7 @@ fn slide_refs(
     let mut namespace = None;
     let mut in_main_list = false;
     let mut list_seen = false;
+    let mut alternate_scope = None;
     loop {
         match xml.next(cx)? {
             Token::Start(n, a) => {
@@ -488,6 +539,7 @@ fn slide_refs(
                     root = true;
                 }
                 if let Some(ns) = namespace {
+                    check_alternate_list(&xml, &n, &a, ns, ["sldIdLst", "sldId"], in_main_list, &mut alternate_scope)?;
                     if xml.depth() == 2 {
                         in_main_list = n == "sldIdLst" && xml.element_in(ns);
                         if in_main_list && std::mem::replace(&mut list_seen, true) {
@@ -515,7 +567,7 @@ fn slide_refs(
 }
 
 pub fn presentation(package: &mut Package, omit_hidden: bool, cx: &mut Context) -> Result<Document> {
-    let relations = rels_with_type(package, "ppt/presentation.xml", omit_hidden.then_some(SLIDE_REL), cx)?;
+    let relations = rels_with_type(package, "ppt/presentation.xml", omit_hidden.then_some(SLIDE_REL), None, cx)?;
     let bytes = package.read("ppt/presentation.xml", cx)?;
     let slides = slide_refs(&bytes, &relations, omit_hidden, cx)?;
     let mut doc = Document::new("PPTX");
@@ -722,9 +774,10 @@ fn worksheet(
 fn worksheet_refs(
     bytes: &[u8],
     relations: &BTreeMap<String, String>,
+    chartsheets: &BTreeMap<String, String>,
     omit_hidden: bool,
     cx: &mut Context,
-) -> Result<Vec<(u16, String, String)>> {
+) -> Result<(Vec<(u16, String, String)>, bool)> {
     let text = xml::source(bytes)?;
     let mut xml = if omit_hidden { Xml::namespaced(&text) } else { Xml::new(&text) };
     let mut sheets = vec![];
@@ -734,6 +787,8 @@ fn worksheet_refs(
     let mut namespace = None;
     let mut in_main_list = false;
     let mut list_seen = false;
+    let mut alternate_scope = None;
+    let mut omitted_visible_chart = false;
     loop {
         match xml.next(cx)? {
             Token::Start(n, a) => {
@@ -747,13 +802,15 @@ fn worksheet_refs(
                     root = true;
                 }
                 if let Some(ns) = namespace {
-                    if xml.depth() == 2 {
+                    let depth = xml.depth();
+                    check_alternate_list(&xml, &n, &a, ns, ["sheets", "sheet"], in_main_list, &mut alternate_scope)?;
+                    if depth == 2 {
                         in_main_list = n == "sheets" && xml.element_in(ns);
                         if in_main_list && std::mem::replace(&mut list_seen, true) {
                             return Err(bad("Duplicate workbook sheet list"));
                         }
                     }
-                    if !in_main_list || xml.depth() != 3 || !xml.element_in(ns) {
+                    if !in_main_list || depth != 3 || !xml.element_in(ns) {
                         continue;
                     }
                 }
@@ -765,17 +822,29 @@ fn worksheet_refs(
                     let title = attr(&a, "name").ok_or_else(|| bad("Missing sheet name"))?;
                     let id = rel_id(&xml, &a, namespace)
                         .ok_or_else(|| bad("Missing sheet relationship"))?;
-                    let target = resolve(relations, id)?;
+                    let chart = omit_hidden && chartsheets.contains_key(id);
+                    let target = resolve(if chart { chartsheets } else { relations }, id)?;
                     if omit_hidden {
                         let visible = match visibility_attr(&a, "state") {
                             Some("hidden" | "veryHidden") => false,
                             None | Some("visible") => true,
                             Some(_) => return Err(bad("Invalid worksheet visibility")),
                         };
-                        if visibility_by_part.insert(target, visible).is_some_and(|previous| previous != visible) {
+                        // OPC part names compare case-insensitively. Only the
+                        // conflict key is folded; ZIP lookup keeps original spelling.
+                        let alias = if target.bytes().any(|b| b.is_ascii_uppercase()) {
+                            std::borrow::Cow::Owned(target.to_ascii_lowercase())
+                        } else {
+                            std::borrow::Cow::Borrowed(target)
+                        };
+                        if visibility_by_part.insert(alias, visible).is_some_and(|previous| previous != visible) {
                             return Err(bad("Conflicting worksheet visibility"));
                         }
                         if !visible {
+                            continue;
+                        }
+                        if chart {
+                            omitted_visible_chart = true;
                             continue;
                         }
                     }
@@ -786,17 +855,22 @@ fn worksheet_refs(
             _ => {}
         }
     }
-    Ok(sheets)
+    Ok((sheets, omitted_visible_chart))
 }
 
 pub fn workbook(package: &mut Package, omit_hidden: bool, cx: &mut Context) -> Result<Document> {
-    let relations = rels_with_type(package, "xl/workbook.xml", omit_hidden.then_some(WORKSHEET_REL), cx)?;
+    let mut chartsheets = BTreeMap::new();
+    let relations = rels_with_type(package, "xl/workbook.xml", omit_hidden.then_some(WORKSHEET_REL),
+        omit_hidden.then_some(&mut chartsheets), cx)?;
     let shared = shared_strings(package, cx)?;
     let bytes = package.read("xl/workbook.xml", cx)?;
-    let sheets = worksheet_refs(&bytes, &relations, omit_hidden, cx)?;
+    let (sheets, omitted_visible_chart) = worksheet_refs(&bytes, &relations, &chartsheets, omit_hidden, cx)?;
     let mut doc = Document::new("XLSX");
     doc.warn("Text and JSON exports show stored cell values without spreadsheet number formats or charts; formulas are not recalculated.");
-    if sheets.len() > 64 {
+    if omitted_visible_chart {
+        doc.warn("Chart sheets are not included in this text preview.");
+    }
+    if omitted_visible_chart || sheets.len() > 64 {
         doc.truncated = true;
     }
     for (source_number, title, path) in sheets.iter().take(64) {
@@ -817,6 +891,130 @@ mod tests {
     use super::*;
     use std::fmt::Write;
 
+    fn stored_test_package(parts: &[(&str, &str)]) -> Vec<u8> {
+        let (mut zip, mut central) = (Vec::new(), Vec::new());
+        for &(name, body) in parts {
+            let offset = (zip.len() as u32).to_le_bytes();
+            let size = (body.len() as u32).to_le_bytes();
+            let mut local = [0; 30];
+            local[..4].copy_from_slice(b"PK\x03\x04");
+            local[4..6].copy_from_slice(&20u16.to_le_bytes());
+            local[12..14].copy_from_slice(&33u16.to_le_bytes()); // 1980-01-01
+            local[14..18].copy_from_slice(&crc32fast::hash(body.as_bytes()).to_le_bytes());
+            local[18..22].copy_from_slice(&size);
+            local[22..26].copy_from_slice(&size);
+            local[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+            zip.extend_from_slice(&local);
+            zip.extend_from_slice(name.as_bytes());
+            zip.extend_from_slice(body.as_bytes());
+
+            let mut entry = [0; 46];
+            entry[..4].copy_from_slice(b"PK\x01\x02");
+            entry[4..6].copy_from_slice(&20u16.to_le_bytes());
+            entry[6..32].copy_from_slice(&local[4..30]);
+            entry[42..46].copy_from_slice(&offset);
+            central.extend_from_slice(&entry);
+            central.extend_from_slice(name.as_bytes());
+        }
+        let mut end = [0; 22];
+        let count = (parts.len() as u16).to_le_bytes();
+        end[..4].copy_from_slice(b"PK\x05\x06");
+        end[8..10].copy_from_slice(&count);
+        end[10..12].copy_from_slice(&count);
+        end[12..16].copy_from_slice(&(central.len() as u32).to_le_bytes());
+        end[16..20].copy_from_slice(&(zip.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&central);
+        zip.extend_from_slice(&end);
+        zip
+    }
+
+    fn chart_tab_book(workbook_body: &str) -> Vec<u8> {
+        let workbook = format!(r#"<workbook xmlns="{ns}" xmlns:mc="{MC}" xmlns:x="urn:test:extension"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" mc:Ignorable="x">
+            <bookViews><workbookView/></bookViews>{workbook_body}</workbook>"#, ns = SPREADSHEETML[0]);
+        stored_test_package(&[
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                <Override PartName="/xl/worksheets/first.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                <Override PartName="/xl/chartsheets/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml"/>
+                <Override PartName="/xl/worksheets/last.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                </Types>"#),
+            ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="root" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                </Relationships>"#),
+            ("xl/workbook.xml", &workbook),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="first" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/first.xml"/>
+                <Relationship Id="chart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet" Target="chartsheets/chart1.xml"/>
+                <Relationship Id="last" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/last.xml"/>
+                </Relationships>"#),
+            ("xl/worksheets/first.xml", r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                <sheetData><row r="1"><c r="A1"><v>7</v></c></row></sheetData></worksheet>"#),
+            ("xl/chartsheets/chart1.xml", r#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                <sheetViews><sheetView workbookViewId="0"/></sheetViews></chartsheet>"#),
+            ("xl/worksheets/last.xml", r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                <sheetData><row r="2"><c r="C2"><v>43</v></c></row></sheetData></worksheet>"#),
+        ])
+    }
+
+    const FIRST_TAB: &str = r#"<sheet name="First" sheetId="11" r:id="first"/>"#;
+    const LAST_TAB: &str = r#"<sheet name="Last" sheetId="58" r:id="last"/>"#;
+
+    #[test]
+    fn picker_skips_chartsheet_parts_and_keeps_worksheet_ordinals() {
+        for state in ["hidden", "veryHidden", "visible"] {
+            let bytes = chart_tab_book(&format!(r#"<sheets>{FIRST_TAB}
+                <sheet name="Chart" sheetId="24" r:id="chart" state="{state}"/>{LAST_TAB}</sheets>"#));
+            let doc = crate::preview_omitting_hidden_ooxml(&bytes, &mut || false).unwrap();
+            assert_eq!(doc.format, "XLSX");
+            assert!(doc.sections.iter().map(|section| (section.source_ordinal(), section.title.as_str()))
+                .eq([(Some(1), "First"), (Some(3), "Last")]));
+            assert!(doc.sections.iter().flat_map(|s| &s.blocks)
+                .map(|b| (b.row, b.column, b.text.as_str())).eq([(0, 0, "7"), (1, 2, "43")]));
+            assert_eq!(doc.truncated, state == "visible");
+            assert_eq!(doc.warnings.iter().any(|w| w == "Chart sheets are not included in this text preview."), state == "visible");
+        }
+    }
+
+    #[test]
+    fn picker_rejects_alternate_sheet_lists_without_guessing_ordinals() {
+        let chart = r#"<sheet name="Chart" sheetId="24" r:id="chart" state="hidden"/>"#;
+        for body in [
+            format!(r#"<sheets>{FIRST_TAB}<mc:AlternateContent><mc:Choice Requires="x">{chart}</mc:Choice>
+                <mc:Fallback/></mc:AlternateContent>{LAST_TAB}</sheets>"#),
+            format!(r#"<mc:AlternateContent><mc:Choice Requires="x"><sheets>{FIRST_TAB}{chart}{LAST_TAB}</sheets></mc:Choice>
+                <mc:Fallback><sheets>{FIRST_TAB}{LAST_TAB}</sheets></mc:Fallback></mc:AlternateContent>"#),
+        ] {
+            let error = crate::preview_omitting_hidden_ooxml(&chart_tab_book(&body), &mut || false).unwrap_err();
+            assert_eq!(error.code, "UNSUPPORTED");
+            assert!(error.message.contains("alternate sheet or slide lists"));
+        }
+        let safe = chart_tab_book(&format!(r#"<mc:AlternateContent><mc:Choice Requires="x"><x:metadata><sheets/></x:metadata></mc:Choice>
+            <mc:Fallback/></mc:AlternateContent><sheets>{FIRST_TAB}<mc:AlternateContent><mc:Choice Requires="x"/>
+            <mc:Fallback/></mc:AlternateContent>{chart}{LAST_TAB}</sheets>"#));
+        let doc = crate::preview_omitting_hidden_ooxml(&safe, &mut || false).unwrap();
+        assert!(doc.sections.iter().map(|section| section.source_ordinal()).eq([Some(1), Some(3)]));
+
+        let wrapper = chart_tab_book(&format!(r#"<sheets mc:ProcessContent="x:wrap">{FIRST_TAB}
+            <x:wrap>{chart}</x:wrap>{LAST_TAB}</sheets>"#));
+        let error = crate::preview_omitting_hidden_ooxml(&wrapper, &mut || false).unwrap_err();
+        assert_eq!(error.code, "UNSUPPORTED");
+        assert!(error.message.contains("markup compatibility wrappers"));
+    }
+
+    #[test]
+    fn picker_does_not_number_from_an_alternate_slide_list() {
+        let xml = br#"<presentation xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x="urn:test:extension">
+            <sldIdLst><mc:AlternateContent><mc:Choice Requires="x"><sldId id="256"/></mc:Choice>
+            <mc:Fallback/></mc:AlternateContent></sldIdLst>
+            </presentation>"#;
+        let error = slide_refs(xml, &BTreeMap::new(), true, &mut Context::new(&mut || false)).unwrap_err();
+        assert_eq!(error.code, "UNSUPPORTED");
+    }
+
     #[test]
     fn picker_omits_hidden_and_very_hidden_worksheet_references_only() {
         let workbook = br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -830,14 +1028,15 @@ mod tests {
             .collect();
         for (omit, expected) in [(false, &[(1, "First"), (2, "Hidden"), (3, "Very hidden"), (4, "Last")][..]),
                                  (true, &[(1, "First"), (4, "Last")][..])] {
-            let refs = worksheet_refs(workbook, &relations, omit, &mut Context::new(&mut || false)).unwrap();
+            let (refs, partial) = worksheet_refs(workbook, &relations, &BTreeMap::new(), omit, &mut Context::new(&mut || false)).unwrap();
+            assert!(!partial);
             assert!(refs.iter().map(|(n, title, _)| (*n, title.as_str())).eq(expected.iter().copied()));
         }
         let all_hidden = br#"<workbook xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main"
             xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships">
             <sheets><sheet state="veryHidden" name="Hidden" r:id="hidden"/></sheets></workbook>"#;
-        assert!(worksheet_refs(all_hidden, &relations, true, &mut Context::new(&mut || false))
-            .unwrap().is_empty());
+        assert!(worksheet_refs(all_hidden, &relations, &BTreeMap::new(), true, &mut Context::new(&mut || false))
+            .unwrap().0.is_empty());
     }
 
     #[test]
@@ -848,7 +1047,11 @@ mod tests {
             </sheets></workbook>"#;
         let path = "xl/worksheets/sheet1.xml";
         let relations = [("a".into(), path.into()), ("b".into(), path.into())].into();
-        assert_eq!(worksheet_refs(xml, &relations, true, &mut Context::new(&mut || false))
+        assert_eq!(worksheet_refs(xml, &relations, &BTreeMap::new(), true, &mut Context::new(&mut || false))
+            .unwrap_err().message, "Conflicting worksheet visibility");
+        let worksheets = [("a".into(), path.into())].into();
+        let chartsheets = [("b".into(), "XL/WORKSHEETS/SHEET1.XML".into())].into();
+        assert_eq!(worksheet_refs(xml, &worksheets, &chartsheets, true, &mut Context::new(&mut || false))
             .unwrap_err().message, "Conflicting worksheet visibility");
     }
 
@@ -889,7 +1092,7 @@ mod tests {
             xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
             <sheets><sheet name="Unknown" r:id="a" state="unknown"/></sheets></workbook>"#;
         let relations = [("a".into(), "xl/worksheets/sheet1.xml".into())].into();
-        assert_eq!(worksheet_refs(bad_sheet, &relations, true, &mut Context::new(&mut || false))
+        assert_eq!(worksheet_refs(bad_sheet, &relations, &BTreeMap::new(), true, &mut Context::new(&mut || false))
             .unwrap_err().message, "Invalid worksheet visibility");
         let mut doc = Document::new("PPTX");
         let bad_slide = br#"<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main" show="unknown"/>"#;
@@ -920,7 +1123,7 @@ mod tests {
             <x:Relationship Id="foreign" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/foreign.xml"/>
             <x:extension><Relationship Id="nested" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/nested.xml"/></x:extension>
             </Relationships>"#;
-        let rels = relationship_xml(xml, "ppt/presentation.xml", Some(SLIDE_REL),
+        let rels = relationship_xml(xml, "ppt/presentation.xml", Some(SLIDE_REL), None,
             &mut Context::new(&mut || false)).unwrap();
         assert_eq!(rels.len(), 1);
         assert_eq!(rels["slide"], "ppt/slides/slide1.xml");

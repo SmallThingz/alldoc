@@ -228,7 +228,7 @@ class BoundInputsTests(unittest.TestCase):
         self.assertNotIn(public_path, patched_paths)
         self.assertEqual('265897fe0e2795755859111ee83058ba1117fc857ffff95fc75fa944ebec7acf', pin['files']['applications/alldoc/src/androidTest/java/smallthingz/ui/alldoc/AllDocSelectionHandlePainterTest.kt'])
         self.assertEqual('d491e21aec0ed630882bf2b9d174591486fcf75f4c87041819a9d95680aad202', pin['files']['applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocSelectionHandlePainter.kt'])
-        self.assertEqual(69, len(patches))
+        self.assertEqual(71, len(patches))
         self.assertFalse(set(b.PUBLIC_UPDATE_NAMES) & patched_paths)
         self.assertEqual(6, len(b.PUBLIC_UPDATE_NAMES))
         self.assertEqual(b.PUBLIC_UPDATE_SHA, pin['bootstrap']['public_update']['sha256'])

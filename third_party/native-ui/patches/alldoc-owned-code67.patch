@@ -11057,7 +11057,7 @@ index 39a326dbb0c23849bb27eaf602ba435d4aa638b3..9e3631b30d5f48fbb911d23c82e949c7
          editor.applyPalette(if (validationError != null && enabled) palette.copy(accent = fieldErrorColor) else palette)
          editor.setHintTextColor(Color.TRANSPARENT)
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt b/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt
-index 8b29fa98df292c736e085b7f1d5d3ed994b35a1b..d5a1d12863a0f7286783fa1f1600dac3b7a9051d 100644
+index 8b29fa98df292c736e085b7f1d5d3ed994b35a1b..58c8c29b83a5313370de712df529fd74abe09f19 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt
 +++ b/src/main/kotlin/smallthingz/ui/components/NativeMaterialButtonView.kt
 @@ -113,6 +113,7 @@
@@ -11068,7 +11068,15 @@ index 8b29fa98df292c736e085b7f1d5d3ed994b35a1b..d5a1d12863a0f7286783fa1f1600dac3
      private var leading: View? = null
      private var hasLeadingImageTint = false
      private var leadingImageTint = 0
-@@ -189,7 +190,10 @@
+@@ -121,6 +122,7 @@
+     private var leadingExposed = false
+     private var displayedInk = Color.TRANSPARENT
+     private var requestedInk = Color.TRANSPARENT
++    private var requestedContainer = Color.TRANSPARENT
+     private var indicationInk = Color.TRANSPARENT
+     private var inputReady = false
+     var compactPadding = false
+@@ -189,7 +191,10 @@
              invalidate()
          }
          override fun onDraw(canvas: Canvas) {
@@ -11080,7 +11088,15 @@ index 8b29fa98df292c736e085b7f1d5d3ed994b35a1b..d5a1d12863a0f7286783fa1f1600dac3
          }
          override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
              updateContentClip(w, h)
-@@ -330,9 +334,11 @@
+@@ -305,6 +310,7 @@
+         action = onClick
+         indicationInk = indicationColor
+         requestedInk = contentColor
++        requestedContainer = container
+         if (isEnabled == enabled) input.bind(enabled, indicationInk) else isEnabled = enabled
+         isFocusable = enabled
+         label.setText(text)
+@@ -330,9 +336,11 @@
  
      internal fun setSurfacePreset(preset: NativeSurfacePreset?) {
          val intensity = preset?.foregroundGrain ?: 0f
@@ -11092,7 +11108,7 @@ index 8b29fa98df292c736e085b7f1d5d3ed994b35a1b..d5a1d12863a0f7286783fa1f1600dac3
          if (colorMotion == null) onContainerColorChanged?.invoke(paint.color) else publishColors()
      }
  
-@@ -352,6 +358,15 @@
+@@ -352,6 +360,15 @@
  
      fun bindTypography(next: Density, resolver: FontFamily.Resolver) =
          bindTypography(requireNotNull(recipe).labelStyle, next, resolver)
@@ -11108,6 +11124,19 @@ index 8b29fa98df292c736e085b7f1d5d3ed994b35a1b..d5a1d12863a0f7286783fa1f1600dac3
  
      fun setLeadingIcon(value: Drawable?) {
          if (closed || icon === value) return
+@@ -410,9 +427,10 @@
+         val fill = colors.color(0)
+         var ink = colors.color(1)
+         // Opaque status ink must remain readable even when input is disabled, including
+-        // the retarget's first (elapsed=0) paint with an earlier alpha still in flight.
++        // the retarget's first (elapsed=0) paint with earlier alpha or fill still in flight.
+         // Deliberately translucent requested ink keeps its existing paint behavior.
+-        val opaqueTargetInFlight = Color.alpha(requestedInk) == 255 && ink != requestedInk
++        val opaqueTargetInFlight = Color.alpha(requestedInk) == 255 &&
++            (ink != requestedInk || fill != requestedContainer)
+         if (Color.alpha(fill) == 255 &&
+             (colors.isInterpolating && Color.alpha(ink) == 255 || opaqueTargetInFlight) &&
+             ColorUtils.calculateContrast(ink, fill) < 4.5) {
 diff --git a/src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt b/src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt
 index 4efe53e5e32a7393867c17b4ab038ebe9f2a6ad4..a17360386592342ef12e3c5c9ea1ff103a21b52a 100644
 --- a/src/main/kotlin/smallthingz/ui/components/NativeMaterialSwitchView.kt
@@ -12189,3 +12218,137 @@ index ca8efb4b8c5333b9a67f6fa0a562b76cc1e95c68..1ddaa516a332aa81b75a385a2cb53939
      private fun contrast(first: Int, second: Int): Double {
          val a = srgbLuminance(first)
          val b = srgbLuminance(second)
+diff --git a/src/androidTest/java/smallthingz/ui/components/NativeMaterialButtonContrastIntegrationTest.kt b/src/androidTest/java/smallthingz/ui/components/NativeMaterialButtonContrastIntegrationTest.kt
+index 8b188aaf52d63ed701e7943ddb38505b5b21c695..fb493cbd322f62e8c3bc2232044826be2ec373c5 100644
+--- a/src/androidTest/java/smallthingz/ui/components/NativeMaterialButtonContrastIntegrationTest.kt
++++ b/src/androidTest/java/smallthingz/ui/components/NativeMaterialButtonContrastIntegrationTest.kt
+@@ -117,6 +117,58 @@
+         assertSame(label, f.button.label)
+         assertSame(input, f.button.nativeClickEndpoint)
+         assertEquals("Status paint never activates the action", 0, f.clicks)
++    }
++
++    @Test fun sameOpaqueRawInkRetargetKeepsUnsettledFillReadableAtElapsedZero() = withButton { f ->
++        val label = f.button.label
++        val input = f.button.nativeClickEndpoint
++        val background = f.button.background
++        var exercised = false
++        for (sampleMs in listOf(8, 24, 40, 64, 80, 120)) {
++            f.seed(true, Color.BLACK, Color.WHITE)
++            f.bind(true, Color.WHITE, Color.BLACK, "Working")
++            f.frame(sampleMs)
++            val retainedFill = f.state.color(0)
++            val retainedInk = f.state.color(1)
++            if (ColorUtils.calculateContrast(retainedInk, retainedFill) >= 4.5) continue
++            assertEquals(255, Color.alpha(retainedFill))
++            assertEquals(255, Color.alpha(retainedInk))
++            f.assertReadable()
++
++            // Choose a readable target without changing the current raw ink. Only fill moves.
++            val targetFill = if (ColorUtils.calculateContrast(retainedInk, Color.BLACK) >=
++                ColorUtils.calculateContrast(retainedInk, Color.WHITE)) Color.BLACK else Color.WHITE
++            assertTrue(ColorUtils.calculateContrast(retainedInk, targetFill) >= 4.5)
++            assertNotEquals(retainedFill, targetFill)
++            val reference = ColorTransition(intArrayOf(retainedFill, retainedInk))
++            reference.retarget(intArrayOf(targetFill, retainedInk), 0L, 1f)
++            f.bindAtCurrentFrame(false, targetFill, retainedInk, "Stopping")
++            assertFalse(f.button.isEnabled)
++            assertFalse(f.button.isFocusable)
++            assertTrue("Fill still has an unfinished target", f.state.running)
++            assertFalse("Retarget publishes before positive elapsed time", f.motion.isInterpolating)
++            assertEquals(retainedFill, f.state.color(0))
++            assertEquals("Requested ink equals the retained raw ink", retainedInk, f.state.color(1))
++            f.assertReadable()
++            for (ms in listOf(8, 40, 80, 120, 160)) {
++                reference.frame(ms * 1_000_000L, 1f)
++                f.frame(ms)
++                assertEquals("Keep the original raw fill timeline", reference.color(0), f.state.color(0))
++                assertEquals("Keep the original raw ink timeline", reference.color(1), f.state.color(1))
++                f.assertReadable()
++            }
++            assertEquals(targetFill, f.button.sampledContainerColor)
++            assertEquals("Do not rewrite the chosen endpoint ink", retainedInk, f.publishedInk())
++            assertFalse(f.state.running)
++            exercised = true
++            break
++        }
++        assertTrue("Exercise a low-contrast opaque intermediate from the existing swap", exercised)
++        assertSame(label, f.button.label)
++        assertSame(input, f.button.nativeClickEndpoint)
++        assertSame(background, f.button.background)
++        assertEquals(Rect(0, 0, 200, 56), Rect(f.button.left, f.button.top, f.button.right, f.button.bottom))
++        assertEquals("Paint-only retarget never activates the action", 0, f.clicks)
+     }
+ 
+     @Test fun disabledAndIntentionalTranslucencyKeepTheirPaintAndOpaqueEndpointsStayExact() = withButton { f ->
+diff --git a/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocPageStatusTextPainter.kt b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocPageStatusTextPainter.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b430fc2b28ce8d0e920de0a101a1a757e44ae84
+--- /dev/null
++++ b/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocPageStatusTextPainter.kt
+@@ -0,0 +1,65 @@
++package smallthingz.ui.alldoc
++
++import android.graphics.Canvas
++import android.graphics.Rect
++import android.text.StaticLayout
++import android.view.View
++import smallthingz.ui.components.NativeForegroundGrain
++import smallthingz.ui.controls.ControlPalette
++
++/**
++ * Generated, plain AllDoc Loading page/Page unavailable labels only. No authored
++ * text, spans, selection, cursor, background or compound artwork enters this draw.
++ * Keep native shaping/ellipsis/paint and the original horizontal clip (including
++ * bidi/italic overhang). Cache a native caption-height mask, never a page layer.
++ */
++class AllDocPageStatusTextPainter {
++    private val foreground = NativeForegroundGrain()
++    private var cachedLayout: StaticLayout? = null
++    private val captionBounds = Rect()
++    private val lineBounds = Rect()
++    private val glyphBounds = Rect()
++    private val clipBounds = Rect()
++
++    fun bind(palette: ControlPalette?) = foreground.bind(palette)
++
++    private fun measureCaption(layout: StaticLayout) {
++        // The owning PageView retires this layout before changing typography.
++        // Color-only palette/document-paper changes do not invalidate its geometry.
++        captionBounds.set(0, 0, layout.width, layout.height)
++        val text = layout.text.toString() // Includes the native Ellipsizer's displayed characters.
++        for (line in 0 until layout.lineCount) {
++            val baseline = layout.getLineBounds(line, lineBounds)
++            captionBounds.top = minOf(captionBounds.top, lineBounds.top)
++            captionBounds.bottom = maxOf(captionBounds.bottom, lineBounds.bottom)
++            val start = layout.getLineStart(line)
++            val end = layout.getLineEnd(line).coerceAtMost(text.length)
++            if (end > start) {
++                // Native glyph ink, including fallback and ellipsis; advance widths
++                // alone are not an ink bound. Horizontal clipping stays unchanged.
++                layout.paint.getTextBounds(text, start, end, glyphBounds)
++                if (!glyphBounds.isEmpty) {
++                    captionBounds.top = minOf(captionBounds.top, baseline + glyphBounds.top - 2)
++                    captionBounds.bottom = maxOf(captionBounds.bottom, baseline + glyphBounds.bottom + 2)
++                }
++            }
++        }
++        cachedLayout = layout
++    }
++
++    fun draw(canvas: Canvas, view: View, layout: StaticLayout) {
++        if (cachedLayout !== layout) measureCaption(layout)
++        if (!canvas.getClipBounds(clipBounds)) { layout.draw(canvas); return }
++        // Keep the caller's complete finite horizontal clip: native fallback/bidi
++        // ink must not be clipped to a line's measured advance. Only empty vertical
++        // pane space is removed from the shared mask's allocation extent.
++        clipBounds.top = maxOf(clipBounds.top, captionBounds.top)
++        clipBounds.bottom = minOf(clipBounds.bottom, captionBounds.bottom)
++        if (clipBounds.isEmpty) { layout.draw(canvas); return }
++        val checkpoint = canvas.save()
++        try {
++            canvas.clipRect(clipBounds)
++            foreground.drawControlLabelArtwork(canvas, view) { layout.draw(canvas) }
++        } finally { canvas.restoreToCount(checkpoint) }
++    }
++}

@@ -71,6 +71,7 @@ import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.alldoc.AllDocAppearance
 import smallthingz.ui.alldoc.AllDocHomeGroupGrain
+import smallthingz.ui.alldoc.AllDocPageStatusTextPainter
 import smallthingz.ui.alldoc.AllDocSelectionHandlePainter
 import smallthingz.ui.alldoc.AllDocFlingCarry
 import java.lang.ref.WeakReference
@@ -3671,6 +3672,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
         fun applyControlPalette() {
             highlightPainter?.bind(pageControlPalette)
             outlineGrain.bind(pageControlPalette)
+            placeholderGrain.bind(pageControlPalette)
             handles.bind(pageControlPalette)
             val value = state
             val retryEnabled = !disposed && value != null && value.active &&
@@ -3688,6 +3690,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                 enabled = retryEnabled, primary = true)
             invalidate()
         }
+        private val placeholderGrain = AllDocPageStatusTextPainter().apply { bind(pageControlPalette) }
         private val placeholderPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private var placeholderLayout: StaticLayout? = null
         private var placeholderFailed = false
@@ -3779,7 +3782,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                 canvas.clipRect(visibleLeft, textTop, visibleRight, visibleBottom)
                 canvas.translate(visibleLeft + (visibleRight - visibleLeft - availableWidth) / 2f,
                     textTop + (availableHeight - layout.height) / 2f)
-                layout.draw(canvas)
+                placeholderGrain.draw(canvas, this, layout)
             } finally { canvas.restoreToCount(checkpoint) }
         }
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG)

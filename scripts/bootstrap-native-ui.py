@@ -25,9 +25,9 @@ PUBLIC_UPDATE_NAMES = ('src/main/kotlin/smallthingz/ui/components/NativeAnchored
 # Historical overlay provenance, not a new combined-source commit.
 TARGET = '1c1f2f3b9dfaeb5842ca8695148584dbb1b44a6b'
 TARGET_TREE = '969273e56acc2ccbab307b29f3217a7d4c414965'
-PROJECTION_TREE = '0fe35364d787cd7c2fff03fed11d73f0821031b7'
-PIN_SHA = '7d9c98ab56fa70dd59032a08f2878bfd6586c0729afc51f4f232d3b8eab4f0f1'  # Exact reviewed source manifest.
-PATCH_SHA = '7ab13927123a91b203f86b72d22c7fedddf1570a14d1ae7722665f5263936323'
+PROJECTION_TREE = 'b88964486fbf04e111e9b81fa109a41108481413'
+PIN_SHA = 'f78cefb1cb6e8198ce8af0b0c224527de5192395dbbfd04e92dee2eb3de789c0'  # Exact reviewed source manifest.
+PATCH_SHA = 'cd8ac5ce745d8db009bf428901f25073390cf3c2e46f0f43cbecbc8defca9d94'
 EXCLUDED = 'docs/appearance-controls.md'
 EXCLUDED_BASE_SHA = '556c40f5344da3820d6d751dbb5d5348b1a63a90f3ee8fd3aed82cc3e98dbff0'
 EXCLUDED_TARGET_BLOB = '9aff3802e3ba9019ab24404fac566f54a42386d4'
@@ -43,7 +43,8 @@ def load_attribution():
     return module
 attribution=load_attribution()
 
-BUILD_INPUT_COUNT = 1387  # Actual post-merge exact membership count.
+BUILD_INPUT_COUNT = 1388  # Exact composed build membership.
+SOURCE_FILE_COUNT = 1442
 CHUNK = 65536
 DEST_CAP = 32 * 1024**2
 RECEIPT = 'VERIFIED_BUILD_INPUTS.json'
@@ -476,6 +477,7 @@ def load_bound_inputs(pin_path, patch_path):
             pin['bootstrap']['public_base_commit'] == BASE and pin['bootstrap']['public_base_tree'] == BASE_TREE and
             pin['source_projection']['publicCommit'] == PUBLISHED_COMMIT and pin['source_projection']['publicTree'] == PUBLISHED_TREE and
             pin['source_projection']['tree'] == PROJECTION_TREE and pin['source_projection']['commit'] is None and
+            pin['source_projection']['sourceFileCount'] == SOURCE_FILE_COUNT and
             pin['source_projection']['commitAncestryClaim'] is False and
             pin['source_projection']['overlayCommitProvenance'] == TARGET and
             pin['source_projection']['overlayTreeProvenance'] == TARGET_TREE and
@@ -487,7 +489,7 @@ def load_bound_inputs(pin_path, patch_path):
     for name in set(pin['files']) | set(pin['notice_sources']):
         safe_name(name)
     patches = parse_patch(patch_data)
-    require(len(patches) == 69 and all(p['path'] in pin['files'] and p['path'] not in PUBLIC_UPDATE_NAMES for p in patches), 'code69 scope/public overlap')
+    require(len(patches) == 71 and all(p['path'] in pin['files'] and p['path'] not in PUBLIC_UPDATE_NAMES for p in patches), 'code71 scope/public overlap')
     return pin, patches
 
 
@@ -515,6 +517,7 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
         expected[p['path']] = dict(blob=p['new'], mode=p['mode'])
     require(build_membership(expected) == set(pin['files']), 'base/patch build membership mismatch')
     require(set(pin['notice_sources']) <= set(expected), 'missing attribution sources')
+    require(len(expected) == SOURCE_FILE_COUNT, 'full source membership count mismatch')
     require(projection_tree(expected) == PROJECTION_TREE, 'source projection tree mismatch')
     retained = [Path(p).resolve(strict=True) for p in retained_destinations]
     require(len(retained) <= 4 and len(set(retained)) == len(retained), 'retained destination list')
@@ -563,7 +566,7 @@ def reconstruct(source, destination, pin_path, patch_path, retained_destinations
         fullTargetTreeProvenance=TARGET_TREE, exactFullTreeClaim=False, reconstructedCommitClaim=False,
         omittedDocumentationDelta=EXCLUDED, omittedDocumentationBaseSha256=EXCLUDED_BASE_SHA,
         omittedDocumentationTargetBlob=EXCLUDED_TARGET_BLOB,
-        sourcePinSha256=PIN_SHA, codePatchSha256=PATCH_SHA, changedCodePaths=69,
+        sourcePinSha256=PIN_SHA, codePatchSha256=PATCH_SHA, changedCodePaths=71,
         historicalAttributionCommit=attribution.HISTORICAL_COMMIT,
         historicalAttributionFiles=sorted(historical), historicalAttributionPaths=23,
         currentPublicAttributionFiles=sorted(attribution.CURRENT_NAMES),

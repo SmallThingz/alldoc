@@ -1723,7 +1723,9 @@ internal class NativeWorksheetView(
                                     canvas.drawText(label, (x + right) / 2f, headingTop + headingHeight / 2f + baselineOffset, textPaint)
                             }
                             canvas.drawLine(right, headingTop, right, bodyTop, paint)
-                            column = worksheetHeaderNext(column, start, end, 12f * density / pixelScale.toDouble(), sheet::columnAt)
+                            column = worksheetHeaderNext(column, start, end, 12f * density / pixelScale.toDouble()) {
+                                sheet.columnAt(it, column + 1)
+                            }
                         }
                         canvas.restoreToCount(columnClip)
                     }
@@ -1756,7 +1758,9 @@ internal class NativeWorksheetView(
                                 lastLabelCenter = center
                             }
                             canvas.drawLine(0f, bottom, headerWidth, bottom, paint)
-                            row = worksheetHeaderNext(row, start, end, (labelHeight + 2f * density) / pixelScale.toDouble(), sheet::rowAt)
+                            row = worksheetHeaderNext(row, start, end, (labelHeight + 2f * density) / pixelScale.toDouble()) {
+                                sheet.rowAt(it, row + 1)
+                            }
                         }
                         canvas.restoreToCount(rowClip)
                     }

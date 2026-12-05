@@ -126,6 +126,16 @@ class SheetGeometry(val sheet: SheetInfo, private val rowEdges: DoubleArray? = n
     fun columnEdge(index: Int): Double = columnEdges?.get(index.coerceIn(0, sheet.columnCount)) ?: index.coerceIn(0, sheet.columnCount) * columnWidth
     fun rowAt(position: Double): Int = at(position, rowEdges, rowHeight, sheet.rowCount)
     fun columnAt(position: Double): Int = at(position, columnEdges, columnWidth, sheet.columnCount)
+    internal fun rowAt(position: Double, hint: Int): Int = hintedAt(position, rowEdges, rowHeight, sheet.rowCount, hint)
+    internal fun columnAt(position: Double, hint: Int): Int = hintedAt(position, columnEdges, columnWidth, sheet.columnCount, hint)
+
+    private fun hintedAt(position: Double, edges: DoubleArray?, step: Double, count: Int, hint: Int): Int {
+        // An explicit half-open interval identifies the same cell as upper_bound, even beside hidden cells.
+        if (edges != null && hint >= 0 && hint < count && hint < edges.lastIndex &&
+            edges[hint] <= position && position < edges[hint + 1]) return hint
+        return at(position, edges, step, count)
+    }
+
     /** A covered merged cell resolves to the merge origin and its full visible bounds. */
     fun cellRange(row: Int, column: Int): SheetCellRange {
         val safeRow = row.coerceIn(0, sheet.rowCount - 1)

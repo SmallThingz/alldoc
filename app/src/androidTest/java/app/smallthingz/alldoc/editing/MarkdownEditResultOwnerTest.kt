@@ -82,6 +82,100 @@ class MarkdownEditResultOwnerTest {
         }
     }
 
+    @Test fun openingMemoryFailureAfterSessionAcquisitionReleasesLeaseAndCannotBecomeCancellation() = runBlocking {
+        for (cancelDuringFailure in listOf(false, true)) {
+            val fixture = Fixture("open-memory-$cancelDuringFailure")
+            val gate = Gate()
+            val injected = OutOfMemoryError("Controlled appearance provider memory failure")
+            val armed = AtomicBoolean(true)
+            val reads = AtomicInteger()
+            try {
+                val originalToken = fixture.start(appearanceRead = {
+                    reads.incrementAndGet()
+                    gate.hold()
+                    if (armed.compareAndSet(true, false)) throw injected
+                })
+                // This is the real appearance provider, reached only after owner.session is assigned.
+                gate.awaitEntered()
+                assertEquals(MarkdownEditResultOwner.Phase.Opening, fixture.owner.state.value)
+                fixture.assertRequestBusy()
+                assertFalse(fixture.leaseClosed.isCompleted)
+                val originalInput = fixture.file("input.md").readBytes()
+                val drafts = requireNotNull(fixture.file("drafts").listFiles())
+                    .filter { it.name.endsWith(".draft") }.associate { it.name to it.readBytes() }
+                assertEquals(1, drafts.size)
+                val currentToken = withContext(Dispatchers.Main) {
+                    if (cancelDuringFailure) {
+                        fixture.owner.cancel(originalToken)
+                        originalToken
+                    } else {
+                        fixture.owner.detach(originalToken)
+                        fixture.owner.attach().also { token ->
+                            assertTrue(fixture.owner.admit(token, fixture.binding))
+                            fixture.owner.cancel(originalToken)
+                            assertTrue(fixture.owner.isAdmitted(token))
+                            assertEquals(MarkdownEditResultOwner.Phase.Opening, fixture.owner.state.value)
+                        }
+                    }
+                }
+                if (cancelDuringFailure) withTimeout(20_000) { fixture.cancellationObserved.await() }
+                assertFalse("The opener still owns the real lease while the provider is blocked", fixture.leaseClosed.isCompleted)
+                fixture.assertRequestBusy()
+                gate.release()
+                if (!cancelDuringFailure) {
+                    val failed = withTimeout(20_000) {
+                        fixture.owner.state.first { it is MarkdownEditResultOwner.Phase.Failed }
+                    } as MarkdownEditResultOwner.Phase.Failed
+                    assertSame(injected, failed.failure.cause)
+                    withTimeout(20_000) { fixture.leaseClosed.await() }
+                    withContext(Dispatchers.Main) {
+                        assertNull(fixture.owner.takePublished(currentToken))
+                        assertNull(fixture.owner.takeReconciled(currentToken))
+                        // A matching recreated admission must not restart the failed opener.
+                        assertTrue(fixture.owner.admit(currentToken, fixture.binding))
+                        assertSame(failed, fixture.owner.state.value)
+                        fixture.owner.cancel(currentToken)
+                    }
+                }
+                val terminal = withTimeout(20_000) {
+                    fixture.owner.state.first { it is MarkdownEditResultOwner.Phase.Terminal }
+                } as MarkdownEditResultOwner.Phase.Terminal
+                val result = requireNotNull(terminal.result)
+                assertTrue("An independent OOM must not be reported as caller cancellation", result is Wire.Error)
+                assertEquals(Wire.ErrorCode.UNSUPPORTED_INPUT, (result as Wire.Error).code)
+                assertEquals(fixture.binding.request.identity, result.identity)
+                withTimeout(20_000) { fixture.leaseClosed.await() }
+                assertFalse(armed.get())
+                assertEquals(1, reads.get())
+                withContext(Dispatchers.Main) {
+                    if (currentToken !== originalToken) assertNull(fixture.owner.takeTerminal(originalToken))
+                    assertSame(result, fixture.owner.takeTerminal(currentToken))
+                    assertNull(fixture.owner.takeTerminal(currentToken))
+                }
+                fixture.reopenRetained { session ->
+                    assertEquals(fixture.sourceText, session.draft.text)
+                    assertEquals(setOf(session.draft.id + ".draft"), drafts.keys)
+                    assertArrayEquals(fixture.input, session.source.bytes)
+                    assertNull(session.published())
+                }
+                assertArrayEquals(fixture.input, originalInput)
+                assertArrayEquals(originalInput, fixture.file("input.md").readBytes())
+                val after = requireNotNull(fixture.file("drafts").listFiles()).filter { it.name.endsWith(".draft") }
+                assertEquals(drafts.keys, after.map { it.name }.toSet())
+                after.forEach { assertArrayEquals(requireNotNull(drafts[it.name]), it.readBytes()) }
+                assertFalse(fixture.file("result.record").exists())
+                assertFalse(fixture.file("result.record.pending").exists())
+                assertFalse(fixture.file("edited.md").exists())
+                assertFalse(fixture.file("edited.md.pending").exists())
+                assertEquals(1, fixture.opens.get())
+                assertEquals(1, fixture.inputReads.get())
+            } finally {
+                gate.release()
+                fixture.finish()
+            }
+        }
+    }
+
     @Test fun publicationSurvivesAwaiterCancellationAndRequiresTheNewAttachmentsExplicitReturn() = runBlocking {
         val gate = Gate()
         val fixture = Fixture("publish-recreation")
@@ -344,8 +438,19 @@ class MarkdownEditResultOwnerTest {
     private class Fixture(label: String) {
         private val base = InstrumentationRegistry.getInstrumentation().targetContext
         private val root = File(base.cacheDir, "markdown-result-$label-${UUID.randomUUID()}").apply { check(mkdirs()) }
-        private val context = object : ContextWrapper(base) { override fun getFilesDir(): File = root }
-        private val application = object : Application() { init { attachBaseContext(context) } }
+        private var appearanceRead: (() -> Unit)? = null
+        private val context = object : ContextWrapper(base) {
+            override fun getFilesDir(): File = root
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+                if (name == "app-appearance") appearanceRead?.invoke()
+                return super.getSharedPreferences(name, mode)
+            }
+        }
+        private val application = object : Application() {
+            init { attachBaseContext(context) }
+            override fun getApplicationContext(): android.content.Context =
+                if (appearanceRead != null) this else super.getApplicationContext()
+        }
         private val requests = File(root, "requests")
         val sourceText = "# Owned lifecycle fixture\nOriginal amber.\n"
         val input = MarkdownSourceCodec(true, MarkdownNewline.CRLF).encode(sourceText)
@@ -367,7 +472,8 @@ class MarkdownEditResultOwnerTest {
 
         suspend fun start(inputGate: Gate? = null, publicationGate: Gate? = null,
             checkpointGate: Gate? = null, respectInputCancellation: Boolean = false,
-            publicationFailure: (() -> Unit)? = null): Any {
+            publicationFailure: (() -> Unit)? = null, appearanceRead: (() -> Unit)? = null): Any {
+            this.appearanceRead = appearanceRead
             val io = MarkdownEditTransferIo(requests, syncFile = { file, output ->
                 if (file.name == "edited.md.pending") {
                     publicationGate?.hold()

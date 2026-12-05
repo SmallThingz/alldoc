@@ -144,6 +144,14 @@ internal class MarkdownEditResultOwner internal constructor(
                     // An independent I/O or close failure must remain an error, even after Back.
                     ownInputCancellation = cancelledInput && failure.suppressed.isEmpty()
                     if (!shutdown && closing == null) mutable.value = Phase.Failed(failure)
+                } catch (failure: OutOfMemoryError) {
+                    // No caller awaits this retained opener; settle its state and session here.
+                    val retainedFailure = IOException("Not enough memory to open the editor. Its retained files were preserved.", failure)
+                    lastFailure = retainedFailure
+                    closeAfterFailure(retainedFailure)
+                    // Back may already be waiting for this worker; this is not input cancellation.
+                    ownInputCancellation = false
+                    if (!shutdown && closing == null) mutable.value = Phase.Failed(retainedFailure)
                 }
             }
         }

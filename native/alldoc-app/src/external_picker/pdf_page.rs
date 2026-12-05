@@ -16,7 +16,16 @@ const LIVE_BITMAP_BYTES: u64 = 2 * RasterSize::MAX_RETAINED_ARGB_BYTES;
 
 const PREVIOUS: ActionId = ActionId(0x2502);
 const NEXT: ActionId = ActionId(0x2503);
-const RETRY: ActionId = ActionId(0x2506);
+// Above the open-failure and PDF disclosure ranges. IDs retire process-wide:
+// a queued action for an old failure must not authorize a later render.
+use std::sync::atomic::{AtomicU32, Ordering};
+const RETRY_IDS: std::ops::Range<u32> = 0x0300_0000..0x0400_0000;
+static NEXT_RETRY: AtomicU32 = AtomicU32::new(RETRY_IDS.start);
+
+fn reserve_retry(next: &AtomicU32) -> Option<ActionId> {
+    next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id|
+        RETRY_IDS.contains(&id).then(|| id + 1)).ok().map(ActionId)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BaseRequest {
@@ -99,7 +108,7 @@ impl Promotion {
 pub(super) enum Completion { Installed, Failed, Stale }
 
 #[derive(Clone, Copy)]
-enum Load { Needed, Pending(BaseRequest), Ready, Failed(&'static str) }
+enum Load { Needed, Pending(BaseRequest), Ready, Failed(&'static str, Option<ActionId>) }
 
 pub(super) struct PdfPage<I = AndroidBitmap> {
     document: Ticket,
@@ -144,9 +153,12 @@ impl<I> PdfPage<I> {
         }
     }
 
+    fn retry_action(&self) -> Option<ActionId> {
+        match self.load { Load::Failed(_, action) => action, _ => None }
+    }
+
     pub(super) fn navigate(&mut self, action: ActionId) -> bool {
-        if action == RETRY {
-            if !matches!(self.load, Load::Failed(_)) { return false; }
+        if self.retry_action() == Some(action) {
             self.load = Load::Needed;
             return true;
         }
@@ -154,7 +166,7 @@ impl<I> PdfPage<I> {
         match self.load {
             // A -> B -> A must not revive a cancelled page ticket.
             Load::Pending(r) => self.rasters.cancel_base(r.ticket),
-            Load::Failed(_) | Load::Needed if self.rasters.base(self.target).is_none() => self.rasters.evict(self.target),
+            Load::Failed(..) | Load::Needed if self.rasters.base(self.target).is_none() => self.rasters.evict(self.target),
             _ => {}
         }
         self.target = page;
@@ -237,7 +249,7 @@ impl<I> PdfPage<I> {
         let prepared = match result {
             Ok(base) => base,
             Err((_, reason)) => {
-                self.load = Load::Failed(reason);
+                self.load = Load::Failed(reason, reserve_retry(&NEXT_RETRY));
                 return Completion::Failed;
             }
         };
@@ -263,16 +275,16 @@ impl PdfPage {
         let (width, height) = self.layout.body_size();
         // Keep Back and both paging buttons in their usual slots. On failure,
         // fit the retained image above Retry rather than obscuring its pixels.
-        let failed = matches!(self.load, Load::Failed(_));
-        let row = if failed {
+        let retry_action = self.retry_action();
+        let row = if retry_action.is_some() {
             self.retry_height.min(if self.shown.is_some() { height / 2 + height % 2 } else { height })
         } else { 0 };
         let leaf = self.shown.as_ref().and_then(|base| {
             let bounds = aspect_fit(base.candidate.plan.metrics, (width, height - row))?;
             Some(Node::android_bitmap(bounds, &base.image))
         });
-        let retry = failed.then(|| ui!(button(IRect::new(0, height - row, width, height), None,
-            "Retry page", RETRY, true)));
+        let retry = retry_action.map(|action| ui!(button(IRect::new(0, height - row, width, height), None,
+            "Retry page", action, true)));
         let (both, single);
         let children = match (leaf, retry) {
             (Some(image), Some(button)) => { both = [image, button]; &both[..] }
@@ -283,7 +295,7 @@ impl PdfPage {
         let page = self.target + 1;
         let status = match self.load {
             Load::Ready => String::new(),
-            Load::Failed(reason) => format!("Could not load page {page}: {reason}"),
+            Load::Failed(reason, _) => format!("Could not load page {page}: {reason}"),
             Load::Pending(r) if self.wanted(r) => format!("Loading page {page}…"),
             _ => format!("Waiting for page {page}."),
         };
@@ -426,8 +438,10 @@ mod tests {
     fn one_page_retries_only_on_explicit_action_with_a_fresh_ticket() {
         let mut page = reader_with_count::<u8>(1);
         let first = page.take_request().unwrap();
-        assert!(!page.navigate(RETRY));
+        assert!(!page.navigate(ActionId(0x2506))); // obsolete fixed control
         assert_eq!(page.finish_idle(Err((first, "Allocation failed."))), Completion::Failed);
+        let action = page.retry_action().unwrap();
+        assert!(!page.navigate(ActionId(0x2506))); // not authorized even while Failed
         assert!(!page.navigate(PREVIOUS) && !page.navigate(NEXT));
         assert!(page.take_request().is_none());
         page.set_viewport(1144, 1092, 2.0);
@@ -436,15 +450,15 @@ mod tests {
         assert!(page.take_request().is_none());
         page.set_viewport(480, 960, 1.0);
         assert!(page.take_request().is_none());
-        assert!(matches!(page.load, Load::Failed("Allocation failed.")));
+        assert!(matches!(page.load, Load::Failed("Allocation failed.", Some(id)) if id == action));
 
-        assert!(page.navigate(RETRY));
-        assert!(!page.navigate(RETRY)); // Already accepted, even before dispatch.
+        assert!(page.navigate(action));
+        assert!(!page.navigate(action)); // Already accepted, even before dispatch.
         let retry = page.take_request().unwrap();
         assert_eq!((retry.document, retry.page), (first.document, first.page));
         assert_ne!(retry.ticket, first.ticket);
         assert_eq!(retry.body, page.layout.body_size());
-        assert!(!page.navigate(RETRY));
+        assert!(!page.navigate(action));
         assert!(page.take_request().is_none());
         assert_eq!(page.finish_idle(Err((first, "Old failure."))), Completion::Stale);
         assert_eq!(page.finish_idle(Ok(prepared(first, 1))), Completion::Stale);
@@ -452,8 +466,56 @@ mod tests {
         assert_eq!(page.finish_idle(Ok(prepared(retry, 2))), Completion::Installed);
         assert_eq!(page.rasters.base(0), Some(retry.ticket));
         assert_eq!(page.shown.as_ref().unwrap().image, 2);
-        assert!(!page.navigate(RETRY));
+        assert!(!page.navigate(action));
         assert!(page.take_request().is_none());
+    }
+
+    #[test]
+    fn retry_owner_changes_on_refailure_return_and_new_document() {
+        fn fail(page: &mut PdfPage<u8>) -> (BaseRequest, ActionId) {
+            let r = page.take_request().unwrap();
+            assert_eq!(page.finish_idle(Err((r, "Raster failed."))), Completion::Failed);
+            (r, page.retry_action().unwrap())
+        }
+        let mut page = reader_with_count::<u8>(2);
+        let (a, old) = fail(&mut page);
+        assert!(page.navigate(old));
+        let (b, current) = fail(&mut page);
+        assert_eq!((a.document, a.page), (b.document, b.page));
+        assert_ne!(a.ticket, b.ticket);
+        assert_ne!(current, old);
+        assert!(!page.navigate(old));
+        assert!(page.take_request().is_none());
+        assert_eq!(page.finish_idle(Err((a, "Late."))), Completion::Stale);
+        assert_eq!(page.retry_action(), Some(current));
+        assert!(page.navigate(current));
+        assert!(!page.navigate(current));
+        let (_, retired) = fail(&mut page);
+        assert!(page.navigate(NEXT));
+        let (_, other) = fail(&mut page);
+        assert!(page.navigate(PREVIOUS));
+        let (back, returned) = fail(&mut page);
+        assert_eq!(back.page, a.page);
+        let mut replacement = reader_with_count::<u8>(1);
+        let (fresh, new) = fail(&mut replacement);
+        assert_ne!(fresh.document, a.document);
+        for stale in [old, current, retired, other] {
+            assert!(!page.navigate(stale));
+            assert!(!replacement.navigate(stale));
+        }
+        assert!(!replacement.navigate(returned));
+        assert!(replacement.take_request().is_none());
+        assert!(replacement.navigate(new));
+        assert!(page.navigate(returned));
+    }
+
+    #[test]
+    fn retry_owner_exhaustion_does_not_wrap_or_rearm() {
+        let last = AtomicU32::new(RETRY_IDS.end - 1);
+        assert_eq!(reserve_retry(&last), Some(ActionId(RETRY_IDS.end - 1)));
+        assert_eq!(reserve_retry(&last), None);
+        assert_eq!(reserve_retry(&last), None);
+        assert_eq!(last.load(Ordering::Relaxed), RETRY_IDS.end);
     }
 
     #[test]
@@ -473,18 +535,26 @@ mod tests {
         let back = ActionId(9);
         assert!(page.navigate(NEXT));
         let r = page.take_request().unwrap();
-        let has_retry = |node: &Node<'_>| visible(node, "Retry page", Some(RETRY));
-        assert!(!page.with_node(back, has_retry));
+        fn retry_button(node: &Node<'_>) -> Option<ActionId> {
+            match node.content {
+                Content::Button { label: "Retry page", action, enabled: true, .. }
+                    if node.bounds.right > node.bounds.left && node.bounds.bottom > node.bounds.top => Some(action),
+                Content::Frame { children } => children.iter().find_map(retry_button),
+                _ => None,
+            }
+        }
+        assert_eq!(page.with_node(back, retry_button), None);
         assert_eq!(page.finish_idle(Err((r, "Render failed."))), Completion::Failed);
+        let action = page.with_node(back, retry_button).unwrap();
         page.with_node(back, |node| {
-            assert!(has_retry(node));
+            assert_eq!(retry_button(node), Some(action));
             assert!(visible(node, "Could not load page 2: Render failed.", None));
             for (label, id) in [("Back", back), ("Previous", PREVIOUS), ("Next", NEXT)] {
                 assert!(visible(node, label, Some(id)));
             }
         });
-        assert!(page.navigate(RETRY));
-        assert!(!page.with_node(back, has_retry));
+        assert!(page.navigate(action));
+        assert_eq!(page.with_node(back, retry_button), None);
     }
 
     #[test]
@@ -508,7 +578,8 @@ mod tests {
         assert!(page.take_request().is_none());
         assert_eq!(page.shown.as_ref().unwrap().image, 1);
         assert_eq!(page.rasters.base(0), Some(first.ticket));
-        assert!(page.navigate(RETRY));
+        let action = page.retry_action().unwrap();
+        assert!(page.navigate(action));
         let retry = page.take_request().unwrap();
         assert_eq!(retry.page, current.page);
         assert_ne!(retry.ticket, current.ticket);

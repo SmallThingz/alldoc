@@ -543,6 +543,57 @@ mod tests {
 
     #[cfg(feature = "external-pdf-page")]
     #[test]
+    fn retired_retry_does_not_wake_other_page_demand() {
+        use crate::reader::RenderScope;
+        use native_ui::dsl::{ActionId, Content, Node};
+        use std::sync::mpsc::TryRecvError;
+        fn retry_button(node: &Node<'_>) -> Option<ActionId> {
+            match node.content {
+                Content::Button { label: "Retry page", action, enabled: true, .. } => Some(action),
+                Content::Frame { children } => children.iter().find_map(retry_button),
+                _ => None,
+            }
+        }
+        let mut owner = PlatformOwner::new().unwrap();
+        let ticket = dispatched(&mut owner);
+        let mut page = PdfPage::new(ticket, RenderScope { document: 1, lease: 1, generation: 0 }, 2).unwrap();
+        page.set_viewport(1144, 1092, 2.0);
+        let a = page.take_request().unwrap();
+        page.finish_idle(Err((a, "A failed.")));
+        let back = ActionId(9);
+        let old = page.with_node(back, retry_button).unwrap();
+        let mailbox = Arc::new(Mutex::new(None));
+        let (work, jobs) = sync_channel(1);
+        let mut flow = Flow(Ok(Live { recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
+            work, replies: Arc::downgrade(&mailbox), stop: Arc::default() }));
+        assert!(flow.navigate(old));
+        let Work::Render(b) = jobs.try_recv().unwrap() else { panic!("expected render") };
+        *mailbox.lock().unwrap() = Some(Reply::Rendered(b, Err("B failed.")));
+        assert!(matches!(flow.ready(), Progress::Changed));
+        let current = flow.with_pdf(back, retry_button).ok().flatten().unwrap();
+        assert_ne!(old, current);
+        assert!(!flow.navigate(old));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        assert!(flow.navigate(current));
+        assert!(!flow.navigate(current));
+        let Work::Render(c) = jobs.try_recv().unwrap() else { panic!("expected one render") };
+        assert_ne!(c.ticket, b.ticket);
+        assert_eq!(c.document, ticket);
+        // Navigate while C owns the slot; its terminal reply makes page 2
+        // eligible, without yet pumping the next viewport request.
+        assert!(flow.navigate(ActionId(0x2503)));
+        *mailbox.lock().unwrap() = Some(Reply::Rendered(c, Err("Obsolete.")));
+        assert!(matches!(flow.ready(), Progress::Changed));
+        assert!(!flow.navigate(current));
+        assert!(!flow.navigate(old));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        flow.viewport(1144, 1092, 2.0);
+        assert!(matches!(jobs.try_recv(), Ok(Work::Render(r)) if r.page == 1 && r.document == ticket));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[cfg(feature = "external-pdf-page")]
+    #[test]
     fn terminal_renderer_failure_retires_the_document_not_just_a_page() {
         use crate::reader::RenderScope;
         let mut owner = PlatformOwner::new().unwrap();

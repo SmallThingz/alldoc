@@ -100,6 +100,8 @@ impl<'a> Xml<'a> {
         value.xml_root_space = true;
         value
     }
+    /// Qualified spelling of the last Start token from a namespaced reader.
+    pub(crate) fn start_qname(&self) -> &str { &self.current_name }
     pub fn depth(&self) -> usize { self.stack.len() }
     pub fn element_in(&self, namespace: &str) -> bool {
         self.namespaces.as_ref().is_some_and(|resolver| {

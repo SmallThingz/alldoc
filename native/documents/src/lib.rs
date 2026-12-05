@@ -5,6 +5,8 @@ mod binary_ppt;
 mod binary_word;
 mod epub;
 mod epub_direction;
+mod fb2;
+pub use fb2::picker_text as preview_fb2_for_picker;
 mod legacy;
 mod odf;
 mod odf_visibility;

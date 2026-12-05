@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+  <description>
+    <title-info><genre>poetry</genre><author><nickname>Harbour</nickname></author>
+      <book-title>Catalogue title</book-title><annotation><p>Catalogue annotation</p></annotation><lang>en</lang>
+    </title-info>
+    <document-info><author><nickname>Editor</nickname></author><date value="2009-02-03">Catalogue date</date><id>all-doc-harbour-test</id><version>1</version></document-info>
+  </description>
+  <body><section>
+    <title><p>Harbour log</p></title>
+    <annotation><p>Read the <emphasis>tide</emphasis>.</p><p>Mind the shoals.</p></annotation>
+    <poem>
+      <epigraph><p>The sea remembers.</p><text-author>A sailor</text-author></epigraph>
+      <stanza><v>First light</v><v>Last buoy</v></stanza>
+      <date value="2001-04-05">Early April</date>
+    </poem>
+    <table><tr><th>Mark</th><th>Depth</th></tr>
+      <tr><td>Am<emphasis>be</emphasis>r</td><td><a l:href="#soundings">Nine</a> feet</td></tr></table>
+    <p>Back ashore.</p>
+  </section></body>
+  <binary id="soundings" content-type="application/octet-stream">U09VTkRJTkdT</binary>
+</FictionBook>

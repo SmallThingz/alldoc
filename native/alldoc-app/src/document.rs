@@ -61,7 +61,7 @@ pub(crate) enum ExternalTextKind {
 /// omits hidden OOXML and ODF sheets/slides; binary Office may include hidden content.
 pub(crate) fn external_text_kind(doc: &Document) -> Option<ExternalTextKind> {
     match doc.format.as_str() {
-        "RTF" | "DOC" | "DOCX" | "ODT" | "FODT" | "EPUB" => Some(ExternalTextKind::Document),
+        "RTF" | "DOC" | "DOCX" | "ODT" | "FODT" | "EPUB" | "FB2" => Some(ExternalTextKind::Document),
         "XLS" | "XLSX" | "ODS" | "FODS" => Some(ExternalTextKind::Sheet),
         "PPT" | "PPTX" | "ODP" | "FODP" => Some(ExternalTextKind::Slides),
         "ODG" | "FODG" => Some(ExternalTextKind::DrawingPages),
@@ -83,6 +83,9 @@ pub(crate) fn read_external(
     let admission = formats::admit("", None, content, Use::ExplicitOpen);
     let not_readable = || OpenError::Parse(unsupported("No supported text preview for this document"));
     let container = match admission {
+        Admission::Read(Format::Fb2) => {
+            return alldoc_documents::preview_fb2_for_picker(&bytes, cancel).map_err(OpenError::Parse);
+        }
         Admission::Read(Format::Rtf) => None,
         // The typed loader inspects the complete ZIP directory / compound streams.
         // A signature allows validation, not a successful open.
@@ -237,6 +240,19 @@ mod tests {
             assert_eq!(load(bytes, "example.docx", &mut || false).unwrap_err().code, code);
         }
         assert_eq!(load(GUIDE, "guide.rtf", &mut || true).unwrap_err().code, "CANCELLED");
+    }
+
+    #[test]
+    fn selected_fb2_fixture_reaches_prose_reader_without_admitting_generic_xml() {
+        let bytes = include_bytes!("../../documents/fixtures/fb2-visible-source.fb2");
+        let doc = read_external(bytes.as_slice(), &mut || false).unwrap();
+        assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Document));
+        assert!(doc.sections[0].blocks.iter().filter(|b| b.kind == "cell")
+            .map(|b| b.text.as_str()).eq(["Mark", "Depth", "Amber", "Nine feet"]));
+        for other in ["<FictionBook xmlns='urn:foreign'><body>not FB2</body></FictionBook>",
+                      "<html><body><p>not FB2</p></body></html>", "<root/>", "plain text"] {
+            assert!(read_external(other.as_bytes(), &mut || false).is_err());
+        }
     }
 
     #[test]

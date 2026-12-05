@@ -436,6 +436,9 @@ pub fn probe_prefix(bytes: &[u8], more: bool) -> Content {
 
     let head = text.trim_start();
     let root = xml_root(head);
+    // Only the newly observed root is a routing hint. If the bounded PI
+    // probe declines, retain the original ODF/generic/metadata path.
+    let root = xml_root_after_pi(root).unwrap_or(root);
     if html(root) || starts_ci(head, "BEGIN:VCARD") || starts_ci(head, "BEGIN:VCALENDAR")
         || head.starts_with("-----BEGIN CERTIFICATE-----") || root_name(root) == Some("svg")
     { return Content::Unsupported; }
@@ -496,6 +499,33 @@ fn xml_root(mut s: &str) -> &str {
             let Some((_, rest)) = s.split_once("?>") else { return ""; };
             s = rest.trim_start();
         } else { return s; }
+    }
+}
+
+// Extra opt-in root nomination; not XML validation or an instruction handler.
+// The selected FB2 reader verifies the whole document.
+fn xml_root_after_pi(s: &str) -> Option<&str> {
+    use quick_xml::events::Event;
+    if !s.starts_with("<?") { return None; }
+    let mut xml = quick_xml::Reader::from_str(s);
+    xml.config_mut().check_comments = true;
+    loop {
+        let start = xml.buffer_position() as usize;
+        match xml.read_event().ok()? {
+            Event::PI(pi) => {
+                let target = pi.target();
+                let mut name = target.bytes();
+                if target.eq_ignore_ascii_case("xml")
+                    || !name.next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                    || !name.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')) {
+                    return None;
+                }
+            }
+            Event::Comment(_) => {}
+            Event::Text(t) if t.as_ref().bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) => {}
+            Event::Start(_) | Event::Empty(_) | Event::DocType(_) => return s.get(start..),
+            _ => return None,
+        }
     }
 }
 
@@ -679,6 +709,31 @@ mod tests {
         assert_eq!(probe_prefix(b"\0\0\xfe\xff\0\0\0A", false), Content::PlainText);
         assert_eq!(open("book", None, b"<?xml version='1.0'?><FictionBook/>"), Admission::Read(Format::Fb2));
         assert_eq!(open("x.md", None, b"BMW sales"), Admission::Read(Format::Md));
+    }
+
+    #[test]
+    fn fb2_prefix_resolves_bounded_pi_trivia_without_promoting_other_xml() {
+        const BOOK: &str = "<FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0'><body><p>Tide</p></body></FictionBook>";
+        for prolog in ["<?reader mode='book'?>", "<?probe?><!--ok-->\n",
+                       "<?xml version='1.0'?><?reader?>"] {
+            assert_eq!(open("", None, format!("{prolog}{BOOK}").as_bytes()), Admission::Read(Format::Fb2));
+        }
+        for prolog in ["<?1bad?>", "<??>", "<?probe=book?>", "<?probe?><?xml version='1.0'?>",
+                       "<?probe?><!--bad -- comment-->", "<?probe?><!--outer<!--nested-->",
+                       "<?probe?><!--unterminated", "<?probe?><!DOCTYPE FictionBook>"] {
+            assert_eq!(open("", None, format!("{prolog}{BOOK}").as_bytes()), Admission::Reject, "{prolog}");
+        }
+        for other in ["<?probe?><html/>", "<?probe?><!DOCTYPE HTML><HTML/>", "<?probe?><svg/>"] {
+            assert_eq!(probe_prefix(other.as_bytes(), false), Content::Unsupported, "{other}");
+        }
+        assert_eq!(open("", None, b"<?probe?><root/>"), Admission::Reject);
+
+        let prolog = "<?probe?><!--";
+        let cut = "--><FictionBook";
+        let ambiguous = format!("{prolog}{}{cut}NotActually/>", "x".repeat(PREFIX_BYTES - prolog.len() - cut.len()));
+        assert_eq!(open("", None, ambiguous.as_bytes()), Admission::Reject);
+        let late = format!("<!--{}-->{BOOK}", "x".repeat(PREFIX_BYTES));
+        assert_eq!(open("", None, late.as_bytes()), Admission::Reject);
     }
 
     #[test]

@@ -14,7 +14,15 @@ pub fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .find(|(k, _)| k.rsplit(':').next() == Some(name))
         .map(|(_, v)| v.as_str())
 }
-pub fn source(bytes: &[u8]) -> Result<Cow<'_, str>> {
+fn invalid_xml_char(c: char, fb2: bool) -> bool {
+    (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || (fb2 && matches!(c, '\u{fffe}' | '\u{ffff}'))
+}
+
+pub fn source(bytes: &[u8]) -> Result<Cow<'_, str>> { decoded_source(bytes, false) }
+
+pub(crate) fn fb2_source(bytes: &[u8]) -> Result<Cow<'_, str>> { decoded_source(bytes, true) }
+
+fn decoded_source(bytes: &[u8], fb2: bool) -> Result<Cow<'_, str>> {
     if bytes.len() > 8 * 1024 * 1024 {
         return Err(limit("Document XML part exceeds 8 MiB"));
     }
@@ -36,14 +44,81 @@ pub fn source(bytes: &[u8]) -> Result<Cow<'_, str>> {
         Cow::Borrowed(std::str::from_utf8(payload)
             .map_err(|_| unsupported("Document XML encoding is unsupported"))?)
     };
-    if text
-        .chars()
-        .any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r'))
-    {
-        return Err(bad("Invalid XML control character"));
+    if fb2 && text.starts_with('\u{feff}') {
+        // We already removed the physical BOM. Do not let the XML backend
+        // consume another and shift the declaration's boundary.
+        return Err(bad("Unexpected additional FictionBook BOM"));
+    }
+    if text.chars().any(|c| invalid_xml_char(c, fb2)) {
+        return Err(bad(if fb2 { "Invalid FictionBook XML character" } else { "Invalid XML control character" }));
     }
     Ok(text)
 }
+#[derive(Clone, Copy)]
+enum Fb2Encoding { Utf8, Utf16Le, Utf16Be }
+
+impl Fb2Encoding {
+    fn from_input(bytes: &[u8]) -> Self {
+        match bytes {
+            [0xff, 0xfe, ..] => Self::Utf16Le,
+            [0xfe, 0xff, ..] => Self::Utf16Be,
+            _ => Self::Utf8,
+        }
+    }
+
+    fn matches(self, label: &str) -> bool {
+        match self {
+            Self::Utf8 => label.eq_ignore_ascii_case("utf-8"),
+            Self::Utf16Le => label.eq_ignore_ascii_case("utf-16") || label.eq_ignore_ascii_case("utf-16le"),
+            Self::Utf16Be => label.eq_ignore_ascii_case("utf-16") || label.eq_ignore_ascii_case("utf-16be"),
+        }
+    }
+}
+
+fn xml_space(c: char) -> bool { matches!(c, ' ' | '\t' | '\r' | '\n') }
+
+fn declaration_value<'a>(s: &'a str, key: &str) -> Option<(&'a str, &'a str)> {
+    let rest = s.trim_start_matches(xml_space);
+    if rest.len() == s.len() { return None; }
+    let value = rest.strip_prefix(key)?.trim_start_matches(xml_space)
+        .strip_prefix('=')?.trim_start_matches(xml_space);
+    let quote = value.chars().next().filter(|c| matches!(*c, '\'' | '"'))?;
+    value[1..].split_once(quote)
+}
+
+// BytesDecl::encoding() is deliberately lax about order, duplicates, and
+// the physical encoding. Check the complete declaration for FB2 only.
+fn fb2_declaration(decl: &str, physical: Fb2Encoding) -> Result<()> {
+    let malformed = || bad("Invalid FictionBook XML declaration");
+    let (version, mut rest) = declaration_value(decl.strip_prefix("xml").ok_or_else(malformed)?, "version")
+        .ok_or_else(malformed)?;
+    if !version.strip_prefix("1.").is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
+        return Err(malformed());
+    }
+    if let Some((enc, next)) = declaration_value(rest, "encoding") {
+        if !physical.matches(enc) { return Err(unsupported("FictionBook XML encoding does not match the input")); }
+        rest = next;
+    }
+    if let Some((standalone, next)) = declaration_value(rest, "standalone") {
+        if !matches!(standalone, "yes" | "no") { return Err(malformed()); }
+        rest = next;
+    }
+    if !rest.trim_start_matches(xml_space).is_empty() { return Err(malformed()); }
+    Ok(())
+}
+
+// XML 1.0 NCName (a namespace-aware name without a colon).
+pub(crate) fn xml_ncname(s: &str) -> bool {
+    let start = |c| matches!(c, 'A'..='Z' | 'a'..='z' | '_' | '\u{c0}'..='\u{d6}' |
+        '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}' |
+        '\u{37f}'..='\u{1fff}' | '\u{200c}'..='\u{200d}' | '\u{2070}'..='\u{218f}' |
+        '\u{2c00}'..='\u{2fef}' | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}' |
+        '\u{fdf0}'..='\u{fffd}' | '\u{10000}'..='\u{effff}');
+    let mut chars = s.chars();
+    chars.next().is_some_and(start) && chars.all(|c| start(c)
+        || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}'))
+}
+
 pub struct Xml<'a> {
     reader: Reader<&'a [u8]>,
     stack: Vec<String>,
@@ -51,6 +126,7 @@ pub struct Xml<'a> {
     pending: Option<String>,
     html_doctype: bool,
     xml_root_space: bool,
+    fb2_encoding: Option<Fb2Encoding>,
     namespaces: Option<NamespaceResolver>,
     current_name: String,
 }
@@ -60,13 +136,12 @@ fn text(value: impl AsRef<str>) -> Result<String> {
 fn name(value: &str) -> Result<String> {
     Ok(value.rsplit(':').next().unwrap_or("").into())
 }
-fn unescape(s: &str) -> Result<String> {
+fn unescape(s: &str, fb2: bool) -> Result<String> {
     let value =
         quick_xml::escape::unescape(s).map_err(|_| bad("Unknown or malformed XML entity"))?;
-    if value
-        .chars()
-        .any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r'))
-    {
+    // Quick-XML rejects zero, but numeric references can produce other XML-
+    // forbidden Unicode scalars. Apply the same policy as the source check.
+    if value.chars().any(|c| invalid_xml_char(c, fb2)) {
         return Err(bad("Invalid XML character reference"));
     }
     Ok(value.into_owned())
@@ -80,6 +155,7 @@ impl<'a> Xml<'a> {
             pending: None,
             html_doctype: false,
             xml_root_space: false,
+            fb2_encoding: None,
             namespaces: None,
             current_name: String::new(),
         }
@@ -98,6 +174,12 @@ impl<'a> Xml<'a> {
     pub(crate) fn picker_namespaced(text: &'a str) -> Self {
         let mut value = Self::namespaced(text);
         value.xml_root_space = true;
+        value
+    }
+    pub(crate) fn fictionbook(text: &'a str, input: &[u8]) -> Self {
+        let mut value = Self::picker_namespaced(text);
+        value.fb2_encoding = Some(Fb2Encoding::from_input(input));
+        value.reader.config_mut().check_comments = true;
         value
     }
     /// Qualified spelling of the last Start token from a namespaced reader.
@@ -140,8 +222,11 @@ impl<'a> Xml<'a> {
             if let Some(resolver) = &mut self.namespaces { resolver.pop(); }
             return Ok(Token::End(n));
         }
+        let fb2 = self.fb2_encoding.is_some();
         loop {
             cx.tick()?;
+            // Count the raw stream position, not just tokens returned to FB2.
+            let fb2_decl_at_start = fb2 && self.reader.buffer_position() == 0;
             let event = self
                 .reader
                 .read_event()
@@ -165,7 +250,7 @@ impl<'a> Xml<'a> {
                         if attrs.len() == 64 || a.value.len() > 65536 {
                             return Err(limit("XML attribute limit exceeded"));
                         }
-                        attrs.push((text(a.key.as_ref())?, unescape(&text(&a.value)?)?));
+                        attrs.push((text(a.key.as_ref())?, unescape(&text(&a.value)?, fb2)?));
                     }
                     if let Some(resolver) = &mut self.namespaces {
                         self.current_name.clear();
@@ -200,7 +285,7 @@ impl<'a> Xml<'a> {
                     {
                         return Err(bad("Text outside XML root"));
                     }
-                    let t = unescape(&text(e.as_ref())?)?;
+                    let t = unescape(&text(e.as_ref())?, fb2)?;
                     if !self.xml_root_space && self.stack.is_empty() && !t.trim().is_empty() {
                         return Err(bad("Text outside XML root"));
                     }
@@ -213,7 +298,7 @@ impl<'a> Xml<'a> {
                     return Ok(Token::Text(text(e.as_ref())?));
                 }
                 Event::GeneralRef(e) => {
-                    let t = unescape(&format!("&{};", text(e.as_ref())?))?;
+                    let t = unescape(&format!("&{};", text(e.as_ref())?), fb2)?;
                     if self.stack.is_empty() {
                         return Err(bad("Entity outside XML root"));
                     }
@@ -227,8 +312,16 @@ impl<'a> Xml<'a> {
                         return Err(unsupported("Document DTDs are unsupported"));
                     }
                 }
+                Event::PI(e) if fb2 => {
+                    if !xml_ncname(e.target()) || e.target().eq_ignore_ascii_case("xml") {
+                        return Err(bad("Invalid FictionBook processing instruction"));
+                    }
+                }
                 Event::Decl(e) => {
-                    if let Some(encoding) = e.encoding() {
+                    if let Some(physical) = self.fb2_encoding {
+                        if !fb2_decl_at_start { return Err(bad("Misplaced FictionBook XML declaration")); }
+                        fb2_declaration(e.as_ref(), physical)?;
+                    } else if let Some(encoding) = e.encoding() {
                         let encoding = encoding.map_err(|_| bad("Invalid XML encoding"))?;
                         let enc = text(&encoding)?.to_ascii_lowercase();
                         if !matches!(enc.as_str(), "utf-8" | "utf-16" | "utf-16le" | "utf-16be") {

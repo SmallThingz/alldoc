@@ -256,6 +256,86 @@ mod tests {
     }
 
     #[test]
+    fn unnamed_fb2_pi_uses_the_strict_typed_document_reader() {
+        const BOOK: &str = "<FictionBook xmlns='http://www.gribuser.ru/xml/fictionbook/2.0'><body><section><p>Read the tide.</p><p>Back ashore.</p></section></body></FictionBook>";
+        let qualified = |input: &[u8]| {
+            let doc = read_external(input, &mut || false).unwrap();
+            assert_eq!(doc.format, "FB2");
+            assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Document));
+            assert!(doc.sections.iter().flat_map(|section| &section.blocks).map(|block| block.text.as_str())
+                .eq(["Read the tide.", "Back ashore."]));
+        };
+        qualified(format!("<?reader mode='book'?>{BOOK}<?édition?>").as_bytes());
+        let utf8 = format!("<?xml version='1.0' encoding='UTF-8' standalone='yes'?>\n<?reader?>{BOOK}");
+        qualified(utf8.as_bytes());
+        let mut with_bom = b"\xef\xbb\xbf".to_vec();
+        with_bom.extend_from_slice(utf8.as_bytes());
+        qualified(&with_bom);
+
+        for (le, correct, wrong) in [(true, "UTF-16LE", "UTF-16BE"), (false, "UTF-16BE", "UTF-16LE")] {
+            let physical = |declared| {
+                let xml = format!("<?xml version='1.0' encoding='{declared}'?><?reader?>{BOOK}");
+                let mut bytes = if le { vec![0xff, 0xfe] } else { vec![0xfe, 0xff] };
+                for unit in xml.encode_utf16() {
+                    bytes.extend(if le { unit.to_le_bytes() } else { unit.to_be_bytes() });
+                }
+                bytes
+            };
+            qualified(&physical(correct));
+            qualified(&physical("UTF-16"));
+            assert!(read_external(physical(wrong).as_slice(), &mut || false).is_err());
+            assert!(read_external(physical("UTF-8").as_slice(), &mut || false).is_err());
+        }
+
+        // Prefix nomination succeeds in each case; the full FB2 decoder must
+        // reject a mismatched encoding, bad declaration grammar or late token.
+        for malformed in [
+            format!("<?xml version='1.0' encoding='UTF-16'?><?reader?>{BOOK}"),
+            format!("<?xml version='1.0' standalone='yes' encoding='UTF-8'?><?reader?>{BOOK}"),
+            format!("<?xml encoding='UTF-8'?><?reader?>{BOOK}"),
+            format!("<?xml version='1.0' version='1.0'?><?reader?>{BOOK}"),
+            format!("<!--bad -- comment--><?reader?>{BOOK}"),
+            format!("<?reader?>{BOOK}<?xml version='1.0'?>"),
+            format!("<?reader?>{BOOK}<?1bad?>"),
+            format!("<?reader?>{BOOK}<!--bad -- comment-->"),
+        ] {
+            assert_eq!(formats::probe_prefix(malformed.as_bytes(), false), Content::Recognized(Format::Fb2));
+            assert!(read_external(malformed.as_bytes(), &mut || false).is_err(), "{malformed}");
+        }
+        for content in ["Tide\u{fffe}", "Tide\u{ffff}", "Tide&#xFFFF;", "Tide&#65534;", "Tide&#0;", "Tide&#x0;"] {
+            let bad = format!("<?reader?>{}", BOOK.replacen("Read the tide.", content, 1));
+            assert_eq!(formats::probe_prefix(bad.as_bytes(), false), Content::Recognized(Format::Fb2));
+            assert!(read_external(bad.as_bytes(), &mut || false).is_err(), "{content:?}");
+        }
+        let bad_attribute = format!("<?reader?>{}", BOOK.replacen("<p>", "<p id='&#xFFFF;'>", 1));
+        assert_eq!(formats::probe_prefix(bad_attribute.as_bytes(), false), Content::Recognized(Format::Fb2));
+        assert!(read_external(bad_attribute.as_bytes(), &mut || false).is_err());
+        for prefix in ["<?1bad?>", "<?reader?><?xml version='1.0'?>", "<?reader?><!DOCTYPE FictionBook>",
+                       "<?reader?><!--outer<!--nested-->", "<?reader?><!--unterminated"] {
+            assert!(read_external(format!("{prefix}{BOOK}").as_bytes(), &mut || false).is_err(), "{prefix}");
+        }
+        let foreign = b"<?reader?><FictionBook xmlns='urn:foreign'><body><p>Tide</p></body></FictionBook>";
+        assert_eq!(formats::probe_prefix(foreign, false), Content::Recognized(Format::Fb2));
+        assert!(read_external(foreign.as_slice(), &mut || false).is_err());
+        for other in [b"<?reader?><html/>".as_slice(), b"<?reader?><svg/>", b"<?reader?><root/>"] {
+            assert!(read_external(other, &mut || false).is_err());
+        }
+    }
+
+    #[test]
+    fn unnamed_flat_odf_retains_the_original_path_for_a_unicode_pi() {
+        let original = std::str::from_utf8(office!("fodt")).unwrap();
+        let (decl, body) = original.split_once("?>").unwrap();
+        const PI: &str = "<?édition version='1'?>";
+        for source in [format!("{PI}{body}"), format!("{decl}?>{PI}{body}")] {
+            assert_eq!(formats::probe_prefix(source.as_bytes(), false), Content::Xml);
+            let doc = read_external(source.as_bytes(), &mut || false).unwrap();
+            assert_eq!(doc.format, "FODT");
+            assert!(doc.sections.iter().flat_map(|s| &s.blocks).any(|b| b.text.contains("AllDoc field guide")));
+        }
+    }
+
+    #[test]
     fn external_pipe_needs_neither_a_name_nor_a_seek() {
         use std::io::Write;
         let (input, mut output) = io::pipe().unwrap();

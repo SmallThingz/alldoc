@@ -55,8 +55,8 @@ pub fn picker_text(input: &[u8], cancel: &mut dyn FnMut() -> bool) -> Result<Doc
     let mut cx = Context::new(cancel);
     cx.check()?;
     if input.len() > INPUT_BYTES { return Err(limit("FictionBook exceeds the 512 KiB XML limit")); }
-    let source = xml::source(input)?;
-    let mut xml = Xml::picker_namespaced(&source);
+    let source = xml::fb2_source(input)?;
+    let mut xml = Xml::fictionbook(&source, input);
     let mut doc = Document::new("FB2");
     let mut stack = Vec::new();
     let mut scopes = Vec::new();
@@ -71,7 +71,7 @@ pub fn picker_text(input: &[u8], cancel: &mut dyn FnMut() -> bool) -> Result<Doc
                 // The shared token exposes the last local-name suffix. Never
                 // combine that suffix with a namespace from a different prefix.
                 if let Some((p, local)) = xml.start_qname().split_once(':') {
-                    if p.is_empty() || local.is_empty() || local != name.as_str() || local.contains(':') {
+                    if !xml::xml_ncname(p) || local.is_empty() || local != name.as_str() || local.contains(':') {
                         return Err(bad("Malformed FictionBook qualified name"));
                     }
                 }

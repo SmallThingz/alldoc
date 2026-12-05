@@ -1,0 +1,173 @@
+import groovy.json.JsonOutput
+import org.gradle.api.GradleException
+import org.gradle.api.DefaultTask
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.artifacts.result.UnresolvedDependencyResult
+
+// Real graph-only query. No artifact/file resolution or compiler-API inference.
+// Caller owns Source council, named EXNB/admission, child wait and critical records.
+def attributeRows = { attributes ->
+    attributes.keySet().toList().sort { it.name }.collect { attribute ->
+        [name: attribute.name, type: attribute.type.name,
+         value: attributes.getAttribute(attribute)?.toString()]
+    }
+}
+def componentRow = { id ->
+    if (id instanceof ModuleComponentIdentifier)
+        return [kind: 'module', displayName: id.displayName,
+                group: id.group, module: id.module, version: id.version]
+    if (id instanceof ProjectComponentIdentifier)
+        return [kind: 'project', displayName: id.displayName, projectPath: id.projectPath]
+    return [kind: id.class.name, displayName: id.displayName]
+}
+def variantRow = { variant ->
+    [owner: componentRow(variant.owner), displayName: variant.displayName,
+     attributes: attributeRows(variant.attributes),
+     capabilities: variant.capabilities.collect { capability ->
+         [group: capability.group, name: capability.name, version: capability.version]
+     }]
+}
+def collectRuntimeGraph = { resolution, configurationName, requestedAttributes, exclusions ->
+    // Graph metadata only. Never incoming.artifacts, files, asPath, artifactView,
+    // resolvedConfiguration or a project-produced artifact Provider.get().
+    def components = resolution.allComponents.collect { component ->
+        [id: componentRow(component.id), moduleVersion: component.moduleVersion?.toString(),
+         selectionReason: component.selectionReason.descriptions.collect {
+             [cause: it.cause.toString(), description: it.description]
+         }, variants: component.variants.collect { variantRow(it) }]
+    }
+    def unresolved = []
+    def edges = resolution.allDependencies.collect { dependency ->
+        if (dependency instanceof ResolvedDependencyResult)
+            return [from: componentRow(dependency.from.id), requested: dependency.requested.displayName,
+                    selected: componentRow(dependency.selected.id), constraint: dependency.constraint,
+                    selectedVariant: variantRow(dependency.resolvedVariant)]
+        if (dependency instanceof UnresolvedDependencyResult) {
+            def row = [from: componentRow(dependency.from.id), requested: dependency.attempted.displayName,
+                       failureClass: dependency.failure.class.name, failure: dependency.failure.message]
+            unresolved.add(row)
+            return row
+        }
+        throw new GradleException('Unrecognized dependency-result type')
+    }
+    if (!exclusions.any { it.group == 'androidx.compose.runtime' && it.module == 'runtime-annotation' } ||
+        !exclusions.any { it.group == 'androidx.compose.runtime' && it.module == 'runtime-annotation-android' })
+        throw new GradleException('Recorded normal runtime exclusions are missing')
+    if (components.size() > 512 || edges.size() > 4096)
+        throw new GradleException('Graph exceeds the Source-reviewed metadata envelope')
+    [configuration: configurationName, exclusions: exclusions, requestedAttributes: requestedAttributes,
+     components: components, dependencyEdges: edges, unresolved: unresolved,
+     rawArtifacts: null, manifestOrigins: null, resourceOrigins: null,
+     javaResourceOrigins: null, assetOrigins: null,
+     fullRuntimeArtifactQueryComplete: false]
+}
+
+
+// No tool subprocess, task-input file collection, dependsOn edge or task producer
+// is requested by this init script. Only its own metadata task body may run.
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+
+def insist = { boolean ok, String why -> if (!ok) throw new GradleException(why) }
+def readPinnedJson = { Map pin ->
+    def file = new File(pin.path as String)
+    insist(file.isAbsolute() && file.canonicalFile == file && file.isFile(), 'JSON physical path')
+    byte[] bytes = Files.readAllBytes(file.toPath())
+    insist(bytes.length <= 2097152 && bytes.length == (pin.bytes as long) &&
+        MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() == pin.sha256, 'JSON bytes/SHA')
+    new JsonSlurper().parse(bytes)
+}
+def bindingsName = System.getenv('ALLDOC_RUNTIME_GRAPH_BINDINGS')
+def bindingsSha = System.getenv('ALLDOC_RUNTIME_GRAPH_BINDINGS_SHA256')
+insist(bindingsName != null && bindingsSha ==~ /[0-9a-f]{64}/, 'Bound graph configuration missing')
+def bindingFile = new File(bindingsName)
+insist(bindingFile.isAbsolute() && bindingFile.canonicalFile == bindingFile, 'Binding path alias')
+byte[] bindingBytes = Files.readAllBytes(bindingFile.toPath())
+insist(bindingBytes.length <= 131072 && MessageDigest.getInstance('SHA-256').digest(bindingBytes).encodeHex().toString() == bindingsSha, 'Binding same-buffer SHA')
+def binding = new JsonSlurper().parse(bindingBytes)
+insist(binding.mode == 'RUNTIME_RESOLUTION_GRAPH_ONLY' && binding.configuration == 'debugRuntimeClasspath', 'Wrong graph scope')
+def queryTaskName = 'recordOwnedDebugRuntimeGraph'
+def queryTaskPath = ':app:' + queryTaskName
+insist(gradle.startParameter.offline && !gradle.startParameter.dryRun &&
+    gradle.startParameter.taskNames == [queryTaskPath], 'Only the offline owning-project metadata task is permitted')
+insist(binding.executionContext == 'PROJECT_OWNED_METADATA_TASK_ACTION' &&
+    binding.metadataTaskPath == queryTaskPath, 'Wrong graph execution-context binding')
+insist(['SIGNING_KEYSTORE','SIGNING_KEY_ALIAS','SIGNING_STORE_PASSWORD','SIGNING_KEY_PASSWORD'].every {
+    !System.getenv().containsKey(it) }, 'Signing environment must be absent; values are never logged')
+def phase = new File(binding.phase as String)
+insist(phase.isAbsolute() && phase.canonicalFile == phase && phase.isDirectory() &&
+    phase.toPath().startsWith(new File('/dev/shm/alldoc-control8a-build-c64cc5a').toPath()), 'Caller-created owned B phase required')
+def checkConfiguration = {
+    insist(binding.configurationFiles instanceof List && binding.configurationFiles.size() >= 10, 'Exact configuration Source pins required')
+    binding.configurationFiles.each { row ->
+        def file = new File(row.path as String)
+        insist(file.isFile() && file.canonicalFile == file, 'Config Source path')
+        byte[] bytes = Files.readAllBytes(file.toPath())
+        insist(bytes.length == (row.bytes as long) &&
+            MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() == row.sha256, 'Config Source changed: '+file)
+    }
+}
+checkConfiguration()
+gradle.settingsEvaluated { settings ->
+    insist(settings.settingsDir.canonicalFile == new File(binding.checkout as String).canonicalFile, 'Checkout differs')
+}
+def checkMetadataTask = { task ->
+    insist(task.path == queryTaskPath && task instanceof DefaultTask,
+        'Unexpected task path/type; compiler/native/producer task refused')
+    insist(task.enabled && task.actions.size() == 1 && task.dependsOn.isEmpty() && !task.inputs.hasInputs,
+        'Metadata task must have one action and no explicit dependencies or inputs')
+}
+gradle.taskGraph.beforeTask { task -> checkMetadataTask(task) }
+gradle.taskGraph.whenReady { graph ->
+    insist(graph.allTasks.collect { it.path } == [queryTaskPath] && !gradle.startParameter.dryRun,
+        'Only the metadata task may be present; no compile/native/producer tasks')
+    checkMetadataTask(graph.allTasks[0])
+}
+gradle.projectsEvaluated {
+    def configuredApp = gradle.rootProject.project(':app')
+    configuredApp.tasks.register(queryTaskName, DefaultTask) { task ->
+        task.group = 'verification'
+        task.description = 'Record dependency graph metadata without artifact file resolution'
+        task.doLast {
+            checkMetadataTask(task)
+            checkConfiguration()
+            // Resolve only inside the owning metadata action, after all AGP configuration.
+            // Public Project/Configuration access is intentional; configuration cache is explicitly off.
+            def configuration = configuredApp.configurations.getByName('debugRuntimeClasspath')
+            insist(configuration.canBeResolved && !configuration.canBeConsumed,
+                'Unexpected debugRuntimeClasspath role')
+            def resolution = configuration.incoming.resolutionResult
+            def configurationName = configuration.name
+            def requestedAttributes = attributeRows(configuration.attributes)
+            def exclusions = configuration.excludeRules.collect { [group: it.group, module: it.module] }
+            def graph = collectRuntimeGraph(resolution, configurationName, requestedAttributes, exclusions)
+            def result = [kind: 'ACTUAL_RUNTIME_RESOLUTION_GRAPH',
+                status: graph.unresolved.isEmpty() ? 'RUNTIME_GRAPH_RESOLVED_NOT_ARTIFACT_CLOSURE' : 'RUNTIME_GRAPH_WITH_UNRESOLVED_DEPENDENCIES',
+                checkout: binding.checkout, configurationFiles: binding.configurationFiles,
+                resolutionContext: binding.executionContext, metadataTaskPath: queryTaskPath,
+                bindingsSha256: bindingsSha, phase: phase.absolutePath,
+                graph: graph, artifactFilesEvaluated: false, artifactsDownloadedByThisQuery: false,
+                compilerApiListUsedAsRuntimeAuthority: false, commandTerminalNotYetObserved: true,
+                ordinaryTransformsNotGloballyForbidden: true,
+                fullRawRuntimeArtifactClosureClaimed: false]
+            byte[] output = (JsonOutput.prettyPrint(JsonOutput.toJson(result))+'\n').getBytes('UTF-8')
+            insist(output.length <= 2097152, 'Graph JSON exceeds the priced Source bound')
+            def destination = phase.toPath().resolve('RUNTIME-GRAPH.json')
+            def channel = java.nio.channels.FileChannel.open(destination, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+            try {
+                def buffer = ByteBuffer.wrap(output)
+                while (buffer.hasRemaining()) channel.write(buffer)
+                channel.force(true)
+            } finally { channel.close() }
+            byte[] reopened = Files.readAllBytes(destination)
+            insist(java.util.Arrays.equals(output,reopened), 'Graph readback differs')
+            checkConfiguration()
+            if (!graph.unresolved.isEmpty()) throw new GradleException('Runtime graph contains unresolved dependencies; partial graph retained')
+        }
+    }
+}

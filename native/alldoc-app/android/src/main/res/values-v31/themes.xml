@@ -1,4 +1,5 @@
 <resources>
+    <color name="window_accent">@android:color/system_accent1_600</color>
     <style name="Theme.AllDoc" parent="Theme.AllDoc.Window">
         <item name="android:windowSplashScreenBackground">@color/launch_backdrop</item>
     </style>

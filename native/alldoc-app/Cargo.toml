@@ -16,9 +16,9 @@ crate-type = ["cdylib", "rlib"]
 alldoc-documents = { package = "alldoc", path = "../documents", default-features = false }
 serde_json = "1"
 quick-xml = { version = "=0.42.0", default-features = false }
-# AllDoc gitlink: SmallThingz/native-ui at 0f6bacfdb84f12787e9ce198b4b80756b6271dd3.
+# AllDoc gitlink: SmallThingz/native-ui at 5f7bd6a9b788deb4016e1186b284856f88653441.
 native-ui = { path = "../../third_party/native-ui-rust/crates/native-ui", default-features = false, features = ["text-field-declaration"] }
-smallthingz-native-ui = { git = "https://github.com/SmallThingz/native-ui-components.git", rev = "99e29f6abbd73380ed12cf83837d2df0424e85f8", default-features = false, features = ["window-palette", "alldoc-reader"] }
+smallthingz-native-ui = { git = "https://github.com/SmallThingz/native-ui-components.git", rev = "92ef5733eaaaa13c69f8c469cad8b56dfbec1e73", default-features = false, features = ["window-palette", "alldoc-reader"] }
 nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["unicode-casefold", "unicode-normalization"] }
 
 # Route the components crate's Git dependency to the very same core package.

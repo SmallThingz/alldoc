@@ -91,7 +91,7 @@ class SourcePolicy(unittest.TestCase):
                     g["source"](self.root, "HEAD", PIN, COMP)
 
     def test_shared_reader_source_contract(self):
-        reader_pin = "99e29f6abbd73380ed12cf83837d2df0424e85f8"
+        reader_pin = "92ef5733eaaaa13c69f8c469cad8b56dfbec1e73"
         candidate = MANIFEST.replace(COMP, reader_pin).replace('"window-palette"', '"window-palette","alldoc-reader"')
         consumer = """use parts::alldoc::{ReaderText, ReaderActions, ReaderLayout};
 impl Reader {
@@ -113,7 +113,7 @@ impl Reader {
             self.put("Cargo.toml", candidate.replace('"alldoc-reader"', f'"alldoc-reader","{extra}"'))
             with self.assertRaisesRegex(ValueError, "adapter profile"):
                 self.check()
-        for pin in (reader_pin, "dd565e1e4b927cf0ec7577df4e72607683995698"):
+        for pin in (reader_pin, "99e29f6abbd73380ed12cf83837d2df0424e85f8", "dd565e1e4b927cf0ec7577df4e72607683995698"):
             self.put("Cargo.toml", candidate.replace(reader_pin, pin))
             self.assertEqual(self.check(), "candidate")
         self.put("Cargo.toml", candidate)

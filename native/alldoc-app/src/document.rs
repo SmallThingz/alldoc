@@ -56,12 +56,12 @@ pub(crate) enum ExternalTextKind {
 /// Classify decoded content, not a filename, MIME type, or package signature.
 /// These are parser families, not verified extensions or OOXML subtypes.
 /// Classifying a result alone does not establish visibility. The picker explicitly
-/// omits hidden OOXML sheets/slides; ODS and ODP visibility remain unverified.
+/// omits hidden OOXML sheets/slides; binary Office and ODF may include hidden content.
 pub(crate) fn external_text_kind(doc: &Document) -> Option<ExternalTextKind> {
     match doc.format.as_str() {
         "RTF" | "DOC" | "DOCX" | "ODT" | "EPUB" => Some(ExternalTextKind::Document),
-        "XLSX" | "ODS" => Some(ExternalTextKind::Sheet),
-        "PPTX" | "ODP" => Some(ExternalTextKind::Slides),
+        "XLS" | "XLSX" | "ODS" => Some(ExternalTextKind::Sheet),
+        "PPT" | "PPTX" | "ODP" => Some(ExternalTextKind::Slides),
         _ => None,
     }
 }
@@ -244,7 +244,7 @@ mod tests {
             assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Document));
             assert!(doc.sections.iter().flat_map(|s| &s.blocks).any(|b| b.text.contains("AllDoc field guide")));
         }
-        for bytes in [office!("pdf"), office!("xls"), office!("ppt"), office!("odg"),
+        for bytes in [office!("pdf"), office!("odg"),
                       office!("pages"), office!("fodt"), office!("fods"), office!("fodp"),
                       b"# Unnamed text".as_slice()] {
             assert!(matches!(read_external(bytes, &mut || false),
@@ -271,6 +271,69 @@ mod tests {
                     (block.kind, block.row, block.column, block.text.as_str()) == ("cell", row, column, text)));
             }
         }
+    }
+
+    #[test]
+    fn unnamed_biff8_sheet_returns_the_stored_cells_at_their_addresses() {
+        let doc = read_external(office!("xls"), &mut || false).unwrap();
+        assert_eq!(doc.format, "XLS");
+        assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Sheet));
+        assert!(!doc.truncated);
+        let [sheet] = doc.sections.as_slice() else { panic!("expected one BIFF8 worksheet") };
+        assert_eq!((sheet.kind, sheet.title.as_str()), ("sheet", "Reading plan"));
+
+        let rows = [
+            ["AllDoc reading plan", "Minutes", "Status"],
+            ["Field guide", "15", "Read"],
+            ["Research notes", "30", "Next"],
+            ["Short story", "20", "Saved"],
+        ];
+        let expected = rows.into_iter().enumerate().flat_map(|(r, row)| {
+            row.into_iter().enumerate().map(move |(c, text)| ("cell", r as i32, c as i32, text))
+        });
+        assert!(sheet.blocks.iter().map(|b| (b.kind, b.row, b.column, b.text.as_str())).eq(expected));
+    }
+
+    #[test]
+    fn unnamed_binary_presentation_keeps_current_slide_text_in_list_order() {
+        let doc = read_external(office!("ppt"), &mut || false).unwrap();
+        assert_eq!(doc.format, "PPT");
+        assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Slides));
+        assert!(!doc.truncated);
+        let slides = [
+            ["AllDoc field guide", "Five pages. Two ways to read.", "AllDoc / 1 of 5"],
+            ["Read without interruption", "Normal view scrolls from top to bottom.", "AllDoc / 2 of 5"],
+            ["One page at a time", "Presentation view snaps to a single page.", "AllDoc / 3 of 5"],
+            ["Keep the useful details", "Notes and comments stay beside the document.", "AllDoc / 4 of 5"],
+            ["Make room for questions", "Return to any page and carry on reading.", "AllDoc / 5 of 5"],
+        ];
+        assert_eq!(doc.sections.len(), slides.len());
+        for (i, (section, expected)) in doc.sections.iter().zip(slides).enumerate() {
+            assert_eq!(section.kind, "slide");
+            assert_eq!(section.title, format!("Slide {}", i + 1));
+            assert!(section.blocks.iter().map(|b| (b.kind, b.text.as_str()))
+                .eq(expected.map(|p| ("paragraph", p))));
+        }
+    }
+
+    #[test]
+    fn compound_signature_or_encryption_marker_does_not_admit_a_preview() {
+        // Valid signature, incomplete CFB header: preserve the decoder error.
+        assert!(matches!(read_external(&office!("xls")[..8], &mut || false),
+            Err(OpenError::Parse(Error { code: "MALFORMED", .. }))));
+
+        // Change only the checked-in PPT CurrentUserAtom's clear token to its
+        // encrypted counterpart. The payload isn't ciphertext; this checks that
+        // the picker's classifier cannot swallow the parser's ENCRYPTED result.
+        let mut ppt = office!("ppt").to_vec();
+        let header = [0, 0, 0xf6, 0x0f, 36, 0, 0, 0, 20, 0, 0, 0];
+        let mut starts = ppt.windows(header.len()).enumerate().filter(|(_, w)| *w == header);
+        let offset = starts.next().expect("missing CurrentUserAtom").0 + header.len();
+        assert!(starts.next().is_none());
+        assert_eq!(&ppt[offset..offset + 4], &0xe391c05fu32.to_le_bytes());
+        ppt[offset..offset + 4].copy_from_slice(&0xf3d1c4dfu32.to_le_bytes());
+        assert!(matches!(read_external(ppt.as_slice(), &mut || false),
+            Err(OpenError::Parse(Error { code: "ENCRYPTED", .. }))));
     }
 
     #[test]

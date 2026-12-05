@@ -591,11 +591,21 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "smallthingz-native-ui"
 version = "0.1.0"
-source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=949f48ad5e2778f4705b03781ecbecc7ad626e34#949f48ad5e2778f4705b03781ecbecc7ad626e34"
+source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=4c8cc0937c99a5b0da49b9532254ebc3b8f7979c#4c8cc0937c99a5b0da49b9532254ebc3b8f7979c"
 dependencies = [
  "jni",
  "libc",
  "native-ui",
+ "smallthingz-saf-document",
+]
+
+[[package]]
+name = "smallthingz-saf-document"
+version = "0.1.0"
+source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=4c8cc0937c99a5b0da49b9532254ebc3b8f7979c#4c8cc0937c99a5b0da49b9532254ebc3b8f7979c"
+dependencies = [
+ "jni",
+ "libc",
 ]
 
 [[package]]

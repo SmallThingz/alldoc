@@ -131,9 +131,9 @@ dependencies {
     // classes/rules: only the verified components artifact contains SAF glue.
     if (safJar != null) {
         def jar = safJar
-        if (!jar.isFile() || jar.length() != 9023 ||
+        if (!jar.isFile() || jar.length() != 10583 ||
             java.security.MessageDigest.getInstance('SHA-256').digest(jar.bytes).encodeHex().toString() !=
-                '05dcd944222c2bf8d8ee51df71033ede5e1ae40cf1b543c3471eb5701869bddc') {
+                '15d2a21b644dde93f9ded5b8d2c811e99defdee3a3a66df1493fde2f86b36afd') {
             throw new GradleException("Expected verified components SAF artifact at ${jar}")
         }
         implementation files(jar)

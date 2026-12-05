@@ -623,7 +623,7 @@ mod tests {
 
     #[test]
     fn graph_declaration_and_word_compound_disambiguate_same_dot_name() {
-        const GRAPH: &[u8] = include_bytes!("../../../app/src/main/assets/examples/diagrams/reading-flow.dot");
+        const GRAPH: &[u8] = b"digraph ReadingFlow { open -> read; read -> resume; }";
         let ole = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
         assert_eq!(metadata_hint("template.dot", Some(WORD)), Some(Format::Doc));
         assert_eq!(open("template.dot", Some(WORD), GRAPH), Admission::Read(Format::Gv));

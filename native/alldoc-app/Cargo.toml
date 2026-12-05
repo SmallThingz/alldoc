@@ -28,6 +28,10 @@ native-ui = { git = "https://github.com/SmallThingz/native-ui.git", rev = "54ec6
 smallthingz-native-ui = { git = "https://github.com/SmallThingz/native-ui-components.git", rev = "5fc9354649fdfc028364f693dfa0fcd3dc73c504", default-features = false, features = ["window-palette", "alldoc-reader"] }
 nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["unicode-casefold", "unicode-normalization"] }
 
+[dev-dependencies]
+# Same checksum crate/version used by the shared documents ZIP fixture writer.
+crc32fast = "=1.5.4"
+
 # Patches in dependency workspaces do not propagate to this application.
 [patch.crates-io]
 jni-macros = { git = "https://github.com/SmallThingz/native-ui.git", rev = "54ec6a66b5e3521d507950ad45683e6e6bb7a7eb" }

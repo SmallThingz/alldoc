@@ -1,6 +1,9 @@
 //! Step through decoded text blocks in document order, not original pages.
 use crate::document::{self, Document, ExternalTextKind};
-use std::{cell::{Cell, OnceCell}, fmt, ops::{Deref, Range}};
+use std::{cell::{Cell, OnceCell, RefCell}, fmt, ops::{Deref, Range}};
+#[path = "worksheet_grid.rs"]
+mod worksheet_grid;
+use worksheet_grid::Grid;
 use unicode_segmentation::UnicodeSegmentation;
 use native_ui::{app::WindowConfiguration, dsl::{ActionId, Node}};
 use smallthingz_native_ui::alldoc::{
@@ -242,6 +245,7 @@ impl PageSize {
 pub struct Reader {
     content: Result<TextPreview, &'static str>,
     external_scope: Option<String>,
+    grid: Option<RefCell<Grid>>,
     at: usize,
     anchor: usize,
     // activate() uses the geometry of the last presented scene, not a guessed
@@ -260,7 +264,7 @@ impl Reader {
         let content = document::load(bytes, FILE_NAME, &mut || false)
             .map(|doc| TextPreview::new(doc, ExternalTextKind::Document)).map_err(|error| error.message);
         Self {
-            content, external_scope: None, at: 0, anchor: 0, page_size: Cell::new(None),
+            content, external_scope: None, grid: None, at: 0, anchor: 0, page_size: Cell::new(None),
             #[cfg(target_os = "android")]
             displayed: Cell::new(None),
         }
@@ -294,10 +298,26 @@ impl Reader {
         };
         let content = family.map(|kind| TextPreview::new(doc, kind)).ok_or("No supported text alternative.");
         Self {
-            content, external_scope: Some(scope), at: 0, anchor: 0, page_size: Cell::new(None),
+            content, external_scope: Some(scope), grid: None, at: 0, anchor: 0, page_size: Cell::new(None),
             #[cfg(target_os = "android")]
             displayed: Cell::new(None),
         }
+    }
+
+    /// Keep the picker on text preview by default. Only XLSX and packaged ODS
+    /// with retained source coordinates offer the alternate worksheet grid.
+    pub(crate) fn from_picked(doc: Document) -> Self {
+        let qualified = matches!(doc.format.as_str(), "XLSX" | "ODS")
+            && doc.sections.iter().all(|section| section.kind == "sheet" && section.source_ordinal().is_some());
+        let mut reader = Self::from_external(doc);
+        if qualified {
+            reader.grid = reader.content.as_ref().ok().and_then(Grid::new).map(RefCell::new);
+        }
+        reader
+    }
+
+    pub(crate) fn invalidate_grid_layout(&mut self) {
+        if let Some(grid) = &mut self.grid { grid.get_mut().invalidate_layout(); }
     }
 
     pub(crate) fn uses_text_slices(&self) -> bool { self.external_scope.is_some() }
@@ -352,6 +372,29 @@ impl Reader {
 
     /// Navigate only within the reader. The app shell owns Back to Home.
     pub fn activate(&mut self, action: ActionId) -> bool {
+        if let Some(grid) = &mut self.grid {
+            let grid = grid.get_mut();
+            if action == grid.mode_action() {
+                let Ok(preview) = &self.content else { return false; };
+                let block = preview.blocks.get(self.at);
+                let text_sheet = block.map_or(0, |block| block.section);
+                let text_cell = block.and_then(|block| match block.kind {
+                    Label::SheetCell { row, column } => Some((row, u32::from(column))),
+                    _ => None,
+                });
+                let text_at = grid.showing().then(||
+                    grid.text_block().unwrap_or(preview.sheet_starts[grid.sheet()]));
+                if !grid.toggle(text_sheet, text_cell) { return false; }
+                if let Some(target) = text_at {
+                    self.at = target;
+                    self.anchor = 0;
+                    #[cfg(target_os = "android")]
+                    self.displayed.set(None);
+                }
+                return true;
+            }
+            if grid.showing() { return grid.activate(action); }
+        }
         if matches!(action, PREVIOUS_SHEET | NEXT_SHEET) {
             let Some(target) = self.sheet_destination(action) else { return false; };
             self.at = target;
@@ -383,6 +426,44 @@ impl Reader {
     }
 
     pub fn with_node<R>(
+        &self,
+        width_px: i32,
+        height_px: i32,
+        configuration: Option<WindowConfiguration>,
+        back: ActionId,
+        palette: ReaderPalette<'_>,
+        submit: impl FnOnce(&Node<'_>) -> R,
+    ) -> R {
+        use native_ui::{IRect, dsl::Content, ui};
+        let (Some(grid), Ok(preview)) = (&self.grid, &self.content) else {
+            return self.with_text_node(width_px, height_px, configuration, back, palette, submit);
+        };
+        let (w, h) = (width_px.max(0), height_px.max(0));
+        let density = crate::density(configuration);
+        let font = crate::font_scale(configuration);
+        let top = ((48.0 * density * font.max(1.0)).round() as i32).clamp(0, h / 3);
+        let mut grid = grid.borrow_mut();
+        let label = if grid.showing() { "Text preview" } else { "Worksheet grid" };
+        let mode = grid.mode_action();
+        let present = |root: &Node<'_>| {
+            // Both shared layouts have a frame root. Nest their original
+            // children relative to the translated frame; never resubmit a tree
+            // containing coordinates calculated for another viewport.
+            let Content::Frame { children } = root.content else { return submit(root); };
+            let controls = [
+                ui!(button(IRect::new(0, 0, w, top), None, label, mode, true)),
+                ui!(frame(IRect::new(0, top, w, h), root.background, children)),
+            ];
+            submit(&ui!(frame(IRect::new(0, 0, w, h), root.background, &controls)))
+        };
+        if grid.showing() {
+            grid.with_node(w, h - top, density, font, preview, back, palette, present)
+        } else {
+            self.with_text_node(w, h - top, configuration, back, palette, present)
+        }
+    }
+
+    fn with_text_node<R>(
         &self,
         width_px: i32,
         height_px: i32,

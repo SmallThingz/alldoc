@@ -76,7 +76,12 @@ impl CellRange {
     }
 }
 
-struct Axis(Box<[f64]>);
+enum Axis {
+    Variable(Box<[f64]>),
+    // Exact integral logical units: no row- or column-sized allocation for
+    // the decoded-values view, even when the last authored cell is far away.
+    Uniform { count: u32, step: u32 },
+}
 
 impl Axis {
     fn read(value: &Value, count: u32, extent: f64) -> Option<Self> {
@@ -91,28 +96,48 @@ impl Axis {
             edges.push(edge);
             last = edge;
         }
-        (edges[0] == 0.0 && last == extent).then(|| Self(edges.into_boxed_slice()))
+        (edges[0] == 0.0 && last == extent).then(|| Self::Variable(edges.into_boxed_slice()))
     }
 
-    fn count(&self) -> u32 { (self.0.len() - 1) as u32 }
-    fn end(&self) -> f64 { self.0[self.count() as usize] }
-    fn edge(&self, index: u32) -> f64 { self.0[index as usize] }
+    fn count(&self) -> u32 {
+        match self {
+            Self::Variable(edges) => (edges.len() - 1) as u32,
+            Self::Uniform { count, .. } => *count,
+        }
+    }
+
+    fn end(&self) -> f64 { self.edge(self.count()) }
+
+    fn edge(&self, index: u32) -> f64 {
+        match self {
+            Self::Variable(edges) => edges[index as usize],
+            Self::Uniform { step, .. } => f64::from(index) * f64::from(*step),
+        }
+    }
 
     // Half-open intervals. On repeated boundaries, upper_bound skips the entire hidden run.
     fn at(&self, position: f64) -> Option<u32> {
         if !(0.0..self.end()).contains(&position) {
             return None;
         }
-        Some((self.0.partition_point(|&edge| edge <= position) - 1) as u32)
+        Some(match self {
+            Self::Variable(edges) => (edges.partition_point(|&edge| edge <= position) - 1) as u32,
+            Self::Uniform { step, .. } => (position / f64::from(*step)) as u32,
+        })
     }
 
     fn step(&self, first: u32, last: u32, direction: i8) -> u32 {
         if direction > 0 {
             self.at(self.edge(last + 1)).unwrap_or(last)
         } else if direction < 0 {
-            let boundary = self.edge(first);
-            self.0.partition_point(|&edge| edge < boundary)
-                .checked_sub(1).map_or(first, |i| i as u32)
+            match self {
+                Self::Uniform { .. } => first.saturating_sub(1),
+                Self::Variable(edges) => {
+                    let boundary = self.edge(first);
+                    edges.partition_point(|&edge| edge < boundary)
+                        .checked_sub(1).map_or(first, |i| i as u32)
+                }
+            }
         } else {
             first
         }
@@ -200,6 +225,17 @@ impl Geometry {
             show_headings: value["showHeadings"].as_bool().unwrap_or(true),
             show_gridlines: value["showGridlines"].as_bool().unwrap_or(true),
         })
+    }
+
+    /// Uniform geometry for the decoded-values grid. Not workbook metadata:
+    /// no claim about source sizing, hidden rows/columns, freeze or merges.
+    pub(crate) fn text_cells(sheet: SheetId, rows: u32, columns: u32) -> Self {
+        Self {
+            sheet, rows: Axis::Uniform { count: rows, step: 48 },
+            columns: Axis::Uniform { count: columns, step: 128 },
+            freeze_rows: 0, freeze_columns: 0, show_headings: false, show_gridlines: false,
+            merges: Box::default(), merge_order: Default::default(), merge_bounds: None, omitted: None,
+        }
     }
 
     fn valid(&self, range: CellRange) -> bool { range.valid(self.rows.count(), self.columns.count()) }
@@ -332,6 +368,22 @@ impl Worksheet {
             pose, layout: None, geometry: None, selection: None })
     }
 
+    /// Dense private IDs index the retained parser sections. Their authored
+    /// names/ordinals already belong to the text preview, not renderer tabs.
+    pub(crate) fn for_text_sections(document: u64, count: usize) -> Option<Self> {
+        if !(1..=MAX_PAGES).contains(&count) { return None; }
+        let mut present = [0; MAX_PAGES.div_ceil(64)];
+        for id in 0..count {
+            let (word, mask) = presence_bit(id as SheetId);
+            present[word] |= mask;
+        }
+        Some(Self {
+            tabs: Box::default(), present, token: SheetToken { document, sheet: 0, revision: 0 },
+            pose: Pose::HOME, layout: None, geometry: None, selection: None,
+        })
+    }
+
+    /// Renderer-supplied tab metadata, when supplied at construction.
     pub fn tabs(&self) -> &[SheetTab] { &self.tabs }
     pub fn token(&self) -> SheetToken { self.token }
     pub fn pose(&self) -> Pose { self.pose }
@@ -412,6 +464,29 @@ impl Worksheet {
         let size = [view.size[0] * (view.scale / next), view.size[1] * (view.scale / next)];
         let pose = clamp_pose(view.geometry, after, size);
         self.set_pose(pose)
+    }
+
+    /// Accessible activation carries the submitted cell address, not a
+    /// synthesized touch point chosen from a clipped/current viewport.
+    pub(crate) fn select_cell(&mut self, token: SheetToken, generation: u64, row: u32, column: u32) -> bool {
+        if !self.accepts_gesture(token, generation) || self.projection().is_none() { return false; }
+        let Some(geometry) = self.geometry.as_ref() else { return false; };
+        let one = CellRange::one(row, column);
+        if !geometry.valid(one) { return false; }
+        self.select(geometry.cell(row, column), false)
+    }
+
+    /// Select and reveal an authored coordinate without enumerating skipped
+    /// rows or columns. The current projection determines the smallest move.
+    pub(crate) fn reveal_cell(&mut self, token: SheetToken, generation: u64, row: u32, column: u32) {
+        if !self.accepts_gesture(token, generation) { return; }
+        let Some(view) = self.projection() else { return; };
+        let hit = CellRange::one(row, column);
+        if !view.geometry.valid(hit) { return; }
+        let hit = view.geometry.cell(row, column);
+        let pose = view.reveal(hit, 0, 0);
+        self.set_pose(pose);
+        self.select(hit, false);
     }
 
     pub fn select_at(&mut self, token: SheetToken, generation: u64, point: IPoint, extend: bool) -> bool {
@@ -526,6 +601,12 @@ impl<'a> Projection<'a> {
         clamp_pose(self.geometry, pose, self.size)
     }
 
+    /// Whether moving farther in each direction could reveal more geometry.
+    pub(crate) fn pan_availability(&self) -> [bool; 4] {
+        let max = self.clamp(Pose { x: MAX_EXTENT, y: MAX_EXTENT, ..self.pose });
+        [self.pose.y > 0.0, self.pose.y < max.y, self.pose.x > 0.0, self.pose.x < max.x]
+    }
+
     pub fn panes(&self) -> impl Iterator<Item = Pane> + use<> {
         let [fx, fy] = self.pinned;
         let [right, bottom] = self.size;
@@ -562,10 +643,18 @@ impl<'a> Projection<'a> {
         Some(self.geometry.cell(row, col))
     }
 
+    /// Clip an intersecting band's cell in each pane before declaring a node.
+    pub(crate) fn cell_pixels(&self, pane: Pane, row: Band, column: Band) -> Option<[f64; 4]> {
+        self.clip_pixels(pane, [column.start, row.start, column.end, row.end])
+    }
+
     /// Clip the logical selection separately in each pane. Coordinates are physical pixels.
     pub fn selection_pixels(&self, pane: Pane, range: CellRange) -> Option<[f64; 4]> {
         if !self.geometry.valid(range) { return None; }
-        let [x0, y0, x1, y1] = self.geometry.bounds(range);
+        self.clip_pixels(pane, self.geometry.bounds(range))
+    }
+
+    fn clip_pixels(&self, pane: Pane, [x0, y0, x1, y1]: [f64; 4]) -> Option<[f64; 4]> {
         let [x, y] = pane.source_offset;
         let [l, t, r, b] = pane.bounds;
         let [l, t, r, b] = [(x0 - x).max(l), (y0 - y).max(t), (x1 - x).min(r), (y1 - y).min(b)];
@@ -697,7 +786,7 @@ mod tests {
 
         let mut edges = vec![0.0; WIRE_MAX_ROWS as usize + 1];
         edges[WIRE_MAX_ROWS as usize] = 28.0;
-        let hidden = Axis(edges.into_boxed_slice());
+        let hidden = Axis::Variable(edges.into_boxed_slice());
         assert_eq!(hidden.visible(0.0, 1.0, 0.0).next().unwrap().index, WIRE_MAX_ROWS - 1);
     }
 

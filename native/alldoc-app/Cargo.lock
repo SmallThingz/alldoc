@@ -25,6 +25,7 @@ name = "alldoc-app"
 version = "0.1.0"
 dependencies = [
  "alldoc",
+ "crc32fast",
  "native-ui",
  "nucleo-matcher",
  "quick-xml",

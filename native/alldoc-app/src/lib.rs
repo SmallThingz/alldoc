@@ -97,8 +97,9 @@ impl Shell {
     fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce() -> Option<Route>) -> AppChanges {
         match event {
             AppEvent::Opened(size) | AppEvent::Resized(size) => {
-                #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
                 if (size.width, size.height) != (self.metrics.width, self.metrics.height) {
+                    if let Route::Reader(reader) = &mut self.route { reader.invalidate_grid_layout(); }
+                    #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
                     self.pdf_viewport(size);
                 }
                 self.metrics = size;
@@ -118,6 +119,7 @@ impl Shell {
                 }
                 #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
                 if resized { self.pdf_viewport(self.metrics); }
+                if let Route::Reader(reader) = &mut self.route { reader.invalidate_grid_layout(); }
                 if matches!(self.route, Route::Home(_)) { self.show_home(); }
             }
             AppEvent::Action(action) => match &mut self.route {

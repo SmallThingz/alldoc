@@ -151,7 +151,7 @@ fn message(error: HostError) -> &'static str {
 }
 
 fn semantic(input: impl std::io::Read, cancel: &mut dyn FnMut() -> bool) -> Result<Reader, &'static str> {
-    document::read_external(input, cancel).map(Reader::from_external)
+    document::read_external(input, cancel).map(Reader::from_picked)
         .map_err(|error| match error {
             OpenError::Parse(error) => error.message,
             OpenError::Io(_) => "Could not read the selected document.",

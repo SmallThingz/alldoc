@@ -3306,7 +3306,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
             if (state !== value || disposed || !value.active || !value.accessiblePageText || !isAttachedToWindow ||
                 parent !== this@NativeReaderPages || getChildAdapterPosition(this) != index) return null
             val geometry = geometry() ?: return null
-            val regions = accessibleRegions()
+            val regions = accessibleRegions(geometry)
             if (regions.isEmpty()) return null
             return AccessiblePageExcerptKey(value.identity, value.pageTextGeneration, index,
                 value.slideGeometryRevisions[index] ?: 0L, geometry.copy(source = RectF(geometry.source)),
@@ -3965,8 +3965,7 @@ internal class NativeReaderPages(context: Context, private val callbacks: Native
                 min(width.toFloat(), this@NativeReaderPages.width - left.toFloat()),
                 min(height.toFloat(), bottom - top.toFloat()))
 
-        fun accessibleRegions(): List<RectF> {
-            val geometry = geometry() ?: return emptyList()
+        fun accessibleRegions(geometry: NativePageGeometry): List<RectF> {
             val source = RectF(geometry.source.left, geometry.source.top / geometry.fullHeight,
                 geometry.source.right, geometry.source.bottom / geometry.fullHeight)
             val lower = presentationLowerExposure()?.regions().orEmpty().mapNotNull { visible ->

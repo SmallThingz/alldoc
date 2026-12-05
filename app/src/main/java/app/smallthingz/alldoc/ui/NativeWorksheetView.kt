@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -157,7 +158,11 @@ internal class NativeWorksheetView(
     private var accessibilityState: AccessibilityState? = null
     private var accessibilityPending = false
     private var retiringAccessibilityOwner = false
-    private val labels = android.util.LruCache<String, Float>(256)
+    private val columnLabelIndices = IntArray(COLUMN_LABEL_CACHE_SIZE)
+    private val columnLabelWidths = FloatArray(COLUMN_LABEL_CACHE_SIZE)
+    private val columnLabels = arrayOfNulls<String>(COLUMN_LABEL_CACHE_SIZE)
+    private var measuredRowCount = Int.MIN_VALUE
+    private var rowCountLabelWidth = 0f
     // Row text depends only on its number. Keep a bounded cache across pan, zoom and rebinds.
     private val rowLabelNumbers = IntArray(256)
     private val rowLabels = Array(rowLabelNumbers.size) { "" }
@@ -387,7 +392,7 @@ internal class NativeWorksheetView(
             if (typographyChanged) {
                 textPaint.textSize = style.labelSize
                 textPaint.typeface = Typeface.create(Typeface.DEFAULT, style.labelWeight.coerceIn(1, 1000), false)
-                labels.evictAll()
+                clearHeaderMeasurements()
             }
             textPaint.color = style.label
             if (geometryChanged || typographyChanged) {
@@ -455,7 +460,19 @@ internal class NativeWorksheetView(
         return poseCache
     }
 
-    private fun textWidth(value: String): Float = labels[value] ?: textPaint.measureText(value).also { labels.put(value, it) }
+    private fun clearHeaderMeasurements() {
+        // A null label invalidates the whole slot and releases its string.
+        columnLabels.fill(null)
+        measuredRowCount = Int.MIN_VALUE
+    }
+
+    private fun measureRowCountLabel(rowCount: Int): Float {
+        if (measuredRowCount != rowCount) {
+            rowCountLabelWidth = textPaint.measureText(rowCount.toString())
+            measuredRowCount = rowCount
+        }
+        return rowCountLabelWidth
+    }
 
     private fun rowLabel(row: Int): String {
         val number = row + 1
@@ -472,7 +489,7 @@ internal class NativeWorksheetView(
         labelHeight = metrics.descent - metrics.ascent
         baselineOffset = -(metrics.ascent + metrics.descent) / 2f
         val headings = geometry?.sheet?.showHeadings != false
-        headerWidth = if (!headings) 0f else max(44f * density, textWidth((geometry?.sheet?.rowCount ?: 999).toString()) + 16f * density)
+        headerWidth = if (!headings) 0f else max(44f * density, measureRowCountLabel(geometry?.sheet?.rowCount ?: 999) + 16f * density)
         headingHeight = if (!headings) 0f else max(28f * density, labelHeight + 8f * density)
         actions?.layout?.invoke(headerWidth, headerHeight)
         val next = bodySize
@@ -482,6 +499,15 @@ internal class NativeWorksheetView(
             notifiedDensity = density
             callback(next, density)
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (released) return
+        clearHeaderMeasurements()
+        updateMetrics()
+        requestRaster()
+        invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -851,7 +877,7 @@ internal class NativeWorksheetView(
         plannedPose = null
         poseCacheRequest = null
         poseCacheGeometry = null
-        labels.evictAll()
+        clearHeaderMeasurements()
     }
 
     override fun onAttachedToWindow() {
@@ -1685,8 +1711,15 @@ internal class NativeWorksheetView(
                             if (x >= clipRight) break
                             val right = headerWidth + ((end - pane.x) * pixelScale).toFloat()
                             if (right - x >= 12f * density) {
-                                val label = worksheetColumn(column)
-                                if (right - x >= textWidth(label) + 6f * density)
+                                val slot = column and (COLUMN_LABEL_CACHE_SIZE - 1)
+                                var label = columnLabels[slot]
+                                if (label == null || columnLabelIndices[slot] != column) {
+                                    label = worksheetColumn(column)
+                                    columnLabelWidths[slot] = textPaint.measureText(label)
+                                    columnLabels[slot] = label
+                                    columnLabelIndices[slot] = column
+                                }
+                                if (right - x >= columnLabelWidths[slot] + 6f * density)
                                     canvas.drawText(label, (x + right) / 2f, headingTop + headingHeight / 2f + baselineOffset, textPaint)
                             }
                             canvas.drawLine(right, headingTop, right, bodyTop, paint)
@@ -1845,6 +1878,7 @@ internal class NativeWorksheetView(
     }
 
     private companion object {
+        const val COLUMN_LABEL_CACHE_SIZE = 256 // Power of two for index masking.
         val selectionNavigationActions = Action.entries.filter { it.direction != null }
         val selectionNavigationByDirection = selectionNavigationActions.groupBy { requireNotNull(it.direction) }
         fun freshActionId() = 0x02000000 or generateViewId()

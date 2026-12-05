@@ -19,6 +19,8 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.text.TextUtils
+import android.text.method.SingleLineTransformationMethod
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -230,7 +232,11 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
         RippleDrawable(style.rippleColors(), null, style.shape(android.graphics.Color.WHITE))
     }
     private val title = NativeText(context, initialPalette, NativeTextStyle(16f, 24f, 500)).apply {
-        isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; gravity = Gravity.CENTER_VERTICAL
+        isSingleLine = true
+        // Keep the single-line layout and let NativeText draw the projected plain title ink.
+        if (transformationMethod === SingleLineTransformationMethod.getInstance()) transformationMethod = null
+        ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        gravity = Gravity.CENTER_VERTICAL
         background = titleRipple
     }
     private val headerSurface = NativeSurface(context,
@@ -309,6 +315,11 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
                 info.className = Button::class.java.name
+                val raw = state?.title
+                if (raw != null && title.transformationMethod == null &&
+                    !TextUtils.equals(raw, title.text) && ('\n' in raw || '\r' in raw)) {
+                    info.text = raw
+                }
             }
         })
         dock.addView(tabScroll)
@@ -445,7 +456,9 @@ internal class NativeDocumentChrome(context: Context, private val callbacks: Nat
         val workStatusChanged = previous?.working != value.working
         timeFullscreenStage("AllDoc.chrome.actions") {
             if (previous?.title != value.title) {
-                title.text = value.title
+                title.text = if (title.transformationMethod == null) {
+                    SingleLineTransformationMethod.getInstance().getTransformation(value.title, title).toString()
+                } else value.title
                 title.contentDescription = "${value.title}, File info"
             }
             title.isEnabled = usable

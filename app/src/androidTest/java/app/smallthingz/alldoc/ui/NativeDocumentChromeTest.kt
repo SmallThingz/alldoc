@@ -47,6 +47,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import androidx.activity.ComponentDialog
 import smallthingz.ui.components.NativeActionSheet
+import smallthingz.ui.components.NativeGrainPreset
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.scroll.NativeVerticalViewport
 import smallthingz.ui.components.NativeLabeledTextField
@@ -1385,6 +1386,101 @@ class NativeDocumentChromeTest {
                     assertEquals("", work.text.toString())
                     assertEquals(View.GONE, (work.parent as View).visibility)
                     assertArrayEquals("Real text changes write once to the retained labels", intArrayOf(1, 1), textWrites)
+                } finally { chrome.dispose() }
+            }
+        }
+    }
+
+    @Test fun filenameGrainChangesOnlyNativeInkAndPreservesTheRawTitleAction() {
+        awaitReaderArtworkTexture()
+        launchReaderTestActivity().use { scenario ->
+            scenario.onActivity { activity ->
+                val clicks = mutableListOf<Long>()
+                val chrome = NativeDocumentChrome(activity, callbacks({ true }, {}).copy(info = { clicks.add(it) }))
+                val root = FrameLayout(activity).apply {
+                    isFocusableInTouchMode = true
+                    layoutDirection = View.LAYOUT_DIRECTION_RTL
+                    addView(chrome)
+                }
+                val filename = "example-flow.mmd"
+                val initial = state().copy(title = filename)
+                fun bind(foreground: Float, paper: Boolean = false, raw: String = filename) {
+                    val preset = NativeGrainPreset(backgroundGrain = if (paper) .5f else 0f, foregroundGrain = foreground)
+                    val colors = palette.copy(paper = paper, colorScheme = palette.colorScheme.copy(surfacePreset = preset))
+                    chrome.bind(initial.copy(title = raw, palette = colors))
+                }
+                fun layoutRoot() {
+                    val width = activity.readerDp(400)
+                    val height = activity.readerDp(580)
+                    root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    root.layout(0, 0, width, height)
+                }
+                try {
+                    bind(0f)
+                    activity.setContentView(root)
+                    assertTrue(root.requestFocus())
+                    layoutRoot()
+                    val title = requireNotNull(find(chrome, "File info")) as NativeText
+                    val ripple = title.background
+                    val layout = requireNotNull(title.layout)
+                    val bounds = Rect(title.left, title.top, title.right, title.bottom)
+                    val ink = title.currentTextColor
+                    assertTrue(title.isShown && title.isFocusable && title.isClickable)
+                    assertNull(title.transformationMethod)
+                    assertEquals(filename, title.createAccessibilityNodeInfo().text.toString())
+                    assertEquals(1, layout.lineCount)
+                    assertEquals(0, layout.getEllipsisCount(0))
+                    fun pixels(): IntArray {
+                        val bitmap = Bitmap.createBitmap(title.width, title.height, Bitmap.Config.ARGB_8888)
+                        try {
+                            title.draw(Canvas(bitmap))
+                            return IntArray(bitmap.width * bitmap.height).also {
+                                bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                            }
+                        } finally { bitmap.recycle() }
+                    }
+                    val flat = pixels()
+                    bind(.5f)
+                    assertSame(title, find(chrome, "File info"))
+                    assertSame(layout, title.layout)
+                    assertSame(ripple, title.background)
+                    assertEquals(bounds, Rect(title.left, title.top, title.right, title.bottom))
+                    assertEquals(ink, title.currentTextColor)
+                    val grained = pixels()
+                    val core = flat.indices.filter {
+                        flat[it] == ink && Color.alpha(flat[it]) == 255 && Color.alpha(grained[it]) == 255
+                    }
+                    val rgbMask = 0x00ffffff
+                    val texturedRgb = core.map { grained[it] and rgbMask }
+                    assertTrue("Matched opaque glyph pixels must respond spatially", texturedRgb.toSet().size >= 2)
+                    assertTrue("Grain must change the RGB of more than eight opaque glyph pixels",
+                        texturedRgb.count { it != (ink and rgbMask) } > 8)
+                    for (i in flat.indices) {
+                        val alpha = Color.alpha(flat[i])
+                        if (alpha == 0) assertEquals(0, grained[i])
+                        else assertTrue(kotlin.math.abs(alpha - Color.alpha(grained[i])) <= 1)
+                    }
+                    bind(.5f, paper = true)
+                    assertArrayEquals(grained, pixels())
+                    bind(0f)
+                    assertArrayEquals(flat, pixels())
+
+                    val suffix = "مستند طويل ".repeat(80) + ".pdf"
+                    val raw = "عنوان\r\n" + suffix
+                    bind(0f, raw = raw)
+                    layoutRoot()
+                    assertSame(title, find(chrome, "$raw, File info"))
+                    assertEquals("عنوان\uFEFF " + suffix, title.text.toString())
+                    assertEquals(android.text.TextUtils.TruncateAt.MIDDLE, title.ellipsize)
+                    assertEquals(1, title.layout.lineCount)
+                    assertTrue(title.layout.getEllipsisCount(0) > 0)
+                    val node = title.createAccessibilityNodeInfo()
+                    assertEquals(android.widget.Button::class.java.name, node.className.toString())
+                    assertEquals(raw, node.text.toString())
+                    assertEquals("$raw, File info", node.contentDescription.toString())
+                    assertTrue(title.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                    assertEquals(listOf(initial.identity), clicks)
                 } finally { chrome.dispose() }
             }
         }

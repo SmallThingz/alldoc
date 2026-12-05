@@ -163,6 +163,27 @@ fn resolve<'a>(rels: &'a BTreeMap<String, String>, id: &str) -> Result<&'a str> 
     Ok(p)
 }
 
+const WORDPROCESSINGML: [&str; 2] = [
+    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    "http://purl.oclc.org/ooxml/wordprocessingml/main",
+];
+
+// Token names are the suffix after the last colon. For new run characters,
+// require an actual QName (XML 1.0 Name productions [4,4a], without ':').
+fn word_character_qname(raw: &str, local: &str) -> bool {
+    fn initial(c: char) -> bool {
+        matches!(c, 'A'..='Z' | 'a'..='z' | '_' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}'
+            | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}'
+            | '\u{200c}'..='\u{200d}' | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}'
+            | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}'
+            | '\u{10000}'..='\u{effff}')
+    }
+    let Some((prefix, name)) = raw.split_once(':') else { return raw == local };
+    let mut chars = prefix.chars();
+    name == local && chars.next().is_some_and(initial) && chars.all(|c| initial(c)
+        || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}'))
+}
+
 pub fn word(package: &mut Package, cx: &mut Context) -> Result<Document> {
     let bytes = package.read("word/document.xml", cx)?;
     word_xml(&bytes, cx)
@@ -198,10 +219,33 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
     let (mut capture, mut in_p, mut root) = (false, false, false);
     let mut level = 0;
     let (mut paragraph_depth, mut textbox_depth) = (0, 0);
-    let mut alternatives = Vec::new();
+    struct Alternative {
+        depth: usize,
+        chosen: bool,
+        word_transparent: bool,
+        selected_depth: Option<usize>,
+    }
+    // Existing first-branch selection remains unchanged. Only genuine, direct
+    // selected MC wrapper pairs can be transparent to the new run controls.
+    fn run_parent(depth: usize, run_depth: usize, alternatives: &[Alternative]) -> bool {
+        let mut parent = depth - 1;
+        for alt in alternatives.iter().rev() {
+            if parent == run_depth || alt.selected_depth != Some(parent) { break; }
+            parent = alt.depth - 1;
+        }
+        parent == run_depth
+    }
+    let mut alternatives: Vec<Alternative> = Vec::new();
     let mut skipped = 0;
     // Only direct run formatting is handled here; inherited styles remain outside this extractor.
-    let mut runs: Vec<(usize, bool)> = Vec::new();
+    struct Run {
+        depth: usize,
+        hidden: bool,
+        word_characters: bool,
+    }
+    let mut runs: Vec<Run> = Vec::new();
+    let mut word_paragraphs = Vec::new();
+    let mut word_root = None;
     let mut run_properties = None;
     loop {
         match xml.next(cx)? {
@@ -211,8 +255,7 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                     continue;
                 }
                 let word_ns = if matches!(n.as_str(), "r" | "rPr" | "vanish" | "del" | "moveFrom") {
-                    ["http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-                        "http://purl.oclc.org/ooxml/wordprocessingml/main"].into_iter().find(|ns| xml.element_in(ns))
+                    WORDPROCESSINGML.into_iter().find(|ns| xml.element_in(ns))
                 } else { None };
                 if let Some(namespace) = word_ns {
                     // Current semantic text excludes whole deleted and moved-from subtrees.
@@ -220,27 +263,44 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                         skipped = 1;
                         continue;
                     }
-                    if n == "r" { runs.push((xml.depth(), false)); }
-                    if n == "rPr" && runs.last().is_some_and(|(depth, _)| *depth + 1 == xml.depth()) {
+                    if n == "r" {
+                        runs.push(Run {
+                            depth: xml.depth(),
+                            hidden: false,
+                            word_characters: word_root == Some(namespace)
+                                && word_character_qname(xml.start_qname(), "r"),
+                        });
+                    }
+                    if n == "rPr" && runs.last().is_some_and(|run| run.depth + 1 == xml.depth()) {
                         run_properties = Some(xml.depth());
                     }
                     if n == "vanish" && run_properties == Some(xml.depth() - 1) {
-                        if let Some((_, hidden)) = runs.last_mut() {
-                            *hidden = matches!(xml.attr_in(&a, namespace, "val").unwrap_or("true"),
+                        if let Some(run) = runs.last_mut() {
+                            run.hidden = matches!(xml.attr_in(&a, namespace, "val").unwrap_or("true"),
                                 "true" | "1" | "on");
                         }
                     }
                 }
                 if n == "AlternateContent" {
-                    alternatives.push(false);
+                    alternatives.push(Alternative {
+                        depth: xml.depth(),
+                        chosen: false,
+                        word_transparent: xml.element_in(MC)
+                            && word_character_qname(xml.start_qname(), &n),
+                        selected_depth: None,
+                    });
                 }
                 if matches!(n.as_str(), "Choice" | "Fallback") {
-                    if let Some(chosen) = alternatives.last_mut() {
-                        if *chosen {
+                    if let Some(alt) = alternatives.last_mut() {
+                        if alt.chosen {
                             skipped = 1;
                             continue;
                         }
-                        *chosen = true;
+                        alt.chosen = true;
+                        if alt.word_transparent && alt.depth + 1 == xml.depth()
+                            && xml.element_in(MC) && word_character_qname(xml.start_qname(), &n) {
+                            alt.selected_depth = Some(xml.depth());
+                        }
                     }
                 }
                 if !root {
@@ -248,6 +308,8 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                         return Err(bad("Invalid Word document root"));
                     }
                     root = true;
+                    word_root = WORDPROCESSINGML.into_iter().find(|ns| xml.element_in(ns)
+                        && word_character_qname(xml.start_qname(), "document"));
                 }
                 match n.as_str() {
                     "tbl" => {
@@ -293,6 +355,13 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                         }
                         in_p = true;
                         paragraph_depth += 1;
+                        if let Some(namespace) = word_root {
+                            // Preserve the existing permissive text path. Only
+                            // the new character controls need this proof.
+                            let qualified = xml.element_in(namespace)
+                                && word_character_qname(xml.start_qname(), "p");
+                            word_paragraphs.push((xml.depth(), qualified));
+                        }
                     }
                     "pStyle" if in_p && paragraph_depth == 1 => {
                         if let Some(v) = attr(&a, "val") {
@@ -302,9 +371,21 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                             }
                         }
                     }
-                    "t" if in_p => capture = !runs.iter().any(|(_, hidden)| *hidden),
-                    "tab" if in_p && !runs.iter().any(|(_, hidden)| *hidden) => append(&mut p, "\t", &mut doc.truncated),
-                    "br" | "cr" if in_p && !runs.iter().any(|(_, hidden)| *hidden) => append(&mut p, "\n", &mut doc.truncated),
+                    "t" if in_p => capture = !runs.iter().any(|run| run.hidden),
+                    "tab" if in_p && !runs.iter().any(|run| run.hidden) => append(&mut p, "\t", &mut doc.truncated),
+                    "br" | "cr" if in_p && !runs.iter().any(|run| run.hidden) => append(&mut p, "\n", &mut doc.truncated),
+                    "noBreakHyphen" | "softHyphen" if in_p && !capture
+                        && word_paragraphs.last().is_some_and(|&(_, qualified)| qualified)
+                        && runs.last().is_some_and(|run| run.word_characters
+                            && run_parent(xml.depth(), run.depth, &alternatives))
+                        && word_root.is_some_and(|ns| xml.element_in(ns))
+                        && word_character_qname(xml.start_qname(), &n)
+                        && !runs.iter().any(|run| run.hidden) =>
+                    {
+                        // Unicode text equivalents of the two Word layout controls.
+                        let text = if n == "noBreakHyphen" { "\u{2011}" } else { "\u{ad}" };
+                        append(&mut p, text, &mut doc.truncated);
+                    }
                     _ => {}
                 }
             }
@@ -313,8 +394,14 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
             Token::Text(t) if capture => append(&mut p, &t, &mut doc.truncated),
             Token::End(n) => {
                 if run_properties == Some(xml.depth() + 1) { run_properties = None; }
-                if runs.last().is_some_and(|(depth, _)| *depth == xml.depth() + 1) {
+                if runs.last().is_some_and(|run| run.depth == xml.depth() + 1) {
                     runs.pop();
+                }
+                if word_paragraphs.last().is_some_and(|&(depth, _)| depth == xml.depth() + 1) {
+                    word_paragraphs.pop();
+                }
+                if let Some(alt) = alternatives.last_mut() {
+                    if alt.selected_depth == Some(xml.depth() + 1) { alt.selected_depth = None; }
                 }
                 match n.as_str() {
                 "AlternateContent" => {
@@ -1394,6 +1481,92 @@ pub(super) mod tests {
             "CANCELLED"
         );
     }
+    fn run_hyphen_docx(main: &str, relationships_ns: &str) -> Vec<u8> {
+        let rels = format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="{relationships_ns}/officeDocument" Target="word/document.xml"/>
+            </Relationships>"#);
+        stored_test_package(&[
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                <Override PartName="/word/document.xml"
+                    ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+                </Types>"#),
+            ("_rels/.rels", &rels),
+            ("word/document.xml", main),
+        ])
+    }
+
+    #[test]
+    fn packed_docx_run_hyphens_preserve_unicode_and_visibility() {
+        for (namespace, other, relationships) in [
+            (WORDPROCESSINGML[0], WORDPROCESSINGML[1], "http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
+            (WORDPROCESSINGML[1], WORDPROCESSINGML[0], "http://purl.oclc.org/ooxml/officeDocument/relationships"),
+        ] {
+            let main = format!(r#"<w:document xmlns:w="{namespace}" xmlns:a="{namespace}" xmlns:β="{namespace}" xmlns:mc="{MC}">
+              <w:body>
+                <w:p><w:r><w:t>café</w:t><a:noBreakHyphen/><w:t>au</w:t><β:softHyphen/><w:t>lait 🌿</w:t>
+                  <w:tab/><w:t>tab</w:t><w:br/><w:t>break</w:t><w:cr/><w:t>end</w:t></w:r></w:p>
+                <w:p><w:r><w:t>A</w:t></w:r>
+                  <w:del w:id="1" w:author="Author"><w:r><w:delText>Deleted</w:delText><w:noBreakHyphen/></w:r></w:del>
+                  <w:moveFrom w:id="2" w:author="Author"><w:r><w:t>Moved away</w:t><w:softHyphen/></w:r></w:moveFrom>
+                  <w:r><w:rPr><a:vanish/></w:rPr><w:t>Hidden</w:t><w:noBreakHyphen/><w:softHyphen/></w:r>
+                  <w:r><w:rPr><w:vanish w:val="false"/></w:rPr><w:t>B</w:t><w:softHyphen/><w:t>C</w:t></w:r>
+                  <w:ins w:id="3" w:author="Author"><w:r><w:noBreakHyphen/><w:t>Insert</w:t></w:r></w:ins>
+                  <w:moveTo w:id="4" w:author="Author"><w:r><w:softHyphen/><w:t>Here</w:t></w:r></w:moveTo>
+                </w:p>
+                <w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1800"/></w:tblGrid>
+                  <w:tr><w:tc><w:p><w:r><w:t>Part</w:t><noBreakHyphen xmlns="{namespace}"></noBreakHyphen>
+                    <w:t>number</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl>
+                <w:p><w:r><w:t xml:space="preserve"> Plain-words U&#x2011;V X&#xAD;Y  </w:t></w:r></w:p>
+                <w:p><w:r><w:t>One</w:t><mc:AlternateContent><mc:Choice Requires="w"><w:noBreakHyphen/>
+                  <mc:AlternateContent><mc:Choice Requires="w"><w:t>Two</w:t><w:softHyphen/></mc:Choice>
+                    <mc:Fallback><w:t>Skipped inner</w:t><w:noBreakHyphen/></mc:Fallback></mc:AlternateContent>
+                  </mc:Choice><mc:Fallback><w:t>Skipped outer</w:t><w:softHyphen/></mc:Fallback>
+                </mc:AlternateContent><w:t>Three</w:t></w:r></w:p>
+              </w:body></w:document>"#);
+            let input = run_hyphen_docx(&main, relationships);
+            for decoded in [
+                crate::preview_for_picker(&input, &mut || false),
+                crate::preview(&input, "words.docx", &mut || false),
+                crate::preview_omitting_hidden_ooxml(&input, &mut || false),
+            ] {
+                let doc = decoded.unwrap();
+                assert_eq!(doc.format, "DOCX");
+                assert!(!doc.truncated);
+                let [section] = doc.sections.as_slice() else { panic!("expected one document section"); };
+                assert!(section.blocks.iter().map(|b| (b.kind, b.row, b.column, b.text.as_str())).eq([
+                    ("paragraph", -1, -1, "café\u{2011}au\u{ad}lait 🌿\ttab\nbreak\nend"),
+                    ("paragraph", -1, -1, "AB\u{ad}C\u{2011}Insert\u{ad}Here"),
+                    ("cell", 0, 0, "Part\u{2011}number"),
+                    ("paragraph", -1, -1, " Plain-words U\u{2011}V X\u{ad}Y  "),
+                    ("paragraph", -1, -1, "One\u{2011}Two\u{ad}Three"),
+                ]));
+            }
+
+            // Malformed run placement and lookalike elements must not add
+            // punctuation to the established permissive ordinary text path.
+            let guards = format!(r#"<w:document xmlns:w="{namespace}" xmlns:q="{other}" xmlns:f="urn:foreign">
+              <w:body>
+                <w:p><w:noBreakHyphen/><f:r><w:softHyphen/></f:r><q:r><w:softHyphen/></q:r>
+                  <w:r><w:rPr><w:noBreakHyphen/></w:rPr><f:noBreakHyphen/><q:softHyphen/>
+                    <w:noBreakHyphen xmlns:w="urn:foreign"/><f:wrap><w:softHyphen/></f:wrap>
+                    <f:AlternateContent><f:Choice><w:softHyphen/></f:Choice></f:AlternateContent>
+                    <w:t>Ordinary.</w:t></w:r></w:p>
+                <f:p><w:r><w:noBreakHyphen/><w:t>Foreign paragraph.</w:t></w:r></f:p>
+                <w:p><w:r><w:rPr><w:vanish/></w:rPr><w:pict><f:box><w:txbxContent>
+                  <w:p><w:r><w:softHyphen/><w:noBreakHyphen/><w:t>Hidden descendant</w:t></w:r></w:p>
+                  </w:txbxContent></f:box></w:pict></w:r><w:r><w:t>Visible.</w:t></w:r></w:p>
+              </w:body></w:document>"#);
+            let input = run_hyphen_docx(&guards, relationships);
+            let doc = crate::preview_for_picker(&input, &mut || false).unwrap();
+            assert!(doc.sections[0].blocks.iter().map(|b| b.text.as_str())
+                .eq(["Ordinary.", "Foreign paragraph.", "\nVisible."]));
+        }
+        assert!(!word_character_qname("x:other:softHyphen", "softHyphen"));
+        assert!(!word_character_qname("9x:noBreakHyphen", "noBreakHyphen"));
+    }
+
     fn direct_visibility_word(body: &str) -> Document {
         let source = format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
             xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:other="urn:other">

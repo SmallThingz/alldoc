@@ -89,10 +89,12 @@ impl TextPreview {
         // File order is meaningful. Never sort sheet names/cell addresses or
         // infer visual order from slide text. Do not expand a sparse grid.
         for (ordinal, section) in doc.sections.into_iter().enumerate() {
+            // Display the source position, but index the retained sections densely.
+            let number = section.source_ordinal().unwrap_or(ordinal + 1);
             let index = preview.sections.len();
             preview.sections.push(match (family, section.kind) {
-                (Sheet, "sheet") => section_label("Sheet", ordinal + 1, section.title),
-                (Slides, "slide") => section_label("Slide", ordinal + 1, section.title),
+                (Sheet, "sheet") => section_label("Sheet", number, section.title),
+                (Slides, "slide") => section_label("Slide", number, section.title),
                 (Prose, _) => section.title,
                 _ => { preview.partial = true; continue; }
             });
@@ -203,9 +205,11 @@ impl Reader {
     /// The worker has already admitted and decoded the selected stream.
     pub(crate) fn from_external(doc: Document) -> Self {
         let family = document::external_text_kind(&doc);
-        // These semantic sections are not a visibility-filtered workbook/deck.
+        // Describe picker policy, not row/cell visibility or original layout.
         // The notice belongs to the opened reader, not Home, Recents or a picker.
         let scope = match family {
+            Some(ExternalTextKind::Sheet) if doc.format == "XLSX" => "XLSX · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.".to_owned(),
+            Some(ExternalTextKind::Slides) if doc.format == "PPTX" => "PPTX · Picker omits slides marked hidden\nText alternative; not original slide layout.".to_owned(),
             Some(ExternalTextKind::Sheet) => format!("{} · May include hidden sheets\nCell text alternative; no grid or recalculation.", doc.format),
             Some(ExternalTextKind::Slides) => format!("{} · May include hidden slides\nText alternative; not original slide layout.", doc.format),
             _ => format!("Selected document ({})\nText preview; not original layout.", doc.format),
@@ -532,7 +536,7 @@ mod sheet_slide_scene_tests {
     const HOME: ActionId = ActionId(9);
     const XLSX: &[u8] = include_bytes!("../../../app/src/androidTest/assets/office/sample.xlsx");
     const PPTX: &[u8] = include_bytes!("../../../app/src/androidTest/assets/office/sample.pptx");
-    const PPTX_SCOPE: &str = "PPTX · May include hidden slides\nText alternative; not original slide layout.";
+    const PPTX_SCOPE: &str = "PPTX · Picker omits slides marked hidden\nText alternative; not original slide layout.";
 
     fn parsed_flat_odf(bytes: &[u8]) -> Reader {
         Reader::from_external(document::load(bytes, "", &mut || false).unwrap())
@@ -585,7 +589,7 @@ mod sheet_slide_scene_tests {
     #[test]
     fn costs_sheet_shows_stored_values_at_their_authored_addresses() {
         let s = "Sheet 1: Costs";
-        round_trip(selected_package(XLSX), "XLSX · May include hidden sheets\nCell text alternative; no grid or recalculation.", &[
+        round_trip(selected_package(XLSX), "XLSX · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.", &[
             (s, "Cell A1", "Item"), (s, "Cell B1", "Amount"),
             (s, "Cell A2", "Reader"), (s, "Cell B2", "42"),
             (s, "Cell A3", "Renderer"), (s, "Cell B3", "7"),
@@ -598,6 +602,18 @@ mod sheet_slide_scene_tests {
         round_trip(selected_package(PPTX), PPTX_SCOPE, &[
             ("Slide 1", "Paragraph", "AllDoc slides"), ("Slide 1", "Paragraph", subtitle),
             ("Slide 2", "Paragraph", "Second slide"), ("Slide 2", "Paragraph", subtitle),
+        ]);
+    }
+
+    #[test]
+    fn retained_slide_uses_source_number_not_dense_item_index() {
+        let mut doc = document::read_external(PPTX, &mut || false).unwrap();
+        // Parser controls exercise show=0/false. Isolate the resulting gap
+        // here, retaining the real picker ordinal and authored second slide.
+        doc.sections.remove(0);
+        round_trip(Reader::from_external(doc), PPTX_SCOPE, &[
+            ("Slide 2", "Paragraph", "Second slide"),
+            ("Slide 2", "Paragraph", "Editable content, static reading preview"),
         ]);
     }
 

@@ -56,34 +56,77 @@ pub(crate) fn path(base: &str, target: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 fn rels(package: &mut Package, base: &str, cx: &mut Context) -> Result<BTreeMap<String, String>> {
+    rels_with_type(package, base, None, cx)
+}
+
+const SLIDE_REL: [&str; 2] = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/slide",
+];
+const WORKSHEET_REL: [&str; 2] = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet",
+];
+const OPC_RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+fn rels_with_type(
+    package: &mut Package,
+    base: &str,
+    expected: Option<[&str; 2]>,
+    cx: &mut Context,
+) -> Result<BTreeMap<String, String>> {
     let (directory, file) = base
         .rsplit_once('/')
         .ok_or_else(|| bad("Invalid package base"))?;
     let bytes = package.read(&format!("{directory}/_rels/{file}.rels"), cx)?;
-    let text = xml::source(&bytes)?;
-    let mut xml = Xml::new(&text);
+    relationship_xml(&bytes, base, expected, cx)
+}
+
+fn relationship_xml(
+    bytes: &[u8],
+    base: &str,
+    expected: Option<[&str; 2]>,
+    cx: &mut Context,
+) -> Result<BTreeMap<String, String>> {
+    let text = xml::source(bytes)?;
+    let picker = expected.is_some();
+    let mut xml = if picker { Xml::namespaced(&text) } else { Xml::new(&text) };
     let mut result = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut count = 0;
     let mut root = false;
     loop {
         match xml.next(cx)? {
             Token::Start(n, a) => {
                 if !root {
-                    if n != "Relationships" {
+                    if n != "Relationships" || (picker && !xml.element_in(OPC_RELATIONSHIPS)) {
                         return Err(bad("Invalid relationship XML root"));
                     }
                     root = true;
                 }
                 if n == "Relationship" {
-                    if result.len() == 4096 {
+                    if picker && (xml.depth() != 2 || !xml.element_in(OPC_RELATIONSHIPS)) {
+                        continue;
+                    }
+                    if count == 4096 {
                         return Err(limit("Too many document relationships"));
                     }
-                    let id = attr(&a, "Id").ok_or_else(|| bad("Missing relationship ID"))?;
-                    let target =
-                        attr(&a, "Target").ok_or_else(|| bad("Missing relationship target"))?;
+                    count += 1;
+                    let get = |key| if picker { unqualified_attr(&a, key) } else { attr(&a, key) };
+                    let id = get("Id").ok_or_else(|| bad("Missing relationship ID"))?;
                     if id.len() > 128 {
                         return Err(limit("Relationship ID is too long"));
                     }
-                    let value = if attr(&a, "TargetMode") == Some("External") {
+                    if let Some(types) = expected {
+                        if !seen.insert(id.to_owned()) {
+                            return Err(bad("Duplicate relationship ID"));
+                        }
+                        if !get("Type").is_some_and(|ty| types.contains(&ty)) {
+                            continue;
+                        }
+                    }
+                    let target = get("Target").ok_or_else(|| bad("Missing relationship target"))?;
+                    let value = if get("TargetMode") == Some("External") {
                         String::new()
                     } else {
                         path(base, target)?
@@ -323,22 +366,74 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
     Ok(doc)
 }
 
-fn paragraphs(
+const PRESENTATIONML: [&str; 2] = [
+    "http://schemas.openxmlformats.org/presentationml/2006/main",
+    "http://purl.oclc.org/ooxml/presentationml/main",
+];
+const SPREADSHEETML: [&str; 2] = [
+    "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+    "http://purl.oclc.org/ooxml/spreadsheetml/main",
+];
+
+fn picker_namespace(xml: &Xml<'_>, supported: [&'static str; 2]) -> Result<&'static str> {
+    supported.into_iter().find(|ns| xml.element_in(ns))
+        .ok_or_else(|| bad("Unrecognized OOXML metadata namespace"))
+}
+
+fn rel_id<'a>(xml: &Xml<'_>, attrs: &'a [(String, String)], namespace: Option<&str>) -> Option<&'a str> {
+    if let Some(ns) = namespace {
+        let rels = if ns == PRESENTATIONML[1] || ns == SPREADSHEETML[1] {
+            "http://purl.oclc.org/ooxml/officeDocument/relationships"
+        } else {
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        };
+        xml.attr_in(attrs, rels, "id")
+    } else {
+        attrs.iter().find(|(key, _)| key.ends_with(":id")).map(|(_, value)| value.as_str())
+    }
+}
+
+fn unqualified_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs.iter().find_map(|(key, value)| {
+        (key == name).then_some(value.as_str())
+    })
+}
+
+fn visibility_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    // A foreign namespaced attribute must not override a real flag.
+    unqualified_attr(attrs, name).map(str::trim_ascii)
+}
+
+fn slide_text(
     bytes: &[u8],
     doc: &mut Document,
-    section: Option<usize>,
+    source_number: u16,
+    omit_hidden: bool,
     cx: &mut Context,
 ) -> Result<()> {
     let text = xml::source(bytes)?;
-    let mut xml = Xml::new(&text);
+    let mut xml = if omit_hidden { Xml::namespaced(&text) } else { Xml::new(&text) };
     let mut p = TextBuffer::default();
     let (mut capture, mut in_p, mut root) = (false, false, false);
+    let mut section = None;
     loop {
         match xml.next(cx)? {
-            Token::Start(n, _) => {
+            Token::Start(n, attrs) => {
                 if !root {
                     if n != "sld" {
                         return Err(bad("Invalid slide XML root"));
+                    }
+                    if omit_hidden {
+                        picker_namespace(&xml, PRESENTATIONML)?;
+                        match visibility_attr(&attrs, "show") {
+                            Some("false" | "0") => return Ok(()),
+                            None | Some("true" | "1") => {}
+                            Some(_) => return Err(bad("Invalid slide visibility")),
+                        }
+                    }
+                    section = doc.section(&format!("Slide {source_number}"), "slide");
+                    if let Some(section) = section.filter(|_| omit_hidden) {
+                        doc.sections[section].source_ordinal = source_number;
                     }
                     root = true;
                 }
@@ -367,13 +462,19 @@ fn paragraphs(
     }
     Ok(())
 }
-pub fn presentation(package: &mut Package, cx: &mut Context) -> Result<Document> {
-    let relations = rels(package, "ppt/presentation.xml", cx)?;
-    let bytes = package.read("ppt/presentation.xml", cx)?;
-    let text = xml::source(&bytes)?;
-    let mut xml = Xml::new(&text);
+fn slide_refs(
+    bytes: &[u8],
+    relations: &BTreeMap<String, String>,
+    omit_hidden: bool,
+    cx: &mut Context,
+) -> Result<Vec<String>> {
+    let text = xml::source(bytes)?;
+    let mut xml = if omit_hidden { Xml::namespaced(&text) } else { Xml::new(&text) };
     let mut slides = vec![];
     let mut root = false;
+    let mut namespace = None;
+    let mut in_main_list = false;
+    let mut list_seen = false;
     loop {
         match xml.next(cx)? {
             Token::Start(n, a) => {
@@ -381,32 +482,56 @@ pub fn presentation(package: &mut Package, cx: &mut Context) -> Result<Document>
                     if n != "presentation" {
                         return Err(bad("Invalid presentation root"));
                     }
+                    if omit_hidden {
+                        namespace = Some(picker_namespace(&xml, PRESENTATIONML)?);
+                    }
                     root = true;
                 }
+                if let Some(ns) = namespace {
+                    if xml.depth() == 2 {
+                        in_main_list = n == "sldIdLst" && xml.element_in(ns);
+                        if in_main_list && std::mem::replace(&mut list_seen, true) {
+                            return Err(bad("Duplicate presentation slide list"));
+                        }
+                    }
+                    if !in_main_list || xml.depth() != 3 || !xml.element_in(ns) {
+                        continue;
+                    }
+                }
                 if n == "sldId" {
-                    let id = a
-                        .iter()
-                        .find(|(k, _)| k.ends_with(":id"))
-                        .map(|(_, v)| v)
+                    let id = rel_id(&xml, &a, namespace)
                         .ok_or_else(|| bad("Missing slide relationship"))?;
                     if slides.len() == 4096 {
                         return Err(limit("Too many slide references"));
                     }
-                    slides.push(resolve(&relations, id)?.to_owned());
+                    slides.push(resolve(relations, id)?.to_owned());
                 }
             }
             Token::Done => break,
             _ => {}
         }
     }
+    Ok(slides)
+}
+
+pub fn presentation(package: &mut Package, omit_hidden: bool, cx: &mut Context) -> Result<Document> {
+    let relations = rels_with_type(package, "ppt/presentation.xml", omit_hidden.then_some(SLIDE_REL), cx)?;
+    let bytes = package.read("ppt/presentation.xml", cx)?;
+    let slides = slide_refs(&bytes, &relations, omit_hidden, cx)?;
     let mut doc = Document::new("PPTX");
-    if slides.len() > 64 {
+    // Picker can inspect more roots to find visible slides, while both paths
+    // retain at most 64 sections and share the existing inflation/work caps.
+    let scan_cap = if omit_hidden { 256 } else { 64 };
+    if slides.len() > scan_cap {
         doc.truncated = true;
     }
-    for (i, path) in slides.iter().take(64).enumerate() {
-        let section = doc.section(&format!("Slide {}", i + 1), "slide");
+    for (i, path) in slides.iter().take(scan_cap).enumerate() {
+        if doc.sections.len() == 64 {
+            doc.truncated = true;
+            break;
+        }
         let bytes = package.read(path, cx)?;
-        paragraphs(&bytes, &mut doc, section, cx)?;
+        slide_text(&bytes, &mut doc, (i + 1) as u16, omit_hidden, cx)?;
     }
     Ok(doc)
 }
@@ -594,14 +719,21 @@ fn worksheet(
     }
     Ok(true)
 }
-pub fn workbook(package: &mut Package, cx: &mut Context) -> Result<Document> {
-    let relations = rels(package, "xl/workbook.xml", cx)?;
-    let shared = shared_strings(package, cx)?;
-    let bytes = package.read("xl/workbook.xml", cx)?;
-    let text = xml::source(&bytes)?;
-    let mut xml = Xml::new(&text);
+fn worksheet_refs(
+    bytes: &[u8],
+    relations: &BTreeMap<String, String>,
+    omit_hidden: bool,
+    cx: &mut Context,
+) -> Result<Vec<(u16, String, String)>> {
+    let text = xml::source(bytes)?;
+    let mut xml = if omit_hidden { Xml::namespaced(&text) } else { Xml::new(&text) };
     let mut sheets = vec![];
+    let mut visibility_by_part = BTreeMap::new();
+    let mut references = 0;
     let mut root = false;
+    let mut namespace = None;
+    let mut in_main_list = false;
+    let mut list_seen = false;
     loop {
         match xml.next(cx)? {
             Token::Start(n, a) => {
@@ -609,32 +741,69 @@ pub fn workbook(package: &mut Package, cx: &mut Context) -> Result<Document> {
                     if n != "workbook" {
                         return Err(bad("Invalid workbook root"));
                     }
+                    if omit_hidden {
+                        namespace = Some(picker_namespace(&xml, SPREADSHEETML)?);
+                    }
                     root = true;
                 }
+                if let Some(ns) = namespace {
+                    if xml.depth() == 2 {
+                        in_main_list = n == "sheets" && xml.element_in(ns);
+                        if in_main_list && std::mem::replace(&mut list_seen, true) {
+                            return Err(bad("Duplicate workbook sheet list"));
+                        }
+                    }
+                    if !in_main_list || xml.depth() != 3 || !xml.element_in(ns) {
+                        continue;
+                    }
+                }
                 if n == "sheet" {
-                    if sheets.len() == 4096 {
+                    if references == 4096 {
                         return Err(limit("Too many worksheet references"));
                     }
+                    references += 1;
                     let title = attr(&a, "name").ok_or_else(|| bad("Missing sheet name"))?;
-                    let id = a
-                        .iter()
-                        .find(|(k, _)| k.ends_with(":id"))
-                        .map(|(_, v)| v)
+                    let id = rel_id(&xml, &a, namespace)
                         .ok_or_else(|| bad("Missing sheet relationship"))?;
-                    sheets.push((title.to_owned(), resolve(&relations, id)?.to_owned()));
+                    let target = resolve(relations, id)?;
+                    if omit_hidden {
+                        let visible = match visibility_attr(&a, "state") {
+                            Some("hidden" | "veryHidden") => false,
+                            None | Some("visible") => true,
+                            Some(_) => return Err(bad("Invalid worksheet visibility")),
+                        };
+                        if visibility_by_part.insert(target, visible).is_some_and(|previous| previous != visible) {
+                            return Err(bad("Conflicting worksheet visibility"));
+                        }
+                        if !visible {
+                            continue;
+                        }
+                    }
+                    sheets.push((references, title.to_owned(), target.to_owned()));
                 }
             }
             Token::Done => break,
             _ => {}
         }
     }
+    Ok(sheets)
+}
+
+pub fn workbook(package: &mut Package, omit_hidden: bool, cx: &mut Context) -> Result<Document> {
+    let relations = rels_with_type(package, "xl/workbook.xml", omit_hidden.then_some(WORKSHEET_REL), cx)?;
+    let shared = shared_strings(package, cx)?;
+    let bytes = package.read("xl/workbook.xml", cx)?;
+    let sheets = worksheet_refs(&bytes, &relations, omit_hidden, cx)?;
     let mut doc = Document::new("XLSX");
     doc.warn("Text and JSON exports show stored cell values without spreadsheet number formats or charts; formulas are not recalculated.");
     if sheets.len() > 64 {
         doc.truncated = true;
     }
-    for (title, path) in sheets.iter().take(64) {
+    for (source_number, title, path) in sheets.iter().take(64) {
         let section = doc.section(title, "sheet");
+        if let Some(section) = section.filter(|_| omit_hidden) {
+            doc.sections[section].source_ordinal = *source_number;
+        }
         let bytes = package.read(path, cx)?;
         if !worksheet(&bytes, &shared, &mut doc, section, cx)? {
             break;
@@ -647,6 +816,115 @@ pub fn workbook(package: &mut Package, cx: &mut Context) -> Result<Document> {
 mod tests {
     use super::*;
     use std::fmt::Write;
+
+    #[test]
+    fn picker_omits_hidden_and_very_hidden_worksheet_references_only() {
+        let workbook = br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:x="urn:extension">
+            <sheets><sheet name="First" r:id="first"/>
+            <sheet name="Hidden" r:id="hidden" x:state="visible" state="hidden"/>
+            <sheet name="Very hidden" r:id="very" state="veryHidden"/>
+            <sheet name="Last" r:id="last" state="visible"/></sheets></workbook>"#;
+        let relations = ["first", "hidden", "very", "last"].into_iter()
+            .map(|id| (id.into(), format!("xl/worksheets/{id}.xml")))
+            .collect();
+        for (omit, expected) in [(false, &[(1, "First"), (2, "Hidden"), (3, "Very hidden"), (4, "Last")][..]),
+                                 (true, &[(1, "First"), (4, "Last")][..])] {
+            let refs = worksheet_refs(workbook, &relations, omit, &mut Context::new(&mut || false)).unwrap();
+            assert!(refs.iter().map(|(n, title, _)| (*n, title.as_str())).eq(expected.iter().copied()));
+        }
+        let all_hidden = br#"<workbook xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main"
+            xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships">
+            <sheets><sheet state="veryHidden" name="Hidden" r:id="hidden"/></sheets></workbook>"#;
+        assert!(worksheet_refs(all_hidden, &relations, true, &mut Context::new(&mut || false))
+            .unwrap().is_empty());
+    }
+
+    #[test]
+    fn picker_rejects_conflicting_visibility_for_the_same_worksheet_part() {
+        let xml = br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Visible alias" r:id="a"/><sheet name="Hidden" r:id="b" state="hidden"/>
+            </sheets></workbook>"#;
+        let path = "xl/worksheets/sheet1.xml";
+        let relations = [("a".into(), path.into()), ("b".into(), path.into())].into();
+        assert_eq!(worksheet_refs(xml, &relations, true, &mut Context::new(&mut || false))
+            .unwrap_err().message, "Conflicting worksheet visibility");
+    }
+
+    #[test]
+    fn picker_does_not_create_hidden_slide_sections_or_renumber_later_slides() {
+        let slides: &[&[u8]] = &[
+            br#"<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"><p><t>First</t></p></sld>"#,
+            br#"<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"
+               xmlns:x="urn:extension" x:show="true" show="false"><p><t>Hidden text</t></p></sld>"#,
+            br#"<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"
+               show="0"><p><t>Also hidden</t></p></sld>"#,
+            br#"<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"
+               show="1"><p><t>Last</t></p></sld>"#,
+        ];
+        for (omit, expected) in [
+            (false, &[("Slide 1", "First"), ("Slide 2", "Hidden text"),
+                      ("Slide 3", "Also hidden"), ("Slide 4", "Last")][..]),
+            (true, &[("Slide 1", "First"), ("Slide 4", "Last")][..]),
+        ] {
+            let mut doc = Document::new("PPTX");
+            for (i, bytes) in slides.iter().enumerate() {
+                slide_text(bytes, &mut doc, (i + 1) as u16, omit, &mut Context::new(&mut || false)).unwrap();
+            }
+            assert!(doc.sections.iter()
+                .map(|s| (s.title.as_str(), s.blocks[0].text.as_str())).eq(expected.iter().copied()));
+            if omit {
+                assert!(doc.sections.iter().map(|s| s.source_ordinal()).eq([Some(1), Some(4)]));
+            } else {
+                assert!(doc.sections.iter().all(|s| s.source_ordinal().is_none()));
+            }
+            assert!(!doc.truncated);
+        }
+    }
+
+    #[test]
+    fn picker_does_not_guess_invalid_visibility() {
+        let bad_sheet = br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Unknown" r:id="a" state="unknown"/></sheets></workbook>"#;
+        let relations = [("a".into(), "xl/worksheets/sheet1.xml".into())].into();
+        assert_eq!(worksheet_refs(bad_sheet, &relations, true, &mut Context::new(&mut || false))
+            .unwrap_err().message, "Invalid worksheet visibility");
+        let mut doc = Document::new("PPTX");
+        let bad_slide = br#"<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main" show="unknown"/>"#;
+        assert_eq!(slide_text(bad_slide, &mut doc, 1, true, &mut Context::new(&mut || false))
+            .unwrap_err().message, "Invalid slide visibility");
+        assert!(doc.sections.is_empty());
+    }
+
+    #[test]
+    fn picker_reads_authoritative_slide_list_not_extension_ids() {
+        let xml = br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:x="urn:extension">
+            <p:sldIdLst><p:sldId x:id="foreign" r:id="last"/><x:sldId id="ignored"/>
+            <p:sldId r:id="first"/></p:sldIdLst>
+            <p:extLst><x:section><x:sldId id="ignored"/><p:sldId id="also ignored"/></x:section></p:extLst>
+            </p:presentation>"#;
+        let relations = [("first".into(), "ppt/slides/slide1.xml".into()),
+                         ("last".into(), "ppt/slides/slide2.xml".into())].into();
+        let refs = slide_refs(xml, &relations, true, &mut Context::new(&mut || false)).unwrap();
+        assert!(refs.iter().map(String::as_str).eq(["ppt/slides/slide2.xml", "ppt/slides/slide1.xml"]));
+    }
+
+    #[test]
+    fn picker_resolves_only_direct_opc_relationships_of_the_expected_type() {
+        let xml = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" xmlns:x="urn:extension">
+            <Relationship Id="slide" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+            <Relationship Id="notes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="notesSlides/notesSlide1.xml"/>
+            <x:Relationship Id="foreign" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/foreign.xml"/>
+            <x:extension><Relationship Id="nested" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/nested.xml"/></x:extension>
+            </Relationships>"#;
+        let rels = relationship_xml(xml, "ppt/presentation.xml", Some(SLIDE_REL),
+            &mut Context::new(&mut || false)).unwrap();
+        assert_eq!(rels.len(), 1);
+        assert_eq!(rels["slide"], "ppt/slides/slide1.xml");
+    }
 
     #[test]
     fn word_cells_preserve_empty_paragraph_boundaries() {

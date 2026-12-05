@@ -181,6 +181,14 @@ pub struct Section {
     pub title: String,
     pub kind: &'static str,
     pub blocks: Vec<Block>,
+    source_ordinal: u16,
+}
+impl Section {
+    /// One-based position in the original OOXML sheet/slide list, when retained
+    /// by the picker preview. This is not an authored label or a dense index.
+    pub fn source_ordinal(&self) -> Option<usize> {
+        (self.source_ordinal != 0).then_some(usize::from(self.source_ordinal))
+    }
 }
 #[derive(Debug)]
 pub struct Block {
@@ -339,6 +347,7 @@ impl Document {
             title: prefix(title, 1024).into(),
             kind,
             blocks: vec![],
+            source_ordinal: 0,
         });
         Some(self.sections.len() - 1)
     }
@@ -439,6 +448,24 @@ pub fn utf16(bytes: &[u8]) -> Result<String> {
 /// Parse bounded Office, EPUB, or RTF content into a semantic preview.
 /// Format detection uses content, not the caller's filename hint.
 pub fn preview(input: &[u8], _name: &str, cancel: &mut dyn FnMut() -> bool) -> Result<Document> {
+    preview_impl(input, cancel, false)
+}
+
+/// Semantic preview omitting hidden XLSX worksheets and PPTX slides. This does
+/// not establish visibility for ODF or other formats. Existing preview/export
+/// callers should keep using [`preview`].
+pub fn preview_omitting_hidden_ooxml(
+    input: &[u8],
+    cancel: &mut dyn FnMut() -> bool,
+) -> Result<Document> {
+    preview_impl(input, cancel, true)
+}
+
+fn preview_impl(
+    input: &[u8],
+    cancel: &mut dyn FnMut() -> bool,
+    omit_hidden_ooxml: bool,
+) -> Result<Document> {
     if input.len() > INPUT {
         return Err(limit("Document input exceeds 16 MiB"));
     }
@@ -451,9 +478,9 @@ pub fn preview(input: &[u8], _name: &str, cancel: &mut dyn FnMut() -> bool) -> R
         } else if package.has("word/document.xml") {
             office::word(&mut package, &mut cx)
         } else if package.has("xl/workbook.xml") {
-            office::workbook(&mut package, &mut cx)
+            office::workbook(&mut package, omit_hidden_ooxml, &mut cx)
         } else if package.has("ppt/presentation.xml") {
-            office::presentation(&mut package, &mut cx)
+            office::presentation(&mut package, omit_hidden_ooxml, &mut cx)
         } else if package.has("content.xml") {
             let bytes = package.read("content.xml", &mut cx)?;
             odf::parse_with_package(&bytes, &mut cx, Some(&mut package))

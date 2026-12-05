@@ -53,9 +53,6 @@ internal class TextSession(name: String, mime: String, private val document: Doc
     // draw:name labels the outline. An empty named slide has no painted body text.
     private val slideTextRanges = if (document.format == "ODP" && document.sections.isNotEmpty() &&
         document.sections.all { it.kind == "slide" }) ArrayList<IntRange>(document.sections.size) else null
-    private val content = slideTextRanges?.let { slides ->
-        document.toPlainText(includeSectionTitles = false, onSection = { start, end -> slides.add(start until end) }, onBlock = null)
-    } ?: headingReading?.toString() ?: document.toPlainText()
     private val epubDirections = ArrayList<EpubParagraphDirection>()
     private val pictureBoundary: ((Int, Int, Int) -> Unit)? = if (document.reflowPictures.isEmpty()) null
         else { section, block, offset ->
@@ -65,14 +62,26 @@ internal class TextSession(name: String, mime: String, private val document: Doc
                 pictureOffsets += offset
             }
         }
-    private val readingContent: CharSequence = when {
-        headingReading != null -> headingReading
-        document.format.equals("epub", ignoreCase = true) -> styledReadingContent(document, true, pictureBoundary) { start, end, direction ->
-            epubDirections += EpubParagraphDirection(start, end, direction)
+    private val readingContent: CharSequence
+    private var content: CharSequence
+    init {
+        val epub = document.format.equals("epub", ignoreCase = true)
+        if (epub || document.format == "RTF" && (pictureBoundary != null ||
+                document.sections.any { section -> section.blocks.any { it.styles.isNotEmpty() } })) {
+            val styled = SpannableStringBuilder()
+            val matchesExport = if (epub) {
+                styled.appendStyledReadingContent(document, true, pictureBoundary) { start, end, direction ->
+                    epubDirections += EpubParagraphDirection(start, end, direction)
+                }
+            } else styled.appendStyledReadingContent(document, true, pictureBoundary)
+            readingContent = styled
+            content = if (matchesExport) styled else document.toPlainText()
+        } else {
+            content = slideTextRanges?.let { slides ->
+                document.toPlainText(includeSectionTitles = false, onSection = { start, end -> slides.add(start until end) }, onBlock = null)
+            } ?: headingReading?.toString() ?: document.toPlainText()
+            readingContent = headingReading ?: content
         }
-        document.format == "RTF" && (pictureBoundary != null || document.sections.any { section -> section.blocks.any { it.styles.isNotEmpty() } }) ->
-            styledReadingContent(document, preserveChapterLabels = true, onBoundary = pictureBoundary)
-        else -> content
     }
     private val directionalLayout = EpubDirectionLayout.build(readingContent, epubDirections, signal)
     private var pictureBitmaps: Array<Bitmap?>? = null
@@ -265,7 +274,11 @@ internal class TextSession(name: String, mime: String, private val document: Doc
     }
     @Synchronized override fun text(signal: CancellationSignal): String {
         ready(signal)
-        return if (slideTextRanges == null) content else document.toPlainText()
+        if (slideTextRanges != null) return document.toPlainText()
+        return content as? String ?: content.toString().also {
+            signal.throwIfCanceled()
+            content = it
+        }
     }
     @Synchronized override fun json(signal: CancellationSignal): String { ready(signal); return document.toJson() }
     @Synchronized override fun renderPage(index: Int, width: Int, settings: ThemeSettings, signal: CancellationSignal): Bitmap {
@@ -440,7 +453,9 @@ private fun decodeReflowJpeg(image: ReflowEncodedImage): Bitmap? {
 }
 
 /** EPUB keeps the parser's chapter labels and exact prose separators; only heading spans change. */
-internal fun epubReadingContent(document: Document): CharSequence = styledReadingContent(document, true)
+internal fun epubReadingContent(document: Document): CharSequence = SpannableStringBuilder().apply {
+    appendStyledReadingContent(document, preserveChapterLabels = true)
+}
 
 private fun Spannable.styleReadingHeading(start: Int, end: Int, level: Int) {
     val scale = when (level) { 1 -> 1.8f; 2 -> 1.5f; 3 -> 1.3f; 4 -> 1.15f; else -> 1f }
@@ -448,10 +463,12 @@ private fun Spannable.styleReadingHeading(start: Int, end: Int, level: Int) {
     setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
 }
 
-private fun styledReadingContent(document: Document, preserveChapterLabels: Boolean,
+private fun SpannableStringBuilder.appendStyledReadingContent(document: Document, preserveChapterLabels: Boolean,
     onBoundary: ((Int, Int, Int) -> Unit)? = null,
     onDirection: (Int, Int, app.smallthingz.alldoc.core.BlockDirection) -> Unit = { _, _, _ -> },
-): CharSequence = SpannableStringBuilder().apply {
+): Boolean {
+    // Plain export can use the owned reading snapshot unless Markdown or cell formatting supplies different text.
+    var matchesExport = preserveChapterLabels && document.markdown == null
     var contentEnd = 0
     if (document.truncated) {
         append("[Document excerpt: remaining content omitted.]")
@@ -475,6 +492,7 @@ private fun styledReadingContent(document: Document, preserveChapterLabels: Bool
             val end = length
             block.direction?.takeIf { end > start }?.let { onDirection(start, end, it) }
             contentEnd = end
+            if (block.kind == "cell") matchesExport = false
             if (block.kind == "heading" && end > start) styleReadingHeading(start, end, block.level)
             block.styles.forEach { style ->
                 val left = style.start.coerceIn(0, block.text.length)
@@ -489,4 +507,5 @@ private fun styledReadingContent(document: Document, preserveChapterLabels: Bool
     }
     // Match the native EPUB projection: trim generated suffixes, never authored whitespace.
     if (preserveChapterLabels) delete(contentEnd, length)
+    return matchesExport
 }

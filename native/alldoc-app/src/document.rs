@@ -3,7 +3,7 @@
 //! Run I/O and parsing on a worker. Android/provider URI handling belongs to the
 //! platform adapter; pass the open stream (not the URI) to [`read_external`].
 
-use crate::formats::{self, Admission, Container, Format, Use};
+use crate::formats::{self, Admission, Container, Content, Format, Use};
 use alldoc_documents::{cancelled, limit, unsupported, INPUT};
 use std::{
     fmt,
@@ -51,6 +51,8 @@ pub(crate) enum ExternalTextKind {
     Sheet,
     /// Text grouped by slide in source order; section names are not page geometry.
     Slides,
+    /// Authored drawing-page text in source order, with no drawing or slide layout.
+    DrawingPages,
 }
 
 /// Classify decoded content, not a filename, MIME type, or package signature.
@@ -59,9 +61,10 @@ pub(crate) enum ExternalTextKind {
 /// omits hidden OOXML and ODF sheets/slides; binary Office may include hidden content.
 pub(crate) fn external_text_kind(doc: &Document) -> Option<ExternalTextKind> {
     match doc.format.as_str() {
-        "RTF" | "DOC" | "DOCX" | "ODT" | "EPUB" => Some(ExternalTextKind::Document),
-        "XLS" | "XLSX" | "ODS" => Some(ExternalTextKind::Sheet),
-        "PPT" | "PPTX" | "ODP" => Some(ExternalTextKind::Slides),
+        "RTF" | "DOC" | "DOCX" | "ODT" | "FODT" | "EPUB" => Some(ExternalTextKind::Document),
+        "XLS" | "XLSX" | "ODS" | "FODS" => Some(ExternalTextKind::Sheet),
+        "PPT" | "PPTX" | "ODP" | "FODP" => Some(ExternalTextKind::Slides),
+        "ODG" | "FODG" => Some(ExternalTextKind::DrawingPages),
         _ => None,
     }
 }
@@ -76,7 +79,8 @@ pub(crate) fn read_external(
 ) -> std::result::Result<Document, OpenError> {
     let bytes = read_bounded(input, 0, cancel)?;
     check_cancelled(cancel)?;
-    let admission = formats::admit("", None, formats::probe_prefix(&bytes, false), Use::ExplicitOpen);
+    let content = formats::probe_prefix(&bytes, false);
+    let admission = formats::admit("", None, content, Use::ExplicitOpen);
     let not_readable = || OpenError::Parse(unsupported("No supported text preview for this document"));
     let container = match admission {
         Admission::Read(Format::Rtf) => None,
@@ -84,6 +88,17 @@ pub(crate) fn read_external(
         // A signature allows validation, not a successful open.
         Admission::InspectZip => Some(Container::Zip),
         Admission::Validate { container: Container::Compound, hint: None } => Some(Container::Compound),
+        Admission::Reject if matches!(content, Content::Xml | Content::PlainText) => {
+            // The bounded prefix is a routing hint only. The full parser checks
+            // a qualified root, media declaration, and matching body before the
+            // four flat ODF identities can leave this path.
+            let doc = alldoc_documents::preview_for_picker(&bytes, cancel).map_err(OpenError::Parse)?;
+            return if matches!(doc.format.as_str(), "FODT" | "FODS" | "FODP" | "FODG") {
+                Ok(doc)
+            } else {
+                Err(not_readable())
+            };
+        }
         _ => return Err(not_readable()),
     };
     let doc = alldoc_documents::preview_for_picker(&bytes, cancel)
@@ -238,15 +253,16 @@ mod tests {
     #[test]
     fn unnamed_containers_must_decode_to_a_supported_text_family() {
         for (bytes, format) in [(office!("docx"), "DOCX"), (office!("doc"), "DOC"),
-                                (office!("odt"), "ODT"), (office!("epub"), "EPUB")] {
+                                (office!("odt"), "ODT"), (office!("epub"), "EPUB"), (office!("fodt"), "FODT")] {
             let doc = read_external(bytes, &mut || false).unwrap();
             assert_eq!(doc.format, format);
             assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Document));
             assert!(doc.sections.iter().flat_map(|s| &s.blocks).any(|b| b.text.contains("AllDoc field guide")));
         }
-        for bytes in [office!("pdf"), office!("odg"),
-                      office!("pages"), office!("fodt"), office!("fods"), office!("fodp"),
-                      b"# Unnamed text".as_slice()] {
+        for bytes in [office!("pdf"), office!("pages"), b"# Unnamed text".as_slice(),
+                      b"<html><body><p>Not ODF</p></body></html>".as_slice(),
+                      br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Not ODF</p></body></html>"#.as_slice(),
+                      br#"<?xml version="1.0"?><document xmlns="tag:example.test,2026:generic"><body>Not ODF</body></document>"#.as_slice()] {
             assert!(matches!(read_external(bytes, &mut || false),
                 Err(OpenError::Parse(Error { code: "UNSUPPORTED", .. }))));
         }
@@ -258,7 +274,7 @@ mod tests {
 
     #[test]
     fn external_sheets_keep_authored_sheet_and_cell_coordinates() {
-        for (bytes, format) in [(office!("xlsx"), "XLSX"), (office!("ods"), "ODS")] {
+        for (bytes, format) in [(office!("xlsx"), "XLSX"), (office!("ods"), "ODS"), (office!("fods"), "FODS")] {
             let doc = read_external(bytes, &mut || false).unwrap();
             assert_eq!(doc.format, format);
             assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Sheet));
@@ -350,7 +366,7 @@ mod tests {
     fn external_slides_keep_authored_order_without_speaker_notes() {
         let titles = ["AllDoc field guide", "Read without interruption", "One page at a time",
                       "Keep the useful details", "Make room for questions"];
-        for (bytes, format) in [(office!("pptx"), "PPTX"), (office!("odp"), "ODP")] {
+        for (bytes, format) in [(office!("pptx"), "PPTX"), (office!("odp"), "ODP"), (office!("fodp"), "FODP")] {
             let doc = read_external(bytes, &mut || false).unwrap();
             assert_eq!(doc.format, format);
             assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::Slides));
@@ -367,6 +383,23 @@ mod tests {
                 assert!(slide.blocks.iter().any(|block| block.text == title));
                 assert!(slide.blocks.iter().all(|block| !block.text.contains("Speaker note")));
             }
+        }
+    }
+
+    #[test]
+    fn external_drawings_are_authored_pages_not_slides() {
+        for (bytes, format) in [(office!("odg"), "ODG"), (office!("fodg"), "FODG")] {
+            let doc = read_external(bytes, &mut || false).unwrap();
+            assert_eq!(doc.format, format);
+            assert_eq!(external_text_kind(&doc), Some(ExternalTextKind::DrawingPages));
+            assert!(doc.sections.iter().map(|s| (s.kind, s.title.as_str(), s.source_ordinal()))
+                .eq([("page", "Page 1", Some(1)), ("page", "Page 2", Some(2))]));
+            assert!(doc.sections[0].blocks.iter().any(|b| b.text == "AllDoc field guide"));
+            assert!(doc.sections[1].blocks.iter().any(|b| b.text == "Read without interruption"));
+            assert!(doc.sections.iter().flat_map(|s| &s.blocks).all(|b| b.row == -1 && b.column == -1));
+            let standard = load(bytes, "", &mut || false).unwrap();
+            assert_eq!(standard.format, "ODG");
+            assert!(standard.sections.iter().all(|s| s.kind == "slide" && s.source_ordinal().is_none()));
         }
     }
 

@@ -50,6 +50,7 @@ pub struct Xml<'a> {
     roots: usize,
     pending: Option<String>,
     html_doctype: bool,
+    xml_root_space: bool,
     namespaces: Option<NamespaceResolver>,
     current_name: String,
 }
@@ -78,6 +79,7 @@ impl<'a> Xml<'a> {
             roots: 0,
             pending: None,
             html_doctype: false,
+            xml_root_space: false,
             namespaces: None,
             current_name: String::new(),
         }
@@ -89,6 +91,13 @@ impl<'a> Xml<'a> {
         // Existing XML depth (64) and per-element attribute (64) caps already bound this set.
         namespaces.set_max_namespace_bindings(64 * 64);
         value.namespaces = Some(namespaces);
+        value
+    }
+    /// The picker requires XML `S` outside the root. Keep the established
+    /// tokenizer behavior for existing exports and other document decoders.
+    pub(crate) fn picker_namespaced(text: &'a str) -> Self {
+        let mut value = Self::namespaced(text);
+        value.xml_root_space = true;
         value
     }
     pub fn depth(&self) -> usize { self.stack.len() }
@@ -184,8 +193,13 @@ impl<'a> Xml<'a> {
                     return Ok(Token::End(n));
                 }
                 Event::Text(e) => {
+                    if self.xml_root_space && self.stack.is_empty()
+                        && !e.as_ref().iter().all(|b| matches!(*b, b' ' | b'\t' | b'\r' | b'\n'))
+                    {
+                        return Err(bad("Text outside XML root"));
+                    }
                     let t = unescape(&text(e.as_ref())?)?;
-                    if self.stack.is_empty() && !t.trim().is_empty() {
+                    if !self.xml_root_space && self.stack.is_empty() && !t.trim().is_empty() {
                         return Err(bad("Text outside XML root"));
                     }
                     return Ok(Token::Text(t));

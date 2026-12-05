@@ -462,8 +462,8 @@ pub fn preview_omitting_hidden_ooxml(
     preview_impl(input, cancel, VisibilityScope::Ooxml)
 }
 
-/// Picker-only semantic text preview. Omits saved hidden OOXML and packaged
-/// ODF sheets/slides; this does not change standard parsing or export behavior.
+/// Picker-only semantic text preview. Omits saved hidden OOXML and ODF
+/// sheets/slides; this does not change standard parsing or export behavior.
 pub fn preview_for_picker(input: &[u8], cancel: &mut dyn FnMut() -> bool) -> Result<Document> {
     preview_impl(input, cancel, VisibilityScope::Picker)
 }
@@ -513,7 +513,11 @@ fn preview_impl(
         || input.starts_with(b"\xff\xfe")
         || input.starts_with(b"\xfe\xff")
     {
-        odf::parse(input, &mut cx)
+        if visibility == VisibilityScope::Picker {
+            odf::parse_flat_for_picker(input, &mut cx)
+        } else {
+            odf::parse(input, &mut cx)
+        }
     } else {
         Err(unsupported("Unsupported document content"))
     }?;

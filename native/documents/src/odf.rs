@@ -43,6 +43,41 @@ impl Spaces {
     }
 }
 const TEXT_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+const DRAW_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+const TABLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
+const DRAW_MIME: &str = "application/vnd.oasis.opendocument.graphics";
+
+#[derive(Clone, Copy)]
+struct FlatFormat { body: &'static str, id: &'static str }
+
+fn flat_format(xml: &Xml<'_>, attrs: &[(String, String)]) -> Result<FlatFormat> {
+    let mime = xml.attr_in(attrs, OFFICE, "mimetype")
+        .ok_or_else(|| bad("Flat OpenDocument is missing its office:mimetype"))?;
+    if attrs.iter().filter(|(key, _)| !key.starts_with("xmlns:")
+        && key.rsplit(':').next() == Some("mimetype")).take(2).count() > 1
+    {
+        return Err(bad("Ambiguous flat OpenDocument MIME declaration"));
+    }
+    let (body, id) = match mime {
+        "application/vnd.oasis.opendocument.text" => ("text", "FODT"),
+        "application/vnd.oasis.opendocument.spreadsheet" => ("spreadsheet", "FODS"),
+        "application/vnd.oasis.opendocument.presentation" => ("presentation", "FODP"),
+        DRAW_MIME => ("drawing", "FODG"),
+        _ => return Err(unsupported("Flat OpenDocument media family is not supported")),
+    };
+    Ok(FlatFormat { body, id })
+}
+
+enum PickerSections {
+    Styled(Styles),
+    DrawingPages,
+}
+
+impl PickerSections {
+    fn element(&self) -> (&'static str, &'static str) {
+        match self { Self::Styled(styles) => styles.family.element(), Self::DrawingPages => ("page", DRAW_NS) }
+    }
+}
 
 // Paragraph text is already buffered. Keep only a checkpoint, not another text copy,
 // so a saved hidden-paragraph field near the end can discard the whole paragraph.
@@ -76,22 +111,27 @@ pub fn parse(bytes: &[u8], cx: &mut Context) -> Result<Document> {
 pub(super) fn parse_with_package(
     bytes: &[u8], cx: &mut Context, package: Option<&mut crate::package::Package>,
 ) -> Result<Document> {
-    parse_impl(bytes, cx, package, false)
+    parse_impl(bytes, cx, package, false, false)
 }
 
 pub(super) fn parse_for_picker(
     bytes: &[u8], cx: &mut Context, package: Option<&mut crate::package::Package>,
 ) -> Result<Document> {
-    parse_impl(bytes, cx, package, true)
+    parse_impl(bytes, cx, package, true, false)
+}
+
+pub(super) fn parse_flat_for_picker(bytes: &[u8], cx: &mut Context) -> Result<Document> {
+    parse_impl(bytes, cx, None, true, true)
 }
 
 fn parse_impl(
     bytes: &[u8], cx: &mut Context, mut package: Option<&mut crate::package::Package>, picker: bool,
+    flat_picker: bool,
 ) -> Result<Document> {
     let mut odt = crate::odt_styles::Bindings::default();
     let mut frames = Some(crate::odp_frames::Draft::default());
     let source = xml::source(bytes)?;
-    let mut xml = Xml::namespaced(&source);
+    let mut xml = if picker { Xml::picker_namespaced(&source) } else { Xml::namespaced(&source) };
     let mut doc = Document::new("ODF");
     let mut section = None;
     let (mut root, mut body, mut found, mut in_cell, mut in_para) =
@@ -118,15 +158,28 @@ fn parse_impl(
     let mut hidden_depth = 0usize;
     let mut visibility: Vec<Visibility> = vec![];
     let mut note_visibility: Vec<(usize, Visibility, usize)> = vec![];
-    let (mut qualified_root, mut qualified_body) = (false, false);
+    let (mut qualified_root, mut qualified_body, mut package_content_root) = (false, false, false);
     let (mut picker_body_seen, mut picker_kind_seen) = (false, false);
-    let mut picker_styles: Option<Styles> = None;
+    let mut flat: Option<FlatFormat> = None;
+    let mut picker_sections: Option<PickerSections> = None;
     let (mut picker_active, mut picker_complete) = (false, false);
     let (mut picker_skip, mut ordinal) = (None, 0u16);
     loop {
         let token = xml.next(cx)?;
         if picker {
+            if let Some(depth) = picker_skip {
+                if matches!(&token, Token::End(_)) && xml.depth() < depth { picker_skip = None; }
+                continue;
+            }
             match &token {
+                // Embedded image/media data is not authored prose. Consume and
+                // validate the entire subtree without feeding the text model.
+                Token::Start(name, _) if qualified_body && picker_kind_seen
+                    && xml.depth() > 3 && name == "binary-data" && xml.element_in(OFFICE) =>
+                {
+                    picker_skip = Some(xml.depth());
+                    continue;
+                }
                 Token::Start(name, _) if xml.depth() == 2 && name == "body" && xml.element_in(OFFICE) => {
                     if !qualified_root || std::mem::replace(&mut picker_body_seen, true) {
                         return Err(bad("Invalid OpenDocument picker body"));
@@ -139,6 +192,9 @@ fn parse_impl(
                     if !xml.element_in(OFFICE) || !matches!(name.as_str(), "text" | "spreadsheet" | "presentation" | "drawing") {
                         return Err(unsupported("OpenDocument picker body type is unsupported"));
                     }
+                    if flat.is_some_and(|declared| declared.body != name.as_str()) {
+                        return Err(bad("Flat OpenDocument MIME declaration does not match its body"));
+                    }
                 }
                 Token::End(name) if qualified_body && xml.depth() == 1 && name == "body" => {
                     qualified_body = false;
@@ -146,7 +202,7 @@ fn parse_impl(
                 _ => {}
             }
         }
-        if let Some(styles) = &picker_styles {
+        if let Some(scope) = &picker_sections {
             if matches!(&token, Token::Done) { break; }
             if picker_complete {
                 if let Token::Start(name, _) = &token {
@@ -158,11 +214,7 @@ fn parse_impl(
                 }
                 continue;
             }
-            if let Some(depth) = picker_skip {
-                if matches!(&token, Token::End(_)) && xml.depth() < depth { picker_skip = None; }
-                continue;
-            }
-            let (section_element, ns) = styles.family.element();
+            let (section_element, ns) = scope.element();
             match &token {
                 Token::Start(n, attrs) if xml.depth() == 4 => {
                     if n != section_element || !xml.element_in(ns) {
@@ -170,9 +222,11 @@ fn parse_impl(
                         continue;
                     }
                     ordinal = ordinal.checked_add(1).ok_or_else(|| limit("Too many ODF sheets or slides"))?;
-                    if !styles.shown(attrs, &xml, cx)? {
-                        picker_skip = Some(4);
-                        continue;
+                    if let PickerSections::Styled(styles) = scope {
+                        if !styles.shown(attrs, &xml, cx)? {
+                            picker_skip = Some(4);
+                            continue;
+                        }
                     }
                     picker_active = true;
                 }
@@ -193,6 +247,21 @@ fn parse_impl(
                 }
                 _ if !picker_active => continue,
                 _ => {}
+            }
+        }
+        if (flat_picker || matches!(&picker_sections, Some(PickerSections::DrawingPages))) && body && found {
+            if let Token::Start(n, _) = &token {
+                let expected = match n.as_str() {
+                    "p" | "h" | "s" | "tab" | "line-break" | "note" | "note-citation" => Some(TEXT_NS),
+                    "table" | "table-row" | "table-cell" | "covered-table-cell" => Some(TABLE_NS),
+                    "page" | "text-box" => Some(DRAW_NS),
+                    _ => None,
+                };
+                if xml.element_in("http://www.w3.org/1999/xhtml")
+                    || expected.is_some_and(|ns| !xml.element_in(ns))
+                {
+                    return Err(unsupported("Foreign markup cannot supply OpenDocument picker text"));
+                }
             }
         }
         if frames.as_mut().is_some_and(|f| f.observe(&token, &xml, &doc).is_none()) {
@@ -287,10 +356,17 @@ fn parse_impl(
                     continue;
                 }
                 if !root {
+                    if flat_picker {
+                        if n != "document" || !xml.element_in(OFFICE) {
+                            return Err(unsupported("Selected XML is not a flat OpenDocument file"));
+                        }
+                        flat = Some(flat_format(&xml, &a)?);
+                    }
                     if n != "document-content" && n != "document" {
                         return Err(unsupported("XML is not an OpenDocument document"));
                     }
                     qualified_root = picker && xml.element_in(OFFICE);
+                    package_content_root = qualified_root && n == "document-content";
                     root = true;
                 }
                 if n == "body" && (!picker || (qualified_root && xml.depth() == 2 && xml.element_in(OFFICE))) {
@@ -310,8 +386,21 @@ fn parse_impl(
                             return Err(bad("Invalid OpenDocument picker sheet or slide structure"));
                         }
                         let family = if n == "spreadsheet" { Family::Sheet } else { Family::Slide };
-                        picker_styles = Some(Styles::load(&source, package.as_deref_mut(), family, cx)?);
+                        picker_sections = Some(PickerSections::Styled(Styles::load(&source, package.as_deref_mut(), family, cx)?));
                         // Legacy ODP placement indexes every source slide. The picker is text-only.
+                        frames = None;
+                    } else if picker && n == "drawing" {
+                        if !flat_picker {
+                            if !package_content_root {
+                                return Err(bad("The drawing package lacks an OpenDocument content root"));
+                            }
+                            let part = package.as_ref().filter(|p| p.has("mimetype"))
+                                .ok_or_else(|| unsupported("The drawing package has no OpenDocument graphics media declaration"))?;
+                            if part.read_bounded("mimetype", 128, cx)?.as_slice() != DRAW_MIME.as_bytes() {
+                                return Err(bad("OpenDocument drawing body does not match its package media declaration"));
+                            }
+                        }
+                        picker_sections = Some(PickerSections::DrawingPages);
                         frames = None;
                     }
                     found = true;
@@ -335,19 +424,22 @@ fn parse_impl(
                 }
                 match n.as_str() {
                     "page" if mode == "presentation" || mode == "drawing" => {
-                        let title = if let Some(styles) = &picker_styles {
-                            xml.attr_in(&a, styles.family.element().1, "name")
+                        let page = matches!(&picker_sections, Some(PickerSections::DrawingPages));
+                        let title = if let Some(scope) = &picker_sections {
+                            xml.attr_in(&a, scope.element().1, "name")
                         } else { attr(&a, "name") }
+                            .filter(|name| !page || !name.trim().is_empty())
                             .map(str::to_owned)
-                            .unwrap_or_else(|| format!("Slide {}", if ordinal == 0 { doc.sections.len() + 1 } else { usize::from(ordinal) }));
-                        section = doc.section(&title, "slide");
+                            .unwrap_or_else(|| format!("{} {}", if page { "Page" } else { "Slide" },
+                                if ordinal == 0 { doc.sections.len() + 1 } else { usize::from(ordinal) }));
+                        section = doc.section(&title, if page { "page" } else { "slide" });
                         if let Some(index) = section.filter(|_| ordinal != 0) {
                             doc.sections[index].source_ordinal = ordinal;
                         }
                     }
                     "table" if mode == "spreadsheet" => {
-                        let title = if let Some(styles) = &picker_styles {
-                            xml.attr_in(&a, styles.family.element().1, "name")
+                        let title = if let Some(scope) = &picker_sections {
+                            xml.attr_in(&a, scope.element().1, "name")
                         } else { attr(&a, "name") };
                         section = doc.section(title.unwrap_or("Sheet"), "sheet");
                         if let Some(index) = section.filter(|_| ordinal != 0) {
@@ -557,7 +649,7 @@ fn parse_impl(
                         }
                         row += repeat_row;
                     }
-                    "body" => body = false,
+                    "body" if !flat_picker || xml.depth() == 1 => body = false,
                     _ => {}
                 }
             }
@@ -577,6 +669,9 @@ fn parse_impl(
             Err(_) => {} // Optional styles cannot make the semantic document unreadable.
         }
         cx.check()?;
+    }
+    if let Some(flat) = flat {
+        doc.format = flat.id.into();
     }
     Ok(doc)
 }
@@ -602,6 +697,100 @@ mod tests {
             <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/></manifest:manifest>"#);
         crate::office::tests::stored_test_package(&[("mimetype", &media), ("content.xml", &content),
             ("styles.xml", &styles), ("META-INF/manifest.xml", &manifest)])
+    }
+
+    #[test]
+    fn flat_picker_applies_sheet_and_slide_visibility_in_source_order() {
+        let sheet = format!(r#"<office:document {TEST_NAMESPACES} office:mimetype="application/vnd.oasis.opendocument.spreadsheet">
+            <office:automatic-styles><style:style style:name="hidden" style:family="table">
+            <style:table-properties table:display="false"/></style:style></office:automatic-styles>
+            <office:body><office:spreadsheet><table:table table:name="First"/>
+            <table:table table:name="Hidden" table:style-name="hidden"/><table:table table:name="Last"/>
+            </office:spreadsheet></office:body></office:document>"#);
+        let slide = format!(r#"<office:document {TEST_NAMESPACES} office:mimetype="application/vnd.oasis.opendocument.presentation">
+            <office:automatic-styles><style:style style:name="hidden" style:family="drawing-page">
+            <style:drawing-page-properties presentation:visibility="hidden"/></style:style></office:automatic-styles>
+            <office:body><office:presentation><draw:page draw:name="First"/>
+            <draw:page draw:name="Hidden" draw:style-name="hidden"/><draw:page/>
+            </office:presentation></office:body></office:document>"#);
+        for (source, format, last) in [(sheet, "FODS", "Last"), (slide, "FODP", "Slide 3")] {
+            let doc = crate::preview_for_picker(source.as_bytes(), &mut || false).unwrap();
+            assert_eq!(doc.format, format);
+            assert!(!doc.truncated);
+            assert!(doc.sections.iter().map(|s| (s.title.as_str(), s.source_ordinal()))
+                .eq([("First", Some(1)), (last, Some(3))]));
+        }
+    }
+
+    #[test]
+    fn flat_picker_requires_matching_qualified_media_and_body() {
+        for (root, mime, body) in [
+            ("office:document-content", "text", "office:text"),
+            ("office:document", "text", "office:spreadsheet"),
+            ("office:document", "graphics", "office:presentation"),
+            ("office:document", "formula", "office:text"),
+            ("office:document", "text", "text:text"),
+            ("document", "text", "office:text"),
+        ] {
+            let xml = format!(r#"<{root} {TEST_NAMESPACES} office:mimetype="application/vnd.oasis.opendocument.{mime}">
+                <office:body><{body}/></office:body></{root}>"#);
+            assert!(crate::preview_for_picker(xml.as_bytes(), &mut || false).is_err(), "{root}, {mime}, {body}");
+        }
+        let html = format!(r#"<office:document {TEST_NAMESPACES} office:mimetype="application/vnd.oasis.opendocument.text">
+            <office:body><office:text><p xmlns="http://www.w3.org/1999/xhtml">Not ODF</p>
+            </office:text></office:body></office:document>"#);
+        assert!(crate::preview_for_picker(html.as_bytes(), &mut || false).is_err());
+    }
+
+    #[test]
+    fn picker_skips_the_whole_qualified_binary_media_subtree_before_text_budget() {
+        let payload = "A".repeat(TEXT + 128);
+        let xml = format!(r#"<office:document {TEST_NAMESPACES} xmlns:payload="{OFFICE}" xmlns:other="urn:example:foreign"
+            office:mimetype="application/vnd.oasis.opendocument.text"><office:body><office:text>
+            <text:p>Before <draw:frame><draw:image><payload:binary-data>{payload}<text:p>Not authored prose</text:p>
+            </payload:binary-data></draw:image></draw:frame>After <other:binary-data>kept</other:binary-data></text:p>
+            </office:text></office:body></office:document>"#);
+        let doc = crate::preview_for_picker(xml.as_bytes(), &mut || false).unwrap();
+        let texts = doc.sections[0].blocks.iter().map(|block| block.text.as_str());
+        assert!(texts.eq(["Before After kept"]));
+        assert!(!doc.truncated);
+    }
+
+    #[test]
+    fn picker_requires_xml_whitespace_outside_root_but_keeps_unicode_text_inside() {
+        let xml = format!(r#"<office:document {TEST_NAMESPACES} office:mimetype="application/vnd.oasis.opendocument.text">
+            <office:body><office:text><text:p>A B</text:p></office:text></office:body></office:document>"#);
+        let legal = format!(" \t\r\n{xml}\n\r\t ");
+        let doc = crate::preview_for_picker(legal.as_bytes(), &mut || false).unwrap();
+        assert_eq!(doc.sections[0].blocks[0].text, "A\u{a0}B");
+        for whitespace in ['\u{a0}', '\u{2003}'] {
+            let invalid = format!("{xml}{whitespace}");
+            let error = crate::preview_for_picker(invalid.as_bytes(), &mut || false).unwrap_err();
+            assert_eq!((error.code, error.message), ("MALFORMED", "Text outside XML root"));
+            let ordinary = crate::preview(invalid.as_bytes(), "", &mut || false).unwrap();
+            assert_eq!(ordinary.sections[0].blocks[0].text, "A\u{a0}B");
+        }
+    }
+
+    #[test]
+    fn flat_drawing_keeps_unnamed_pages_and_uses_page_fallback() {
+        let xml = format!(r#"<office:document {TEST_NAMESPACES} office:mimetype="application/vnd.oasis.opendocument.graphics">
+            <office:body><office:drawing><draw:page/><draw:page draw:name=" "/>
+            </office:drawing></office:body></office:document>"#);
+        let doc = crate::preview_for_picker(xml.as_bytes(), &mut || false).unwrap();
+        assert!(doc.sections.iter().map(|s| (s.kind, s.title.as_str(), s.source_ordinal()))
+            .eq([("page", "Page 1", Some(1)), ("page", "Page 2", Some(2))]));
+        assert!(doc.sections.iter().all(|s| s.blocks.is_empty()));
+    }
+
+    #[test]
+    fn packaged_drawing_requires_graphics_media_not_just_a_drawing_body() {
+        let disguised = visibility_package("text", "1.3",
+            "<office:body><office:drawing><draw:page/></office:drawing></office:body>", "");
+        assert_eq!(crate::preview_for_picker(&disguised, &mut || false).unwrap_err().code, "MALFORMED");
+        let standard = crate::preview(&disguised, "", &mut || false).unwrap();
+        assert_eq!(standard.format, "ODG");
+        assert_eq!(standard.sections[0].kind, "slide");
     }
 
     #[test]

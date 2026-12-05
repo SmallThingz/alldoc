@@ -23,7 +23,7 @@ const FAILED: &str = "Could not read this bundled example.";
 #[derive(Clone, Copy)]
 enum Label {
     Paragraph, Heading, TableCell, SheetCell { row: u32, column: u16 },
-    UnlocatedCell, Sheet, Slide,
+    UnlocatedCell, Sheet, Slide, Page,
 }
 
 impl fmt::Display for Label {
@@ -35,6 +35,7 @@ impl fmt::Display for Label {
             Self::UnlocatedCell => f.write_str("Cell (address unavailable)"),
             Self::Sheet => f.write_str("Sheet"),
             Self::Slide => f.write_str("Slide"),
+            Self::Page => f.write_str("Page"),
             Self::SheetCell { row, column } => {
                 // Admitted coordinates are zero-based, A1 through XFD1048576.
                 let mut n = u32::from(column) + 1;
@@ -122,7 +123,7 @@ fn section_label(prefix: &str, ordinal: usize, title: String) -> String {
 
 impl TextPreview {
     fn new(doc: Document, family: ExternalTextKind) -> Self {
-        use ExternalTextKind::{Document as Prose, Sheet, Slides};
+        use ExternalTextKind::{Document as Prose, DrawingPages, Sheet, Slides};
         let mut preview = Self {
             sections: Vec::with_capacity(doc.sections.len()),
             sheet_starts: Vec::with_capacity(if family == Sheet { doc.sections.len() } else { 0 }),
@@ -139,6 +140,7 @@ impl TextPreview {
             preview.sections.push(match (family, section.kind) {
                 (Sheet, "sheet") => section_label("Sheet", number, section.title),
                 (Slides, "slide") => section_label("Slide", number, section.title),
+                (DrawingPages, "page") => section_label("Page", number, section.title),
                 (Prose, _) => section.title,
                 _ => { preview.partial = true; continue; }
             });
@@ -157,8 +159,8 @@ impl TextPreview {
                             Label::UnlocatedCell
                         }
                     }
-                    (Prose | Slides, "paragraph") => Label::Paragraph,
-                    (Prose | Slides, "heading") => Label::Heading,
+                    (Prose | Slides | DrawingPages, "paragraph") => Label::Paragraph,
+                    (Prose | Slides | DrawingPages, "heading") => Label::Heading,
                     (Prose, "cell") => Label::TableCell,
                     _ => { preview.partial = true; continue; }
                 };
@@ -166,8 +168,13 @@ impl TextPreview {
             }
             // Images or omitted material can leave a decoded section without
             // text. Keep its place, without inventing a cell or paragraph.
-            if first == preview.blocks.len() && family != Prose {
-                let kind = if family == Sheet { Label::Sheet } else { Label::Slide };
+            if first == preview.blocks.len() {
+                let kind = match family {
+                    Prose => continue,
+                    Sheet => Label::Sheet,
+                    Slides => Label::Slide,
+                    DrawingPages => Label::Page,
+                };
                 preview.blocks.push(TextBlock { section: index, kind, text: BlockText::default() });
             }
         }
@@ -262,13 +269,27 @@ impl Reader {
     /// The worker has already admitted and decoded the selected stream.
     pub(crate) fn from_external(doc: Document) -> Self {
         let family = document::external_text_kind(&doc);
-        // Describe picker policy, not row/cell visibility or original layout.
-        // The notice belongs to the opened reader, not Home, Recents or a picker.
+        // Only the picker visibility path supplies source ordinals. A format
+        // name, a flat ODF parse, or an empty section list is not a receipt.
+        let picker_sections = |kind: &str| !doc.sections.is_empty() && doc.sections.iter()
+            .all(|section| section.kind == kind && section.source_ordinal().is_some());
         let scope = match family {
             Some(ExternalTextKind::Sheet) if doc.format == "XLSX" => "XLSX · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.".to_owned(),
             Some(ExternalTextKind::Slides) if doc.format == "PPTX" => "PPTX · Picker omits slides marked hidden\nText alternative; not original slide layout.".to_owned(),
+            Some(ExternalTextKind::Sheet) if matches!(doc.format.as_str(), "ODS" | "FODS") && picker_sections("sheet") =>
+                format!("{} · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.", doc.format),
+            Some(ExternalTextKind::Slides) if matches!(doc.format.as_str(), "ODP" | "FODP") && picker_sections("slide") =>
+                format!("{} · Picker omits slides marked hidden\nText alternative; not original slide layout.", doc.format),
+            Some(ExternalTextKind::Sheet) if doc.format == "XLS" => {
+                let tabs = if picker_sections("sheet") { "Picker omits tabs marked hidden" } else { "May include hidden tabs" };
+                format!("XLS · {tabs}\nStored values; hidden rows and columns may appear.")
+            }
+            Some(ExternalTextKind::Slides) if doc.format == "PPT" && picker_sections("slide") =>
+                "PPT · Picker omits slides marked hidden\nHidden slides without visibility flags may appear; text only.".to_owned(),
             Some(ExternalTextKind::Sheet) => format!("{} · May include hidden sheets\nCell text alternative; no grid or recalculation.", doc.format),
             Some(ExternalTextKind::Slides) => format!("{} · May include hidden slides\nText alternative; not original slide layout.", doc.format),
+            Some(ExternalTextKind::DrawingPages) =>
+                format!("{} · Drawing page text\nText alternative; not original page layout.", doc.format),
             _ => format!("Selected document ({})\nText preview; not original layout.", doc.format),
         };
         let content = family.map(|kind| TextPreview::new(doc, kind)).ok_or("No supported text alternative.");
@@ -400,7 +421,7 @@ impl Reader {
                         let part = if page.start > 0 { " · continued" }
                             else if page.end < block.text.len() { " · more" } else { "" };
                         let noun = if preview.family == ExternalTextKind::Document { "Block" } else { "Item" };
-                        let empty = if block.text.is_empty() && !matches!(block.kind, Label::Sheet | Label::Slide) {
+                        let empty = if block.text.is_empty() && !matches!(block.kind, Label::Sheet | Label::Slide | Label::Page) {
                             " (empty)"
                         } else { "" };
                         format!("{section} · {noun} {n} of {count}: {}{empty}{partial}{part}", block.kind)
@@ -410,6 +431,7 @@ impl Reader {
                     let body = match block.kind {
                         Label::Sheet => "No decoded cell text on this sheet.",
                         Label::Slide => "No decoded text on this slide.",
+                        Label::Page => "",
                         _ => {
                             let slice = &block.text[page.start..page.end];
                             #[cfg(target_os = "android")]
@@ -808,6 +830,7 @@ mod sheet_slide_scene_tests {
     const XLSX: &[u8] = include_bytes!("../../../app/src/androidTest/assets/office/sample.xlsx");
     const PPTX: &[u8] = include_bytes!("../../../app/src/androidTest/assets/office/sample.pptx");
     const PPTX_SCOPE: &str = "PPTX · Picker omits slides marked hidden\nText alternative; not original slide layout.";
+    const PICKER_ODS_SCOPE: &str = "ODS · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.";
 
     fn parsed_flat_odf(bytes: &[u8]) -> Reader {
         Reader::from_external(document::load(bytes, "", &mut || false).unwrap())
@@ -848,7 +871,7 @@ mod sheet_slide_scene_tests {
         let count = items.len();
         let check = |r: &Reader, i: usize| {
             let (section, kind, value) = items[i];
-            let (status, body, prev, next) = frame(r, scope, 360, 640, !value.is_empty() && !matches!(kind, "Sheet" | "Slide"));
+            let (status, body, prev, next) = frame(r, scope, 360, 640, !value.is_empty() && !matches!(kind, "Sheet" | "Slide" | "Page"));
             assert_eq!(status, format!("{section} · Item {} of {count}: {kind}", i + 1));
             assert_eq!(body, value, "{status}");
             assert_eq!((prev, next), (i > 0, i + 1 < count), "{status}");
@@ -864,6 +887,97 @@ mod sheet_slide_scene_tests {
             assert_eq!(r.activate(PREVIOUS), i > 0);
         }
         check(&r, 0);
+    }
+
+    #[test]
+    fn packaged_odf_scope_requires_picker_visibility_receipts() {
+        let files: &[(&[u8], &str, &str, &str)] = &[
+            (include_bytes!("../../../app/src/main/assets/examples/office/office-guide.ods"),
+             "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.",
+             PICKER_ODS_SCOPE, "AllDoc reading plan"),
+            (include_bytes!("../../../app/src/main/assets/examples/office/office-guide.odp"),
+             "ODP · May include hidden slides\nText alternative; not original slide layout.",
+             "ODP · Picker omits slides marked hidden\nText alternative; not original slide layout.", "AllDoc field guide"),
+        ];
+        for &(bytes, standard_scope, picker_scope, first_text) in files {
+            let standard = Reader::from_external(document::load(bytes, "", &mut || false).unwrap());
+            assert_eq!(frame(&standard, standard_scope, 360, 640, true).1, first_text);
+            let picker = selected_package(bytes);
+            assert_eq!(frame(&picker, picker_scope, 360, 640, true).1, first_text);
+        }
+    }
+
+    #[test]
+    fn picked_flat_sheets_and_slides_use_visibility_receipts() {
+        let sheet = selected_package(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.fods"));
+        let slides = selected_package(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.fodp"));
+        assert_eq!(frame(&sheet, "FODS · Picker omits sheets marked hidden\nCell text alternative; no grid or recalculation.",
+            360, 640, true).1, "AllDoc reading plan");
+        assert_eq!(frame(&slides, "FODP · Picker omits slides marked hidden\nText alternative; not original slide layout.",
+            360, 640, true).1, "AllDoc field guide");
+    }
+
+    #[test]
+    fn picked_drawing_guides_use_page_labels_and_text_actions() {
+        let files: &[(&[u8], &str)] = &[
+            (include_bytes!("../../../app/src/main/assets/examples/office/office-guide.odg"), "ODG"),
+            (include_bytes!("../../../app/src/main/assets/examples/office/office-guide.fodg"), "FODG"),
+        ];
+        for &(bytes, format) in files {
+            let scope = format!("{format} · Drawing page text\nText alternative; not original page layout.");
+            let reader = selected_package(bytes);
+            reader.with_node(360, 640, None, HOME, ReaderPalette::Inherit, |root| {
+                assert_eq!(control(root, PREVIOUS_SHEET, "Previous sheet"), None);
+                assert_eq!(control(root, NEXT_SHEET, "Next sheet"), None);
+            });
+            round_trip(reader, &scope, &[
+                ("Page 1", "Paragraph", "AllDoc field guide"),
+                ("Page 1", "Paragraph", "Five pages. Two ways to read."),
+                ("Page 1", "Paragraph", "AllDoc / 1 of 5"),
+                ("Page 2", "Paragraph", "Read without interruption"),
+                ("Page 2", "Paragraph", "Normal view scrolls from top to bottom."),
+                ("Page 2", "Paragraph", "AllDoc / 2 of 5"),
+            ]);
+        }
+    }
+
+    #[test]
+    fn drawing_pages_keep_authored_names_empty_pages_and_source_gaps() {
+        const DRAWING: &[u8] = br#"<office:document
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+            office:mimetype="application/vnd.oasis.opendocument.graphics">
+          <office:body><office:drawing>
+            <draw:page draw:name="Cover"><text:p>First</text:p></draw:page>
+            <draw:page draw:name="Intentionally empty"/>
+            <draw:page draw:name="End"><text:h text:outline-level="1">Third</text:h></draw:page>
+          </office:drawing></office:body>
+        </office:document>"#;
+        let scope = "FODG · Drawing page text\nText alternative; not original page layout.";
+        round_trip(selected_package(DRAWING), scope, &[
+            ("Page 1: Cover", "Paragraph", "First"),
+            ("Page 2: Intentionally empty", "Page", ""),
+            ("Page 3: End", "Heading", "Third"),
+        ]);
+
+        // Model an omitted retained page, not a drawing visibility rule.
+        let mut doc = document::read_external(DRAWING, &mut || false).unwrap();
+        assert_eq!(doc.sections.remove(1).source_ordinal(), Some(2));
+        round_trip(Reader::from_external(doc), scope, &[
+            ("Page 1: Cover", "Paragraph", "First"),
+            ("Page 3: End", "Heading", "Third"),
+        ]);
+    }
+
+    #[test]
+    fn binary_picker_scope_keeps_the_visibility_caveats() {
+        let xls = selected_package(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.xls"));
+        let ppt = selected_package(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.ppt"));
+        frame(&xls, "XLS · Picker omits tabs marked hidden\nStored values; hidden rows and columns may appear.",
+            360, 640, true);
+        frame(&ppt, "PPT · Picker omits slides marked hidden\nHidden slides without visibility flags may appear; text only.",
+            360, 640, true);
     }
 
     #[test]
@@ -998,7 +1112,7 @@ mod sheet_slide_scene_tests {
     #[test]
     fn truncated_sheet_does_not_claim_the_next_source_sheet_was_blank() {
         let mut r = selected_package(include_bytes!("../../documents/fixtures/repeated-cells.ods"));
-        let scope = "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.";
+        let scope = PICKER_ODS_SCOPE;
         for _ in 1..4096 { assert!(r.activate(NEXT)); }
         let last = frame(&r, scope, 360, 640, true);
         assert_eq!(last.0, "Sheet 1: Repeated values · Item 4096 of 4097: Cell FAN1 (partial text)");
@@ -1015,7 +1129,7 @@ mod sheet_slide_scene_tests {
     #[test]
     fn real_repeated_sheet_jumps_once_to_the_partial_empty_section_and_back() {
         let mut r = selected_package(include_bytes!("../../documents/fixtures/repeated-cells.ods"));
-        let scope = "ODS · May include hidden sheets\nCell text alternative; no grid or recalculation.";
+        let scope = PICKER_ODS_SCOPE;
         let before = frame(&r, scope, 360, 640, true);
         assert_eq!((&*before.0, &*before.1),
             ("Sheet 1: Repeated values · Item 1 of 4097: Cell A1 (partial text)", "Value"));

@@ -275,7 +275,30 @@ impl PageSize {
     fn line(self, s: &str) -> usize {
         let mut columns = 0;
         let mut word_break = 0;
-        for (at, cluster) in s.grapheme_indices(true) {
+        let bytes = s.as_bytes();
+        let mut start = 0;
+        while let Some(&byte) = bytes.get(start) {
+            let end = start + 1;
+            match byte {
+                b'\r' => return end + usize::from(bytes.get(end) == Some(&b'\n')),
+                b'\n' | 0x0b | 0x0c => return end,
+                0x80..=0xff => break,
+                _ => {}
+            }
+            let advance = if byte == b'\t' { 8.min(self.columns) } else { 1 };
+            if columns + advance > self.columns {
+                return if word_break > 0 { word_break } else { start };
+            }
+            // An ASCII base or space can own a following non-ASCII mark.
+            // Leave that base to UAX 29; the preceding ASCII boundary is known.
+            if bytes.get(end).is_some_and(|next| !next.is_ascii()) { break; }
+            columns += advance;
+            if matches!(byte, b' ' | b'\t') { word_break = end; }
+            start = end;
+        }
+        if start == bytes.len() { return start; }
+        for (offset, cluster) in s[start..].grapheme_indices(true) {
+            let at = start + offset;
             let end = at + cluster.len();
             match cluster {
                 "\r\n" | "\r" | "\n" | "\x0b" | "\x0c" | "\u{85}" | "\u{2028}" | "\u{2029}" => return end,
@@ -672,6 +695,77 @@ pub(crate) fn test_body_value<'a>(node: &Node<'a>, _authored: bool) -> &'a str {
     }
     let Content::Text { text } = node.content else { panic!("missing stock label") };
     text
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    fn reference(size: PageSize, s: &str) -> usize {
+        let mut columns = 0;
+        let mut word_break = 0;
+        for (at, cluster) in s.grapheme_indices(true) {
+            let end = at + cluster.len();
+            match cluster {
+                "\r\n" | "\r" | "\n" | "\x0b" | "\x0c" | "\u{85}" | "\u{2028}" | "\u{2029}" => return end,
+                _ => {}
+            }
+            let advance = if cluster == "\t" { 8.min(size.columns) } else { 1 };
+            if columns + advance > size.columns {
+                return if word_break > 0 { word_break } else { at };
+            }
+            columns += advance;
+            if cluster.starts_with(' ') || cluster == "\t" { word_break = end; }
+        }
+        s.len()
+    }
+
+    fn compare(s: &str) {
+        for columns in [1, 2, 3, 7, 8, 9, 13, 80, PageSize::WINDOW] {
+            let size = PageSize { columns, rows: 1 };
+            assert_eq!(size.line(s), reference(size, s), "columns={columns}, text={s:?}");
+        }
+    }
+
+    #[test]
+    fn every_short_ascii_control_and_wrap_matches_graphemes() {
+        fn visit(word: &mut String, remaining: u8) {
+            compare(word);
+            if remaining == 0 { return; }
+            for ch in ['a', ' ', '\t', '\r', '\n', '\x0b', '\x0c', '\0'] {
+                word.push(ch);
+                visit(word, remaining - 1);
+                word.pop();
+            }
+        }
+        visit(&mut String::with_capacity(4), 4);
+        for byte in 0..=0x7fu8 {
+            for at in [0, 1, 7, 8, 9] {
+                let mut text = "a".repeat(at);
+                text.push(char::from(byte));
+                text.push_str("\na");
+                compare(&text);
+            }
+        }
+        assert_eq!(PageSize { columns: 1, rows: 1 }.line("a\r\nb"), 3);
+    }
+
+    #[test]
+    fn mixed_wrap_boundaries_match_graphemes() {
+        for s in [
+            "a \u{301}bc e\u{301}d", "a\u{93e}\u{200d}b", "a\t\u{301}b", "a\r\u{301}\n",
+            "\u{600}a b", "a\u{85}b\u{2028}c\u{2029}d", "abc👩🏽‍💻क्षि🇦🇺🇸x",
+            "👩\u{200d}a🇺🇸🇦🇺🇳", "abc\u{fe0f}\u{20e3} z", "12345678 \u{301}x",
+        ] {
+            for (start, _) in s.char_indices() { compare(&s[start..]); }
+        }
+        for width in [8, 13, PageSize::WINDOW] {
+            for count in [width - 1, width, width + 1] {
+                let s = format!("{} \u{301}z\r\n", "a".repeat(count));
+                compare(&s);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

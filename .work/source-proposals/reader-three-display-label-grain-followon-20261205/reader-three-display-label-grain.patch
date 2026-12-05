@@ -1,0 +1,75 @@
+--- a/native-ui/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
++++ b/native-ui/src/main/kotlin/smallthingz/ui/components/NativeControls.kt
+@@ -208,9 +208,17 @@
+     private var inkMotion:ViewColorTransition?=null
+     private var inkTargets:ColorStateList?=null
+     private val labelGrain = NativeForegroundGrain()
++    private var singleLineDisplayLabelGrain = false
+     private var selectableControlLabelGrain = false
+     private var selectionMotion: ViewColorTransition? = null
+     private var selectionHandleMotion: ViewColorTransition? = null
++
++    /** Opt in to glyph grain with the stock single-line transformation on display labels. */
++    internal fun enableSingleLineDisplayLabelGrain() {
++        if (singleLineDisplayLabelGrain) return
++        singleLineDisplayLabelGrain = true
++        invalidate()
++    }
+ 
+     /** Explicit UI-control glyph/highlight opt-in; ordinary selectable NativeText stays flat. */
+     internal fun enableSelectableControlLabelGrain() {
+@@ -301,7 +309,12 @@
+         // Native Unicode shaping stays in the original draw. Only the explicit
+         // selectable control contract includes native highlight in the combined mask.
+         // Custom drawing spans and compound artwork remain excluded.
+-        if (drawnLayout == null || text.isNullOrEmpty() || transformationMethod != null ||
++        val transformation = transformationMethod
++        if (transformation != null &&
++            (!singleLineDisplayLabelGrain || isTextSelectable || text !is String ||
++                transformation.javaClass != SingleLineTransformationMethod::class.java ||
++                transformation !== SingleLineTransformationMethod.getInstance())) return false
++        if (drawnLayout == null || text.isNullOrEmpty() ||
+             keyListener != null || onCheckIsTextEditor() || compoundDrawables.any { it != null } ||
+             compoundDrawablesRelative.any { it != null }) return false
+         if (isTextSelectable) {
+--- a/native-ui/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
++++ b/native-ui/applications/alldoc/src/main/kotlin/smallthingz/ui/alldoc/AllDocAppearance.kt
+@@ -50,6 +50,8 @@
+     }
+     fun bindSurfaceLabel(label: NativeText, surface: NativeSurface, palette: ControlPalette) =
+         NativeForeground.bindSurfaceLabel(label, surface, palette)
++    fun enableSingleLineDisplayLabelGrain(view: NativeText) =
++        view.enableSingleLineDisplayLabelGrain()
+     /** Update a mounted text action's feedback without replacing its ripple. */
+     fun bindTextActionFeedback(view: NativeText, palette: ControlPalette) {
+         val style = ControlStyle(view.context, palette)
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderSettings.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderSettings.kt
+@@ -81,6 +81,7 @@
+         tooltipText = "Back"
+     }
+     private val title = text("Settings", NativeTextStyle(22f, 28f, 700)).apply {
++        AllDocAppearance.enableSingleLineDisplayLabelGrain(this)
+         gravity = Gravity.CENTER
+         isSingleLine = true
+         ellipsize = TextUtils.TruncateAt.END
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderFindBar.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderFindBar.kt
+@@ -398,6 +398,7 @@
+         override fun getAccessibilityClassName(): CharSequence =
+             if (isClickable) Button::class.java.name else super.getAccessibilityClassName()
+     }.apply {
++        AllDocAppearance.enableSingleLineDisplayLabelGrain(this)
+         minimumWidth = dp(48)
+         minimumHeight = dp(48)
+         isSingleLine = true
+--- a/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderEditRoute.kt
++++ b/app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderEditRoute.kt
+@@ -181,6 +181,7 @@
+         if (allowed()) handleBack()
+     }
+     private val title = text("Drafts", NativeTextStyle(17f, 24f, 600)).apply {
++        AllDocAppearance.enableSingleLineDisplayLabelGrain(this)
+         gravity = Gravity.START; isSingleLine = true; ellipsize = TextUtils.TruncateAt.MIDDLE; isAccessibilityHeading = true
+     }
+     private val draftStatus = text("", NativeTextStyle(12f, 16f), NativeTextRole.MUTED).apply {

@@ -375,9 +375,17 @@ internal class NativeReaderDocumentRoute(
             if (allowed(id)) {
                 try { launchLink(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
                 catch (failure: ActivityNotFoundException) {
-                    model.showError("No app can open this link.\n\n${failure.stackTraceToString()}")
+                    model.showError(ReaderModel.ErrorPresentation(
+                        message = "No app can open this link. Install a compatible app and try again.",
+                        diagnostic = failure.stackTraceToString(),
+                        retryOpening = false,
+                    ))
                 } catch (failure: SecurityException) {
-                    model.showError("This link could not be opened with the available access.\n\n${failure.stackTraceToString()}")
+                    model.showError(ReaderModel.ErrorPresentation(
+                        message = "This link could not be opened. Check that you have permission to open it.",
+                        diagnostic = failure.stackTraceToString(),
+                        retryOpening = false,
+                    ))
                 }
             }
         },

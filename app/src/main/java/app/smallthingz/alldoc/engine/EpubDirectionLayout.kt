@@ -19,10 +19,20 @@ internal class EpubDirectionLayout private constructor(
     val canonical: CharSequence,
     private val boundaries: IntArray,
 ) {
-    fun sourceOffset(display: Int): Int = boundaries[display]
-    fun displayStart(source: Int): Int = boundary(boundaries, source, after = true)
-    fun displayEnd(source: Int): Int = boundary(boundaries, source, after = false)
-    fun isSynthetic(display: Int): Boolean = boundaries[display] == boundaries[display + 1]
+    private val boundaryCount = text.length + 1
+
+    fun sourceOffset(display: Int): Int {
+        if (display >= boundaryCount) throw ArrayIndexOutOfBoundsException(display)
+        return boundaries[display]
+    }
+
+    fun displayStart(source: Int): Int = boundary(boundaries, boundaryCount, source, after = true)
+    fun displayEnd(source: Int): Int = boundary(boundaries, boundaryCount, source, after = false)
+
+    fun isSynthetic(display: Int): Boolean {
+        if (display >= boundaryCount - 1) throw ArrayIndexOutOfBoundsException(display)
+        return boundaries[display] == boundaries[display + 1]
+    }
 
     companion object {
         private const val DEFAULT = '\u2061'
@@ -145,12 +155,13 @@ internal class EpubDirectionLayout private constructor(
                 if (breakAt >= 0) append(end, end + 1)
                 start = if (breakAt >= 0) end + 1 else end
             }
-            val offsets = if (boundaries.size == text.length + 1) boundaries else boundaries.copyOf(text.length + 1)
+            val boundaryCount = text.length + 1
+            val offsets = if (boundaries.size == boundaryCount) boundaries else boundaries.copyOf(boundaryCount)
             val styled = SpannableString(text)
             if (canonical is Spanned) canonical.getSpans(0, canonical.length, Any::class.java).forEach { span ->
                 signal.throwIfCanceled()
-                val left = boundary(offsets, canonical.getSpanStart(span), after = true)
-                val right = boundary(offsets, canonical.getSpanEnd(span), after = false)
+                val left = boundary(offsets, boundaryCount, canonical.getSpanStart(span), after = true)
+                val right = boundary(offsets, boundaryCount, canonical.getSpanEnd(span), after = false)
                 if (left < right) styled.setSpan(span, left, right, canonical.getSpanFlags(span))
             }
             return EpubDirectionLayout(SpannedString(styled), canonical, offsets)
@@ -188,12 +199,12 @@ internal class EpubDirectionLayout private constructor(
                 if (anchor < canonical.length && canonical[anchor] != '\n') insert('\n', anchor)
             }
             copy(original.length)
-            return EpubDirectionLayout(SpannedString(styled), canonical, offsets.copyOf(styled.length + 1))
+            return EpubDirectionLayout(SpannedString(styled), canonical, offsets)
         }
 
-        private fun boundary(offsets: IntArray, source: Int, after: Boolean): Int {
+        private fun boundary(offsets: IntArray, count: Int, source: Int, after: Boolean): Int {
             var left = 0
-            var right = offsets.size
+            var right = count
             while (left < right) {
                 val middle = (left + right) ushr 1
                 if (offsets[middle] < source || after && offsets[middle] == source) left = middle + 1

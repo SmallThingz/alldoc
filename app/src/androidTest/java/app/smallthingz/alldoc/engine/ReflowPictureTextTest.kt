@@ -6,13 +6,20 @@ import android.graphics.Color
 import android.graphics.ColorSpace
 import android.graphics.Matrix
 import android.graphics.PointF
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.OperationCanceledException
 import android.os.CancellationSignal
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StyleSpan
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.smallthingz.alldoc.core.Block
 import app.smallthingz.alldoc.core.BlockDirection
+import app.smallthingz.alldoc.core.DirectionRun
+import app.smallthingz.alldoc.core.Document
+import app.smallthingz.alldoc.core.InlineDirection
 import app.smallthingz.alldoc.core.NativeDocuments
 import app.smallthingz.alldoc.core.ParagraphDirection
 import app.smallthingz.alldoc.core.ReflowEncodedImage
@@ -24,6 +31,7 @@ import app.smallthingz.alldoc.state.DocumentState
 import app.smallthingz.alldoc.state.DocumentViewMode
 import app.smallthingz.alldoc.ui.ReaderPersistenceTest
 import app.smallthingz.alldoc.ui.nativePageAllSelection
+import app.smallthingz.alldoc.ui.nativePageRangeSelection
 import app.smallthingz.alldoc.ui.nativePageWordSelection
 import app.smallthingz.alldoc.theme.DocumentColors
 import app.smallthingz.alldoc.theme.ReadingMode
@@ -350,6 +358,101 @@ class ReflowPictureTextTest {
         }
     }
 
+    @Test fun pictureBoundariesUseTheLogicalEndWithRepeatedAndNewlineAnchors() {
+        val canonical = "A🌱\nZ"
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        try {
+            val pictures = listOf(0, 0, 3, canonical.length, canonical.length).map { it to PageBitmapSpan(bitmap) }
+            val canceled = CancellationSignal().apply { cancel() }
+            assertThrows(OperationCanceledException::class.java) {
+                EpubDirectionLayout.withPictures(canonical, null, pictures, canceled)
+            }
+
+            val projection = requireNotNull(EpubDirectionLayout.withPictures(canonical, null, pictures, CancellationSignal()))
+            val shown = projection.text as Spanned
+            assertEquals("\ufffc\n\ufffc\nA🌱\n\ufffc\nZ\n\ufffc\n\ufffc", shown.toString())
+            assertBoundaryMap(projection, 0, 0, 0, 0, 0, 1, 2, 3, 3, 3, 4, 5, 5, 5, 5, 5)
+            val pictureStarts = listOf(0, 2, 8, 12, 14)
+            pictures.forEachIndexed { index, (_, span) ->
+                assertEquals(pictureStarts[index], shown.getSpanStart(span))
+                assertEquals(pictureStarts[index] + 1, shown.getSpanEnd(span))
+            }
+            assertEquals(shown.length, projection.displayStart(canonical.length + 1))
+            assertEquals(shown.length + 1, projection.displayEnd(canonical.length + 1))
+            assertThrows(ArrayIndexOutOfBoundsException::class.java) { projection.sourceOffset(shown.length + 1) }
+            assertThrows(ArrayIndexOutOfBoundsException::class.java) { projection.isSynthetic(shown.length) }
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun directedPictureBoundariesKeepSyntheticControlsAndAuthoredSpanEdges() {
+        val span = StyleSpan(Typeface.BOLD)
+        val canonical = SpannableString("A🌱").apply { setSpan(span, 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+        val direction = EpubParagraphDirection(0, canonical.length, BlockDirection(ParagraphDirection.RTL,
+            listOf(DirectionRun(0, canonical.length, InlineDirection.OVERRIDE_RTL))))
+        val signal = CancellationSignal()
+        val directed = requireNotNull(EpubDirectionLayout.build(canonical, listOf(direction), signal))
+        assertBoundaryMap(directed, 0, 0, 0, 0, 1, 2, 3, 3, 3)
+        val built = directed.text as Spanned
+        assertEquals(3, built.getSpanStart(span))
+        assertEquals(6, built.getSpanEnd(span))
+
+        val canceled = CancellationSignal().apply { cancel() }
+        assertSame(directed, EpubDirectionLayout.withPictures(canonical, directed, emptyList(), canceled))
+        assertNull(EpubDirectionLayout.withPictures(canonical, null, emptyList(), canceled))
+
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        try {
+            val pictures = listOf(0 to PageBitmapSpan(bitmap), canonical.length to PageBitmapSpan(bitmap))
+            val projection = requireNotNull(EpubDirectionLayout.withPictures(canonical, directed, pictures, signal))
+            val shown = projection.text as Spanned
+            assertEquals("\ufffc\n\u2063\u2068\u202eA🌱\n\ufffc\u202c\u2069", shown.toString())
+            assertBoundaryMap(projection, 0, 0, 0, 0, 0, 0, 1, 2, 3, 3, 3, 3, 3)
+            assertEquals(projection.displayStart(0), shown.getSpanStart(span))
+            assertEquals(projection.displayEnd(canonical.length), shown.getSpanEnd(span))
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun pictureInsideFb2HeadingKeepsSplitWordGeometryAndExactCopy() {
+        val heading = "BeforeAfter"
+        val text = "Title\n$heading"
+        val image = ReflowEncodedImage(ReflowImageKind.PNG, 24, 24, ByteArray(0))
+        val document = Document("fb2", sections = listOf(Section("Title", blocks = listOf(Block("heading", heading, level = 1)))),
+            reflowPictures = listOf(ReflowPicture(0, 0, 24, image, offsetInBlock = 6)))
+        val signal = CancellationSignal()
+        TextSession("heading.fb2", "application/x-fictionbook+xml", document, signal) {
+            Bitmap.createBitmap(it.width, it.height, Bitmap.Config.ARGB_8888)
+        }.use { reader ->
+            assertEquals(1, reader.pageCount(signal))
+            val page = reader.pageText(0, signal)
+            assertEquals(text, page.text)
+            assertEquals(text, requireNotNull(nativePageAllSelection(0, page)).text)
+            val before = page.boxes.single { it.start == 6 && it.end == 12 }
+            val after = page.boxes.single { it.start == 12 && it.end == 17 }
+            assertTrue(before.bottom < after.top)
+            for ((word, box) in listOf("Before" to before, "After" to after)) {
+                val selected = requireNotNull(nativePageWordSelection(0, page,
+                    PointF((box.left + box.right) / 2f, (box.top + box.bottom) / 2f)))
+                assertEquals(word, selected.text)
+                assertEquals(box.start, selected.startOffset)
+                assertEquals(box.end, selected.endOffset)
+            }
+        }
+    }
+
+    private fun assertBoundaryMap(projection: EpubDirectionLayout, vararg offsets: Int) {
+        assertEquals(offsets.lastIndex, projection.text.length)
+        for (display in offsets.indices) {
+            assertEquals("display $display", offsets[display], projection.sourceOffset(display))
+            if (display < offsets.lastIndex) {
+                assertEquals("display $display", offsets[display] == offsets[display + 1], projection.isSynthetic(display))
+            }
+        }
+        for (source in 0..projection.canonical.length) {
+            assertEquals("source $source", offsets.indexOf(source), projection.displayEnd(source))
+            assertEquals("source $source", offsets.lastIndexOf(source), projection.displayStart(source))
+        }
+    }
+
     @Test fun repeatedAndTrailingPicturesKeepBidiAndUtf16OffsetsAcrossPages() {
         val bytes = InstrumentationRegistry.getInstrumentation().context.assets.open("reflow-picture/office-guide.epub")
             .use { it.readBytes() }
@@ -372,12 +475,19 @@ class ReflowPictureTextTest {
                 assertEquals(offset, requireNotNull(page.sourceStart))
                 offset += page.text.length
             }
-            val page = pages.single { it.text.contains(after) }
+            val (index, page) = pages.withIndex().single { it.value.text.contains(after) }
             val hebrew = page.glyphs.first { page.text.substring(it.start, it.end) == "ש" }
             assertEquals(true, hebrew.resolvedRtl)
             val plant = page.glyphs.single { page.text.substring(it.start, it.end) == "🌱" }
             assertEquals(expected.indexOf("🌱").toLong(), requireNotNull(page.sourceStart) + plant.start)
             assertEquals(2, plant.end - plant.start)
+            val y = (plant.top + plant.bottom) / 2f
+            val inset = (plant.right - plant.left) * 0.2f
+            val selected = requireNotNull(nativePageRangeSelection(index, page,
+                PointF(plant.left + inset, y), PointF(plant.right - inset, y)))
+            assertEquals("🌱", selected.text)
+            assertEquals(plant.start, selected.startOffset)
+            assertEquals(plant.end, selected.endOffset)
             assertEquals(expected, reader.text(signal))
             assertEquals(expected, reader.bodyText(signal))
         }

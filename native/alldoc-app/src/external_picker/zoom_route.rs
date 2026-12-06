@@ -102,17 +102,23 @@ impl ZoomRoute {
         self.interest.as_ref().is_some_and(|i| i.take_redraw()) || mount
     }
 
-    pub(super) fn activate(&mut self, page: &mut PdfPage, action: ActionId) -> Option<bool> {
+    pub(super) fn activate<I>(&mut self, page: &PdfPage<I>, action: ActionId) -> Option<bool> {
         // Even a stale zoom ID must not pump unrelated waiting base demand.
         if !(FIRST..END).contains(&action.0) { return (self.fit_not_restored.get() || self.blocks_base()).then_some(false); }
         Some(self.accept_action(page, action).unwrap_or(false))
     }
-    fn accept_action(&mut self, page: &mut PdfPage, id: ActionId) -> Option<bool> {
+    fn accept_action<I>(&mut self, page: &PdfPage<I>, id: ActionId) -> Option<bool> {
         let offer = self.offered.get()?;
         let offset = offer.offset(id)?;
         if self.layout != Some(offer.layout) || page.zoom_source() != Some(offer.source) { return None; }
+        if offset == 0 && !self.interest.as_ref()?.solo() { return None; }
+        self.apply_offer(offer, offset)
+    }
+
+    // Once the offer and capacity have been checked, input changes only the visit.
+    fn apply_offer(&mut self, offer: Offer, offset: usize) -> Option<bool> {
         let pose = match (&self.visit, offset) {
-            (None, 0) if self.flight.is_none() && !self.blocks_base() && self.interest.as_ref()?.solo() => ZoomPose::CENTER,
+            (None, 0) if self.flight.is_none() && !self.blocks_base() => ZoomPose::CENTER,
             (Some(v), 1) if v.block == offer.block => {
                 self.offered.set(None); self.visit = None; return Some(true);
             }
@@ -124,7 +130,6 @@ impl ZoomRoute {
         let block = Block::take(&IDS)?;
         let req = ZoomRequest { id: u64::from(block.0), source: offer.source, pose, plan };
         if !req.valid() { return None; }
-        page.release_zoom_neighbor();
         self.await_fit_submit();
         self.offered.set(None);
         self.visit = Some(Visit { req, layout: offer.layout, block, stage: Stage::Blank });
@@ -136,7 +141,7 @@ impl ZoomRoute {
             && source == Some(req.source))
     }
 
-    pub(super) fn pump(&mut self, page: &PdfPage, send: &SyncSender<Work>) -> Result<(), &'static str> {
+    pub(super) fn pump<I>(&mut self, page: &mut PdfPage<I>, send: &SyncSender<Work>) -> Result<(), &'static str> {
         if self.visit.as_ref().is_some_and(|v| !self.current(page.zoom_source(), v.req)) {
             self.visit = None; self.offered.set(None);
         }
@@ -151,6 +156,9 @@ impl ZoomRoute {
         if !self.interest.as_ref().is_some_and(|i| i.solo()) { v.stage = Stage::Failed; return Ok(()); }
         let (gate,wake) = self.host.as_ref().ok_or(super::UNAVAILABLE)?;
         let Some(credit) = gate.credit(v.req.id, wake) else { return Ok(()) };
+        // Credit alone owns no pixels. Retire the adjacent lease before the
+        // worker can receive this job, not while a blank visit is still waiting.
+        page.release_zoom_neighbor();
         send.try_send(Work::Zoom(ZoomWork::Render(v.req, credit))).map_err(|_| super::UNAVAILABLE)?;
         self.flight = Some(Flight::Rendering(v.req));
         v.stage = Stage::Working;
@@ -282,6 +290,45 @@ mod tests {
         let layout=ZoomLayout::new(IRect::new(0,0,1144,1092),2.0,1.0).unwrap();
         let pose=ZoomPose::CENTER;
         (layout, ZoomRequest{id:u64::from(b.0),source,pose,plan:layout.measure(source,pose).unwrap()})
+    }
+
+    #[test]
+    fn returning_from_undispatched_zoom_keeps_the_installed_adjacent_page() {
+        use super::super::pdf_page::adjacent_office_pair;
+        use std::sync::mpsc::{sync_channel, TryRecvError};
+
+        let (mut page, a, b) = adjacent_office_pair();
+        let source = page.zoom_source().unwrap();
+        assert_eq!((source.page, source.base, source.fit), (b.page, b.ticket, (450, 600)));
+        let layout = ZoomLayout::new(IRect::new(0, 0, 1144, 1092), 2.0, 1.0).unwrap();
+        let mut route = ZoomRoute { layout: Some(layout), ..Default::default() };
+        // Start at the accepted Fit-view Enter boundary; no fabricated Android wake or bitmap.
+        let enter = Offer { source, layout, block: Block(FIRST), mask: 1 };
+        assert_eq!(route.apply_offer(enter, enter.offset(enter.block.id(0)).unwrap()), Some(true));
+        let block = route.visit.as_ref().unwrap().block;
+        let (tx, rx) = sync_channel(1);
+        // No solo interest at dispatch: real pump fails the visit before any region credit.
+        assert!(route.pump(&mut page, &tx).is_ok());
+        assert!(matches!(&route.visit.as_ref().unwrap().stage, Stage::Failed));
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(page.zoom_source(), Some(source));
+        let fit = block.id(1);
+        let offered = Offer { source, layout, block, mask: 2 };
+        let declared = layout.with_node(ActionId(9), ZoomActions { fit, pan: [None;4] },
+            ZoomStage::<u8>::Failed, |_, _| panic!("failed visit cannot draw detail"),
+            |root| offered.declared(root));
+        assert_eq!(declared.offset(fit), Some(1));
+        route.offered.set(Some(declared)); // Declaration/owner control, not a native submission.
+        assert_eq!(route.activate(&page, fit), Some(true));
+        let previous = ActionId(0x2502);
+        assert_eq!(route.activate(&page, previous), Some(false)); // Still awaiting ordinary Fit.
+        route.confirm_fit_submit(); // Exercise the reducer after its normal Fit-ack boundary.
+        assert_eq!(route.activate(&page, previous), None);
+        assert!(page.navigate(previous));
+        assert!(page.take_request().is_none()); // Original A, no replacement Work::Render.
+        let shown = page.zoom_source().unwrap();
+        assert_eq!((shown.document, shown.page, shown.base, shown.epoch),
+            (a.document, a.page, a.ticket, source.epoch));
     }
 
     #[test]

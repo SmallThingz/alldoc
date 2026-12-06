@@ -426,6 +426,9 @@ fn aspect_fit(page: PageMetrics, (width, height): (i32, i32)) -> Option<IRect> {
     Some(IRect::new(x, y, x + dw, y + dh))
 }
 
+#[cfg(all(test, feature = "external-pdf-zoom"))]
+pub(super) use tests::adjacent_office_pair;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,6 +490,18 @@ mod tests {
     fn office_base(r: BaseRequest, image: u8) -> PreparedBase<u8> {
         let plan = r.plan(PageMetrics::new(600, 800).unwrap()).unwrap();
         PreparedBase { candidate: plan.charge((plan.size.pixel_count() * 4) as u32).unwrap(), image }
+    }
+
+    #[cfg(feature = "external-pdf-zoom")]
+    pub(in crate::external_picker) fn adjacent_office_pair() -> (PdfPage<u8>, BaseRequest, BaseRequest) {
+        let mut page = reader();
+        let a = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Ok(office_base(a, 1))), Completion::Installed);
+        assert!(page.navigate(NEXT));
+        let b = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Ok(office_base(b, 2))), Completion::Installed);
+        assert!(page.neighbor.is_some());
+        (page, a, b)
     }
 
     #[cfg(feature = "external-pdf-zoom")]

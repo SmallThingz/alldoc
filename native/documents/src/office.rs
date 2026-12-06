@@ -1,4 +1,4 @@
-use crate::{append, bad, limit, unsupported, Context, Document, Result, TextBuffer, TEXT};
+use crate::{append, bad, limit, unsupported, Context, Document, Result, TextBuffer, VisibilityScope, TEXT};
 use crate::{
     package::Package,
     xml::{self, attr, Token, Xml},
@@ -748,20 +748,101 @@ fn coordinate(value: &str) -> Result<(i32, i32)> {
     }
     Ok((row - 1, col - 1))
 }
+// Track the one authoritative direct sheetData stream only for the waiver.
+#[derive(Clone, Copy)]
+enum PickedSheetData { Unseen, One, OmissionUsed, Multiple }
+
+impl PickedSheetData {
+    fn can_omit(self) -> bool { matches!(self, Self::One | Self::OmissionUsed) }
+}
+
+// Only direct, qualified picker cells can prove an absent typed cache.
+// Unknown children never qualify as a style-only cell or formula-only cell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickedCellCache { Legacy, Empty, FormulaPending, Formula, Unknown, Value }
+
+impl PickedCellCache {
+    fn can_omit(self) -> bool { matches!(self, Self::Empty | Self::Formula) }
+    fn possible_absence(self) -> bool { self.can_omit() || self == Self::FormulaPending }
+}
+
+fn sheet_element(xml: &Xml<'_>, ns: &str, local: &str) -> bool {
+    let raw = xml.start_qname();
+    xml.element_in(ns) && (raw == local ||
+        raw.split_once(':').is_some_and(|(prefix, name)| name == local && xml::xml_ncname(prefix)))
+}
+
+fn sheet_namespace_declaration(key: &str) -> bool {
+    key == "xmlns" || key.strip_prefix("xmlns:").is_some_and(xml::xml_ncname)
+}
+
+fn row_identifier_for_absence(attrs: &[(String, String)]) -> bool {
+    // A foreign lookalike cannot supply or shadow the legacy row coordinate,
+    // even if its spelling happens to have the same value as the real one.
+    attrs.iter().all(|(key, value)| match key.as_str() {
+        "r" => value.bytes().all(|b| b.is_ascii_digit()) &&
+            value.parse::<u32>().is_ok_and(|r| (1..=1_048_576).contains(&r)),
+        other => other.rsplit(':').next() != Some("r"),
+    })
+}
+
+fn cell_reference_for_absence(attrs: &[(String, String)], consumed: Option<&str>) -> bool {
+    let mut unqualified = None;
+    for (key, value) in attrs {
+        if key == "r" {
+            unqualified = Some(value.as_str());
+        } else if key.ends_with(":r") {
+            // Legacy local-name lookup includes namespace declarations.
+            return false;
+        }
+    }
+    unqualified == consumed && consumed.is_none_or(|r|
+        r.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+}
+
+fn cell_attrs_for_absence(attrs: &[(String, String)]) -> bool {
+    attrs.iter().all(|(key, value)| match key.as_str() {
+        "r" => value.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
+        "t" => matches!(value.as_str(), "s" | "b"),
+        "s" => value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<u32>().is_ok(),
+        "xmlns:r" | "xmlns:t" | "xmlns:s" => false,
+        other => sheet_namespace_declaration(other),
+    })
+}
+
+fn ordinary_formula_attrs(attrs: &[(String, String)]) -> bool {
+    // No interpretation of formula text or of shared/array/table metadata.
+    attrs.iter().all(|(key, value)| matches!((key.as_str(), value.as_str()), ("t", "normal"))
+        || (key != "xmlns:t" && sheet_namespace_declaration(key)))
+}
+
+fn has_sheet_text(text: &str) -> bool {
+    text.bytes().any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+}
+
 fn worksheet(
     bytes: &[u8],
     shared: &[String],
     doc: &mut Document,
     section: Option<usize>,
+    picker: bool,
     cx: &mut Context,
 ) -> Result<bool> {
     let text = xml::source(bytes)?;
-    let mut xml = Xml::new(&text);
+    let mut xml = if picker { Xml::namespaced(&text) } else { Xml::new(&text) };
     let (mut root, mut active, mut capture, mut phonetic) = (false, false, false, false);
     let (mut row, mut col) = (-1i32, -1i32);
     let (mut typ, mut value) = (String::new(), TextBuffer::default());
     let mut seen = BTreeSet::new();
     let mut records = 0usize;
+    let mut namespace = None;
+    let (mut sheet_data, mut direct_row) = (false, false);
+    let mut sheet_data_proof = PickedSheetData::Unseen;
+    let mut declared_parent_row = None;
+    // The initial -1 is a trusted seed for the first implicit row. These
+    // flags follow the legacy indices but only gate the new absence proof.
+    let (mut trusted_row, mut trusted_col) = (true, false);
+    let mut cache = PickedCellCache::Legacy;
     loop {
         match xml.next(cx)? {
             Token::Start(n, a) => {
@@ -769,13 +850,60 @@ fn worksheet(
                     if n != "worksheet" {
                         return Err(bad("Invalid worksheet root"));
                     }
+                    if picker {
+                        namespace = SPREADSHEETML.into_iter().find(|&ns| sheet_element(&xml, ns, "worksheet"));
+                    }
                     root = true;
+                }
+                if let Some(ns) = namespace {
+                    match xml.depth() {
+                        2 => {
+                            sheet_data = n == "sheetData" && sheet_element(&xml, ns, &n);
+                            if sheet_data {
+                                sheet_data_proof = match sheet_data_proof {
+                                    PickedSheetData::Unseen => PickedSheetData::One,
+                                    PickedSheetData::One | PickedSheetData::Multiple => PickedSheetData::Multiple,
+                                    PickedSheetData::OmissionUsed => {
+                                        return Err(bad("Duplicate worksheet sheetData after typed cache omission"));
+                                    }
+                                };
+                            }
+                            direct_row = false;
+                            declared_parent_row = None;
+                        }
+                        3 => {
+                            direct_row = sheet_data && n == "row" && sheet_element(&xml, ns, &n)
+                                && row_identifier_for_absence(&a);
+                            declared_parent_row = None;
+                        }
+                        _ => {}
+                    }
+                    if cache != PickedCellCache::Legacy && xml.depth() > 4 {
+                        match n.as_str() {
+                            "v" => {
+                                if xml.depth() != 5 || !sheet_element(&xml, ns, &n) || cache == PickedCellCache::Value {
+                                    return Err(bad("Invalid typed worksheet value element"));
+                                }
+                                cache = PickedCellCache::Value;
+                            }
+                            _ if cache == PickedCellCache::Value && capture => {
+                                return Err(bad("Invalid typed worksheet value element"));
+                            }
+                            "f" if cache == PickedCellCache::Empty && xml.depth() == 5
+                                && sheet_element(&xml, ns, &n) && ordinary_formula_attrs(&a) => {
+                                cache = PickedCellCache::FormulaPending;
+                            }
+                            _ if cache.possible_absence() => cache = PickedCellCache::Unknown,
+                            _ => {}
+                        }
+                    }
                 }
                 match n.as_str() {
                     "row" => {
                         // A cell can supply its own coordinate. Keep the existing grid
                         // validation at cell admission, but reject overflow here.
-                        row = match attr(&a, "r") {
+                        let reference = attr(&a, "r");
+                        row = match reference {
                             Some(r) => r
                                 .parse::<i32>()
                                 .map_err(|_| bad("Invalid row"))?
@@ -784,6 +912,12 @@ fn worksheet(
                         }
                         .ok_or_else(|| bad("Worksheet row is out of range"))?;
                         col = -1;
+                        // Every local-name row mutates both cursors. Only a
+                        // genuine direct row can seed or inherit their trust.
+                        let qualified = direct_row && xml.depth() == 3;
+                        trusted_row = qualified && (reference.is_some() || trusted_row);
+                        trusted_col = qualified;
+                        if qualified { declared_parent_row = reference.map(|_| row); }
                     }
                     "c" => {
                         if active {
@@ -798,10 +932,19 @@ fn worksheet(
                         active = true;
                         value.clear();
                         typ = attr(&a, "t").unwrap_or("n").into();
-                        if let Some(r) = attr(&a, "r") {
+                        let reference = attr(&a, "r");
+                        let qualified = direct_row && xml.depth() == 4
+                            && namespace.is_some_and(|ns| sheet_element(&xml, ns, &n));
+                        let trusted_reference = qualified && cell_reference_for_absence(&a, reference);
+                        if let Some(r) = reference {
                             (row, col) = coordinate(r)?;
+                            // A genuine absolute cell address can recover a
+                            // tainted cursor, not contradict a declared row.
+                            trusted_row = trusted_reference && declared_parent_row.is_none_or(|r| r == row);
+                            trusted_col = trusted_row;
                         } else {
                             col += 1;
+                            trusted_col &= trusted_reference;
                         }
                         if !(0..1048576).contains(&row) || !(0..16384).contains(&col) {
                             return Err(bad("Cell reference out of range"));
@@ -809,6 +952,13 @@ fn worksheet(
                         records += 1;
                         if !seen.insert((row, col)) {
                             return Err(bad("Duplicate worksheet cell"));
+                        }
+                        if qualified && matches!(typ.as_str(), "s" | "b")
+                            && unqualified_attr(&a, "t") == Some(typ.as_str()) {
+                            cache = if sheet_data_proof.can_omit() && trusted_row && trusted_col
+                                && cell_attrs_for_absence(&a) {
+                                PickedCellCache::Empty
+                            } else { PickedCellCache::Unknown };
                         }
                     }
                     "rPh" => phonetic = true,
@@ -821,6 +971,13 @@ fn worksheet(
                 }
             }
             Token::Text(t) if capture => append(&mut value, &t, &mut doc.truncated),
+            Token::Text(t) if cache.possible_absence() && has_sheet_text(&t) => {
+                match xml.depth() {
+                    4 => cache = PickedCellCache::Unknown,
+                    5 if cache == PickedCellCache::FormulaPending => cache = PickedCellCache::Formula,
+                    _ => {}
+                }
+            }
             Token::End(n) => match n.as_str() {
                 "v" | "t" => capture = false,
                 "rPh" => phonetic = false,
@@ -829,6 +986,13 @@ fn worksheet(
                         return Err(bad("Invalid cell end"));
                     }
                     active = false;
+                    let cache = std::mem::replace(&mut cache, PickedCellCache::Legacy);
+                    // CT_Cell permits no <v>, including an uncached <f>.
+                    // A present (even empty) <v> must still decode strictly.
+                    if cache.can_omit() {
+                        sheet_data_proof = PickedSheetData::OmissionUsed;
+                        continue;
+                    }
                     let display = if typ == "s" {
                         let index = value
                             .parse::<usize>()
@@ -945,7 +1109,9 @@ fn worksheet_refs(
     Ok((sheets, omitted_visible_chart))
 }
 
-pub fn workbook(package: &mut Package, omit_hidden: bool, cx: &mut Context) -> Result<Document> {
+pub(super) fn workbook(package: &mut Package, visibility: VisibilityScope, cx: &mut Context) -> Result<Document> {
+    let omit_hidden = visibility != VisibilityScope::Standard;
+    let picker = visibility == VisibilityScope::Picker;
     let mut chartsheets = BTreeMap::new();
     let relations = rels_with_type(package, "xl/workbook.xml", omit_hidden.then_some(WORKSHEET_REL),
         omit_hidden.then_some(&mut chartsheets), cx)?;
@@ -966,7 +1132,7 @@ pub fn workbook(package: &mut Package, omit_hidden: bool, cx: &mut Context) -> R
             doc.sections[section].source_ordinal = *source_number;
         }
         let bytes = package.read(path, cx)?;
-        if !worksheet(&bytes, &shared, &mut doc, section, cx)? {
+        if !worksheet(&bytes, &shared, &mut doc, section, picker, cx)? {
             break;
         }
     }
@@ -1312,6 +1478,7 @@ pub(super) mod tests {
             &[],
             &mut doc,
             None,
+            false,
             &mut Context::new(&mut || false),
         )
         .unwrap());
@@ -1327,6 +1494,7 @@ pub(super) mod tests {
                 &[],
                 &mut doc,
                 section,
+                false,
                 &mut Context::new(&mut || false),
             )
             .unwrap_err();
@@ -1347,7 +1515,7 @@ pub(super) mod tests {
             </sheetData></worksheet>"#;
         let mut doc = Document::new("XLSX");
         let section = doc.section("Data", "sheet");
-        let error = worksheet(xml, &[], &mut doc, section, &mut Context::new(&mut || false))
+        let error = worksheet(xml, &[], &mut doc, section, false, &mut Context::new(&mut || false))
             .unwrap_err();
         assert_eq!(
             (error.code, error.message),
@@ -1371,7 +1539,7 @@ pub(super) mod tests {
             </sheetData></worksheet>"#;
         let mut doc = Document::new("XLSX");
         let section = doc.section("Data", "sheet");
-        assert!(worksheet(xml, &[], &mut doc, section, &mut Context::new(&mut || false)).unwrap());
+        assert!(worksheet(xml, &[], &mut doc, section, false, &mut Context::new(&mut || false)).unwrap());
         assert!(doc.sections[0]
             .blocks
             .iter()
@@ -1421,7 +1589,7 @@ pub(super) mod tests {
             let mut cancel = || false;
             let mut cx = Context::new(&mut cancel);
             assert_eq!(
-                worksheet(text.as_bytes(), &[], &mut doc, section, &mut cx).unwrap(),
+                worksheet(text.as_bytes(), &[], &mut doc, section, false, &mut cx).unwrap(),
                 complete
             );
             assert_eq!(doc.truncated, !complete);
@@ -1455,6 +1623,7 @@ pub(super) mod tests {
                     &[],
                     &mut doc,
                     section,
+                    false,
                     &mut Context::new(&mut cancel)
                 )
                 .unwrap_err()
@@ -1474,6 +1643,7 @@ pub(super) mod tests {
                 &[],
                 &mut doc,
                 section,
+                false,
                 &mut Context::new(&mut cancel)
             )
             .unwrap_err()
@@ -1481,6 +1651,210 @@ pub(super) mod tests {
             "CANCELLED"
         );
     }
+    fn typed_cache_book(rows: &str, strict: bool) -> Vec<u8> {
+        let ns = SPREADSHEETML[strict as usize];
+        let rel = if strict { "http://purl.oclc.org/ooxml/officeDocument/relationships" }
+            else { "http://schemas.openxmlformats.org/officeDocument/2006/relationships" };
+        let workbook = format!(r#"<workbook xmlns="{ns}" xmlns:r="{rel}">
+            <sheets><sheet name="Values" sheetId="1" r:id="first"/>
+            <sheet name="After" sheetId="2" r:id="second"/></sheets></workbook>"#);
+        let first = format!(r#"<worksheet xmlns="{ns}" xmlns:x="urn:foreign" xmlns:mc="{MC}" mc:Ignorable="x">
+            <sheetData>{rows}</sheetData></worksheet>"#);
+        let second = format!(r#"<worksheet xmlns="{ns}"><sheetData>
+            <row r="5"><c r="C5" t="inlineStr"><is><t>Next sheet</t></is></c></row>
+            </sheetData></worksheet>"#);
+        let shared = format!(r#"<sst xmlns="{ns}" count="1" uniqueCount="1"><si><t>Anchor &amp; rail</t></si></sst>"#);
+        // Both style indexes are real, including the style-only cell's s=1.
+        let styles = format!(r#"<styleSheet xmlns="{ns}"><fonts count="1"><font/></fonts>
+            <fills count="2"><fill><patternFill patternType="none"/></fill>
+                <fill><patternFill patternType="gray125"/></fill></fills>
+            <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+            <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+            <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+                <xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
+            <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#);
+        let root_rels = format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#);
+        let rels = format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="first" Type="{rel}/worksheet" Target="worksheets/first.xml"/>
+            <Relationship Id="second" Type="{rel}/worksheet" Target="worksheets/second.xml"/>
+            <Relationship Id="styles" Type="{rel}/styles" Target="styles.xml"/>
+            <Relationship Id="shared" Type="{rel}/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#);
+        stored_test_package(&[
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                <Override PartName="/xl/worksheets/first.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                <Override PartName="/xl/worksheets/second.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+                <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+                </Types>"#),
+            ("_rels/.rels", &root_rels),
+            ("xl/workbook.xml", &workbook),
+            ("xl/_rels/workbook.xml.rels", &rels),
+            ("xl/worksheets/first.xml", &first),
+            ("xl/worksheets/second.xml", &second),
+            ("xl/styles.xml", &styles),
+            ("xl/sharedStrings.xml", &shared),
+        ])
+    }
+
+    #[test]
+    fn picked_xlsx_omits_only_absent_typed_caches_and_keeps_authored_coordinates() {
+        let rows = r#"<row r="2">
+            <c r="A2" t="s"><v>0</v></c>
+            <c s="1" t="s"/>
+            <c t="b"><f t="normal">A2="Anchor"</f></c>
+            <c t="s"><f>IF(1=1,"Uncached","")</f></c>
+            <c t="b"><f x:keep="yes">TRUE()</f><v>0</v></c><c t="b" x:keep="yes"><v>1</v></c><c><v>0</v></c>
+            <c t="inlineStr"><is><t>Tail value</t></is></c>
+            </row><row><c><v>42</v></c></row>"#;
+        for strict in [false, true] {
+            let bytes = typed_cache_book(rows, strict);
+            let doc = crate::preview_for_picker(&bytes, &mut || false).unwrap();
+            assert_eq!(doc.format, "XLSX");
+            assert!(!doc.truncated);
+            assert!(doc.sections.iter().map(|s| (s.source_ordinal(), s.title.as_str()))
+                .eq([(Some(1), "Values"), (Some(2), "After")]));
+            assert!(doc.sections[0].blocks.iter().map(|b| (b.row, b.column, b.text.as_str())).eq([
+                (1, 0, "Anchor & rail"), (1, 4, "FALSE"), (1, 5, "TRUE"),
+                (1, 6, "0"), (1, 7, "Tail value"), (2, 0, "42"),
+            ]));
+            assert!(doc.sections[1].blocks.iter().map(|b| (b.row, b.column, b.text.as_str()))
+                .eq([(4, 2, "Next sheet")]));
+            assert_eq!(doc.warnings.iter().filter(|w|
+                *w == "Formula cells show saved values; formulas are not recalculated.").count(), 1);
+
+            assert_eq!(crate::preview(&bytes, "", &mut || false).unwrap_err().message, "Invalid shared string reference");
+            assert_eq!(crate::preview_omitting_hidden_ooxml(&bytes, &mut || false).unwrap_err().message, "Invalid shared string reference");
+        }
+    }
+
+    #[test]
+    fn picked_xlsx_keeps_invalid_present_caches_and_unproved_absence_rejected() {
+        for (cells, message) in [
+            (r#"<c t="s"><v/></c>"#, "Invalid shared string reference"),
+            (r#"<c t="s"><v> </v></c>"#, "Invalid shared string reference"),
+            (r#"<c t="s"><v>0x</v></c>"#, "Invalid shared string reference"),
+            (r#"<c t="s"><v>1</v></c>"#, "Missing shared string"),
+            (r#"<c t="b"><f>TRUE()</f><v/></c>"#, "Invalid boolean cell"),
+            (r#"<c t="b"><v> </v></c>"#, "Invalid boolean cell"),
+            (r#"<c t="b"><v>2</v></c>"#, "Invalid boolean cell"),
+            (r#"<c t="s"><x:v>0</x:v></c>"#, "Invalid typed worksheet value element"),
+            (r#"<c t="s"><x:wrap><v>0</v></x:wrap></c>"#, "Invalid typed worksheet value element"),
+            (r#"<c t="s"><v>0</v><v/></c>"#, "Invalid typed worksheet value element"),
+            (r#"<c t="s"><v><x:wrap>0</x:wrap></v></c>"#, "Invalid typed worksheet value element"),
+            (r#"<c t="s"><is><t>Not a cache</t></is></c>"#, "Invalid shared string reference"),
+            (r#"<c t="s"><mc:AlternateContent/></c>"#, "Invalid shared string reference"),
+            (r#"<c t="s"><x:f/></c>"#, "Invalid shared string reference"),
+            (r#"<c bad:t="b" t="b"/>"#, "Invalid boolean cell"),
+            (r#"<c x:t="b" t="b"/>"#, "Invalid boolean cell"),
+            (r#"<c t="b"><f bad:whatever="x">TRUE()</f></c>"#, "Invalid boolean cell"),
+            (r#"<c t="b"><f t="shared" si="0"/></c>"#, "Invalid boolean cell"),
+            (r#"<c t="b"><f> </f></c>"#, "Invalid boolean cell"),
+            (r#"<c t="s" s="not-a-style"/>"#, "Invalid shared string reference"),
+            (r#"<x:c t="s"/>"#, "Invalid shared string reference"),
+            (r#"<c x:t="s"/>"#, "Invalid shared string reference"),
+            (r#"<c x:r="A2" t="s"/>"#, "Invalid shared string reference"),
+            (r#"<c t="s">0</c>"#, "Invalid shared string reference"),
+            (r#"<c r="A2" t="s"/><c r="A2"><v>5</v></c>"#, "Duplicate worksheet cell"),
+        ] {
+            let bytes = typed_cache_book(&format!("<row r='2'>{cells}</row>"), false);
+            let error = crate::preview_for_picker(&bytes, &mut || false).unwrap_err();
+            assert_eq!((error.code, error.message), ("MALFORMED", message), "{cells}");
+        }
+        for row in [r#"<x:row r="2"><c t="s"/></x:row>"#,
+                    r#"<row bad:r="2" r="2"><c t="s"/></row>"#] {
+            let bytes = typed_cache_book(row, false);
+            assert_eq!(crate::preview_for_picker(&bytes, &mut || false).unwrap_err().message, "Invalid shared string reference");
+        }
+    }
+
+    #[test]
+    fn picked_xlsx_absence_requires_trusted_coordinate_provenance() {
+        for rows in [
+            r#"<row r="2"><c xmlns:r="D9" r="A2" t="b"/><c><v>7</v></c></row>"#,
+            r#"<row r="2"><c xmlns:r="D9" t="b"/><c><v>7</v></c></row>"#,
+            r#"<row r="2"><c xmlns:r="D9" r="A2"><v>6</v></c><c t="b"/><c><v>7</v></c></row>"#,
+            r#"<row xmlns:r="8" r="1"><c><v>6</v></c></row><row><c t="b"/><c><v>7</v></c></row>"#,
+            r#"<x:row/><row><c t="b"/><c><v>7</v></c></row>"#,
+            r#"<row r="2"><x:row/><c t="b"/><c><v>7</v></c></row>"#,
+            r#"<row r="2"><x:c><v>6</v></x:c><c t="b"/><c><v>7</v></c></row>"#,
+            r#"<row r="2"><c r="D9" t="b"/><c><v>7</v></c></row>"#,
+            r#"<row r="2"><c r="D9"><v>6</v></c><c t="b"/><c><v>7</v></c></row>"#,
+            r#"<row r="2"><c xmlns:t="b" t="b"/><c><v>7</v></c></row>"#,
+            r#"<row r="2"><c xmlns:s="urn:style" t="b"/><c><v>7</v></c></row>"#,
+        ] {
+            let bytes = typed_cache_book(rows, false);
+            let error = crate::preview_for_picker(&bytes, &mut || false).unwrap_err();
+            assert_eq!((error.code, error.message), ("MALFORMED", "Invalid boolean cell"), "{rows}");
+        }
+        for (rows, coordinate) in [
+            (r#"<row><c t="b"/><c><v>7</v></c></row>"#, (0, 1)),
+            (r#"<row r="2"><c r="A2" t="b"/><c><v>7</v></c></row>"#, (1, 1)),
+            (r#"<row r="2"><c xmlns:r="D9" r="A2"><v>6</v></c><c r="A2" t="b"/><c><v>7</v></c></row>"#, (1, 1)),
+            (r#"<x:row/><row r="2"><c t="b"/><c><v>7</v></c></row>"#, (1, 1)),
+            (r#"<row r="2"><x:row/><c r="B2" t="b"/><c><v>7</v></c></row>"#, (1, 2)),
+            (r#"<x:row/><row><c r="A2" t="b"/><c><v>7</v></c></row>"#, (1, 1)),
+        ] {
+            for strict in [false, true] {
+                let bytes = typed_cache_book(rows, strict);
+                let doc = crate::preview_for_picker(&bytes, &mut || false).unwrap();
+                let last = doc.sections[0].blocks.last().unwrap();
+                assert_eq!(((last.row, last.column), last.text.as_str()), (coordinate, "7"), "{rows}");
+                assert!(!doc.truncated);
+            }
+        }
+    }
+
+    #[test]
+    fn picked_xlsx_absence_requires_one_observed_sheet_data_stream() {
+        let before = r#"<row r="9"><c><v>6</v></c></row></sheetData><sheetData>
+            <row><c t="b"/><c><v>7</v></c></row>"#;
+        let after = r#"<row r="2"><c t="b"/><c><v>6</v></c></row></sheetData><sheetData>
+            <row><c><v>7</v></c></row>"#;
+        for strict in [false, true] {
+            for (rows, message) in [
+                (before, "Invalid boolean cell"),
+                (after, "Duplicate worksheet sheetData after typed cache omission"),
+            ] {
+                let bytes = typed_cache_book(rows, strict);
+                let error = crate::preview_for_picker(&bytes, &mut || false).unwrap_err();
+                assert_eq!((error.code, error.message), ("MALFORMED", message));
+            }
+            // A present-only sheet retains the old decoding and cursors,
+            // not a blanket schema check for duplicate sheetData.
+            let rows = before.replace(r#"<c t="b"/>"#, r#"<c t="b"><v>0</v></c>"#);
+            let bytes = typed_cache_book(&rows, strict);
+            let doc = crate::preview_for_picker(&bytes, &mut || false).unwrap();
+            assert!(doc.sections[0].blocks.iter().map(|b| (b.row, b.column, b.text.as_str()))
+                .eq([(8, 0, "6"), (9, 0, "FALSE"), (9, 1, "7")]));
+        }
+    }
+
+    #[test]
+    fn picked_xlsx_absent_typed_caches_still_count_against_the_record_budget() {
+        for (blanks, complete) in [(8191, true), (8192, false)] {
+            let mut rows = format!(r#"<row r="1">{}<c><v>9</v></c></row>"#, r#"<c t="b"/>"#.repeat(blanks));
+            if !complete {
+                // The parser stops at the record cap and never sees this stream.
+                rows.push_str("</sheetData><sheetData><row><c><v>7</v></c></row>");
+            }
+            let bytes = typed_cache_book(&rows, false);
+            let doc = crate::preview_for_picker(&bytes, &mut || false).unwrap();
+            assert_eq!(doc.truncated, !complete);
+            assert_eq!(doc.warnings.iter().any(|w| w.contains("remaining worksheet data was not parsed")), !complete);
+            if complete {
+                assert!(doc.sections[0].blocks.iter().map(|b| (b.row, b.column, b.text.as_str())).eq([(0, 8191, "9")]));
+                assert_eq!(doc.sections.len(), 2);
+            } else {
+                assert_eq!(doc.sections.len(), 1);
+                assert!(doc.sections[0].blocks.is_empty());
+            }
+        }
+    }
+
     fn run_hyphen_docx(main: &str, relationships_ns: &str) -> Vec<u8> {
         let rels = format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
             <Relationship Id="rId1" Type="{relationships_ns}/officeDocument" Target="word/document.xml"/>

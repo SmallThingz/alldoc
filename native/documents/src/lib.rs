@@ -550,7 +550,7 @@ fn preview_impl(
         } else if package.has("word/document.xml") {
             office::word(&mut package, &mut cx)
         } else if package.has("xl/workbook.xml") {
-            office::workbook(&mut package, omit_hidden_ooxml, &mut cx)
+            office::workbook(&mut package, visibility, &mut cx)
         } else if package.has("ppt/presentation.xml") {
             office::presentation(&mut package, omit_hidden_ooxml, &mut cx)
         } else if package.has("content.xml") {

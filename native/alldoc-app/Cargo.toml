@@ -36,10 +36,6 @@ crc32fast = "=1.5.4"
 # Patches in dependency workspaces do not propagate to this application.
 [patch.crates-io]
 jni-macros = { git = "https://github.com/SmallThingz/native-ui.git", rev = "54ec6a66b5e3521d507950ad45683e6e6bb7a7eb" }
-html5ever = { path = "../render/vendor/html5ever", version = "=0.40.1" }
-subsetter = { path = "../render/vendor/subsetter", version = "=0.2.6" }
-image = { path = "../render/vendor/image", version = "=0.25.10" }
-vello_common = { path = "../render/vendor/vello-common", version = "=0.4.0" }
 
 [profile.release]
 lto = "thin"

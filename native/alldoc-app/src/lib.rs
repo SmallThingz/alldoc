@@ -118,6 +118,10 @@ impl Shell {
                     self.pdf_viewport(size);
                 }
                 self.metrics = size;
+                #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+                if let Route::External(flow) = &self.route && let Some(failure) = flow.failure() {
+                    failure.remeasure(size.bounds(), density(self.configuration), font_scale(self.configuration));
+                }
                 if matches!(self.route, Route::Home(_) | Route::Unmounted) {
                     self.show_home();
                 }
@@ -127,12 +131,19 @@ impl Shell {
                 let previous = self.configuration;
                 self.configuration = next;
                 let resized = density(previous) != density(next);
+                let font_changed = font_scale(previous) != font_scale(next);
+                // Terminal failures are not a reader viewport, with or without
+                // the zoom feature. Retire hidden offers before the next draw.
+                #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+                if let Route::External(flow) = &self.route && let Some(failure) = flow.failure() {
+                    failure.remeasure(self.metrics.bounds(), density(next), font_scale(next));
+                    return if resized || font_changed { AppChanges::ALL } else { AppChanges::NONE };
+                }
                 #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
                 if !resized && let Route::External(flow) = &mut self.route {
                     let bounds = self.metrics.bounds();
                     return update_zoom_controls(previous, next, |scales| flow.zoom_geometry(bounds, scales));
                 }
-                let font_changed = font_scale(previous) != font_scale(next);
                 let reflow = matches!(&self.route, Route::Reader(r) if r.uses_text_slices()) && font_changed;
                 #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
                 let reflow = reflow || (font_changed && matches!(&self.route,
@@ -266,7 +277,9 @@ impl Shell {
                     Err(submit) => submit,
                 };
                 if let Some(failure) = flow.failure() {
-                    return Some(failure.with_node(bounds, density(self.configuration), BACK_TO_HOME, submit));
+                    return Some(failure.preview(
+                        bounds, density(self.configuration), font_scale(self.configuration), BACK_TO_HOME, submit,
+                    ));
                 }
                 (flow.message(), submit)
             }
@@ -293,8 +306,27 @@ impl Shell {
         Some(submit(&ui!(frame(bounds, None, &controls))))
     }
 
+    #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+    fn present_open_failure<E>(&self, submit: impl FnOnce(&Node<'_>) -> Option<Result<(), E>>)
+        -> Option<Result<(), E>>
+    {
+        let Route::External(flow) = &self.route else { return None; };
+        let failure = flow.failure()?;
+        Some(failure.with_node(self.metrics.bounds(), density(self.configuration), font_scale(self.configuration),
+            BACK_TO_HOME, submit).unwrap_or(Ok(())))
+    }
+
     fn view<H: AppHost>(&self, frame: Frame<'_, H>) -> Result<(), H::Error> {
         // System night mode is not proof of the mounted controls’ Material foreground.
+        #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+        if matches!(&self.route, Route::External(flow) if flow.failure().is_some()) {
+            return self.present_open_failure(|root| {
+                #[cfg(feature = "external-pdf-zoom")]
+                { self.zoom_gate.present_stock(root, || frame.present(root)) }
+                #[cfg(not(feature = "external-pdf-zoom"))]
+                { Some(frame.present(root)) }
+            }).unwrap_or(Ok(()));
+        }
         #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
         {
             let mut frame = Some(frame);

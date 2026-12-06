@@ -1,39 +1,145 @@
 //! Terminal open failures carry display text and a single route-scoped action, not an openable target.
 use native_ui::{IRect, dsl::{ActionId, Node}, ui};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{cell::Cell, sync::atomic::{AtomicU32, Ordering}};
+
+const PICK: &str = "Choose another document";
+const HOME: &str = "Back to Home";
 
 #[derive(Debug)]
 pub(crate) struct OpenFailure {
     message: &'static str,
-    choose: Option<ActionId>,
+    /// Only the current successfully presented Choose, not a remembered selection.
+    offered: Cell<Option<ActionId>>,
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    reason: IRect,
+    choose: Option<IRect>,
+    home: Option<IRect>,
+}
+
+impl Layout {
+    fn new(bounds: IRect, density: f32, font_scale: f32, choose: bool) -> Self {
+        let scale = |s: f32| if s > 0.0 && s.is_finite() { f64::from(s) } else { 1.0 };
+        let (d, font) = (scale(density), scale(font_scale).max(1.0));
+        let px = |dp: f64| (dp * d).ceil().clamp(1.0, f64::from(i32::MAX)) as i64;
+        let (w, h) = (i64::from(bounds.right).max(0), i64::from(bounds.bottom).max(0));
+        let rect = |l, t, r, b| IRect::new(l as i32, t as i32, r as i32, b as i32);
+        let gap = px(8.0);
+        let touch = px(48.0);
+        let button = touch.max(px(24.0 * font + 16.0));
+        let line = px(24.0 * font);
+        let reason_cap = px(80.0 * font);
+        // Responsive room budgets, not intrinsic widths for any particular
+        // label. The stock host still owns padding, shaping, wrap and clipping.
+        let pick_width = 5 * button;
+        let back_width = 3 * button;
+
+        if choose && w >= pick_width && h >= line + 2 * (gap + button) {
+            let row = (h / 3).min(px(80.0)).min((h - line - 2 * gap) / 2).max(button);
+            let end = (h - 2 * (gap + row)).min(reason_cap);
+            let first = end + gap;
+            let second = first + row + gap;
+            return Self { reason: rect(0, 0, w, end), choose: Some(rect(0, first, w, first + row)),
+                home: Some(rect(0, second, w, second + row)) };
+        }
+        if choose && w >= pick_width + gap + back_width && h >= line + gap + button {
+            let end = (h - gap - button).min(reason_cap);
+            let y = end + gap;
+            let split = ((w - gap) / 2).clamp(pick_width, w - gap - back_width);
+            return Self { reason: rect(0, 0, w, end), choose: Some(rect(0, y, split, y + button)),
+                home: Some(rect(split + gap, y, w, y + button)) };
+        }
+        // Back is the escape, not a second long-label admission test. Prefer
+        // a full-width target when height permits; on a short wide pane put
+        // it beside the reason. Below 48dp, a visible Back is best effort,
+        // never certified touch or glyph fit; Choose is not armed here.
+        let visible = px(24.0);
+        if w >= visible && h >= line + gap + button {
+            let row = (h / 2).min(px(80.0)).min(h - line - gap).max(button);
+            let end = (h - gap - row).min(reason_cap);
+            return Self { reason: rect(0, 0, w, end), choose: None,
+                home: Some(rect(0, end + gap, w, end + gap + row)) };
+        }
+        let horizontal = w >= 2 * visible + gap && h >= visible;
+        let horizontal_target = w >= touch + visible + gap && h >= touch;
+        let vertical_target = w >= touch && h >= touch + visible;
+        if horizontal && (horizontal_target || !vertical_target) {
+            let reason_width = if w >= 2 * touch + gap { touch } else { visible };
+            let home_width = back_width.min(w - gap - reason_width);
+            let left = w - home_width;
+            return Self { reason: rect(0, 0, left - gap, h), choose: None,
+                home: Some(rect(left, 0, w, h)) };
+        }
+        if w >= visible && h >= 2 * visible {
+            let row = if h >= visible + touch { (h - visible).min(button) } else { h / 2 };
+            return Self { reason: rect(0, 0, w, h - row), choose: None,
+                home: Some(rect(0, h - row, w, h)) };
+        }
+        // Keep the exact reason even if the view cannot fit it; there's no
+        // usable escape slot here, and no assumed native system Back binding.
+        Self { reason: rect(0, 0, w, h), choose: None, home: None }
+    }
+}
+
+fn reserve_choose(next: &AtomicU32) -> Option<ActionId> {
+    next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id|
+        (id < 0x0200_0000).then(|| id + 1)).ok().map(ActionId)
 }
 
 impl OpenFailure {
     pub(super) fn new(message: &'static str) -> Self {
-        // Below reader selection (0x1000_0000) and above the fixed paging controls.
-        // Never recycle a button from a prior failure, even when starting a fresh pick fails inline.
-        static NEXT: AtomicU32 = AtomicU32::new(0x0100_0000);
-        let choose = NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id|
-            (id < 0x0200_0000).then(|| id + 1)).ok().map(ActionId);
-        Self { message, choose }
+        Self { message, offered: Cell::new(None) }
     }
 
     pub(super) fn message(&self) -> &'static str { self.message }
-    pub(crate) fn chooses(&self, action: ActionId) -> bool { self.choose == Some(action) }
+    pub(crate) fn chooses(&self, action: ActionId) -> bool { self.offered.get() == Some(action) }
 
-    pub(crate) fn with_node<R>(&self, bounds: IRect, density: f32, back: ActionId,
-        submit: impl FnOnce(&Node<'_>) -> R) -> R {
-        let rows = if self.choose.is_some() { 3 } else { 2 };
-        let h = (bounds.bottom / rows).min((80.0 * density) as i32);
-        let slot = |n| IRect::new(0, n * h, bounds.right, (n + 1) * h);
-        let reason = ui!(text(slot(0), None, self.message));
-        let home = ui!(button(slot(rows - 1), None, "Back to Home", back, true));
-        if let Some(action) = self.choose {
-            let controls = [reason, ui!(button(slot(1), None, "Choose another document", action, true)), home];
-            submit(&ui!(frame(bounds, None, &controls)))
-        } else {
-            let controls = [reason, home];
-            submit(&ui!(frame(bounds, None, &controls)))
+    pub(crate) fn remeasure(&self, bounds: IRect, density: f32, font: f32) {
+        // Withdraw before the next frame, including a shrink/grow with no
+        // intermediate successful presentation. Continuing offers keep their ID.
+        if self.offered.get().is_some() && Layout::new(bounds, density, font, true).choose.is_none() {
+            self.offered.set(None);
+        }
+    }
+
+    pub(crate) fn with_node<E>(&self, bounds: IRect, density: f32, font: f32, back: ActionId,
+        submit: impl FnOnce(&Node<'_>) -> Option<Result<(), E>>,
+    ) -> Option<Result<(), E>> {
+        // Separate from Home's selections and the PDF-page Retry range.
+        // An omitted/failed/skipped offer cannot be revived by a later render.
+        static NEXT: AtomicU32 = AtomicU32::new(0x0100_0000);
+        let previous = self.offered.take();
+        let mut layout = Layout::new(bounds, density, font, true);
+        let offer = layout.choose.and_then(|_| previous.or_else(|| reserve_choose(&NEXT)));
+        if layout.choose.is_some() && offer.is_none() {
+            layout = Layout::new(bounds, density, font, false);
+        }
+        let result = self.scene(bounds, layout, offer, back, submit);
+        if matches!(result, Some(Ok(()))) { self.offered.set(offer); }
+        result
+    }
+
+    /// A read-only projection cannot mint, confirm or withdraw an action.
+    pub(crate) fn preview<R>(&self, bounds: IRect, density: f32, font: f32, back: ActionId,
+        submit: impl FnOnce(&Node<'_>) -> R,
+    ) -> R {
+        let offer = self.offered.get();
+        self.scene(bounds, Layout::new(bounds, density, font, offer.is_some()), offer, back, submit)
+    }
+
+    fn scene<R>(&self, bounds: IRect, layout: Layout, offer: Option<ActionId>, back: ActionId,
+        submit: impl FnOnce(&Node<'_>) -> R,
+    ) -> R {
+        let reason = ui!(text(layout.reason, None, self.message));
+        let home = layout.home.map(|slot| ui!(button(slot, None, HOME, back, true)));
+        let pick = layout.choose.zip(offer)
+            .map(|(slot, action)| ui!(button(slot, None, PICK, action, true)));
+        match (pick, home) {
+            (Some(pick), Some(home)) => submit(&ui!(frame(bounds, None, &[reason, pick, home]))),
+            (_, Some(home)) => submit(&ui!(frame(bounds, None, &[reason, home]))),
+            _ => submit(&ui!(frame(bounds, None, &[reason]))),
         }
     }
 }
@@ -41,10 +147,11 @@ impl OpenFailure {
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use super::{HOME, PICK, reserve_choose};
     use crate::{BACK_TO_HOME, Home, HomeEffect, Route, Shell};
-    use native_ui::app::{AppEvent, WindowMetrics};
+    use native_ui::{IRect, app::{AppEvent, WindowMetrics}, dsl::ActionId};
     use smallthingz_native_ui::alldoc::ReaderPalette;
-    use std::{fs::File, io::Write, os::fd::OwnedFd};
+    use std::{fs::File, io::Write, os::fd::OwnedFd, sync::atomic::AtomicU32};
 
     fn item(shell: &Shell, label: &str) -> Option<Option<native_ui::dsl::ActionId>> {
         use native_ui::dsl::{ActionId, Content, Node};
@@ -56,6 +163,13 @@ mod tests {
                 _ => None,
             }
         }
+        let mut found = None;
+        // Same terminal presentation boundary as Shell::view. This test host
+        // acknowledges the declaration; it does not simulate native layout.
+        if shell.present_open_failure(|root| {
+            found = find(root, label);
+            Some(Ok::<(), ()>(()))
+        }).is_some() { return found; }
         shell.with_node(ReaderPalette::Inherit, |root| find(root, label)).flatten()
     }
     fn action(shell: &Shell, label: &str) -> Option<native_ui::dsl::ActionId> {
@@ -158,6 +272,184 @@ mod tests {
         assert!(action(&shell, "Recent 2 · Select again: Unnamed document").is_some());
         assert!(action(&shell, "Recent 1 · Select again: Earlier.rtf").is_some());
         assert!(action(&shell, "Recent 3 · Select again: Unnamed document").is_none());
+    }
+
+    #[test]
+    fn terminal_failure_uses_roomy_stock_targets_and_keeps_the_exact_reason() {
+        use native_ui::dsl::{Content, Node};
+        fn active<'a>(node: &Node<'a>) -> Option<&'a str> {
+            match node.content {
+                Content::Button { label, enabled: true, .. } => Some(label),
+                _ => None,
+            }
+        }
+        let reason = "Missing ZIP end record";
+        let failure = OpenFailure::new(reason);
+        let mut last = None;
+        for (w, h, density, font, shape) in [
+            (700, 128, 1.0, 1.0, "pair"),
+            (420, 128, 1.0, 1.0, "unequal"),
+            (700, 128, 1.0, 2.0, "pair"),
+            (480, 920, 1.0, 2.0, "stack"),
+            (1400, 256, 2.0, 2.0, "pair"),
+            (320, 128, 1.0, 2.0, "back"),
+            (700, 64, 1.0, 1.0, "back"),
+            (140, 250, 1.0, 1.0, "back"),
+            (60, 72, 1.0, 1.0, "back"),
+            (360, 48, 1.0, 1.0, "back"),
+            (360, 36, 1.0, 1.0, "best"),
+            (360, 12, 1.0, 1.0, "reason"),
+        ] {
+            let bounds = IRect::new(0, 0, w, h);
+            assert_eq!(failure.with_node(bounds, density, font, BACK_TO_HOME, |root| {
+                let Content::Frame { children } = &root.content else { panic!("failure root"); };
+                assert!(matches!(children[0].content, Content::Text { text } if text == reason));
+                for (i, a) in children.iter().enumerate() {
+                    let r = a.bounds;
+                    assert!(0 <= r.left && r.left < r.right && r.right <= w);
+                    assert!(0 <= r.top && r.top < r.bottom && r.bottom <= h);
+                    if active(a).is_some() {
+                        let min = (48.0_f32 * density).ceil() as i32;
+                        if shape == "best" {
+                            assert!(r.right - r.left >= min && (24..min).contains(&(r.bottom - r.top)));
+                        } else {
+                            assert!(r.right - r.left >= min && r.bottom - r.top >= min);
+                        }
+                    }
+                    assert!(children[..i].iter().all(|b| r.right <= b.bounds.left || b.bounds.right <= r.left
+                        || r.bottom <= b.bounds.top || b.bounds.bottom <= r.top));
+                }
+                match shape {
+                    "pair" | "unequal" | "stack" => {
+                        assert_eq!(children.len(), 3);
+                        assert_eq!(active(&children[1]), Some(PICK));
+                        assert_eq!(active(&children[2]), Some(HOME));
+                        assert_eq!(children[1].bounds.top == children[2].bounds.top, shape != "stack");
+                        if shape == "unequal" {
+                            assert_eq!((children[1].bounds.right, children[2].bounds.left), (240, 248));
+                        }
+                        if shape == "stack" {
+                            for n in children.iter() { assert_eq!((n.bounds.left, n.bounds.right), (0, w)); }
+                        }
+                        let Content::Button { action, .. } = children[1].content else { panic!("choose"); };
+                        if let Some(last) = last { assert_eq!(action, last); }
+                        last = Some(action);
+                    }
+                    "back" | "best" => {
+                        assert_eq!(children.len(), 2);
+                        assert_eq!(active(&children[1]), Some(HOME));
+                    }
+                    _ => assert_eq!(children.len(), 1),
+                }
+                Some(Ok::<(), ()>(()))
+            }), Some(Ok(())));
+        }
+        assert!(!failure.chooses(last.unwrap()));
+    }
+
+    #[test]
+    fn terminal_offer_requires_current_room_and_a_successful_submit() {
+        use native_ui::app::WindowConfiguration;
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(700, 128)));
+        shell.route = Route::External(Flow(Err(OpenFailure::new("Missing ZIP end record"))));
+        // A preview without a host receipt does not create a chooser.
+        assert!(shell.with_node(ReaderPalette::Inherit, |_| ()).is_some());
+        assert!(matches!(&shell.route, Route::External(flow) if flow.failure().unwrap().offered.get().is_none()));
+        let old = action(&shell, PICK).unwrap();
+
+        let event = |d, font| AppEvent::WindowConfiguration(WindowConfiguration::new(d, font, None));
+        assert!(!shell.reduce(event(1.0, 2.0), |_| panic!("font change opened a picker")).is_empty());
+        assert_eq!(action(&shell, PICK), Some(old));
+        shell.reduce(AppEvent::Resized(WindowMetrics::new(700, 420)), |_| panic!("resize opened a picker"));
+        assert_eq!(action(&shell, PICK), Some(old)); // pair -> stack, still visible
+
+        shell.reduce(AppEvent::Resized(WindowMetrics::new(700, 128)), |_| panic!("resize opened a picker"));
+        assert!(!shell.reduce(event(1.0, 3.0), |_| panic!("font change opened a picker")).is_empty());
+        assert!(shell.reduce(AppEvent::Action(old), |_| panic!("old offer after shrink")).is_empty());
+        shell.update(event(1.0, 2.0));
+        assert!(shell.reduce(AppEvent::Action(old), |_| panic!("old offer before new mount")).is_empty());
+        let restored = action(&shell, PICK).unwrap();
+        assert_ne!(old, restored);
+
+        assert_eq!(shell.present_open_failure(|_| None::<Result<(), ()>>), Some(Ok(())));
+        assert!(shell.reduce(AppEvent::Action(restored), |_| panic!("skipped mount kept offer")).is_empty());
+        let after_skip = action(&shell, PICK).unwrap();
+        assert_ne!(after_skip, restored);
+        assert_eq!(shell.present_open_failure(|_| Some(Err("mount failed"))), Some(Err("mount failed")));
+        assert!(shell.reduce(AppEvent::Action(after_skip), |_| panic!("failed mount kept offer")).is_empty());
+
+        let before_density = action(&shell, PICK).unwrap();
+        assert!(!shell.reduce(event(2.0, 2.0), |_| panic!("density change opened a picker")).is_empty());
+        assert!(shell.reduce(AppEvent::Action(before_density), |_| panic!("hidden offer after density")).is_empty());
+        shell.update(event(1.0, 1.0));
+        let current = action(&shell, PICK).unwrap();
+        let mut calls = 0;
+        shell.reduce(AppEvent::Action(current), |expected| {
+            calls += 1;
+            assert!(expected.is_none()); // fresh selection, not a prior document/Retry
+            None
+        });
+        assert!(shell.reduce(AppEvent::Action(current), |_| panic!("current offer repeated")).is_empty());
+        assert_eq!(calls, 1);
+        shell.update(AppEvent::Action(BACK_TO_HOME));
+        assert!(matches!(shell.route, Route::Home(_)));
+    }
+
+    #[test]
+    fn unsubmitted_or_retired_terminal_choice_never_becomes_accepted() {
+        use native_ui::dsl::{Content, Node};
+        fn choose(root: &Node<'_>) -> Option<ActionId> {
+            let Content::Frame { children } = &root.content else { return None; };
+            children.iter().find_map(|node| match node.content {
+                Content::Button { label: PICK, action, enabled: true, .. } => Some(action),
+                _ => None,
+            })
+        }
+        let failure = OpenFailure::new("Missing ZIP end record");
+        let roomy = IRect::new(0, 0, 700, 128);
+        let tiny = IRect::new(0, 0, 700, 64);
+        assert_eq!(failure.preview(roomy, 1.0, 1.0, BACK_TO_HOME, choose), None);
+        let mut proposed = None;
+        assert_eq!(failure.with_node(roomy, 1.0, 1.0, BACK_TO_HOME, |root| {
+            proposed = choose(root);
+            None::<Result<(), ()>>
+        }), None);
+        let skipped = proposed.take().unwrap();
+        assert!(!failure.chooses(skipped));
+        assert_eq!(failure.with_node(roomy, 1.0, 1.0, BACK_TO_HOME, |root| {
+            proposed = choose(root);
+            Some(Err("failed bind"))
+        }), Some(Err("failed bind")));
+        let rejected = proposed.take().unwrap();
+        assert_ne!(rejected, skipped);
+        assert!(!failure.chooses(rejected));
+
+        let accepted = |proposed: &mut Option<ActionId>| {
+            assert_eq!(failure.with_node(roomy, 1.0, 1.0, BACK_TO_HOME, |root| {
+                *proposed = choose(root);
+                assert!(!failure.chooses((*proposed).unwrap())); // not yet acknowledged
+                Some(Ok::<(), ()>(()))
+            }), Some(Ok(())));
+            let id = proposed.take().unwrap();
+            assert!(failure.chooses(id));
+            id
+        };
+        let old = accepted(&mut proposed);
+        failure.remeasure(tiny, 1.0, 1.0); // no intermediate mount
+        failure.remeasure(roomy, 1.0, 1.0);
+        assert!(!failure.chooses(old));
+        let current = accepted(&mut proposed);
+        assert_ne!(old, current);
+        assert!(!failure.chooses(skipped) && !failure.chooses(rejected) && !failure.chooses(old));
+    }
+
+    #[test]
+    fn terminal_choose_id_space_exhausts_without_recycling() {
+        let edge = AtomicU32::new(0x01ff_ffff);
+        assert_eq!(reserve_choose(&edge), Some(ActionId(0x01ff_ffff)));
+        assert_eq!(reserve_choose(&edge), None);
+        assert_eq!(reserve_choose(&edge), None);
     }
 
     #[test]

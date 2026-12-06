@@ -258,7 +258,8 @@ fn flush(
     if raw.is_empty() {
         return Ok(());
     }
-    let (value, _, errors) = encoding.decode(raw);
+    // The RTF group sets the codepage for every body byte, including the first.
+    let (value, errors) = encoding.decode_without_bom_handling(raw);
     if errors {
         return Err(bad("Malformed RTF codepage text"));
     }
@@ -1195,6 +1196,46 @@ mod regression_tests {
             .collect::<Vec<_>>()
             .join("\n")
     }
+    #[test]
+    fn codepage_body_bytes_survive_escapes_and_group_flushes() {
+        let escaped = br"{\rtf1\ansi\ansicpg1252 \'ef\'bb\'bfBell\par \'ff\'feAB\par \'fe\'ffCD}";
+        let literal = b"{\\rtf1\\ansi\\ansicpg1252 {\xef\xbb\xbfBell}\\par {\xff\xfeAB}\\par {\xfe\xffCD}}";
+        let split = b"{\\rtf1\\ansi\\ansicpg1252 \xef{\xbb}\xbfBell\\par \xff{\xfe}AB\\par \xfe{\xff}CD}";
+        for input in [escaped.as_slice(), literal.as_slice(), split.as_slice()] {
+            assert_eq!(text(input), "ï»¿Bell\nÿþAB\nþÿCD");
+        }
+    }
+
+    #[test]
+    fn utf8_body_keeps_feff_and_restores_the_outer_codepage_after_emphasis() {
+        let input = br"{\rtf1\ansi\ansicpg1252 A{\ansicpg65001\i \'ef\'bb\'bf\'f0\'9f\'98\'80}\'ef\'bb\'bfZ}";
+        let doc = document(input);
+        let block = &doc.sections[0].blocks[0];
+        assert_eq!(block.text, "A\u{feff}😀ï»¿Z");
+        assert_eq!(block.styles, [InlineStyle { start: 1, end: 4, flags: 2 }]);
+    }
+
+    #[test]
+    fn utf8_body_rejects_malformed_bytes_including_a_utf16_signature() {
+        for input in [
+            br"{\rtf1\ansi\ansicpg65001 \'ff\'feAB}".as_slice(),
+            br"{\rtf1\ansi\ansicpg65001 \'ef\'bb\'bf\'80}",
+            br"{\rtf1\ansi\ansicpg65001 \'c3}",
+        ] {
+            let error = crate::preview_for_picker(input, &mut || false).unwrap_err();
+            assert_eq!((error.code, error.message), ("MALFORMED", "Malformed RTF codepage text"));
+        }
+    }
+
+    #[test]
+    fn bom_before_rtf_header_is_outside_the_body_codepage() {
+        for prefix in [b"\xef\xbb\xbf".as_slice(), b"\xff\xfe", b"\xfe\xff"] {
+            let input = [prefix, br"{\rtf1 Bell}"].concat();
+            assert!(crate::preview(&input, "sample.rtf", &mut || false).is_err());
+            assert!(crate::preview_for_picker(&input, &mut || false).is_err());
+        }
+    }
+
     #[test]
     fn header_and_footer_destinations_never_enter_body_text() {
         for destination in [

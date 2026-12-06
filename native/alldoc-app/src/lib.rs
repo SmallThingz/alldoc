@@ -617,14 +617,7 @@ mod tests {
     }
 
     fn home_target(shell: &Shell, label: &str) -> Option<(IRect, ActionId)> {
-        shell.with_node(ReaderPalette::Inherit, |root| {
-            let Content::Frame { children } = root.content else { return None };
-            children.iter().find_map(|node| match node.content {
-                Content::Button { label: name, action, enabled: true, .. } if name == label =>
-                    Some((node.bounds, action)),
-                _ => None,
-            })
-        }).flatten()
+        shell.with_node(ReaderPalette::Inherit, |root| library::test_home_button(root, label)).flatten()
     }
 
     #[test]
@@ -637,18 +630,18 @@ mod tests {
             shell.update(AppEvent::Opened(WindowMetrics::new(480, 960)));
             if !config_first {
                 let (rect, id) = home_target(&shell, guide).unwrap();
-                assert_eq!(rect, IRect::new(12, 96, 468, 144));
+                assert_eq!(rect, IRect::new(12, 48, 468, 96));
                 assert!(!shell.update(AppEvent::WindowConfiguration(large)).is_empty());
                 assert!(shell.update(AppEvent::Action(id)).is_empty());
             }
             let tall = home_target(&shell, guide).unwrap();
-            assert_eq!(tall.0, IRect::new(12, 132, 468, 198));
+            assert_eq!(tall.0, IRect::new(12, 66, 468, 132));
             assert!(shell.update(AppEvent::WindowConfiguration(
                 WindowConfiguration::new(1.0, 2.0, Some(true)))).is_empty());
             assert_eq!(home_target(&shell, guide), Some(tall));
             shell.update(AppEvent::Resized(WindowMetrics::new(480, 280)));
             let capped = home_target(&shell, guide).unwrap();
-            assert_eq!(capped.0, IRect::new(12, 80, 468, 120));
+            assert_eq!(capped.0, IRect::new(12, 40, 468, 80));
             assert!(shell.update(AppEvent::WindowConfiguration(None)).is_empty());
             assert_eq!(home_target(&shell, guide), Some(capped));
             shell.update(AppEvent::WindowConfiguration(WindowConfiguration::new(2.0, 1.0, None)));
@@ -666,26 +659,26 @@ mod tests {
         }
         let first = "Recent 18 · Select again: File 18"; // item 24 incl guide and heading
         let last = "Recent 7 · Select again: File 7";
-        shell.update(AppEvent::Opened(WindowMetrics::new(480, 720)));
+        shell.update(AppEvent::Opened(WindowMetrics::new(480, 732)));
         click(&mut shell, "Next results");
         click(&mut shell, "Next results");
         let first_rect = home_target(&shell, first).unwrap().0;
-        assert_eq!(first_rect, IRect::new(12, 96, 468, 144));
+        assert_eq!(first_rect, IRect::new(12, 48, 468, 96));
         let old = home_target(&shell, last).unwrap().1;
         shell.update(AppEvent::WindowConfiguration(WindowConfiguration::new(1.0, 2.0, None)));
         // 7 items per page instead of 12; starts at item 21, still contains 24.
-        assert_eq!(home_target(&shell, first).unwrap().0, IRect::new(12, 330, 468, 396));
+        assert_eq!(home_target(&shell, first).unwrap().0, IRect::new(12, 264, 468, 330));
         assert!(home_target(&shell, last).is_none());
         assert!(shell.reduce(AppEvent::Action(old), |_| panic!("retired row launched picker")).is_empty());
         let (prev, _) = home_target(&shell, "Previous results").unwrap();
         let (next, _) = home_target(&shell, "Next results").unwrap();
-        assert_eq!((prev.top, next.top, prev.bottom, next.bottom), (594, 594, 660, 660));
+        assert_eq!((prev.top, next.top, prev.bottom, next.bottom), (528, 528, 594, 594));
         assert!(prev.right <= next.left);
         // These transitions retire the scene, but not the Recents cursor.
         click(&mut shell, "Settings");
         assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::Settings)));
         click(&mut shell, "Back to Home");
-        let large_rect = IRect::new(12, 330, 468, 396);
+        let large_rect = IRect::new(12, 264, 468, 330);
         assert_eq!(home_target(&shell, first).unwrap().0, large_rect);
         click(&mut shell, "Library");
         click(&mut shell, "Recents");
@@ -697,6 +690,48 @@ mod tests {
         assert!(home_target(&shell, first).is_none());
         click(&mut shell, "Previous results");
         assert_eq!(home_target(&shell, first).unwrap().0, first_rect);
+    }
+
+    #[test]
+    fn live_home_resize_keeps_file_previous_and_next_in_distinct_native_slots() {
+        let mut shell = shell_with_picker();
+        for i in 1..=23 {
+            let uri = ContentUri::parse(&format!("content://test/document/{i}")).unwrap();
+            shell.home.record_session_open(uri, Some(format!("File {i}")), "Unnamed");
+        }
+        shell.update(AppEvent::Opened(WindowMetrics::new(480, 336)));
+        for _ in 0..5 { click(&mut shell, "Next results"); } // first logical item 20
+        let shape = |s: &Shell, both| s.with_node(ReaderPalette::Inherit, |root| {
+            let Content::Frame { children: groups } = root.content else { panic!("Home") };
+            let Content::Frame { children } = groups[0].content else { panic!("upper") };
+            let (pager, items) = children.split_last().unwrap();
+            let Content::Frame { children: slots } = pager.content else { panic!("pager is not a group") };
+            assert_eq!(slots.len(), 2);
+            assert!(matches!(slots[0].content, Content::Button { label: "Previous results", enabled: true, .. }));
+            if both {
+                assert!(matches!(slots[1].content, Content::Button { label: "Next results", enabled: true, .. }));
+            } else {
+                assert_eq!(slots[1].bounds, IRect::new(0, 0, 0, 0));
+                assert!(matches!(slots[1].content, Content::Frame { children: [] }));
+                assert!(matches!(items.last().unwrap().content,
+                    Content::Button { label: "Recent 1 · Select again: File 1", .. }));
+            }
+            (items.len(), pager.bounds)
+        }).unwrap();
+        let (old_items, band) = shape(&shell, true);
+        assert_eq!(band, IRect::new(12, 240, 468, 288));
+        let prev = home_target(&shell, "Previous results").unwrap().1;
+        let next = home_target(&shell, "Next results").unwrap().1;
+        shell.update(AppEvent::Resized(WindowMetrics::new(480, 396)));
+        // Same model and logical anchor. A new file occupies the old pager's pixels,
+        // but now its parent slot used to be a Frame, not a file/arrow Button.
+        assert_eq!(shape(&shell, false), (old_items + 1, IRect::new(12, 288, 468, 336)));
+        assert_eq!(home_target(&shell, "Recent 1 · Select again: File 1").unwrap().0, band);
+        for old in [prev, next] {
+            assert!(shell.reduce(AppEvent::Action(old), |_| panic!("retired pager launched picker")).is_empty());
+        }
+        click(&mut shell, "Previous results");
+        assert!(home_target(&shell, "Recent 1 · Select again: File 1").is_none());
     }
 
     #[test]

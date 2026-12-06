@@ -562,6 +562,13 @@ fn home_row(height: u32, density: f32, font: f32, filters: bool, fonts: &mut Fon
     ((density.dp_to_px(Dp::new(24.0)) + line).round() as i32).clamp(base, cap)
 }
 
+// row is the positive physical Home row height. A pager costs a row only
+// when not all items fit on this page, including the bounded-item limit.
+fn home_result_stride(content_end: i32, used: i32, row: i32, count: usize) -> usize {
+    let slots = (content_end.saturating_sub(used).max(0) / row) as usize;
+    if count <= slots.min(48) { count } else { slots.saturating_sub(1).min(48) }
+}
+
 fn truncate_query(mut value: String) -> String {
     value.retain(|ch| !matches!(ch, '\r' | '\n'));
     let mut used = 0;
@@ -1112,25 +1119,38 @@ impl Home {
         catalogs: &[&str]) -> Scene {
         let width = width_px.min(i32::MAX as u32) as i32;
         let height = height_px.min(i32::MAX as u32) as i32;
+        let row = self.row_height(height_px, density, font);
+        let slots = if self.show_filters { 6 } else { 7 };
+        // Keep the flat fallback for a root too small to give each fixed slot
+        // even one pixel. Never infer IME, direction or bar insets from size.
+        let dock = (width >= 3 && height >= slots).then(|| {
+            let px = |n: f32| (n * home_density(density)).round() as i32;
+            let spare = height - slots * row;
+            let bottom = px(8.0).min(spare);
+            let gap = px(4.0).min(spare - bottom);
+            let side = px(14.0).min((width - 3 * px(48.0)).max(0) / 2);
+            let y = height - bottom - row;
+            (IRect::new(side, y, width - side, height - bottom), y - gap)
+        });
+        let content_end = dock.map_or(height, |(_, end)| end);
         let mut scene = Scene {
-            bounds: IRect::new(0, 0, width, height),
+            bounds: IRect::new(0, 0, width, height), dock, pager: None,
             first_action: ActionId(self.next_action.get()), revision: self.revision,
             actions: Vec::new(), parts: Vec::new(), search: None,
         };
 
         // On short windows prefer reachable controls to clipping; the sort/type
         // panel replaces the results instead of consuming their viewport.
-        let row = self.row_height(height_px, density, font);
         let horizontal = (12.0 * home_density(density)).round().max(1.0) as i32;
         let horizontal = horizontal.min(width / 12);
         let right = width - horizontal;
-        let bounds = |top: i32| IRect::new(horizontal, top, right, (top + row).min(height));
-        let mut top = 0;
-        scene.buttons(bounds(top), Tab::ALL.map(|tab| {
+        let bounds = |top: i32| IRect::new(horizontal, top, right, (top + row).min(content_end));
+        let tabs = dock.map_or(bounds(0), |(r, _)| IRect::new(0, 0, r.right - r.left, row));
+        scene.buttons(tabs, Tab::ALL.map(|tab| {
             let label = if self.tab == tab { format!("{} (selected)", tab.title()) } else { tab.title().into() };
             (label, HomeAction::SelectTab(tab))
         }));
-        top += row;
+        let mut top = if dock.is_some() { 0 } else { row };
         if !self.show_filters {
             if self.picker_available {
                 scene.buttons(bounds(top), [
@@ -1200,9 +1220,8 @@ impl Home {
             Tab::Library => self.document_items(&mut items, None, &self.library),
             Tab::Folders => self.folder_items(&mut items),
         }
-        let physical_rows = height.saturating_sub(top) / row;
-        let per_page = ((physical_rows - 1).max(0) as usize).min(48);
         let count: usize = items.iter().map(Item::len).sum();
+        let per_page = home_result_stride(content_end, top, row, count);
         if per_page > 0 && count > 0 {
             let last_page = (count - 1) / per_page;
             // Resolve a requested page at its actual capacity. Keep its item
@@ -1258,13 +1277,15 @@ impl Home {
             }
             if last_page > 0 {
                 let paging = bounds(top);
-                let mid = horizontal + (right - horizontal) / 2;
+                let w = paging.right - paging.left;
+                let h = paging.bottom - paging.top;
+                scene.pager = Some((paging, page > 0, page < last_page));
                 if page > 0 {
-                    scene.button(IRect::new(horizontal, top, mid, paging.bottom),
+                    scene.button(IRect::new(0, 0, w / 2, h),
                         "Previous results".into(), HomeAction::Page(page - 1));
                 }
                 if page < last_page {
-                    scene.button(IRect::new(mid, top, right, paging.bottom),
+                    scene.button(IRect::new(w / 2, 0, w, h),
                         "Next results".into(), HomeAction::Page(page + 1));
                 }
             }
@@ -1366,6 +1387,8 @@ struct Search {
 
 pub struct Scene {
     bounds: IRect,
+    dock: Option<(IRect, i32)>, // dock bounds and disjoint upper content end
+    pager: Option<(IRect, bool, bool)>, // row and offered Previous/Next
     first_action: ActionId,
     revision: u64,
     parts: Vec<Part>,
@@ -1410,7 +1433,8 @@ impl Scene {
         let field = search.map(|search| TextFieldDeclaration {
             action: search.action, field: TextField::new(&search.value, "Find a document"),
         });
-        let mut children = Vec::with_capacity(self.parts.len());
+        let pager_slots;
+        let mut children = Vec::with_capacity(self.parts.len() + usize::from(self.pager.is_none()));
         for (index, part) in self.parts.iter().enumerate() {
             if let (Some(search), Some(field)) = (search, &field) {
                 if index == search.button {
@@ -1427,7 +1451,39 @@ impl Scene {
             };
             children.push(Node { bounds: part.bounds, background: None, content });
         }
+        // A native Button may be rebound by position. Never put a file and
+        // a pager action in the same leaf slot, nor rebind Previous to Next.
+        let zero = IRect::new(0, 0, 0, 0);
+        let (band, prev, next) = self.pager.unwrap_or((zero, false, false));
+        let empty = || native_ui::ui!(frame(zero, None, &[]));
+        // Offered pager parts are appended last, in Previous then Next order.
+        let next = if next { children.pop().expect("Next result button") } else { empty() };
+        let prev = if prev { children.pop().expect("Previous result button") } else { empty() };
+        pager_slots = [prev, next];
+        let slots: &[Node<'_>] = if self.pager.is_some() { &pager_slots } else { &[] };
+        children.push(native_ui::ui!(frame(band, None, slots)));
+        if let Some((dock, end)) = self.dock {
+            // Preserve action and editor indices. Native declaration order is
+            // content then dock; a result cannot occupy a tab's native slot.
+            let (tabs, content) = children.split_at(Tab::ALL.len());
+            let upper = IRect::new(0, 0, self.bounds.right, end);
+            let groups = [native_ui::ui!(frame(upper, None, content)),
+                native_ui::ui!(frame(dock, None, tabs))];
+            return render(&native_ui::ui!(frame(self.bounds, None, &groups)));
+        }
         render(&Node { bounds: self.bounds, background: None, content: Content::Frame { children: &children } })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_home_button(root: &Node<'_>, label: &str) -> Option<(IRect, ActionId)> {
+    let r = root.bounds;
+    if r.left >= r.right || r.top >= r.bottom { return None; }
+    match root.content {
+        Content::Button { label: name, action, enabled: true, .. } if name == label => Some((r, action)),
+        Content::Frame { children } => children.iter().find_map(|n| test_home_button(n, label))
+            .map(|(b, id)| (IRect::new(r.left + b.left, r.top + b.top, r.left + b.right, r.top + b.bottom), id)),
+        _ => None,
     }
 }
 
@@ -1791,14 +1847,116 @@ mod tests {
     }
 
     #[test]
+    fn result_stride_charges_the_pager_only_for_actual_overflow() {
+        // 480×720 at unit scale: actual dock leaves 660px, commands use 48.
+        assert_eq!(home_result_stride(660, 48, 48, 12), 12);
+        assert_eq!(home_result_stride(660, 48, 48, 13), 11);
+        assert_eq!(home_result_stride(623, 48, 48, 12), 10); // one pixel short of 12 slots
+        assert_eq!(home_result_stride(48, 0, 48, 1), 1);
+        assert_eq!(home_result_stride(48, 0, 48, 2), 0);
+        assert_eq!(home_result_stride(47, 48, 48, 1), 0);
+        assert_eq!(home_result_stride(48 * 48, 0, 48, 48), 48);
+        assert_eq!(home_result_stride(48 * 48, 0, 48, 49), 47);
+        assert_eq!(home_result_stride(49 * 48, 0, 48, 49), 48);
+    }
+
+    #[test]
+    fn ten_recents_fit_without_pager_but_eleven_page_to_the_last_real_action() {
+        let mut home = Home::session(true);
+        let add = |home: &mut Home, n| {
+            let uri = ContentUri::parse(&format!("content://test/document/{n}")).unwrap();
+            home.record_session_open(uri, Some(format!("File {n}")), "Unnamed");
+        };
+        let visible = |scene: &Scene, label: &str| scene.with_node(|root| test_home_button(root, label));
+        for n in 1..=10 { add(&mut home, n); }
+        let last = "Recent 1 · Select again: File 1";
+        let exact = home.scene(480, 720, 1.0, &[]);
+        let (rect, retired) = visible(&exact, last).unwrap();
+        assert_eq!(rect, IRect::new(12, 576, 468, 624));
+        assert!(visible(&exact, "Next results").is_none() && visible(&exact, "Previous results").is_none());
+
+        add(&mut home, 11);
+        let overflow = home.scene(480, 720, 1.0, &[]);
+        assert!(visible(&overflow, last).is_none());
+        assert!(home.activate(&overflow, retired).is_none() && home.owns(&overflow));
+        overflow.with_node(|root| {
+            let pager = upper_items(root).last().unwrap();
+            let Content::Frame { children: [prev, next] } = pager.content else { panic!("direction slots") };
+            assert_eq!(prev.bounds, IRect::new(0, 0, 0, 0));
+            assert!(matches!(prev.content, Content::Frame { children: [] }));
+            assert!(matches!(next.content, Content::Button { label: "Next results", enabled: true, .. }));
+        });
+        let (rect, next) = visible(&overflow, "Next results").unwrap();
+        assert_eq!(rect, IRect::new(240, 576, 468, 624));
+        home.activate(&overflow, next);
+        let page = home.scene(480, 720, 1.0, &[]);
+        assert!(visible(&page, "Previous results").is_some() && visible(&page, "Next results").is_none());
+        let (_, last) = visible(&page, last).unwrap();
+        assert!(matches!(home.activate(&page, last), Some(HomeEffect::RepickRecent(target))
+            if target.uri() == &ContentUri::parse("content://test/document/1").unwrap()));
+    }
+
+    fn upper_items<'a>(root: &Node<'a>) -> &'a [Node<'a>] {
+        let Content::Frame { children } = root.content else { panic!("missing Home frame") };
+        assert_eq!(children.len(), 2);
+        let Content::Frame { children } = children[0].content else { panic!("missing content group") };
+        children
+    }
+
+    #[test]
+    fn bottom_tabs_keep_three_named_slots_below_empty_or_compact_content() {
+        let mut home = Home::session(true);
+        for (width, height, filters, rect, end) in [
+            (480, 960, false, IRect::new(14, 904, 466, 952), 900),
+            (160, 280, false, IRect::new(8, 240, 152, 280), 240),
+            (480, 240, true, IRect::new(14, 200, 466, 240), 200),
+        ] {
+            home.reduce(HomeAction::SelectTab(if filters { Tab::Library } else { Tab::Recents }));
+            if filters { home.reduce(HomeAction::ShowFilters); }
+            let scene = home.scene(width, height, 1.0, &[]);
+            let tab = scene.with_node(|root| {
+                let Content::Frame { children } = root.content else { panic!("root") };
+                assert_eq!(children[0].bounds, IRect::new(0, 0, width as i32, end));
+                let (pager, upper) = upper_items(root).split_last().unwrap();
+                assert_eq!(pager.bounds, IRect::new(0, 0, 0, 0));
+                assert!(matches!(pager.content, Content::Frame { children: [] }));
+                assert!(upper.iter().all(|n| n.bounds.top >= 0 && n.bounds.bottom <= end
+                    && n.bounds.top < n.bounds.bottom));
+                assert_eq!(children[1].bounds, rect);
+                let Content::Frame { children: tabs } = children[1].content else { panic!("dock") };
+                assert_eq!(tabs.len(), 3);
+                let mut right = 0;
+                for (node, dest) in tabs.iter().zip(Tab::ALL) {
+                    assert_eq!((node.bounds.left, node.bounds.top, node.bounds.bottom),
+                        (right, 0, rect.bottom - rect.top));
+                    right = node.bounds.right;
+                    assert!(right > node.bounds.left);
+                    let Content::Button { label, action, enabled: true, .. } = node.content else { panic!("tab") };
+                    assert_eq!(action, control(&scene, label));
+                    assert_eq!(scene.actions[(action.0 - scene.first_action.0) as usize],
+                        HomeAction::SelectTab(dest));
+                    assert_eq!(label, if dest == home.tab { format!("{} (selected)", dest.title()) }
+                        else { dest.title().to_owned() });
+                }
+                assert_eq!(right, rect.right - rect.left);
+                control(&scene, "Folders")
+            });
+            home.activate(&scene, tab);
+            assert_eq!(home.tab, Tab::Folders);
+            let fresh = home.scene(width, height, 1.0, &[]);
+            assert!(home.activate(&fresh, tab).is_none());
+            assert!(home.owns(&fresh)); // stale tab did not mutate this visit
+        }
+    }
+
+    #[test]
     fn stock_scene_guide_button_is_accessible_and_dispatches_real_route_effect() {
         let mut home = Home::default();
         let old = draw(&home);
         let scene = draw(&home);
         assert_eq!(home.activate(&old, control(&old, "Open Office guide example")), None);
         scene.with_node(|node| {
-            let Content::Frame { children } = &node.content else { panic!("missing frame"); };
-            assert!(children.iter().any(|node| matches!(&node.content,
+            assert!(upper_items(node).iter().any(|node| matches!(&node.content,
                 Content::Button { label, enabled: true, .. } if *label == "Open Office guide example")));
         });
         assert_eq!(home.activate(&scene, control(&scene, "Open Office guide example")),
@@ -1811,12 +1969,10 @@ mod tests {
         home.reduce(HomeAction::SelectTab(Tab::Library));
         let scene = draw(&home);
         scene.with_node(|root| {
-            let Content::Frame { children } = &root.content else { panic!("missing frame"); };
-            assert!(!children.iter().any(|node| matches!(&node.content, Content::TextField { .. })));
+            assert!(!upper_items(root).iter().any(|node| matches!(&node.content, Content::TextField { .. })));
         });
         scene.with_editable_node(|root| {
-            let Content::Frame { children } = &root.content else { panic!("missing frame"); };
-            assert!(children.iter().any(|node| matches!(&node.content, Content::TextField { field } if
+            assert!(upper_items(root).iter().any(|node| matches!(&node.content, Content::TextField { field } if
                 field.field.accessible_name == "Find a document")));
         });
         let change = format!("{}\n🚀", "x".repeat(127));

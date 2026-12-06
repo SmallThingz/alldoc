@@ -1,6 +1,7 @@
 use crate::platform_contract::ContentUri;
 use native_ui::{
     IRect,
+    units::{Density, Dp, FontScaleFactory, Sp},
     dsl::{ActionId, ButtonLabelLayout, Content, Node, TextField, TextFieldChange, TextFieldDeclaration},
 };
 use nucleo_matcher::{
@@ -485,6 +486,12 @@ struct Trail {
     visited: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ResultCursor {
+    Item(usize),
+    Page(usize), // Explicit page request, pending a nonempty layout.
+}
+
 #[derive(Debug)]
 pub struct Home {
     tab: Tab,
@@ -493,8 +500,8 @@ pub struct Home {
     hidden: u8,
     trail: Option<Trail>,
     folder_visit: u32,
-    page: [usize; 3],
-    browse_page: [Option<usize>; 3],
+    page: [Cell<ResultCursor>; 3],
+    browse_page: [Option<ResultCursor>; 3],
     show_filters: bool,
     catalog: Catalog,
     snapshot_generation: Option<u64>,
@@ -518,13 +525,14 @@ pub struct Home {
     last_scene: Cell<u32>,
     editor: ActionId,
     hits: [RefCell<Option<Vec<DocumentHit>>>; 2],
+    fonts: RefCell<FontScaleFactory>,
 }
 
 impl Default for Home {
     fn default() -> Self {
         Self {
             tab: Tab::Recents, library: Query::default(), folder: Query::default(),
-            hidden: 0, trail: None, folder_visit: 0, page: [0; 3], browse_page: [None; 3], show_filters: false,
+            hidden: 0, trail: None, folder_visit: 0, page: [const { Cell::new(ResultCursor::Item(0)) }; 3], browse_page: [None; 3], show_filters: false,
             catalog: Catalog::default(), snapshot_generation: None, refresh_serial: 0, pending_refresh: [None; 4],
             library_load: Load::Loading, folders_load: Load::Loading,
             recents_load: Load::Loading, scoped_load: None, recents: Vec::new(), current_recent: None,
@@ -532,9 +540,26 @@ impl Default for Home {
             recent_undo: None, current: None,
             resume_pending: false, access: false, has_drafts: false, revision: 0,
             next_action: Cell::new(0x4000_0000), last_scene: Cell::new(0), editor: ActionId(0x3fff_ffff),
-            hits: [RefCell::new(None), RefCell::new(None)],
+            hits: [RefCell::new(None), RefCell::new(None)], fonts: RefCell::default(),
         }
     }
+}
+
+fn home_density(density: f32) -> f32 {
+    if density.is_finite() && density > 0.0 { density.min(8.0) } else { 1.0 }
+}
+
+// Leave the touch minimum and 24dp of non-text space intact. The remaining
+// budget follows Home's 16sp title / 24sp leading, not a measured Button label.
+fn home_row(height: u32, density: f32, font: f32, filters: bool, fonts: &mut FontScaleFactory) -> i32 {
+    let density = Density::new(home_density(density));
+    let cap = (height.min(i32::MAX as u32) / if filters { 6 } else { 7 }).max(1) as i32;
+    let base = density.round_dp_to_px(Dp::new(48.0)).max(1);
+    if cap <= base || font <= 1.0 || !font.is_finite() { return cap.min(base); }
+    let scale = fonts.for_scale(font);
+    let title = scale.sp_to_px(Sp::new(16.0), density);
+    let line = scale.line_height_px(Sp::new(24.0), title, density);
+    ((density.dp_to_px(Dp::new(24.0)) + line).round() as i32).clamp(base, cap)
 }
 
 fn truncate_query(mut value: String) -> String {
@@ -574,7 +599,7 @@ impl Home {
     pub(crate) fn record_session_open(&mut self, uri: ContentUri, name: Option<String>, unnamed: &'static str) {
         if let Some(session) = &mut self.session_recents {
             session.record(uri, name, unnamed);
-            self.page[Tab::Recents as usize] = 0;
+            self.page[Tab::Recents as usize].set(ResultCursor::Item(0));
             self.changed();
         }
     }
@@ -582,7 +607,7 @@ impl Home {
     pub(crate) fn clear_session_recents(&mut self) {
         if let Some(session) = &mut self.session_recents {
             session.rows.clear(); // Keep the row serial; never recycle an old action target.
-            self.page[Tab::Recents as usize] = 0;
+            self.page[Tab::Recents as usize].set(ResultCursor::Item(0));
             self.changed();
         }
     }
@@ -672,7 +697,7 @@ impl Home {
         self.hidden = mask & 15;
         self.hits.iter_mut().for_each(|hits| *hits.get_mut() = None);
         for tab in [Tab::Library, Tab::Folders] {
-            self.page[tab as usize] = 0;
+            self.page[tab as usize].set(ResultCursor::Item(0));
             self.browse_page[tab as usize] = None;
         }
         self.changed();
@@ -738,7 +763,7 @@ impl Home {
         self.scoped_load = None;
         self.pending_refresh[3] = None;
         *self.hits[1].get_mut() = None;
-        self.page[Tab::Folders as usize] = 0;
+        self.page[Tab::Folders as usize].set(ResultCursor::Item(0));
         self.browse_page[Tab::Folders as usize] = None;
         self.rebind_editor();
     }
@@ -770,7 +795,7 @@ impl Home {
         let effect = match action {
             HomeAction::SelectTab(tab) => {
                 if tab == self.tab {
-                    self.page[index] = 0;
+                    self.page[index].set(ResultCursor::Item(0));
                 } else {
                     self.tab = tab;
                     self.show_filters = false;
@@ -857,10 +882,10 @@ impl Home {
                 if query.text == value { return None; }
                 if query.text.trim() != value.trim() {
                     *self.hits[slot].get_mut() = None;
-                    if query.text.trim().is_empty() { self.browse_page[index] = Some(self.page[index]); }
-                    self.page[index] = if value.trim().is_empty() {
-                        self.browse_page[index].take().unwrap_or(0)
-                    } else { 0 };
+                    if query.text.trim().is_empty() { self.browse_page[index] = Some(self.page[index].get()); }
+                    self.page[index].set(if value.trim().is_empty() {
+                        self.browse_page[index].take().unwrap_or(ResultCursor::Item(0))
+                    } else { ResultCursor::Item(0) });
                 }
                 query.text = value;
                 None
@@ -870,7 +895,7 @@ impl Home {
                 let query = if slot == 0 { &mut self.library } else { &mut self.folder };
                 query.sort = sort;
                 *self.hits[slot].get_mut() = None;
-                self.page[index] = 0;
+                self.page[index].set(ResultCursor::Item(0));
                 self.browse_page[index] = None;
                 self.show_filters = false;
                 None
@@ -887,7 +912,7 @@ impl Home {
                 self.show_filters = !self.show_filters;
                 None
             }
-            HomeAction::Page(page) => { self.page[index] = page; None }
+            HomeAction::Page(page) => { self.page[index].set(ResultCursor::Page(page)); None }
             HomeAction::Retry(target) => {
                 if match &target {
                     Refresh::Recents => self.session_recents.is_some(),
@@ -1076,10 +1101,17 @@ impl Home {
     }
 
     pub fn scene(&self, width_px: u32, height_px: u32, density: f32, catalogs: &[&str]) -> Scene {
+        self.window_scene(width_px, height_px, density, 1.0, catalogs)
+    }
+
+    pub(crate) fn row_height(&self, height: u32, density: f32, font: f32) -> i32 {
+        home_row(height, density, font, self.show_filters, &mut self.fonts.borrow_mut())
+    }
+
+    pub(crate) fn window_scene(&self, width_px: u32, height_px: u32, density: f32, font: f32,
+        catalogs: &[&str]) -> Scene {
         let width = width_px.min(i32::MAX as u32) as i32;
         let height = height_px.min(i32::MAX as u32) as i32;
-        let density = if density.is_finite() && density > 0.0 { density.min(8.0) } else { 1.0 };
-        let px = |dp: u8| (f32::from(dp) * density).round().max(1.0) as i32;
         let mut scene = Scene {
             bounds: IRect::new(0, 0, width, height),
             first_action: ActionId(self.next_action.get()), revision: self.revision,
@@ -1088,8 +1120,9 @@ impl Home {
 
         // On short windows prefer reachable controls to clipping; the sort/type
         // panel replaces the results instead of consuming their viewport.
-        let row = px(48).min((height / if self.show_filters { 6 } else { 7 }).max(1));
-        let horizontal = px(12).min((width / 12).max(0));
+        let row = self.row_height(height_px, density, font);
+        let horizontal = (12.0 * home_density(density)).round().max(1.0) as i32;
+        let horizontal = horizontal.min(width / 12);
         let right = width - horizontal;
         let bounds = |top: i32| IRect::new(horizontal, top, right, (top + row).min(height));
         let mut top = 0;
@@ -1172,7 +1205,17 @@ impl Home {
         let count: usize = items.iter().map(Item::len).sum();
         if per_page > 0 && count > 0 {
             let last_page = (count - 1) / per_page;
-            let page = self.page[self.tab as usize].min(last_page);
+            // Resolve a requested page at its actual capacity. Keep its item
+            // offset in the tab owner, including while another route is shown.
+            let cursor = &self.page[self.tab as usize];
+            let page = match cursor.get() {
+                ResultCursor::Item(i) => (i / per_page).min(last_page),
+                ResultCursor::Page(p) => {
+                    let page = p.min(last_page);
+                    cursor.set(ResultCursor::Item(page * per_page));
+                    page
+                }
+            };
             let mut skip = page * per_page;
             let mut remaining = per_page;
             for item in items {
@@ -1391,6 +1434,18 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_row_uses_shared_title_leading_until_the_window_cap() {
+        let mut fonts = FontScaleFactory::new();
+        let mut row = |h, d, f, filters| home_row(h, d, f, filters, &mut fonts);
+        assert_eq!([row(960, 1.0, 1.0, false), row(960, 1.0, 2.0, false),
+            row(960, 1.0, 0.85, false)], [48, 66, 48]);
+        assert_eq!(row(1920, 2.0, 2.0, false), 132);
+        assert_eq!([row(280, 1.0, 1.0, false), row(280, 1.0, 2.0, false),
+            row(280, 1.0, 2.0, true)], [40, 40, 46]);
+        assert_eq!([row(342, 1.0, 2.0, false), row(343, 1.0, 2.0, false)], [48, 49]);
+    }
 
     #[test]
     fn session_recent_rows_are_bounded_and_revisioned_by_exact_uri() {

@@ -488,12 +488,15 @@ impl Reader {
                     Label::SheetCell { row, column } => Some((row, u32::from(column))),
                     _ => None,
                 });
-                let text_at = grid.showing().then(||
-                    grid.text_block().unwrap_or(preview.sheet_starts[grid.sheet()]));
+                let returning = grid.showing().then(|| grid.text_block());
                 if !grid.toggle(text_sheet, text_cell) { return false; }
-                if let Some(target) = text_at {
-                    self.at = target;
-                    self.anchor = 0;
+                if let Some(cell) = returning {
+                    // Only the same authored cell keeps its place, not a gap
+                    // which happens to fall back to that sheet's first block.
+                    if cell != Some(self.at) {
+                        self.at = cell.unwrap_or(preview.sheet_starts[grid.sheet()]);
+                        self.anchor = 0;
+                    }
                     #[cfg(target_os = "android")]
                     self.displayed.set(None);
                 }

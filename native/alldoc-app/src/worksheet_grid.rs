@@ -623,6 +623,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn same_xlsx_cell_keeps_its_text_page_across_grid_but_not_its_field_owner() {
+        fn body(shell: &Shell, expected: &str, authored: bool) -> Option<ActionId> {
+            shell.with_node(ReaderPalette::Inherit, |root| {
+                let Content::Frame { children: outer } = root.content else { panic!("missing mode frame") };
+                let Content::Frame { children } = outer[1].content else { panic!("missing reader") };
+                let body = &children[3];
+                assert!(body.bounds.right > body.bounds.left && body.bounds.bottom > body.bounds.top);
+                assert_eq!(crate::reading_scene::test_body_value(body, authored), expected);
+                match body.content {
+                    #[cfg(target_os = "android")]
+                    Content::SelectableText { field } => Some(field.action),
+                    _ => None,
+                }
+            }).unwrap()
+        }
+
+        let mut shell = mount(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.xlsx"));
+        shell.update(AppEvent::Resized(WindowMetrics::new(360, 360)));
+        let _ = body(&shell, "AllDoc ", true);
+        press(&mut shell, "Next text");
+        let before = body(&shell, "reading plan", true);
+        press(&mut shell, "Worksheet grid");
+        let _ = body(&shell, "Not enough room for the grid. Open Text preview.", false);
+        press(&mut shell, "Text preview");
+        let after = body(&shell, "reading plan", true);
+        assert_eq!(before != after, cfg!(target_os = "android"));
+
+        // At a roomy, fixed viewport select a different authored cell.
+        shell.update(AppEvent::Resized(WindowMetrics::new(360, 640)));
+        press(&mut shell, "Worksheet grid");
+        press(&mut shell, "Cell A2: Field guide");
+        selected(&shell, "Field guide");
+        press(&mut shell, "Text preview");
+        let _ = body(&shell, "Field guide", true);
+        // Reveal which anchor was retained: byte 7 from A1 would show "guide".
+        shell.update(AppEvent::Resized(WindowMetrics::new(224, 360)));
+        let _ = body(&shell, "Field ", true);
+    }
+
     mod fixture_zip {
         include!("../../documents/test_support/stored_zip.rs");
     }

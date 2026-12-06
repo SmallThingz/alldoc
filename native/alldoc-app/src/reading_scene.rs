@@ -243,7 +243,7 @@ impl TextPreview {
 
 // The stock TextView exposes bounds, not shaped line metrics. Leave room for
 // padding and word wrapping; these are text slices, not measured print pages.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct PageSize { columns: usize, rows: usize }
 
 impl PageSize {
@@ -305,9 +305,11 @@ impl PageSize {
     // Layout restarts at each source paragraph. A synthetic LF ends the
     // paragraph's last row, or costs an extra row after an authored hard break.
     // Publish it only when both neighbors actually appear on this page.
-    fn passage(self, text: &str, starts: &[u16], anchor: usize) -> Range<usize> {
-        let mut start = 0;
-        let mut at = 0;
+    fn passage(self, text: &str, starts: &[u16], anchor: usize, mut start: usize) -> Range<usize> {
+        let mut at = start;
+        let starts = if start == 0 { starts } else {
+            &starts[starts.partition_point(|&n| usize::from(n) <= start)..]
+        };
         let mut rows = self.rows;
         for next in starts.iter().map(|&n| usize::from(n)).chain([text.len() + 1]) {
             let end = next - 1;
@@ -331,10 +333,16 @@ impl PageSize {
     // The anchor may be any byte, including inside a scalar on Back. Only
     // short windows need line layout. An oversized window is exactly one EGC.
     fn page(self, text: &BlockText, anchor: usize) -> Range<usize> {
-        if let TextIndex::Paragraphs(starts) = &text.index { return self.passage(text, starts, anchor); }
+        self.resolve(text, anchor, false)
+    }
+
+    fn resolve(self, text: &BlockText, anchor: usize, next_start: bool) -> Range<usize> {
+        if let TextIndex::Paragraphs(starts) = &text.index {
+            return self.passage(text, starts, anchor, if next_start { anchor } else { 0 });
+        }
         let window = text.window(anchor);
         if window.len() > Self::WINDOW { return window; }
-        let mut start = window.start;
+        let mut start = if next_start { anchor } else { window.start };
         let limit = window.end;
         loop {
             let mut end = start;
@@ -348,15 +356,63 @@ impl PageSize {
     }
 }
 
+// Only next() can establish that byte is already the start of a page in this
+// immutable block. A resize can invalidate that fact without moving the byte.
+#[derive(Clone, Copy, Default)]
+enum PageLayout { #[default] Unmeasured, Seek(PageSize), NextStart(PageSize) }
+
+#[derive(Default)]
+struct PageCursor {
+    byte: usize,
+    layout: Cell<PageLayout>,
+}
+
+impl PageCursor {
+    fn resize(&self, size: PageSize) {
+        if !matches!(self.layout.get(), PageLayout::NextStart(old) if old == size) {
+            self.layout.set(PageLayout::Seek(size));
+        }
+    }
+
+    fn seek(&mut self, byte: usize) {
+        self.byte = byte;
+        if let PageLayout::NextStart(size) = self.layout.get() { self.layout.set(PageLayout::Seek(size)); }
+    }
+
+    fn page(&self, text: &BlockText) -> Range<usize> {
+        if text.is_empty() { return 0..0; }
+        match self.layout.get() {
+            PageLayout::Unmeasured => 0..text.len(),
+            PageLayout::Seek(size) => size.page(text, self.byte),
+            PageLayout::NextStart(size) => size.resolve(text, self.byte, true),
+        }
+    }
+
+    fn next(&mut self, text: &BlockText) -> bool {
+        let size = match self.layout.get() {
+            PageLayout::Unmeasured => return false,
+            PageLayout::Seek(size) | PageLayout::NextStart(size) => size,
+        };
+        let end = self.page(text).end;
+        if end >= text.len() { return false; }
+        self.byte = end + usize::from(text.separator(end));
+        self.layout.set(PageLayout::NextStart(size));
+        true
+    }
+
+    fn previous(&mut self, text: &BlockText) -> bool {
+        let Some(last) = self.page(text).start.checked_sub(1) else { return false; };
+        self.seek(last - usize::from(text.separator(last)));
+        true
+    }
+}
+
 pub struct Reader {
     content: Result<TextPreview, &'static str>,
     external_scope: Option<String>,
     grid: Option<RefCell<Grid>>,
     at: usize,
-    anchor: usize,
-    // activate() uses the geometry of the last presented scene, not a guessed
-    // screen size. Before first presentation, only block navigation is known.
-    page_size: Cell<Option<PageSize>>,
+    cursor: PageCursor,
     #[cfg(target_os = "android")]
     displayed: Cell<Option<(usize, usize, usize, ActionId)>>,
 }
@@ -370,7 +426,7 @@ impl Reader {
         let content = document::load(bytes, FILE_NAME, &mut || false)
             .map(|doc| TextPreview::new(doc, ExternalTextKind::Document)).map_err(|error| error.message);
         Self {
-            content, external_scope: None, grid: None, at: 0, anchor: 0, page_size: Cell::new(None),
+            content, external_scope: None, grid: None, at: 0, cursor: PageCursor::default(),
             #[cfg(target_os = "android")]
             displayed: Cell::new(None),
         }
@@ -404,7 +460,7 @@ impl Reader {
         };
         let content = family.map(|kind| TextPreview::new(doc, kind)).ok_or("No supported text alternative.");
         Self {
-            content, external_scope: Some(scope), grid: None, at: 0, anchor: 0, page_size: Cell::new(None),
+            content, external_scope: Some(scope), grid: None, at: 0, cursor: PageCursor::default(),
             #[cfg(target_os = "android")]
             displayed: Cell::new(None),
         }
@@ -447,8 +503,7 @@ impl Reader {
     }
 
     fn page(&self, text: &BlockText) -> Range<usize> {
-        if text.is_empty() { return 0..0; }
-        self.page_size.get().map_or(0..text.len(), |size| size.page(text, self.anchor))
+        self.cursor.page(text)
     }
 
     fn sheet_destination(&self, action: ActionId) -> Option<usize> {
@@ -493,10 +548,11 @@ impl Reader {
                 if let Some(cell) = returning {
                     // Only the same authored cell keeps its place, not a gap
                     // which happens to fall back to that sheet's first block.
-                    if cell != Some(self.at) {
+                    let byte = if cell == Some(self.at) { self.cursor.byte } else {
                         self.at = cell.unwrap_or(preview.sheet_starts[grid.sheet()]);
-                        self.anchor = 0;
-                    }
+                        0
+                    };
+                    self.cursor.seek(byte);
                     #[cfg(target_os = "android")]
                     self.displayed.set(None);
                 }
@@ -507,7 +563,7 @@ impl Reader {
         if matches!(action, PREVIOUS_SHEET | NEXT_SHEET) {
             let Some(target) = self.sheet_destination(action) else { return false; };
             self.at = target;
-            self.anchor = 0;
+            self.cursor.seek(0);
             // A round trip before the destination is painted must not restore
             // selection owned by the previous visit to the same cell.
             #[cfg(target_os = "android")]
@@ -517,17 +573,16 @@ impl Reader {
         if !matches!(action, PREVIOUS | NEXT) { return false; }
         let Ok(preview) = &self.content else { return false };
         let Some(block) = preview.blocks.get(self.at) else { return false };
-        let page = self.page(&block.text);
         match action {
-            NEXT if page.end < block.text.len() => self.anchor = page.end + usize::from(block.text.separator(page.end)),
-            PREVIOUS if page.start > 0 => self.anchor = page.start - 1 - usize::from(block.text.separator(page.start - 1)),
+            NEXT if self.cursor.next(&block.text) => {}
+            PREVIOUS if self.cursor.previous(&block.text) => {}
             NEXT if self.at + 1 < preview.blocks.len() => {
                 self.at += 1;
-                self.anchor = 0;
+                self.cursor.seek(0);
             }
             PREVIOUS if self.at > 0 => {
                 self.at -= 1;
-                self.anchor = preview.blocks[self.at].text.len().saturating_sub(1);
+                self.cursor.seek(preview.blocks[self.at].text.len().saturating_sub(1));
             }
             _ => return false,
         }
@@ -589,7 +644,7 @@ impl Reader {
         let count = self.count();
         let external = self.external_scope.is_some();
         let body_size = layout.body_size();
-        self.page_size.set(Some(PageSize::new(body_size, density, font_scale)));
+        self.cursor.resize(PageSize::new(body_size, density, font_scale));
         let mut has_prev = self.at > 0;
         let mut has_next = self.at + 1 < count;
         #[cfg(target_os = "android")]
@@ -837,7 +892,7 @@ mod tests {
         let input = format!(r"{{\rtf1 {unit}\par {unit}}}");
         let mut reader = external(input.as_bytes());
         let size = PageSize { columns: 1024, rows: 1 };
-        reader.page_size.set(Some(size));
+        reader.cursor.resize(size);
         let starts = |r: &Reader, index: usize| {
             r.content.as_ref().unwrap().blocks[index].text.index_progress()
         };
@@ -1033,7 +1088,7 @@ mod tests {
         expect_external(&reader, scope, "Chapter · Block 4 of 4: Paragraph", "y");
         assert!(reader.activate(PREVIOUS));
         let slice = |r: &Reader, columns, rows| {
-            r.page_size.set(Some(PageSize { columns, rows }));
+            r.cursor.resize(PageSize { columns, rows });
             let text = &r.content.as_ref().unwrap().blocks[r.at].text;
             text[r.page(text)].to_owned()
         };
@@ -1079,7 +1134,7 @@ mod tests {
         assert_eq!(&*blocks[1].text, "b");
         assert_eq!(&*blocks[2].text, long);
         assert_eq!(&*blocks[3].text, "c\nd");
-        reader.page_size.set(Some(PageSize { columns: PageSize::WINDOW, rows: 8 }));
+        reader.cursor.resize(PageSize { columns: PageSize::WINDOW, rows: 8 });
         let shown = |r: &Reader| {
             let text = &r.content.as_ref().unwrap().blocks[r.at].text;
             (r.at, r.page(text))
@@ -1140,6 +1195,91 @@ mod tests {
             assert!(reader.displayed.get().is_none());
         }
         assert_ne!(frame(&reader, 360, 640, 1.0).unwrap().0, revisit.0);
+    }
+
+    #[test]
+    fn next_start_keeps_window_and_paragraph_fences_until_seek_or_reflow() {
+        let mut c = PageCursor::default();
+        let text = BlockText::new("a".repeat(1025));
+        assert!(!c.next(&text)); // no geometry before the first presentation
+        let wide = PageSize { columns: 500, rows: 1 };
+        c.resize(wide);
+        assert_eq!(c.page(&text), 0..500);
+        assert!(c.next(&text));
+        assert!(c.next(&text)); // a second action needs no intervening draw
+        c.resize(wide);
+        assert!(matches!(c.layout.get(), PageLayout::NextStart(_)));
+        assert_eq!(c.page(&text), 1000..1024); // do not cross the original window
+        assert!(c.next(&text));
+        assert_eq!(c.page(&text), 1024..1025);
+        assert!(!c.next(&text));
+
+        let giant = format!("👩{}\u{200d}💻", "\u{301}".repeat(600));
+        let end = giant.len();
+        let text = BlockText::new(giant + "Z");
+        c.seek(0);
+        assert!(c.next(&text));
+        assert_eq!(c.page(&text), end..end + 1);
+        assert!(c.previous(&text));
+        assert_eq!(c.byte, end - 1); // inside the last UTF-8 scalar
+        assert_eq!(c.page(&text), 0..end);
+
+        let mut text = BlockText::new("A\r\n\n\u{301}B".into());
+        text.index = TextIndex::Paragraphs(vec![4].into_boxed_slice());
+        c.seek(0);
+        c.resize(PageSize { columns: 8, rows: 2 });
+        assert_eq!(c.page(&text), 0..3);
+        assert!(c.next(&text));
+        assert_eq!(c.byte, 4);
+        assert_eq!(c.page(&text), 4..7);
+        c.resize(PageSize { columns: 8, rows: 3 });
+        assert_eq!(c.page(&text), 0..7); // includes authored CRLF and synthetic LF
+        assert!(!c.next(&text));
+        assert!(matches!(c.layout.get(), PageLayout::Seek(_)));
+
+        let text = BlockText::new("abcdef".into());
+        c.seek(0);
+        c.resize(PageSize { columns: 2, rows: 1 });
+        assert!(c.next(&text));
+        c.resize(PageSize { columns: 3, rows: 1 });
+        assert_eq!(c.page(&text), 0..3);
+        c.seek(0);
+        assert!(!c.next(&BlockText::default()));
+    }
+
+    #[test]
+    fn selected_word_guide_next_previous_and_resize_preserve_the_authored_pages() {
+        let frame = |r: &Reader, h, range: Range<usize>| {
+            let text = &r.content.as_ref().unwrap().blocks[r.at].text;
+            r.with_node(360, h, None, BACK, ReaderPalette::Inherit, |node| {
+                let Content::Frame { children } = node.content else { panic!("reader frame") };
+                assert_eq!(test_body_value(&children[3], true), &text[range.clone()]);
+            });
+            assert_eq!(r.page(text), range);
+        };
+        for (height, pages) in [
+            (380, &[0..36, 36..66, 67..99, 99..130, 130..146, 147..180, 180..207,
+                207..247, 247..266][..]),
+            (640, &[0..107, 107..201, 201..266][..]),
+        ] {
+            let mut r = external(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.docx"));
+            frame(&r, height, 0..18); // separate heading
+            assert!(!r.activate(PREVIOUS));
+            for range in pages {
+                assert!(r.activate(NEXT));
+                frame(&r, height, range.clone());
+                if height == 380 && range.start == 147 {
+                    assert!(r.activate(PREVIOUS));
+                    assert_eq!(r.cursor.byte, 145); // authored LF before inserted separator
+                    frame(&r, 380, 130..146);
+                    assert!(r.activate(NEXT));
+                    assert_eq!(r.cursor.byte, 147);
+                    frame(&r, 640, 107..201); // same anchor, no longer a page start
+                    frame(&r, 380, 147..180);
+                }
+            }
+            assert!(!r.activate(NEXT));
+        }
     }
 
     #[test]

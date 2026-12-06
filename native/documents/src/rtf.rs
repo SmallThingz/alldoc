@@ -636,6 +636,8 @@ pub fn parse(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                     b"rquote" if !state.deleted && !state.hidden => append(&mut text, "’", &mut doc.truncated),
                     b"ldblquote" if !state.deleted && !state.hidden => append(&mut text, "“", &mut doc.truncated),
                     b"rdblquote" if !state.deleted && !state.hidden => append(&mut text, "”", &mut doc.truncated),
+                    b"emspace" if !state.deleted && !state.hidden => unicode(0x2003, &mut high, &mut text, &mut doc)?,
+                    b"enspace" if !state.deleted && !state.hidden => unicode(0x2002, &mut high, &mut text, &mut doc)?,
                     b"emdash" if !state.deleted && !state.hidden => append(&mut text, "\u{2014}", &mut doc.truncated),
                     b"endash" if !state.deleted && !state.hidden => append(&mut text, "\u{2013}", &mut doc.truncated),
                     b"bullet" if !state.deleted && !state.hidden => append(&mut text, "\u{2022}", &mut doc.truncated),
@@ -1295,6 +1297,36 @@ mod regression_tests {
         let input = br"{\rtf1\ansi A{\deleted raw\'e9\\\{\}\~\-\_\tab\lquote\rquote\ldblquote\rdblquote\emdash\endash\bullet\u945?\u-10179?\u-8704?\par\line\page\sect\cell\nestcell\row\nestrow}\u946?B}";
         assert_eq!(text(input), "AβB");
         assert_eq!(text(br"{\rtf1 A\deleted\uc2\u945??\deleted0\u946??B}"), "AβB");
+    }
+
+    #[test]
+    fn named_spaces_preserve_visible_text_and_surrogate_boundaries() {
+        let visible = concat!(
+            r"{\rtf1\ansi Red\emspace blue\enspace  bell",
+            r"{\v\emspace\enspace}{\deleted\enspace\emspace}{\header\emspace\enspace}",
+            r"\uc2\u33\emspace\enspace X}",
+        );
+        for picker in [false, true] {
+            let read = |input: &[u8]| if picker {
+                crate::preview_for_picker(input, &mut || false)
+            } else {
+                crate::preview(input, "spaces.rtf", &mut || false)
+            };
+            let doc = read(visible.as_bytes()).unwrap();
+            let blocks = &doc.sections[0].blocks;
+            assert_eq!(blocks.len(), 1);
+            assert_eq!(blocks[0].text, "Red\u{2003}blue\u{2002} bell!X");
+
+            for input in [
+                br"{\rtf1\ansi\uc0\u-10179\emspace\u-8704X}",
+                br"{\rtf1\ansi\uc0\u-10179\enspace\u-8704X}",
+            ] {
+                let error = read(input).unwrap_err();
+                assert_eq!((error.code, error.message), ("MALFORMED", "Unpaired RTF surrogate"));
+            }
+            let fallback = read(br"{\rtf1\ansi\uc1\u-10179\emspace\u-8704\enspace}").unwrap();
+            assert_eq!(fallback.sections[0].blocks[0].text, "😀");
+        }
     }
 
     #[test]

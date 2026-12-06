@@ -185,11 +185,19 @@ impl<'a> Xml<'a> {
     /// Qualified spelling of the last Start token from a namespaced reader.
     pub(crate) fn start_qname(&self) -> &str { &self.current_name }
     pub fn depth(&self) -> usize { self.stack.len() }
+    /// Bound URI borrowed from the current scope; unbound/unknown is never a URI.
+    pub(crate) fn element_namespace(&self) -> Option<&str> {
+        match self.namespaces.as_ref()?.resolve_element(QName(&self.current_name)).0 {
+            ResolveResult::Bound(uri) => Some(uri.0), _ => None,
+        }
+    }
+    pub(crate) fn attribute_namespace(&self, key: &str) -> Option<&str> {
+        match self.namespaces.as_ref()?.resolve_attribute(QName(key)).0 {
+            ResolveResult::Bound(uri) => Some(uri.0), _ => None,
+        }
+    }
     pub fn element_in(&self, namespace: &str) -> bool {
-        self.namespaces.as_ref().is_some_and(|resolver| {
-            matches!(resolver.resolve_element(QName(&self.current_name)).0,
-                ResolveResult::Bound(value) if value.0 == namespace)
-        })
+        self.element_namespace() == Some(namespace)
     }
     pub fn attr_in<'b>(&self, attrs: &'b [(String, String)], namespace: &str, local: &str) -> Option<&'b str> {
         let resolver = self.namespaces.as_ref()?;

@@ -719,49 +719,157 @@ pub fn presentation(package: &mut Package, omit_hidden: bool, cx: &mut Context) 
     Ok(doc)
 }
 
+// A compatibility envelope is separate from the projected table. An ignored
+// nested local-name si can reset the former, but never the latter (or its index).
+#[derive(Clone, Copy)]
+enum SstOp<'a> { None, Begin, Text(&'a str), Finish }
+
+#[derive(Default)]
+struct SstBudget { item: usize, total: usize, slots: usize }
+
+impl SstBudget {
+    fn account(&mut self, op: SstOp<'_>) -> Result<()> {
+        match op {
+            SstOp::Begin => self.item = 0,
+            SstOp::Text(t) => {
+                if t.len() > TEXT - self.item { return Err(limit("Shared string exceeds text limit")); }
+                self.item += t.len();
+            }
+            SstOp::Finish => {
+                if self.slots == 65536 || self.item > 8 * 1024 * 1024 - self.total {
+                    return Err(limit("Shared strings limit exceeded"));
+                }
+                self.total += std::mem::take(&mut self.item);
+                self.slots += 1;
+            }
+            SstOp::None => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct PickedSst { ignored: Vec<String>, opaque: usize, text: usize }
+
+impl PickedSst {
+    fn allows(&self, uri: &str) -> bool {
+        self.ignored.binary_search_by(|bound| bound.as_str().cmp(uri)).is_ok()
+    }
+    fn op<'a>(&mut self, xml: &Xml<'_>, ns: &str, event: &'a Token) -> Result<SstOp<'a>> {
+        let d = xml.depth();
+        let unknown = || unsupported("Cannot verify shared string order or text with this markup");
+        // End tokens have already popped their element, including empty tags.
+        if self.opaque != 0 {
+            if d < self.opaque { self.opaque = 0; }
+            return Ok(SstOp::None);
+        }
+        match event {
+            Token::Start(n, attrs) => {
+                let element = xml.element_namespace();
+                let raw = xml.start_qname();
+                let spelled = raw == n.as_str() || raw.split_once(':')
+                    .is_some_and(|(p, local)| local == n.as_str() && xml::xml_ncname(p));
+                if d == 1 && (!spelled || element != Some(ns)) { return Err(bad("Invalid shared strings root")); }
+                if !spelled { return Err(unknown()); }
+
+                let mut saw_ignorable = false;
+                // Attribute order has no meaning. Only at the root may a qualified
+                // attribute need a later Ignorable declaration; borrow its resolved URI.
+                let mut pending = Vec::new();
+                for (key, value) in attrs {
+                    let Some((prefix, local)) = key.split_once(':') else { continue };
+                    if prefix == "xmlns" { continue; }
+                    if !xml::xml_ncname(prefix) || !xml::xml_ncname(local) { return Err(unknown()); }
+                    if prefix == "xml" { continue; }
+                    let uri = xml.attribute_namespace(key).ok_or_else(unknown)?;
+                    if uri == MC {
+                        if d != 1 || local != "Ignorable" || saw_ignorable { return Err(unknown()); }
+                        saw_ignorable = true;
+                        for (i, p) in value.split_ascii_whitespace().enumerate() {
+                            if i >= 64 || !xml::xml_ncname(p) || matches!(p, "xml" | "xmlns") { return Err(unknown()); }
+                            let bound = attrs.iter().find_map(|(k, v)| (k.strip_prefix("xmlns:") == Some(p)).then_some(v))
+                                .ok_or_else(unknown)?;
+                            if bound.is_empty() || bound.len() > 1024 || SPREADSHEETML.contains(&bound.as_str())
+                                || matches!(bound.as_str(), MC | "http://www.w3.org/XML/1998/namespace" | "http://www.w3.org/2000/xmlns/") {
+                                return Err(unknown());
+                            }
+                            if let Err(at) = self.ignored.binary_search(bound) { self.ignored.insert(at, bound.clone()); }
+                        }
+                    } else if d == 1 && !saw_ignorable {
+                        pending.push(uri);
+                    } else if !self.allows(uri) { return Err(unknown()); }
+                }
+                if pending.into_iter().any(|uri| !self.allows(uri)) { return Err(unknown()); }
+                if element != Some(ns) {
+                    if !xml::xml_ncname(n) || !element.is_some_and(|uri| self.allows(uri)) { return Err(unknown()); }
+                    self.opaque = d;
+                } else {
+                    match (d, n.as_str(), self.text) {
+                        (1, "sst", 0) | (3, "r", 0) => {}
+                        (2, "si", 0) => return Ok(SstOp::Begin),
+                        (3 | 4, "t", 0) => self.text = d,
+                        (2, "extLst", 0) | (3, "rPh" | "phoneticPr", 0) | (4, "rPr", 0) => self.opaque = d,
+                        _ => return Err(unknown()),
+                    }
+                }
+            }
+            Token::End(n) => {
+                if self.text != 0 && d < self.text { self.text = 0; }
+                if d == 1 && n == "si" { return Ok(SstOp::Finish); }
+            }
+            Token::Text(t) if self.text != 0 => return Ok(SstOp::Text(t)),
+            Token::Text(t) if d != 0 && has_sheet_text(t) => return Err(unknown()),
+            _ => {}
+        }
+        Ok(SstOp::None)
+    }
+}
+
 fn shared_strings(package: &mut Package, member: &str, ns: Option<&str>, cx: &mut Context) -> Result<Vec<String>> {
     let bytes = package.read(member, cx)?;
     let text = xml::source(&bytes)?;
     let mut xml = if ns.is_some() { Xml::namespaced(&text) } else { Xml::new(&text) };
     let mut strings = vec![];
     let (mut value, mut capture, mut phonetic, mut root) = (String::new(), false, false, false);
-    let mut total = 0;
+    let mut picked = PickedSst::default();
+    let (mut raw, mut output) = (SstBudget::default(), SstBudget::default());
     loop {
-        match xml.next(cx)? {
+        let event = xml.next(cx)?;
+        let legacy = match &event {
             Token::Start(n, _) => {
                 if !root {
-                    if n != "sst" || ns.is_some_and(|v| !sheet_element(&xml, v, "sst")) {
+                    if n != "sst" {
                         return Err(bad("Invalid shared strings root"));
                     }
                     root = true;
                 }
                 match n.as_str() {
-                    "si" => value.clear(),
-                    "rPh" => phonetic = true,
-                    "t" if !phonetic => capture = true,
-                    _ => {}
+                    "si" => SstOp::Begin,
+                    "rPh" => { phonetic = true; SstOp::None }
+                    "t" if !phonetic => { capture = true; SstOp::None }
+                    _ => SstOp::None,
                 }
             }
-            Token::Text(t) if capture => {
-                if value.len() + t.len() > TEXT {
-                    return Err(limit("Shared string exceeds text limit"));
-                }
-                value.push_str(&t);
-            }
+            Token::Text(t) if capture => SstOp::Text(t),
             Token::End(n) => match n.as_str() {
-                "rPh" => phonetic = false,
-                "t" => capture = false,
-                "si" => {
-                    total += value.len();
-                    if total > 8 * 1024 * 1024 || strings.len() == 65536 {
-                        return Err(limit("Shared strings limit exceeded"));
-                    }
-                    strings.push(std::mem::take(&mut value));
-                }
-                _ => {}
+                "rPh" => { phonetic = false; SstOp::None }
+                "t" => { capture = false; SstOp::None }
+                "si" => SstOp::Finish,
+                _ => SstOp::None,
             },
             Token::Done => break,
-            _ => {}
+            _ => SstOp::None,
+        };
+        let op = if let Some(ns) = ns {
+            raw.account(legacy)?; // same limits on skipped input, no second buffer or pass
+            picked.op(&xml, ns, &event)?
+        } else { legacy };
+        output.account(op)?;
+        match op {
+            SstOp::Begin => value.clear(),
+            SstOp::Text(t) => value.push_str(t),
+            SstOp::Finish => strings.push(std::mem::take(&mut value)),
+            SstOp::None => {}
         }
     }
     Ok(strings)
@@ -1798,6 +1906,90 @@ pub(super) mod tests {
         assert_eq!(read(&edge, &table.replace("Author", &"A".repeat(TEXT + 1)), index).unwrap_err().code, "LIMIT");
         assert_eq!(read(&edge.replace(ty, SST_REL[1]), &table.replace(ns, SPREADSHEETML[1]), index)
             .unwrap_err().message, "Mismatched workbook and shared strings namespaces");
+    }
+
+    // Both public compatibility entry points see the same table, at their usual path.
+    fn ordinal_book(strict: bool, table: &str, cells: &str) -> Vec<u8> {
+        let edge = format!(r#"<p:Relationship Id="strings" Type="{}" Target="../tables/guide.xml"/>"#, SST_REL[strict as usize]);
+        sst_target_book(strict, &edge, table, Some(table), cells)
+    }
+
+    #[test]
+    fn picker_indexes_only_direct_string_items_including_the_empty_one() {
+        // Authored values and saved indices of the shipped Calc guide. The extension,
+        // rich/phonetic text and the empty C1 are derived, NOT in the shipped book.
+        let guide = include_bytes!("../../../app/src/main/assets/examples/office/office-guide.xlsx");
+        let parsed = crate::preview_for_picker(guide, &mut || false).unwrap();
+        let values = ["AllDoc reading plan", "Minutes", "Status", "Field guide", "15", "Read",
+            "Research notes", "30", "Next", "Short story", "20", "Saved"];
+        assert!(parsed.sections[0].blocks.iter().map(|b| b.text.as_str()).eq(values));
+        let mut cells = String::new();
+        for row in 0..4 {
+            write!(cells, "<row r='{}'>", row + 1).unwrap();
+            for (col, letter) in ["A", "B", "C"].into_iter().enumerate() {
+                write!(cells, "<c r='{letter}{}' t='s'><v>{}</v></c>", row + 1, row * 3 + col).unwrap();
+            }
+            cells.push_str("</row>");
+        }
+        for strict in [false, true] {
+            let ns = SPREADSHEETML[strict as usize];
+            let mut table = format!(r#"<sst xmlns="{ns}" xmlns:i="urn:ignored" xmlns:m="{MC}" i:note="before" m:Ignorable="i" i:tail="after">
+                <si><t>AllDoc reading plan</t></si>
+                <j:opaque xmlns:j="urn:ignored"><si><t>NOT_A_SLOT</t></si></j:opaque>
+                <si><r><rPr><b/></rPr><t>Min</t></r><i:t>audit</i:t><r><t>utes</t></r>
+                    <rPh sb="0" eb="1"><t>reading</t></rPh></si><si><t/></si>"#);
+            for value in &values[3..] { write!(table, "<si><t>{value}</t></si>").unwrap(); }
+            table.push_str("</sst>");
+            let book = ordinal_book(strict, &table, &cells);
+            let doc = crate::preview_for_picker(&book, &mut || false).unwrap();
+            assert!(!doc.truncated);
+            assert_eq!(doc.sections[0].title, "Reading plan");
+            assert!(doc.sections[0].blocks.iter().map(|b| (b.row, b.column, b.text.as_str())).eq(
+                values.iter().enumerate().filter(|(i, _)| *i != 2)
+                    .map(|(i, v)| ((i / 3) as i32, (i % 3) as i32, *v))));
+            for old in [crate::preview(&book, "", &mut || false), crate::preview_omitting_hidden_ooxml(&book, &mut || false)] {
+                let old = old.unwrap();
+                assert_eq!(old.sections[0].blocks[1].text, "NOT_A_SLOT");
+                assert_eq!(old.sections[0].blocks[2].text, "Minauditutes");
+            }
+            let processed = table.replace("m:Ignorable=", "m:ProcessContent='i:opaque' m:Ignorable=");
+            assert_eq!(crate::preview_for_picker(&ordinal_book(strict, &processed, &cells), &mut || false)
+                .unwrap_err().code, "UNSUPPORTED");
+        }
+    }
+
+    #[test]
+    fn picker_refuses_unproved_sst_wrappers_and_bounds_visible_and_ignored_text() {
+        let ns = SPREADSHEETML[0];
+        let cells = "<row><c t='s'><v>0</v></c></row>";
+        let book = |attrs: &str, body: &str| ordinal_book(false,
+            &format!("<sst xmlns='{ns}' xmlns:x='urn:x' xmlns:m='{MC}' {attrs}>{body}</sst>"), cells);
+        let error = |attrs: &str, body: &str| crate::preview_for_picker(&book(attrs, body), &mut || false).unwrap_err().code;
+        for (attrs, body) in [
+            ("", "<x:wrap><si><t>unknown</t></si></x:wrap>"),
+            ("m:Ignorable='missing'", "<si/>"),
+            ("m:Ignorable='x'", "<wrap xmlns=''><si/></wrap>"),
+            ("m:Ignorable='x'", "<unbound:wrap><si/></unbound:wrap>"),
+            ("m:Ignorable='x'", "<x:wrap xmlns:x='urn:other'><si/></x:wrap>"),
+            ("m:Ignorable='x'", "<x:wrap m:ProcessContent='x:wrap'><si/></x:wrap>"),
+            ("m:Ignorable='x'", "<si m:MustUnderstand='x'><t>unknown</t></si>"),
+            ("", "<m:AlternateContent><m:Fallback><si/></m:Fallback></m:AlternateContent>"),
+            ("m:Ignorable='x'", "<si><t>A<rPh><t>not an annotation here</t></rPh></t></si>"),
+        ] { assert_eq!(error(attrs, body), "UNSUPPORTED", "{attrs} {body}"); }
+
+        let part = "a".repeat(TEXT / 2 + 1);
+        let oversized = format!("<si><r><t>{part}</t></r><x:wrap><si/></x:wrap><r><t>{part}</t></r></si>");
+        assert_eq!(error("m:Ignorable='x'", &oversized), "LIMIT"); // reset only the old local-name counter
+        let ghost = format!("<x:wrap><si><t>{}</t></si></x:wrap><si><t>ok</t></si>", "a".repeat(TEXT + 1));
+        assert_eq!(error("m:Ignorable='x'", &ghost), "LIMIT"); // zero projected bytes from the oversized entry
+        let slots = format!("<x:wrap>{}</x:wrap><si/>", "<si/>".repeat(65536));
+        assert_eq!(error("m:Ignorable='x'", &slots), "LIMIT");
+        let input = book("m:Ignorable='x'", &slots);
+        let mut package = Package::open(&input, &mut Context::new(&mut || false)).unwrap();
+        let mut checks = 0;
+        assert_eq!(shared_strings(&mut package, "tables/guide.xml", Some(ns), &mut Context::new(&mut || {
+            checks += 1; checks == 2 // stored-part charge first, then XML ticks inside the opaque subtree
+        })).unwrap_err().code, "CANCELLED");
     }
 
     fn typed_cache_book(rows: &str, strict: bool) -> Vec<u8> {

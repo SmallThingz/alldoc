@@ -1,6 +1,9 @@
 //! Step through decoded text blocks in document order, not original pages.
 use crate::document::{self, Document, ExternalTextKind};
-use std::{cell::{Cell, OnceCell, RefCell}, fmt, ops::{Deref, Range}};
+use std::{cell::{Cell, RefCell}, fmt, ops::{Deref, Range}};
+#[path = "reading_windows.rs"]
+mod reading_windows;
+use reading_windows::WindowIndex;
 #[path = "worksheet_grid.rs"]
 mod worksheet_grid;
 use worksheet_grid::Grid;
@@ -70,12 +73,12 @@ struct BlockText {
 }
 
 enum TextIndex {
-    Windows(OnceCell<Box<[usize]>>),
+    Windows(WindowIndex),
     Paragraphs(Box<[u16]>), // interior starts, immediately after each inserted LF
 }
 
 impl Default for TextIndex {
-    fn default() -> Self { Self::Windows(OnceCell::new()) }
+    fn default() -> Self { Self::Windows(WindowIndex::default()) }
 }
 
 impl Deref for BlockText {
@@ -100,33 +103,18 @@ impl BlockText {
     }
 
     #[cfg(test)]
-    fn indexed_windows(&self) -> Option<&[usize]> {
+    fn index_progress(&self) -> Option<(usize, usize)> {
         match &self.index {
-            TextIndex::Windows(index) => index.get().map(Box::as_ref),
+            TextIndex::Windows(index) => index.progress(),
             TextIndex::Paragraphs(_) => None,
         }
     }
 
     fn window(&self, anchor: usize) -> Range<usize> {
-        debug_assert!(anchor < self.len());
-        if self.len() <= PageSize::WINDOW { return 0..self.len(); }
-        let TextIndex::Windows(index) = &self.index else { unreachable!("passages fit one window") };
-        let starts = index.get_or_init(|| {
-            // Keep only interior window starts. A single forward iterator
-            // carries segmentation context across the tentative byte cuts.
-            let mut starts = Vec::new();
-            let mut start = 0;
-            for (at, cluster) in self.grapheme_indices(true) {
-                if at != start && at + cluster.len() - start > PageSize::WINDOW {
-                    starts.push(at);
-                    start = at;
-                }
-            }
-            starts.into_boxed_slice()
-        });
-        let i = starts.partition_point(|&start| start <= anchor);
-        let start = if i == 0 { 0 } else { starts[i - 1] };
-        start..starts.get(i).copied().unwrap_or(self.len())
+        match &self.index {
+            TextIndex::Windows(index) => index.window(self, anchor),
+            TextIndex::Paragraphs(_) => 0..self.len(), // passages fit one window
+        }
     }
 }
 
@@ -259,7 +247,7 @@ impl TextPreview {
 struct PageSize { columns: usize, rows: usize }
 
 impl PageSize {
-    const WINDOW: usize = 1024;
+    const WINDOW: usize = reading_windows::WINDOW;
 
     fn new((width, height): (i32, i32), density: f32, font_scale: f32) -> Self {
         // Fixed dp padding; font preference only changes the estimated number
@@ -825,11 +813,13 @@ mod tests {
         let end = prefix.len() + giant.len();
         let text = BlockText::new(format!("{prefix}{giant}z"));
         let tiny = PageSize { columns: 1, rows: 1 };
-        assert!(text.indexed_windows().is_none());
+        assert!(text.index_progress().is_none());
         for i in (0..prefix.len()).rev() {
             assert_eq!(tiny.page(&text, i), i..i + 1);
         }
-        assert_eq!(text.indexed_windows().unwrap(), &[prefix.len(), end]);
+        assert_eq!(text.index_progress(), Some((1, prefix.len())));
+        assert_eq!(tiny.page(&text, end - 1), prefix.len()..end);
+        assert_eq!(text.index_progress(), Some((2, end)));
         for size in [tiny, PageSize { columns: 160, rows: 50 }] {
             for anchor in [prefix.len(), prefix.len() + 1, end - 1] {
                 assert_eq!(size.page(&text, anchor), prefix.len()..end);
@@ -846,11 +836,12 @@ mod tests {
         let size = PageSize { columns: 1024, rows: 1 };
         reader.page_size.set(Some(size));
         let starts = |r: &Reader, index: usize| {
-            r.content.as_ref().unwrap().blocks[index].text.indexed_windows().map(|v| v.as_ptr())
+            r.content.as_ref().unwrap().blocks[index].text.index_progress()
         };
         assert_eq!(starts(&reader, 1), None);
         assert!(reader.activate(NEXT)); // last page of first block
         let first_index = starts(&reader, 0).unwrap();
+        assert_eq!(first_index, (1, PageSize::WINDOW));
         assert!(reader.activate(NEXT)); // enter second block
         assert_eq!(reader.at, 1);
         assert!(reader.activate(PREVIOUS));

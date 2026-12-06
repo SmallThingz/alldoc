@@ -12,7 +12,10 @@ WINDOW = THEME + ".Window"
 PLATFORM = THEME + ".Platform"
 ACCENT = "color/window_accent"
 BACKDROP = "color/launch_backdrop"
-TRACKED = {THEME, WINDOW, PLATFORM, ACCENT, BACKDROP}
+ICON = "mipmap/ic_launcher"
+BG = "drawable/ic_alldoc_background"
+FG = "drawable/ic_alldoc_foreground"
+TRACKED = {THEME, WINDOW, PLATFORM, ACCENT, BACKDROP, ICON, BG, FG}
 
 # Stable android:color IDs in the binary, not device-resolved RGB values.
 ACCENTS = {
@@ -42,7 +45,8 @@ def decode_resources(dump):
                 values[name] = {}
         elif name and (variant := re.fullmatch(r"      \(([^)]*)\) (.+)", line)):
             config = variant[1]
-            if not re.fullmatch(r"(?:(?:notnight|night)(?:-v\d+)?|v\d+)?", config):
+            allowed = r"anydpi(?:-v\d+)?" if name == ICON else r"(?:(?:notnight|night)(?:-v\d+)?|v\d+)?"
+            if not re.fullmatch(allowed, config):
                 raise ValueError(f"{name}: unsupported qualifier {config!r}")
             expect(config in values[name], False, f"{name}: duplicate ({config})")
             value = variant[2]
@@ -110,7 +114,7 @@ def check_theme(ids, values):
                    "#ff000000" if night else "#fff6f6f6", f"{context} {BACKDROP}")
 
 
-def check_manifest(dump, theme_id):
+def xml_tree(dump):
     root = Element("dump")
     stack = [(-1, root)]
     for raw in dump.splitlines():
@@ -125,14 +129,39 @@ def check_manifest(dump, theme_id):
         elif attr := re.match(r"A: ([^=(]+)(?:\(0x\w+\))?=(.*)", line):
             stack[-1][1].set(attr[1], attr[2].partition(" (Raw: ")[0])
 
-    def one(nodes, context):
-        expect(len(nodes), 1, context)
-        return nodes[0]
+    expect(len(root), 1, "binary XML root")
+    return root[0]
 
-    manifest = one(root.findall("./manifest"), "manifest root")
+
+def one(nodes, context):
+    expect(len(nodes), 1, context)
+    return nodes[0]
+
+
+def check_launcher(ids, values, dump):
+    # aapt can elide v26 on the fallback when minSdk >= 26.
+    layers = [("background", BG), ("foreground", FG)]
+    variants = values[ICON]
+    fallback = one([q for q in variants if q in ("anydpi", "anydpi-v26")], "adaptive fallback")
+    expect(set(variants), {fallback, "anydpi-v33"}, "adaptive icon versions")
+    for q, expected in ((fallback, layers), ("anydpi-v33", layers + [("monochrome", FG)])):
+        member = re.fullmatch(r"\(file\) (\S+) type=XML", variants[q])
+        if not member:
+            raise ValueError(f"{ICON} ({q}): expected packaged XML")
+        root = xml_tree(dump("xmltree", "--file", member[1]))
+        expect(root.tag, "adaptive-icon", f"{ICON} ({q})")
+        expect([(child.tag, child.get(ANDROID + "drawable")) for child in root],
+               [(tag, "@" + ids[name]) for tag, name in expected], f"{ICON} ({q}) layers")
+
+
+def check_manifest(dump, theme_id, icon_id):
+    manifest = xml_tree(dump)
+    expect(manifest.tag, "manifest", "manifest root")
     expect(manifest.get("package"), f'"{PACKAGE}"', "manifest package")
     app = one(manifest.findall("application"), "manifest application")
     expect(app.get(ANDROID + "theme"), "@" + theme_id, "application theme")
+    for attr in ("icon", "roundIcon"):
+        expect(app.get(ANDROID + attr), "@" + icon_id, "application " + attr)
     native = one([activity for activity in app.findall("activity")
                   if activity.get(ANDROID + "name") == '"android.app.NativeActivity"'],
                  "NativeActivity")
@@ -175,11 +204,12 @@ def main():
     try:
         ids, values = decode_resources(dump("resources"))
         check_theme(ids, values)
-        check_manifest(dump("xmltree", "--file", "AndroidManifest.xml"), ids[THEME])
+        check_manifest(dump("xmltree", "--file", "AndroidManifest.xml"), ids[THEME], ids[ICON])
+        check_launcher(ids, values, dump)
         check_negative(ids, values)
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         parser.exit(1, f"compiled theme check failed: {error}\n")
-    print("Compiled theme, launch backdrop and NativeActivity checks passed; accent mutation rejected.")
+    print("Compiled theme, adaptive icon, launch backdrop and NativeActivity checks passed; accent mutation rejected.")
 
 
 if __name__ == "__main__":

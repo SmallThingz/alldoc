@@ -569,15 +569,31 @@ fn home_result_stride(content_end: i32, used: i32, row: i32, count: usize) -> us
     if count <= slots.min(48) { count } else { slots.saturating_sub(1).min(48) }
 }
 
-fn truncate_query(mut value: String) -> String {
-    value.retain(|ch| !matches!(ch, '\r' | '\n'));
-    let mut used = 0;
-    let end = value.char_indices().find_map(|(index, ch)| {
-        used += ch.len_utf16();
-        (used > 128).then_some(index)
-    });
-    if let Some(end) = end { value.truncate(end); }
-    value
+const QUERY_UNITS: usize = 128;
+// A BMP scalar needs at most 3 UTF-8 bytes/unit; a supplementary scalar needs 2.
+const QUERY_BYTES: usize = QUERY_UNITS * 3;
+
+fn query_text<'a>(raw: &'a str, joined: &'a mut [u8; QUERY_BYTES]) -> &'a str {
+    let (mut left, mut len, mut stripped) = (QUERY_UNITS, 0, false);
+    for ch in raw.chars() {
+        if matches!(ch, '\r' | '\n') {
+            if !stripped {
+                joined[..len].copy_from_slice(&raw.as_bytes()[..len]);
+                stripped = true;
+            }
+            continue;
+        }
+        let Some(next) = left.checked_sub(ch.len_utf16()) else { break };
+        if stripped { ch.encode_utf8(&mut joined[len..]); }
+        len += ch.len_utf8();
+        left = next;
+        if left == 0 { break; }
+    }
+    if stripped {
+        std::str::from_utf8(&joined[..len]).expect("joined complete UTF-8 scalars")
+    } else {
+        &raw[..len]
+    }
 }
 
 impl Home {
@@ -883,19 +899,8 @@ impl Home {
                 Some(HomeEffect::EditSearch { tab: self.tab, editor: self.editor, value: query.text.clone() })
             }
             HomeAction::SetQuery(value) => {
-                let slot = self.search_slot()?;
-                let query = if slot == 0 { &mut self.library } else { &mut self.folder };
-                let value = truncate_query(value);
-                if query.text == value { return None; }
-                if query.text.trim() != value.trim() {
-                    *self.hits[slot].get_mut() = None;
-                    if query.text.trim().is_empty() { self.browse_page[index] = Some(self.page[index].get()); }
-                    self.page[index].set(if value.trim().is_empty() {
-                        self.browse_page[index].take().unwrap_or(ResultCursor::Item(0))
-                    } else { ResultCursor::Item(0) });
-                }
-                query.text = value;
-                None
+                self.set_query(&value);
+                return None;
             }
             HomeAction::SetSort(sort) => {
                 let slot = self.search_slot()?;
@@ -950,15 +955,33 @@ impl Home {
         if scene.search.as_ref().map(|search| search.action) != Some(change.action) {
             return false;
         }
-        self.commit_search(change.action, change.value.to_owned())
+        change.action == self.editor && self.set_query(change.value)
     }
 
     /// An external text input request must return its original editor binding.
     pub fn commit_search(&mut self, editor: ActionId, value: String) -> bool {
-        if editor != self.editor || self.search_slot().is_none() { return false; }
-        let before = self.revision;
-        self.reduce(HomeAction::SetQuery(value));
-        self.revision != before
+        editor == self.editor && self.set_query(&value)
+    }
+
+    fn set_query(&mut self, value: &str) -> bool {
+        let Some(slot) = self.search_slot() else { return false };
+        let mut joined = [0; QUERY_BYTES];
+        let value = query_text(value, &mut joined);
+        let query = if slot == 0 { &mut self.library } else { &mut self.folder };
+        if query.text == value { return false; }
+        if query.text.trim() != value.trim() {
+            let index = self.tab as usize;
+            *self.hits[slot].get_mut() = None;
+            if query.text.trim().is_empty() { self.browse_page[index] = Some(self.page[index].get()); }
+            self.page[index].set(if value.trim().is_empty() {
+                self.browse_page[index].take().unwrap_or(ResultCursor::Item(0))
+            } else { ResultCursor::Item(0) });
+        }
+        query.text.clear();
+        query.text.reserve_exact(value.len());
+        query.text.push_str(value);
+        self.changed();
+        true
     }
 
     pub(crate) fn owns(&self, scene: &Scene) -> bool {
@@ -1982,6 +2005,37 @@ mod tests {
         assert!(home.edit(&scene, TextFieldChange { action: editor, value: "settled" }));
         home.reduce(HomeAction::SelectTab(Tab::Recents));
         assert!(!home.edit(&scene, TextFieldChange { action: editor, value: "stale" }));
+    }
+
+    #[test]
+    fn search_retains_only_the_admitted_utf16_prefix_of_a_large_paste() {
+        let mut home = Home::default();
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let scene = draw(&home);
+        let editor = scene.search.as_ref().unwrap().action;
+        let prefix = "界".repeat(126);
+        let expected = format!("{prefix}🚀");
+        let paste = format!("{prefix}\r\n🚀{}", "z".repeat(256 * 1024));
+        let change = TextFieldChange { action: editor, value: &paste };
+        assert!(home.edit(&scene, change));
+        assert_eq!(home.library.text, expected);
+        assert!(home.library.text.capacity() < 4096, "the discarded suffix must not own the model buffer");
+        let revision = home.revision;
+        assert!(!home.edit(&scene, change));
+        assert_eq!(home.revision, revision);
+
+        // Owned callbacks and reducer actions obey the same scalar boundary.
+        let mut owned = String::with_capacity(paste.len());
+        owned.push_str(&"x".repeat(127));
+        owned.push_str("\n🚀after");
+        assert!(home.commit_search(editor, owned));
+        assert_eq!(home.library.text, "x".repeat(127));
+        assert!(home.library.text.capacity() < 4096);
+        home.reduce(HomeAction::SetQuery("\ra\nb".into()));
+        assert_eq!(home.library.text, "ab");
+        home.reduce(HomeAction::SelectTab(Tab::Recents));
+        assert!(!home.edit(&scene, change));
+        assert_eq!(home.library.text, "ab");
     }
 
     #[test]

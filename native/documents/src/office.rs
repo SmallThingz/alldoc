@@ -748,16 +748,54 @@ impl SstBudget {
     }
 }
 
-#[derive(Default)]
-struct PickedSst { ignored: Vec<String>, opaque: usize, text: usize }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineScope { AllowIgnored, Plain, Required }
 
-impl PickedSst {
+#[derive(Default)]
+struct PickedRichText { ignored: Vec<String>, opaque: usize, text: usize }
+
+impl PickedRichText {
     fn allows(&self, uri: &str) -> bool {
         self.ignored.binary_search_by(|bound| bound.as_str().cmp(uri)).is_ok()
     }
-    fn op<'a>(&mut self, xml: &Xml<'_>, ns: &str, event: &'a Token) -> Result<SstOp<'a>> {
-        let d = xml.depth();
-        let unknown = || unsupported("Cannot verify shared string order or text with this markup");
+    fn add_ignorable(&mut self, attrs: &[(String, String)], value: &str) -> bool {
+        for (i, p) in value.split_ascii_whitespace().enumerate() {
+            if i >= 64 || !xml::xml_ncname(p) || matches!(p, "xml" | "xmlns") { return false; }
+            let Some(bound) = attrs.iter().find_map(|(k, v)| (k.strip_prefix("xmlns:") == Some(p)).then_some(v))
+                else { return false };
+            if bound.is_empty() || bound.len() > 1024 || SPREADSHEETML.contains(&bound.as_str())
+                || matches!(bound.as_str(), MC | "http://www.w3.org/XML/1998/namespace" | "http://www.w3.org/2000/xmlns/") {
+                return false;
+            }
+            if let Err(at) = self.ignored.binary_search(bound) { self.ignored.insert(at, bound.clone()); }
+        }
+        true
+    }
+    // Root-declared Ignorable URIs only. Unhandled processing rules disable
+    // extension skipping; MustUnderstand is a refusal even with plain text.
+    fn inline_scope(&mut self, mut scope: InlineScope, xml: &Xml<'_>, attrs: &[(String, String)]) -> InlineScope {
+        if scope == InlineScope::Required { return scope; }
+        let mut root = xml.depth() == 1;
+        for (key, value) in attrs {
+            let Some((prefix, local)) = key.split_once(':') else { continue };
+            if prefix == "xmlns" || xml.attribute_namespace(key) != Some(MC) { continue; }
+            // MustUnderstand requires actual namespace support even with plain children.
+            // No implementation claim for any required namespace in this projection.
+            if local == "MustUnderstand" { return InlineScope::Required; }
+            if !root || local != "Ignorable" || !xml::xml_ncname(prefix) || !self.add_ignorable(attrs, value) {
+                scope = InlineScope::Plain;
+            }
+            root = false;
+        }
+        scope
+    }
+    fn op<'a>(&mut self, xml: &Xml<'_>, ns: &str, event: &'a Token, inline: bool) -> Result<SstOp<'a>> {
+        // Inside a direct worksheet cell, c/is occupies the same relative
+        // levels as sst/si. The cursor and returned text are independent of quotas/escapes.
+        let d = xml.depth() - if inline { 3 } else { 0 };
+        let item = if inline { "is" } else { "si" };
+        let unknown = || unsupported(if inline { "Cannot verify inline cell text with this markup" }
+            else { "Cannot verify shared string order or text with this markup" });
         // End tokens have already popped their element, including empty tags.
         if self.opaque != 0 {
             if d < self.opaque { self.opaque = 0; }
@@ -785,16 +823,7 @@ impl PickedSst {
                     if uri == MC {
                         if d != 1 || local != "Ignorable" || saw_ignorable { return Err(unknown()); }
                         saw_ignorable = true;
-                        for (i, p) in value.split_ascii_whitespace().enumerate() {
-                            if i >= 64 || !xml::xml_ncname(p) || matches!(p, "xml" | "xmlns") { return Err(unknown()); }
-                            let bound = attrs.iter().find_map(|(k, v)| (k.strip_prefix("xmlns:") == Some(p)).then_some(v))
-                                .ok_or_else(unknown)?;
-                            if bound.is_empty() || bound.len() > 1024 || SPREADSHEETML.contains(&bound.as_str())
-                                || matches!(bound.as_str(), MC | "http://www.w3.org/XML/1998/namespace" | "http://www.w3.org/2000/xmlns/") {
-                                return Err(unknown());
-                            }
-                            if let Err(at) = self.ignored.binary_search(bound) { self.ignored.insert(at, bound.clone()); }
-                        }
+                        if !self.add_ignorable(attrs, value) { return Err(unknown()); }
                     } else if d == 1 && !saw_ignorable {
                         pending.push(uri);
                     } else if !self.allows(uri) { return Err(unknown()); }
@@ -806,7 +835,7 @@ impl PickedSst {
                 } else {
                     match (d, n.as_str(), self.text) {
                         (1, "sst", 0) | (3, "r", 0) => {}
-                        (2, "si", 0) => return Ok(SstOp::Begin),
+                        (2, name, 0) if name == item => return Ok(SstOp::Begin),
                         (3 | 4, "t", 0) => self.text = d,
                         (2, "extLst", 0) | (3, "rPh" | "phoneticPr", 0) | (4, "rPr", 0) => self.opaque = d,
                         _ => return Err(unknown()),
@@ -815,7 +844,7 @@ impl PickedSst {
             }
             Token::End(n) => {
                 if self.text != 0 && d < self.text { self.text = 0; return Ok(SstOp::EndLeaf); }
-                if d == 1 && n == "si" { return Ok(SstOp::Finish); }
+                if d == 1 && n == item { return Ok(SstOp::Finish); }
             }
             Token::Text(t) if self.text != 0 => return Ok(SstOp::Text(t)),
             Token::Text(t) if d != 0 && has_sheet_text(t) => return Err(unknown()),
@@ -869,7 +898,7 @@ fn shared_strings(package: &mut Package, member: &str, ns: Option<&str>, cx: &mu
     let mut xml = if ns.is_some() { Xml::namespaced(&text) } else { Xml::new(&text) };
     let mut strings = vec![];
     let (mut value, mut capture, mut phonetic, mut root) = (String::new(), false, false, false);
-    let mut picked = PickedSst::default();
+    let mut picked = PickedRichText::default();
     let (mut edited, mut leaf_start): (Option<Vec<u8>>, usize) = (None, 0);
     let (mut raw, mut output) = (SstBudget::default(), SstBudget::default());
     loop {
@@ -901,7 +930,7 @@ fn shared_strings(package: &mut Package, member: &str, ns: Option<&str>, cx: &mu
         };
         let op = if let Some(ns) = ns {
             raw.account(legacy)?; // same limits on skipped input, no second buffer or pass
-            picked.op(&xml, ns, &event)?
+            picked.op(&xml, ns, &event, false)?
         } else { legacy };
         output.account(op)?;
         match op {
@@ -1014,6 +1043,33 @@ fn has_sheet_text(text: &str) -> bool {
     text.bytes().any(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
+// The outer worksheet cursor admits the cell and its address before this read.
+// Keep the historical local-name truncation signal without storing ignored text.
+fn read_inline(xml: &mut Xml<'_>, ns: &str, rich: &mut PickedRichText, value: &mut TextBuffer,
+    truncated: &mut bool, cx: &mut Context) -> Result<()> {
+    let (mut seen_is, mut capture, mut phonetic, mut remaining) = (false, false, false, TEXT);
+    loop {
+        let event = xml.next(cx)?;
+        match &event {
+            Token::End(n) if xml.depth() == 3 && n == "c" => return Ok(()),
+            Token::Start(n, _) if n == "rPh" => phonetic = true,
+            Token::Start(n, _) if n == "v" || (n == "t" && !phonetic) => capture = true,
+            Token::End(n) if n == "rPh" => phonetic = false,
+            Token::End(n) if n == "t" || n == "v" => capture = false,
+            Token::Text(t) if capture => {
+                *truncated |= t.len() > remaining;
+                remaining = remaining.saturating_sub(t.len());
+            }
+            _ => {}
+        }
+        match rich.op(xml, ns, &event, true)? {
+            SstOp::Begin if std::mem::replace(&mut seen_is, true) => return Err(bad("Duplicate inline cell string")),
+            SstOp::Text(t) => append(value, t, truncated), // raw inline spellings, no SST decoding
+            _ => {}
+        }
+    }
+}
+
 fn worksheet(
     bytes: &[u8],
     shared: &[String],
@@ -1031,6 +1087,8 @@ fn worksheet(
     let mut records = 0usize;
     let mut namespace = None;
     let (mut sheet_data, mut direct_row) = (false, false);
+    let mut inline = PickedRichText::default();
+    let mut inline_scope = [InlineScope::Plain; 3]; // worksheet, sheetData, row
     let mut sheet_data_proof = PickedSheetData::Unseen;
     let mut declared_parent_row = None;
     // The initial -1 is a trusted seed for the first implicit row. These
@@ -1050,10 +1108,13 @@ fn worksheet(
                     root = true;
                 }
                 if let Some(ns) = namespace {
-                    match xml.depth() {
+                    let depth = xml.depth();
+                    match depth {
+                        1 => inline_scope[0] = inline.inline_scope(InlineScope::AllowIgnored, &xml, &a),
                         2 => {
                             sheet_data = n == "sheetData" && sheet_element(&xml, ns, &n);
                             if sheet_data {
+                                inline_scope[1] = inline.inline_scope(inline_scope[0], &xml, &a);
                                 sheet_data_proof = match sheet_data_proof {
                                     PickedSheetData::Unseen => PickedSheetData::One,
                                     PickedSheetData::One | PickedSheetData::Multiple => PickedSheetData::Multiple,
@@ -1068,6 +1129,7 @@ fn worksheet(
                         3 => {
                             direct_row = sheet_data && n == "row" && sheet_element(&xml, ns, &n)
                                 && row_identifier_for_absence(&a);
+                            if direct_row { inline_scope[2] = inline.inline_scope(inline_scope[1], &xml, &a); }
                             declared_parent_row = None;
                         }
                         _ => {}
@@ -1125,7 +1187,10 @@ fn worksheet(
                         }
                         active = true;
                         value.clear();
-                        typ = attr(&a, "t").unwrap_or("n").into();
+                        // Same first local-name match as attr(). Remember its key to
+                        // avoid a second lookup for an ordinary numeric/shared cell.
+                        let ty = a.iter().find(|(k, _)| k.rsplit(':').next() == Some("t"));
+                        typ = ty.map_or("n", |(_, v)| v.as_str()).into();
                         let reference = attr(&a, "r");
                         let qualified = direct_row && xml.depth() == 4
                             && namespace.is_some_and(|ns| sheet_element(&xml, ns, &n));
@@ -1146,6 +1211,22 @@ fn worksheet(
                         records += 1;
                         if !seen.insert((row, col)) {
                             return Err(bad("Duplicate worksheet cell"));
+                        }
+                        if picker && (typ == "inlineStr" || (ty.is_some_and(|(k, _)| k != "t")
+                            && unqualified_attr(&a, "t") == Some("inlineStr"))) {
+                            let ns = namespace.filter(|_| qualified && trusted_row && trusted_col
+                                && ty.is_some_and(|(k, _)| k == "t")
+                                && !a.iter().any(|(k, _)| k.ends_with(":t")))
+                                .ok_or_else(|| unsupported("Cannot verify inline cell scope"))?;
+                            let mut plain;
+                            let rich = match inline.inline_scope(inline_scope[2], &xml, &a) {
+                                InlineScope::Required => return Err(unsupported("Required inline cell namespace is unsupported")),
+                                InlineScope::Plain => { plain = PickedRichText::default(); &mut plain }
+                                InlineScope::AllowIgnored => &mut inline,
+                            };
+                            read_inline(&mut xml, ns, rich, &mut value, &mut doc.truncated, cx)?;
+                            active = false;
+                            if !value.is_empty() { doc.push(section, "cell", &value, row, col, 0); }
                         }
                         if qualified && matches!(typ.as_str(), "s" | "b")
                             && unqualified_attr(&a, "t") == Some(typ.as_str()) {
@@ -2035,6 +2116,108 @@ pub(super) mod tests {
         assert_eq!(shared_strings(&mut package, "tables/guide.xml", Some(ns), &mut Context::new(&mut || {
             checks += 1; checks == 2 // stored-part charge first, then XML ticks inside the opaque subtree
         })).unwrap_err().code, "CANCELLED");
+    }
+
+    // Repack the known openpyxl sample in memory, changing only sheet1.xml.
+    const INLINE_SAMPLE: &[u8] = include_bytes!("../../../app/src/androidTest/assets/office/sample.xlsx");
+    fn edited_inline_sample(edit: impl FnOnce(String) -> String) -> Vec<u8> {
+        let mut cancel = || false;
+        let mut cx = Context::new(&mut cancel);
+        let mut zip = Package::open(INLINE_SAMPLE, &mut cx).unwrap();
+        let sheet = "xl/worksheets/sheet1.xml";
+        let mut parts = vec![(sheet, edit(String::from_utf8(zip.read(sheet, &mut cx).unwrap()).unwrap()))];
+        for part in ["[Content_Types].xml", "_rels/.rels", "docProps/app.xml", "docProps/core.xml",
+            "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/theme/theme1.xml", "xl/styles.xml"] {
+            parts.push((part, String::from_utf8(zip.read(part, &mut cx).unwrap()).unwrap()));
+        }
+        stored_test_package(&parts.iter().map(|(name, body)| (*name, body.as_str())).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn picker_reads_only_authored_inline_leaves_in_the_openpyxl_sheet() {
+        let original = crate::preview_for_picker(INLINE_SAMPLE, &mut || false).unwrap();
+        let values = [(0, 0, "Item"), (0, 1, "Amount"), (1, 0, "Reader"), (1, 1, "42"),
+            (2, 0, "Renderer"), (2, 1, "7")];
+        assert_eq!(original.sections[0].title, "Costs");
+        assert!(!original.truncated && original.sections[0].blocks.iter()
+            .map(|b| (b.row, b.column, b.text.as_str())).eq(values));
+
+        let derived = edited_inline_sample(|s| s.replace("<worksheet ", &format!(
+            "<worksheet xmlns:m='{MC}' xmlns:x='urn:inline-test' m:Ignorable='x' "))
+            .replace("<t>Reader</t>", "<r><rPr><b/></rPr><t>Re<!--not body-->&#97;</t></r>\
+                <r><t><![CDATA[der]]></t></r><x:note><t>audit</t></x:note>\
+                <rPh sb='0' eb='2'><t>phonetic</t></rPh>")
+            .replace("<t>Renderer</t>", "<t xml:space='preserve'> 帆_x000D_ </t>"));
+        let picked = crate::preview_for_picker(&derived, &mut || false).unwrap();
+        let mut expected = values;
+        expected[4].2 = " 帆_x000D_ ";
+        assert!(!picked.truncated && picked.sections[0].blocks.iter()
+            .map(|b| (b.row, b.column, b.text.as_str())).eq(expected));
+        for old in [crate::preview(&derived, "", &mut || false), crate::preview_omitting_hidden_ooxml(&derived, &mut || false)] {
+            let old = old.unwrap();
+            assert_eq!(old.sections[0].blocks[2].text, "Readeraudit");
+        }
+        let strict = sst_target_book(true, "", "", None,
+            "<row><c t='inlineStr'><is/></c><c t='inlineStr'><is><r><t>_x000D_</t></r></is></c></row>");
+        let strict = crate::preview_for_picker(&strict, &mut || false).unwrap();
+        assert!(!strict.truncated && strict.sections[0].blocks.iter()
+            .map(|b| (b.row, b.column, b.text.as_str())).eq([(0, 1, "_x000D_")]));
+    }
+
+    #[test]
+    fn picker_refuses_ambiguous_inline_text_and_keeps_worksheet_truncation() {
+        let book = |body: &str, row_scope: &str| edited_inline_sample(|s| s.replace("<worksheet ", &format!(
+            "<worksheet xmlns:m='{MC}' xmlns:x='urn:inline-test' m:Ignorable='x' "))
+            .replace("<row r=\"2\">", &format!("<row r=\"2\" {row_scope}>"))
+            .replace("<is><t>Reader</t></is>", body));
+        for (body, scope, code) in [
+            ("<is/><is><t>extra</t></is>", "", "MALFORMED"),
+            ("<v>audit</v>", "", "UNSUPPORTED"),
+            ("<is><t>Reader</t><x:note xmlns:x='urn:other'><t>audit</t></x:note></is>", "", "UNSUPPORTED"),
+            ("<is><t>Reader</t><x:note><t>audit</t></x:note></is>", "m:ProcessContent='x:note'", "UNSUPPORTED"),
+        ] {
+            assert_eq!(crate::preview_for_picker(&book(body, scope), &mut || false).unwrap_err().code, code);
+        }
+        // The same inherited directive alone cannot invalidate plain cells.
+        let plain = crate::preview_for_picker(&book("<is><t>Reader</t></is>", "m:ProcessContent='x:note'"),
+            &mut || false).unwrap();
+        assert!(!plain.truncated && plain.sections[0].blocks[2].text == "Reader");
+
+        // No Ignorable declaration for x. A required namespace cannot be waived
+        // by finding a plain t or by an already-soft ProcessContent ancestor.
+        let required = |at: &str, soft_row: bool| edited_inline_sample(|s| {
+            let s = s.replace("<worksheet ", &format!("<worksheet xmlns:m='{MC}' xmlns:x='urn:required' xmlns:y='urn:optional' m:Ignorable='y' "));
+            let s = s.replace(at, &format!("{at} m:MustUnderstand='x'"));
+            if soft_row { s.replace("<row r=\"2\"", "<row r=\"2\" m:ProcessContent='y:note'") } else { s }
+        });
+        for (at, soft) in [("<worksheet", false), ("<row r=\"2\"", false),
+            ("<c r=\"A2\"", false), ("<c r=\"A2\"", true)] {
+            assert_eq!(crate::preview_for_picker(&required(at, soft), &mut || false).unwrap_err().code, "UNSUPPORTED");
+        }
+        // Numeric-only row between two inline rows: no enrollment or scope leak.
+        let isolated = edited_inline_sample(|s| s.replace("<row r=\"2\">", &format!(
+            "<row r='2' xmlns:m='{MC}' xmlns:x='urn:required' m:MustUnderstand='x'>"))
+            .replace("<c r=\"A2\" t=\"inlineStr\"><is><t>Reader</t></is></c>", "<c r='A2'><v>8</v></c>"));
+        let picked = crate::preview_for_picker(&isolated, &mut || false).unwrap();
+        assert!(!picked.truncated && picked.sections[0].blocks.iter().map(|b| (b.row, b.column, b.text.as_str()))
+            .eq([(0, 0, "Item"), (0, 1, "Amount"), (1, 0, "8"), (1, 1, "42"), (2, 0, "Renderer"), (2, 1, "7")]));
+
+        // Each token fits; the six visible bytes plus ignored bytes straddle the raw cell limit.
+        for (n, truncated) in [(TEXT - 6, false), (TEXT - 5, true)] {
+            let ghost = format!("<is><t>Reader</t><x:note><t>{}</t></x:note></is>", "a".repeat(n));
+            let picked = crate::preview_for_picker(&book(&ghost, ""), &mut || false).unwrap();
+            assert_eq!(picked.truncated, truncated);
+            assert!(picked.sections[0].blocks.iter().map(|b| (b.row, b.column, b.text.as_str()))
+                .eq([(0, 0, "Item"), (0, 1, "Amount"), (1, 0, "Reader"), (1, 1, "42"), (2, 0, "Renderer"), (2, 1, "7")]));
+        }
+
+        // Split a non-fitting scalar and the next ASCII leaf from the prefix.
+        let head = "a".repeat(TEXT - 1);
+        let zip = edited_inline_sample(|s| s.replace("<t>Item</t>", &format!(
+            "<r><t>{head}</t></r><r><t>😀</t></r><r><t>Z</t></r>")));
+        let picked = crate::preview_for_picker(&zip, &mut || false).unwrap();
+        assert!(picked.truncated);
+        assert_eq!(picked.sections[0].blocks[0].text, head);
     }
 
     #[test]

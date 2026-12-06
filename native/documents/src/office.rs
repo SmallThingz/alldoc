@@ -228,11 +228,72 @@ fn word_character_qname(raw: &str, local: &str) -> bool {
         || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}'))
 }
 
-pub fn word(package: &mut Package, cx: &mut Context) -> Result<Document> {
+pub fn word(package: &mut Package, picker: bool, cx: &mut Context) -> Result<Document> {
     let bytes = package.read("word/document.xml", cx)?;
-    word_xml(&bytes, cx)
+    word_xml_with_outline(&bytes, picker, cx)
 }
+
+#[cfg(test)]
 fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
+    word_xml_with_outline(bytes, false, cx)
+}
+
+// A direct paragraph property, not style inheritance. No style or second part is read.
+#[derive(Default)]
+struct BodyOutline {
+    body: bool, paragraph: bool, first_child_seen: bool, properties: bool, leaf: bool,
+    level: Option<u8>, // None: not declared; Some(0): unusable/ambiguous
+}
+
+impl BodyOutline {
+    fn declared_level(xml: &Xml<'_>, ns: &str, attrs: &[(String, String)]) -> u8 {
+        let mut level = 0;
+        for (key, value) in attrs {
+            if key == "xmlns" || key.strip_prefix("xmlns:").is_some_and(xml::xml_ncname) { continue; }
+            if level != 0 || !word_character_qname(key, "val") || xml.attribute_namespace(key) != Some(ns) {
+                return 0;
+            }
+            let [digit @ b'0'..=b'5'] = value.as_bytes() else { return 0 };
+            level = *digit - b'0' + 1;
+        }
+        level
+    }
+
+    fn observe(&mut self, xml: &Xml<'_>, ns: &str, token: &Token) {
+        let d = xml.depth();
+        if self.leaf {
+            match token {
+                Token::Start(_, _) => self.level = Some(0), // outlineLvl has no children
+                Token::Text(t) if !t.is_empty() => self.level = Some(0),
+                Token::End(_) if d == 4 => self.leaf = false,
+                _ => {}
+            }
+        }
+        let Token::Start(n, attrs) = token else { return };
+        let is = |name: &str| n == name && word_character_qname(xml.start_qname(), name) && xml.element_in(ns);
+        match d {
+            2 => self.body = is("body"),
+            3 => {
+                self.paragraph = self.body && is("p");
+                self.first_child_seen = false;
+                self.properties = false;
+                self.level = None;
+            }
+            4 if self.paragraph => {
+                self.properties = is("pPr");
+                if self.properties && self.first_child_seen { self.level = Some(0); }
+                self.first_child_seen = true;
+            }
+            5 if self.properties && is("outlineLvl") => {
+                self.level = Some(if self.level.is_none() { Self::declared_level(xml, ns, attrs) } else { 0 });
+                self.leaf = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn word_xml_with_outline(bytes: &[u8], picker: bool, cx: &mut Context) -> Result<Document> {
     let text = xml::source(bytes)?;
     let mut xml = Xml::namespaced(&text);
     let mut doc = Document::new("DOCX");
@@ -291,8 +352,13 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
     let mut word_paragraphs = Vec::new();
     let mut word_root = None;
     let mut run_properties = None;
+    let mut outline = BodyOutline::default();
     loop {
-        match xml.next(cx)? {
+        let token = xml.next(cx)?;
+        if picker {
+            if let Some(ns) = word_root { outline.observe(&xml, ns, &token); }
+        }
+        match token {
             Token::Start(n, a) => {
                 if skipped > 0 {
                     skipped += 1;
@@ -384,7 +450,12 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                         table.column += 1;
                         table.cell = Some(Cell::default());
                     }
-                    "txbxContent" => textbox_depth += 1,
+                    "txbxContent" => {
+                        // The existing flattener gives the owner and this box one body;
+                        // its outline cannot label text from another paragraph or table.
+                        if in_p { outline.level = Some(0); }
+                        textbox_depth += 1;
+                    }
                     "p" => {
                         if in_p && textbox_depth == 0 {
                             return Err(bad("Nested Word paragraphs"));
@@ -465,6 +536,11 @@ fn word_xml(bytes: &[u8], cx: &mut Context) -> Result<Document> {
                     if let Some(cell) = tables.last_mut().and_then(|table| table.cell.as_mut()) {
                         cell.append(&p, &mut doc.truncated);
                     } else {
+                        // Never override an existing HeadingN. Only the owning direct
+                        // body's paragraph can use its property, not flattened descendants.
+                        let level = if level == 0 && outline.paragraph && xml.depth() == 2 {
+                            i32::from(outline.level.unwrap_or(0))
+                        } else { level };
                         doc.push(
                             section,
                             if level > 0 { "heading" } else { "paragraph" },
@@ -2489,6 +2565,69 @@ pub(super) mod tests {
             ("_rels/.rels", &rels),
             ("word/document.xml", main),
         ])
+    }
+
+    #[test]
+    fn picked_docx_promotes_only_the_authored_direct_body_outline() {
+        let guide = include_bytes!("../../../app/src/main/assets/examples/office/office-guide.docx");
+        let values = ["AllDoc field guide", "Five minutes outside. A notebook, a map, and a good place to read.",
+            "Normal view scrolls from top to bottom. Present view shows one page at a time.\n", "Second page",
+            "Keep a short reading list. Mark the ideas worth revisiting.", "Unicode: café, Ω, 日本, क्षि, 😀."];
+        for (doc, picker) in [(crate::preview_for_picker(guide, &mut || false), true),
+            (crate::preview(guide, "", &mut || false), false),
+            (crate::preview_omitting_hidden_ooxml(guide, &mut || false), false)] {
+            let doc = doc.unwrap();
+            let [section] = doc.sections.as_slice() else { panic!("one Word body") };
+            assert_eq!(section.title, "Document");
+            assert!(!doc.truncated && section.blocks.iter().map(|b|
+                (b.kind, b.level, b.text.as_str(), b.row, b.column)).eq(values.iter().enumerate().map(|(i, &t)| {
+                    if picker && i == 0 { ("heading", 1, t, -1, -1) } else { ("paragraph", 0, t, -1, -1) }
+                })));
+        }
+
+        // Derived Strict and Transitional packages, not alternate versions of the guide.
+        for (ns, rel) in [(WORDPROCESSINGML[0], "http://schemas.openxmlformats.org/officeDocument/2006/relationships"),
+            (WORDPROCESSINGML[1], "http://purl.oclc.org/ooxml/officeDocument/relationships")] {
+            let props = [
+                ("<a:pPr><a:outlineLvl a:val='5'/></a:pPr>", 6),
+                ("<w:pPr><w:pStyle w:val='Heading3'/><w:outlineLvl w:val='0'/></w:pPr>", 3),
+                ("<w:pPr><w:outlineLvl w:val='1'/><w:pPrChange w:id='1' w:author='Editor'><w:pPr><w:outlineLvl w:val='4'/></w:pPr></w:pPrChange></w:pPr>", 2),
+                ("<w:pPr><w:pPrChange w:id='2' w:author='Editor'><w:pPr><w:outlineLvl w:val='0'/></w:pPr></w:pPrChange></w:pPr>", 0),
+                ("<w:r/><w:pPr><w:outlineLvl w:val='0'/></w:pPr>", 0),
+                ("<w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:pPr/>", 0),
+                ("<w:pPr><w:outlineLvl w:val='0'/><w:outlineLvl w:val='1'/></w:pPr>", 0),
+                ("<w:pPr><w:outlineLvl w:val='0' a:val='0'/></w:pPr>", 0),
+                ("<w:pPr><w:outlineLvl bad:val='0'/></w:pPr>", 0),
+                ("<w:pPr><w:outlineLvl val='0'/></w:pPr>", 0),
+                ("<w:pPr><x:outlineLvl w:val='0'/></w:pPr>", 0),
+                ("<x:pPr><w:outlineLvl w:val='0'/></x:pPr>", 0),
+                ("<w:pPr><w:outlineLvl w:val='0'><w:r/></w:outlineLvl></w:pPr>", 0),
+                ("<w:pPr><w:outlineLvl w:val='0'>1</w:outlineLvl></w:pPr>", 0),
+                ("<w:pPr><w:outlineLvl w:val='0x'/></w:pPr>", 0),
+                ("<w:pPr><w:outlineLvl w:val='6'/></w:pPr>", 0),
+                ("<w:pPr><w:outlineLvl w:val='9'/></w:pPr>", 0),
+            ];
+            let mut main = format!("<w:document xmlns:w='{ns}' xmlns:a='{ns}' xmlns:x='urn:other'><w:body>");
+            for (i, (p, _)) in props.iter().enumerate() {
+                write!(main, "<w:p>{p}<w:r><w:t>Item {i}</w:t></w:r></w:p>").unwrap();
+            }
+            main.push_str("<w:p><w:r><w:t>Outside</w:t><w:pict><x:box><w:txbxContent>\
+                <w:p><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:r><w:t>Inside</w:t></w:r></w:p>\
+                </w:txbxContent></x:box></w:pict></w:r></w:p>\
+                <w:p><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:r><w:pict><x:box><w:txbxContent>\
+                <w:p><w:r><w:t>Box only</w:t></w:r></w:p></w:txbxContent></x:box></w:pict></w:r></w:p>\
+                <w:p><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:r><w:t>Clean</w:t></w:r></w:p></w:body></w:document>");
+            let doc = crate::preview_for_picker(&run_hyphen_docx(&main, rel), &mut || false).unwrap();
+            let blocks = &doc.sections[0].blocks;
+            assert!(!doc.truncated && blocks.len() == props.len() + 3);
+            for (i, (b, (_, level))) in blocks.iter().zip(props).enumerate() {
+                assert_eq!((b.level, b.kind), (level, if level > 0 { "heading" } else { "paragraph" }), "{i}");
+                assert_eq!(b.text, format!("Item {i}"));
+            }
+            assert!(blocks[props.len()..].iter().map(|b| (b.kind, b.level, b.text.as_str())).eq([
+                ("paragraph", 0, "Outside\nInside\n"), ("paragraph", 0, "Box only\n"), ("heading", 1, "Clean"),
+            ]));
+        }
     }
 
     #[test]

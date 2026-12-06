@@ -1140,6 +1140,28 @@ mod tests {
     }
 
     #[test]
+    fn selected_word_guide_outline_keeps_its_title_separate_from_prose() {
+        let mut reader = external(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.docx"));
+        let scope = "Selected document (DOCX)\nText preview; not original layout.";
+        let title = "Document · Block 1 of 6: Heading";
+        expect_external(&reader, scope, title, "AllDoc field guide");
+        assert!(reader.activate(NEXT));
+        let block = &reader.content.as_ref().unwrap().blocks[reader.at];
+        assert!(matches!(block.kind, Label::Paragraph(2)));
+        let passage = concat!("Five minutes outside. A notebook, a map, and a good place to read.\n",
+            "Normal view scrolls from top to bottom. Present view shows one page at a time.\n\nSecond page\n",
+            "Keep a short reading list. Mark the ideas worth revisiting.\nUnicode: café, Ω, 日本, क्षि, 😀.");
+        assert_eq!(&*block.text, passage);
+        reader.with_node(360, 640, None, BACK, ReaderPalette::Inherit, |node| {
+            let Content::Frame { children } = node.content else { panic!("reader frame") };
+            let visible = test_body_value(&children[3], true);
+            assert!(visible.starts_with("Five minutes outside.") && passage.starts_with(visible));
+        });
+        assert!(reader.activate(PREVIOUS));
+        expect_external(&reader, scope, title, "AllDoc field guide");
+    }
+
+    #[test]
     fn selected_word_cell_is_text_not_a_paragraph_or_a_grid() {
         let mut reader = external(include_bytes!("../../../app/src/androidTest/assets/office/sample.docx"));
         let scope = "Selected document (DOCX)\nText preview; not original layout.";

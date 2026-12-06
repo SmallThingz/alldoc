@@ -548,7 +548,7 @@ fn preview_impl(
         if package.has("META-INF/container.xml") {
             epub::parse(&mut package, &mut cx, visibility == VisibilityScope::Picker)
         } else if package.has("word/document.xml") {
-            office::word(&mut package, &mut cx)
+            office::word(&mut package, visibility == VisibilityScope::Picker, &mut cx)
         } else if package.has("xl/workbook.xml") {
             office::workbook(&mut package, visibility, &mut cx)
         } else if package.has("ppt/presentation.xml") {

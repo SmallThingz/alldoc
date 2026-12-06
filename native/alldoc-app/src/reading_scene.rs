@@ -586,8 +586,9 @@ impl Reader {
             }
             _ => return false,
         }
+        // A return before the next declaration is still a new visit to the same slice.
         #[cfg(target_os = "android")]
-        if preview.family == ExternalTextKind::Document { self.displayed.set(None); }
+        self.displayed.set(None);
         true
     }
 
@@ -1676,6 +1677,53 @@ mod sheet_slide_scene_tests {
             ("Slide 2", "Paragraph", "Second slide"),
             ("Slide 2", "Paragraph", "Editable content, static reading preview"),
         ]);
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn ordinary_text_pager_retires_the_field_visit_without_an_intervening_frame() {
+        fn owner(node: &Node<'_>, value: &str) -> Option<ActionId> {
+            match node.content {
+                Content::SelectableText { field } => {
+                    assert_eq!(test_body_value(node, true), value);
+                    Some(field.action)
+                }
+                Content::Frame { children } => children.iter().find_map(|n| owner(n, value)),
+                _ => None,
+            }
+        }
+        let show = |r: &Reader, value: &str, prev| {
+            r.with_node(360, 640, None, HOME, ReaderPalette::Inherit, |root| {
+                assert_eq!(control(root, PREVIOUS, "Previous text"), Some(prev));
+                assert_eq!(control(root, NEXT, "Next text"), Some(true));
+                owner(root, value).expect("authored selectable body")
+            })
+        };
+
+        let files: &[(&[u8], &str, &str)] = &[
+            (XLSX, "Item", "Amount"),
+            (PPTX, "AllDoc slides", "Editable content, static reading preview"),
+            (include_bytes!("../../../app/src/main/assets/examples/office/office-guide.fodg"),
+                "AllDoc field guide", "Five pages. Two ways to read."),
+        ];
+        for &(bytes, first, middle) in files {
+            let mut r = Reader::from_picked(document::read_external(bytes, &mut || false).unwrap());
+            let initial = show(&r, first, false);
+            assert!(!r.activate(PREVIOUS));
+            assert_eq!(show(&r, first, false), initial);
+
+            assert!(r.activate(NEXT));
+            let mut visit = show(&r, middle, true);
+            for (away, back) in [(NEXT, PREVIOUS), (PREVIOUS, NEXT)] {
+                assert!(r.activate(away));
+                assert!(r.displayed.get().is_none());
+                assert!(r.activate(back)); // no declaration of the intervening body
+                let returned = show(&r, middle, true);
+                assert_ne!(returned, visit);
+                assert_eq!(show(&r, middle, true), returned);
+                visit = returned;
+            }
+        }
     }
 
     #[cfg(target_os = "android")]

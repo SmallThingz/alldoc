@@ -18,7 +18,7 @@ Offline document reader for Android. Open documents, keep your place, and share 
 
 Temporary shares can be retained as deduplicated copies in **Documents/AllDoc**, with an inline storage slider from Off through 4096 MB, plus Unlimited. A separate safety cap bounds the copy index. Source files remain separate from the reader's working cache. [Reading state and storage](docs/STATE.md).
 
-**Android 9+ · `app.smallthingz.alldoc` · arm64 and x86-64**
+**Android 9+ · `app.smallthingz.alldoc` · arm64-v8a**
 
 ## Formats
 
@@ -35,17 +35,17 @@ Rendering fidelity varies by format. Standalone images, plain text, source code,
 
 ## Build
 
-Requires a **Linux x86-64 host**, JDK 21, Python 3, Git, `patch`, Rust with `rustup`, Android SDK Platform 37 and **NDK 29.0.14206865**. Set `ANDROID_HOME` and `JAVA_HOME` first.
+Requires a **Linux x86-64 host**, JDK 21, Python 3, Git, `patch`, Rust with `rustup`, Android SDK Platform 37 and **NDK 30.0.16248370**. Set `ANDROID_HOME` and `JAVA_HOME` first.
 
 ```sh
-rustup target add aarch64-linux-android x86_64-linux-android
+rustup target add aarch64-linux-android
 git submodule update --init --recursive
 scripts/build
 ```
 
-Use `scripts/build --abis arm64-v8a` for a phone-only build or `--debug` for debug APKs. `scripts/build --check` checks prerequisites. Separate ABI APKs are written under `app/build/outputs/apk/release/`.
+Use `scripts/build --debug` for a debug APK. `scripts/build --check` checks prerequisites and existing native libraries. The release APK is written under `app/build/outputs/apk/release/`.
 
-Release builds enable R8, resource shrinking, and compressed DEX/native libraries. They currently use the local Android debug key; configure a private release key before store distribution. [Native build details](native/render/README.md).
+Release builds enable R8, resource shrinking, and compressed DEX/native libraries. They are unsigned unless the release signing configuration is supplied; the debug key is not used for release. [Native build details](native/render/README.md).
 
 ```sh
 scripts/check-core
@@ -54,6 +54,10 @@ scripts/check-core
 ```
 
 Build native libraries before running Gradle packaging. `scripts/check-core` exercises the host JNI reader; device tests cover rendering, gestures, persistence, cancellation and cross-app descriptor ownership. Tests use synthetic fixtures.
+
+### Native migration library (arm64-v8a)
+
+The separate `app.smallthingz.alldoc.migration` variant uses the Rust reader in `native/alldoc-app`. Initialize `third_party/native-ui-rust` with `git submodule update --init -- third_party/native-ui-rust`, then run `./scripts/prepare-native-app ../alldoc-native-build` with a new output directory. Keep the supplying checkout in place and run the printed Cargo command to build the native library. APK packaging is separate.
 
 ## Integration
 

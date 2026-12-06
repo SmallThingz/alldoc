@@ -1,0 +1,328 @@
+diff --git a/crates/native-ui/Cargo.toml b/crates/native-ui/Cargo.toml
+index 3f642298979296c3c04cc2ba815d2253018307df..699b1cec77a8f1c44be94c9d34ae0985a21a3fda 100644
+--- a/crates/native-ui/Cargo.toml
++++ b/crates/native-ui/Cargo.toml
+@@ -28,6 +28,8 @@
+ ]
+ # Retain an existing Android Bitmap in the Android Views semantic tree.
+ android-bitmap-page = []
++# QA-only first NativeActivity root geometry; no text or document data.
++android-first-layout-qa = []
+ # Borrow an authored vector path for a named, icon-only button.
+ icon-action = ["dep:skia-rs-path"]
+ checkbox-chip-raster = ["styled-raster"]
+diff --git a/crates/native-ui/src/android/action_mount/first_layout.rs b/crates/native-ui/src/android/action_mount/first_layout.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8e4cbf9f79b4d8acff789190679882a014ed85ea
+--- /dev/null
++++ b/crates/native-ui/src/android/action_mount/first_layout.rs
+@@ -0,0 +1,161 @@
++// SPDX-License-Identifier: Apache-2.0
++//! The first positive content size may be delivered synchronously from
++//! View.layout *after* FrameLayout has laid out its children, but before that
++//! View clears FORCE_LAYOUT. An addView here can succeed without laying out the
++//! appended root. Check once after the traversal; never replay input or present.
++use super::{MountedAndroidActions, Owner};
++use crate::android::{MountError, bindings::BuildVersion, native_activity, service_wake};
++use jni::{Env, jni_sig, jni_str, objects::{JObject, Reference}};
++use std::rc::Rc;
++
++#[derive(Debug)]
++struct Geometry {
++    content: [i32; 2],
++    fixed: [i32; 2],
++    measured: [i32; 2],
++    size: [i32; 2],
++    laid_out: bool,
++    content_requested: bool,
++}
++
++impl Geometry {
++    fn needs_layout(&self) -> bool {
++        self.content.iter().chain(&self.fixed).all(|&n| n > 0)
++            && !self.content_requested
++            && (!self.laid_out || self.measured != self.fixed || self.size != self.fixed)
++    }
++}
++
++impl MountedAndroidActions {
++    pub(in crate::android) fn check_first_layout(&self, env: &mut Env<'_>) -> Result<(), MountError> {
++        // isLaidOut/isAttachedToWindow require 19. Earlier hosts keep their original path.
++        if BuildVersion::sdk_int(env)? < 19 { return Ok(()); }
++        // Do not guess from the synchronous caller's isInLayout flag whether
++        // the newly appended child will actually be measured. Inspect the
++        // installed geometry in a later UI-looper callback on every first mount.
++        let vm = env.get_java_vm()?;
++        let weak = Rc::downgrade(&self.owner);
++        let id = self.id;
++        // A one-shot on the existing UI looper, not the app's service channel.
++        // No Java helper, worker, timer or retained Activity reference is needed.
++        let pair = service_wake::register(move || {
++            #[cfg(feature = "android-first-layout-qa")]
++            trace(format_args!("mount={id} probe-ran=1"));
++            let Some(owner) = weak.upgrade() else { return };
++            drop(owner.first_layout.take()); // disarm before ANY framework call
++            if !owner.live.get() || !owner.ready.get() { return; }
++            if let Err(e) = vm.with_local_frame(16, |env| inspect(env, &owner, id)) {
++                native_activity::report_error(&e);
++                native_activity::clear_failure(&vm);
++            }
++        });
++        let (registration, signal) = match pair {
++            Ok(pair) => pair,
++            Err(e) => { native_activity::report_error(&e); return Ok(()); }
++        };
++        self.owner.first_layout.set(Some(registration));
++        if let Err(e) = signal.wake() {
++            drop(self.owner.first_layout.take());
++            native_activity::report_error(&e);
++        } else {
++            #[cfg(feature = "android-first-layout-qa")]
++            {
++                // Queue first. Optional observation cannot veto the geometry check.
++                let host = self.owner.parent.as_obj();
++                let active = env.call_method(host, jni_str!("isInLayout"), jni_sig!("()Z"), &[])?.z()?;
++                trace(format_args!("mount={id} probe-queued=1 attach-in-layout={active}"));
++            }
++        }
++        Ok(())
++    }
++}
++
++fn inspect(env: &mut Env<'_>, owner: &Owner, _id: u32) -> Result<(), MountError> {
++    let root = owner.root.as_obj();
++    let host = owner.parent.as_obj();
++    let owned = |env: &mut Env<'_>| -> Result<bool, MountError> {
++        let p = owner.root.get_parent(env)?;
++        Ok(env.is_same_object(&p, host)? && owner.ready.get() && owner.live.get())
++    };
++    if !owned(env)? { return Ok(()); }
++    let attached = owner.root.is_attached_to_window(env)?;
++    let shown = owner.root.is_shown(env)?;
++    if !attached || !shown {
++        #[cfg(feature = "android-first-layout-qa")]
++        trace(format_args!("mount={_id} skipped attached={attached} shown={shown}"));
++        return Ok(());
++    }
++    let in_layout = env.call_method(host, jni_str!("isInLayout"), jni_sig!("()Z"), &[])?.z()?;
++    if in_layout {
++        #[cfg(feature = "android-first-layout-qa")]
++        trace(format_args!("mount={_id} skipped probe-in-layout=true"));
++        return Ok(()); // nested looper: never change geometry in traversal
++    }
++    let params = env.call_method(root, jni_str!("getLayoutParams"),
++        jni_sig!("()Landroid/view/ViewGroup$LayoutParams;"), &[])?.l()?;
++    if params.is_null() || !env.is_instance_of(&params, jni_str!("android/widget/FrameLayout$LayoutParams"))? {
++        return Ok(());
++    }
++    let size = |env: &mut Env<'_>, v: &JObject<'_>| -> jni::errors::Result<[i32; 2]> {
++        Ok([env.call_method(v, jni_str!("getWidth"), jni_sig!("()I"), &[])?.i()?,
++            env.call_method(v, jni_str!("getHeight"), jni_sig!("()I"), &[])?.i()?])
++    };
++    let g = Geometry {
++        content: size(env, host)?,
++        fixed: [env.get_field(&params, jni_str!("width"), jni_sig!("I"))?.i()?,
++                env.get_field(&params, jni_str!("height"), jni_sig!("I"))?.i()?],
++        measured: [env.call_method(root, jni_str!("getMeasuredWidth"), jni_sig!("()I"), &[])?.i()?,
++                   env.call_method(root, jni_str!("getMeasuredHeight"), jni_sig!("()I"), &[])?.i()?],
++        size: size(env, root)?,
++        laid_out: env.call_method(root, jni_str!("isLaidOut"), jni_sig!("()Z"), &[])?.z()?,
++        content_requested: env.call_method(host, jni_str!("isLayoutRequested"), jni_sig!("()Z"), &[])?.z()?,
++    };
++    #[cfg(feature = "android-first-layout-qa")]
++    {
++        let count = env.call_method(host, jni_str!("getChildCount"), jni_sig!("()I"), &[])?.i()?;
++        let index = env.call_method(host, jni_str!("indexOfChild"), jni_sig!("(Landroid/view/View;)I"),
++            &[jni::JValue::Object(root)])?.i()?;
++        let root_requested = env.call_method(root, jni_str!("isLayoutRequested"), jni_sig!("()Z"), &[])?.z()?;
++        let inner = if env.is_instance_of(root, jni_str!("android/view/ViewGroup"))? {
++            Some(env.call_method(root, jni_str!("getChildCount"), jni_sig!("()I"), &[])?.i()?)
++        } else { None };
++        let l = env.call_method(root, jni_str!("getLeft"), jni_sig!("()I"), &[])?.i()?;
++        let t = env.call_method(root, jni_str!("getTop"), jni_sig!("()I"), &[])?.i()?;
++        let r = env.call_method(root, jni_str!("getRight"), jni_sig!("()I"), &[])?.i()?;
++        let b = env.call_method(root, jni_str!("getBottom"), jni_sig!("()I"), &[])?.i()?;
++        trace(format_args!("mount={_id} post-attach probe-in-layout=false children={count} root-index={index} root-children={inner:?} root-ltrb=[{l},{t},{r},{b}] root-requested={root_requested} {g:?}"));
++    }
++    // Request on the parent, not the new root whose FORCE_LAYOUT may still be
++    // set. This schedules ordinary Android measurement using *current* params.
++    if g.needs_layout() && owned(env)? {
++        env.call_method(host, jni_str!("requestLayout"), jni_sig!("()V"), &[])?;
++        #[cfg(feature = "android-first-layout-qa")]
++        trace(format_args!("mount={_id} requested-content-layout=1"));
++    }
++    Ok(())
++}
++
++#[cfg(feature = "android-first-layout-qa")]
++fn trace(args: std::fmt::Arguments<'_>) {
++    if let Ok(msg) = std::ffi::CString::new(args.to_string()) {
++        // SAFETY: both NUL-terminated strings remain live through this call.
++        unsafe { ndk_sys::__android_log_write(ndk_sys::android_LogPriority::ANDROID_LOG_INFO.0 as i32,
++            c"native-ui-layout".as_ptr(), msg.as_ptr()); }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn a_physically_laid_out_host_can_have_an_unmeasured_new_root() {
++        let mut g = Geometry { content: [2400, 1080], fixed: [2300, 880],
++            measured: [0, 0], size: [0, 0], laid_out: false, content_requested: false };
++        assert!(g.needs_layout());
++        g.content_requested = true; assert!(!g.needs_layout());
++        g.content_requested = false; g.measured = g.fixed; assert!(g.needs_layout());
++        g.laid_out = true; g.size = g.fixed; assert!(!g.needs_layout());
++        g.content[0] = 0; g.size = [0, 0]; assert!(!g.needs_layout());
++        g.content = [2400, 1080]; g.fixed[1] = 0; assert!(!g.needs_layout());
++    }
++}
+diff --git a/crates/native-ui/src/android/action_mount.rs b/crates/native-ui/src/android/action_mount.rs
+index c536e36ba1c7f7391eed91481df526630ff8bd96..e78e6875b06fc1688d7a99ddb84c62db3cee6c3d 100644
+--- a/crates/native-ui/src/android/action_mount.rs
++++ b/crates/native-ui/src/android/action_mount.rs
+@@ -52,12 +52,16 @@
+     retained: Option<retained_actions::Tree>,
+     #[cfg(feature = "icon-action")]
+     retained: Option<RefCell<retained_actions::Tree>>,
++    first_layout: Cell<Option<super::service_wake::Registration>>,
+     accepts_checkboxes: bool,
+     accepts_app_events: bool,
+     callback: F,
+ }
+ 
+ type Owner = State<dyn Fn(Event)>;
++
++#[path = "action_mount/first_layout.rs"]
++mod first_layout;
+ 
+ #[path = "action_mount/checkbox_click.rs"]
+ mod checkbox_click;
+@@ -513,7 +517,7 @@
+         env.delete_local_ref(root);
+         let (parent, root) = references.expect("successful mount retained its native root");
+         let owner: Rc<Owner> = Rc::new(State {
+-            parent, root, live: Cell::new(true), ready: Cell::new(true),
++            parent, root, live: Cell::new(true), ready: Cell::new(true), first_layout: Cell::default(),
+             #[cfg(not(feature = "icon-action"))]
+             retained: builder.map(retained_actions::Builder::finish),
+             #[cfg(feature = "icon-action")]
+@@ -657,6 +661,7 @@
+ 
+     pub(super) fn revoke(&self) {
+         if self.owner.live.replace(false) {
++            drop(self.owner.first_layout.take());
+             let _ = MOUNTS.try_with(|mounts| {
+                 let mut mounts = mounts.borrow_mut();
+                 if let Ok(index) = mounts.binary_search_by_key(&self.id, |entry| entry.0) {
+diff --git a/crates/native-ui/src/android/app_window.rs b/crates/native-ui/src/android/app_window.rs
+index c2d0d8a84f9f4e4472e513ee30e60f611856ff9f..a184292ff4c19959708eaef486cb956dd999adf4 100644
+--- a/crates/native-ui/src/android/app_window.rs
++++ b/crates/native-ui/src/android/app_window.rs
+@@ -42,6 +42,7 @@
+     input: PhantomData<fn(I)>,
+     #[cfg(feature = "icon-action")]
+     focus_fallback: Option<Rc<super::icon_focus::Fallback>>,
++    pub(super) check_first_activity_layout: bool,
+     current: Option<MountedAndroidActions>,
+     retiring: Option<MountedAndroidActions>,
+     back: Option<Box<BackOwner>>,
+@@ -104,6 +105,7 @@
+             input: PhantomData,
+             #[cfg(feature = "icon-action")]
+             focus_fallback: None,
++            check_first_activity_layout: false,
+             current: None,
+             retiring: None,
+             back: None,
+@@ -404,6 +406,14 @@
+                 next.set_ready(true);
+             }
+             self.retiring = self.current.replace(next);
++            if std::mem::take(&mut self.check_first_activity_layout)
++                && let Err(error) = self.current.as_ref().expect("first root installed").check_first_layout(env)
++            {
++                // The actual mount succeeded. A failed optional geometry check must
++                // not tear down a working window or leak its own framework exception.
++                super::native_activity::report_error(&error);
++                if env.exception_check() { env.exception_describe(); env.exception_clear(); }
++            }
+             remove(&mut self.retiring, env)
+         })
+     }
+diff --git a/crates/native-ui/src/android/launch.rs b/crates/native-ui/src/android/launch.rs
+index c38f166f8a2c09529299bc836111cd90548cb5fb..adffbb517c3bcd82ce14f583c7bcd87f92d04685 100644
+--- a/crates/native-ui/src/android/launch.rs
++++ b/crates/native-ui/src/android/launch.rs
+@@ -304,6 +304,7 @@
+                     _ => pump.send(event),
+                 })),
+             )?;
++            window.check_first_activity_layout = true;
+             let metrics = Rc::clone(&events);
+             window.install_metrics(env, loader, MetricsSink::Activity(Box::new(move |size| {
+                 metrics.dispatch(|pump| pump.send(AppEvent::Opened(size)));
+diff --git a/crates/native-ui/src/app/activity_entry.rs b/crates/native-ui/src/app/activity_entry.rs
+index 620c87e47f26d723fbac2c30497a0a47f0a85a1c..603ace90fe071cfa5b6fc8ecc1a1a9c44aa54c25 100644
+--- a/crates/native-ui/src/app/activity_entry.rs
++++ b/crates/native-ui/src/app/activity_entry.rs
+@@ -127,6 +127,58 @@
+ 
+     fn fail_close() {
+         panic!("close panicked");
++    }
++
++    // The NDK instance keeps the entry, not the temporary launch TLS slot.
++    // Exercise real registration, metrics FIFO, reduction and presentation.
++    #[test]
++    fn first_positive_layout_after_entry_returns_still_owns_the_window() {
++        use crate::app::activity_metrics::MetricsSink;
++        struct Host(Rc<Cell<u32>>);
++        impl AppHost for Host {
++            type Error = ();
++            fn present(&mut self, _: &Node<'_>) -> Result<(), ()> {
++                self.0.set(self.0.get() + 1);
++                Ok(())
++            }
++        }
++        let entry = ActivityEntry::new(fail_close);
++        let draws = Rc::new(Cell::new(0));
++        let seen = Rc::new(RefCell::new(Vec::new()));
++        let zero = WindowMetrics::new(0, 0);
++        let size = WindowMetrics::new(2400, 1080);
++        let (source, weak) = {
++            let pump = Rc::new(ActivityPump::<()>::new());
++            let weak = Rc::downgrade(&pump);
++            let closing = Rc::clone(&pump);
++            let guard = entry.begin(move || closing.close().unwrap()).unwrap();
++            let listener = weak.clone();
++            let source = MetricsSink::Activity(Box::new(move |size| {
++                if let Some(p) = listener.upgrade() { p.send(AppEvent::Opened(size)).unwrap(); }
++            }));
++            source.publish(&Cell::new(true), zero);
++            let trace = Rc::clone(&seen);
++            let mut app = App::new((), move |_: &mut (), e| {
++                trace.borrow_mut().push(e);
++                AppChanges::ALL
++            }, |_: &(), f: Frame<'_, Host>| {
++                let b = f.metrics().bounds();
++                f.present(&crate::ui! { frame(b, None, &[]) })
++            });
++            let mut host = Host(Rc::clone(&draws));
++            pump.install(move |e| deliver(&mut app, &mut host, e)).unwrap();
++            assert!(guard.commit());
++            (source, weak)
++        };
++        assert_eq!(draws.get(), 0);
++        assert_eq!(weak.strong_count(), 1);
++        source.publish(&Cell::new(true), size);
++        source.publish(&Cell::new(true), size);
++        assert_eq!(draws.get(), 1);
++        entry.destroy();
++        assert!(weak.upgrade().is_none());
++        source.publish(&Cell::new(true), size);
++        assert_eq!(*seen.borrow(), [AppEvent::Opened(zero), AppEvent::Resized(size), AppEvent::Closed]);
+     }
+ 
+     #[test]

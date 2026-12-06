@@ -722,7 +722,7 @@ pub fn presentation(package: &mut Package, omit_hidden: bool, cx: &mut Context) 
 // A compatibility envelope is separate from the projected table. An ignored
 // nested local-name si can reset the former, but never the latter (or its index).
 #[derive(Clone, Copy)]
-enum SstOp<'a> { None, Begin, Text(&'a str), Finish }
+enum SstOp<'a> { None, Begin, Text(&'a str), EndLeaf, Finish }
 
 #[derive(Default)]
 struct SstBudget { item: usize, total: usize, slots: usize }
@@ -742,7 +742,7 @@ impl SstBudget {
                 self.total += std::mem::take(&mut self.item);
                 self.slots += 1;
             }
-            SstOp::None => {}
+            SstOp::None | SstOp::EndLeaf => {}
         }
         Ok(())
     }
@@ -814,7 +814,7 @@ impl PickedSst {
                 }
             }
             Token::End(n) => {
-                if self.text != 0 && d < self.text { self.text = 0; }
+                if self.text != 0 && d < self.text { self.text = 0; return Ok(SstOp::EndLeaf); }
                 if d == 1 && n == "si" { return Ok(SstOp::Finish); }
             }
             Token::Text(t) if self.text != 0 => return Ok(SstOp::Text(t)),
@@ -825,6 +825,44 @@ impl PickedSst {
     }
 }
 
+// Picker subset of ST_Xstring, after XML unescaping: saved CR and a
+// writer-protected literal _xHHHH_. Never rescan output or decode other units.
+fn next_sst_escape(s: &[u8], mut pos: usize) -> Option<(usize, u8)> {
+    let unit = |b: &[u8]| b.len() >= 6 && b[0] == b'x' && b[5] == b'_'
+        && b[1..5].iter().all(u8::is_ascii_hexdigit);
+    while let Some(delta) = s[pos..].iter().position(|&b| b == b'_') {
+        let at = pos + delta;
+        let tail = &s[at + 1..];
+        if !unit(tail) { pos = at + 1; continue; }
+        let hex = &tail[1..5];
+        if hex.eq_ignore_ascii_case(b"000D") { return Some((at, b'\r')); }
+        if hex.eq_ignore_ascii_case(b"005F") && unit(&tail[6..]) { return Some((at, b'_')); }
+        pos = at + 7; // an unsupported complete unit owns its terminator
+    }
+    None
+}
+
+fn finish_sst_leaf(value: &mut String, edited: &mut Option<Vec<u8>>, start: &mut usize) {
+    let src = edited.as_deref().unwrap_or(value.as_bytes());
+    let Some((mut read, mut byte)) = next_sst_escape(src, *start) else { *start = src.len(); return };
+    // Reuse the same allocation only if editing; ordinary UTF-8 stays a String.
+    let buf = edited.get_or_insert_with(|| std::mem::take(value).into_bytes());
+    let mut write = read;
+    loop {
+        buf[write] = byte;
+        write += 1;
+        read += 7; // protection lookahead is not consumed (literal spellings can overlap)
+        let next = next_sst_escape(buf, read);
+        let end = next.map_or(buf.len(), |(i, _)| i);
+        buf.copy_within(read..end, write);
+        write += end - read;
+        let Some(found) = next else { break };
+        (read, byte) = found;
+    }
+    buf.truncate(write);
+    *start = write;
+}
+
 fn shared_strings(package: &mut Package, member: &str, ns: Option<&str>, cx: &mut Context) -> Result<Vec<String>> {
     let bytes = package.read(member, cx)?;
     let text = xml::source(&bytes)?;
@@ -832,6 +870,7 @@ fn shared_strings(package: &mut Package, member: &str, ns: Option<&str>, cx: &mu
     let mut strings = vec![];
     let (mut value, mut capture, mut phonetic, mut root) = (String::new(), false, false, false);
     let mut picked = PickedSst::default();
+    let (mut edited, mut leaf_start): (Option<Vec<u8>>, usize) = (None, 0);
     let (mut raw, mut output) = (SstBudget::default(), SstBudget::default());
     loop {
         let event = xml.next(cx)?;
@@ -866,9 +905,15 @@ fn shared_strings(package: &mut Package, member: &str, ns: Option<&str>, cx: &mu
         } else { legacy };
         output.account(op)?;
         match op {
-            SstOp::Begin => value.clear(),
-            SstOp::Text(t) => value.push_str(t),
-            SstOp::Finish => strings.push(std::mem::take(&mut value)),
+            SstOp::Begin => { value.clear(); leaf_start = 0; }
+            SstOp::Text(t) => match &mut edited {
+                Some(buf) => buf.extend_from_slice(t.as_bytes()), None => value.push_str(t),
+            },
+            SstOp::EndLeaf => finish_sst_leaf(&mut value, &mut edited, &mut leaf_start),
+            SstOp::Finish => strings.push(match edited.take() {
+                Some(buf) => String::from_utf8(buf).map_err(|_| bad("Invalid shared string UTF-8"))?,
+                None => std::mem::take(&mut value),
+            }),
             SstOp::None => {}
         }
     }
@@ -1990,6 +2035,58 @@ pub(super) mod tests {
         assert_eq!(shared_strings(&mut package, "tables/guide.xml", Some(ns), &mut Context::new(&mut || {
             checks += 1; checks == 2 // stored-part charge first, then XML ticks inside the opaque subtree
         })).unwrap_err().code, "CANCELLED");
+    }
+
+    #[test]
+    fn picker_decodes_writer_escapes_only_within_qualified_shared_text_leaves() {
+        // GridCraft si_body/t_el protects an authored literal "_x0041_" and writes
+        // an authored CR as "_x000D_". These package inputs are derived, not guide bytes.
+        let cells = r#"<row r="2"><c r="B2" t="s"><v>0</v></c><c r="D2" t="s"><v>1</v></c>
+            <c r="E2" t="s"><v>2</v></c><c r="F2" t="s"><v>3</v></c>
+            <c r="G2" t="inlineStr"><is><t>inline_x000D_</t></is></c></row>"#;
+        for strict in [false, true] {
+            let ns = SPREADSHEETML[strict as usize];
+            let table = format!(r#"<sst xmlns="{ns}" xmlns:i="urn:ignored" xmlns:m="{MC}" m:Ignorable="i">
+                <si><t xml:space="preserve"> &#95;x005<![CDATA[F_x00]]>41_ &amp; a_x0&#48;0<![CDATA[D_]]>b </t></si>
+                <si><r><t>literal:_x005f_x000D_;split:_x00</t></r><i:t>ghost_x000D_</i:t>
+                    <r><t>0D_;split-protection:_x005F_</t></r><r><t>x0041_;cr:_x000d_</t></r>
+                    <rPh sb="0" eb="1"><t>annotation_x000D_</t></rPh></si>
+                <si/><si><t>Saved</t></si></sst>"#);
+            let book = ordinal_book(strict, &table, cells);
+            let doc = crate::preview_for_picker(&book, &mut || false).unwrap();
+            assert!(!doc.truncated);
+            assert_eq!(doc.sections[0].title, "Reading plan");
+            assert!(doc.sections[0].blocks.iter().map(|b| (b.row, b.column, b.text.as_str())).eq([
+                (1, 1, " _x0041_ & a\rb "), (1, 3, "literal:_x000D_;split:_x000D_;split-protection:_x005F_x0041_;cr:\r"),
+                (1, 5, "Saved"), (1, 6, "inline_x000D_"),
+            ]));
+            for old in [crate::preview(&book, "", &mut || false), crate::preview_omitting_hidden_ooxml(&book, &mut || false)] {
+                assert_eq!(old.unwrap().sections[0].blocks[0].text, " _x005F_x0041_ & a_x000D_b ");
+            }
+        }
+    }
+
+    #[test]
+    fn picker_preserves_other_xstring_units_and_charges_predecode_shared_bytes() {
+        let cells = "<row><c t='s'><v>0</v></c></row>";
+        let ns = SPREADSHEETML[0];
+        let book = |items: &str| ordinal_book(false,
+            &format!("<sst xmlns='{ns}' xmlns:x='urn:x' xmlns:m='{MC}' m:Ignorable='x'>{items}</sst>"), cells);
+        let unchanged = "😀:_xD83D__xDE00_;_xD800_;_xDFFF_;_x0000_;_xFFFF_;_x0041_x000D_;_X000D_;_x000G_;_x005F_";
+        // The overlapping literal spellings share '_'. Consuming the lookahead
+        // would swallow the next protection; rescanning would turn literal CR text into CR.
+        let zip = book(&format!("<si><t>{unchanged}|_x005F_x0041_x005F_x000D_|_x005F__x000D_|_x000D__x000D_</t></si>"));
+        let doc = crate::preview_for_picker(&zip, &mut || false).unwrap();
+        assert_eq!(doc.sections[0].blocks[0].text, format!("{unchanged}|_x0041_x000D_|_x005F_\r|\r\r"));
+        let half = "_x000D_".repeat(TEXT / 14 + 1);
+        for items in [
+            // Ignored nested si resets the old local-name ledger, not the selected one.
+            format!("<si><r><t>{half}</t></r><x:opaque><si/></x:opaque><r><t>{half}</t></r></si>"),
+            format!("<x:opaque><si><t>{half}{half}</t></si></x:opaque><si><t>Saved</t></si>"),
+        ] {
+            let err = crate::preview_for_picker(&book(&items), &mut || false).unwrap_err();
+            assert_eq!((err.code, err.message), ("LIMIT", "Shared string exceeds text limit"));
+        }
     }
 
     fn typed_cache_book(rows: &str, strict: bool) -> Vec<u8> {

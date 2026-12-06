@@ -71,28 +71,58 @@ const CHARTSHEET_REL: [&str; 2] = [
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet",
     "http://purl.oclc.org/ooxml/officeDocument/relationships/chartsheet",
 ];
+const SST_REL: [&str; 2] = [
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/sharedStrings",
+];
+
+#[derive(Default)]
+struct WorkbookParts {
+    charts: BTreeMap<String, String>,
+    pick_sst: bool,
+    sst: Option<(String, &'static str)>, // resolved member and its SpreadsheetML family
+}
+
 const OPC_RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+// Small internal URI subset for the implicit shared-string relationship only.
+fn sst_target(base: &str, a: &[(String, String)], id: &str) -> Result<String> {
+    if !xml::xml_ncname(id) { return Err(bad("Invalid shared strings relationship ID")); }
+    if !a.iter().all(|(k, _)| matches!(k.as_str(), "Id" | "Type" | "Target" | "TargetMode")
+        || sheet_namespace_declaration(k))
+        || !matches!(unqualified_attr(a, "TargetMode"), None | Some("Internal")) {
+        return Err(unsupported("Unsupported shared strings relationship"));
+    }
+    let target = unqualified_attr(a, "Target").ok_or_else(|| bad("Missing relationship target"))?;
+    // path() normally decodes escapes and collapses empty/final dot segments.
+    // Do not reinterpret a different member, an authority or a directory as the table.
+    if target.is_empty() || target.contains("//") || matches!(target.rsplit('/').next(), Some("" | "." | ".."))
+        || !target.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._~/".contains(&c)) {
+        return Err(unsupported("Unsupported shared strings target"));
+    }
+    path(base, target)
+}
 
 fn rels_with_type(
     package: &mut Package,
     base: &str,
     expected: Option<[&str; 2]>,
-    chartsheets: Option<&mut BTreeMap<String, String>>,
+    parts: Option<&mut WorkbookParts>,
     cx: &mut Context,
 ) -> Result<BTreeMap<String, String>> {
     let (directory, file) = base
         .rsplit_once('/')
         .ok_or_else(|| bad("Invalid package base"))?;
     let bytes = package.read(&format!("{directory}/_rels/{file}.rels"), cx)?;
-    relationship_xml(&bytes, base, expected, chartsheets, cx)
+    relationship_xml(&bytes, base, expected, parts, cx)
 }
 
 fn relationship_xml(
     bytes: &[u8],
     base: &str,
     expected: Option<[&str; 2]>,
-    mut chartsheets: Option<&mut BTreeMap<String, String>>,
+    mut parts: Option<&mut WorkbookParts>,
     cx: &mut Context,
 ) -> Result<BTreeMap<String, String>> {
     let text = xml::source(bytes)?;
@@ -102,6 +132,7 @@ fn relationship_xml(
     let mut seen = BTreeSet::new();
     let mut count = 0;
     let mut root = false;
+    let mut sst_root = false;
     loop {
         match xml.next(cx)? {
             Token::Start(n, a) => {
@@ -109,6 +140,9 @@ fn relationship_xml(
                     if n != "Relationships" || (picker && !xml.element_in(OPC_RELATIONSHIPS)) {
                         return Err(bad("Invalid relationship XML root"));
                     }
+                    sst_root = parts.as_ref().is_some_and(|p| p.pick_sst)
+                        && sheet_element(&xml, OPC_RELATIONSHIPS, "Relationships")
+                        && !a.iter().any(|(k, _)| k == "xml:base");
                     root = true;
                 }
                 if n == "Relationship" {
@@ -130,7 +164,17 @@ fn relationship_xml(
                             return Err(bad("Duplicate relationship ID"));
                         }
                         let Some(ty) = get("Type") else { continue };
-                        chart = chartsheets.is_some() && CHARTSHEET_REL.contains(&ty);
+                        if let Some(parts) = parts.as_deref_mut().filter(|p| p.pick_sst) {
+                            if let Some(i) = SST_REL.iter().position(|&v| v == ty) {
+                                if parts.sst.is_some() { return Err(bad("Ambiguous shared strings relationship")); }
+                                if !sst_root || !sheet_element(&xml, OPC_RELATIONSHIPS, "Relationship") {
+                                    return Err(unsupported("Unsupported shared strings relationship scope"));
+                                }
+                                parts.sst = Some((sst_target(base, &a, id)?, SPREADSHEETML[i]));
+                                continue;
+                            }
+                        }
+                        chart = parts.is_some() && CHARTSHEET_REL.contains(&ty);
                         if !chart && !types.contains(&ty) {
                             continue;
                         }
@@ -141,7 +185,7 @@ fn relationship_xml(
                     } else {
                         path(base, target)?
                     };
-                    let entries = chartsheets.as_deref_mut().filter(|_| chart).unwrap_or(&mut result);
+                    let entries = parts.as_deref_mut().filter(|_| chart).map(|p| &mut p.charts).unwrap_or(&mut result);
                     if entries.insert(id.into(), value).is_some() {
                         return Err(bad("Duplicate relationship ID"));
                     }
@@ -675,13 +719,10 @@ pub fn presentation(package: &mut Package, omit_hidden: bool, cx: &mut Context) 
     Ok(doc)
 }
 
-fn shared_strings(package: &mut Package, cx: &mut Context) -> Result<Vec<String>> {
-    if !package.has("xl/sharedStrings.xml") {
-        return Ok(vec![]);
-    }
-    let bytes = package.read("xl/sharedStrings.xml", cx)?;
+fn shared_strings(package: &mut Package, member: &str, ns: Option<&str>, cx: &mut Context) -> Result<Vec<String>> {
+    let bytes = package.read(member, cx)?;
     let text = xml::source(&bytes)?;
-    let mut xml = Xml::new(&text);
+    let mut xml = if ns.is_some() { Xml::namespaced(&text) } else { Xml::new(&text) };
     let mut strings = vec![];
     let (mut value, mut capture, mut phonetic, mut root) = (String::new(), false, false, false);
     let mut total = 0;
@@ -689,7 +730,7 @@ fn shared_strings(package: &mut Package, cx: &mut Context) -> Result<Vec<String>
         match xml.next(cx)? {
             Token::Start(n, _) => {
                 if !root {
-                    if n != "sst" {
+                    if n != "sst" || ns.is_some_and(|v| !sheet_element(&xml, v, "sst")) {
                         return Err(bad("Invalid shared strings root"));
                     }
                     root = true;
@@ -1027,6 +1068,7 @@ fn worksheet_refs(
     relations: &BTreeMap<String, String>,
     chartsheets: &BTreeMap<String, String>,
     omit_hidden: bool,
+    sst_ns: Option<&str>,
     cx: &mut Context,
 ) -> Result<(Vec<(u16, String, String)>, bool)> {
     let text = xml::source(bytes)?;
@@ -1049,6 +1091,9 @@ fn worksheet_refs(
                     }
                     if omit_hidden {
                         namespace = Some(picker_namespace(&xml, SPREADSHEETML)?);
+                        if sst_ns.is_some_and(|ns| !sheet_element(&xml, ns, "workbook")) {
+                            return Err(bad("Mismatched workbook and shared strings namespaces"));
+                        }
                     }
                     root = true;
                 }
@@ -1112,12 +1157,19 @@ fn worksheet_refs(
 pub(super) fn workbook(package: &mut Package, visibility: VisibilityScope, cx: &mut Context) -> Result<Document> {
     let omit_hidden = visibility != VisibilityScope::Standard;
     let picker = visibility == VisibilityScope::Picker;
-    let mut chartsheets = BTreeMap::new();
+    let mut parts = WorkbookParts { pick_sst: picker, ..Default::default() };
     let relations = rels_with_type(package, "xl/workbook.xml", omit_hidden.then_some(WORKSHEET_REL),
-        omit_hidden.then_some(&mut chartsheets), cx)?;
-    let shared = shared_strings(package, cx)?;
+        omit_hidden.then_some(&mut parts), cx)?;
+    // Eager as before; the picker reads only the workbook's declared table.
+    // A missing relationship is normal for inline-only sheets; never try an orphan.
+    let shared = if let Some((target, ns)) = &parts.sst {
+        shared_strings(package, target, Some(*ns), cx)?
+    } else if !picker && package.has("xl/sharedStrings.xml") {
+        shared_strings(package, "xl/sharedStrings.xml", None, cx)?
+    } else { Vec::new() };
     let bytes = package.read("xl/workbook.xml", cx)?;
-    let (sheets, omitted_visible_chart) = worksheet_refs(&bytes, &relations, &chartsheets, omit_hidden, cx)?;
+    let (sheets, omitted_visible_chart) = worksheet_refs(&bytes, &relations, &parts.charts, omit_hidden,
+        parts.sst.as_ref().map(|(_, ns)| *ns), cx)?;
     let mut doc = Document::new("XLSX");
     doc.warn("Text and JSON exports show stored cell values without spreadsheet number formats or charts; formulas are not recalculated.");
     if omitted_visible_chart {
@@ -1246,14 +1298,14 @@ pub(super) mod tests {
             .collect();
         for (omit, expected) in [(false, &[(1, "First"), (2, "Hidden"), (3, "Very hidden"), (4, "Last")][..]),
                                  (true, &[(1, "First"), (4, "Last")][..])] {
-            let (refs, partial) = worksheet_refs(workbook, &relations, &BTreeMap::new(), omit, &mut Context::new(&mut || false)).unwrap();
+            let (refs, partial) = worksheet_refs(workbook, &relations, &BTreeMap::new(), omit, None, &mut Context::new(&mut || false)).unwrap();
             assert!(!partial);
             assert!(refs.iter().map(|(n, title, _)| (*n, title.as_str())).eq(expected.iter().copied()));
         }
         let all_hidden = br#"<workbook xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main"
             xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships">
             <sheets><sheet state="veryHidden" name="Hidden" r:id="hidden"/></sheets></workbook>"#;
-        assert!(worksheet_refs(all_hidden, &relations, &BTreeMap::new(), true, &mut Context::new(&mut || false))
+        assert!(worksheet_refs(all_hidden, &relations, &BTreeMap::new(), true, None, &mut Context::new(&mut || false))
             .unwrap().0.is_empty());
     }
 
@@ -1265,11 +1317,11 @@ pub(super) mod tests {
             </sheets></workbook>"#;
         let path = "xl/worksheets/sheet1.xml";
         let relations = [("a".into(), path.into()), ("b".into(), path.into())].into();
-        assert_eq!(worksheet_refs(xml, &relations, &BTreeMap::new(), true, &mut Context::new(&mut || false))
+        assert_eq!(worksheet_refs(xml, &relations, &BTreeMap::new(), true, None, &mut Context::new(&mut || false))
             .unwrap_err().message, "Conflicting worksheet visibility");
         let worksheets = [("a".into(), path.into())].into();
         let chartsheets = [("b".into(), "XL/WORKSHEETS/SHEET1.XML".into())].into();
-        assert_eq!(worksheet_refs(xml, &worksheets, &chartsheets, true, &mut Context::new(&mut || false))
+        assert_eq!(worksheet_refs(xml, &worksheets, &chartsheets, true, None, &mut Context::new(&mut || false))
             .unwrap_err().message, "Conflicting worksheet visibility");
     }
 
@@ -1310,7 +1362,7 @@ pub(super) mod tests {
             xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
             <sheets><sheet name="Unknown" r:id="a" state="unknown"/></sheets></workbook>"#;
         let relations = [("a".into(), "xl/worksheets/sheet1.xml".into())].into();
-        assert_eq!(worksheet_refs(bad_sheet, &relations, &BTreeMap::new(), true, &mut Context::new(&mut || false))
+        assert_eq!(worksheet_refs(bad_sheet, &relations, &BTreeMap::new(), true, None, &mut Context::new(&mut || false))
             .unwrap_err().message, "Invalid worksheet visibility");
         let mut doc = Document::new("PPTX");
         let bad_slide = br#"<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main" show="unknown"/>"#;
@@ -1651,6 +1703,103 @@ pub(super) mod tests {
             "CANCELLED"
         );
     }
+    fn sst_target_book(strict: bool, edge: &str, table: &str, decoy: Option<&str>, cells: &str) -> Vec<u8> {
+        let ns = SPREADSHEETML[strict as usize];
+        let rel = SST_REL[strict as usize].strip_suffix("/sharedStrings").unwrap();
+        let book = format!(r#"<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets>
+            <sheet name="Reading plan" sheetId="1" r:id="sheet"/></sheets></workbook>"#);
+        let sheet = format!(r#"<worksheet xmlns="{ns}"><sheetData>{cells}</sheetData></worksheet>"#);
+        let root = format!(r#"<Relationships xmlns="{OPC_RELATIONSHIPS}">
+            <Relationship Id="book" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#);
+        let edges = format!(r#"<p:Relationships xmlns:p="{OPC_RELATIONSHIPS}" xmlns:x="urn:other">
+            <p:Relationship Id="sheet" Type="{rel}/worksheet" Target="worksheets/1.xml"/>{edge}</p:Relationships>"#);
+        let mut parts = vec![
+            ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                <Override PartName="/xl/worksheets/1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                <Override PartName="/tables/guide.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+                </Types>"#),
+            ("_rels/.rels", root.as_str()), ("xl/workbook.xml", &book),
+            ("xl/_rels/workbook.xml.rels", &edges), ("xl/worksheets/1.xml", &sheet),
+            ("tables/guide.xml", table),
+        ];
+        if let Some(decoy) = decoy { parts.push(("xl/sharedStrings.xml", decoy)); }
+        stored_test_package(&parts)
+    }
+
+    #[test]
+    fn picker_reads_the_declared_shared_string_table_not_a_canonical_decoy() {
+        // The shipped Calc book is canonical. Relocate its actual string table in memory;
+        // Strict is a derived case, not a claim about the original producer.
+        let guide = include_bytes!("../../../app/src/main/assets/examples/office/office-guide.xlsx");
+        let mut cancel = || false;
+        let mut cx = Context::new(&mut cancel);
+        let original = String::from_utf8(Package::open(guide, &mut cx).unwrap()
+            .read("xl/sharedStrings.xml", &mut cx).unwrap()).unwrap();
+        let parsed = crate::preview_for_picker(guide, &mut || false).unwrap();
+        assert_eq!(parsed.sections[0].blocks.len(), 12);
+        for strict in [false, true] {
+            let ns = SPREADSHEETML[strict as usize];
+            let ty = if strict { "http://purl.oclc.org/ooxml/officeDocument/relationships/sharedStrings" }
+                else { "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" };
+            let table = original.replace(SPREADSHEETML[0], ns);
+            let decoy = table.replace("AllDoc reading plan", "Wrong first").replace("Saved", "Wrong last");
+            let cells = r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="4"><c r="C4" t="s"><v>11</v></c></row>"#;
+            for (target, mode, orphan) in [("../tables/guide.xml", "", Some(decoy.as_str())),
+                ("/tables/guide.xml", r#" TargetMode="Internal""#, None)] {
+                let edge = format!(r#"<p:Relationship Id="strings" Type="{ty}" Target="{target}"{mode}/>"#);
+                let zip = sst_target_book(strict, &edge, &table, orphan, cells);
+                let doc = crate::preview_for_picker(&zip, &mut || false).unwrap();
+                assert!(!doc.truncated);
+                assert_eq!(doc.sections[0].title, "Reading plan");
+                assert_eq!(doc.sections[0].source_ordinal(), Some(1));
+                assert!(doc.sections[0].blocks.iter().map(|b| (b.row, b.column, b.text.as_str()))
+                    .eq([(0, 0, "AllDoc reading plan"), (3, 2, "Saved")]));
+                if orphan.is_some() {
+                    for old in [crate::preview(&zip, "", &mut || false),
+                        crate::preview_omitting_hidden_ooxml(&zip, &mut || false)] {
+                        assert!(old.unwrap().sections[0].blocks.iter().map(|b| b.text.as_str())
+                            .eq(["Wrong first", "Wrong last"]));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn picker_never_substitutes_an_undeclared_or_ambiguous_shared_string_table() {
+        let ns = SPREADSHEETML[0];
+        let ty = SST_REL[0];
+        let table = format!(r#"<sst xmlns="{ns}"><si><t>Author</t></si></sst>"#);
+        let decoy = table.replace("Author", "Decoy");
+        let index = r#"<row><c t="s"><v>0</v></c></row>"#;
+        let inline = r#"<row><c t="inlineStr"><is><t>Inline</t></is></c></row>"#;
+        let edge = format!(r#"<p:Relationship Id="a" Type="{ty}" Target="../tables/guide.xml"/>"#);
+        let read = |e: &str, t: &str, cells: &str| crate::preview_for_picker(
+            &sst_target_book(false, e, t, Some(&decoy), cells), &mut || false);
+        assert_eq!(read("", &table, inline).unwrap().sections[0].blocks[0].text, "Inline");
+        for e in [String::new(), edge.replace("p:Relationship", "x:Relationship"),
+            format!("<x:wrap>{edge}</x:wrap>"), edge.replace(" Type=", " x:Type=")] {
+            assert_eq!(read(&e, &table, index).unwrap_err().message, "Missing shared string");
+        }
+        for e in [format!("{edge}{}", edge.replace("Id=\"a\"", "Id=\"b\"")),
+                  format!("{edge}{}", edge.replace("Id=\"a\"", "Id=\"b\"").replace("../tables/guide.xml", "sharedStrings.xml"))] {
+            assert_eq!(read(&e, &table, index).unwrap_err().message, "Ambiguous shared strings relationship");
+        }
+        for changed in ["//tables/guide.xml", "../tables/%67uide.xml", "sharedStrings.xml/.", "sharedStrings.xml/x/.."] {
+            assert_eq!(read(&edge.replace("../tables/guide.xml", changed), &table, index).unwrap_err().code, "UNSUPPORTED");
+        }
+        let external = edge.replace(" Target=", " TargetMode='External' Target=");
+        assert_eq!(read(&external, &table, inline).unwrap_err().code, "UNSUPPORTED"); // eager for a declared table
+        assert_eq!(read(&edge.replace("guide.xml", "missing.xml"), &table, index).unwrap_err().message, "Missing document package part");
+        assert_eq!(read(&edge, &table.replace(ns, "urn:other"), index).unwrap_err().message, "Invalid shared strings root");
+        assert_eq!(read(&edge, &table.replace("Author", &"A".repeat(TEXT + 1)), index).unwrap_err().code, "LIMIT");
+        assert_eq!(read(&edge.replace(ty, SST_REL[1]), &table.replace(ns, SPREADSHEETML[1]), index)
+            .unwrap_err().message, "Mismatched workbook and shared strings namespaces");
+    }
+
     fn typed_cache_book(rows: &str, strict: bool) -> Vec<u8> {
         let ns = SPREADSHEETML[strict as usize];
         let rel = if strict { "http://purl.oclc.org/ooxml/officeDocument/relationships" }

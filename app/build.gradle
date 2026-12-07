@@ -180,8 +180,26 @@ def verifyNativeReaders = tasks.register('verifyNativeReaders') {
   }
  }
 }
+// Reuse the producer's exact source/projection identity without restoring its
+// disposable vendor checkout. A receipt does not authorize runtime or release.
+def pdfCheckCommand = ['python3', '-B', rootProject.file('native/check_pdf_receipt.py').absolutePath,
+ '--root', rootProject.projectDir.absolutePath,
+ '--worker', file('src/main/jniLibs/arm64-v8a/liballpdf.so').absolutePath,
+ '--receipt', rootProject.file('build/native/pdf/receipts/arm64-v8a.json').absolutePath,
+ '--abi', 'arm64-v8a']
+def pdfDebugTiming = providers.gradleProperty('alldocReaderTiming').map { it.toBoolean() }.getOrElse(false)
+def verifyPdfWorker = tasks.register('verifyPdfWorker', Exec) {
+ commandLine(pdfCheckCommand)
+}
+def verifyDebugPdfWorker = tasks.register('verifyDebugPdfWorker', Exec) {
+ commandLine(pdfCheckCommand + (pdfDebugTiming ? ['--allow-diagnostics'] : []))
+}
 tasks.configureEach {
- if (name.startsWith('merge') && name.endsWith('NativeLibs')) dependsOn(verifyNativeReaders)
+ if (name.startsWith('merge') && name.endsWith('NativeLibs')) {
+  dependsOn(verifyNativeReaders)
+  // Release's READER_TIMING is always false, even with the debug property set.
+  dependsOn(name.startsWith('mergeDebug') ? verifyDebugPdfWorker : verifyPdfWorker)
+ }
 }
 
 // Package the same scoped grant and attribution as the published source tree.

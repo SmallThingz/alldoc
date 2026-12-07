@@ -43,3 +43,14 @@ cache hits remain allowed; receipts do not claim a fresh link. User Cargo path,
 patch or profile overrides are refused rather than labeling a different source
 or profile as the authenticated projection. These input/output checks do not
 qualify Android rendering, a packaged app, or runtime performance.
+
+Stock Android native-library merges also run `native/check_pdf_receipt.py`.
+It compares the worker and its ABI/PIE layout to the observed build receipt and
+this checkout's exact PDF source/lock/patch inventory. It reads the recorded
+projection postimages without restoring a fork or running the worker. A changed
+source or missing/mismatched receipt requires the normal maintained producer;
+the check never rebuilds automatically. Only debug's existing `alldocReaderTiming`
+opt-in permits the diagnostic worker. Release always refuses it. These checks
+are not a signature or full toolchain provenance, and do not replace device,
+functional, visual or license qualification. Migration packaging gates remain
+unchanged.

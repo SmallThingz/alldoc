@@ -34,13 +34,8 @@ def inputs(root, prepared):
     stamp = source_stamp(root, configs, prepared/"Cargo.lock")
     if json.loads((prepared/"prepared-source.json").read_text()) != stamp:
         raise RuntimeError("PDF projection stamp mismatch")
-    names = ["native/build_pdf.py", "native/pdf_build_receipt.py", "native/verify_elf.py",
-             "native/prepare_pdf_source.py", "native/pdf/Cargo.toml", "native/pdf/Cargo.lock"]
     projection = ["Cargo.toml", "Cargo.lock", "prepared-source.json"]
     for package_name, config in configs.items():
-        for name in ("patch", "notice"):
-            if identity(root/relative(config[name]))["sha256"] != config[name+"Sha256"]:
-                raise RuntimeError("PDF projection input mismatch")
         package = prepared/"vendor"/package_name
         expected = {name: item["post"] for name, item in config["files"].items()}
         expected[config.get("noticeFile", "LICENSE-MIT-DECLARATION.txt")] = config["noticeSha256"]
@@ -48,14 +43,27 @@ def inputs(root, prepared):
             raise RuntimeError("PDF projection inventory mismatch")
         if any(identity(package/relative(name))["sha256"] != digest for name, digest in expected.items()):
             raise RuntimeError("PDF projection postimage mismatch")
-        names += ["third_party/"+package_name+".json", config["patch"], config["notice"]]
         projection += [str(p.relative_to(prepared)) for p in package.rglob("*") if p.is_file()]
+    return {"app": app_inputs(root, configs),
+            "prepared": {name: identity(prepared/name) for name in sorted(projection)}}
+
+
+def app_inputs(root, configs=None):
+    """Exact maintained source inventory, shared by producer and package consumer."""
+    root = Path(root)
+    configs = package_configs(root) if configs is None else configs
+    names = ["native/build_pdf.py", "native/pdf_build_receipt.py", "native/verify_elf.py",
+             "native/prepare_pdf_source.py", "native/pdf/Cargo.toml", "native/pdf/Cargo.lock"]
+    for package_name, config in configs.items():
+        for name in ("patch", "notice"):
+            if identity(root/relative(config[name]))["sha256"] != config[name+"Sha256"]:
+                raise RuntimeError("PDF projection input mismatch")
+        names += ["third_party/"+package_name+".json", config["patch"], config["notice"]]
     names += [str(p.relative_to(root)) for p in (root/"native/pdf/src").rglob("*") if p.is_file()]
     for name in (".cargo/config", ".cargo/config.toml"):
         if (root/name).exists():
             names.append(name)
-    return {"app": {name: identity(root/name) for name in sorted(set(names))},
-            "prepared": {name: identity(prepared/name) for name in sorted(projection)}}
+    return {name: identity(root/name) for name in sorted(set(names))}
 
 
 def configuration(root, env):
@@ -223,3 +231,68 @@ def finish(root, prepared, before, tool_inputs, artifact, destination, abi, comm
         if staged is not None:
             Path(staged).unlink(missing_ok=True)
         Path(temporary).unlink(missing_ok=True)
+
+
+def verify_package(root, worker, output, abi, *, allow_diagnostics=False):
+    """Read-only receipt binding, not a signature, rebuild or Android execution.
+
+    Disposable vendor trees and the producer's absolute tool paths need not
+    survive packaging. Their recorded postimages are compared to the maintained
+    projection; only current app inputs and the staged worker are read here.
+    """
+    root, worker, output = Path(root), Path(worker), Path(output)
+    targets = {"arm64-v8a": "aarch64-linux-android", "x86_64": "x86_64-linux-android"}
+    if abi not in targets:
+        raise RuntimeError("unsupported packaged PDF ABI")
+    with output.open("rb") as stream:
+        raw = stream.read(2 * 1024 * 1024 + 1)
+    if len(raw) > 2 * 1024 * 1024:
+        raise RuntimeError("oversized PDF build receipt")
+    try:
+        observed = json.loads(raw)
+        if type(observed["schema"]) is not int or observed["schema"] != 1 or observed["abi"] != abi:
+            raise RuntimeError("PDF receipt schema/ABI mismatch")
+        configs = package_configs(root)
+        if observed["inputs"]["app"] != app_inputs(root, configs):
+            raise RuntimeError("rebuild PDF worker for current source inputs")
+        projection = observed["inputs"]["prepared"]
+        expected = {name: identity(root/"native/pdf"/name) for name in ("Cargo.toml", "Cargo.lock")}
+        stamp = (json.dumps(source_stamp(root, configs, root/"native/pdf/Cargo.lock"), sort_keys=True) + "\n").encode()
+        expected["prepared-source.json"] = {"bytes": len(stamp), "sha256": hashlib.sha256(stamp).hexdigest()}
+        for name, config in configs.items():
+            files = {key: value["post"] for key, value in config["files"].items()}
+            files[config.get("noticeFile", "LICENSE-MIT-DECLARATION.txt")] = config["noticeSha256"]
+            for path, digest in files.items():
+                key = "vendor/" + name + "/" + relative(path).as_posix()
+                value = projection[key]
+                if (type(value["bytes"]) is not int or value["bytes"] < 0
+                        or set(value) != {"bytes", "sha256"} or value["sha256"] != digest):
+                    raise RuntimeError("PDF receipt projection postimage mismatch")
+                expected[key] = value
+        if projection != expected:
+            raise RuntimeError("PDF receipt projection inventory mismatch")
+        command = observed["command"]
+        if not isinstance(command, list) or not all(isinstance(arg, str) for arg in command) or len(command) < 12:
+            raise RuntimeError("invalid PDF producer command")
+        if (command[0] != observed["tools"]["cargo"]["path"] or not Path(command[0]).is_absolute()
+                or command[1:8] != ["build", "--locked", "--release", "--bin", "allpdf", "--no-default-features", "--manifest-path"]
+                or not Path(command[8]).is_absolute() or Path(command[8]).name != "Cargo.toml"):
+            raise RuntimeError("PDF producer command does not select the maintained worker")
+        tail = command[9:]
+        diagnostic = tail[:3] == ["--offline", "--features", "cold-phase-trace"]
+        if diagnostic:
+            if not allow_diagnostics or abi != "arm64-v8a":
+                raise RuntimeError("diagnostic PDF worker is not allowed in this package")
+            tail = tail[3:]
+        if tail[:1] == ["-j"] and len(tail) >= 2:
+            if not tail[1].isascii() or not tail[1].isdecimal() or int(tail[1]) < 1:
+                raise RuntimeError("invalid PDF producer job count")
+            tail = tail[2:]
+        if tail != ["--target", targets[abi], "--message-format=json-render-diagnostics"]:
+            raise RuntimeError("PDF producer target/features/profile mismatch")
+        if observed["binary"] != identity(worker):
+            raise RuntimeError("packaged PDF worker differs from its build receipt")
+        verify_elf(worker, abi, executable=True)
+        return {"abi": abi, "diagnostic": diagnostic, "binary": observed["binary"]}
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise RuntimeError("invalid PDF build receipt") from error

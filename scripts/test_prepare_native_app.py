@@ -148,6 +148,7 @@ class PreparationTests(unittest.TestCase):
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/DocumentDiagramSession.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/theme/BitmapTheme.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeMarkdownDiagramRow.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderTextView.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/DocumentEngine.kt"), managed)
         self.assertFalse(set(p.MANAGED_EDITOR_SOURCES) & ordinary.keys())
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/OtherActivity.kt"), managed)

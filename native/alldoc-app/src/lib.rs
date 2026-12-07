@@ -94,6 +94,20 @@ fn update_zoom_controls(previous: Option<WindowConfiguration>, next: Option<Wind
     AppChanges::ALL
 }
 
+#[cfg(all(target_os = "android", feature = "external-pdf-page"))]
+fn pdf_appearance(config: Option<WindowConfiguration>) -> Option<smallthingz_native_ui::alldoc::pdf::PdfPaperInk> {
+    #[cfg(feature = "external-pdf-owned-input")]
+    {
+        // The migration route currently has no persisted reader-settings binding.
+        // Use its actual document default, not a fabricated saved preference or chrome color.
+        let (paper, ink, roughness) = appearance::DocumentAppearance::default()
+            .pdf_roles(config.and_then(|c| c.system_dark))?;
+        smallthingz_native_ui::alldoc::pdf::PdfPaperInk::new(paper, ink, roughness)
+    }
+    #[cfg(not(feature = "external-pdf-owned-input"))]
+    { let _ = config; None }
+}
+
 impl Shell {
     /// Apply only a settled change from the current published native/terminal field.
     /// Canonicalization can require repaint without advancing the route or editor.
@@ -133,7 +147,7 @@ impl Shell {
             let bounds = size.bounds();
             #[cfg(feature = "external-pdf-zoom")]
             flow.zoom_geometry(bounds, zoom_scales(self.configuration));
-            flow.viewport(bounds.right, bounds.bottom, density(self.configuration));
+            flow.viewport(bounds.right, bounds.bottom, density(self.configuration), pdf_appearance(self.configuration));
         }
     }
 
@@ -169,6 +183,12 @@ impl Shell {
                 if let Route::External(flow) = &self.route && let Some(failure) = flow.failure() {
                     failure.remeasure(self.metrics.bounds(), density(next), font_scale(next));
                     return if resized || font_changed { AppChanges::ALL } else { AppChanges::NONE };
+                }
+                #[cfg(all(target_os = "android", feature = "external-pdf-owned-input"))]
+                if pdf_appearance(previous) != pdf_appearance(next) && matches!(self.route, Route::External(_)) {
+                    // Invalidate before a result-ready callback can promote the old palette.
+                    self.pdf_viewport(self.metrics);
+                    return AppChanges::ALL;
                 }
                 #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
                 if !resized && let Route::External(flow) = &mut self.route {
@@ -253,7 +273,7 @@ impl Shell {
                 let bounds = self.metrics.bounds();
                 #[cfg(feature = "external-pdf-zoom")]
                 flow.zoom_geometry(bounds, zoom_scales(self.configuration));
-                flow.ready_at(bounds.right, bounds.bottom, density(self.configuration))
+                flow.ready_at(bounds.right, bounds.bottom, density(self.configuration), pdf_appearance(self.configuration))
             };
             #[cfg(not(feature = "external-pdf-page"))]
             let progress = flow.ready();

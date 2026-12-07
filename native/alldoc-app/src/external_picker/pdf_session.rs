@@ -124,8 +124,9 @@ impl Session {
         self.keep_source(req.shown_ticket)?;
         let mut plan = None;
         // A new candidate must not retire the still-displayed or cached base.
-        // Ordinary files remain authored; no appearance/custody is fabricated.
-        let (bitmap, source) = self.page_call(cancel, |doc| doc.retain_additional_base_with(req.page, None, cancel, |metrics| {
+        // Requested semantic roles use the same selected source for base/detail.
+        // Ordinary/ineligible inputs retain the SDK's authored fallback.
+        let (bitmap, source) = self.page_call(cancel, |doc| doc.retain_additional_base_with(req.page, req.appearance, cancel, |metrics| {
             let measured = req.plan(metrics)?;
             let width = measured.width;
             plan = Some(measured);

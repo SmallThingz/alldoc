@@ -429,18 +429,22 @@ impl Flow {
         changed
     }
 
-    pub(crate) fn viewport(&mut self, width: i32, height: i32, density: f32) {
-        self.demand(|page| { page.set_viewport(width, height, density); true });
+    pub(crate) fn viewport(&mut self, width: i32, height: i32, density: f32,
+        appearance: Option<smallthingz_native_ui::alldoc::pdf::PdfPaperInk>,
+    ) {
+        self.demand(|page| { page.set_appearance(appearance); page.set_viewport(width, height, density); true });
     }
 
-    pub(crate) fn ready_at(&mut self, width: i32, height: i32, density: f32) -> Progress {
+    pub(crate) fn ready_at(&mut self, width: i32, height: i32, density: f32,
+        appearance: Option<smallthingz_native_ui::alldoc::pdf::PdfPaperInk>,
+    ) -> Progress {
         // Invalidate a resized demand before preflight/commit. Dispatch the first
         // or replacement base only after the preceding worker reply has settled.
         #[cfg(feature = "external-pdf-zoom")]
         let was_live = self.0.is_ok();
-        self.viewport(width, height, density);
+        self.viewport(width, height, density, appearance);
         let progress = self.ready();
-        self.viewport(width, height, density);
+        self.viewport(width, height, density, appearance);
         #[cfg(feature = "external-pdf-zoom")]
         if (was_live && self.0.is_err() || self.0.as_ref().is_ok_and(|live| live.zoom.redraw()))
             && matches!(progress, Progress::None) {
@@ -635,15 +639,15 @@ mod tests {
             recent: Recent::Done, owner, phase: Phase::Parsing(current), work,
             replies: Arc::downgrade(&mailbox), stop: Arc::new(Stop::default()) }));
 
-        assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::None));
+        assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
         *mailbox.lock().unwrap() = Some(Reply::PdfOpened(current, Ok(3)));
-        assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::Changed));
+        assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::Changed));
         let Work::Render(r) = jobs.try_recv().unwrap() else { panic!("expected first render") };
         assert_eq!((r.document, r.page, r.ticket.page()), (current, 0, 0));
         assert_eq!(r.plan(PageMetrics::new(600, 800).unwrap()).unwrap().width, 450);
 
-        assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::None));
+        assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
     }
 
@@ -697,9 +701,46 @@ mod tests {
         assert!(!flow.navigate(current));
         assert!(!flow.navigate(old));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
-        flow.viewport(1144, 1092, 2.0);
+        flow.viewport(1144, 1092, 2.0, None);
         assert!(matches!(jobs.try_recv(), Ok(Work::Render(r)) if r.page == 1 && r.document == ticket));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[cfg(feature = "external-pdf-owned-input")]
+    #[test]
+    fn same_geometry_shell_night_change_cancels_old_request_before_ready() {
+        use crate::{Shell, Route, reader::RenderScope};
+        use native_ui::app::{AppEvent, WindowConfiguration, WindowMetrics};
+        let mut owner = PlatformOwner::new().unwrap();
+        let ticket = dispatched(&mut owner);
+        let mailbox = Arc::new(Mutex::new(None));
+        let (work, jobs) = sync_channel(1);
+        let page = PdfPage::new(ticket, RenderScope { document: 1, lease: 1, generation: 0 }, 2).unwrap();
+        let flow = Flow(Ok(Live {
+            #[cfg(feature = "external-pdf-zoom")]
+            zoom: Default::default(),
+            recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
+            work, replies: Arc::downgrade(&mailbox), stop: Arc::default(),
+        }));
+        let light = WindowConfiguration::new(2.0, 1.0, Some(false)).unwrap();
+        let dark = WindowConfiguration::new(2.0, 1.0, Some(true)).unwrap();
+        let mut shell = Shell { route: Route::External(flow), metrics: WindowMetrics::new(1144, 1092),
+            configuration: Some(light), ..Shell::default() };
+        shell.pdf_viewport(shell.metrics);
+        let Work::Render(a) = jobs.try_recv().unwrap() else { panic!("light render") };
+        assert_eq!(a.appearance, crate::pdf_appearance(Some(light)));
+        assert!(!shell.update(AppEvent::WindowConfiguration(Some(dark))).is_empty());
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        *mailbox.lock().unwrap() = Some(Reply::Rendered(a, Err("late light failure")));
+        shell.ready();
+        let Work::Render(b) = jobs.try_recv().unwrap() else { panic!("dark replacement") };
+        assert_eq!(b.appearance, crate::pdf_appearance(Some(dark)));
+        assert_ne!(a.ticket, b.ticket);
+        *mailbox.lock().unwrap() = Some(Reply::Rendered(a, Err("duplicate A error")));
+        shell.ready();
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        shell.update(AppEvent::Closed);
+        assert!(jobs.recv().is_err());
     }
 
     #[cfg(feature = "external-pdf-page")]
@@ -724,7 +765,7 @@ mod tests {
         *mailbox.lock().unwrap() = Some(Reply::PdfRetired(stale, "stale"));
         assert!(matches!(flow.ready(), Progress::None));
         *mailbox.lock().unwrap() = Some(Reply::PdfRetired(current, "close failed"));
-        assert!(matches!(flow.ready_at(480, 960, 1.0), Progress::Changed));
+        assert!(matches!(flow.ready_at(480, 960, 1.0, None), Progress::Changed));
         assert_eq!(flow.message(), "close failed");
         assert!(stop.is_cancelled());
         assert!(jobs.recv().is_err());
@@ -881,7 +922,7 @@ mod tests {
             phase: Phase::Pdf(document, Box::new(page)), work, replies: Arc::downgrade(&mailbox),
             stop: Arc::default() }));
 
-        flow.viewport(1144, 1092, 2.0);
+        flow.viewport(1144, 1092, 2.0, None);
         let Work::Render(base) = jobs.try_recv().unwrap() else { panic!("expected base render") };
         assert_eq!((base.document, base.page), (document, 1));
         let bounds = native_ui::IRect::new(0, 0, 1144, 1092);
@@ -900,10 +941,10 @@ mod tests {
         // A mutated target can stay hidden while a base request is pending.
         // Settle that request through Ready without inventing bitmap pixels.
         *mailbox.lock().unwrap() = Some(Reply::Rendered(base, Err("Page unavailable.")));
-        assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::Changed));
+        assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::Changed));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
         assert!(!flow.navigate(prev)); // A worker reply is not a stock-frame acknowledgement.
-        assert!(matches!(flow.ready_at(1144, 1092, 2.0), Progress::None));
+        assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
 
         // Acknowledging Fit, unlike draining the mailbox, restores the stock pager.

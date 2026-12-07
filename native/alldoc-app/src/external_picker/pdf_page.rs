@@ -8,7 +8,7 @@ use crate::{
 use native_ui::{IRect, android::AndroidBitmap, dsl::{ActionId, Content, Node}, ui};
 use smallthingz_native_ui::alldoc::{
     ReaderAction, ReaderActions, ReaderLayout, ReaderPaging, ReaderPalette, ReaderText,
-    pdf::{Error, PageMetrics, PdfBitmap, RasterPlan, RasterSize},
+    pdf::{Error, PageMetrics, PdfBitmap, PdfPaperInk, RasterPlan, RasterSize},
 };
 
 // Preserve the pre-cache replacement envelope: one shown lease and one worker
@@ -33,6 +33,7 @@ pub(super) struct BaseRequest {
     pub(super) document: Ticket,
     pub(super) ticket: BaseTicket,
     pub(super) page: u32,
+    pub(super) appearance: Option<PdfPaperInk>,
     shown_bytes: u32,
     /// Exact displayed source to retain while the worker stages this candidate.
     pub(super) shown_ticket: Option<BaseTicket>,
@@ -118,6 +119,7 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
     count: u32,
     target: u32,
     generation: u64,
+    appearance: Option<PdfPaperInk>,
     layout: ReaderLayout,
     rasters: ReaderRasters,
     load: Load,
@@ -129,10 +131,25 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
 impl<I> PdfPage<I> {
     pub(super) fn new(document: Ticket, scope: RenderScope, page_count: u32) -> Option<Self> {
         (1..=i32::MAX as u32).contains(&page_count).then(|| Self {
-            document, count: page_count, target: 0, generation: 0,
+            document, count: page_count, target: 0, generation: 0, appearance: None,
             layout: ReaderLayout::new(0, 0, 1.0),
             rasters: ReaderRasters::open(scope, 0), load: Load::Needed, shown: None, neighbor: None,
         })
+    }
+
+    pub(super) fn set_appearance(&mut self, appearance: Option<PdfPaperInk>) {
+        if self.appearance == appearance { return; }
+        self.drop_neighbor();
+        self.generation = self.generation.checked_add(1).expect("PDF appearance generation exhausted");
+        self.appearance = appearance;
+        if let Load::Pending(request) = self.load {
+            self.rasters.cancel_base(request.ticket);
+            // Keep the occupied worker slot until its original discard/error arrives.
+        } else { self.load = Load::Needed; }
+    }
+
+    fn visible(&self) -> Option<&PreparedBase<I>> {
+        self.shown.as_ref().filter(|base| base.candidate.request().appearance == self.appearance)
     }
 
     pub(super) fn set_viewport(&mut self, width: i32, height: i32, density: f32) {
@@ -153,7 +170,7 @@ impl<I> PdfPage<I> {
         let Some(shown) = &self.shown else { return false };
         let plan = shown.candidate.plan;
         let r = plan.request;
-        if r.document != self.document || r.page != self.target || self.rasters.base(r.page) != Some(r.ticket) {
+        if r.document != self.document || r.page != self.target || r.appearance != self.appearance || self.rasters.base(r.page) != Some(r.ticket) {
             return false;
         }
         let extent = |body| aspect_fit(plan.metrics, body)
@@ -217,6 +234,7 @@ impl<I> PdfPage<I> {
 
     fn same_viewport(&self, r: BaseRequest) -> bool {
         r.document == self.document && r.generation == self.generation && r.body == self.layout.body_size()
+            && r.appearance == self.appearance
     }
 
     fn wanted(&self, r: BaseRequest) -> bool {
@@ -237,7 +255,7 @@ impl<I> PdfPage<I> {
     }
 
     fn shown_page(&self) -> Option<u32> {
-        self.shown.as_ref().map(|base| base.candidate.request().page)
+        self.visible().map(|base| base.candidate.request().page)
     }
 
     fn drop_neighbor(&mut self) {
@@ -263,7 +281,7 @@ impl<I> PdfPage<I> {
         self.drop_neighbor();
         let r = BaseRequest {
             document: self.document, ticket: self.rasters.begin_base(self.target)?,
-            page: self.target, body, generation: self.generation, shown_bytes: self.shown_bytes(),
+            page: self.target, body, generation: self.generation, appearance: self.appearance, shown_bytes: self.shown_bytes(),
             shown_ticket: self.shown_ticket(),
         };
         self.load = Load::Pending(r);
@@ -339,10 +357,10 @@ impl<I> PdfPage<I> {
         let density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
         let row = if retry.is_some() {
             let touch = ((48.0 * density).round() as i32).max(1);
-            touch.min(if self.shown.is_some() { height / 2 + height % 2 } else { height })
+            touch.min(if self.visible().is_some() { height / 2 + height % 2 } else { height })
         } else { 0 };
         let retry_bounds = IRect::new(0, height - row, width, height);
-        let placed = self.shown.as_ref().and_then(|base| {
+        let placed = self.visible().and_then(|base| {
             Some((aspect_fit(base.candidate.plan.metrics, (width, height - row))?, &base.image))
         });
         let page = self.target + 1;
@@ -457,6 +475,69 @@ mod tests {
     // An identifiable payload exercises the same owner-side swap without an Android VM.
     fn prepared(r: BaseRequest, image: u8) -> PreparedBase<u8> {
         PreparedBase { candidate: candidate(r), image }
+    }
+
+    fn ink(dark: bool) -> Option<PdfPaperInk> {
+        PdfPaperInk::new(if dark { [0; 3] } else { [255; 3] }, if dark { [238; 3] } else { [32; 3] }, 0)
+    }
+
+    #[test]
+    fn theme_change_hides_old_pixels_and_waits_for_the_original_worker_reply() {
+        let mut page = reader();
+        page.set_appearance(ink(false));
+        let installed = install_adjacent(&mut page, 0, 7);
+        assert!(page.visible().is_some());
+        page.set_appearance(ink(true));
+        assert!(page.visible().is_none());
+        let dark = page.take_request().unwrap();
+        assert_eq!(dark.appearance, ink(true));
+        assert_eq!(dark.shown_ticket, Some(installed.ticket));
+        page.set_appearance(ink(false));
+        assert!(page.take_request().is_none()); // dark still occupies the original worker
+        assert!(page.preflight(candidate(dark)).is_none());
+        assert_eq!(page.finish_idle(Ok(prepared(dark, 99))), Completion::Stale);
+        let current = page.take_request().unwrap();
+        assert_ne!(current.ticket, dark.ticket);
+        assert_eq!(page.finish_idle(Err((dark, "late old error"))), Completion::Stale);
+        assert!(page.take_request().is_none());
+        assert_eq!(page.finish_idle(Ok(prepared(current, 11))), Completion::Installed);
+        assert_eq!(page.finish_idle(Ok(prepared(dark, 98))), Completion::Stale);
+        assert_eq!(page.visible().unwrap().image, 11);
+    }
+
+    #[test]
+    fn identical_theme_is_noop_but_withdrawal_drops_adjacent_cache_identity() {
+        let mut page = reader();
+        page.set_appearance(ink(true));
+        let first = install_adjacent(&mut page, 0, 1);
+        assert!(page.navigate(NEXT));
+        let second = install_adjacent(&mut page, 1, 2);
+        page.set_appearance(ink(true));
+        assert!(page.take_request().is_none());
+        assert_eq!(page.visible().unwrap().candidate.request(), second);
+        assert!(page.neighbor.is_some());
+        page.set_appearance(None); // unknown config is not a guessed light palette
+        assert!(page.visible().is_none());
+        assert!(page.neighbor.is_none());
+        assert_eq!(page.rasters.base(first.page), None);
+        let authored = page.take_request().unwrap();
+        assert_eq!(authored.appearance, None);
+        assert_ne!(authored.ticket, second.ticket);
+    }
+
+    #[cfg(feature = "external-pdf-zoom")]
+    #[test]
+    fn changed_theme_withdraws_detail_source_even_at_identical_geometry() {
+        let mut page = reader();
+        page.set_appearance(ink(false));
+        install_adjacent(&mut page, 0, 3);
+        let source = page.zoom_source().unwrap();
+        page.set_appearance(ink(true));
+        assert!(page.zoom_source().is_none());
+        install_adjacent(&mut page, 0, 4);
+        let replacement = page.zoom_source().unwrap();
+        assert_ne!(replacement.epoch, source.epoch);
+        assert_ne!(replacement.base, source.base);
     }
 
     #[test]

@@ -246,6 +246,20 @@ impl DocumentAppearance {
         }
     }
 
+    /// Requested semantic paper/ink for the existing PDF producer. Unknown
+    /// system mode and Original keep authored pages; chrome is not authority.
+    /// This says nothing about whether a particular PDF can be transformed.
+    pub fn pdf_roles(self, system_dark: Option<bool>) -> Option<([u8; 3], [u8; 3], u8)> {
+        if self.mode == ReadingMode::Original { return None; }
+        let dark = if self.mode == ReadingMode::System { system_dark? } else { false };
+        let paint = self.resolve(dark);
+        let rgb = |color: Color| {
+            let [_, r, g, b] = color.0.to_be_bytes();
+            [r, g, b]
+        };
+        Some((rgb(paint.paper), rgb(paint.ink), if paint.roughness < 10 { 0 } else { paint.roughness }))
+    }
+
     /// Resolve against device night mode, not the app's forced chrome mode.
     pub fn resolve(self, system_dark: bool) -> DocumentPaint {
         use ReadingMode::*;
@@ -336,6 +350,45 @@ pub enum DocumentBrush<'a> { Paper(DocumentPaint), Solid(Color), Pixels(&'a [u32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_roles_require_actual_system_sample_and_preserve_original() {
+        let default = DocumentAppearance::default();
+        assert_eq!(default.pdf_roles(None), None);
+        assert_eq!(default.pdf_roles(Some(false)), Some(([255; 3], [32; 3], 0)));
+        assert_eq!(default.pdf_roles(Some(true)), Some(([0; 3], [238; 3], 0)));
+        let original = DocumentAppearance { mode: ReadingMode::Original, ..default };
+        for sample in [None, Some(false), Some(true)] { assert_eq!(original.pdf_roles(sample), None); }
+        let dark = DocumentAppearance { mode: ReadingMode::Dark, ..default };
+        assert_eq!(dark.pdf_roles(None), default.pdf_roles(Some(true)));
+    }
+
+    #[test]
+    fn pdf_roles_share_document_policy_and_effective_roughness() {
+        for code in 1..=6 {
+            for roughness in [0, 1, 9, 10, 20, 100, 255] {
+                let settings = DocumentAppearance { mode: ReadingMode::from_code(code),
+                    paper: true, tint: true, roughness };
+                let paint = settings.resolve(true);
+                let rgb = |c: Color| [(c.0 >> 16) as u8, (c.0 >> 8) as u8, c.0 as u8];
+                let expected = if paint.roughness < 10 { 0 } else { paint.roughness };
+                assert_eq!(settings.pdf_roles(Some(true)), Some((rgb(paint.paper), rgb(paint.ink), expected)));
+                assert!(expected == 0 || (10..=100).contains(&expected));
+            }
+        }
+    }
+
+    #[test]
+    fn pdf_role_selection_never_filters_authored_pixels() {
+        let pixels = [0x00123456, 0x88fedcba, 0xff19b457];
+        for code in 0..=6 {
+            let appearance = DocumentAppearance::from_saved(code, Some(true), Some(true), Some(100));
+            let _requested = appearance.pdf_roles(Some(true));
+            let DocumentBrush::Pixels(same) = appearance.resolve(true).layer(DocumentLayer::Authored(&pixels))
+                else { panic!("authored image filtered") };
+            assert!(std::ptr::eq(same, &pixels[..]));
+        }
+    }
 
     #[test]
     fn turning_off_backdrop_paper_never_flattens_controls() {

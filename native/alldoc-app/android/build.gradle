@@ -103,7 +103,8 @@ final class StockAdapterInputs {
         def markers = [
             saf: '\u0000alldoc.require.saf-document.v1\u0000',
             pdf: '\u0000alldoc.capability.pdf-reader.v1\u0000',
-            resumedDocument: '\u0000alldoc.require.document-activity.resumed.v1\u0000'
+            resumedDocument: '\u0000alldoc.require.document-activity.resumed.v1\u0000',
+            ownedPdf: '\u0000alldoc.require.owned-pdf-input.v1\u0000'
         ]
         int overlap = markers.values().collect { it.length() }.max() - 1
         Set<String> found = new HashSet<>()
@@ -126,6 +127,9 @@ final class StockAdapterInputs {
 
     static void verifyLibrary(File library, File saf, File pdf) {
         def markers = adapterMarkers(library)
+        if (markers.contains('ownedPdf')) {
+            throw new GradleException("The supplied .so requires the app-owned PDF producer. This stock package lacks its matching Kotlin input bridge, keep rules and liballpdf/liballrun inputs.")
+        }
         if (markers.contains('resumedDocument')) {
             throw new GradleException("The supplied .so requires the resumed DocumentActivity. This stock NativeActivity package lacks its matching document JAR, keep rules and launcher manifest.")
         }

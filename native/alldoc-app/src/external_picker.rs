@@ -9,7 +9,13 @@ mod pdf_error;
 #[cfg(feature = "external-pdf-page")]
 mod pdf_session;
 #[cfg(feature = "external-pdf-page")]
+mod pdf_cleanup;
+#[cfg(feature = "external-pdf-page")]
 mod pdf_jobs;
+#[cfg(feature = "external-pdf-owned-input")]
+mod pdf_call_scope;
+#[cfg(feature = "external-pdf-owned-input")]
+pub(crate) mod pdf_owned_input;
 #[cfg(feature = "external-pdf-zoom")]
 mod pdf_zoom;
 #[cfg(feature = "external-pdf-zoom")]
@@ -250,6 +256,7 @@ fn parse(
 
 fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Option<Reply>>>, wake: ServiceWake,
     #[cfg(feature = "external-pdf-reader")] pdf: Option<Arc<PdfService>>,
+    #[cfg(feature = "external-pdf-owned-input")] producer: Option<Arc<pdf_owned_input::Producer>>,
 ) {
     #[cfg(feature = "external-pdf-page")]
     let mut pages = pdf_jobs::PdfJobs::default();
@@ -282,7 +289,7 @@ fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Opt
                 #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
                 { Reply::Pdf(ticket, pdf_info::inspect(file, pdf.as_deref(), &stop)) }
                 #[cfg(feature = "external-pdf-page")]
-                { pages.open(file, ticket, pdf.as_ref(), &stop) }
+                { pages.open(file, ticket, pdf.as_ref(), &stop, #[cfg(feature = "external-pdf-owned-input")] producer.as_ref()) }
             }),
         };
         // One reply per admitted phase; the owner consumes it before issuing
@@ -300,9 +307,10 @@ fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Opt
 impl Flow {
     pub(crate) fn start(picker: &DocumentPicker, wake: &ServiceWake,
         #[cfg(feature = "external-pdf-reader")] pdf: Option<Arc<PdfService>>,
+        #[cfg(feature = "external-pdf-owned-input")] producer: Option<Arc<pdf_owned_input::Producer>>,
         expected_recent_uri: Option<ContentUri>,
     ) -> Self {
-        Self(Live::start(picker, wake, #[cfg(feature = "external-pdf-reader")] pdf, expected_recent_uri).map_err(OpenFailure::new))
+        Self(Live::start(picker, wake, #[cfg(feature = "external-pdf-reader")] pdf, #[cfg(feature = "external-pdf-owned-input")] producer, expected_recent_uri).map_err(OpenFailure::new))
     }
 
     pub(crate) fn take_recent_success(&mut self) -> Option<RecentSuccess> {
@@ -445,6 +453,7 @@ impl Flow {
 impl Live {
     fn start(picker: &DocumentPicker, wake: &ServiceWake,
         #[cfg(feature = "external-pdf-reader")] pdf: Option<Arc<PdfService>>,
+        #[cfg(feature = "external-pdf-owned-input")] producer: Option<Arc<pdf_owned_input::Producer>>,
         expected_recent_uri: Option<ContentUri>,
     ) -> Result<Self, &'static str> {
         let mut owner = PlatformOwner::new().map_err(|_| UNAVAILABLE)?;
@@ -461,7 +470,7 @@ impl Live {
         let signal = wake.clone();
         // Fail before issuing OS UI if no thread is available.
         std::thread::Builder::new().name("alldoc-open".into())
-            .spawn(move || worker(slot, flag, jobs, out, signal, #[cfg(feature = "external-pdf-reader")] pdf)).map_err(|_| UNAVAILABLE)?;
+            .spawn(move || worker(slot, flag, jobs, out, signal, #[cfg(feature = "external-pdf-reader")] pdf, #[cfg(feature = "external-pdf-owned-input")] producer)).map_err(|_| UNAVAILABLE)?;
         let Some((ticket, Command::PickDocument)) = owner.dispatch(effect) else { return Err(UNAVAILABLE) };
         let (request, waiter) = picker.open_document().map_err(|error| {
             let failure = host_error(error);

@@ -1,17 +1,36 @@
 package app.smallthingz.alldoc.core
 
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import androidx.annotation.RequiresApi
+import java.io.FileDescriptor
 import java.io.IOException
 
-/** Public NDK descriptor operations; ownership stays with the supplied ParcelFileDescriptor. */
+/** System descriptor operations (NDK fallback on API 28–29); ownership stays with the supplied ParcelFileDescriptor. */
 internal object DescriptorFlags {
     @Throws(ErrnoException::class, IOException::class)
     fun fcntl(descriptor: ParcelFileDescriptor, command: Int, argument: Int = 0): Int {
-        if (!NativeDocuments.isAvailable()) throw IOException("Native descriptor operations are unavailable.")
+        if (Build.VERSION.SDK_INT >= 30) return Api30.fcntl(descriptor.fileDescriptor, command, argument)
+        if (!NativeDocumentLibrary.AVAILABLE) throw IOException("Native descriptor operations are unavailable.")
         val result = fcntlNative(descriptor.fd, command, argument)
         if (result < 0) throw ErrnoException("fcntl", -result)
         return result
+    }
+
+    @RequiresApi(30)
+    private object Api30 {
+        fun fcntl(fd: FileDescriptor, command: Int, argument: Int): Int {
+            // Match the legacy bridge: these operations never acquire or release an fd.
+            if (command != OsConstants.F_GETFL && command != OsConstants.F_SETFL)
+                throw ErrnoException("fcntl", OsConstants.EINVAL)
+            while (true) {
+                try { return Os.fcntlInt(fd, command, argument) }
+                catch (failure: ErrnoException) { if (failure.errno != OsConstants.EINTR) throw failure }
+            }
+        }
     }
 
     @JvmStatic private external fun fcntlNative(fd: Int, command: Int, argument: Int): Int

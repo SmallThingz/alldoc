@@ -17,17 +17,7 @@ object NativeDocuments {
 
     class PreviewException(@JvmField val code: String, message: String?) : IOException(message)
 
-    private object Native {
-        val AVAILABLE = try {
-            System.loadLibrary("alldoc")
-            true
-        } catch (_: UnsatisfiedLinkError) {
-            false
-        } catch (_: SecurityException) {
-            false
-        }
-    }
-    @JvmStatic fun isAvailable(): Boolean = Native.AVAILABLE
+    @JvmStatic fun isAvailable(): Boolean = NativeDocumentLibrary.AVAILABLE
 
     /** The name is only a routing hint; the parser validates the content independently. */
     @JvmStatic fun supportsName(name: String?): Boolean = name != null && DocumentFormats.isNative(name)

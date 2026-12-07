@@ -158,6 +158,12 @@ class PreparationTests(unittest.TestCase):
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/state/AppAppearance.kt"), managed)
         # Diagram label geometry calls this shared canonical word helper at runtime.
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/core/TextWords.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/MarkdownLabelViewport.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ipc/DescriptorOutput.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ipc/DocumentApiLimits.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/core/DescriptorFlags.kt"), managed)
+        # Legacy descriptor fallback shares only the lazy loader, not the importer decoder.
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/core/NativeDocumentLibrary.kt"), managed)
         for name in ("NativeReaderWidgets.kt", "NativeReaderProgress.kt", "DiagramRowLifecycleTrace.kt", "MarkdownLabelImage.kt"):
             self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name, managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/core/DocumentFormats.kt"), managed)

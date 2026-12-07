@@ -1,5 +1,4 @@
 """Build-input and Cargo stream controls; never invokes Cargo, NDK or Android."""
-import copy
 import json
 import os
 from pathlib import Path
@@ -99,6 +98,27 @@ class AppLinkControls(unittest.TestCase):
             with self.subTest(requested=requested), self.assertRaises(ValueError):
                 app.features(self.manifest, requested)
 
+    def test_cargo_source_and_profile_overrides_refuse_before_any_link(self):
+        previous = Path.cwd()
+        config = self.root / '.cargo/config.toml'
+        config.parent.mkdir()
+        env = {'HOME': str(self.root / 'home')}
+        try:
+            os.chdir(self.root)
+            config.write_text('[net]\noffline=true\n')
+            self.assertIn(str(config), app.link_configuration(self.root, env))
+            for bad in ['paths=["/different-native-ui"]',
+                        '[patch.crates-io]\nnative-ui={path="/different"}',
+                        '[profile.release]\npanic="unwind"']:
+                config.write_text(bad)
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'Cargo override'):
+                    app.link_configuration(self.root, env)
+            config.write_text('')
+            with self.assertRaisesRegex(ValueError, 'profile override'):
+                app.link_configuration(self.root, dict(env, CARGO_PROFILE_RELEASE_LTO='off'))
+        finally:
+            os.chdir(previous)
+
     def test_tree_tracks_content_modes_hidden_and_extra_files(self):
         root = self.root / 'source'; root.mkdir()
         file = root / 'file.rs'; file.write_bytes(b'actual checked bytes')
@@ -172,7 +192,7 @@ class AppPublicationControls(unittest.TestCase):
                 stack.enter_context(patch.dict(app.PREP, git=lambda repo, _, spec:
                     (app.ROOT / spec.split(':', 1)[1]).read_bytes()))
                 for name, default in [('inputs', {'source': 'controlled fixture'}),
-                                      ('configuration', {}), ('tools', self.tools),
+                                      ('link_configuration', {}), ('tools', self.tools),
                                       ('cargo_library', self.artifact)]:
                     options = changes.get(name, {'return_value': default})
                     stack.enter_context(patch.object(app, name, **options))
@@ -200,6 +220,13 @@ class AppPublicationControls(unittest.TestCase):
                 self.build()
         self.assertFalse(self.output.exists())
 
+    def test_interrupt_preserves_uncertain_owned_target_for_reconciliation(self):
+        with self.controlled(cargo_library={'side_effect': KeyboardInterrupt}):
+            with self.assertRaises(KeyboardInterrupt):
+                self.build()
+        self.assertTrue(self.output.is_dir())
+        self.assertFalse((self.output / 'app-link.json').exists())
+
     def test_changed_source_after_link_or_during_staging_cannot_publish(self):
         before = {'source': 'A'}
         for values in [[before, {'source': 'B'}], [before, before, {'source': 'B'}]]:
@@ -210,7 +237,7 @@ class AppPublicationControls(unittest.TestCase):
 
     def test_changed_tools_or_configuration_cannot_publish(self):
         for change in [{'tools': {'side_effect': [self.tools, {}]}},
-                       {'configuration': {'side_effect': [{}, {'changed': True}]}}]:
+                       {'link_configuration': {'side_effect': [{}, {'changed': True}]}}]:
             with self.subTest(change=change), self.controlled(**change):
                 with self.assertRaisesRegex(ValueError, 'configuration changed'):
                     self.build()

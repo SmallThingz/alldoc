@@ -143,7 +143,9 @@ The helper authenticates the entire prepared app/core/SDK input trees, lock and
 feature closure before and after the original offline, locked Cargo command. A
 fresh target directory and that invocation's single non-test cdylib artifact are
 required. It emits `liballdoc_app.so` and `app-link.json` only after validation;
-failed runs do not replace an earlier output. Keep the source caches immutable.
+ordinary failed runs do not replace an earlier output. An interrupted run leaves
+its exclusive target for live-process/partial-output reconciliation; do not retry
+or erase it blindly. Keep the source caches immutable.
 The selected tool bytes/versions are recorded, not a complete compiler/sysroot
 provenance certificate. The helper does not activate any Gradle profile or relax
 the owned-PDF/resumed-Activity package rejections. It does not execute the output.

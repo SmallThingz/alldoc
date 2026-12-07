@@ -164,6 +164,19 @@ def cargo_library(command, env, manifest, expected_features, target_dir):
     return selected[0].resolve(strict=True)
 
 
+def link_configuration(prepared, env):
+    # Cargo's path/patch config can redirect the selected local dependency even
+    # with --locked. Never label that link as the authenticated prepared tree.
+    if any(name.startswith('CARGO_PROFILE_') and value for name, value in env.items()):
+        raise ValueError('unsupported app profile override')
+    observed = configuration(prepared, env)
+    for path in observed:
+        data = tomllib.loads(Path(path).read_text())
+        if set(data) & {'paths', 'patch', 'profile'}:
+            raise ValueError('unsupported app source/profile Cargo override')
+    return observed
+
+
 def build(repo, prepared, revision, output, requested, env, linker):
     """Fresh output/target only. Failure leaves no accepted binary/receipt pair."""
     if not Path(output).is_absolute() or not Path(linker).is_absolute():
@@ -197,7 +210,7 @@ def build(repo, prepared, revision, output, requested, env, linker):
     env['RUSTFLAGS'] = FLAGS
     env['CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER'] = str(linker)
     env['CARGO_TARGET_DIR'] = str(output / 'target')
-    configs = configuration(prepared, env)
+    configs = link_configuration(prepared, env)
     selected_tools = tools(env, linker)
     env['RUSTC'] = selected_tools['rustc']['path']
     command = [selected_tools['cargo']['path'], 'build', '--locked', '--offline', '--release',
@@ -209,7 +222,7 @@ def build(repo, prepared, revision, output, requested, env, linker):
     try:
         artifact = cargo_library(command, env, manifest, enabled, output / 'target')
         if (inputs(repo, prepared, revision) != before or tools(env, linker) != selected_tools
-                or configuration(prepared, env) != configs
+                or link_configuration(prepared, env) != configs
                 or any(identity(ROOT / name) != value for name, value in helpers.items())):
             raise ValueError('app source, tool or Cargo configuration changed during link')
         verify_elf(artifact, 'arm64-v8a', executable=False)
@@ -225,7 +238,9 @@ def build(repo, prepared, revision, output, requested, env, linker):
                    'scope': 'Successful app link/source binding only; not signing, full toolchain provenance, package or device acceptance.'}
         (output / 'app-link.json').write_text(json.dumps(receipt, sort_keys=True, indent=2) + '\n')
         return receipt
-    except BaseException:
+    except Exception:
+        # Ordinary failures have drained our Cargo process. Interruptions remain
+        # for owner reconciliation: never erase a potentially live compiler target.
         # This call alone created the output. Never touch another target cache.
         shutil.rmtree(output)
         raise

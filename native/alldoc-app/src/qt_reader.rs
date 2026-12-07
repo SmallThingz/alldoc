@@ -1,20 +1,12 @@
 //! Page the original immutable block using Qt's full-document line boxes.
 //! Painting keeps the identical full text, including bidi and isolate context.
 use std::ops::Range;
-use native_ui::{IRect, dsl::{ActionId, ParagraphAlignment, ParagraphBaseDirection, ParagraphDeclaration, ParagraphStyleKey}, qt::{Error, ParagraphLineMap}};
-use smallthingz_native_ui::alldoc::{ReaderAction, ReaderActions, ReaderPalette, ReaderSectionLayout, ReaderText};
+use native_ui::{IRect, dsl::{ParagraphAlignment, ParagraphBaseDirection, ParagraphDeclaration, ParagraphStyleKey}, qt::{Error, ParagraphLineMap}};
 
 pub(super) type Key = (i32, i32, i32);
 pub(super) fn declaration(text: &str, pixels: i32) -> ParagraphDeclaration<'_> {
     ParagraphDeclaration::new(text, ParagraphStyleKey { family: "Sans Serif", size_px: pixels as f32, language: "und" },
         ParagraphAlignment::Start, native_ui::layout::LayoutDirection::LeftToRight, ParagraphBaseDirection::Auto)
-}
-pub(super) fn body_bounds(layout: &ReaderSectionLayout<'_>, back: ActionId, palette: ReaderPalette<'_>) -> IRect {
-    let result = std::cell::Cell::new(IRect::new(0, 0, 0, 0));
-    layout.with_body_node(ReaderText { scope: "", status: "", body: "" },
-        ReaderActions { back: ReaderAction { label: "Back to Home", action: back.0, enabled: true }, paging: None },
-        palette, |bounds, _| { result.set(bounds); native_ui::ui!(text(bounds, None, "")) }, |_| ());
-    result.get()
 }
 #[derive(PartialEq, Eq)]
 struct Page { bytes: Range<usize>, top: i32, height: i32 }

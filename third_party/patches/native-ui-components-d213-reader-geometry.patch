@@ -1,0 +1,130 @@
+diff --git a/app/alldoc/common/mod.rs b/app/alldoc/common/mod.rs
+index 252de1a3f2336900d7e653fc1a8b9ccdec61111e..187f3387f3cdc10460c2573c0d51d7838db06247 100644
+--- a/app/alldoc/common/mod.rs
++++ b/app/alldoc/common/mod.rs
+@@ -15,5 +15,5 @@ pub use reader_services::AndroidReaderServices;
+ #[cfg(feature = "alldoc-reader")]
+ pub use reader::{
+     ReaderAction, ReaderActions, ReaderLayout, ReaderPaging, ReaderPalette, ReaderSectionLayout,
+-    ReaderText,
++    ReaderText, aspect_fit,
+ };
+diff --git a/app/alldoc/common/reader.rs b/app/alldoc/common/reader.rs
+index 8e46fa5e8b9ca501a19907cc82d6e9f55d2eeeb1..e9a9d9691a5978132af3b722728d05301892c06a 100644
+--- a/app/alldoc/common/reader.rs
++++ b/app/alldoc/common/reader.rs
+@@ -106,6 +106,12 @@ impl<'sections> ReaderSectionLayout<'sections> {
+         Self { layout, sections }
+     }
+ 
++    /// Final body rectangle in viewport pixels, after reserving section controls.
++    /// This is the slot passed to the body factory and assigned to its node.
++    pub const fn body_bounds(&self) -> IRect {
++        self.layout.body_bounds()
++    }
++
+     /// Final body width and height, in pixels, after reserving section controls.
+     pub const fn body_size(&self) -> (i32, i32) {
+         self.layout.body_size()
+@@ -174,6 +180,12 @@ impl ReaderLayout {
+         }
+     }
+ 
++    /// Body rectangle in viewport pixels. This is the slot passed to the
++    /// body factory and assigned to its node.
++    pub const fn body_bounds(&self) -> IRect {
++        self.body
++    }
++
+     /// Width and height in pixels, not available glyph or line counts. The
+     /// reserved footer is unchanged if the owner omits the pager.
+     pub const fn body_size(&self) -> (i32, i32) {
+@@ -321,6 +333,31 @@ impl ReaderLayout {
+     }
+ }
+ 
++/// Fit positive source dimensions inside a viewport whose origin is (0, 0).
++/// The dimensions can be any common unit, such as bitmap pixels or PDF points.
++/// Round the fitted cross-axis down (at least one pixel), then center with any
++/// odd spare pixel on the right or bottom. Return None for a zero source axis
++/// or a nonpositive viewport axis.
++#[must_use]
++pub fn aspect_fit(
++    (source_width, source_height): (u32, u32),
++    (width, height): (i32, i32),
++) -> Option<IRect> {
++    if source_width == 0 || source_height == 0 || width <= 0 || height <= 0 {
++        return None;
++    }
++    // A positive i32 viewport extent times a u32 source extent fits in i64.
++    let (pw, ph) = (i64::from(source_width), i64::from(source_height));
++    let (w, h) = (i64::from(width), i64::from(height));
++    let (dw, dh) = if w * ph <= h * pw {
++        (width, (w * ph / pw).max(1) as i32)
++    } else {
++        ((h * pw / ph).max(1) as i32, height)
++    };
++    let (x, y) = ((width - dw) / 2, (height - dh) / 2);
++    Some(IRect::new(x, y, x + dw, y + dh))
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -337,6 +374,56 @@ mod tests {
+         next: ReaderAction { label: "Next sheet", action: 0x2505, enabled: true },
+     };
+ 
++    #[test]
++    fn body_bounds_matches_factory_and_final_node() {
++        let actions = ReaderActions { back: BACK, paging: None };
++        let viewport = (360, 640, 1.0);
++        let stock = ReaderLayout::new(viewport.0, viewport.1, viewport.2);
++        let original = IRect::new(16, 170, 344, 564);
++        assert_eq!(stock.body_bounds(), original);
++
++        fn check_body(bounds: IRect, root: &Node<'_>) {
++            let Content::Frame { children } = &root.content else { panic!("reader root") };
++            assert_eq!(children[3].bounds, bounds);
++        }
++        fn body(expected: IRect, actual: IRect, text: &str) -> Node<'_> {
++            assert_eq!(actual, expected);
++            // Returning different bounds must not change the slot.
++            ui!(text(IRect::new(0, 0, 0, 0), None, text))
++        }
++        stock.with_body_node(TEXT, actions, ReaderPalette::Inherit, |slot, text| body(original, slot, text),
++            |root| check_body(original, root));
++        for (sections, expected) in [(None, original), (Some(SECTIONS), IRect::new(16, 170, 344, 500))] {
++            let layout = ReaderSectionLayout::new(viewport.0, viewport.1, viewport.2, 1.0, sections);
++            assert_eq!(layout.body_bounds(), expected);
++            assert_eq!(layout.body_size(),
++                (expected.right - expected.left, expected.bottom - expected.top));
++            layout.with_body_node(TEXT, actions, ReaderPalette::Inherit, |slot, text| body(expected, slot, text),
++                |root| check_body(expected, root));
++        }
++    }
++
++    #[test]
++    fn aspect_fit_keeps_integer_rounding_and_one_pixel_minimum() {
++        assert_eq!(aspect_fit((600, 900), (1080, 600)), Some(IRect::new(340, 0, 740, 600)));
++        assert_eq!(aspect_fit((900, 600), (5, 7)), Some(IRect::new(0, 2, 5, 5)));
++        assert_eq!(aspect_fit((4, 3), (10, 7)), Some(IRect::new(0, 0, 9, 7)));
++        assert_eq!(aspect_fit((3, 3), (5, 5)), Some(IRect::new(0, 0, 5, 5)));
++        assert_eq!(aspect_fit((1, i32::MAX as u32), (2, 1)), Some(IRect::new(0, 0, 1, 1)));
++        assert_eq!(aspect_fit((u32::MAX, u32::MAX - 1), (i32::MAX, i32::MAX)),
++            Some(IRect::new(0, 0, i32::MAX, i32::MAX - 1)));
++    }
++
++    #[test]
++    fn aspect_fit_refuses_invalid_extents() {
++        for source in [(0, 1), (1, 0), (0, 0)] {
++            assert_eq!(aspect_fit(source, (10, 10)), None);
++        }
++        for viewport in [(0, 1), (1, 0), (-1, 1), (1, -1)] {
++            assert_eq!(aspect_fit((1, 1), viewport), None);
++        }
++    }
++
+     fn assert_stock_nodes(palette: ReaderPalette<'_>, fill: Option<Color>) {
+         let layout = ReaderLayout::new(360, 640, 1.0);
+         assert_eq!(layout.body_size(), (328, 394));

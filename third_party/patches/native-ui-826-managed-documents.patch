@@ -1,0 +1,2450 @@
+diff --git a/crates/native-ui/Cargo.toml b/crates/native-ui/Cargo.toml
+index 084662d4672a6617ccccb759823e233aa5d604a2..dc9777f4adbd642955c4acafb7b666b3414b15b9 100644
+--- a/crates/native-ui/Cargo.toml
++++ b/crates/native-ui/Cargo.toml
+@@ -13,6 +13,9 @@ publish = false
+ window-configuration = []
+ # Empty WebView surface lifecycle; navigation is a separate binding.
+ android-webview-host = []
++# Original, read-granted external intent and resumed visit protocol. Separate from WebView.
++android-document-ingress = ["dep:libc"]
++android-managed-document-frame = ["android-document-ingress"]
+ # Route-scoped committed system Back from the stock Android API 33+ dispatcher.
+ frame-system-back = []
+ # Mount a producer-owned, completed Android Bitmap without recoloring its pixels.
+diff --git a/crates/native-ui/android/document/DocumentActivity.java b/crates/native-ui/android/document/DocumentActivity.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..64bfcf5364724849a3c864c9a53212e8f349a591
+--- /dev/null
++++ b/crates/native-ui/android/document/DocumentActivity.java
+@@ -0,0 +1,220 @@
++// SPDX-License-Identifier: Apache-2.0
++package io.smallthingz.nativeui;
++
++import android.app.NativeActivity;
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.PackageManager;
++import android.net.Uri;
++import android.os.Bundle;
++import android.os.Looper;
++import android.os.ParcelFileDescriptor;
++import android.os.Process;
++import java.io.IOException;
++import java.util.ArrayDeque;
++
++/** Opt-in replacement class for the single native launcher. Use singleTop. */
++public final class DocumentActivity extends NativeActivity {
++    private long owner;
++    private boolean destroyed, creating, observeResume, resumed;
++    private long transition;
++    private int pauseDepth;
++    private final ArrayDeque<Slot> pending = new ArrayDeque<>();
++
++    private static final class Slot { Source source; long visit; boolean ready, cold; }
++
++    @Override protected void onCreate(Bundle state) {
++        creating = true;
++        try {
++            if (state == null) { Slot slot = begin(true); complete(slot, getIntent()); } // never sample again on resume/recreate
++            super.onCreate(state);                    // loads the actual native app library
++        } finally {
++            creating = false;
++            if (owner == 0) pending.clear();
++        }
++        drain();
++    }
++
++    @Override protected void onNewIntent(Intent next) {
++        Slot slot = begin(false); // reserve order even if super/extraction reenters
++        super.onNewIntent(next);
++        complete(slot, next); // the actual callback, not the earlier launch intent
++    }
++
++    private Slot begin(boolean cold) {
++        if (destroyed || (!creating && owner == 0)) return null;
++        Slot slot = new Slot();
++        pending.addLast(slot);
++        slot.cold = cold;
++        slot.visit = owner == 0 ? -1 : visit(owner); // bind before framework getters
++        return slot;
++    }
++
++    private void complete(Slot slot, Intent intent) {
++        if (slot == null) return;
++        slot.source = extract(intent, slot.cold);
++        slot.ready = true;
++        drain();
++    }
++
++    @Override protected void onResume() {
++        long stamp = ++transition;
++        super.onResume();
++        if (!destroyed && pauseDepth == 0 && transition == stamp && !resumed) {
++            resumed = true;
++            if (observeResume && owner != 0) lifecycle(owner, true);
++        }
++    }
++
++    @Override protected void onPause() {
++        ++transition;
++        resumed = false;
++        ++pauseDepth;
++        try { if (observeResume && owner != 0) lifecycle(owner, false); }
++        finally {
++            try { super.onPause(); }
++            finally { --pauseDepth; }
++        }
++    }
++
++    @Override protected void onDestroy() {
++        destroyed = true;
++        ++transition; resumed = false;
++        long old = owner;
++        owner = 0;
++        pending.clear();
++        try { if (old != 0) retire(old); } finally { super.onDestroy(); }
++    }
++
++    private boolean install(long id) {
++        if (destroyed || owner != 0 || id == 0) return false;
++        owner = id;
++        long initial = visit(id);
++        for (Slot slot : pending) if (slot.visit == -1) slot.visit = initial;
++        drain(); // enqueue before the native pump installs its handler
++        return !destroyed && owner == id;
++    }
++
++    private boolean installResumed(long id) {
++        if (destroyed || owner != 0 || id == 0) return false;
++        observeResume = true;
++        if (!install(id)) return false;
++        if (resumed && !destroyed && owner == id) lifecycle(id, true);
++        return !destroyed && owner == id;
++    }
++
++    private void forget(long id) {
++        if (owner == id) { owner = 0; observeResume = false; pending.clear(); }
++    }
++
++    @SuppressWarnings("deprecation")
++    private Source extract(Intent intent, boolean cold) {
++        if (destroyed || (!creating && owner == 0) || intent == null) return null;
++        try {
++            final int flags = intent.getFlags();
++            if ((cold && (flags & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) ||
++                (flags & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) return null;
++            final Uri uri;
++            final int kind;
++            if (Intent.ACTION_VIEW.equals(intent.getAction())) {
++                if (intent.hasExtra(Intent.EXTRA_STREAM)) return null;
++                kind = 0; uri = intent.getData();
++            } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
++                if (intent.getData() != null) return null;
++                Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
++                if (!(stream instanceof Uri)) return null;
++                kind = 1; uri = (Uri)stream;
++            } else return null;
++            if (uri == null || !"content".equals(uri.getScheme()) ||
++                uri.getEncodedAuthority() == null || uri.getEncodedAuthority().isEmpty()) return null;
++            android.content.ClipData clip = intent.getClipData();
++            if (clip != null && (clip.getItemCount() != 1 || !uri.equals(clip.getItemAt(0).getUri()))) return null;
++            if (checkUriPermission(uri, Process.myPid(), Process.myUid(),
++                    Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) return null;
++            Context app = getApplicationContext();
++            return !destroyed && app != null ? new Source(app, uri, kind) : null;
++        } catch (RuntimeException malformedOrRevoked) { return null; }
++    }
++
++    private void drain() {
++        while (!destroyed && owner != 0 && !pending.isEmpty() && pending.peekFirst().ready) {
++            Slot slot = pending.removeFirst();
++            if (slot.source != null && slot.visit > 0) offer(owner, slot.visit, slot.source.kind, slot.cold, slot.source);
++        }
++    }
++
++    private boolean managedParent(Object parent) {
++        if (destroyed || owner == 0 || !observeResume || !(parent instanceof android.widget.FrameLayout)) return false;
++        android.view.View v = (android.view.View) parent;
++        android.view.Window w = getWindow();
++        return w != null && v.getWindowToken() != null && v.getRootView() == w.getDecorView();
++    }
++    private Object newManagedChild(Object parent) {
++        return managedParent(parent) ? new ManagedChild(this,(android.widget.FrameLayout)parent) : null;
++    }
++    private static final class ManagedChild extends android.widget.FrameLayout {
++        final DocumentActivity receiver;
++        final android.widget.FrameLayout host;
++        boolean retired;
++        ManagedChild(DocumentActivity receiver, android.widget.FrameLayout host) {
++            super(receiver); this.receiver=receiver; this.host=host;
++        }
++        private boolean attachOwned() {
++            if (retired || !receiver.managedParent(host) || getParent()!=null) return false;
++            host.addView(this,new android.widget.FrameLayout.LayoutParams(-1,-1));
++            return current();
++        }
++        private boolean current() {
++            return !retired && receiver.managedParent(host) && getParent()==host
++                && getWindowToken()!=null && !retired;
++        }
++        @Override protected void onDetachedFromWindow() {
++            retired=true;
++            super.onDetachedFromWindow();
++        }
++        private void removeOwned() {
++            retired=true;
++            if (getParent()==host) host.removeView(this);
++            if (getParent()==host) throw new IllegalStateException("managed frame still attached");
++        }
++        private Object newReply() { return current() ? new DecisionReply(this) : null; }
++    }
++    /** Main-thread answer for a specific installed child and attempt, not permission to open. */
++    public static final class DecisionReply {
++        private final java.lang.ref.WeakReference<ManagedChild> child;
++        private boolean sent;
++        private DecisionReply(ManagedChild child) { this.child=new java.lang.ref.WeakReference<>(child); }
++        public void complete(boolean accepted) {
++            if (Looper.myLooper()!=Looper.getMainLooper() || sent) return;
++            ManagedChild c=child.get();
++            if (c==null || !c.current() || sent) return;
++            sent=true;
++            c.receiver.managedDecision(c.receiver.owner,this,accepted);
++        }
++    }
++    private native void managedDecision(long id, Object reply, boolean accepted);
++
++    private native void lifecycle(long id, boolean resumed);
++    private native long visit(long id);
++    private native void offer(long id, long stamp, int kind, boolean cold, Object source);
++    private native void retire(long id);
++
++    /** Not constructible from caller data; holds no Activity. No resolver call until worker open. */
++    private static final class Source {
++        final Context context;
++        final Uri uri;
++        final int kind;
++        Source(Context context, Uri uri, int kind) { this.context = context; this.uri = uri; this.kind = kind; }
++        private int open() throws IOException {
++            if (Looper.myLooper() == Looper.getMainLooper()) throw new IllegalStateException("document open requires worker");
++            ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r");
++            if (fd == null) throw new IOException("no document descriptor");
++            boolean transferred = false;
++            try {
++                int raw = fd.detachFd();
++                transferred = true;
++                return raw;
++            } finally { if (!transferred) fd.close(); }
++        }
++    }
++}
+diff --git a/crates/native-ui/android/document/consumer-rules.pro b/crates/native-ui/android/document/consumer-rules.pro
+new file mode 100644
+index 0000000000000000000000000000000000000000..c175f721c1aff32986ae1ecc1cd0f4de5d5c16a4
+--- /dev/null
++++ b/crates/native-ui/android/document/consumer-rules.pro
+@@ -0,0 +1,4 @@
++-keep class io.smallthingz.nativeui.DocumentActivity { *; }
++-keep class io.smallthingz.nativeui.DocumentActivity$Source { *; }
++-keep class io.smallthingz.nativeui.DocumentActivity$ManagedChild { *; }
++-keep class io.smallthingz.nativeui.DocumentActivity$DecisionReply { *; }
+diff --git a/crates/native-ui/src/android.rs b/crates/native-ui/src/android.rs
+index acf41dfe4bed71c2a4b4ed22b5fbfcf37259d77c..af86fd52ac012c8f3fc5a219ab809e3236a392a9 100644
+--- a/crates/native-ui/src/android.rs
++++ b/crates/native-ui/src/android.rs
+@@ -58,6 +58,17 @@ pub use native_activity::https_link::{FixedHttpsLink, LinkLaunch};
+ #[cfg(feature = "android-webview-host")]
+ pub use native_activity::webview_host::{AddressInput, AddressWake, DocumentChange, DocumentWake, WebViewCleanup, WebViewHost, WebViewOwner, layout_ready::SlotMount};
+ mod launch;
++#[cfg(feature = "android-document-ingress")]
++pub use crate::app::document_ingress::{
++    DocumentAction, DocumentFlowGuard, DocumentResumeProof, DocumentUri, DocumentVisit,
++    DocumentWorker, DocumentWorkerPermit, ResumedDocumentWorkerPermit,
++};
++#[cfg(feature = "android-document-ingress")]
++pub use launch::{
++    DocumentOrigin, FlowAdmissionError, ResumedDocumentAttempt, ResumedDocumentEvent,
++    ResumedDocumentFlowJob, ResumedDocumentWork, run_with_resumed_document_flows,
++    run_with_resumed_document_flows_and_result_wake,
++};
+ #[doc(hidden)]
+ pub use native_activity::{NativeActivity, native_activity_create, native_activity_create_with_payload, native_activity_create_with_routes};
+ #[cfg(feature = "window-configuration")]
+@@ -143,6 +154,10 @@ pub(crate) use native_ui_jni_macros::{bind_java_type, native_method};
+ /// A failure mounting a view tree into an Android host.
+ #[derive(Debug, thiserror::Error)]
+ pub enum MountError {
++    #[cfg(feature = "android-managed-document-frame")]
++    /// A managed mount, retirement or leave-request adapter panicked.
++    #[error("managed document callback panicked")]
++    ManagedCallbackPanicked,
+     #[cfg(feature = "android-bitmap-page")]
+     /// The supplied render result is null, recycled or not an Android Bitmap.
+     #[error("invalid rendered Android Bitmap")]
+diff --git a/crates/native-ui/src/android/app_window.rs b/crates/native-ui/src/android/app_window.rs
+index 073da37be1f210f3b79233af794a8c8f2ae34059..bc23ee0adb53e5bfdd0b913cacd4939d45401100 100644
+--- a/crates/native-ui/src/android/app_window.rs
++++ b/crates/native-ui/src/android/app_window.rs
+@@ -60,6 +60,8 @@ fn dropdown_event_sink<F: Fn(AppEvent) + 'static>(sink: Rc<F>) -> Rc<dyn Fn(Acti
+ /// retain a handle for the next presentation or teardown to retry. Call
+ /// [`Self::unmount`] during Activity teardown to remove the installed root.
+ pub struct AndroidAppWindow<F, I = ActionId> {
++    #[cfg(feature = "android-managed-document-frame")]
++    pub(in crate::android) managed: super::launch::documents::managed::WindowSlot,
+     #[cfg(feature = "android-webview-host")]
+     web: Option<super::native_activity::webview_host::LayoutBinding>,
+     #[cfg(feature = "android-anchored-dropdown")]
+@@ -153,6 +155,8 @@ impl<F, I> AndroidAppWindow<F, I> {
+             focus_fallback: None,
+             #[cfg(feature = "android-webview-host")]
+             web: None,
++            #[cfg(feature = "android-managed-document-frame")]
++            managed: Default::default(),
+             current: None,
+             retiring: None,
+             back: None,
+@@ -367,6 +371,8 @@ impl<F, I> AndroidAppWindow<F, I> {
+         }
+         self.disable_back(env)?;
+         self.stop_observing_metrics(env)?;
++        #[cfg(feature = "android-managed-document-frame")]
++        self.managed.remove(env)?;
+         remove(&mut self.retiring, env)?;
+         remove(&mut self.current, env)?;
+         #[cfg(feature = "icon-action")]
+@@ -378,6 +384,12 @@ impl<F, I> AndroidAppWindow<F, I> {
+     // listener). Each remaining root gets its own frame and exception boundary.
+     // MountedAndroidActions::unmount verifies the parent before removing a root.
+     pub(super) fn remove_remaining_roots(&mut self) {
++        #[cfg(feature = "android-managed-document-frame")]
++        if self.managed.has_root()
++            && let Err(error) = self.vm.attach_current_thread(|env| self.managed.remove(env))
++        {
++            super::native_activity::report_error(&error);
++        }
+         for slot in [&mut self.retiring, &mut self.current] {
+             if slot.is_some()
+                 && let Err(error) = self.vm.attach_current_thread(|env| remove(slot, env))
+@@ -482,6 +494,8 @@ impl<F, I> AndroidAppWindow<F, I> {
+         #[cfg(feature = "android-webview-host")]
+         self.retire_web_layout()?;
+         self.vm.with_local_frame(8, |env| {
++            #[cfg(feature = "android-managed-document-frame")]
++            self.managed.remove(env)?;
+             remove(&mut self.retiring, env)?;
+             #[cfg(feature = "icon-action")]
+             super::icon_focus::settle(env, &mut self.focus_fallback, false)?;
+@@ -553,11 +567,47 @@ impl<F, I> AndroidAppWindow<F, I> {
+ }
+ 
+ 
++#[cfg(feature = "android-managed-document-frame")]
++impl super::ActivityHost {
++    pub(crate) fn present_managed<G>(
++        &mut self, visit: &super::DocumentVisit,
++        mount: impl FnOnce(&mut Env<'_>, &JObject<'_>, &JObject<'_>) -> Result<Option<G>, MountError>,
++    ) -> Result<bool, MountError>
++    where G: FnOnce(&mut Env<'_>) -> Result<(), MountError> + 'static,
++    {
++        let vm = self.vm.clone();
++        vm.with_local_frame(24, |env| {
++            super::accessibility::require_main_thread(env)?;
++            let eligible = self.managed.can_present(env, self.host.as_obj())?;
++            // An exclusive route must retire the outgoing native controls even
++            // if its own child cannot be installed in this (detached) host yet.
++            self.revoke_tree_actions();
++            #[cfg(feature = "android-anchored-dropdown")]
++            self.retire_dropdown()?;
++            #[cfg(feature = "android-webview-host")]
++            self.retire_web_layout()?;
++            remove(&mut self.retiring, env)?;
++            remove(&mut self.current, env)?;
++            #[cfg(feature = "icon-action")]
++            super::icon_focus::settle(env, &mut self.focus_fallback, true)?;
++            if !eligible {
++                self.managed.remove(env)?;
++                return Ok(false);
++            }
++            self.managed.present(env, self.host.as_obj(), visit, mount)
++        })
++    }
++}
++
+ impl<F, I> Drop for AndroidAppWindow<F, I> {
+     fn drop(&mut self) {
+         #[cfg(feature = "android-webview-host")]
+         drop(self.web.take());
+         self.revoke_tree_actions();
++        #[cfg(feature = "android-managed-document-frame")]
++        if self.managed.has_root() {
++            let _ = self.vm.attach_current_thread(|env| self.managed.remove(env));
++        }
+         #[cfg(feature = "android-anchored-dropdown")]
+         if let Some(owner) = &self.dropdown {
+             // Revoke both roots before calling Java: dismiss can synchronously
+diff --git a/crates/native-ui/src/android/launch.rs b/crates/native-ui/src/android/launch.rs
+index d9af2c27d01236f8f8714ecc5bfcaa7893dd239a..a4dc3ee2a999135e0786a9a270a922067694c829 100644
+--- a/crates/native-ui/src/android/launch.rs
++++ b/crates/native-ui/src/android/launch.rs
+@@ -19,6 +19,16 @@ mod service;
+ pub use service::{ActivityActivation, CopyActivation, CopyError, ServiceError, ServiceWake};
+ use service::WakeRegistration;
+ 
++#[cfg(feature = "android-document-ingress")]
++use crate::{app::document_ingress::DocumentVisit, dsl::ActionId};
++#[cfg(feature = "android-document-ingress")]
++pub(in crate::android) mod documents;
++#[cfg(feature = "android-document-ingress")]
++pub use documents::{
++    DocumentOrigin, FlowAdmissionError, ResumedDocumentAttempt, ResumedDocumentEvent,
++    ResumedDocumentFlowJob, ResumedDocumentWork,
++};
++
+ #[cfg(feature = "frame-system-back")]
+ mod system_back;
+ 
+@@ -47,6 +57,10 @@ pub enum LaunchError {
+     /// No usable Activity locale, density or layout direction (or API below 21).
+     #[error("Android Activity configuration unavailable")]
+     ConfigurationUnavailable,
++    #[cfg(feature = "android-document-ingress")]
++    /// The opted-in final DocumentActivity receiver could not be installed.
++    #[error("Android document receiver unavailable")]
++    DocumentEntryUnavailable,
+     /// No reliable value from a private preference store (e.g. removed during the read).
+     #[error("Android Activity preference unavailable")]
+     PreferenceUnavailable,
+@@ -187,44 +201,184 @@ where
+     R: Into<AppChanges>,
+ {
+     run_initializing_delivery::<false, _, _, _, _>(
+-        move |env, activity, pump, events| {
+-            let bound = bind(env, activity);
+-            if env.exception_check() { return Err(Error::JavaException.into()); }
+-            if pump.is_closing() { return Err(LaunchError::OutsideEntry); }
+-            let service = bound.map_err(ServiceError::Bind).and_then(|backend| {
+-                WakeRegistration::new(events)
+-                    .map(|(registration, wake)| (backend, registration, wake))
+-                    .map_err(ServiceError::Wake)
+-            });
+-            Ok((state, service, Rc::downgrade(events)))
+-        },
++        move |env, activity, pump, events| bind_service(state, bind, env, activity, pump, events),
+         |_, _| {},
+-        move |(state, service, events), event| {
+-            let source = events.upgrade();
+-            let retired = ServiceError::Retired;
+-            let action = match (&source, event) {
+-                (Some(events), AppEvent::Action(id))
+-                    if events.pump.upgrade().is_some_and(|pump| pump.take_activation(id)) => {
+-                    if copy_action == Some(id) {
+-                        Some(ActivityActivation::Copy(CopyActivation(events)))
+-                    } else {
+-                        Some(ActivityActivation::Service(service.as_ref().and_then(
+-                            |(backend, registration, wake)| {
+-                                registration.active().then_some((backend, wake)).ok_or(&retired)
+-                            },
+-                        )))
+-                    }
+-                }
+-                _ => None,
+-            };
+-            Ok(update(state, event, action))
+-        },
++        move |state, event| Ok(update_with_service(state, event, copy_action, &mut update)),
+         move |(state, _, _)| ready(state),
+         move |(state, _, _), frame| view(state, frame),
+         LaunchMode::Service { copy_action },
+     )
+ }
+ 
++type ServiceState<S, B, E> = (
++    S, Result<(B, WakeRegistration, ServiceWake), ServiceError<E>>, Weak<Events>,
++);
++
++fn bind_service<S, B, E>(
++    state: S, bind: fn(&mut Env<'_>, &JObject<'_>) -> Result<B, E>,
++    env: &mut Env<'_>, activity: &JObject<'_>, pump: &ActivityPump<LaunchError>, events: &Rc<Events>,
++) -> Result<ServiceState<S, B, E>, LaunchError> {
++    let bound = bind(env, activity);
++    if env.exception_check() { return Err(Error::JavaException.into()); }
++    if pump.is_closing() { return Err(LaunchError::OutsideEntry); }
++    let service = bound.map_err(ServiceError::Bind).and_then(|backend| {
++        WakeRegistration::new(events)
++            .map(|(registration, wake)| (backend, registration, wake))
++            .map_err(ServiceError::Wake)
++    });
++    Ok((state, service, Rc::downgrade(events)))
++}
++
++fn update_with_service<S, B, E, R>(
++    (state, service, events): &mut ServiceState<S, B, E>, event: AppEvent,
++    copy_action: Option<crate::dsl::ActionId>,
++    update: &mut impl FnMut(&mut S, AppEvent, Option<ActivityActivation<'_, B, E>>) -> R,
++) -> R {
++    let source = events.upgrade();
++    let retired = ServiceError::Retired;
++    let action = match (&source, event) {
++        (Some(events), AppEvent::Action(id))
++            if events.pump.upgrade().is_some_and(|pump| pump.take_activation(id)) => {
++            if copy_action == Some(id) {
++                Some(ActivityActivation::Copy(CopyActivation(events)))
++            } else {
++                Some(ActivityActivation::Service(service.as_ref().and_then(
++                    |(backend, registration, wake)| {
++                        registration.active().then_some((backend, wake)).ok_or(&retired)
++                    },
++                )))
++            }
++        }
++        _ => None,
++    };
++    update(state, event, action)
++}
++
++/// Bind the final packaged DocumentActivity to the existing Android Views
++/// runner. The receiver only accepts an original read-granted VIEW or SEND
++/// occurrence; lifecycle and managed decisions are non-activation deliveries.
++/// A live selected visit and resumed attempt are required for admission.
++/// With `observe_direction`, enable the existing `window-configuration` feature.
++///
++/// # Errors
++/// As for [`run_with_service`], or when the required receiver or direction
++/// observer is unavailable. Recoverable bind errors can still open the UI;
++/// they cannot issue a document worker.
++#[cfg(feature = "android-document-ingress")]
++pub fn run_with_resumed_document_flows<S, B, E, P, U, W, V, R>(
++    state: S, copy: Option<ActionId>, bind: fn(&mut Env<'_>, &JObject<'_>) -> Result<B, E>,
++    project: fn(&B) -> P, observe_direction: bool,
++    select: impl Fn(&S) -> Option<&DocumentVisit> + 'static,
++    receive: impl FnMut(&mut S, ResumedDocumentEvent<P>) -> AppChanges + 'static,
++    update: U, ready: W, view: V,
++) -> Result<(), LaunchError>
++where
++    S: 'static, B: 'static, E: 'static, P: Clone + Send + 'static,
++    U: FnMut(&mut S, AppEvent, Option<ActivityActivation<'_, B, E>>) -> R + 'static,
++    W: FnMut(&mut S) -> AppChanges + 'static,
++    V: FnMut(&S, Frame<'_, ActivityHost>) -> Result<(), MountError> + 'static,
++    R: Into<AppChanges>,
++{
++    run_resumed(state, copy, bind, project, observe_direction, None, select, receive, update, ready, view)
++}
++
++/// Like [`run_with_resumed_document_flows`], lending the original result wake
++/// once to the initial state before Opened, after successful projection and
++/// while the same registration and Activity remain live. Do not start work
++/// from this initializer: publish the ticketed result to the original mailbox
++/// before waking. A pre-Opened signal need not be replayed. The signal is not
++/// a result, an acknowledgment, or action authority.
++///
++/// # Errors
++/// The same launch errors as [`run_with_resumed_document_flows`].
++#[cfg(feature = "android-document-ingress")]
++pub fn run_with_resumed_document_flows_and_result_wake<S, B, E, P, U, W, V, R>(
++    state: S, copy: Option<ActionId>, bind: fn(&mut Env<'_>, &JObject<'_>) -> Result<B, E>,
++    project: fn(&B) -> P, observe_direction: bool,
++    install: impl FnOnce(&mut S, &ServiceWake) + 'static,
++    select: impl Fn(&S) -> Option<&DocumentVisit> + 'static,
++    receive: impl FnMut(&mut S, ResumedDocumentEvent<P>) -> AppChanges + 'static,
++    update: U, ready: W, view: V,
++) -> Result<(), LaunchError>
++where
++    S: 'static, B: 'static, E: 'static, P: Clone + Send + 'static,
++    U: FnMut(&mut S, AppEvent, Option<ActivityActivation<'_, B, E>>) -> R + 'static,
++    W: FnMut(&mut S) -> AppChanges + 'static,
++    V: FnMut(&S, Frame<'_, ActivityHost>) -> Result<(), MountError> + 'static,
++    R: Into<AppChanges>,
++{
++    run_resumed(state, copy, bind, project, observe_direction, Some(Box::new(install)),
++        select, receive, update, ready, view)
++}
++
++#[cfg(feature = "android-document-ingress")]
++fn run_resumed<S, B, E, P, U, W, V, R>(
++    state: S, copy_action: Option<ActionId>, bind: fn(&mut Env<'_>, &JObject<'_>) -> Result<B, E>,
++    project: fn(&B) -> P, observe_direction: bool, mut install: Option<documents::InstallWake<S>>,
++    select: impl Fn(&S) -> Option<&DocumentVisit> + 'static,
++    mut receive: impl FnMut(&mut S, ResumedDocumentEvent<P>) -> AppChanges + 'static,
++    mut update: U, mut ready: W, mut view: V,
++) -> Result<(), LaunchError>
++where
++    S: 'static, B: 'static, E: 'static, P: Clone + Send + 'static,
++    U: FnMut(&mut S, AppEvent, Option<ActivityActivation<'_, B, E>>) -> R + 'static,
++    W: FnMut(&mut S) -> AppChanges + 'static,
++    V: FnMut(&S, Frame<'_, ActivityHost>) -> Result<(), MountError> + 'static,
++    R: Into<AppChanges>,
++{
++    if observe_direction && !cfg!(feature = "window-configuration") {
++        return Err(LaunchError::ConfigurationUnavailable);
++    }
++    let initialize = move |env: &mut Env<'_>, activity: &JObject<'_>,
++        pump: &ActivityPump<LaunchError>, events: &Rc<Events>| {
++        let mut state = bind_service(state, bind, env, activity, pump, events)?;
++        let check = |env: &mut Env<'_>| -> Result<(), LaunchError> {
++            if env.exception_check() { return Err(Error::JavaException.into()); }
++            if pump.is_closing() { return Err(LaunchError::OutsideEntry); }
++            Ok(())
++        };
++        let mut resources = None;
++        let mut retire_service = None;
++        if let Ok((backend, registration, wake)) = &state.1 {
++            retire_service = Some(registration.disposer());
++            if registration.active() {
++                let checkpoint = registration.checkpoint();
++                let projected = project(backend);
++                check(env)?;
++                if registration.active() {
++                    resources = Some(Rc::new((projected, wake.clone(), checkpoint)));
++                    if let Some(install) = install.take() { install(&mut state.0, wake); }
++                }
++            }
++        }
++        // Dropping an unused initializer or projection can reenter or throw.
++        drop(install);
++        check(env)?;
++        let binding = documents::Binding::new(env, events.clone())?;
++        check(env)?;
++        Ok(Initialized {
++            state,
++            documents: Some(documents::Dispatch {
++                binding, retire_service,
++                select: Rc::new(move |s: &ServiceState<S, B, E>| select(&s.0)),
++                receive: Box::new(move |s: &mut ServiceState<S, B, E>, notice| {
++                    receive(&mut s.0, documents::resumed_event(notice, resources.clone()))
++                }),
++            }),
++        })
++    };
++    let update = move |s: &mut ServiceState<S, B, E>, e| Ok(update_with_service(s, e, copy_action, &mut update));
++    let ready = move |s: &mut ServiceState<S, B, E>| ready(&mut s.0);
++    let view = move |s: &ServiceState<S, B, E>, frame: Frame<'_, ActivityHost>| view(&s.0, frame);
++    let mounted = |_: &ServiceState<S, B, E>, _: &Rc<Events>| {};
++    let mode = LaunchMode::Service { copy_action };
++    if observe_direction {
++        run_initializing_owned::<true, _, _, _, _>(initialize, mounted, update, ready, view, mode)
++    } else {
++        run_initializing_owned::<false, _, _, _, _>(initialize, mounted, update, ready, view, mode)
++    }
++}
++
+ /// Like [`run`], but constructs state from this Activity's resources on its UI
+ /// thread, before installing a window. This is a one-time snapshot per creation;
+ /// declaring in-place locale/density/layout-direction changes does not refresh it.
+@@ -496,9 +650,39 @@ where
+     )
+ }
+ 
++struct Initialized<S> {
++    state: S,
++    #[cfg(feature = "android-document-ingress")]
++    documents: Option<documents::Dispatch<S>>,
++}
++
+ fn run_initializing_delivery<const OBSERVE: bool, S, U, V, R>(
+     initialize: impl FnOnce(&mut Env<'_>, &JObject<'_>, &ActivityPump<LaunchError>, &Rc<Events>) -> Result<S, LaunchError>,
+     mounted: impl FnOnce(&S, &Rc<Events>),
++    update: U,
++    ready: impl FnMut(&mut S) -> AppChanges + 'static,
++    view: V,
++    mode: LaunchMode,
++) -> Result<(), LaunchError>
++where
++    S: 'static,
++    U: FnMut(&mut S, AppEvent) -> Result<R, LaunchError> + 'static,
++    V: FnMut(&S, Frame<'_, ActivityHost>) -> Result<(), MountError> + 'static,
++    R: Into<AppChanges>,
++{
++    run_initializing_owned::<OBSERVE, _, _, _, _>(
++        |env, activity, pump, events| Ok(Initialized {
++            state: initialize(env, activity, pump, events)?,
++            #[cfg(feature = "android-document-ingress")]
++            documents: None,
++        }),
++        mounted, update, ready, view, mode,
++    )
++}
++
++fn run_initializing_owned<const OBSERVE: bool, S, U, V, R>(
++    initialize: impl FnOnce(&mut Env<'_>, &JObject<'_>, &ActivityPump<LaunchError>, &Rc<Events>) -> Result<Initialized<S>, LaunchError>,
++    mounted: impl FnOnce(&S, &Rc<Events>),
+     mut update: U,
+     mut ready: impl FnMut(&mut S) -> AppChanges + 'static,
+     mut view: V,
+@@ -530,7 +714,11 @@ where
+             super::native_activity::observe_configuration(configuration::observer(Rc::clone(&events)))?;
+             if pump.is_closing() { return Err(LaunchError::OutsideEntry); }
+         }
+-        let state = initialize(env, activity, &pump, &events)?;
++        let Initialized {
++            state,
++            #[cfg(feature = "android-document-ingress")]
++            mut documents,
++        } = initialize(env, activity, &pump, &events)?;
+         if pump.is_closing() { return Err(LaunchError::OutsideEntry); }
+         let wake = Rc::downgrade(&events);
+         super::native_activity::listen_to_window(move |reason| {
+@@ -555,6 +743,10 @@ where
+                         move |id| mounted.mounted_action(id, copy_action))?
+                 }
+             };
++            #[cfg(feature = "android-managed-document-frame")]
++            if let Some(docs) = &documents {
++                window.managed.binding = Rc::downgrade(&docs.binding);
++            }
+             let metrics = Rc::clone(&events);
+             let plain = |source: Rc<Events>| MetricsSink::Activity(Box::new(move |size| source.send(AppEvent::Opened(size))));
+             #[cfg(feature = "window-configuration")]
+@@ -586,6 +778,8 @@ where
+                 if let Some(saved_ui) = &saved_ui {
+                     saved_ui.revoke();
+                 }
++                #[cfg(feature = "android-document-ingress")]
++                if let Some(docs) = &mut documents { docs.close(); }
+                 return close_window(&mut window, || {
+                     app.close();
+                     app.state().1.take().map_or(Ok(()), Err)
+@@ -602,10 +796,32 @@ where
+             }) {
+                 window.retire_web_layout()?;
+             }
++            #[cfg(feature = "android-document-ingress")]
++            if delivery.is_document() {
++                if let Some(docs) = &mut documents
++                    && docs.deliver(&mut app, delivery)? && events.is_live()
++                { app.flush(&mut window)?; }
++                #[cfg(feature = "frame-system-back")]
++                if events.is_live() { back.sync(&events, &mut window, app.system_back_scope())?; }
++                return Ok(());
++            }
+             deliver_batch(&mut app, &mut window, delivery,
+                 #[cfg(feature = "window-configuration")] &mut last_direction,
+                 |(state, _)| ready(state),
+-                |(_, error)| error.take().map_or(Ok(()), Err), || !guarded || events.is_live())?;
++                |(state, error)| -> Result<(), LaunchError> {
++                    error.take().map_or(Ok(()), Err)?;
++                    #[cfg(feature = "android-document-ingress")]
++                    if let Some(docs) = &documents {
++                        let metrics = matches!(delivery, Delivery::Input(AppEvent::Opened(_) | AppEvent::Resized(_)));
++                        #[cfg(feature = "window-configuration")]
++                        let metrics = metrics || matches!(delivery, Delivery::HostSample(..));
++                        if metrics { docs.binding.did_open(); }
++                        docs.binding.sync_state(state, &docs.select);
++                    }
++                    #[cfg(not(feature = "android-document-ingress"))]
++                    let _ = state;
++                    Ok(())
++                }, || !guarded || events.is_live())?;
+             #[cfg(feature = "frame-system-back")]
+             if !guarded || events.is_live() { back.sync(&events, &mut window, app.system_back_scope())?; }
+             Ok(())
+diff --git a/crates/native-ui/src/android/launch/documents.rs b/crates/native-ui/src/android/launch/documents.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..904be150969613457dbb1ccabc7e35eb253120bc
+--- /dev/null
++++ b/crates/native-ui/src/android/launch/documents.rs
+@@ -0,0 +1,540 @@
++// SPDX-License-Identifier: Apache-2.0
++use super::*;
++use crate::android::{accessibility::require_main_thread, native_method};
++use crate::app::document_ingress::{DocumentAction, DocumentVisit, Inbox, Lease, DocumentWorker, DocumentWorkerPermit, DocumentFlowGuard, DocumentUri, FirstDocument, ResumeBook, DocumentResumeProof, ResumedDocumentWorkerPermit};
++use jni::{JValue, NativeMethod, objects::{JCharArray, JString, Reference}};
++use super::service::RegistrationCheck;
++use std::{cell::{Cell, RefCell}, fs::File, io, os::fd::{AsRawFd, FromRawFd}};
++
++/// Actual framework delivery path, independent of process lifetime.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum DocumentOrigin { Created, NewIntent }
++struct Source { vm: JavaVM, object: Global<JObject<'static>> }
++
++// Internal until bound to a resumed attempt; no ungated offer leaves this owner.
++struct IncomingDocument {
++    identity: DocumentUri, id: u64, action: DocumentAction, origin: DocumentOrigin,
++    lease: Lease, source: Source,
++}
++struct DocumentWork { lease: Lease, source: Source, worker: Arc<AtomicBool> }
++impl DocumentWork {
++    /// Open the original Uri on the registered worker only. Withdrawn work or
++    /// another receiver's worker cannot open. A File already returned cannot
++    /// be revoked. The app's job-ticket predicate is checked on that worker
++    /// before the provider call and before returning its File. Check it at
++    /// publication too; use a constant predicate only for genuinely visit-scoped work.
++    fn open(self, worker: &DocumentWorker, mut still_current: impl FnMut() -> bool) -> io::Result<File> {
++        let stale = || io::Error::new(io::ErrorKind::Interrupted, "document visit retired");
++        if !worker.matches(&self.worker) { return Err(io::ErrorKind::PermissionDenied.into()); }
++        if !worker.matches(&self.worker) || !self.lease.live() { return Err(stale()); }
++        let attempted = self.source.vm.with_local_frame(8, |env| -> Result<Option<File>, Error> {
++            if !worker.matches(&self.worker) || !self.lease.live() || !still_current() || !worker.matches(&self.worker) || !self.lease.live() { return Ok(None); }
++            let result = env.call_method(self.source.object.as_obj(), jni_str!("open"), jni_sig!("()I"), &[]).and_then(|v| v.i());
++            if env.exception_check() { env.exception_clear(); }
++            let fd = result?;
++            if fd < 0 { return Err(Error::NullPtr("missing document descriptor")); }
++            // SAFETY: Source.open transferred exactly this owned descriptor.
++            Ok(Some(unsafe { File::from_raw_fd(fd) }))
++        });
++        let file = match attempted {
++            Ok(Some(file)) => file,
++            Ok(None) => return Err(stale()),
++            Err(error) => {
++                if !worker.matches(&self.worker) || !self.lease.live() || !still_current()
++                    || !worker.matches(&self.worker) || !self.lease.live() { return Err(stale()); }
++                return Err(io::Error::other(error));
++            }
++        };
++        if !worker.matches(&self.worker) || !self.lease.live() { return Err(stale()); }
++        // SAFETY: File owns the descriptor. F_GETFL takes no third argument.
++        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
++        let validate = if flags < 0 { Err(io::Error::last_os_error()) }
++            else if flags & libc::O_ACCMODE != libc::O_RDONLY || flags & libc::O_PATH != 0 {
++                Err(io::ErrorKind::PermissionDenied.into())
++            } else { Ok(()) };
++        if !worker.matches(&self.worker) || !self.lease.live() || !still_current() || !worker.matches(&self.worker) || !self.lease.live() { return Err(stale()); }
++        validate?;
++        Ok(file)
++    }
++}
++use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
++type Payload = (DocumentAction, DocumentOrigin, Source);
++pub(super) type Select<S> = Rc<dyn Fn(&S) -> Option<&DocumentVisit>>;
++pub(super) type InstallWake<S> = Box<dyn FnOnce(&mut S, &ServiceWake)>;
++pub(super) type Receive<S> = Box<dyn FnMut(&mut S, ResumeNotice) -> AppChanges>;
++
++type DocumentApp<S, U, V> = App<(S, Cell<Option<LaunchError>>), U, V>;
++
++pub(super) struct Dispatch<S> {
++    pub(super) binding: Rc<Binding>,
++    pub(super) select: Select<S>,
++    pub(super) receive: Receive<S>,
++    pub(super) retire_service: Option<Box<dyn FnOnce()>>,
++}
++
++impl<S> Dispatch<S> {
++    pub(super) fn close(&mut self) {
++        self.binding.close();
++        if let Some(retire) = self.retire_service.take() { retire(); }
++    }
++
++    // Called on the original FIFO with handler on-stack. Recheck selector
++    // after each reduction (not only after a painted frame or changed size).
++    pub(super) fn deliver<U, V>(
++        &mut self,
++        app: &mut DocumentApp<S, U, V>,
++        item: Delivery,
++    ) -> Result<bool, LaunchError>
++    where U: FnMut(&mut (S, Cell<Option<LaunchError>>), AppEvent) -> AppChanges,
++    {
++        let b = &self.binding;
++        let step = match item {
++            Delivery::ResumeOffer(id, step) => {
++                if let Some(doc) = b.take(id, &app.state().0, &self.select) {
++                    b.deposit(id, doc);
++                }
++                step
++            }
++            Delivery::DocumentLifecycle(step) => step,
++            #[cfg(feature = "android-managed-document-frame")]
++            Delivery::ManagedDecision(serial, accepted) => {
++                let Some(notice) = b.take_decision(serial, accepted, &app.state().0, &self.select)?
++                else { return Ok(false) };
++                return Ok(self.reduce(app, notice));
++            }
++            _ => unreachable!("private document delivery only"),
++        };
++        let mut render = false;
++        if b.live() && let Some(notice) = b.withdrawn() {
++            render = self.reduce(app, notice);
++        }
++        if self.binding.live() && let Some(notice) = self.binding.attempt(step) {
++            render |= self.reduce(app, notice);
++        }
++        Ok(render)
++    }
++
++    fn reduce<U, V>(
++        &mut self,
++        app: &mut DocumentApp<S, U, V>,
++        notice: ResumeNotice,
++    ) -> bool
++    where U: FnMut(&mut (S, Cell<Option<LaunchError>>), AppEvent) -> AppChanges,
++    {
++        let render = app.queue_document(|(s, _)| (self.receive)(s, notice));
++        self.binding.sync_state(&app.state().0, &self.select);
++        render
++    }
++}
++
++pub(in crate::android) struct Binding {
++    #[cfg(feature = "android-managed-document-frame")]
++    managed: managed::Registry,
++    resume: RefCell<ResumeBook<IncomingDocument>>,
++    owner: i64, events: Rc<Events>, inbox: RefCell<Inbox<Payload>>, first: RefCell<FirstDocument<Payload>>, worker: Arc<AtomicBool>,
++}
++thread_local! {
++    static NEXT: Cell<i64> = const { Cell::new(0) };
++    static OWNERS: RefCell<Vec<(i64, Weak<Binding>)>> = const { RefCell::new(Vec::new()) };
++}
++const METHODS: &[NativeMethod] = &[
++    native_method! { fn visit(owner: jlong) -> jlong },
++    native_method! { fn offer(owner: jlong, stamp: jlong, kind: jint, cold: jboolean, source: JObject) },
++    native_method! { fn retire(owner: jlong) },
++];
++
++#[cfg(feature = "android-managed-document-frame")]
++pub(in crate::android) mod managed;
++
++const LIFECYCLE: &[NativeMethod] = &[native_method! { fn lifecycle(owner: jlong, resumed: jboolean) }];
++fn lifecycle(env: &mut Env<'_>, this: JObject<'_>, id:i64, resumed:bool)->Result<(),MountError> {
++    if let Some(b)=owner(env,&this,id)? && b.live() {
++        let next=b.resume.borrow_mut().transition(resumed);
++        if let Some(step)=next { b.lifecycle_marker(step); }
++    }
++    Ok(())
++}
++
++fn owner(env: &mut Env<'_>, this: &JObject<'_>, id: i64) -> Result<Option<Rc<Binding>>, MountError> {
++    require_main_thread(env)?;
++    let active = OWNERS.with_borrow(|v| v.binary_search_by_key(&id, |p| p.0).ok().and_then(|i| v[i].1.upgrade()));
++    if let Some(b) = active && env.is_same_object(this, b.events.activity.as_obj())? { return Ok(Some(b)); }
++    Ok(None)
++}
++fn visit(env: &mut Env<'_>, this: JObject<'_>, id: i64) -> Result<i64, MountError> {
++    Ok(owner(env, &this, id)?.filter(|b| b.live()).map_or(0, |b| b.stamp()))
++}
++fn offer(env: &mut Env<'_>, this: JObject<'_>, id: i64, stamp: i64, kind: i32, cold: bool, object: JObject<'_>) -> Result<(), MountError> {
++    let Some(b) = owner(env, &this, id)? else { return Ok(()) };
++    if !b.live() || object.is_null() { return Ok(()); }
++    let action = match kind { 0 => DocumentAction::View, 1 => DocumentAction::Send, _ => return Ok(()) };
++    let source = Source { vm: b.events.vm.clone(), object: env.new_global_ref(&object)? };
++    let origin = if cold { DocumentOrigin::Created } else { DocumentOrigin::NewIntent };
++    if stamp == i64::MAX {
++        b.first.borrow_mut().hold(cold, (action, origin, source));
++        return Ok(());
++    }
++    let marker = b.inbox.borrow_mut().reserve(stamp, (action, origin, source));
++    if let Some(marker) = marker { b.offer_marker(marker); }
++    Ok(())
++}
++fn retire(env: &mut Env<'_>, this: JObject<'_>, id: i64) -> Result<(), MountError> {
++    if let Some(b) = owner(env, &this, id)? { b.close(); }
++    Ok(())
++}
++
++impl Binding {
++    pub(super) fn new(env: &mut Env<'_>, events: Rc<Events>) -> Result<Rc<Self>, LaunchError> {
++        require_main_thread(env)?;
++        let activity = events.activity.as_obj();
++        let class = env.get_object_class(activity)?;
++        let name = env.call_method(&class, jni_str!("getName"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
++        if env.cast_local::<JString>(name)?.try_to_string(env)? != "io.smallthingz.nativeui.DocumentActivity" {
++            return Err(LaunchError::DocumentEntryUnavailable);
++        }
++        // SAFETY: this checked final receiver declares precisely these private native methods.
++        unsafe { env.register_native_methods(&class, METHODS)?; }
++        // SAFETY: same checked final class; only this owner calls installResumed.
++        unsafe { env.register_native_methods(&class, LIFECYCLE)?; }
++        #[cfg(feature = "android-managed-document-frame")]
++        managed::register(env, &class)?;
++        let id = NEXT.with(|n| n.get().checked_add(1).inspect(|&v| n.set(v)))
++            .ok_or(LaunchError::DocumentEntryUnavailable)?;
++        let b = Rc::new(Self {
++            #[cfg(feature = "android-managed-document-frame")]
++            managed: Default::default(),
++            resume: Default::default(), owner: id, events, inbox: Default::default(),
++            first: Default::default(), worker: Arc::new(AtomicBool::new(true)),
++        });
++        // Publish before Java can drain the original cold slot into the FIFO.
++        OWNERS.with_borrow_mut(|v| v.push((id, Rc::downgrade(&b))));
++        if !b.live() { return Err(LaunchError::DocumentEntryUnavailable); }
++        let ok = env.call_method(b.events.activity.as_obj(), jni_str!("installResumed"),
++            jni_sig!("(J)Z"), &[JValue::Long(id)])?.z()?;
++        if !ok || !b.live() { return Err(LaunchError::DocumentEntryUnavailable); }
++        Ok(b)
++    }
++    fn offer_marker(&self, id:u64) {
++        let step = {
++            let mut book = self.resume.borrow_mut();
++            book.arrive(id);
++            book.step
++        };
++        self.events.dispatch(|p| p.enqueue(Delivery::ResumeOffer(id, step)));
++    }
++    fn lifecycle_marker(&self,step:u64) { self.events.dispatch(|p|p.enqueue(Delivery::DocumentLifecycle(step))); }
++    pub(super) fn live(&self) -> bool { self.worker.load(Ordering::Acquire) && self.events.pump.upgrade().is_some_and(|p| !p.is_closing()) }
++    fn stamp(&self) -> i64 {
++        if self.first.borrow().waiting() { i64::MAX }
++        else { self.inbox.borrow().stamp() }
++    }
++    pub(super) fn did_open(&self) {
++        self.first.borrow_mut().did_open();
++    }
++    pub(super) fn sync_state<S>(&self, state: &S, select: &Select<S>) {
++        if !self.live() || !self.first.borrow().opened() { return; }
++        let visit = select(state);
++        if !self.live() { return; }
++        self.inbox.borrow_mut().sync(visit);
++        let invalid = self.resume.borrow_mut().prune(|doc| doc.lease.live());
++        if let Some(step) = invalid { self.lifecycle_marker(step); }
++        let pending = self.first.borrow_mut().select(visit.is_some());
++        if let Some(payload) = pending {
++            let mut inbox = self.inbox.borrow_mut();
++            let stamp = inbox.stamp();
++            let id = inbox.reserve(stamp, payload);
++            drop(inbox);
++            if let Some(id) = id { self.offer_marker(id); }
++        }
++    }
++    pub(super) fn close(&self) { self.worker.store(false, Ordering::Release);
++        #[cfg(feature = "android-managed-document-frame")]
++        self.managed.clear();
++        self.resume.borrow_mut().close();
++        self.inbox.borrow_mut().close();
++        self.first.borrow_mut().close();
++    }
++    fn deposit(&self,id:u64,doc: IncomingDocument) {
++        self.resume.borrow_mut().deposit(id,doc);
++    }
++    fn withdrawn(&self)->Option<ResumeNotice> {
++        self.resume.borrow_mut().withdrawn().map(|(occurrence,attempt)|ResumeNotice::Withdrawn{occurrence,attempt})
++    }
++    fn attempt(self:&Rc<Self>, step:u64)->Option<ResumeNotice> {
++        if !self.live() { return None; }
++        let mut book=self.resume.borrow_mut();
++        let doc=book.pending()?;
++        let (visit,action,origin,uri)=(doc.lease.clone(),doc.action,doc.origin,doc.identity.clone());
++        let proof=book.issue(step,visit)?;
++        Some(ResumeNotice::Ready {binding:Rc::downgrade(self),proof,action,origin,uri})
++    }
++    fn take<S>(&self, id: u64, state: &S, select: &Select<S>) -> Option<IncomingDocument> {
++        if !self.live() { return None; }
++        let v = select(state);
++        if !self.live() { return None; }
++        let Some(((action,origin,source),lease)) = self.inbox.borrow_mut().take(id,v) else { return None };
++        let identity = match source.identity() {
++            Ok(identity) => identity,
++            Err(error) => {
++                // Bad metadata rejects just this occurrence, not the launcher.
++                clear_failure(&source.vm);
++                let _ = catch_callback(|| report_error(&error));
++                return None;
++            }
++        };
++        if !self.live() || !lease.live() { return None; }
++        Some(IncomingDocument { id, action, origin, source, lease, identity })
++    }
++}
++impl Drop for Binding {
++    fn drop(&mut self) {
++        self.close();
++        let _ = OWNERS.try_with(|owners| {
++            let mut owners = owners.borrow_mut();
++            if let Ok(i) = owners.binary_search_by_key(&self.owner, |p| p.0) { owners.remove(i); }
++        });
++        let _ = self.events.vm.with_local_frame(4, |env| -> Result<(), Error> {
++            let saved = env.exception_occurred();
++            if saved.is_some() { env.exception_clear(); }
++            let result = env.call_method(self.events.activity.as_obj(), jni_str!("forget"),
++                jni_sig!("(J)V"), &[JValue::Long(self.owner)]).map(|_| ());
++            if env.exception_check() { env.exception_clear(); }
++            if let Some(t) = saved { let _ = env.throw(t); }
++            result
++        });
++    }
++}
++
++impl Source {
++    fn identity(&self) -> Result<DocumentUri, Error> {
++        self.vm.with_local_frame(8, |env| {
++            // Read the retained original Uri; never create another Uri from this
++            // text. toString is encoded metadata, not a ContentResolver operation.
++            let uri = env.get_field(self.object.as_obj(), jni_str!("uri"), jni_sig!("Landroid/net/Uri;"))?.l()?;
++            let text = env.call_method(&uri, jni_str!("toString"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
++            let chars = env.call_method(&text, jni_str!("toCharArray"), jni_sig!("()[C"), &[])?.l()?;
++            let chars = env.cast_local::<JCharArray>(chars)?;
++            let mut exact = vec![0; chars.len(env)?];
++            chars.get_region(env, 0, &mut exact)?;
++            Ok(DocumentUri(exact.into()))
++        })
++    }
++}
++
++struct DocumentFlowOffer<P> {
++    document: IncomingDocument,
++    resources: Option<Rc<(P, ServiceWake, RegistrationCheck)>>,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
++pub enum FlowAdmissionError {
++    #[error("the document no longer belongs to the selected visit")]
++    Stale,
++    #[error("the service or its result wake is unavailable")]
++    Unavailable,
++    #[error("the application refused this document flow")]
++    Refused,
++}
++
++/// Destructure on acceptance. Consuming `work` does not take the projected
++/// resources or result wake away from the continuing PDF/zoom worker.
++struct DocumentFlowJob<P> {
++    pub permit: DocumentWorkerPermit,
++    pub work: DocumentWork,
++    pub ready: ServiceWake,
++    pub resources: P,
++}
++
++impl<P: Clone + Send + 'static> DocumentFlowOffer<P> {
++    // Claim is an owned rollback-on-drop reservation. Revalidate after the
++    // callback and again after resource cloning, before handing off work.
++    fn admit_while<A>(self, visit:&DocumentVisit, claim:impl FnOnce(&ServiceWake)->Option<A>,
++        current:impl Fn()->bool) -> Result<(A,DocumentFlowGuard,DocumentFlowJob<P>),FlowAdmissionError>
++    {
++        let doc = self.document;
++        if !current() || !doc.lease.matches(visit) { return Err(FlowAdmissionError::Stale); }
++        let bound = self.resources.ok_or(FlowAdmissionError::Unavailable)?;
++        let active = || {
++            if !current() || !doc.lease.matches(visit) { Err(FlowAdmissionError::Stale) }
++            else if !bound.2.active() { Err(FlowAdmissionError::Unavailable) } else { Ok(()) }
++        };
++        active()?;
++        let key = Arc::new(AtomicBool::new(true));
++        let guard = DocumentFlowGuard::new(key.clone());
++        let ready = bound.1.for_flow(key.clone(), doc.lease.clone());
++        let slot = claim(&ready);
++        active()?;
++        let slot = slot.ok_or(FlowAdmissionError::Refused)?;
++        let resources = bound.0.clone();
++        active()?;
++        let permit = DocumentWorkerPermit::for_flow(key.clone(), doc.lease.clone());
++        let work = DocumentWork { lease: doc.lease, source: doc.source, worker: key };
++        Ok((slot, guard, DocumentFlowJob { permit, work, ready, resources }))
++    }
++}
++
++pub(super) enum ResumeNotice {
++    #[cfg(feature = "android-managed-document-frame")]
++    Decision { proof: DocumentResumeProof, accepted: bool },
++    Ready {
++        binding: Weak<Binding>,
++        proof: DocumentResumeProof,
++        action: DocumentAction,
++        origin: DocumentOrigin,
++        uri: DocumentUri,
++    },
++    Withdrawn {
++        occurrence: u64,
++        attempt: u64,
++    },
++}
++
++/// An eligible original occurrence, or cancellation of precisely its prior attempt.
++pub enum ResumedDocumentEvent<P> {
++    /// An authenticated result from this mounted child, not permission to open.
++    /// Recheck the app's editor/request and consume only the original attempt.
++    #[cfg(feature = "android-managed-document-frame")]
++    ManagedDecision { proof: DocumentResumeProof, accepted: bool },
++    Ready(ResumedDocumentAttempt<P>),
++    Withdrawn { occurrence: u64, attempt: u64 },
++}
++
++pub(super) fn resumed_event<P>(
++    notice: ResumeNotice,
++    resources: Option<Rc<(P, ServiceWake, RegistrationCheck)>>,
++) -> ResumedDocumentEvent<P> {
++    match notice {
++        #[cfg(feature = "android-managed-document-frame")]
++        ResumeNotice::Decision {proof, accepted} => ResumedDocumentEvent::ManagedDecision {proof, accepted},
++        ResumeNotice::Ready { binding, proof, action, origin, uri } => {
++            ResumedDocumentEvent::Ready(ResumedDocumentAttempt {
++                #[cfg(feature = "android-managed-document-frame")]
++                life: Rc::new(()),
++                binding,
++                proof,
++                action,
++                origin,
++                uri,
++                resources,
++            })
++        }
++        ResumeNotice::Withdrawn { occurrence, attempt } => {
++            ResumedDocumentEvent::Withdrawn { occurrence, attempt }
++        }
++    }
++}
++
++/// Main-thread decision for this attempt only. This does not expose an
++/// ungated offer. Keep the app's original mounted editor, route and request
++/// identity as well as this attempt across an asynchronous leave.
++pub struct ResumedDocumentAttempt<P> {
++    #[cfg(feature = "android-managed-document-frame")]
++    life: Rc<()>,
++    binding: Weak<Binding>,
++    proof: DocumentResumeProof,
++    action: DocumentAction,
++    origin: DocumentOrigin,
++    uri: DocumentUri,
++    resources: Option<Rc<(P, ServiceWake, RegistrationCheck)>>,
++}
++impl<P: Clone + Send + 'static> ResumedDocumentAttempt<P> {
++    pub fn is_current(&self, visit: &DocumentVisit) -> bool {
++        self.binding.upgrade().is_some_and(|b| b.live()) && self.proof.matches(visit)
++    }
++    pub fn occurrence(&self) -> u64 {
++        self.proof.occurrence()
++    }
++    pub fn attempt(&self) -> u64 {
++        self.proof.attempt()
++    }
++    pub fn action(&self) -> DocumentAction {
++        self.action
++    }
++    pub fn origin(&self) -> DocumentOrigin {
++        self.origin
++    }
++    pub fn uri(&self) -> &DocumentUri {
++        &self.uri
++    }
++    pub fn proof(&self) -> DocumentResumeProof {
++        self.proof.clone()
++    }
++
++    /// Call after rechecking the SAME editor/request. Only the still-current
++    /// decision invokes the app's consume-current operation, also on refusal.
++    /// Claim must return an owned, rollback-on-drop reservation.
++    pub fn finish<A>(
++        self,
++        visit: &DocumentVisit,
++        accepted: bool,
++        consume_current: impl FnOnce() -> bool,
++        claim: impl FnOnce(&ServiceWake) -> Option<A>,
++    ) -> Result<Option<(A, DocumentFlowGuard, ResumedDocumentFlowJob<P>)>, FlowAdmissionError> {
++        let b = self.binding.upgrade().ok_or(FlowAdmissionError::Stale)?;
++        let p = self.proof;
++        if !b.live() || !p.matches(visit) {
++            return Err(FlowAdmissionError::Stale);
++        }
++        let doc = b.resume.borrow_mut().consume(&p).ok_or(FlowAdmissionError::Stale)?;
++        // The source is reserved locally: a nested resume cannot issue another
++        // decision before the app's consume operation has actually returned.
++        let consumed = consume_current();
++        if !consumed && !p.live() && b.live() && doc.lease.live() {
++            let retry = b.resume.borrow_mut().restore_unconsumed(doc.id, doc);
++            if let Some(step) = retry {
++                b.lifecycle_marker(step);
++            }
++            return Err(FlowAdmissionError::Stale);
++        }
++        if !consumed || !b.live() || !p.matches(visit) {
++            p.revoke();
++            return Err(FlowAdmissionError::Stale);
++        }
++        if !accepted {
++            p.revoke();
++            return Ok(None);
++        }
++        let offer = DocumentFlowOffer { document: doc, resources: self.resources };
++        let result = offer.admit_while(visit, claim, || b.live() && p.matches(visit));
++        match result {
++            Err(e) => {
++                p.revoke();
++                Err(e)
++            }
++            Ok((slot, guard, job)) => Ok(Some((
++                slot,
++                guard,
++                ResumedDocumentFlowJob {
++                    permit: ResumedDocumentWorkerPermit(job.permit, p.clone()),
++                    work: ResumedDocumentWork(job.work, p),
++                    ready: job.ready,
++                    resources: job.resources,
++                },
++            ))),
++        }
++    }
++}
++
++/// The result wake is only a hint to check the original mailbox. Check the
++/// proof and original ticket at publication and again at UI consumption.
++pub struct ResumedDocumentFlowJob<P> {
++    pub permit: ResumedDocumentWorkerPermit,
++    pub work: ResumedDocumentWork,
++    pub ready: ServiceWake,
++    pub resources: P,
++}
++/// No conversion to legacy ungated work. A later pause cannot recall a File.
++pub struct ResumedDocumentWork(DocumentWork, DocumentResumeProof);
++impl ResumedDocumentWork {
++    pub fn open(self, worker: &DocumentWorker, mut still_current: impl FnMut() -> bool) -> io::Result<File> {
++        let Self(work, proof) = self;
++        if !proof.live() {
++            return Err(io::ErrorKind::Interrupted.into());
++        }
++        let result = work.open(worker, || proof.live() && still_current() && proof.live());
++        if !proof.live() {
++            return Err(io::ErrorKind::Interrupted.into());
++        }
++        result
++    }
++}
+diff --git a/crates/native-ui/src/android/launch/documents/managed.rs b/crates/native-ui/src/android/launch/documents/managed.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d3867c1dcb3c7111ceb2e8e63c53c65ffe15d3b1
+--- /dev/null
++++ b/crates/native-ui/src/android/launch/documents/managed.rs
+@@ -0,0 +1,389 @@
++// SPDX-License-Identifier: Apache-2.0
++//! Exclusive presentation and one typed main-loop result. No new Activity,
++//! lifecycle observer, editor, or work transport.
++use super::*;
++use jni::objects::JClass;
++
++struct Child {
++    frame: Global<JObject<'static>>,
++    visit: Weak<()>,
++}
++impl Child {
++    fn attached(&self, env: &mut Env<'_>) -> Result<bool, MountError> {
++        Ok(env
++            .call_method(self.frame.as_obj(), jni_str!("current"), jni_sig!("()Z"), &[])?
++            .z()?)
++    }
++}
++struct Decision {
++    serial: u64,
++    child: Weak<Child>,
++    life: Weak<()>,
++    proof: DocumentResumeProof,
++    reply: Global<JObject<'static>>,
++    queued: Cell<bool>,
++}
++#[derive(Default)]
++pub(super) struct Registry {
++    child: RefCell<Weak<Child>>,
++    next: Cell<u64>,
++    pending: RefCell<Option<Rc<Decision>>>,
++}
++impl Registry {
++    pub(super) fn clear(&self) {
++        self.child.take();
++        drop(self.pending.take());
++    }
++    fn forget(&self, d: &Rc<Decision>) {
++        let same = self.pending.borrow().as_ref().is_some_and(|v| Rc::ptr_eq(v, d));
++        if same {
++            drop(self.pending.take());
++        }
++    }
++}
++type Retire = Box<dyn FnOnce(&mut Env<'_>) -> Result<(), MountError>>;
++struct Slot {
++    child: Rc<Child>,
++    retire: Option<Retire>,
++}
++#[derive(Default)]
++pub(in crate::android) struct WindowSlot {
++    pub(in crate::android) binding: Weak<Binding>,
++    root: Option<Slot>,
++}
++impl WindowSlot {
++    pub(in crate::android) fn has_root(&self) -> bool {
++        self.root.is_some()
++    }
++    pub(in crate::android) fn can_present(
++        &self,
++        env: &mut Env<'_>,
++        host: &JObject<'_>,
++    ) -> Result<bool, MountError> {
++        let b = self
++            .binding
++            .upgrade()
++            .filter(|b| b.live())
++            .ok_or(MountError::InvalidHost)?;
++        let eligible = env
++            .call_method(
++                b.events.activity.as_obj(),
++                jni_str!("managedParent"),
++                jni_sig!("(Ljava/lang/Object;)Z"),
++                &[JValue::Object(host)],
++            )?
++            .z()?;
++        Ok(eligible && b.live())
++    }
++    pub(in crate::android) fn present<G>(
++        &mut self,
++        env: &mut Env<'_>,
++        host: &JObject<'_>,
++        visit: &DocumentVisit,
++        mount: impl FnOnce(&mut Env<'_>, &JObject<'_>, &JObject<'_>) -> Result<Option<G>, MountError>,
++    ) -> Result<bool, MountError>
++    where
++        G: FnOnce(&mut Env<'_>) -> Result<(), MountError> + 'static,
++    {
++        let b = self
++            .binding
++            .upgrade()
++            .filter(|b| b.live())
++            .ok_or(MountError::InvalidHost)?;
++        if let Some(old) = &self.root
++            && old.retire.is_some()
++            && old.child.visit.ptr_eq(&visit.brand())
++        {
++            if old.child.attached(env)? && b.live() {
++                return Ok(true);
++            }
++            self.remove(env)?;
++            return Ok(false);
++        }
++        self.remove(env)?;
++        if !b.live() {
++            return Ok(false);
++        }
++        let activity = b.events.activity.as_obj();
++        let local = env
++            .call_method(
++                activity,
++                jni_str!("newManagedChild"),
++                jni_sig!("(Ljava/lang/Object;)Ljava/lang/Object;"),
++                &[JValue::Object(host)],
++            )?
++            .l()?;
++        if local.is_null() || !b.live() {
++            return Ok(false);
++        }
++        let child = Rc::new(Child {
++            frame: env.new_global_ref(&local)?,
++            visit: visit.brand(),
++        });
++        self.root = Some(Slot {
++            child: child.clone(),
++            retire: None,
++        }); // owns even addView-then-throw
++        let result = (|| {
++            if !b.live()
++                || !env
++                    .call_method(&local, jni_str!("attachOwned"), jni_sig!("()Z"), &[])?
++                    .z()?
++                || !b.live()
++            {
++                return Ok(false);
++            }
++            let Some(guard) = catch_callback(|| mount(env, activity, &local))
++                .map_err(|()| MountError::ManagedCallbackPanicked)??
++            else {
++                return Ok(false);
++            };
++            self.root.as_mut().unwrap().retire = Some(Box::new(guard));
++            if env.exception_check() {
++                return Err(MountError::Jni(Error::JavaException));
++            }
++            if !b.live() || !child.attached(env)? || !b.live() {
++                return Ok(false);
++            }
++            b.managed.child.replace(Rc::downgrade(&child)); // publish only after valid mount
++            Ok(true)
++        })();
++        if !matches!(result, Ok(true)) {
++            let thrown = env.exception_occurred();
++            if thrown.is_some() {
++                env.exception_clear();
++            }
++            let cleanup = self.remove(env);
++            if result.is_ok() && thrown.is_none() {
++                cleanup?;
++            } else if env.exception_check() {
++                env.exception_clear();
++            }
++            if let Some(thrown) = thrown {
++                let _ = env.throw(thrown);
++            }
++        }
++        result
++    }
++    pub(in crate::android) fn remove(&mut self, env: &mut Env<'_>) -> Result<(), MountError> {
++        let Some(slot) = &mut self.root else { return Ok(()) };
++        if let Some(b) = self.binding.upgrade() {
++            b.managed.clear();
++        } // before external teardown
++        // Teardown may start with an existing exception (e.g. a failed view).
++        // Never invoke an app adapter or a ViewGroup operation with it pending.
++        let prior = env.exception_occurred();
++        if prior.is_some() {
++            env.exception_clear();
++        }
++        let closed = match slot.retire.take() {
++            Some(close) => catch_callback(|| close(env))
++                .map_err(|()| MountError::ManagedCallbackPanicked)
++                .and_then(|r| r),
++            None => Ok(()),
++        };
++        let close_exception = env.exception_occurred();
++        if close_exception.is_some() {
++            env.exception_clear();
++        }
++        let removed = env
++            .call_method(
++                slot.child.frame.as_obj(),
++                jni_str!("removeOwned"),
++                jni_sig!("()V"),
++                &[],
++            )
++            .map(|_| ())
++            .map_err(MountError::Jni);
++        if removed.is_ok() {
++            self.root = None;
++        } // else retain only the exact root for retry
++        let had_exception = prior.is_some() || close_exception.is_some();
++        if let Some(first) = prior.or(close_exception) {
++            if env.exception_check() {
++                env.exception_clear();
++            }
++            let _ = env.throw(first);
++        }
++        closed?;
++        if had_exception {
++            return Err(MountError::Jni(Error::JavaException));
++        }
++        removed
++    }
++}
++pub(super) fn register(env: &mut Env<'_>, class: &JClass<'_>) -> Result<(), MountError> {
++    // SAFETY: parent verified the final DocumentActivity receiver and instance descriptor.
++    unsafe {
++        env.register_native_methods(
++            class,
++            &[native_method! {fn managedDecision(id:jlong,reply:JObject,accepted:jboolean)}],
++        )?;
++    }
++    Ok(())
++}
++impl Binding {
++    fn awaiting(&self, p: &DocumentResumeProof) -> bool {
++        self.live() && self.resume.borrow().awaiting(p)
++    }
++    fn current_decision(&self, d: &Rc<Decision>) -> bool {
++        d.life.strong_count() != 0
++            && self.awaiting(&d.proof)
++            && self.managed.child.borrow().ptr_eq(&d.child)
++            && d.child.strong_count() != 0
++            && self
++                .managed
++                .pending
++                .borrow()
++                .as_ref()
++                .is_some_and(|current| Rc::ptr_eq(d, current))
++    }
++    pub(in crate::android::launch) fn take_decision<S>(
++        &self,
++        serial: u64,
++        accepted: bool,
++        state: &S,
++        select: &Select<S>,
++    ) -> Result<Option<ResumeNotice>, LaunchError> {
++        let Some(d) = self.managed.pending.borrow().clone() else {
++            return Ok(None);
++        };
++        if d.serial != serial || !d.queued.get() {
++            return Ok(None);
++        }
++        let Some(child) = d.child.upgrade() else {
++            self.managed.forget(&d);
++            return Ok(None);
++        };
++        // The application selector may call out. Check the physical parent after it.
++        let valid = self.current_decision(&d)
++            && select(state).is_some_and(|v| d.proof.matches(v) && child.visit.ptr_eq(&v.brand()))
++            && self.events.vm.attach_current_thread(|env| child.attached(env))?
++            && self.current_decision(&d);
++        self.managed.forget(&d); // retire the exact request before any user reducer
++        Ok(valid.then(|| ResumeNotice::Decision {
++            proof: d.proof.clone(),
++            accepted,
++        }))
++    }
++}
++
++#[allow(non_snake_case)]
++fn managedDecision(
++    env: &mut Env<'_>,
++    this: JObject<'_>,
++    id: i64,
++    reply: JObject<'_>,
++    accepted: bool,
++) -> Result<(), MountError> {
++    let Some(b) = owner(env, &this, id)? else {
++        return Ok(());
++    };
++    let Some(d) = b.managed.pending.borrow().clone() else {
++        return Ok(());
++    };
++    let Some(child) = d.child.upgrade() else {
++        return Ok(());
++    };
++    if b.current_decision(&d)
++        && !d.queued.get()
++        && env.is_same_object(&reply, d.reply.as_obj())?
++        && child.attached(env)?
++        && b.current_decision(&d)
++        && !d.queued.replace(true)
++    {
++        b.events
++            .dispatch(|p| p.enqueue(Delivery::ManagedDecision(d.serial, accepted)));
++    }
++    Ok(())
++}
++
++impl<P: Clone + Send + 'static> ResumedDocumentAttempt<P> {
++    /// Compare immutable identity even when two Activities have identical counters.
++    pub fn owns_managed_decision(&self, proof: &DocumentResumeProof) -> bool {
++        self.proof.same_attempt(proof)
++    }
++
++    /// Start an asynchronous decision from the existing main-thread dispatch,
++    /// after placing this attempt and the app's exact editor ticket in state.
++    /// Adapter arguments: Env, receiving Activity, mounted FrameLayout, and
++    /// DocumentActivity.DecisionReply (complete(boolean) on the main thread).
++    /// Return false if the request was not installed. An inline answer queues
++    /// behind this reducer, and is discarded if installation refuses or throws.
++    /// Never interpret true as a decision or as authority to open a document.
++    pub fn request_managed_leave(
++        &self,
++        visit: &DocumentVisit,
++        request: impl FnOnce(&mut Env<'_>, &JObject<'_>, &JObject<'_>, &JObject<'_>) -> Result<bool, MountError>,
++    ) -> Result<bool, MountError> {
++        let Some(b) = self.binding.upgrade() else {
++            return Ok(false);
++        };
++        if !b.events.pump.upgrade().is_some_and(|p| p.dispatching())
++            || !self.proof.matches(visit)
++            || !b.awaiting(&self.proof)
++        {
++            return Ok(false);
++        }
++        let Some(child) = b.managed.child.borrow().upgrade() else {
++            return Ok(false);
++        };
++        if !child.visit.ptr_eq(&visit.brand()) {
++            return Ok(false);
++        }
++        let Some(serial) = b.managed.next.get().checked_add(1) else {
++            return Ok(false);
++        };
++        b.managed.next.set(serial); // before Java can reenter, no counter reuse
++        // A reissued request displaces just its former callback before any call-out.
++        drop(b.managed.pending.take());
++        b.events.vm.with_local_frame(16, |env| {
++            let f = child.frame.as_obj();
++            let reply = env
++                .call_method(f, jni_str!("newReply"), jni_sig!("()Ljava/lang/Object;"), &[])?
++                .l()?;
++            if reply.is_null() {
++                return Ok(false);
++            }
++            let d = Rc::new(Decision {
++                serial,
++                child: Rc::downgrade(&child),
++                life: Rc::downgrade(&self.life),
++                proof: self.proof.clone(),
++                reply: env.new_global_ref(&reply)?,
++                queued: Cell::new(false),
++            });
++            if !child.attached(env)?
++                || !b.awaiting(&self.proof)
++                || b.managed.next.get() != serial
++                || !b.managed.child.borrow().ptr_eq(&d.child)
++            {
++                return Ok(false);
++            }
++            b.managed.pending.replace(Some(d.clone()));
++            let result = (|| {
++                let installed = catch_callback(|| request(env, b.events.activity.as_obj(), f, &reply))
++                    .map_err(|()| MountError::ManagedCallbackPanicked)??;
++                if env.exception_check() {
++                    return Err(MountError::Jni(Error::JavaException));
++                }
++                Ok(installed && b.current_decision(&d) && child.attached(env)? && b.current_decision(&d))
++            })();
++            if !matches!(result, Ok(true)) {
++                b.managed.forget(&d);
++            }
++            result
++        })
++    }
++    /// Revoke this attempt's installed callback without consuming the document.
++    pub fn cancel_managed_leave(&self) {
++        if let Some(b) = self.binding.upgrade() {
++            let d = b.managed.pending.borrow().clone();
++            if let Some(d) = d
++                && d.life.ptr_eq(&Rc::downgrade(&self.life))
++            {
++                b.managed.forget(&d);
++            }
++        }
++    }
++}
+diff --git a/crates/native-ui/src/android/launch/service.rs b/crates/native-ui/src/android/launch/service.rs
+index cdc2a26b8bfe0d5b0aa3013068fa84d39aa664f4..48080fd945d7a8952d0a6db11f2f7655403855ee 100644
+--- a/crates/native-ui/src/android/launch/service.rs
++++ b/crates/native-ui/src/android/launch/service.rs
+@@ -2,6 +2,10 @@
+ 
+ //! Opt-in service attachments for the existing Activity runner.
+ use super::Events;
++#[cfg(feature = "android-document-ingress")]
++use crate::app::document_ingress::Lease;
++#[cfg(feature = "android-document-ingress")]
++use std::sync::atomic::{AtomicBool, Ordering};
+ use crate::android::looper_signal::{InputTarget, Registration, register_input};
+ use jni::{JValue, errors::Error, jni_sig, jni_str, objects::{JCharArray, JObject, JString, Reference}};
+ use std::{
+@@ -35,14 +39,35 @@ pub enum ActivityActivation<'a, B, E> {
+ /// A repeatable, signal-only handle for the originating Activity. Send an
+ /// owned result to the app's channel before waking; never count wake bytes.
+ #[derive(Clone)]
+-pub struct ServiceWake(Arc<UnixStream>);
++pub struct ServiceWake(
++    Arc<UnixStream>,
++    #[cfg(feature = "android-document-ingress")] Option<(Arc<AtomicBool>, Lease)>,
++);
++
++#[cfg(feature = "android-document-ingress")]
++#[derive(Clone)]
++pub(super) struct RegistrationCheck(Arc<AtomicBool>);
++
++#[cfg(feature = "android-document-ingress")]
++impl RegistrationCheck {
++    pub(super) fn active(&self) -> bool { self.0.load(Ordering::Acquire) }
++}
+ 
+ impl ServiceWake {
++    #[cfg(feature = "android-document-ingress")]
++    pub(super) fn for_flow(&self, key: Arc<AtomicBool>, lease: Lease) -> Self {
++        Self(self.0.clone(), Some((key, lease)))
++    }
++
+     /// Wake the existing UI loop without blocking. Success is not an acknowledgment.
+     ///
+     /// # Errors
+     /// Returns a socket error if the registration retired or signaling failed.
+     pub fn wake(&self) -> io::Result<()> {
++        #[cfg(feature = "android-document-ingress")]
++        if self.1.as_ref().is_some_and(|(key, lease)| !key.load(Ordering::Acquire) || !lease.live()) {
++            return Err(ErrorKind::Interrupted.into());
++        }
+         // A full nonblocking socket already has a pending wake. UnixStream
+         // writes without SIGPIPE; a retired peer is an ordinary I/O error.
+         match (&*self.0).write_all(&[1]) {
+@@ -55,10 +80,14 @@ impl ServiceWake {
+ struct Source {
+     events: Weak<Events>,
+     registration: RefCell<Option<Registration>>,
++    #[cfg(feature = "android-document-ingress")]
++    checkpoint: std::cell::OnceCell<RegistrationCheck>,
+ }
+ 
+ impl Source {
+     fn retire(&self) {
++        #[cfg(feature = "android-document-ingress")]
++        if let Some(check) = self.checkpoint.get() { check.0.store(false, Ordering::Release); }
+         drop(self.registration.take());
+     }
+ }
+@@ -96,18 +125,39 @@ impl WakeRegistration {
+         let source = Rc::new(Source {
+             events: Rc::downgrade(events),
+             registration: RefCell::new(None),
++            #[cfg(feature = "android-document-ingress")]
++            checkpoint: Default::default(),
+         });
+         let target: Rc<dyn InputTarget> = source.clone();
+         let fd: OwnedFd = reader.into();
+         let registration = register_input(File::from(fd), Rc::downgrade(&target))
+             .ok_or_else(|| io::Error::other("could not register Activity service wake"))?;
+         *source.registration.borrow_mut() = Some(registration);
+-        Ok((Self(source), ServiceWake(Arc::new(writer))))
++        Ok((Self(source), ServiceWake(
++            Arc::new(writer),
++            #[cfg(feature = "android-document-ingress")]
++            None,
++        )))
+     }
+ 
+     pub(super) fn active(&self) -> bool {
+         self.0.registration.borrow().is_some()
+     }
++
++    #[cfg(feature = "android-document-ingress")]
++    pub(super) fn checkpoint(&self) -> RegistrationCheck {
++        self.0.checkpoint.get_or_init(|| RegistrationCheck(Arc::new(AtomicBool::new(self.active())))).clone()
++    }
++
++    // The owning runner can shut down this same registration before user close.
++    // Neither a checkpoint nor this weak disposer keeps the window alive.
++    #[cfg(feature = "android-document-ingress")]
++    pub(super) fn disposer(&self) -> Box<dyn FnOnce()> {
++        let source = Rc::downgrade(&self.0);
++        Box::new(move || {
++            if let Some(source) = source.upgrade() { source.retire(); }
++        })
++    }
+ }
+ 
+ impl Drop for WakeRegistration {
+diff --git a/crates/native-ui/src/app.rs b/crates/native-ui/src/app.rs
+index f70b47dfcdb004560ae4e69eea3da2efbcc345f5..5c764e388c987fc01b1a5ded943272e95fc59907 100644
+--- a/crates/native-ui/src/app.rs
++++ b/crates/native-ui/src/app.rs
+@@ -42,6 +42,8 @@ pub(crate) mod activity_metrics;
+ pub(crate) mod activity_pump;
+ #[cfg(any(test, target_os = "android"))]
+ pub(crate) mod activity_teardown;
++#[cfg(all(target_os = "android", feature = "android-document-ingress"))]
++pub(crate) mod document_ingress;
+ 
+ #[cfg(target_os = "android")]
+ pub use crate::android::run;
+@@ -466,6 +468,28 @@ pub struct Frame<'a, H> {
+     changes: AppChanges,
+ }
+ 
++#[cfg(all(target_os = "android", feature = "android-managed-document-frame"))]
++impl Frame<'_, crate::android::ActivityHost> {
++    /// Present the exclusive managed child for this visit, inside the current
++    /// Activity's content FrameLayout. Same attached visit retains the child
++    /// without invoking `mount` again. A newly installed child owns the one-shot
++    /// guard returned by `mount`; the host runs it at retirement before removal.
++    /// `Ok(false)` means nothing was installed; it confers no editor ownership.
++    ///
++    /// # Errors
++    /// Returns the host, thread, JNI or adapter failure.
++    pub fn present_managed_document<G>(
++        self, visit: &crate::android::DocumentVisit,
++        mount: impl FnOnce(&mut jni::Env<'_>, &jni::objects::JObject<'_>, &jni::objects::JObject<'_>)
++            -> Result<Option<G>, crate::android::MountError>,
++    ) -> Result<bool, crate::android::MountError>
++    where
++        G: FnOnce(&mut jni::Env<'_>) -> Result<(), crate::android::MountError> + 'static,
++    {
++        self.host.present_managed(visit, mount)
++    }
++}
++
+ impl<H: AppHost> Frame<'_, H> {
+     /// Returns the geometry for this frame.
+     #[must_use]
+@@ -1062,6 +1086,16 @@ where
+         Some(result)
+     }
+ 
++    // An external document decision is neither input nor a geometry change.
++    // Like ServiceReady, it may reduce on an open, currently zero-size window.
++    #[cfg(all(target_os = "android", feature = "android-document-ingress"))]
++    pub(crate) fn queue_document(&mut self, receive: impl FnOnce(&mut S) -> AppChanges) -> bool {
++        if !matches!(self.window, Window::Open(_)) { return false; }
++        let changes = receive(&mut self.state);
++        self.pending |= changes;
++        !changes.is_empty()
++    }
++
+     /// Queues presentation work without running the reducer or view.
+     /// Use this for changes originating outside the reducer, such as exposure,
+     /// font settings or a theme change. [`Self::flush`] presents queued work.
+diff --git a/crates/native-ui/src/app/activity_pump.rs b/crates/native-ui/src/app/activity_pump.rs
+index 8dc843fd535bcbf079948b557fc29d37e18e5f71..2800959aafe8881df4b38c81293af2e091140e80 100644
+--- a/crates/native-ui/src/app/activity_pump.rs
++++ b/crates/native-ui/src/app/activity_pump.rs
+@@ -13,6 +13,24 @@ pub(crate) enum Delivery {
+     ServiceReady,
+     #[cfg(feature = "window-configuration")]
+     HostSample(super::WindowMetrics, Option<crate::layout::LayoutDirection>),
++    #[cfg(all(target_os = "android", feature = "android-document-ingress"))]
++    ResumeOffer(u64, u64),
++    #[cfg(all(target_os = "android", feature = "android-document-ingress"))]
++    DocumentLifecycle(u64),
++    #[cfg(all(target_os = "android", feature = "android-managed-document-frame"))]
++    ManagedDecision(u64, bool),
++}
++
++#[cfg(all(target_os = "android", feature = "android-document-ingress"))]
++impl Delivery {
++    pub(crate) fn is_document(self) -> bool {
++        match self {
++            Self::ResumeOffer(..) | Self::DocumentLifecycle(_) => true,
++            #[cfg(feature = "android-managed-document-frame")]
++            Self::ManagedDecision(..) => true,
++            _ => false,
++        }
++    }
+ }
+ 
+ type Dispatch<E> = Box<dyn FnMut(Delivery) -> Result<(), E>>;
+@@ -71,6 +89,15 @@ impl<E> ActivityPump<E> {
+         self.installed.get() && !self.closing.get()
+     }
+ 
++    #[cfg(all(target_os = "android", feature = "android-managed-document-frame"))]
++    pub(crate) fn dispatching(&self) -> bool {
++        if !self.installed.get() || self.closing.get() { return false; }
++        if let Some(handler) = self.handler.take() {
++            self.handler.set(Some(handler));
++            false
++        } else { true }
++    }
++
+     #[cfg(target_os = "android")]
+     pub(crate) fn take_activation(&self, id: crate::dsl::ActionId) -> bool {
+         self.activation.take() == Some(id) && !self.closing.get()
+@@ -103,6 +130,8 @@ impl<E> ActivityPump<E> {
+             Delivery::ServiceReady => unreachable!("input-only test"),
+             #[cfg(feature = "window-configuration")]
+             Delivery::HostSample(..) => unreachable!("input-only test"),
++            #[cfg(all(target_os = "android", feature = "android-document-ingress"))]
++            _ => unreachable!("input-only test"),
+         })
+     }
+ 
+@@ -172,6 +201,8 @@ impl<E> ActivityPump<E> {
+                 && self.closing.get();
+             #[cfg(not(target_os = "android"))]
+             let skip = false;
++            #[cfg(all(target_os = "android", feature = "android-document-ingress"))]
++            let skip = skip || (self.closing.get() && event.is_document());
+             let result = if skip { Ok(()) } else { catch_callback(|| handler(event)) };
+             // Admission can skip the reducer. Never lend its marker to queued input.
+             #[cfg(target_os = "android")]
+@@ -275,6 +306,8 @@ where H:AppHost, E:From<H::Error>, U:FnMut(&mut S,AppEvent)->R,
+         }
+         #[cfg(feature = "window-configuration")]
+         Delivery::HostSample(size, dir) => queue_host_sample(app, size, dir, last),
++        #[cfg(all(target_os = "android", feature = "android-document-ingress"))]
++        _ => unreachable!("private delivery requires its document owner"),
+     };
+     check(app.state())?;
+     if render && can_present() { app.flush(host)?; }
+@@ -319,6 +352,68 @@ mod tests {
+         AppEvent::Action(ActionId(id))
+     }
+ 
++    #[cfg(all(target_os = "android", feature = "android-managed-document-frame"))]
++    #[test]
++    fn managed_decision_uses_original_fifo_and_never_borrows_activation() {
++        let pump = Rc::new(ActivityPump::<()>::new());
++        let seen = Rc::new(RefCell::new(Vec::new()));
++        let trace = seen.clone();
++        let weak = Rc::downgrade(&pump);
++        let button = ActionId(7);
++        let mut first = true;
++        pump.install_dispatch(move |item| {
++            let p = weak.upgrade().unwrap();
++            assert_eq!(p.dispatching(), !p.is_closing());
++            let admitted = p.take_activation(button);
++            trace.borrow_mut().push((item, admitted));
++            if item == Delivery::Input(action(7)) {
++                if std::mem::take(&mut first) {
++                    assert!(admitted);
++                    p.send(action(8)).unwrap();
++                    p.enqueue(Delivery::ManagedDecision(1, false)).unwrap();
++                    p.service_action(button, false).unwrap();
++                } else {
++                    assert!(!admitted);
++                    p.enqueue(Delivery::ResumeOffer(9, 2)).unwrap();
++                    p.enqueue(Delivery::DocumentLifecycle(3)).unwrap();
++                    p.enqueue(Delivery::ManagedDecision(2, true)).unwrap();
++                    p.enqueue(Delivery::ServiceReady).unwrap();
++                    p.close().unwrap();
++                }
++            }
++            Ok(())
++        }).unwrap();
++        assert!(!pump.dispatching());
++        pump.service_action(button, false).unwrap();
++        assert!(!pump.dispatching());
++        pump.enqueue(Delivery::ManagedDecision(3, true)).unwrap();
++        assert_eq!(seen.borrow().as_slice(), &[
++            (Delivery::Input(action(7)), true),
++            (Delivery::Input(action(8)), false),
++            (Delivery::ManagedDecision(1, false), false),
++            (Delivery::Input(action(7)), false),
++            (Delivery::Input(AppEvent::Closed), false),
++        ]);
++    }
++
++    #[cfg(all(target_os = "android", feature = "android-document-ingress"))]
++    #[test]
++    fn external_receive_requires_open_but_not_a_drawable_window() {
++        let mut app = App::new(0, |s: &mut u32, event| {
++            assert!(matches!(event, AppEvent::Opened(_) | AppEvent::Closed));
++            *s += 1;
++            AppChanges::NONE
++        }, ());
++        assert!(!app.queue_document(|_| panic!("pre-open receive")));
++        assert!(app.queue_open(WindowMetrics::new(0, 0)));
++        assert!(app.queue_document(|s| { *s += 1; AppChanges::ALL }));
++        assert!(!app.frame_pending());
++        assert_eq!(*app.state(), 2);
++        app.close();
++        assert!(!app.queue_document(|_| panic!("post-close receive")));
++        assert_eq!(*app.state(), 3);
++    }
++
+     #[cfg(target_os = "android")]
+     #[test]
+     fn nested_service_input_loses_authority_and_close_discards_ready() {
+diff --git a/crates/native-ui/src/app/document_ingress.rs b/crates/native-ui/src/app/document_ingress.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1057f91ce2418557735414fb501342cedcd0257a
+--- /dev/null
++++ b/crates/native-ui/src/app/document_ingress.rs
+@@ -0,0 +1,456 @@
++// SPDX-License-Identifier: Apache-2.0
++use std::{collections::VecDeque, rc::{Rc, Weak}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
++
++/// Identity of one live destination. A replacement, even of the same logical
++/// destination, needs a fresh value. Not a document, permission or sender.
++pub struct DocumentVisit(Rc<()>, Arc<AtomicBool>);
++#[cfg(feature = "android-managed-document-frame")]
++impl DocumentVisit {
++    pub(crate) fn brand(&self) -> Weak<()> { Rc::downgrade(&self.0) }
++}
++impl Default for DocumentVisit {
++    fn default() -> Self { Self(Rc::new(()), Arc::new(AtomicBool::new(true))) }
++}
++impl Drop for DocumentVisit { fn drop(&mut self) { self.1.store(false, Ordering::Release); } }
++
++/// Framework path which supplied exactly one document.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum DocumentAction { View, Send }
++
++#[derive(Clone)]
++pub(crate) struct Lease(Arc<AtomicBool>, Arc<AtomicBool>);
++impl Lease {
++    pub(crate) fn live(&self) -> bool { self.0.load(Ordering::Acquire) && self.1.load(Ordering::Acquire) }
++    pub(crate) fn matches(&self, visit: &DocumentVisit) -> bool { self.live() && Arc::ptr_eq(&self.1, &visit.1) }
++    fn revoke(&self) { self.0.store(false, Ordering::Release); }
++}
++
++struct Bound { visit: Weak<()>, lease: Lease }
++
++/// Only the pump's private markers travel in the ordinary FIFO. Each marker
++/// names one non-cloneable payload, not a coalescible service notification.
++pub(crate) struct Inbox<T> {
++    bound: Option<Bound>, pending: VecDeque<(u64, T, Lease)>, last: u64, epoch: i64, closed: bool,
++}
++
++impl<T> Default for Inbox<T> {
++    fn default() -> Self { Self { bound: None, pending: VecDeque::new(), last: 0, epoch: 0, closed: false } }
++}
++
++impl<T> Inbox<T> {
++    pub(crate) fn sync(&mut self, visit: Option<&DocumentVisit>) {
++        if self.closed { return; }
++        if let (Some(old), Some(v)) = (&self.bound, visit)
++            && old.visit.as_ptr() == Rc::as_ptr(&v.0) { return; }
++        if let Some(old) = self.bound.take() { old.lease.revoke(); }
++        self.pending.clear();
++        if visit.is_some() {
++            let Some(next) = self.epoch.checked_add(1).filter(|n| *n < i64::MAX) else { self.close(); return };
++            self.epoch = next;
++        }
++        self.bound = visit.map(|v| Bound { visit: Rc::downgrade(&v.0),
++            lease: Lease(Arc::new(AtomicBool::new(true)), v.1.clone()) });
++    }
++
++    pub(crate) fn stamp(&self) -> i64 {
++        self.bound.as_ref().filter(|b| b.lease.live()).map_or(0, |_| self.epoch)
++    }
++    pub(crate) fn reserve(&mut self, stamp: i64, value: T) -> Option<u64> {
++        if self.stamp() != stamp { return None; }
++        let bound = self.bound.as_ref()?;
++        bound.visit.upgrade()?;
++        self.last = self.last.checked_add(1)?;
++        self.pending.push_back((self.last, value, bound.lease.clone()));
++        Some(self.last)
++    }
++
++    pub(crate) fn take(&mut self, id: u64, visit: Option<&DocumentVisit>) -> Option<(T, Lease)> {
++        self.sync(visit);
++        if self.pending.front()?.0 != id { return None; } // stale marker, not a new offer
++        let (_, value, lease) = self.pending.pop_front()?;
++        lease.live().then_some((value, lease))
++    }
++
++    pub(crate) fn close(&mut self) {
++        if let Some(old) = self.bound.take() { old.lease.revoke(); }
++        self.closed = true;
++        self.pending.clear();
++    }
++}
++
++impl<T> Drop for Inbox<T> { fn drop(&mut self) { self.close(); } }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn identical_occurrences_are_independent_and_stale_markers_cannot_consume_a_replacement() {
++        let (a, b) = (DocumentVisit::default(), DocumentVisit::default());
++        let mut inbox = Inbox::default(); inbox.sync(Some(&a));
++        let x = inbox.reserve(inbox.stamp(), "same").unwrap();
++        let y = inbox.reserve(inbox.stamp(), "same").unwrap();
++        assert_ne!(x, y);
++        let (_, old) = inbox.take(x, Some(&a)).unwrap();
++        assert!(old.live());
++        assert!(inbox.take(x, Some(&a)).is_none());
++        assert_eq!(inbox.take(y, Some(&a)).unwrap().0, "same");
++        let before_getters = inbox.stamp();
++        let stale = inbox.reserve(before_getters, "same").unwrap();
++        inbox.sync(Some(&b));
++        assert!(!old.live());
++        assert!(inbox.reserve(before_getters, "nested replacement").is_none());
++        let fresh = inbox.reserve(inbox.stamp(), "same").unwrap();
++        assert!(inbox.take(stale, Some(&b)).is_none());
++        let (_, admitted) = inbox.take(fresh, Some(&b)).unwrap();
++        let mut sibling = Inbox::default(); sibling.sync(Some(&b));
++        let sibling_order = sibling.reserve(sibling.stamp(), ()).unwrap();
++        let (_, independent) = sibling.take(sibling_order, Some(&b)).unwrap();
++        inbox.close();
++        assert!(!admitted.live()); assert!(independent.live());
++        inbox.sync(Some(&b)); assert!(inbox.reserve(inbox.stamp(), "late").is_none());
++    }
++}
++
++/// Issued once by a real Activity registration. Move to the app's existing worker.
++pub struct DocumentWorkerPermit { key: Arc<AtomicBool>, main: std::thread::ThreadId, visit: Option<Lease> }
++/// Non-cloneable, non-Send worker credential. No public constructor.
++pub struct DocumentWorker { key: Arc<AtomicBool>, _local: std::marker::PhantomData<Rc<()>> }
++impl DocumentWorkerPermit {
++    pub(crate) fn for_flow(key: Arc<AtomicBool>, visit: Lease) -> Self {
++        Self { key, main: std::thread::current().id(), visit: Some(visit) }
++    }
++    /// Consume on the selected worker. Main-thread and retired permits refuse.
++    pub fn bind(self) -> Option<DocumentWorker> {
++        (self.main != std::thread::current().id() && self.key.load(Ordering::Acquire) && self.visit.as_ref().is_none_or(|v| v.live()))
++            .then_some(DocumentWorker { key: self.key, _local: std::marker::PhantomData })
++    }
++}
++impl DocumentWorker {
++    pub(crate) fn matches(&self, key: &Arc<AtomicBool>) -> bool {
++        Arc::ptr_eq(&self.key, key) && self.key.load(Ordering::Acquire)
++    }
++}
++#[cfg(test)]
++fn worker_pair() -> (Arc<AtomicBool>, DocumentWorkerPermit) {
++    let key = Arc::new(AtomicBool::new(true));
++    let permit = DocumentWorkerPermit { key: key.clone(), main: std::thread::current().id(), visit: None };
++    (key, permit)
++}
++
++#[cfg(test)]
++#[test]
++fn different_workers_refuse_each_others_credential_and_after_retirement() {
++    let (a, first) = worker_pair(); let (b, second) = worker_pair();
++    assert!(worker_pair().1.bind().is_none());
++    std::thread::scope(|scope| {
++        let a1 = a.clone(); let b1 = b.clone();
++        scope.spawn(move || { let w = first.bind().unwrap(); assert!(w.matches(&a1)); assert!(!w.matches(&b1)); }).join().unwrap();
++        scope.spawn(move || { let w = second.bind().unwrap(); assert!(!w.matches(&a)); assert!(w.matches(&b));
++            b.store(false, Ordering::Release); assert!(!w.matches(&b)); }).join().unwrap();
++    });
++}
++
++/// Original Android Uri text, kept as exact UTF-16 receipt metadata. It cannot
++/// construct an input, reopen a URI, identify an occurrence, or grant access.
++#[derive(Clone, Debug, Eq, PartialEq, Hash)]
++pub struct DocumentUri(pub(crate) Arc<[u16]>);
++impl DocumentUri { pub fn as_utf16(&self) -> &[u16] { &self.0 } }
++
++/// Held in the app's live slot, never by its worker. Drop on withdrawal; no join.
++pub struct DocumentFlowGuard(Arc<AtomicBool>, std::marker::PhantomData<Rc<()>>);
++impl DocumentFlowGuard {
++    pub(crate) fn new(key: Arc<AtomicBool>) -> Self { Self(key, std::marker::PhantomData) }
++}
++impl Drop for DocumentFlowGuard {
++    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
++}
++
++/// The one actual cold creation can precede the first eligible visit. Warm
++/// inputs without any receiving visit are not reassigned to a later route.
++pub(crate) struct FirstDocument<T> { opened: bool, waiting: bool, cold: Option<T> }
++impl<T> Default for FirstDocument<T> {
++    fn default() -> Self { Self { opened: false, waiting: true, cold: None } }
++}
++impl<T> FirstDocument<T> {
++    pub(crate) fn waiting(&self) -> bool { self.waiting }
++    pub(crate) fn opened(&self) -> bool { self.opened }
++    pub(crate) fn did_open(&mut self) { self.opened = true; }
++    pub(crate) fn hold(&mut self, cold: bool, payload: T) {
++        if self.waiting && cold && self.cold.is_none() { self.cold = Some(payload); }
++    }
++    pub(crate) fn select(&mut self, present: bool) -> Option<T> {
++        if self.opened && present && self.waiting {
++            self.waiting = false; self.cold.take()
++        } else { None }
++    }
++    pub(crate) fn close(&mut self) { self.waiting = false; self.cold.take(); }
++}
++
++#[cfg(test)]
++#[test]
++fn only_the_fresh_cold_occurrence_can_wait_for_first_home() {
++    let mut f = FirstDocument::default();
++    f.hold(true, 10); f.hold(false, 11); f.hold(true, 12);
++    assert_eq!(f.select(true), None); // not yet opened
++    f.did_open();
++    assert_eq!(f.select(false), None);
++    assert_eq!(f.select(true), Some(10));
++    f.hold(true, 22);
++    assert_eq!(f.select(true), None);
++    let mut closed = FirstDocument::default();
++    closed.hold(true, 31); closed.close(); closed.did_open();
++    assert_eq!(closed.select(true), None);
++}
++
++/// Read-only proof for one occurrence, receiving visit and resumed attempt.
++/// Pair it with the app's mounted editor and job ticket; it is not open authority.
++#[derive(Clone)]
++pub struct DocumentResumeProof {
++    occurrence: u64,
++    attempt: u64,
++    key: Arc<AtomicBool>,
++    visit: Lease,
++}
++impl DocumentResumeProof {
++    pub fn occurrence(&self) -> u64 {
++        self.occurrence
++    }
++    pub fn attempt(&self) -> u64 {
++        self.attempt
++    }
++    pub fn live(&self) -> bool {
++        self.key.load(Ordering::Acquire) && self.visit.live()
++    }
++    #[cfg(feature = "android-managed-document-frame")]
++    pub(crate) fn same_attempt(&self, other: &Self) -> bool { Arc::ptr_eq(&self.key, &other.key) }
++    pub fn matches(&self, visit: &DocumentVisit) -> bool {
++        self.live() && self.visit.matches(visit)
++    }
++    pub(crate) fn revoke(&self) {
++        self.key.store(false, Ordering::Release);
++    }
++}
++
++/// Callback state belongs to exactly one Activity. Pausing revokes the
++/// immutable attempt key but retains the original unconsumed request. New
++/// occurrences supersede rather than inherit a previous decision.
++pub(crate) struct ResumeBook<T> {
++    pub(crate) step: u64,
++    resumed: bool,
++    closed: bool,
++    latest: u64,
++    serial: u64,
++    pending: Option<T>,
++    active: Option<DocumentResumeProof>,
++    withdrawn: Option<(u64, u64)>,
++}
++impl<T> Default for ResumeBook<T> {
++    fn default() -> Self {
++        Self {
++            step: 0,
++            resumed: false,
++            closed: false,
++            latest: 0,
++            serial: 0,
++            pending: None,
++            active: None,
++            withdrawn: None,
++        }
++    }
++}
++impl<T> ResumeBook<T> {
++    fn revoke(&mut self) {
++        if let Some(p) = self.active.take() {
++            // A refused or failed finish has no outstanding work to cancel.
++            if p.key.swap(false, Ordering::AcqRel) {
++                self.withdrawn = Some((p.occurrence, p.attempt));
++            }
++        }
++    }
++    pub(crate) fn transition(&mut self, resumed: bool) -> Option<u64> {
++        if self.closed || self.resumed == resumed {
++            return None;
++        }
++        let Some(step) = self.step.checked_add(1) else {
++            self.close();
++            return None;
++        };
++        self.step = step;
++        self.resumed = resumed;
++        if !resumed {
++            self.revoke();
++        }
++        Some(step)
++    }
++    pub(crate) fn arrive(&mut self, id: u64) {
++        if !self.closed {
++            self.revoke();
++            self.pending = None;
++            self.latest = id;
++        }
++    }
++    pub(crate) fn deposit(&mut self, id: u64, doc: T) {
++        if !self.closed && self.latest == id {
++            self.pending = Some(doc);
++        }
++    }
++    // The same original is retryable only if the application did NOT consume it.
++    pub(crate) fn restore_unconsumed(&mut self, id: u64, doc: T) -> Option<u64> {
++        if self.closed || self.latest != id || self.pending.is_some() {
++            return None;
++        }
++        self.pending = Some(doc);
++        self.resumed.then_some(self.step)
++    }
++    pub(crate) fn pending(&self) -> Option<&T> {
++        self.pending.as_ref()
++    }
++    pub(crate) fn withdrawn(&mut self) -> Option<(u64, u64)> {
++        self.withdrawn.take()
++    }
++    pub(crate) fn issue(&mut self, step: u64, visit: Lease) -> Option<DocumentResumeProof> {
++        if self.closed
++            || !self.resumed
++            || self.step != step
++            || self.active.is_some()
++            || self.withdrawn.is_some()
++            || self.pending.is_none()
++            || !visit.live()
++        {
++            return None;
++        }
++        self.serial = self.serial.checked_add(1)?;
++        let p = DocumentResumeProof {
++            occurrence: self.latest,
++            attempt: self.serial,
++            key: Arc::new(AtomicBool::new(true)),
++            visit,
++        };
++        self.active = Some(p.clone());
++        Some(p)
++    }
++    #[cfg(feature = "android-managed-document-frame")]
++    pub(crate) fn awaiting(&self, p: &DocumentResumeProof) -> bool {
++        self.pending.is_some() && p.live() && self.active.as_ref().is_some_and(|a| Arc::ptr_eq(&a.key, &p.key))
++    }
++    pub(crate) fn consume(&mut self, p: &DocumentResumeProof) -> Option<T> {
++        if !p.live() || !self.active.as_ref().is_some_and(|a| Arc::ptr_eq(&a.key, &p.key)) {
++            return None;
++        }
++        self.pending.take()
++    }
++    pub(crate) fn prune(&mut self, valid: impl FnOnce(&T) -> bool) -> Option<u64> {
++        if self.active.as_ref().is_some_and(|p| !p.visit.live())
++            || self.pending.as_ref().is_some_and(|p| !valid(p))
++        {
++            self.discard();
++            Some(self.step)
++        } else {
++            None
++        }
++    }
++    pub(crate) fn discard(&mut self) {
++        self.revoke();
++        self.pending = None;
++    }
++    pub(crate) fn close(&mut self) {
++        self.closed = true;
++        self.resumed = false;
++        self.discard();
++    }
++}
++
++/// Move to the selected app worker. Pause before bind invalidates this permit.
++pub struct ResumedDocumentWorkerPermit(pub(crate) DocumentWorkerPermit, pub(crate) DocumentResumeProof);
++impl ResumedDocumentWorkerPermit {
++    pub fn bind(self) -> Option<DocumentWorker> {
++        if !self.1.live() {
++            return None;
++        }
++        let worker = self.0.bind()?;
++        self.1.live().then_some(worker)
++    }
++}
++
++#[cfg(all(test,feature="android-managed-document-frame"))]
++#[test]
++fn managed_decision_requires_same_pending_source_not_just_live_worker_proof() {
++    let v = DocumentVisit::default();
++    let mut input = Inbox::default();
++    input.sync(Some(&v));
++    let x=input.reserve(input.stamp(),()).unwrap();
++    let (_,lease)=input.take(x,Some(&v)).unwrap();
++    let mut book=ResumeBook::default();
++    book.arrive(x); book.deposit(x,());
++    let first=book.transition(true).unwrap();
++    let a=book.issue(first,lease.clone()).unwrap();
++    let mut other=ResumeBook::default();
++    other.arrive(x); other.deposit(x,());
++    let step=other.transition(true).unwrap();
++    let sibling=other.issue(step,lease.clone()).unwrap();
++    assert_eq!((a.occurrence(),a.attempt()),(sibling.occurrence(),sibling.attempt()));
++    assert!(book.awaiting(&a) && !book.awaiting(&sibling) && !a.same_attempt(&sibling));
++    book.transition(false);
++    let step=book.transition(true).unwrap(); book.withdrawn();
++    let b=book.issue(step,lease).unwrap();
++    assert!(!book.awaiting(&a) && !a.same_attempt(&b) && book.awaiting(&b));
++    assert!(book.consume(&b).is_some() && b.live() && !book.awaiting(&b));
++}
++
++#[cfg(test)]
++#[test]
++fn paused_pending_gets_a_new_attempt_not_the_previous_decision() {
++    let v = DocumentVisit::default();
++    let mut input = Inbox::default();
++    input.sync(Some(&v));
++    let x = input.reserve(input.stamp(), ()).unwrap();
++    let (_, lease) = input.take(x, Some(&v)).unwrap();
++    let mut book = ResumeBook::default();
++    book.arrive(x);
++    book.deposit(x, 17);
++    assert!(book.issue(0, lease.clone()).is_none());
++    let first = book.transition(true).unwrap();
++    let old = book.issue(first, lease.clone()).unwrap();
++    assert!(old.matches(&v));
++    book.transition(false).unwrap();
++    let again = book.transition(true).unwrap();
++    assert!(!old.live());
++    assert_eq!(book.withdrawn(), Some((x, old.attempt())));
++    assert!(book.issue(first, lease.clone()).is_none());
++    let fresh = book.issue(again, lease).unwrap();
++    assert_ne!(fresh.attempt(), old.attempt());
++    assert!(book.consume(&old).is_none());
++    assert_eq!(book.consume(&fresh), Some(17));
++    fresh.revoke(); // refused current decision, no worker and no later cancellation
++    book.transition(false).unwrap();
++    assert!(book.withdrawn().is_none());
++}
++
++#[cfg(test)]
++#[test]
++fn only_the_same_unconsumed_source_survives_reentrant_pause_during_consumption() {
++    let mut inbox = Inbox::default();
++    let visit = DocumentVisit::default();
++    inbox.sync(Some(&visit));
++    let id = inbox.reserve(inbox.stamp(), ()).unwrap();
++    let (_, lease) = inbox.take(id, Some(&visit)).unwrap();
++    let mut book = ResumeBook::default();
++    let step = book.transition(true).unwrap();
++    book.arrive(id);
++    book.deposit(id, 7);
++    let original = book.issue(step, lease.clone()).unwrap();
++    let reserved = book.consume(&original).unwrap();
++    book.transition(false).unwrap();
++    let next = book.transition(true).unwrap();
++    assert_eq!(book.withdrawn(), Some((id, original.attempt())));
++    assert!(book.issue(next, lease.clone()).is_none());
++    assert_eq!(book.restore_unconsumed(id, reserved), Some(next));
++    let retry = book.issue(next, lease).unwrap();
++    assert_ne!(retry.attempt(), original.attempt());
++    assert!(book.consume(&original).is_none());
++    let still_reserved = book.consume(&retry).unwrap();
++    book.arrive(id + 1);
++    book.deposit(id + 1, 9);
++    assert_eq!(book.restore_unconsumed(id, still_reserved), None);
++    assert_eq!(book.pending(), Some(&9));
++}

@@ -1,44 +1,35 @@
 #!/usr/bin/env python3
-"""Prepare the ordinary AllDoc Rust app with the downstream Android first-layout fix.
+"""Prepare pinned upstream + patches BEFORE Cargo reads dependency manifests.
 
-Requires Python 3.8+, Git and a POSIX filesystem. Start from a complete clean
-checkout with the recorded third_party/native-ui-rust submodule populated.
-No network, package resolution, compiler or SDK is used by this command.
-
-The NEW output is a source view, not an independent copy. Keep its input
-checkout unchanged for its entire lifetime. Do not edit through the links.
-To relocate, move both trees preserving their relative locations. Use an
-existing trusted output parent outside the checkout, with no concurrent
-writers, Git storage (including alternate object stores), or unrelated enclosing
-Cargo configuration. The later build requires
-the pinned Cargo dependencies, Android Rust target and NDK r30 API 28 linker.
-This builds a Rust library, not an APK or its Java bridges.
+Python 3.11+, Git, Cargo and cached locked dependencies are required. No network
+or compiler is invoked. Read committed app source, not a possibly dirty checkout.
+The new output owns app files and patched library files; unchanged library files
+refer to the verified upstream checkout. Keep that cache immutable while building.
+Never edit a generated source view. Use a fresh output for every patch revision.
 """
 import argparse
 from collections import defaultdict
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
-import shlex
+import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 
-TOOL = Path(__file__).resolve().parent.parent
 APP = Path("native/alldoc-app")
 CORE = Path("third_party/native-ui-rust")
-REV = "54ec6a66b5e3521d507950ad45683e6e6bb7a7eb"
+COMPONENTS = Path("third_party/native-ui-components")
+CONFIG = APP / "upstream.json"
 URL = "https://github.com/SmallThingz/native-ui.git"
-PATCH = TOOL / "third_party/patches/native-ui-54ec-first-layout.patch"
-PATCH_SHA = "3cf27f0c412102129d23c9441827f02014d111d22aee5090ca307830aa52d215"
-# Follow the supplying commit's Rust sources, not a frozen application tree.
-TREES = [APP/"src", Path("native/documents"), Path("app/src/main/assets/examples"),
+SDK_URL = "https://github.com/SmallThingz/native-ui-components.git"
+TREES = [APP, Path("native/documents"), Path("app/src/main/assets/examples"),
          Path("app/src/androidTest/assets/office")]
-FILES = [APP/"Cargo.toml", APP/"Cargo.lock", Path("native/render/core/src/reader_limits.rs"),
-         Path("scripts/fixtures/simple.doc")]
-# These auto-discovered package inputs are not part of the supported build.
-EXTRA = [APP/p for p in ("build.rs", "benches", "examples", "tests")]
+FILES = [Path("native/render/core/src/reader_limits.rs"), Path("scripts/fixtures/simple.doc"),
+         Path("LICENSE"), Path("NOTICE")]
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 ENV.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
            GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
@@ -51,8 +42,8 @@ def require(ok, why):
 
 def git(repo, *args, data=None, ceiling=None):
     env = ENV if ceiling is None else dict(ENV, GIT_CEILING_DIRECTORIES=str(ceiling))
-    return subprocess.run(["git", "-C", repo, *args], input=data, stdout=subprocess.PIPE,
-                          check=True, env=env).stdout
+    return subprocess.run(["git", "-C", str(repo), *map(str, args)], input=data,
+                          stdout=subprocess.PIPE, check=True, env=env).stdout
 
 
 def sha(data):
@@ -63,46 +54,95 @@ def blob(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def inventory(repo, rev, paths):
-    require(Path(os.fsdecode(git(repo, "rev-parse", "--show-toplevel").rstrip(b"\n"))) == repo,
-            f"not the required Git checkout: {repo}")
-
-    def records(raw, stage):
-        result = {}
-        for row in raw.split(b"\0")[:-1]:
-            fields, name = row.split(b"\t", 1)
-            mode, second, third = fields.decode("ascii").split()
-            require(not stage or third == "0", f"unmerged input: {name!r}")
-            result[Path(os.fsdecode(name))] = (mode, second if stage else third)
-        return result
-
-    files = records(git(repo, "ls-tree", "-rz", rev, "--", *paths), False)
-    require(files == records(git(repo, "ls-files", "--stage", "-z", "--", *paths), True),
-            f"selected index entries differ from HEAD: {repo}")
-    return files
+def inventory(repo, rev, paths=()):
+    result = {}
+    for row in git(repo, "ls-tree", "-rz", rev, "--", *paths).split(b"\0")[:-1]:
+        fields, raw = row.split(b"\t", 1)
+        mode, kind, oid = fields.decode().split()
+        p = Path(os.fsdecode(raw))
+        require(kind == "blob" and mode in ("100644", "100755"), f"unsupported source entry: {p}")
+        require(not p.is_absolute() and not {"..", ".git"}.intersection(p.parts), f"unsafe path: {p}")
+        result[p] = (mode, oid)
+    return result
 
 
-def variant(src):
-    # Intentionally reject dependency graph changes pending a reviewed lock variant.
-    manifest = (src/APP/"Cargo.toml").read_bytes().decode()
-    dep = f'jni-macros = {{ git = "{URL}", rev = "{REV}" }}\n'
+def tree_id(files):
+    tree = {}
+    for path, value in files.items():
+        node = tree
+        for part in path.parts[:-1]:
+            node = node.setdefault(part, {})
+        node[path.name] = value
+    def encode(node):
+        data = bytearray()
+        for name, item in sorted(node.items(), key=lambda x: os.fsencode(x[0]) + (b"/" if isinstance(x[1], dict) else b"")):
+            mode, oid = ("40000", encode(item)) if isinstance(item, dict) else item
+            data.extend(mode.encode() + b" " + os.fsencode(name) + b"\0" + bytes.fromhex(oid))
+        return hashlib.sha1(b"tree %d\0" % len(data) + data).hexdigest()
+    return encode(tree)
+
+
+def export(repo, files, dst):
+    # One bounded Git object stream, no archive extraction or working-tree trust.
+    child = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"],
+                             env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        for path, (mode, oid) in files.items():
+            child.stdin.write(oid.encode() + b"\n"); child.stdin.flush()
+            header = child.stdout.readline().split()
+            require(len(header) == 3 and header[:2] == [oid.encode(), b"blob"], f"missing source: {path}")
+            data = child.stdout.read(int(header[2]))
+            require(child.stdout.read(1) == b"\n" and blob(data) == oid, f"invalid source: {path}")
+            target = dst/path; target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as out:
+                out.write(data)
+            target.chmod(0o755 if mode == "100755" else 0o644)
+    finally:
+        child.stdin.close(); child.stdout.close()
+        require(child.wait() == 0, "Git source export failed")
+
+
+def manifest_variant(data, config):
+    doc = tomllib.loads(data.decode())
+    revision = config["core"]["revision"]
+    for deps in [doc["dependencies"], doc["target"]['cfg(target_os = "android")']["dependencies"]]:
+        require(deps["native-ui"]["git"] == URL and deps["native-ui"]["rev"] == revision,
+                "app/core pin mismatch")
+    sdk = doc["dependencies"]["smallthingz-native-ui"]
+    require(sdk["git"] == SDK_URL and sdk["rev"] == config["components"]["revision"], "app/SDK pin mismatch")
+    require(set(doc.get("patch", {})) == {"crates-io"} and
+            set(doc["patch"]["crates-io"]) == {"jni-macros"}, "review unexpected source overrides")
+    text = data.decode()
+    before = f'jni-macros = {{ git = "{URL}", rev = "{revision}" }}'
+    require(text.count(before) == 1, "unexpected JNI macro override")
     root = "../../third_party/native-ui-rust"
-    require(manifest.count(dep) == 1, "unexpected JNI macro declaration")
-    manifest = manifest.replace(dep, f'jni-macros = {{ path = "{root}/third_party/jni-macros" }}\n')
-    manifest += f'\n[patch."{URL}"]\nnative-ui = {{ path = "{root}/crates/native-ui" }}\n'
-    lock = (src/APP/"Cargo.lock").read_bytes().decode()
-    line = f'source = "git+{URL}?rev={REV}#{REV}"\n'
-    expected = {"jni-macros": "0.22.4", "native-ui": "0.5.1",
-                "skia-rs-core": "0.5.1", "skia-rs-ui": "0.5.1"}
-    for name, version in expected.items():
-        table = f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
-        require(lock.count(table + line) == 1, f"unexpected lock row: {name}")
-        lock = lock.replace(table + line, table)
-    manifest, lock = manifest.encode(), lock.encode()
-    require(sha(manifest) == "1f86370100620a594dde33aac85ff156aac7830d69e9cb09af46a3ca41a3032c"
-            and sha(lock) == "cd853d1366868abdf90384963159b968f5ed3e2c834b224b1db7bed0cf5eb1bb",
-            "unexpected derived app manifest or lock")
-    return {APP/"Cargo.toml": manifest, APP/"Cargo.lock": lock}
+    text = text.replace(before, f'jni-macros = {{ path = "{root}/third_party/jni-macros" }}')
+    text += f'\n[patch."{URL}"]\nnative-ui = {{ path = "{root}/crates/native-ui" }}\n'
+    if config.get("components_patches"):
+        text += f'\n[patch."{SDK_URL}"]\nsmallthingz-native-ui = {{ path = "../../{COMPONENTS}" }}\n'
+    return text.encode()
+
+
+def verify_lock(before, after, config):
+    before, after = tomllib.loads(before.decode()), tomllib.loads(after.decode())
+    def replace_source(url, revision, expected):
+        source = f"git+{url}?rev={revision}#{revision}"
+        rows = [row for row in before["package"] if row["name"] in expected]
+        require(len(rows) == len(expected) and {row["name"] for row in rows} == expected and
+                all(row.get("source") == source for row in rows), "unexpected upstream package closure")
+        require(all(not row.get("source", "").startswith(f"git+{url}") or row.get("source") == source
+                    for row in before["package"]), "mixed upstream revisions")
+        for row in before["package"]:
+            if row.get("source") == source:
+                require(row["name"] in expected, "unexpected upstream package")
+                del row["source"]
+    replace_source(URL, config["core"]["revision"],
+                   {"jni-macros", "native-ui", "native-ui-panel-layout", "native-ui-qt-sys", "skia-rs-core", "skia-rs-ui"})
+    if config.get("components_patches"):
+        replace_source(SDK_URL, config["components"]["revision"],
+                       {"smallthingz-native-ui", "smallthingz-saf-document"})
+    # Keep every version, registry checksum and dependency edge.
+    require(before == after, "Cargo changed more than the approved source identities")
 
 
 class View:
@@ -157,100 +197,133 @@ class View:
         emit_dir(Path("."))
 
 
-def prepare(src, output):
+def prepare_library(repo, rev, core, identity, specs):
+    pin = identity["revision"]
+    require(git(core, "rev-parse", "HEAD").strip().decode() == pin, "wrong upstream revision")
+    files = inventory(core, pin)
+    require(tree_id(files) == identity["tree"], "upstream tree mismatch")
+    require(not git(core, "diff", "--name-only", pin, "--"), "dirty upstream input")
+    # Existing View authenticates every tracked byte and excludes untracked cache files.
+    patched, deltas = dict(files), []
+    owned = set()
+    for spec in specs:
+        path = Path(spec["path"])
+        require(path.parent == Path("third_party/patches"), "unexpected patch location")
+        patch = git(repo, "show", f"{rev}:{path}")
+        require(sha(patch) == spec["sha256"], "patch checksum mismatch")
+        names = set()
+        for row in git(core, "apply", "--numstat", "-z", "-", data=patch).split(b"\0")[:-1]:
+            fields = row.split(b"\t")
+            require(len(fields) == 3, "unsupported rename/binary patch")
+            names.add(Path(os.fsdecode(fields[2])))
+        require(names == {Path(f["path"]) for f in spec["files"]}, "patch inventory mismatch")
+        for change in spec["files"]:
+            p = Path(change["path"]); pre, post = change["pre"], change["post"]
+            require(not p.is_absolute() and not {"..", ".git"}.intersection(p.parts), "unsafe patch path")
+            require(change["mode"] == "100644", "review patch mode change")
+            require(patched.get(p) == (("100644", pre["git_blob"]) if pre else None), f"wrong patch preimage: {p}")
+            if post:
+                patched[p] = ("100644", post["git_blob"])
+            else:
+                patched.pop(p)
+            owned.add(p)
+        require(tree_id(patched) == spec["tree"], "patch tree mismatch")
+        deltas.append((patch, spec))
+    library = View(core, files, owned)
+    return library, deltas, tree_id(patched)
+
+
+def prepare(repo, revision, core, output, cargo="cargo", components=None):
+    repo, core = repo.resolve(strict=True), core.resolve(strict=True)
+    components = components.resolve(strict=True) if components else None
+    rev = git(repo, "rev-parse", "--verify", revision + "^{commit}").strip().decode()
     raw = output.absolute()
-    parent = raw.parent
-    require(all(not p.is_symlink() for p in (parent, *parent.parents)), "symlinked output parent")
-    dst = parent.resolve(strict=True) / raw.name
-    require(dst != src and src not in dst.parents, "output must be outside the input checkout")
+    require(all(not p.is_symlink() for p in (raw.parent, *raw.parent.parents)), "symlinked output parent")
+    dst = raw.parent.resolve(strict=True)/raw.name
     require(not os.path.lexists(dst), f"output already exists: {dst}")
-
-    def head(repo):
-        return git(repo, "rev-parse", "--verify", "HEAD^{commit}").strip().decode()
-
-    app_rev = head(src)
-    core = src/CORE
-    require(core.resolve(strict=True) == core and head(core) == REV,
-            "expected populated native-ui submodule at " + REV)
-    # Detached worktrees and submodules may keep Git metadata outside their source.
-    for repo in (src, core):
+    for source in (repo, core, *([components] if components else [])):
+        require(dst != source and source not in dst.parents, "output must be outside inputs")
         for opt in ("--git-dir", "--git-common-dir"):
-            admin = (repo/os.fsdecode(git(repo, "rev-parse", opt).rstrip(b"\n"))).resolve(strict=True)
-            require(dst != admin and admin not in dst.parents, f"output inside Git storage: {admin}")
-    appfiles = inventory(src, app_rev, [*TREES, *FILES, *EXTRA, CORE])
-    require(appfiles.pop(CORE, None) == ("160000", REV), "unexpected native-ui gitlink")
-    appdirs = {d for p in appfiles for d in p.parents}
-    require(not any(p in appdirs or p in appfiles for p in EXTRA), "unsupported extra Cargo targets/build.rs")
-    for d in TREES:
-        require(d in appdirs, f"missing required tree: {d}")
-    docs = Path("native/documents")
-    for p in [*FILES, APP/"src/lib.rs", docs/"Cargo.toml", docs/"src/lib.rs", docs/"build.rs",
-              Path("app/src/main/assets/examples/office/office-guide.rtf")]:
-        require(p in appfiles, f"missing required file: {p}")
-    corefiles = inventory(core, REV, [])
-    patch = PATCH.read_bytes()
-    require(sha(patch) == PATCH_SHA, "wrong downstream first-layout patch")
-    # The pinned full-index diff supplies the six names and both object IDs.
-    delta = {Path(p.decode()): (a.decode(), b.decode()) for p, a, b in re.findall(
-        rb"^diff --git a/(\S+) b/\1\n(?:new file mode 100644\n)?index ([0-9a-f]{40})\.\.([0-9a-f]{40})(?: 100644)?\n",
-        patch, re.M)}
-    require(len(delta) == 6, "unexpected patch entries")
-    added = []
-    for p, (before, _) in delta.items():
-        if before == "0"*40:
-            require(p not in corefiles and not os.path.lexists(core/p), f"expected absent input: {p}")
-            added.append(p)
-        else:
-            require(corefiles.get(p) == ("100644", before), f"wrong patch base: {p}")
-    sources = View(src, appfiles, [APP/"Cargo.lock"], [APP/"src", Path("native/documents/src")])
-    library = View(core, corefiles, delta)
-    replacements = variant(src)
-
-    # mkdir exclusively claims the final name. Never rename over an existing root.
-    dst.mkdir(mode=0o700)
-    made = [dst]
+            admin = (source/os.fsdecode(git(source, "rev-parse", opt).rstrip(b"\n"))).resolve(strict=True)
+            require(dst != admin and admin not in dst.parents, "output inside Git storage")
+    require(not any((p/"Cargo.toml").exists() or (p/".cargo/config").exists() or
+                    (p/".cargo/config.toml").exists() for p in (dst.parent, *dst.parent.parents)),
+            "output has an enclosing Cargo configuration")
+    config = json.loads(git(repo, "show", f"{rev}:{CONFIG}"))
+    require(config["schema"] == 1 and config["core"]["url"] == URL and
+            config["components"]["url"] == SDK_URL, "unsupported upstream configuration")
+    require(not config.get("components_patches") or components is not None, "patched SDK requires --components")
+    require(components is None or config.get("components_patches"), "--components supplied without an SDK patch series")
+    libraries = [(CORE, core, config["core"], config["patches"])]
+    if config.get("components_patches"):
+        libraries.append((COMPONENTS, components, config["components"], config["components_patches"]))
+    projections = [(path, cache, identity, *prepare_library(repo, rev, cache, identity, specs))
+                   for path, cache, identity, specs in libraries]
+    appfiles = inventory(repo, rev, [*TREES, *FILES])
+    for path in [APP/"Cargo.toml", APP/"Cargo.lock", CONFIG, Path("native/documents/build.rs"), *FILES]:
+        require(path in appfiles, f"missing app input: {path}")
+    dst.mkdir(mode=0o700)  # exclusively owned, never overwrite an older build
     try:
-        sources.emit(dst, replacements, made)
-        for d in [dst/CORE.parent, dst/CORE]:
-            d.mkdir()
-            made.append(d)
-        target = dst/CORE
-        library.emit(target, {}, made)
-        made.extend(target/p for p in added)  # only absent reviewed destinations
-        git(target, "apply", "--whitespace=nowarn", "-", data=patch, ceiling=target.parent)
-        for p, (_, after) in delta.items():
-            mode = (target/p).lstat().st_mode
-            require(stat.S_ISREG(mode) and not mode & stat.S_IXUSR and blob((target/p).read_bytes()) == after,
-                    f"wrong downstream patch result: {p}")
-        require(head(src) == app_rev and head(core) == REV, "source checkout changed during preparation")
+        export(repo, appfiles, dst)
+        for path, cache, identity, library, deltas, tree in projections:
+            target = dst/path; target.mkdir(parents=True, exist_ok=True)
+            library.emit(target, {}, [])
+            for patch, spec in deltas:
+                for change in spec["files"]:
+                    p = target/change["path"]
+                    if change["pre"]:
+                        require(sha(p.read_bytes()) == change["pre"]["sha256"], "preimage checksum mismatch")
+                    else:
+                        require(not os.path.lexists(p), "added file already exists")
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                git(target, "apply", "--check", "-", data=patch, ceiling=target.parent)
+                git(target, "apply", "--whitespace=nowarn", "-", data=patch, ceiling=target.parent)
+                for change in spec["files"]:
+                    p = target/change["path"]; post = change["post"]
+                    if post:
+                        require(p.is_file() and not p.is_symlink() and not p.stat().st_mode & stat.S_IXUSR and
+                                sha(p.read_bytes()) == post["sha256"] and blob(p.read_bytes()) == post["git_blob"],
+                                f"wrong patch postimage: {p}")
+                    else:
+                        require(not os.path.lexists(p), "deleted output remains")
+        manifest = dst/APP/"Cargo.toml"
+        manifest.write_bytes(manifest_variant(manifest.read_bytes(), config))
+        lock = dst/APP/"Cargo.lock"; original_lock = lock.read_bytes()
+        subprocess.run([cargo, "update", "--workspace", "--offline", "--manifest-path", str(manifest)],
+                       cwd=dst, check=True)
+        verify_lock(original_lock, lock.read_bytes(), config)
+        for _, cache, identity, _, _, _ in projections:
+            require(git(cache, "rev-parse", "HEAD").strip().decode() == identity["revision"] and
+                    not git(cache, "diff", "--name-only", identity["revision"], "--"),
+                    "upstream changed during preparation")
+        receipt = {"app": rev, "core": config["core"], "components": config["components"],
+                   "libraries": [{"path": str(path), "patched_tree": tree,
+                                  "patches": [spec["sha256"] for _,spec in deltas]}
+                                 for path, _, _, _, deltas, tree in projections],
+                   "manifest_sha256": sha(manifest.read_bytes()), "lock_sha256": sha(lock.read_bytes()),
+                   "scope": "Source preparation + Cargo lock only; not compilation, link, APK or runtime acceptance."}
+        (dst/"prepared-sources.json").write_text(json.dumps(receipt, indent=2) + "\n")
     except BaseException:
-        for path in reversed(made):
-            try:
-                if stat.S_ISDIR(path.lstat().st_mode):
-                    path.rmdir()
-                else:
-                    path.unlink()
-            except FileNotFoundError:
-                pass
+        shutil.rmtree(dst)  # rmtree unlinks our symlinks; never follows into input caches
         raise
-    return dst, app_rev
+    return dst
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output", type=Path, metavar="NEW-OUTPUT")
+    parser.add_argument("--core", type=Path, required=True, help="clean pinned upstream checkout (cache only)")
+    parser.add_argument("--components", type=Path, help="clean pinned SDK checkout when its patch series is present")
+    parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--revision", default="HEAD", help="committed app revision, ignoring worktree edits")
+    parser.add_argument("--cargo", default="cargo")
     args = parser.parse_args()
-    dst, app_rev = prepare(TOOL, args.output)
-    print(f"Prepared AllDoc {app_rev} with native-ui {REV} + {PATCH_SHA[:8]}. In your build shell:")
-    print("cd " + shlex.quote(str(dst)))
-    print('# Set HOST_TAG to your NDK host tag, for example linux-x86_64.')
-    print('export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG/bin/aarch64-linux-android28-clang"')
-    print("cargo build --manifest-path native/alldoc-app/Cargo.toml --lib --release --locked "
-          "--no-default-features --features external-pdf-zoom --target aarch64-linux-android")
+    dst = prepare(args.source, args.revision, args.core, args.output, args.cargo, args.components)
+    print(f"Prepared {dst}; build its native/alldoc-app/Cargo.toml with --locked.")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         sys.exit(f"prepare-native-app: {error}")

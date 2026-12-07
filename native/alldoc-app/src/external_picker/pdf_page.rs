@@ -413,17 +413,8 @@ impl<I> PdfPage<I> {
     }
 }
 
-fn aspect_fit(page: PageMetrics, (width, height): (i32, i32)) -> Option<IRect> {
-    if width <= 0 || height <= 0 { return None; }
-    let (pw, ph) = (i64::from(page.width_points()), i64::from(page.height_points()));
-    let (w, h) = (i64::from(width), i64::from(height));
-    let (dw, dh) = if w * ph <= h * pw {
-        (width, (w * ph / pw).max(1) as i32)
-    } else {
-        ((h * pw / ph).max(1) as i32, height)
-    };
-    let (x, y) = ((width - dw) / 2, (height - dh) / 2);
-    Some(IRect::new(x, y, x + dw, y + dh))
+fn aspect_fit(page: PageMetrics, viewport: (i32, i32)) -> Option<IRect> {
+    smallthingz_native_ui::alldoc::aspect_fit((page.width_points(), page.height_points()), viewport)
 }
 
 #[cfg(all(test, feature = "external-pdf-zoom"))]

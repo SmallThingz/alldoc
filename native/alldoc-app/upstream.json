@@ -1,0 +1,207 @@
+{
+  "schema": 1,
+  "core": {
+    "url": "https://github.com/SmallThingz/native-ui.git",
+    "revision": "8266164d0f59567ec5d2e4b5b5585487b1b18c3d",
+    "tree": "93ec3d9df0a2f089e4f91d7eaa1c849db3b1c42b"
+  },
+  "components": {
+    "url": "https://github.com/SmallThingz/native-ui-components.git",
+    "revision": "d213e365b034f0e3f603f30072b1b7804015e609",
+    "tree": "4c37f9faec0c632c56b6087d661ddbab114c9438"
+  },
+  "patches": [
+    {
+      "path": "third_party/patches/native-ui-826-managed-documents.patch",
+      "sha256": "e36eab2c2408b3cf6b592fcb4be260f248ac8852a0cd2038def41ac3b7590325",
+      "tree": "1ea1988cdc8d7de9f33379c3b97e98575cf57d73",
+      "files": [
+        {
+          "path": "crates/native-ui/Cargo.toml",
+          "mode": "100644",
+          "pre": {
+            "sha256": "8c2eff72917775b70ace546e39cb1da9f6fbb839a68f378ee0f9825659b4e12c",
+            "git_blob": "084662d4672a6617ccccb759823e233aa5d604a2",
+            "bytes": 14284
+          },
+          "post": {
+            "sha256": "d9562b42ee969ce6e409ad3266057c02af40c630e478429ca226feb7d696ecae",
+            "git_blob": "dc9777f4adbd642955c4acafb7b666b3414b15b9",
+            "bytes": 14478
+          }
+        },
+        {
+          "path": "crates/native-ui/android/document/DocumentActivity.java",
+          "mode": "100644",
+          "pre": null,
+          "post": {
+            "sha256": "1b563759ac3f1ac33b215d72a6847edf21820928581d3934fdb5bda78ec511b6",
+            "git_blob": "64bfcf5364724849a3c864c9a53212e8f349a591",
+            "bytes": 9456
+          }
+        },
+        {
+          "path": "crates/native-ui/android/document/consumer-rules.pro",
+          "mode": "100644",
+          "pre": null,
+          "post": {
+            "sha256": "a6cccf7391c2f751426b50846ab7845d10dfb44d1c57f7d12d2c00df2a79f872",
+            "git_blob": "c175f721c1aff32986ae1ecc1cd0f4de5d5c16a4",
+            "bytes": 274
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "75c787fc5821d855de011b46b74cfc8692005bc6e1d94224632105d620f9ba55",
+            "git_blob": "acf41dfe4bed71c2a4b4ed22b5fbfcf37259d77c",
+            "bytes": 23637
+          },
+          "post": {
+            "sha256": "33168e9fd2ea0e0acd33d4832b323c27fb13ba260426a371f12ec05e4c5708f9",
+            "git_blob": "af86fd52ac012c8f3fc5a219ab809e3236a392a9",
+            "bytes": 24377
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android/app_window.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "923b5384694e3de07faf799c2c9711d337202e6fc2be99418412e82cfa38da5d",
+            "git_blob": "073da37be1f210f3b79233af794a8c8f2ae34059",
+            "bytes": 28297
+          },
+          "post": {
+            "sha256": "e896be12093d7c3154987d2b19a0ef431d566158662e5eca3137fd3941b7fe74",
+            "git_blob": "bc23ee0adb53e5bfdd0b913cacd4939d45401100",
+            "bytes": 30593
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android/launch.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "cbc822797c98d0691dbde93bcb8aafb0862c0c8c5b7525350ff5d425b9b45f77",
+            "git_blob": "d9af2c27d01236f8f8714ecc5bfcaa7893dd239a",
+            "bytes": 28330
+          },
+          "post": {
+            "sha256": "d4b4f7af7d68954e41552e84fe760ed19a94a51b7f89c72d49ad3378c30284a1",
+            "git_blob": "a4dc3ee2a999135e0786a9a270a922067694c829",
+            "bytes": 38457
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android/launch/documents.rs",
+          "mode": "100644",
+          "pre": null,
+          "post": {
+            "sha256": "df59d7af68838cecf704cb7b494928aa5a1adac9ee8897d37a9089779f036582",
+            "git_blob": "904be150969613457dbb1ccabc7e35eb253120bc",
+            "bytes": 24239
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android/launch/documents/managed.rs",
+          "mode": "100644",
+          "pre": null,
+          "post": {
+            "sha256": "b91fff13026b1f6bc8708af5534c2b159869fae952c4e5ee86348d3df87de258",
+            "git_blob": "d3867c1dcb3c7111ceb2e8e63c53c65ffe15d3b1",
+            "bytes": 13513
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android/launch/service.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "fbc4c4b76d2ac07f3635c46307636d7172401886d5c862a96fb42dfe8e54ed2a",
+            "git_blob": "cdc2a26b8bfe0d5b0aa3013068fa84d39aa664f4",
+            "bytes": 7942
+          },
+          "post": {
+            "sha256": "b4a10f7c8f9fe71878d08afb5ffd9afd4f808b89621700e031e17365c5e1260b",
+            "git_blob": "48080fd945d7a8952d0a6db11f2f7655403855ee",
+            "bytes": 9983
+          }
+        },
+        {
+          "path": "crates/native-ui/src/app.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "89ca2f7bd3a3ee7bfb9add95d49052ab774fa7868c23c4ae34ecbddf0035e3c3",
+            "git_blob": "f70b47dfcdb004560ae4e69eea3da2efbcc345f5",
+            "bytes": 70310
+          },
+          "post": {
+            "sha256": "2d93386c0adefea2dae1ed9dffc5757febad7b86f58eaa79989a7b616923057a",
+            "git_blob": "5c764e388c987fc01b1a5ded943272e95fc59907",
+            "bytes": 72014
+          }
+        },
+        {
+          "path": "crates/native-ui/src/app/activity_pump.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "8a5d78814a2eb96c7e11af7dde13f7aa45068786f19aeed922c6e2510a5d0a2f",
+            "git_blob": "8dc843fd535bcbf079948b557fc29d37e18e5f71",
+            "bytes": 26439
+          },
+          "post": {
+            "sha256": "4e59af10c2e585c369d0dcf402d8aad1829a5af1471bac9c3bda7e2526136a5c",
+            "git_blob": "2800959aafe8881df4b38c81293af2e091140e80",
+            "bytes": 30699
+          }
+        },
+        {
+          "path": "crates/native-ui/src/app/document_ingress.rs",
+          "mode": "100644",
+          "pre": null,
+          "post": {
+            "sha256": "f4fd60d42051b08e988d5bfd74ed1c9d16ce7b8ab7ab53366b1f777e05c2e554",
+            "git_blob": "1057f91ce2418557735414fb501342cedcd0257a",
+            "bytes": 18085
+          }
+        }
+      ]
+    }
+  ],
+  "components_patches": [
+    {
+      "path": "third_party/patches/native-ui-components-d213-reader-geometry.patch",
+      "sha256": "2467f6693ae6503dfc4c8de0f40aee0d0a590771ebfd3de379d7d9b7db1214d7",
+      "tree": "ba7905e5bd8f7c6047e1c23ef48dcd3e31a345d1",
+      "files": [
+        {
+          "path": "app/alldoc/common/mod.rs",
+          "mode": "100644",
+          "pre": {
+            "git_blob": "252de1a3f2336900d7e653fc1a8b9ccdec61111e",
+            "sha256": "509c6ae58ec19ab34ade784e6d9613d38a24be89a921592b8af99f2bab4bfa4d",
+            "bytes": 667
+          },
+          "post": {
+            "git_blob": "187f3387f3cdc10460c2573c0d51d7838db06247",
+            "sha256": "2069752cabed4301e268865c75391e7342b7ce9e3c32e9519bcf3241075be8bb",
+            "bytes": 679
+          }
+        },
+        {
+          "path": "app/alldoc/common/reader.rs",
+          "mode": "100644",
+          "pre": {
+            "git_blob": "8e46fa5e8b9ca501a19907cc82d6e9f55d2eeeb1",
+            "sha256": "9498039fae4db9c0f5b2a3171e444ad385af6612e329b272e6c20f137b9a5b41",
+            "bytes": 28401
+          },
+          "post": {
+            "git_blob": "e9a9d9691a5978132af3b722728d05301892c06a",
+            "sha256": "1714fbb3045ed47edc7b8eecafd851c9f699acd9b3c316b86706037a96a943c8",
+            "bytes": 32401
+          }
+        }
+      ]
+    }
+  ]
+}

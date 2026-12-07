@@ -1,5 +1,8 @@
 # AllDoc terminal text preview
 
+Run the [patched upstream preparation](#patched-upstream-build) first. All Cargo
+commands below run from the prepared root, not the source checkout.
+
 Linux terminals can use the same Home and semantic Reader without an Android
 picker or clipboard service. This is text preview, not Word page layout.
 
@@ -90,10 +93,47 @@ notices, source obligations and application dependency licensing to be resolved.
 The Android migration module consumes `liballdoc_app.so` and the matching core
 bridge JAR/rules. Its package verifier binds the bridge's class payload, not ZIP
 timestamps; optional SAF/PDF artifacts must match the enabled Rust profile.
-The historical `scripts/prepare-native-app` source-view adapter targets core
-54ec6a66 and must not be used with these direct Cargo Git dependencies. Build
-this manifest with its unchanged lock; a Cargo metadata check alone is not a
-linked library or APK.
+### Patched upstream build
+
+Keep library modifications in `third_party/patches`, not in a maintained vendor
+fork. `upstream.json` pins the upstream revision/tree and the ordered patch
+pre/postimages. Prepare before invoking Cargo (a Rust `build.rs` is too late to
+replace dependency sources):
+
+```sh
+scripts/prepare-native-app /absolute/new-prepared --core /absolute/clean-native-ui \
+  --components /absolute/clean-native-ui-components
+cd /absolute/new-prepared
+cargo build --manifest-path native/alldoc-app/Cargo.toml \
+  --locked --profile terminal-release --features terminal --bin alldoc-terminal
+```
+
+Both library caches must be at their exact revisions in `upstream.json`;
+registry dependencies must already be available to Cargo. Preparation is offline,
+reads committed app sources, verifies upstream and patch bytes, and lets Cargo
+resolve the path overrides. It rejects any lock change beyond the six native-ui
+and two SDK package source identities. The app and SDK then use one patched core, including
+JNI macros, rather than mixing a second layout engine or macro revision.
+
+Generated app/patched files are disposable. Unchanged library files refer to the
+verified, immutable upstream cache; keep that cache present while building.
+Never edit the prepared output, commit it, or delete the only source of an
+unsealed change. Rebase patches explicitly when updating upstream; no fuzzy or
+already-applied fallback. Retain upstream licenses/notices with distributed code.
+
+The managed-document patch adds optional APIs only. It does not switch the
+launcher or enable an unfinished editor. Build Android Java bridges/rules from
+this same prepared core; ordinary and managed packaging requirements still apply.
+Source preparation/lock resolution is not a linked binary, APK, visual, IME or
+accessibility qualification. Direct unprepared Cargo builds are not supported: the app uses APIs supplied
+by the pinned SDK patch. Build this prepared source view, including for tests.
+
+Format parsers should supply semantic content to the shared native-ui layout and
+theme path. Platform text shaping, selection, accessibility and image codecs
+remain behind that shared API. Document images retain their colors: dark mode
+changes document surfaces/text according to format policy, not a blanket image
+inversion. The app retains routing, permissions, save/recovery and cancellation;
+upstream adapters and their patches must not fabricate these authorities.
 
 ## Android Reader geometry observation
 

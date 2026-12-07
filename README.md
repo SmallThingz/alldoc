@@ -57,7 +57,14 @@ Build native libraries before running Gradle packaging. `scripts/check-core` exe
 
 ### Native migration library (arm64-v8a)
 
-The separate `app.smallthingz.alldoc.migration` variant uses the Rust reader in `native/alldoc-app`. Initialize `third_party/native-ui-rust` with `git submodule update --init -- third_party/native-ui-rust`, then run `./scripts/prepare-native-app ../alldoc-native-build` with a new output directory. Keep the supplying checkout in place and run the printed Cargo command to build the native library. APK packaging is separate.
+The separate `app.smallthingz.alldoc.migration` variant uses the Rust reader in
+`native/alldoc-app`. Its pinned upstream libraries and reviewed patches are
+prepared **before** Cargo runs; the historical `third_party/native-ui-rust`
+gitlink is not this variant's current dependency. Follow the
+[patched upstream build](native/alldoc-app/README.md#patched-upstream-build),
+supplying the exact clean caches with `--core` and `--components`, plus a new output directory.
+Run subsequent Cargo commands from that prepared root. APK packaging is separate;
+source preparation is not Android runtime qualification.
 
 ## Integration
 

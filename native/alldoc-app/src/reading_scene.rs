@@ -579,7 +579,7 @@ impl Reader {
         let font = crate::font_scale(configuration);
         let pixels = (16.0 * density * font).round().clamp(1.0, 4096.0) as i32;
         let layout = ReaderSectionLayout::new(width, height, density, font, self.sheet_paging());
-        let bounds = qt_reader::body_bounds(&layout, back, palette);
+        let bounds = layout.body_bounds();
         let key = (bounds.right - bounds.left, bounds.bottom - bounds.top, pixels);
         if let Some(block) = self.content.as_ref().ok().and_then(|p| p.blocks.get(self.at)) {
             let paragraph = qt_reader::declaration(&block.text, pixels);
@@ -796,9 +796,9 @@ impl Reader {
             let mut opt = self.cursor.terminal.borrow_mut();
             match opt.as_mut() {
                 Some(fit) if fit.key() == key => {}
-                Some(fit) => fit.resize(key, terminal_reader::body_bounds(&layout, back, palette)),
+                Some(fit) => fit.resize(key, layout.body_bounds()),
                 None => {
-                    *opt = Some(terminal_reader::Fit::new(key, terminal_reader::body_bounds(&layout, back, palette)));
+                    *opt = Some(terminal_reader::Fit::new(key, layout.body_bounds()));
                 }
             }
         }

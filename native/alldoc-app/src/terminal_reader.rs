@@ -1,26 +1,8 @@
 //! Terminal page rows from NativeViews' full-source wrapping engine.
-use native_ui::{IRect, dsl::{ActionId, Node}, terminal::TerminalMetrics, ui};
-use smallthingz_native_ui::alldoc::{ReaderAction, ReaderActions, ReaderPalette, ReaderSectionLayout, ReaderText};
-use std::{cell::Cell, ops::Range};
+use native_ui::{IRect, dsl::Node, terminal::TerminalMetrics, ui};
+use std::ops::Range;
 
 pub(super) type FitKey = (i32, i32, u32, u32, TerminalMetrics);
-
-/// The shared layout does not expose its body origin directly on this pin.
-/// Read it through its body factory once per changed geometry, without a host mount.
-pub(super) fn body_bounds(layout: &ReaderSectionLayout<'_>, back: ActionId, palette: ReaderPalette<'_>) -> IRect {
-    let result = Cell::new(IRect::new(0, 0, 0, 0));
-    layout.with_body_node(
-        ReaderText { scope: "", status: "", body: "" },
-        ReaderActions { back: ReaderAction { label: "Back to Home", action: back.0, enabled: true }, paging: None },
-        palette,
-        |bounds, _| {
-            result.set(bounds);
-            ui!(text(bounds, None, ""))
-        },
-        |_| (),
-    );
-    result.get()
-}
 
 struct Row {
     start: u32,

@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Source preparation controls; no Android, GUI, editor or provider execution."""
+import copy
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+loader = importlib.machinery.SourceFileLoader("prepare_native_app", str(Path(__file__).with_name("prepare-native-app")))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+p = importlib.util.module_from_spec(spec)
+loader.exec_module(p)
+
+
+def init(path):
+    path.mkdir()
+    p.git(path, "init", "-q")
+    p.git(path, "config", "user.name", "Source fixture")
+    p.git(path, "config", "user.email", "fixture@example.invalid")
+
+
+def commit(path):
+    p.git(path, "add", ".")
+    p.git(path, "commit", "-qm", "fixture")
+    return p.git(path, "rev-parse", "HEAD").decode().strip()
+
+
+class PreparationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.core = self.root/"core"; init(self.core)
+        for name, data in {"Cargo.toml": b"[workspace]\n", "a.rs": b"before\n", "dir/Cargo.toml": b"[package]\n", "dir/z": b"retain\n", "dir.more": b"sort\n"}.items():
+            f = self.core/name; f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(data)
+        self.pin = commit(self.core)
+        self.repo = self.root/"app"; init(self.repo)
+        self.config = {"schema": 1, "core": {"url": p.URL, "revision": self.pin, "tree": p.git(self.core,"rev-parse","HEAD^{tree}").decode().strip()},
+                       "components": {"url": p.SDK_URL, "revision": "b"*40}, "patches": []}
+        self.output = self.root/"out"
+
+    def app_commit(self, config=None, patch=None):
+        for name in [*p.FILES, p.APP/"Cargo.toml", p.APP/"Cargo.lock", Path("native/documents/build.rs")]:
+            f = self.repo/name; f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(b"fixture\n")
+        f = self.repo/p.CONFIG; f.write_text(json.dumps(config or self.config))
+        if patch:
+            f = self.repo/"third_party/patches/change.patch"; f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(patch)
+        return commit(self.repo)
+
+    def patch(self):
+        file = self.core/"a.rs"; old = file.read_bytes(); file.write_bytes(b"after\n")
+        patch = p.git(self.core,"diff","--full-index","HEAD")
+        files = p.inventory(self.core,self.pin); files[Path("a.rs")] = ("100644",p.blob(file.read_bytes()))
+        spec = {"path":"third_party/patches/change.patch","sha256":p.sha(patch),"tree":p.tree_id(files),"files":[{
+            "path":"a.rs","mode":"100644","pre":{"git_blob":p.blob(old),"sha256":p.sha(old)},
+            "post":{"git_blob":p.blob(file.read_bytes()),"sha256":p.sha(file.read_bytes())}}]}
+        file.write_bytes(old)
+        cfg = copy.deepcopy(self.config); cfg["patches"] = [spec]
+        return cfg,patch
+
+    def test_tree_hash_matches_git_not_file_order(self):
+        self.assertEqual(p.tree_id(p.inventory(self.core,self.pin)),self.config["core"]["tree"])
+
+    def test_view_owns_patches_and_manifests_excludes_untracked(self):
+        (self.core/"dir/private").write_text("not a build input")
+        files = p.inventory(self.core,self.pin); out=self.root/"view";out.mkdir()
+        p.View(self.core,files,{Path("a.rs")}).emit(out,{},[])
+        self.assertFalse((out/"a.rs").is_symlink())
+        self.assertFalse((out/"dir/Cargo.toml").is_symlink())
+        self.assertTrue((out/"dir/z").is_symlink())
+        self.assertFalse((out/"dir/private").exists())
+        (out/"a.rs").write_text("owned change")
+        self.assertEqual((self.core/"a.rs").read_text(),"before\n")
+
+    def test_dirty_input_refused_without_output(self):
+        rev=self.app_commit();(self.core/"a.rs").write_text("dirty\n")
+        with self.assertRaisesRegex(ValueError,"dirty upstream"):
+            p.prepare(self.repo,rev,self.core,self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_wrong_revision_refused(self):
+        c=copy.deepcopy(self.config);c["core"]["revision"]="a"*40;rev=self.app_commit(c)
+        with self.assertRaisesRegex(ValueError,"wrong upstream revision"):
+            p.prepare(self.repo,rev,self.core,self.output)
+
+    def test_tampered_patch_refused(self):
+        c,patch=self.patch();rev=self.app_commit(c,patch+b"\n")
+        with self.assertRaisesRegex(ValueError,"patch checksum"):
+            p.prepare(self.repo,rev,self.core,self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_preimage_and_inventory_refused(self):
+        c,patch=self.patch();c["patches"][0]["files"][0]["pre"]["git_blob"]="a"*40
+        rev=self.app_commit(c,patch)
+        with self.assertRaisesRegex(ValueError,"wrong patch preimage"):
+            p.prepare(self.repo,rev,self.core,self.output)
+        c["patches"][0]["files"]=[];rev=self.app_commit(c,patch)
+        with self.assertRaisesRegex(ValueError,"patch inventory"):
+            p.prepare(self.repo,rev,self.core,self.output)
+
+    def test_postimage_failure_rolls_back_only_owned_output(self):
+        c,patch=self.patch();c["patches"][0]["files"][0]["post"]["sha256"]="a"*64
+        rev=self.app_commit(c,patch)
+        with self.assertRaisesRegex(ValueError,"wrong patch postimage"):
+            p.prepare(self.repo,rev,self.core,self.output)
+        self.assertFalse(self.output.exists())
+        self.assertEqual((self.core/"a.rs").read_bytes(),b"before\n")
+
+    def test_existing_output_and_symlink_parent_refused(self):
+        rev=self.app_commit();self.output.mkdir();sentinel=self.output/"keep";sentinel.write_text("owned elsewhere")
+        with self.assertRaisesRegex(ValueError,"output already exists"):
+            p.prepare(self.repo,rev,self.core,self.output)
+        self.assertEqual(sentinel.read_text(),"owned elsewhere")
+        link=self.root/"alias";link.symlink_to(self.root,target_is_directory=True)
+        with self.assertRaisesRegex(ValueError,"symlinked output parent"):
+            p.prepare(self.repo,rev,self.core,link/"new")
+
+    def test_enclosing_cargo_config_refused(self):
+        rev=self.app_commit();(self.root/".cargo").mkdir();(self.root/".cargo/config.toml").write_text("[build]\n")
+        with self.assertRaisesRegex(ValueError,"enclosing Cargo"):
+            p.prepare(self.repo,rev,self.core,self.output)
+
+    def test_cargo_failure_rolls_back_after_real_patch_without_touching_cache(self):
+        c,patch=self.patch();self.app_commit(c,patch)
+        manifest = f'''[package]
+name = "fixture"
+version = "0.1.0"
+[dependencies]
+native-ui = {{ git = "{p.URL}", rev = "{self.pin}" }}
+smallthingz-native-ui = {{ git = "{p.SDK_URL}", rev = "{'b'*40}" }}
+[target.'cfg(target_os = "android")'.dependencies]
+native-ui = {{ git = "{p.URL}", rev = "{self.pin}" }}
+[patch.crates-io]
+jni-macros = {{ git = "{p.URL}", rev = "{self.pin}" }}
+'''
+        (self.repo/p.APP/"Cargo.toml").write_text(manifest)
+        rev=commit(self.repo)
+        with self.assertRaises(subprocess.CalledProcessError):
+            p.prepare(self.repo,rev,self.core,self.output,cargo="/bin/false")
+        self.assertFalse(self.output.exists())
+        self.assertEqual((self.core/"a.rs").read_bytes(),b"before\n")
+        self.assertFalse(p.git(self.core,"diff","--name-only",self.pin,"--"))
+
+    def test_patched_sdk_requires_its_exact_cache(self):
+        c=copy.deepcopy(self.config);c["components_patches"]=[{"path":"unused"}]
+        rev=self.app_commit(c)
+        with self.assertRaisesRegex(ValueError,"requires --components"):
+            p.prepare(self.repo,rev,self.core,self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_explicit_unused_sdk_cache_refused(self):
+        rev=self.app_commit()
+        with self.assertRaisesRegex(ValueError,"without an SDK patch series"):
+            p.prepare(self.repo,rev,self.core,self.output,components=self.core)
+        self.assertFalse(self.output.exists())
+
+    def test_sdk_lock_only_allows_two_reviewed_source_changes(self):
+        c=copy.deepcopy(self.config);c["components_patches"]=[{"path":"reviewed"}]
+        core=f'git+{p.URL}?rev={self.pin}#{self.pin}';sdk=f'git+{p.SDK_URL}?rev={"b"*40}#{"b"*40}'
+        names=["jni-macros","native-ui","native-ui-panel-layout","native-ui-qt-sys","skia-rs-core","skia-rs-ui"]
+        records=[(n,core) for n in names]+[(n,sdk) for n in ["smallthingz-native-ui","smallthingz-saf-document"]]
+        before=('version=4\n'+''.join(f'[[package]]\nname="{n}"\nversion="1.0.0"\nsource="{s}"\n' for n,s in records)).encode()
+        after=before.replace(f'source="{core}"\n'.encode(),b'').replace(f'source="{sdk}"\n'.encode(),b'')
+        p.verify_lock(before,after,c)
+        with self.assertRaisesRegex(ValueError,"more than"):
+            p.verify_lock(before,after.replace(b'1.0.0',b'1.0.1'),c)
+        with self.assertRaisesRegex(ValueError,"more than"):
+            p.verify_lock(before,after,self.config)
+
+    def test_one_core_lock_change_only(self):
+        names=["jni-macros","native-ui","native-ui-panel-layout","native-ui-qt-sys","skia-rs-core","skia-rs-ui"]
+        source=f'git+{p.URL}?rev={self.pin}#{self.pin}'
+        rows=['[[package]]\nname="'+n+'"\nversion="1.0.0"\nsource="'+source+'"\n' for n in names]
+        before=('version=4\n'+''.join(rows)).encode();after=before.replace(('source="'+source+'"\n').encode(),b'')
+        p.verify_lock(before,after,self.config)
+        with self.assertRaisesRegex(ValueError,"more than"):
+            p.verify_lock(before,after.replace(b'1.0.0',b'2.0.0',1),self.config)
+        with self.assertRaisesRegex(ValueError,"more than"):
+            p.verify_lock(before,after+rows[0].encode(),self.config)
+    def test_duplicate_package_or_mixed_revision_refused(self):
+        names=["jni-macros","native-ui","native-ui-panel-layout","native-ui-qt-sys","skia-rs-core","skia-rs-ui"]
+        source=f'git+{p.URL}?rev={self.pin}#{self.pin}'
+        row=lambda n,v,s:f'[[package]]\nname="{n}"\nversion="{v}"\nsource="{s}"\n'
+        original='version=4\n'+''.join(row(n,"1.0.0",source) for n in names)
+        duplicate=(original+row("native-ui","2.0.0",source)).encode()
+        with self.assertRaisesRegex(ValueError,"closure"):
+            p.verify_lock(duplicate,duplicate.replace(f'source="{source}"\n'.encode(),b''),self.config)
+        mixed=(original+row("unselected-core-package","1.0.0",source.replace(self.pin,"a"*40))).encode()
+        with self.assertRaisesRegex(ValueError,"mixed upstream revisions"):
+            p.verify_lock(mixed,mixed,self.config)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

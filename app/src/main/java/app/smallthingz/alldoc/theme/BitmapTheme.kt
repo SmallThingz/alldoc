@@ -91,3 +91,18 @@ object BitmapTheme {
         return bitmap
     }
 }
+
+/** Consumes one owned raster; borrowed BitmapTheme entry points above never consume it. */
+internal fun themed(source: Bitmap, settings: ThemeSettings, signal: CancellationSignal, rasterRegions: List<RasterRegion>? = null,
+    context: RegionThemeContext? = null, region: PageRegion? = null, shadow: Bitmap? = null,
+    admitted: List<android.graphics.Rect>? = null): Bitmap {
+    try {
+        val result = if (admitted == null) BitmapTheme.apply(source, settings, signal, rasterRegions, context, region, shadow)
+            else {
+                require(context == null && region == null && shadow == null) { "Admitted pixels require whole-parent sheet context" }
+                BitmapTheme.applyAdmitted(source, settings, signal, rasterRegions, admitted)
+            }
+        if (result !== source) source.recycle()
+        return result
+    } catch (failure: Throwable) { source.recycle(); throw failure }
+}

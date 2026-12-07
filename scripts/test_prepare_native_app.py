@@ -125,6 +125,7 @@ class PreparationTests(unittest.TestCase):
         document_extension = self.repo/"app/src/main/java/app/smallthingz/alldoc/engine/DocumentDiagramSession.kt"
         document_extension.parent.mkdir(parents=True, exist_ok=True)
         document_extension.write_text("stock document session only\n")
+        (document_extension.parent/"DocumentEngine.kt").write_text("stock dispatcher only\n")
         return commit(self.repo)
 
     def test_managed_editor_projection_is_explicit_and_excludes_other_activities(self):
@@ -145,6 +146,9 @@ class PreparationTests(unittest.TestCase):
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/core/NativeDocuments.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/NativeDiagramRenderSession.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/DocumentDiagramSession.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/theme/BitmapTheme.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeMarkdownDiagramRow.kt"), managed)
+        self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/DocumentEngine.kt"), managed)
         self.assertFalse(set(p.MANAGED_EDITOR_SOURCES) & ordinary.keys())
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/OtherActivity.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeMarkdownEditResultHost.kt"), managed)

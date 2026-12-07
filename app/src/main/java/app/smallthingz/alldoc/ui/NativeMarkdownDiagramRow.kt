@@ -23,7 +23,8 @@ import app.smallthingz.alldoc.engine.DiagramSelectionMode
 import app.smallthingz.alldoc.engine.DiagramSourceException
 import app.smallthingz.alldoc.engine.DiagramTextDescription
 import app.smallthingz.alldoc.engine.NativeDiagramRenderSession
-import app.smallthingz.alldoc.engine.themed
+import app.smallthingz.alldoc.theme.themed
+import smallthingz.ui.alldoc.AllDocReaderActionFlow as NativeChoiceFlow
 import app.smallthingz.alldoc.state.AppTheme
 import app.smallthingz.alldoc.theme.DocumentColors
 import app.smallthingz.alldoc.theme.ThemeSettings

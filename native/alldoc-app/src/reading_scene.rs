@@ -7,6 +7,9 @@ use reading_windows::WindowIndex;
 #[path = "worksheet_grid.rs"]
 mod worksheet_grid;
 use worksheet_grid::Grid;
+#[cfg(all(feature = "terminal", target_os = "linux"))]
+#[path = "terminal_reader.rs"]
+mod terminal_reader;
 use unicode_segmentation::UnicodeSegmentation;
 use native_ui::{app::WindowConfiguration, dsl::{ActionId, Node}};
 use smallthingz_native_ui::alldoc::{
@@ -70,6 +73,8 @@ struct TextBlock {
 struct BlockText {
     value: Box<str>,
     index: TextIndex,
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    terminal: std::cell::OnceCell<Option<Box<str>>>,
 }
 
 enum TextIndex {
@@ -87,7 +92,19 @@ impl Deref for BlockText {
 }
 
 impl BlockText {
-    fn new(value: String) -> Self { Self { value: value.into_boxed_str(), index: TextIndex::default() } }
+    fn new(value: String) -> Self { Self { value: value.into_boxed_str(), ..Self::default() } }
+
+    // Semantic tab/cell separators need a blank, not the shared host's control
+    // replacement glyph. This is text preview, not authored tab stops or table
+    // layout. Keep the decoded source intact for every nonterminal consumer.
+    // A one-byte substitution preserves source offsets and UTF-8 boundaries.
+    // Scan once; allocate only for blocks containing tabs, bounded by TEXT.
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    fn terminal_text(&self) -> &str {
+        self.terminal.get_or_init(|| self.value.as_bytes().contains(&b'\t')
+            .then(|| self.value.replace('\t', " ").into_boxed_str()))
+            .as_deref().unwrap_or(&self.value)
+    }
 
     fn paragraphs(&self) -> &[u16] {
         match &self.index {
@@ -365,6 +382,8 @@ enum PageLayout { #[default] Unmeasured, Seek(PageSize), NextStart(PageSize) }
 struct PageCursor {
     byte: usize,
     layout: Cell<PageLayout>,
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    terminal: RefCell<Option<terminal_reader::Fit>>,
 }
 
 impl PageCursor {
@@ -376,6 +395,8 @@ impl PageCursor {
 
     fn seek(&mut self, byte: usize) {
         self.byte = byte;
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        if let Some(fit) = self.terminal.get_mut() { fit.reset_anchor(); }
         if let PageLayout::NextStart(size) = self.layout.get() { self.layout.set(PageLayout::Seek(size)); }
     }
 
@@ -398,6 +419,23 @@ impl PageCursor {
         self.byte = end + usize::from(text.separator(end));
         self.layout.set(PageLayout::NextStart(size));
         true
+    }
+
+    fn step(&mut self, text: &BlockText, _block: usize, forward: bool) -> bool {
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        if let Some(fit) = self.terminal.get_mut() {
+            let Some(byte) = fit.step(_block, text.terminal_text(), self.byte, forward) else { return false; };
+            // Preserve the fit's exact row anchor even when EOF is repeated.
+            self.byte = byte;
+            return true;
+        }
+        if forward { self.next(text) } else { self.previous(text) }
+    }
+
+    fn last_anchor(&self, length: usize) -> usize {
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        if self.terminal.borrow().is_some() { return length; }
+        length.saturating_sub(1)
     }
 
     fn previous(&mut self, text: &BlockText) -> bool {
@@ -502,8 +540,17 @@ impl Reader {
         self.content.as_ref().map_or(0, |text| text.blocks.len())
     }
 
-    fn page(&self, text: &BlockText) -> Range<usize> {
-        self.cursor.page(text)
+    #[cfg(test)]
+    fn page(&self, text: &BlockText) -> Range<usize> { self.page_info(text).0 }
+
+    fn page_info(&self, text: &BlockText) -> (Range<usize>, bool, bool) {
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        if let Some(fit) = self.cursor.terminal.borrow_mut().as_mut() {
+            return fit.page_info(self.at, text.terminal_text(), self.cursor.byte);
+        }
+        let page = self.cursor.page(text);
+        let (previous, next) = (page.start > 0, page.end < text.len());
+        (page, previous, next)
     }
 
     fn sheet_destination(&self, action: ActionId) -> Option<usize> {
@@ -574,15 +621,16 @@ impl Reader {
         let Ok(preview) = &self.content else { return false };
         let Some(block) = preview.blocks.get(self.at) else { return false };
         match action {
-            NEXT if self.cursor.next(&block.text) => {}
-            PREVIOUS if self.cursor.previous(&block.text) => {}
+            NEXT if self.cursor.step(&block.text, self.at, true) => {}
+            PREVIOUS if self.cursor.step(&block.text, self.at, false) => {}
             NEXT if self.at + 1 < preview.blocks.len() => {
                 self.at += 1;
                 self.cursor.seek(0);
             }
             PREVIOUS if self.at > 0 => {
                 self.at -= 1;
-                self.cursor.seek(preview.blocks[self.at].text.len().saturating_sub(1));
+                let byte = self.cursor.last_anchor(preview.blocks[self.at].text.len());
+                self.cursor.seek(byte);
             }
             _ => return false,
         }
@@ -630,6 +678,42 @@ impl Reader {
         }
     }
 
+    #[cfg(all(feature = "terminal", target_os = "linux"))]
+    pub(crate) fn with_terminal_node<R>(
+        &self,
+        width_px: i32,
+        height_px: i32,
+        configuration: Option<WindowConfiguration>,
+        back: ActionId,
+        palette: ReaderPalette<'_>,
+        metrics: native_ui::terminal::TerminalMetrics,
+        submit: impl FnOnce(&Node<'_>) -> R,
+    ) -> R {
+        // The bundled terminal path has no provider or alternate grid.
+        if self.grid.is_some() {
+            return self.with_node(width_px, height_px, configuration, back, palette, submit);
+        }
+        let density = crate::density(configuration);
+        let font = crate::font_scale(configuration);
+        let layout = ReaderSectionLayout::new(width_px, height_px, density, font, self.sheet_paging());
+        let key = (width_px, height_px, density.to_bits(), font.to_bits(), metrics);
+        {
+            let mut opt = self.cursor.terminal.borrow_mut();
+            match opt.as_mut() {
+                Some(fit) if fit.key() == key => {}
+                Some(fit) => fit.resize(key, terminal_reader::body_bounds(&layout, back, palette)),
+                None => {
+                    *opt = Some(terminal_reader::Fit::new(key, terminal_reader::body_bounds(&layout, back, palette)));
+                }
+            }
+        }
+        // Never carry stock NextStart proof across a different row engine.
+        if let PageLayout::NextStart(size) = self.cursor.layout.get() {
+            self.cursor.layout.set(PageLayout::Seek(size));
+        }
+        self.with_text_body(&layout, back, palette, submit)
+    }
+
     fn with_text_node<R>(
         &self,
         width_px: i32,
@@ -642,10 +726,23 @@ impl Reader {
         let density = crate::density(configuration);
         let font_scale = crate::font_scale(configuration);
         let layout = ReaderSectionLayout::new(width_px, height_px, density, font_scale, self.sheet_paging());
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        let _ = self.cursor.terminal.borrow_mut().take();
+        self.cursor.resize(PageSize::new(layout.body_size(), density, font_scale));
+        self.with_text_body(&layout, back, palette, submit)
+    }
+
+    fn with_text_body<R>(
+        &self,
+        layout: &ReaderSectionLayout<'_>,
+        back: ActionId,
+        palette: ReaderPalette<'_>,
+        submit: impl FnOnce(&Node<'_>) -> R,
+    ) -> R {
         let count = self.count();
         let external = self.external_scope.is_some();
+        #[cfg(target_os = "android")]
         let body_size = layout.body_size();
-        self.cursor.resize(PageSize::new(body_size, density, font_scale));
         let mut has_prev = self.at > 0;
         let mut has_next = self.at + 1 < count;
         #[cfg(target_os = "android")]
@@ -661,9 +758,9 @@ impl Reader {
                     let section = if section.is_empty() { "Text" } else { section };
                     let partial = if preview.partial { " (partial text)" } else { "" };
                     let n = self.at + 1;
-                    let page = self.page(&block.text);
-                    has_prev |= page.start > 0;
-                    has_next |= page.end < block.text.len();
+                    let (page, previous, next) = self.page_info(&block.text);
+                    has_prev |= previous;
+                    has_next |= next;
                     position = if let (ExternalTextKind::Document,
                         Label::Paragraph(ordinal) | Label::Heading(ordinal) | Label::TableCell(ordinal)
                     ) = (preview.family, block.kind) {
@@ -725,6 +822,17 @@ impl Reader {
                     |bounds, _| Node::selectable_text(bounds, None, &field), submit);
             }
             self.displayed.set(None);
+        }
+        #[cfg(all(feature = "terminal", target_os = "linux"))]
+        {
+            let nodes = self.content.as_ref().ok().and_then(|preview| preview.blocks.get(self.at))
+                .filter(|block| !matches!(block.kind, Label::Sheet | Label::Slide | Label::Page))
+                .and_then(|block| self.cursor.terminal.borrow_mut().as_mut()
+                    .and_then(|fit| fit.nodes(self.at, block.text.terminal_text(), self.cursor.byte)));
+            if let Some(rows) = nodes {
+                return layout.with_body_node(text, actions, palette,
+                    |bounds, _| native_ui::ui!(frame(bounds, None, &rows)), submit);
+            }
         }
         layout.with_node(text, actions, palette, submit)
     }
@@ -1918,5 +2026,91 @@ mod sheet_slide_scene_tests {
             assert_eq!(frame(&r, PPTX_SCOPE, 96, 160, true), page);
         }
         assert!(!r.activate(PREVIOUS));
+    }
+}
+
+#[cfg(all(test, feature = "terminal", not(target_os = "android")))]
+mod terminal_office_guide {
+    use crate::terminal_app::TerminalApp;
+    use native_ui::{
+        RenderTarget,
+        app::{AppEvent, WindowMetrics},
+        dsl::{ActionId, Content, Node},
+        terminal::{TerminalMetrics, TerminalSurface, TerminalTheme},
+    };
+
+    fn button(node: &Node<'_>, wanted: &str) -> Option<ActionId> {
+        match node.content {
+            Content::Button { label, action, enabled: true, .. } if label == wanted => Some(action),
+            Content::Frame { children } => children.iter().find_map(|child| button(child, wanted)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn office_guide_body_cells_survive_the_last_next_at_both_terminal_heights() {
+        const OPEN: &str = "Open Office guide example";
+        const AUTHORED: &str = concat!(
+            "AllDoc field guide Normal view scrolls vertically. ",
+            "Present view shows one page at a time. Second page ",
+            "Keep a notebook close and a reading list short.",
+        );
+        for rows in [40, 50] {
+            let metrics = TerminalMetrics::new(8, 16).unwrap();
+            let mut surface = TerminalSurface::new(45, rows, metrics, TerminalTheme::default()).unwrap();
+            let viewport = surface.viewport();
+            let mut app = TerminalApp::default();
+            app.update(AppEvent::Opened(WindowMetrics::new(viewport.right as u32, viewport.bottom as u32)));
+            let recents_actions = |app: &TerminalApp, surface: &mut TerminalSurface| {
+                app.with_node(|root| {
+                    let actions = (button(root, "Recents (selected)")?, button(root, OPEN)?);
+                    (&mut *surface).render(root).unwrap();
+                    surface.present(&mut std::io::sink()).unwrap();
+                    Some(actions)
+                }).flatten()
+            };
+            let entry = recents_actions(&app, &mut surface).expect("initial selected Recents and bundled guide");
+            assert!(!app.update(AppEvent::Action(entry.1)).is_empty());
+
+            let mut visible = String::new();
+            let mut line = String::new();
+            let mut pages = 0;
+            loop {
+                pages += 1;
+                assert!(pages <= 16, "45x{rows}: pager did not reach its last offer");
+                let (cells, next, back) = app.with_node(|root| {
+                    let Content::Frame { children } = root.content else { panic!("reader frame") };
+                    // Stock ReaderSectionLayout puts the body after Back, scope and status.
+                    let cells = metrics.cell_bounds(children[3].bounds);
+                    assert!(!cells.is_empty());
+                    (&mut surface).render(root).unwrap();
+                    surface.present(&mut std::io::sink()).unwrap();
+                    (cells, button(root, "Next text"), button(root, "Back to Home").unwrap())
+                }).unwrap();
+                for y in cells.top..cells.bottom {
+                    assert!(surface.row_text(y as u16, &mut line));
+                    // The bundled guide's body is ASCII; test the cells, not the Node value.
+                    let body_line = line.get(cells.left as usize..cells.right as usize).unwrap();
+                    assert!(body_line.is_ascii());
+                    visible.push_str(body_line);
+                    visible.push(' ');
+                }
+                if let Some(next) = next {
+                    assert!(!app.update(AppEvent::Action(next)).is_empty(), "45x{rows}: rejected visible Next");
+                } else {
+                    assert!(!app.update(AppEvent::Action(back)).is_empty());
+                    let restored = recents_actions(&app, &mut surface).expect("Back must restore selected Recents and guide");
+                    assert_ne!(restored.0, entry.0);
+                    assert_ne!(restored.1, entry.1);
+                    assert!(app.update(AppEvent::Action(entry.1)).is_empty(), "retired Home action reopened Reader");
+                    assert_eq!(recents_actions(&app, &mut surface), Some(restored));
+                    break;
+                }
+            }
+            // Soft wrapping and authored paragraph breaks are both valid. Losing or
+            // repeating a word (especially the final "short.") is not.
+            let actual = visible.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(actual, AUTHORED, "45x{rows}: guide body cells across {pages} pages");
+        }
     }
 }

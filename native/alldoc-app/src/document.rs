@@ -16,6 +16,13 @@ pub use alldoc_documents::{Document, Error, Result};
 
 /// Load a semantic document directly from bytes; no bridge or transport encoding.
 pub fn load(input: &[u8], name: &str, cancel: &mut dyn FnMut() -> bool) -> Result<Document> {
+    // The ordinary Office dispatcher does not implement FictionBook. Reuse
+    // the existing bounded, namespace-validating FB2 decoder after the same
+    // content admission as the external reader; filenames confer no authority.
+    if matches!(formats::admit("", None, formats::probe_prefix(input, false), Use::ExplicitOpen),
+        Admission::Read(Format::Fb2)) {
+        return alldoc_documents::preview_fb2_for_picker(input, cancel);
+    }
     alldoc_documents::preview(input, name, cancel)
 }
 

@@ -92,7 +92,7 @@ impl Shell {
     fn show_home(&mut self) {
         let size = self.metrics;
         self.route = Route::Home(self.home.window_scene(size.width, size.height, density(self.configuration),
-            font_scale(self.configuration), &[]));
+            font_scale(self.configuration), native_ui::layout::LayoutDirection::LeftToRight, &[]));
     }
 
     #[cfg(any(test, not(all(target_os = "android", feature = "external-document-picker"))))]
@@ -112,6 +112,9 @@ impl Shell {
 
     fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce(Option<ContentUri>) -> Option<Route>) -> AppChanges {
         match event {
+            // A same-size repaint must retain the live Home actions/editor visit.
+            AppEvent::Resized(size) if size == self.metrics &&
+                matches!(&self.route, Route::Home(scene) if self.home.owns(scene)) => return AppChanges::ALL,
             AppEvent::Opened(size) | AppEvent::Resized(size) => {
                 if (size.width, size.height) != (self.metrics.width, self.metrics.height) {
                     if let Route::Reader(reader) = &mut self.route { reader.invalidate_grid_layout(); }
@@ -406,6 +409,488 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
 
 #[cfg(target_os = "android")]
 native_ui::android_activity!(start);
+
+/// Stock app bindings for the terminal host and its existing Home editor policy.
+#[cfg(feature = "terminal")]
+pub mod terminal_app {
+    use super::*;
+    use native_ui::dsl::TextFieldChange;
+
+    /// The existing AllDoc routes, without Android picker or clipboard authority.
+    pub struct TerminalApp(Shell, std::collections::VecDeque<document::Document>, bool);
+
+    impl Default for TerminalApp {
+        fn default() -> Self {
+            Self(Shell { home: Home::session(false), ..Shell::default() }, Default::default(), false)
+        }
+    }
+
+    impl TerminalApp {
+        /// One startup preview; the source is an app-controlled regular file,
+        /// never a provider URI or a concurrently replaced special-file path.
+        #[cfg(target_os = "linux")]
+        pub fn open_local(path: std::path::PathBuf) -> Result<Self, document::OpenError> {
+            Self::open_locals(vec![path])
+        }
+
+        /// Decode a bounded, explicit local batch on one startup worker before
+        /// raw mode. First Opened installs the first document; subsequent ones
+        /// require Back and the current Home's genuine Open-a-document action.
+        /// A failed batch enters no terminal; close drops all remaining documents.
+        /// No picker, permission, recents registration or live editor replacement.
+        #[cfg(target_os = "linux")]
+        pub fn open_locals(paths: Vec<std::path::PathBuf>) -> Result<Self, document::OpenError> {
+            if paths.is_empty() || paths.len() > 4 {
+                return Err(document::OpenError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput, "Expected one to four local documents")));
+            }
+            let worker = std::thread::Builder::new().name("alldoc-open".into()).spawn(move || {
+                let mut documents = std::collections::VecDeque::with_capacity(paths.len());
+                for path in paths {
+                    let doc = document::open(&path, &mut || false)?;
+                    if !matches!(document::external_text_kind(&doc), Some(document::ExternalTextKind::Document)) {
+                        return Err(document::OpenError::Io(std::io::Error::new(
+                            std::io::ErrorKind::Unsupported, "No prose text preview for this document")));
+                    }
+                    documents.push_back(doc);
+                }
+                Ok(documents)
+            }).map_err(document::OpenError::Io)?;
+            let documents = worker.join().map_err(|_| document::OpenError::Io(
+                std::io::Error::other("document worker failed")))??;
+            let mut app = Self::default();
+            app.0.home.set_local_open_available(documents.len() > 1);
+            app.1 = documents;
+            app.2 = true;
+            Ok(app)
+        }
+
+        pub fn update(&mut self, event: AppEvent) -> AppChanges {
+            if event == AppEvent::Closed { self.1.clear(); self.2 = false; }
+            let pending = &mut self.1;
+            let changes = self.0.reduce(event, |expected| {
+                if expected.is_some() { return None; } // no borrowed recent-file authority
+                pending.pop_front().map(|doc| Route::Reader(reading_scene::Reader::from_external(doc)))
+            });
+            let opened = matches!(event, AppEvent::Opened(_)) && self.2;
+            if opened {
+                self.2 = false;
+                if let Some(doc) = self.1.pop_front() {
+                    self.0.route = Route::Reader(reading_scene::Reader::from_external(doc));
+                }
+            }
+            self.0.home.set_local_open_available(!self.1.is_empty());
+            if opened { AppChanges::ALL } else { changes }
+        }
+
+        /// Only call with a borrowed change admitted by the current published field.
+        pub fn committed(&mut self, change: TextFieldChange<'_>) -> AppChanges {
+            let Route::Home(scene) = &self.0.route else { return AppChanges::NONE; };
+            if !self.0.home.owns(scene) { return AppChanges::NONE; }
+            let Some(published) = scene.terminal_editor_value(change.action) else {
+                return AppChanges::NONE;
+            };
+            let restore_published = published != change.value;
+            if !self.0.home.edit(scene, change) {
+                // A newline/over-limit paste may normalize to the existing query.
+                // Republish that field even without a model change; otherwise the
+                // editor policy need not receive the canonical text again.
+                // Keep this scene/action/visit: no artificial navigation or edit.
+                return if restore_published { AppChanges::ALL } else { AppChanges::NONE };
+            }
+            self.0.show_home();
+            AppChanges::ALL
+        }
+
+        /// Stock terminal declaration: Home uses buttons, not editable fields.
+        pub fn with_node<R>(&self, submit: impl FnOnce(&Node<'_>) -> R) -> Option<R> {
+            #[cfg(target_os = "linux")]
+            if let Route::Reader(reader) = &self.0.route {
+                let bounds = self.0.metrics.bounds();
+                return Some(reader.with_terminal_node(bounds.right, bounds.bottom,
+                    self.0.configuration, BACK_TO_HOME, ReaderPalette::Inherit,
+                    native_ui::terminal::TerminalMetrics::default(), submit));
+            }
+            self.0.with_node(ReaderPalette::Inherit, submit)
+        }
+
+        /// Editable Home for the line-editor runner; other routes keep their stock declarations.
+        pub fn with_editable_node<R>(&self, submit: impl FnOnce(&Node<'_>) -> R) -> Option<R> {
+            match &self.0.route {
+                Route::Home(scene) => Some(scene.with_editable_node(submit)),
+                _ => self.with_node(submit),
+            }
+        }
+    }
+
+    /// Runs the button-only Unix host for embedders without an editor policy.
+    #[cfg(target_os = "linux")]
+    pub fn run() -> Result<(), native_ui::terminal::TerminalHostError> {
+        native_ui::terminal::run(TerminalApp::default(), TerminalApp::update, |app, frame| {
+            app.with_node(|root| frame.present(root)).unwrap_or(Ok(()))
+        })
+    }
+
+    /// The actual state used by the stock editor runner and embedded terminal hosts.
+    /// Route/visit ownership stays here; this is not a second editor or document model.
+    /// Deliver input synchronously through the current host publication.
+    #[cfg(any(test, target_os = "linux"))]
+    #[derive(Default)]
+    pub struct EditorBinding {
+        app: TerminalApp,
+        active: Option<ActionId>,
+        visit: u64,
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    impl EditorBinding {
+        fn reconcile(&mut self) {
+            let action = match &self.app.0.route {
+                Route::Home(scene) if self.app.0.home.owns(scene) => scene.terminal_editor_action(),
+                _ => None,
+            };
+            if self.active == action { return; }
+            self.active = None;
+            if let Some(action) = action && let Some(visit) = self.visit.checked_add(1) {
+                self.visit = visit;
+                self.active = Some(action);
+            }
+        }
+
+        pub fn update(&mut self, event: AppEvent) -> AppChanges {
+            let changes = self.app.update(event);
+            self.reconcile(); // Closed also withdraws the field, despite returning NONE.
+            changes
+        }
+
+        // Only called by the runner's synchronous, already-admitted edit delivery.
+        pub fn committed(&mut self, change: TextFieldChange<'_>) -> AppChanges {
+            if self.active != Some(change.action) { return AppChanges::NONE; }
+            let changes = self.app.committed(change);
+            self.reconcile();
+            changes
+        }
+
+        /// Render the same published scene used by the stock Unix runner.
+        #[cfg(target_os = "linux")]
+        pub fn view<W: std::io::Write>(
+            &self, frame: Frame<'_, native_ui::terminal::TerminalEditorHost<W>>,
+        ) -> Result<(), native_ui::terminal::TerminalHostError> {
+            self.with_node(|visit, root| match visit {
+                Some(visit) => frame.present_terminal_editor(visit, root),
+                None => frame.present(root),
+            }).unwrap_or(Ok(()))
+        }
+
+        /// Only the current host's synchronous committed delivery may enter here.
+        #[cfg(target_os = "linux")]
+        pub fn edit(&mut self, edit: native_ui::terminal::TerminalEditEvent<'_>) -> AppChanges {
+            match edit {
+                native_ui::terminal::TerminalEditEvent::Change(change) => self.committed(change),
+                native_ui::terminal::TerminalEditEvent::Submit(_) => AppChanges::NONE,
+            }
+        }
+
+        pub fn with_node<R>(&self, submit: impl FnOnce(Option<u64>, &Node<'_>) -> R) -> Option<R> {
+            match self.active {
+                Some(_) => self.app.with_editable_node(|root| submit(Some(self.visit), root)),
+                None => self.app.with_node(|root| submit(None, root)),
+            }
+        }
+    }
+
+    /// Runs the same terminal routes with an editor policy supplied by the caller.
+    /// The stock Linux launcher supplies TerminalLineEditor here; run() remains
+    /// the explicit button-only path for embedders.
+    #[cfg(target_os = "linux")]
+    pub fn run_with_editor<E: native_ui::terminal::TerminalEditorOwner>(
+        editor: E,
+    ) -> Result<(), native_ui::terminal::TerminalHostError> {
+        run_app_with_editor(TerminalApp::default(), editor)
+    }
+
+    /// Same stock runner, with a one-shot local preview admitted before startup.
+    #[cfg(target_os = "linux")]
+    pub fn run_app_with_editor<E: native_ui::terminal::TerminalEditorOwner>(
+        app: TerminalApp, editor: E,
+    ) -> Result<(), native_ui::terminal::TerminalHostError> {
+        use native_ui::terminal::{TerminalMetrics, TerminalTheme};
+        native_ui::terminal::run_with_editor(
+            TerminalMetrics::default(), TerminalTheme::default(),
+            EditorBinding { app, ..EditorBinding::default() },
+            EditorBinding::update,
+            EditorBinding::view,
+            editor,
+            EditorBinding::edit,
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use native_ui::dsl::Content;
+
+        fn press(app: &mut TerminalApp, label: &str) {
+            let (_, id) = app.0.with_node(ReaderPalette::Inherit, |root| {
+                library::test_home_button(root, label)
+            }).flatten().expect(label);
+            assert!(!app.update(AppEvent::Action(id)).is_empty());
+        }
+
+        fn editor(app: &TerminalApp, value: &str) -> ActionId {
+            fn field<'a>(node: &Node<'a>) -> Option<(ActionId, &'a str)> {
+                match node.content {
+                    Content::TextField { field } => Some((field.action, field.field.value)),
+                    Content::Frame { children } => children.iter().find_map(field),
+                    _ => None,
+                }
+            }
+            app.with_editable_node(|root| {
+                let (action, actual) = field(root).expect("current Library editor");
+                assert_eq!(actual, value);
+                action
+            }).unwrap()
+        }
+
+        #[test]
+        fn borrowed_edit_uses_current_home_and_does_not_change_the_stock_projection() {
+            let mut app = TerminalApp::default();
+            app.update(AppEvent::Opened(WindowMetrics::new(480, 720)));
+            press(&mut app, "Library");
+            let action = editor(&app, "");
+            let value = String::from("Report 12");
+            let change = TextFieldChange { action, value: &value };
+            assert!(!app.committed(change).is_empty());
+            assert_eq!(editor(&app, &value), action);
+            assert!(app.committed(change).is_empty());
+
+            press(&mut app, "Settings");
+            assert!(app.committed(TextFieldChange { action, value: "not Home" }).is_empty());
+            press(&mut app, "Back to Home");
+            assert_eq!(editor(&app, &value), action);
+            press(&mut app, "Recents");
+            press(&mut app, "Library");
+            assert_ne!(editor(&app, &value), action);
+            assert!(app.committed(TextFieldChange { action, value: "retired editor" }).is_empty());
+
+            // The stock TTY path still uses the ordinary button declaration.
+            press(&mut app, "Find: Report 12");
+            assert!(matches!(&app.0.route, Route::NeedsHost(HomeEffect::EditSearch { .. })));
+        }
+
+        #[test]
+        fn editor_visits_follow_live_search_without_reusing_a_returned_action() {
+            fn button(state: &EditorBinding, label: &str) -> ActionId {
+                state.with_node(|_, root| library::test_home_button(root, label))
+                    .flatten().expect(label).1
+            }
+            fn press(state: &mut EditorBinding, label: &str) {
+                let action = button(state, label);
+                assert!(!state.update(AppEvent::Action(action)).is_empty());
+            }
+            fn field<'a>(node: &Node<'a>) -> Option<(ActionId, &'a str)> {
+                match node.content {
+                    Content::TextField { field } => Some((field.action, field.field.value)),
+                    Content::Frame { children } => children.iter().find_map(field),
+                    _ => None,
+                }
+            }
+            fn visible(state: &EditorBinding) -> Option<(u64, ActionId, String)> {
+                state.with_node(|visit, root| match (visit, field(root)) {
+                    (Some(visit), Some((action, value))) => Some((visit, action, value.to_owned())),
+                    (None, None) => None,
+                    _ => panic!("visit and declaration disagree"),
+                }).flatten()
+            }
+
+            let mut state = EditorBinding::default();
+            let opened = AppEvent::Opened(WindowMetrics::new(480, 720));
+            state.update(opened);
+            assert_eq!(visible(&state), None);
+            press(&mut state, "Library");
+            let (visit, action, old_value) = visible(&state).unwrap();
+            assert!(old_value.is_empty());
+
+            let canonical = "x".repeat(127);
+            let draft = format!("{canonical}🚀");
+            let edit = TextFieldChange { action, value: &draft };
+            assert!(!state.committed(edit).is_empty());
+            assert!(!state.committed(edit).is_empty()); // raw overflow must repaint the canonical field
+            assert!(state.committed(TextFieldChange { action, value: &canonical }).is_empty());
+            state.update(AppEvent::Resized(WindowMetrics::new(480, 640)));
+            press(&mut state, "Library (selected)");
+            assert_eq!(visible(&state), Some((visit, action, canonical.clone())));
+
+            press(&mut state, "Settings");
+            assert!(matches!(&state.app.0.route, Route::NeedsHost(HomeEffect::Settings)));
+            assert_eq!(visible(&state), None);
+            assert!(state.committed(TextFieldChange { action, value: "departed" }).is_empty());
+            press(&mut state, "Back to Home");
+            let (returned, same_action, value) = visible(&state).unwrap();
+            assert!(returned > visit);
+            assert_eq!((same_action, value), (action, canonical));
+            press(&mut state, "Recents");
+            assert_eq!(visible(&state), None);
+            press(&mut state, "Library");
+            let (reselected, different, _) = visible(&state).unwrap();
+            assert!(reselected > returned);
+            assert_ne!(different, action);
+            assert!(state.committed(TextFieldChange { action, value: "retired" }).is_empty());
+            assert!(state.update(AppEvent::Closed).is_empty());
+            assert_eq!(state.active, None);
+            assert_eq!(visible(&state), None);
+            state.update(opened);
+            let (reopened, same_action, _) = visible(&state).unwrap();
+            assert_eq!(same_action, different);
+            assert!(reopened > reselected);
+
+            let mut exhausted = EditorBinding { visit: u64::MAX - 1, ..EditorBinding::default() };
+            exhausted.update(opened);
+            press(&mut exhausted, "Library");
+            let (last, old_action, _) = visible(&exhausted).unwrap();
+            assert_eq!(last, u64::MAX);
+            press(&mut exhausted, "Settings");
+            press(&mut exhausted, "Back to Home");
+            assert_eq!(editor(&exhausted.app, ""), old_action); // same logical Home field
+            assert_eq!(visible(&exhausted), None); // do not reissue the spent visit
+            assert!(exhausted.committed(TextFieldChange { action: old_action, value: "late" }).is_empty());
+            let _ = button(&exhausted, "Find a document"); // stock fallback remains usable
+            press(&mut exhausted, "Recents");
+            press(&mut exhausted, "Library");
+            assert_eq!(visible(&exhausted), None);
+        }
+
+        #[test]
+        fn normalized_noop_republishes_the_same_home_field_without_rotating_its_visit() {
+            let mut state = EditorBinding::default();
+            state.update(AppEvent::Opened(WindowMetrics::new(480, 720)));
+            let library = state.with_node(|_, root| library::test_home_button(root, "Library"))
+                .flatten().unwrap().1;
+            state.update(AppEvent::Action(library));
+            let action = editor(&state.app, "");
+            let canonical = "界".repeat(126) + "🚀"; // exactly 128 UTF-16 units
+            assert!(!state.committed(TextFieldChange { action, value: &canonical }).is_empty());
+            let visit = state.visit;
+            let before = state.with_node(|_, root| library::test_home_button(root, "Settings"))
+                .flatten().unwrap().1;
+            // CR/LF removal and a supplementary scalar beyond the limit both
+            // leave the query unchanged, but must refresh the editor declaration.
+            for raw in [format!("\r{canonical}\n"), format!("{canonical}more")] {
+                assert!(!state.committed(TextFieldChange { action, value: &raw }).is_empty());
+                assert_eq!(state.visit, visit);
+                assert_eq!(editor(&state.app, &canonical), action);
+                let Route::Home(scene) = &state.app.0.route else { panic!("departed Home") };
+                assert!(state.app.0.home.owns(scene));
+                let settings = state.with_node(|_, root| library::test_home_button(root, "Settings"))
+                    .flatten().unwrap().1;
+                assert_eq!(settings, before); // no fresh Home action range was allocated
+            }
+            assert!(state.committed(TextFieldChange { action, value: &canonical }).is_empty());
+            state.update(AppEvent::Resized(WindowMetrics::new(480, 640)));
+            assert_eq!(state.visit, visit);
+            let recents = state.with_node(|_, root| library::test_home_button(root, "Recents"))
+                .flatten().unwrap().1;
+            state.update(AppEvent::Action(recents));
+            assert!(state.committed(TextFieldChange { action, value: "retired" }).is_empty());
+            state.update(AppEvent::Closed);
+            assert!(state.committed(TextFieldChange { action, value: "after close" }).is_empty());
+            assert_eq!(state.active, None);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn mounted_home_republishes_a_normalized_committed_draft_without_changing_keyboard_binding() {
+            use native_ui::terminal::{TerminalInput, TerminalInteraction, TerminalMetrics, TerminalSurface, TerminalTheme};
+            fn deliver<'a>(
+                state: &EditorBinding, raw: &'a str, surface: &mut TerminalSurface,
+                input: &mut TerminalInteraction, decoder: &mut TerminalInput, output: &mut Vec<u8>,
+            ) -> TextFieldChange<'a> {
+                state.with_node(|visit, root| {
+                    assert_eq!(visit, Some(state.visit));
+                    let mut scene = surface.present_committed_field_scene(input, root, output).unwrap();
+                    if let Some(change) = scene.committed(raw) { return change; }
+                    for _ in 0..16 {
+                        decoder.feed(b"\t", |event| assert!(scene.handle(event).unwrap().is_none()));
+                        if let Some(change) = scene.committed(raw) { return change; }
+                    }
+                    panic!("Tab did not reach the existing Home field");
+                }).unwrap()
+            }
+
+            let mut state = EditorBinding::default();
+            state.update(AppEvent::Opened(WindowMetrics::new(480, 720)));
+            let library = state.with_node(|_, root| library::test_home_button(root, "Library"))
+                .flatten().unwrap().1;
+            state.update(AppEvent::Action(library));
+            let mut surface = TerminalSurface::new(60, 45, TerminalMetrics::default(), TerminalTheme::default()).unwrap();
+            let mut input = TerminalInteraction::new();
+            let mut decoder = TerminalInput::new(false);
+            let mut output = Vec::new();
+            let canonical = "界".repeat(126) + "🚀";
+            // This boundary accepts a settled single-line draft, not wire paste.
+            // The stock terminal decoder deliberately discards bracketed paste.
+            let raw = format!("{canonical}extra");
+            let first = deliver(&state, &raw, &mut surface, &mut input, &mut decoder, &mut output);
+            let action = first.action;
+            assert!(!state.committed(first).is_empty());
+            assert_eq!(editor(&state.app, &canonical), action);
+            let visit = state.visit;
+            let before = state.with_node(|_, root| library::test_home_button(root, "Settings"))
+                .flatten().unwrap().1;
+            let again = deliver(&state, &raw, &mut surface, &mut input, &mut decoder, &mut output);
+            assert_eq!(again.action, action);
+            assert!(!state.committed(again).is_empty()); // requests canonical repaint despite unchanged query
+            assert_eq!(state.visit, visit);
+            assert_eq!(editor(&state.app, &canonical), action);
+            assert_eq!(state.with_node(|_, root| library::test_home_button(root, "Settings"))
+                .flatten().unwrap().1, before);
+            state.with_node(|_, root| {
+                let mut scene = surface.present_committed_field_scene(&mut input, root, &mut output).unwrap();
+                assert!(scene.focused_editor().is_some());
+                // Equal and multiline proposals produce no event at the real host
+                // boundary; do not manufacture a reducer call or Tab until one exists.
+                assert!(scene.committed(&canonical).is_none());
+                assert!(scene.committed(&format!("\r{canonical}\nextra")).is_none());
+            }).unwrap();
+            assert!(!output.is_empty());
+        }
+
+        // Only for a source view rebound to NativeViews' committed-field owner
+        // (ccaa43b0 or exact equivalent), never on the stock 54ec terminal.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn real_mounted_field_delivers_one_borrowed_library_change() {
+            use native_ui::terminal::{TerminalInput, TerminalInteraction, TerminalMetrics, TerminalSurface, TerminalTheme};
+
+            let mut app = TerminalApp::default();
+            app.update(AppEvent::Opened(WindowMetrics::new(480, 720)));
+            press(&mut app, "Library");
+            let action = editor(&app, "");
+            let draft = String::from("Edited through committed field");
+            let mut surface = TerminalSurface::new(60, 45, TerminalMetrics::default(), TerminalTheme::default()).unwrap();
+            let mut input = TerminalInteraction::new();
+            let mut decoder = TerminalInput::new(false);
+            let mut output = Vec::new();
+            let change = app.with_editable_node(|root| {
+                let mut scene = surface.present_committed_field_scene(&mut input, root, &mut output).unwrap();
+                assert!(scene.committed(&draft).is_none()); // no focused field yet
+                for _ in 0..16 {
+                    decoder.feed(b"\t", |event| assert!(scene.handle(event).unwrap().is_none()));
+                    if let Some(change) = scene.committed(&draft) {
+                        assert!(scene.committed("second delivery").is_none());
+                        return change;
+                    }
+                }
+                panic!("Tab did not reach the live Library field");
+            }).unwrap(); // release the field scene and tree before mutating the model
+            assert_eq!((change.action, change.value), (action, draft.as_str()));
+            assert!(!app.committed(change).is_empty());
+            assert_eq!(editor(&app, &draft), action);
+            assert!(!output.is_empty());
+        }
+    }
+}
+
 
 #[cfg(test)]
 mod tests {

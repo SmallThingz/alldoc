@@ -2,7 +2,8 @@ use crate::platform_contract::ContentUri;
 use native_ui::{
     IRect,
     units::{Density, Dp, FontScaleFactory, Sp},
-    dsl::{ActionId, ButtonLabelLayout, Content, Node, TextField, TextFieldChange, TextFieldDeclaration},
+    dsl::{ActionId, ButtonLabelLayout, Content, FixedRow, Node, TextField, TextFieldChange, TextFieldDeclaration},
+    layout::LayoutDirection,
 };
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
@@ -617,6 +618,14 @@ impl Home {
         }
     }
 
+    // Local CLI batches lend only an already-decoded next document, not picker
+    // authority. Change availability after leaving Home; normal action epochs
+    // still decide whether the current Home command can consume it.
+    #[cfg(feature = "terminal")]
+    pub(crate) fn set_local_open_available(&mut self, available: bool) {
+        self.picker_available = available;
+    }
+
     /// Called only for a completed external reader, not for a picked or opened descriptor.
     #[cfg(any(test, all(target_os = "android", feature = "external-document-picker")))]
     pub(crate) fn record_session_open(&mut self, uri: ContentUri, name: Option<String>, unnamed: &'static str) {
@@ -716,6 +725,15 @@ impl Home {
 
     pub fn set_access(&mut self, granted: bool) { self.access = granted; self.changed(); }
     pub fn set_has_drafts(&mut self, has_drafts: bool) { self.has_drafts = has_drafts; self.changed(); }
+
+    // A current mounted Home watch reports availability, not an instruction to
+    // open a draft. Repeated samples must retain the current scene/action epoch.
+    #[cfg(any(test, all(target_os = "android", feature = "external-managed-editor")))]
+    pub(crate) fn observe_drafts(&mut self, available: bool) -> bool {
+        if self.has_drafts == available { return false; }
+        self.set_has_drafts(available);
+        true
+    }
     pub fn set_hidden_types(&mut self, mask: u8) {
         self.hidden = mask & 15;
         self.hits.iter_mut().for_each(|hits| *hits.get_mut() = None);
@@ -1131,7 +1149,7 @@ impl Home {
     }
 
     pub fn scene(&self, width_px: u32, height_px: u32, density: f32, catalogs: &[&str]) -> Scene {
-        self.window_scene(width_px, height_px, density, 1.0, catalogs)
+        self.window_scene(width_px, height_px, density, 1.0, LayoutDirection::LeftToRight, catalogs)
     }
 
     pub(crate) fn row_height(&self, height: u32, density: f32, font: f32) -> i32 {
@@ -1139,7 +1157,7 @@ impl Home {
     }
 
     pub(crate) fn window_scene(&self, width_px: u32, height_px: u32, density: f32, font: f32,
-        catalogs: &[&str]) -> Scene {
+        direction: LayoutDirection, catalogs: &[&str]) -> Scene {
         let width = width_px.min(i32::MAX as u32) as i32;
         let height = height_px.min(i32::MAX as u32) as i32;
         let row = self.row_height(height_px, density, font);
@@ -1157,7 +1175,7 @@ impl Home {
         });
         let content_end = dock.map_or(height, |(_, end)| end);
         let mut scene = Scene {
-            bounds: IRect::new(0, 0, width, height), dock, pager: None,
+            bounds: IRect::new(0, 0, width, height), direction, dock, pager: None,
             first_action: ActionId(self.next_action.get()), revision: self.revision,
             actions: Vec::new(), parts: Vec::new(), search: None,
         };
@@ -1204,13 +1222,12 @@ impl Home {
             _ => None,
         } {
             let area = bounds(top);
-            let cut = horizontal + (right - horizontal) / 2;
-            let search_bounds = IRect::new(horizontal, top, cut, area.bottom);
+            let [search_bounds, filter_bounds] = scene.split(area, (area.right - area.left) / 2);
             let button = scene.button(search_bounds,
                 if query.text.is_empty() { "Find a document".into() } else { format!("Find: {}", query.text) },
                 HomeAction::EditSearch);
             scene.search = Some(Search { button, action: self.editor, value: query.text.clone(), bounds: search_bounds });
-            scene.button(IRect::new(cut, top, right, area.bottom),
+            scene.button(filter_bounds,
                 if self.show_filters { "Done with filters".into() } else { format!("Sort and filter · {}", query.sort.title()) },
                 HomeAction::ShowFilters);
             top += row;
@@ -1303,13 +1320,13 @@ impl Home {
                 let w = paging.right - paging.left;
                 let h = paging.bottom - paging.top;
                 scene.pager = Some((paging, page > 0, page < last_page));
+                // Both logical slots are placed, even when only one has an action.
+                let [prev, next] = scene.split(IRect::new(0, 0, w, h), w / 2);
                 if page > 0 {
-                    scene.button(IRect::new(0, 0, w / 2, h),
-                        "Previous results".into(), HomeAction::Page(page - 1));
+                    scene.button(prev, "Previous results".into(), HomeAction::Page(page - 1));
                 }
                 if page < last_page {
-                    scene.button(IRect::new(w / 2, 0, w, h),
-                        "Next results".into(), HomeAction::Page(page + 1));
+                    scene.button(next, "Next results".into(), HomeAction::Page(page + 1));
                 }
             }
         }
@@ -1384,9 +1401,10 @@ fn project_recent(scene: &mut Scene, rect: IRect, title: &str, detail: Option<&s
     if saved.is_some_and(|row| row.dismiss_pending) {
         scene.text(rect, format!("{title} · Removing from recents"));
     } else if let Some(saved) = saved {
-        let split = rect.right - (rect.right - rect.left) / 4;
-        scene.button(IRect::new(rect.left, rect.top, split, rect.bottom), title, open);
-        scene.button(IRect::new(split, rect.top, rect.right, rect.bottom),
+        let w = rect.right - rect.left;
+        let [open_bounds, remove_bounds] = scene.split(rect, w - w / 4);
+        scene.button(open_bounds, title, open);
+        scene.button(remove_bounds,
             format!("Remove {} from recents", saved.title), HomeAction::DismissRecent {
                 hash: saved.hash.clone(), revision: saved.revision,
             });
@@ -1410,6 +1428,7 @@ struct Search {
 
 pub struct Scene {
     bounds: IRect,
+    direction: LayoutDirection,
     dock: Option<(IRect, i32)>, // dock bounds and disjoint upper content end
     pager: Option<(IRect, bool, bool)>, // row and offered Previous/Next
     first_action: ActionId,
@@ -1420,6 +1439,16 @@ pub struct Scene {
 }
 
 impl Scene {
+    #[cfg(all(feature = "terminal", any(test, target_os = "linux")))]
+    pub(crate) fn terminal_editor_action(&self) -> Option<ActionId> {
+        self.search.as_ref().map(|search| search.action)
+    }
+
+    #[cfg(all(feature = "terminal", any(test, target_os = "linux")))]
+    pub(crate) fn terminal_editor_value(&self, action: ActionId) -> Option<&str> {
+        self.search.as_ref().filter(|search| search.action == action).map(|search| search.value.as_str())
+    }
+
     fn button(&mut self, bounds: IRect, label: String, action: HomeAction) -> usize {
         let id = ActionId(self.first_action.0 + self.actions.len() as u32);
         let index = self.parts.len();
@@ -1428,11 +1457,24 @@ impl Scene {
         index
     }
 
+    fn row<const N: usize>(&self, bounds: IRect, widths: [i32; N]) -> [IRect; N] {
+        let mut row = FixedRow::new(bounds, 0, self.direction);
+        widths.map(|width| {
+            let child = row.place(width);
+            IRect::new(bounds.left + child.left, bounds.top, bounds.left + child.right, bounds.bottom)
+        })
+    }
+
+    fn split(&self, bounds: IRect, leading: i32) -> [IRect; 2] {
+        self.row(bounds, [leading, bounds.right - bounds.left - leading])
+    }
+
     fn buttons<const N: usize>(&mut self, bounds: IRect, actions: [(String, HomeAction); N]) {
         let width = i64::from(bounds.right - bounds.left);
-        let x = |i: usize| bounds.left + (width * i as i64 / N as i64) as i32;
-        for (i, (label, action)) in actions.into_iter().enumerate() {
-            self.button(IRect::new(x(i), bounds.top, x(i + 1), bounds.bottom), label, action);
+        let x = |i: usize| (width * i as i64 / N as i64) as i32;
+        let widths: [i32; N] = std::array::from_fn(|i| x(i + 1) - x(i));
+        for (rect, (label, action)) in self.row(bounds, widths).into_iter().zip(actions) {
+            self.button(rect, label, action);
         }
     }
 
@@ -1984,6 +2026,51 @@ mod tests {
         });
         assert_eq!(home.activate(&scene, control(&scene, "Open Office guide example")),
             Some(HomeEffect::OpenOfficeGuideExample));
+    }
+
+    #[test]
+    fn rtl_home_mirrors_tab_and_search_rectangles_without_reordering_roles() {
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.reduce(HomeAction::SetQuery("ملف 12.pdf".into()));
+        let editor = home.editor;
+        let button_bounds = |scene: &Scene, label| {
+            scene.with_node(|root| test_home_button(root, label)).unwrap().0
+        };
+
+        let ltr = home.scene(479, 720, 1.0, &[]);
+        let search = "Find: ملف 12.pdf";
+        let ltr_search = button_bounds(&ltr, search);
+        let rtl = home.window_scene(479, 720, 1.0, 1.0, LayoutDirection::RightToLeft, &[]);
+        assert_eq!(rtl.actions, ltr.actions);
+        let mirror = |r: IRect| IRect::new(479 - r.right, r.top, 479 - r.left, r.bottom);
+        for label in ["Open a document", "Settings", "Recents", "Library (selected)", "Folders", search] {
+            assert_eq!(button_bounds(&rtl, label), mirror(button_bounds(&ltr, label)));
+        }
+        rtl.with_node(|root| {
+            let Content::Frame { children: [_, dock] } = root.content else { panic!("Home groups") };
+            let Content::Frame { children: tabs } = dock.content else { panic!("dock") };
+            for ((node, role), (label, left, right)) in tabs.iter().zip(Tab::ALL).zip([
+                ("Recents", 301, 451), ("Library (selected)", 151, 301), ("Folders", 0, 151),
+            ]) {
+                assert_eq!(node.bounds, IRect::new(left, 0, right, 48));
+                let Content::Button { label: name, action, enabled: true, .. } = node.content
+                    else { panic!("tab action") };
+                assert_eq!(name, label);
+                assert_eq!(rtl.actions[(action.0 - rtl.first_action.0) as usize], HomeAction::SelectTab(role));
+            }
+        });
+        rtl.with_editable_node(|root| {
+            let node = upper_items(root).iter().find(|n| matches!(n.content, Content::TextField { .. })).unwrap();
+            assert_eq!(node.bounds, mirror(ltr_search));
+            let Content::TextField { field } = node.content else { panic!("editor") };
+            assert_eq!(field.action, editor);
+            assert_eq!(field.field.value, "ملف 12.pdf");
+        });
+        let stale = control(&ltr, "Folders");
+        assert!(home.activate(&rtl, stale).is_none() && home.owns(&rtl));
+        home.activate(&rtl, control(&rtl, "Folders"));
+        assert_eq!(home.tab, Tab::Folders);
     }
 
     #[test]

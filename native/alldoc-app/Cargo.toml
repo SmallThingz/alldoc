@@ -13,6 +13,8 @@ name = "alldoc_app"
 crate-type = ["cdylib", "rlib"]
 
 [features]
+# Stock semantic terminal host; not an Android entry or a second editor.
+terminal = ["native-ui/terminal-committed-input"]
 # Optional Android integrations; the reader page requires the paired library topics.
 external-document-picker = ["smallthingz-native-ui/saf-document"]
 
@@ -25,8 +27,8 @@ unicode-segmentation = { version = "=1.13.3", default-features = false }
 alldoc-documents = { package = "alldoc", path = "../documents", default-features = false }
 serde_json = "1"
 quick-xml = { version = "=0.42.0", default-features = false }
-native-ui = { git = "https://github.com/SmallThingz/native-ui.git", rev = "54ec6a66b5e3521d507950ad45683e6e6bb7a7eb", default-features = false, features = ["text-field-declaration"] }
-smallthingz-native-ui = { git = "https://github.com/SmallThingz/native-ui-components.git", rev = "5fc9354649fdfc028364f693dfa0fcd3dc73c504", default-features = false, features = ["window-palette", "alldoc-reader"] }
+native-ui = { git = "https://github.com/SmallThingz/native-ui.git", rev = "f4e656bd4dc23c5f8ddfa9ffca2c5389256713bd", default-features = false, features = ["text-field-declaration"] }
+smallthingz-native-ui = { git = "https://github.com/SmallThingz/native-ui-components.git", rev = "a5e53f5ec2d94d469d2e003d765cd6392577b167", default-features = false, features = ["window-palette", "alldoc-reader"] }
 nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["unicode-casefold", "unicode-normalization"] }
 
 [dev-dependencies]
@@ -35,10 +37,46 @@ crc32fast = "=1.5.4"
 
 # Patches in dependency workspaces do not propagate to this application.
 [patch.crates-io]
-jni-macros = { git = "https://github.com/SmallThingz/native-ui.git", rev = "54ec6a66b5e3521d507950ad45683e6e6bb7a7eb" }
+jni-macros = { git = "https://github.com/SmallThingz/native-ui.git", rev = "f4e656bd4dc23c5f8ddfa9ffca2c5389256713bd" }
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+[[bin]]
+name = "alldoc-terminal"
+path = "src/terminal_main.rs"
+required-features = ["terminal"]
+
+[[test]]
+name = "terminal_guide"
+path = "tests/terminal_guide.rs"
+required-features = ["terminal"]
+
+[[test]]
+name = "terminal_keyboard"
+path = "tests/terminal_keyboard.rs"
+required-features = ["terminal"]
+
+[[test]]
+name = "terminal_docx"
+path = "tests/terminal_docx.rs"
+required-features = ["terminal"]
+
+[[test]]
+name = "terminal_rtf"
+path = "tests/terminal_rtf.rs"
+required-features = ["terminal"]
+
+[[test]]
+name = "terminal_sequence"
+path = "tests/terminal_sequence.rs"
+required-features = ["terminal"]
+
+[profile.terminal-release]
+inherits = "release"
+opt-level = "z"
+lto = false
+panic = "unwind"

@@ -87,35 +87,83 @@ def configuration(root, env):
     return result
 
 
-def cargo_executable(command, env, manifest):
-    """Use this invocation's Cargo artifact message, never a guessed cache path."""
-    selected, finished, malformed = [], False, False
+def producer_configuration(root, env):
+    """Keep the PDF projection/profile selected by its maintained build inputs.
+
+    Tool-only configuration() is also reused by the app builder, which retains
+    its own stricter policy. Do not change that caller's exception contract.
+    """
+    if any(name.startswith("CARGO_PROFILE_") and value for name, value in env.items()):
+        raise RuntimeError("unsupported PDF profile override")
+    observed = configuration(root, env)
+    for path in observed:
+        data = tomllib.loads(Path(path).read_text())
+        if set(data) & {"paths", "patch", "profile"}:
+            raise RuntimeError("unsupported PDF source/profile Cargo config")
+        configured = set(data.get("env", {}))
+        if "CARGO_TARGET_DIR" in configured or any(name.startswith("CARGO_PROFILE_") for name in configured):
+            raise RuntimeError("unsupported PDF output/profile environment config")
+    return observed
+
+
+def cargo_executable(command, env, manifest, *, target_dir, target=None, features=()):
+    """Select this invocation's non-test worker for its exact target and features.
+
+    Cached artifacts remain supported: Cargo's input checking and the surrounding
+    source/tool receipt own that boundary. This does not claim a fresh link.
+    """
+    manifest = Path(manifest).resolve()
+    target_dir = Path(target_dir).resolve()
+    if target not in (None, "aarch64-linux-android", "x86_64-linux-android"):
+        raise ValueError("unsupported PDF artifact target")
+    expected = target_dir / target / "release" if target else target_dir / "release"
+    enabled = sorted(features)
+    if len(enabled) != len(set(enabled)) or not set(enabled) <= {"cold-phase-trace"}:
+        raise ValueError("unsupported PDF artifact features")
+    selected, finishes, malformed = [], [], False
     with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as child:
         for line in iter(lambda: child.stdout.readline(2 * 1024 * 1024), ""):
             try:
                 row = json.loads(line)
                 if not isinstance(row, dict):
                     raise ValueError("not an object")
-            except ValueError:
+                if row.get("reason") == "compiler-artifact":
+                    output = row.get("target", {})
+                    if not isinstance(output, dict):
+                        raise ValueError("invalid Cargo target")
+                    if output.get("name") != "allpdf":
+                        continue
+                    artifact = Path(row.get("executable", ""))
+                    names = row.get("filenames", [])
+                    if (output.get("kind") != ["bin"] or output.get("crate_types") != ["bin"]
+                            or row.get("profile", {}).get("test") is not False
+                            or not isinstance(row.get("features"), list)
+                            or sorted(row["features"]) != enabled
+                            or not isinstance(row.get("fresh"), bool)
+                            or Path(row.get("manifest_path", "")).resolve() != manifest
+                            or not artifact.is_absolute()
+                            or artifact.resolve() != expected / "allpdf"
+                            or not isinstance(names, list) or names.count(str(artifact)) != 1):
+                        raise ValueError("PDF artifact does not match this build")
+                    selected.append(artifact)
+                elif row.get("reason") == "build-finished":
+                    finishes.append(row.get("success") is True)
+                elif row.get("reason") == "compiler-message":
+                    rendered = row.get("message", {}).get("rendered")
+                    if rendered:
+                        print(rendered, end="", file=sys.stderr)
+            except (ValueError, TypeError, AttributeError, OSError):
+                # Keep draining this owned child even after malformed nested data.
+                # Preserve the owned command's completion rather than abandoning its output.
                 malformed = True
-                continue  # Drain this owned command before reporting an invalid stream.
-            if row.get("reason") == "compiler-artifact" and row.get("target", {}).get("name") == "allpdf":
-                if "bin" in row["target"].get("kind", []):
-                    if Path(row.get("manifest_path", "")).resolve() != Path(manifest).resolve() or not row.get("executable"):
-                        malformed = True
-                    else:
-                        selected.append(Path(row["executable"]))
-            elif row.get("reason") == "build-finished":
-                finished = row.get("success") is True
-            elif row.get("reason") == "compiler-message":
-                rendered = row.get("message", {}).get("rendered")
-                if rendered:
-                    print(rendered, end="", file=sys.stderr)
         if child.wait():
             raise subprocess.CalledProcessError(child.returncode, command)
-    if malformed or not finished or len(selected) != 1:
-        raise RuntimeError("Cargo did not report one matching PDF executable")
-    return selected[0].resolve(strict=True)
+    if malformed or finishes != [True] or len(selected) != 1:
+        raise RuntimeError("Cargo did not report one matching non-test PDF executable")
+    result = selected[0].resolve(strict=True)
+    if not result.is_file():
+        raise RuntimeError("Cargo PDF executable is not a regular file")
+    return result
 
 
 def tools(env, linker=None):

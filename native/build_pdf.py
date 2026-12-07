@@ -3,7 +3,7 @@
 import argparse, json, os, subprocess
 from pathlib import Path
 from prepare_pdf_source import prepared_pdf
-from pdf_build_receipt import inputs as build_inputs, tools as build_tools, finish as finish_receipt, configuration, cargo_executable
+from pdf_build_receipt import inputs as build_inputs, tools as build_tools, finish as finish_receipt, producer_configuration as configuration, cargo_executable
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('abis', nargs='*', choices=['arm64-v8a','x86_64','host'])
 p.add_argument('--ndk', default=str(Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or Path.home()/'.android/sdk')/'ndk/30.0.16248370'))
@@ -23,7 +23,10 @@ with prepared_pdf(root, cache, offline=a.cold_phase_trace) as source:
  for abi in a.abis or ['arm64-v8a','x86_64']:
   env=os.environ.copy();env.pop('CARGO_ENCODED_RUSTFLAGS', None);env.pop('RUSTFLAGS', None)
   env['CARGO_TARGET_DIR']=str((cache/'target').resolve())
-  command=['cargo','build','--locked','--release','--manifest-path',str(source/'Cargo.toml')]
+  command=['cargo','build','--locked','--release','--bin','allpdf','--no-default-features',
+           '--manifest-path',str(source/'Cargo.toml')]
+  features=['cold-phase-trace'] if a.cold_phase_trace else []
+  target=None
   if a.cold_phase_trace: command+=['--offline','--features','cold-phase-trace']
   if a.jobs is not None: command+=['-j',str(a.jobs)]
   linker=None
@@ -44,7 +47,8 @@ with prepared_pdf(root, cache, offline=a.cold_phase_trace) as source:
   env['RUSTC']=tool_inputs['rustc']['path']
   if a.cold_phase_trace:
    print('PDF_DIAGNOSTIC_CARGO_ARGV ' + json.dumps(command), flush=True)
-  artifact=cargo_executable(command, env, source/'Cargo.toml')
+  artifact=cargo_executable(command, env, source/'Cargo.toml',
+                            target_dir=env['CARGO_TARGET_DIR'], target=target, features=features)
   if build_tools(env, linker) != tool_inputs or configuration(root, env) != configs:
    raise RuntimeError('PDF selected tool versions or paths changed during compilation')
   finish_receipt(root, source, before, tool_inputs, artifact, destination, abi,

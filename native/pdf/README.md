@@ -36,3 +36,10 @@ unchanged. Both patched packages are included in the observed build receipt.
 Use `python3 native/collect_pdf_notices.py --check` with both pinned crates cached
 to verify the bundled licenses against the locked Android dependency graph
 without changing files. Omit `--check` only when intentionally regenerating them.
+
+The maintained builder selects only Cargo's non-test `allpdf` artifact for the
+requested host/Android target and exact normal/diagnostic features. Incremental
+cache hits remain allowed; receipts do not claim a fresh link. User Cargo path,
+patch or profile overrides are refused rather than labeling a different source
+or profile as the authenticated projection. These input/output checks do not
+qualify Android rendering, a packaged app, or runtime performance.

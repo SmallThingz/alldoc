@@ -185,19 +185,25 @@ class PdfBuildReceipt(unittest.TestCase):
 
     def test_cargo_artifact_is_from_current_successful_command_not_cache_guess(self):
         manifest = self.source/"Cargo.toml"
-        selected = {"reason": "compiler-artifact", "target": {"name": "allpdf", "kind": ["bin"]},
-                    "manifest_path": str(manifest), "executable": str(self.artifact)}
+        artifact = self.base/"target/release/allpdf"
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(self.artifact.read_bytes())
+        selected = {"reason": "compiler-artifact", "target": {"name": "allpdf", "kind": ["bin"], "crate_types": ["bin"]},
+                    "profile": {"test": False}, "features": [], "fresh": False,
+                    "manifest_path": str(manifest), "executable": str(artifact), "filenames": [str(artifact)]}
+        def select(command):
+            return receipt.cargo_executable(command, os.environ, manifest, target_dir=self.base/"target")
         done = {"reason": "build-finished", "success": True}
         def command(rows, code=0):
             text = "\n".join(json.dumps(row) for row in rows)
             return [sys.executable, "-c", f"print({text!r});raise SystemExit({code})"]
-        self.assertEqual(receipt.cargo_executable(command([selected, done]), os.environ, manifest), self.artifact)
+        self.assertEqual(select(command([selected, done])), artifact)
         wrong = dict(selected, manifest_path=str(self.root/"wrong/Cargo.toml"))
         for rows in ([done], [selected, selected, done], [wrong, done], [selected], ["bad", done]):
             with self.assertRaises(RuntimeError):
-                receipt.cargo_executable(command(rows), os.environ, manifest)
+                select(command(rows))
         with self.assertRaises(receipt.subprocess.CalledProcessError):
-            receipt.cargo_executable(command([selected, done], 1), os.environ, manifest)
+            select(command([selected, done], 1))
 
 
     def test_lopdf_is_required_and_cannot_borrow_the_other_package_inventory(self):

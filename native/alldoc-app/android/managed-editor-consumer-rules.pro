@@ -10,3 +10,5 @@
 -keep class app.smallthingz.alldoc.ui.DocumentEditWindow$DraftWatch { *; }
 # Original observation callback field/methods are owned by the JNI guard.
 -keep class app.smallthingz.alldoc.ui.DocumentDraftCallbacks { *; }
+# Exact settled-leave callback; native field owns only the original proof/reply.
+-keep class app.smallthingz.alldoc.ui.DocumentLeaveCallbacks { *; }

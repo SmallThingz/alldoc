@@ -156,6 +156,13 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         return false
     }
 
+    /** Presentation readiness only; no model creation, leave decision or input admission. */
+    fun canMount(slot: FrameLayout): Boolean {
+        main()
+        return isReady() && !mounting && current == null &&
+            events.currentState.isAtLeast(Lifecycle.State.STARTED) && owns(slot) && slot.childCount == 0
+    }
+
     /** The original model, source admission, picker callbacks and route owner come from AllDoc.
      * slot is the retained host's empty editor slot; this never takes over the window or decor.
      */

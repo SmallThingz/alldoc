@@ -314,3 +314,21 @@ before initial Home hydration and the real managed route can be enabled. Neither
 a worker-safe projection nor a synthetic activation substitutes for it. The
 existing stock packaging gate remains unchanged; mailbox/leaf tests are not an
 Android application or mounted-editor acceptance result.
+
+The managed editor JNI adapter now retains the original `DocumentEditWindow.mount`
+result. Move `MountedEditor` into the shared frame's retire closure; store only its
+weak `EditorMount` in the route. `canMount` is presentation readiness, not approval,
+and returns false before STARTED without creating a model or scheduling polling.
+Supply the app's real appearance/Back/font callbacks; no defaults are invented.
+
+Within `request_managed_leave`, pass its exact Activity, slot and DecisionReply to
+`EditorMount::request_leave`, retaining the move-only request before `start`. The
+original Kotlin editor settles IME/checkpoint state and reports its result through
+that same DecisionReply/FIFO. Start success is not approval. On ManagedDecision,
+recheck ownership and, for acceptance only, use `LeaveRequest::consume` inside
+the original attempt's compare-consume. Denial consumes only the app pending
+request; it must not consume or leave the editor. Recheck its UI publication fence plus the original proof/ticket.
+Drop cancels this waiter, not an accepted model write; withdrawal must also cancel
+the matching shared attempt. Full Shell route/initializer, package and same-editor
+Android acceptance are still required; JNI metadata and callback tests are not those
+acceptance results.

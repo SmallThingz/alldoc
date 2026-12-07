@@ -407,6 +407,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
 
         inner class LeaveTicket internal constructor(private val proof: java.util.function.BooleanSupplier,
             private val reply: java.util.function.Consumer<Boolean>) : Closeable, java.util.function.BooleanSupplier {
+            private val epoch = resumeEpoch
             private var closed = false
             private var answered = false
             private var hold: NativeReaderEditRoute.ManagedLeave? = null
@@ -439,6 +440,23 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
             }
             override fun getAsBoolean(): Boolean {
                 main(); return currentProof() && hold?.getAsBoolean() == true && currentProof()
+            }
+            /** A consumed admission can fail after native finish intentionally revokes
+             * its proof. This reports a notice only, never reinstates that proof or opens.
+             * A pause, replaced mount/request or changed editor still refuses the notice.
+             */
+            fun reportAdmissionFailure(reason: Int): Boolean {
+                main()
+                val message = when (reason) {
+                    0 -> "Another document is still opening. Your draft is preserved."
+                    1 -> "The incoming document could not be opened. Your draft is preserved."
+                    2 -> "This incoming document is not supported. Your draft is preserved."
+                    else -> return false
+                }
+                fun currentNotice() = epoch == resumeEpoch &&
+                    events.currentState.isAtLeast(Lifecycle.State.RESUMED) && currentMount()
+                if (!currentNotice()) return false
+                return hold?.reportAdmissionFailure(message, ::currentNotice) == true
             }
             override fun close() {
                 main()

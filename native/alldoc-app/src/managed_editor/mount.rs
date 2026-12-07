@@ -32,6 +32,7 @@ impl Class {
         env.get_method_id(&ticket, jni_str!("close"), jni_sig!("()V"))?;
         env.get_method_id(&ticket, jni_str!("consume"), jni_sig!("()Z"))?;
         env.get_method_id(&ticket, jni_str!("getAsBoolean"), jni_sig!("()Z"))?;
+        env.get_method_id(&ticket, jni_str!("reportAdmissionFailure"), jni_sig!("(I)Z"))?;
         env.get_method_id(&mount, jni_str!("consumeBack"), jni_sig!("(J)Z"))?;
         Ok(Self { callbacks: callbacks::Class::bind(env, loader)?, back: back_callbacks::Class::bind(env, loader)? })
     }
@@ -150,6 +151,9 @@ pub(crate) struct LeaveRequest {
     mount: Weak<Mount>, vm: JavaVM, object: Global<JObject<'static>>, callbacks: callbacks::Callbacks,
     started: bool, consumed: bool, _main: PhantomData<Rc<()>>,
 }
+/// Closed set of app diagnostics; no URI/provider text or new UI is transported.
+#[repr(i32)]
+pub(crate) enum AdmissionFailure { Busy = 0, Unavailable = 1, Unsupported = 2 }
 impl LeaveRequest {
     pub(crate) fn start(&mut self) -> Result<bool, Error> {
         if self.started { return Ok(false); }
@@ -180,6 +184,15 @@ impl LeaveRequest {
         let Some(mount) = self.mount.upgrade() else { return Ok(false); };
         self.vm.with_local_frame(4, |env| Ok(mount.current(env)? &&
             env.call_method(self.object.as_obj(), jni_str!("getAsBoolean"), jni_sig!("()Z"), &[])?.z()? && mount.current(env)?))
+    }
+    pub(crate) fn report_admission_failure(&self, reason: AdmissionFailure) -> Result<bool, Error> {
+        if !self.consumed { return Ok(false); }
+        let Some(mount) = self.mount.upgrade() else { return Ok(false); };
+        self.vm.with_local_frame(4, |env| {
+            if !mount.current(env)? { return Ok(false); }
+            env.call_method(self.object.as_obj(), jni_str!("reportAdmissionFailure"), jni_sig!("(I)Z"),
+                &[JValue::Int(reason as i32)])?.z()
+        })
     }
 }
 impl Drop for LeaveRequest {

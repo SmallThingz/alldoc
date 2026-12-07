@@ -13,7 +13,7 @@ mod mount;
 #[path = "drafts.rs"]
 mod drafts;
 pub(crate) use drafts::{PreparedDrafts, PreparationStatus};
-pub(crate) use mount::{MountedEditor, EditorMount, LeaveRequest, MountCallbacks};
+pub(crate) use mount::{MountedEditor, EditorMount, LeaveRequest, MountCallbacks, AdmissionFailure};
 
 pub(super) struct Window {
     callbacks: callbacks::Class,

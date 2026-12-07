@@ -1,10 +1,10 @@
 //! Same mounted editor, original leave ticket and original document worker.
 //! The frame remains installed while leave/checkpoint/provider work is pending.
 use super::{Scene, Progress};
-use super::super::LeaveRequest;
+use super::super::window::{LeaveRequest, AdmissionFailure};
 use crate::external_picker::{self, Flow, resumed::Resources};
 use native_ui::{android::{DocumentResumeProof, DocumentVisit, MountError,
-    ResumedDocumentAttempt, ResumedDocumentEvent}, app::{WindowConfiguration, WindowMetrics}};
+    ResumedDocumentAttempt, ResumedDocumentEvent, FlowAdmissionError}, app::{WindowConfiguration, WindowMetrics}};
 
 type Attempt = ResumedDocumentAttempt<Resources>;
 
@@ -140,9 +140,22 @@ impl Scene {
                     Ok(Some((flow, proof))) => {
                         self.incoming = Some(Pending::Opening { flow, proof, leave });
                     }
-                    // Refusal, a changed mount/epoch, unavailable registration or
-                    // bounded capacity leaves the real editor intact. No retry.
-                    Ok(None) | Err(_) => return Progress::None,
+                    // Keep the exact editor; no retry or navigation on failed admission.
+                    // finish intentionally revoked its proof, so this is notice-only,
+                    // guarded again by the consumed Kotlin ticket/model/resumed epoch.
+                    Ok(None) => {
+                        let _ = leave.report_admission_failure(AdmissionFailure::Unsupported);
+                        return Progress::None;
+                    }
+                    Err(FlowAdmissionError::Refused) => {
+                        let _ = leave.report_admission_failure(AdmissionFailure::Busy);
+                        return Progress::None;
+                    }
+                    Err(FlowAdmissionError::Unavailable) => {
+                        let _ = leave.report_admission_failure(AdmissionFailure::Unavailable);
+                        return Progress::None;
+                    }
+                    Err(FlowAdmissionError::Stale) => return Progress::None,
                 }
             }
         }

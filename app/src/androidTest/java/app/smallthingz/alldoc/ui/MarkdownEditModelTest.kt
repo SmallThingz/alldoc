@@ -3720,6 +3720,69 @@ class MarkdownEditModelTest {
         }
     }
 
+    @Test fun consumedAdmissionFailureIsOneShotAndCannotChangeTheNextMountedRequest() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                lateinit var field: MarkdownHistoryTextField
+                lateinit var a: NativeReaderEditRoute.ManagedLeave
+                lateinit var b: NativeReaderEditRoute.ManagedLeave
+                var proofA = true
+                val answeredA = CountDownLatch(1)
+                val answeredB = CountDownLatch(1)
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, {}, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                        field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        a = requireNotNull(route.holdManagedLeave({ route.view.isAttachedToWindow }, { proofA }) {
+                            assertTrue(it); answeredA.countDown()
+                        })
+                        assertFalse(a.reportAdmissionFailure("unconsumed") { true })
+                        a.start()
+                    }
+                    assertTrue(answeredA.await(20, TimeUnit.SECONDS))
+                    scenario.onActivity {
+                        assertFalse(a.reportAdmissionFailure("not taken") { true })
+                        assertTrue(a.consume())
+                        val text = fixture.model.state.value.text
+                        val admission = fixture.model.state.value.editorAdmission
+                        proofA = false // finish refused capacity after consuming; never revive approval
+                        assertFalse(a.getAsBoolean())
+                        assertTrue(a.reportAdmissionFailure("capacity unavailable") { true })
+                        assertFalse(a.reportAdmissionFailure("duplicate") { true })
+                        assertEquals("capacity unavailable", fixture.model.state.value.notice)
+                        assertEquals(draft, fixture.model.state.value.draft?.id)
+                        assertEquals(admission, fixture.model.state.value.editorAdmission)
+                        assertEquals(text, fixture.model.state.value.text)
+                        assertSame(field, editor(route.view))
+                        a.release()
+                        b = requireNotNull(route.holdManagedLeave({ route.view.isAttachedToWindow }, { true }) {
+                            assertTrue(it); answeredB.countDown()
+                        })
+                        b.start()
+                    }
+                    assertTrue(answeredB.await(20, TimeUnit.SECONDS))
+                    scenario.onActivity {
+                        assertTrue(b.consume())
+                        val oldNotice = fixture.model.state.value.notice
+                        assertFalse(a.reportAdmissionFailure("late A") { true })
+                        assertSame(b, route.publicationFence())
+                        assertFalse(b.reportAdmissionFailure("wrong resumed epoch") { false })
+                        assertFalse(b.reportAdmissionFailure("withdrawn during callback") { b.release(); true })
+                        assertEquals(oldNotice, fixture.model.state.value.notice)
+                        assertSame(field, editor(route.view))
+                        assertEquals(draft, fixture.model.state.value.draft?.id)
+                    }
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
     @Test fun currentManagedHoldCannotAdoptAnEditOrStealBackBeforeStart() {
         Fixture().use { fixture ->
             val bytes = "held text\n".toByteArray()

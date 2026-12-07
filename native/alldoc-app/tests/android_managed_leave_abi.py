@@ -19,7 +19,7 @@ def pairs(source, receiver):
 
 
 def verify(mount, callbacks, compiled, keep, back_callbacks):
-    expected = {'window': 2, 'mount': 4, 'ticket': 4, 'class': 3, 'reply': 1}
+    expected = {'window': 2, 'mount': 4, 'ticket': 5, 'class': 3, 'reply': 1}
     for owner, count in expected.items():
         source = mount if owner in ('window', 'mount', 'ticket') else callbacks
         declarations = pairs(source, owner)
@@ -112,7 +112,18 @@ def main():
         try: verify(source, callbacks, compiled, bad_keep, bad_source)
         except AssertionError: pass
         else: raise AssertionError('mismatched Back token/owner/keep binding was accepted')
-    print('PASS actual emitted mount/ticket/leave/Back/reply JNI ABI and ten mismatch/qualifier controls')
+    # The current diagnostic endpoint is notice-only on the existing consumed ticket.
+    for bad in ['(J)Z', '(I)V']:
+        changed = source.replace('jni_sig!("(I)Z")', 'jni_sig!("'+bad+'")')
+        try: verify(changed, callbacks, compiled, keep, back_callbacks)
+        except AssertionError: pass
+        else: raise AssertionError('mismatched admission failure ABI was accepted')
+    changed = {key: dict(value) for key, value in compiled.items()}
+    changed['ticket'][('reportAdmissionFailure', '(I)Z')] = 'public static boolean reportAdmissionFailure(int);'
+    try: verify(source, callbacks, changed, keep, back_callbacks)
+    except AssertionError: pass
+    else: raise AssertionError('static admission failure endpoint was accepted')
+    print('PASS current emitted mount/ticket/leave/Back/reply JNI ABI; three new admission mismatch controls plus ten existing controls')
     print('Scope: no linked native methods, R8, mounted Android editor, checkpoint or provider execution.')
 
 

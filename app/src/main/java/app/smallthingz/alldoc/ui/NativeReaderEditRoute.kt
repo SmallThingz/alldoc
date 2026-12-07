@@ -867,6 +867,7 @@ internal class NativeReaderEditRoute(private val activity: Activity,
         private var replied = false
         private var approved = false
         private var taken = false
+        private var failureReported = false
 
         private fun owns(): Boolean = !released && managedLeave === this && allowed() && editor.isShown &&
             reloadDialog == null && pickerReviewDialog == null && mounted() && fence() &&
@@ -947,6 +948,22 @@ internal class NativeReaderEditRoute(private val activity: Activity,
         }
         override fun getAsBoolean(): Boolean = taken && approved && current() &&
             identity?.let(model::managedCheckpointDrained) == true
+
+        /** Notice for this already consumed leave only. Not input/open authority.
+         * Native finish revoked its proof on admission failure, so never reuse that
+         * proof as a success decision. Check the actual editor and receiving epoch
+         * instead; old A cannot overwrite the notice or request of B.
+         */
+        fun reportAdmissionFailure(message: String, currentNotice: () -> Boolean): Boolean {
+            val settled = identity ?: return false
+            fun local() = taken && approved && !released && !failureReported && managedLeave === this &&
+                allowed() && editor.isShown && reloadDialog == null && pickerReviewDialog == null
+            if (!local() || !model.managedCheckpointDrained(settled) || !mounted() ||
+                !currentNotice() || !local() || !model.managedCheckpointDrained(settled)) return false
+            failureReported = true // spend before the existing StateFlow/renderer can reenter
+            model.reportInputFailure(message)
+            return true
+        }
 
         fun release() {
             if (released) return

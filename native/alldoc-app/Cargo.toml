@@ -15,6 +15,8 @@ crate-type = ["cdylib", "rlib"]
 [features]
 # Stock semantic terminal host; not an Android entry or a second editor.
 terminal = ["native-ui/terminal-committed-input"]
+# Existing semantic Qt Widgets host; terminal-only builds do not enable Qt.
+desktop-qt = ["native-ui/qt-widgets"]
 # Optional Android integrations; the reader page requires the paired library topics.
 external-document-picker = ["smallthingz-native-ui/saf-document"]
 
@@ -85,3 +87,13 @@ panic = "unwind"
 name = "terminal_recovery"
 path = "tests/terminal_recovery.rs"
 required-features = ["terminal"]
+
+[[bin]]
+name = "alldoc-desktop"
+path = "src/desktop_main.rs"
+required-features = ["desktop-qt"]
+
+[[test]]
+name = "desktop_navigation"
+path = "tests/desktop_navigation.rs"
+required-features = ["desktop-qt"]

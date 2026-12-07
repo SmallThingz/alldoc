@@ -2,6 +2,10 @@
 pub mod appearance;
 pub mod document;
 pub mod drafts;
+#[cfg(all(target_os = "linux", any(feature = "terminal", feature = "desktop-qt")))]
+mod local_documents;
+#[cfg(all(target_os = "linux", feature = "desktop-qt"))]
+pub mod desktop_app;
 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
 mod external_picker;
 pub mod formats;
@@ -478,24 +482,7 @@ pub mod terminal_app {
             let next_back = NEXT_BACK.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
                 |n| n.checked_add(4).filter(|next| *next < 0x3900_0000))
                 .map_err(|_| document::OpenError::Io(std::io::Error::other("local action IDs exhausted")))?;
-            let worker = std::thread::Builder::new().name("alldoc-open".into()).spawn(move || {
-                let mut documents = std::collections::VecDeque::with_capacity(paths.len());
-                for (index, path) in paths.into_iter().enumerate() {
-                    let result = document::open(&path, &mut || false).and_then(|doc| {
-                        if matches!(document::external_text_kind(&doc), Some(document::ExternalTextKind::Document)) {
-                            Ok(doc)
-                        } else {
-                            Err(document::OpenError::Io(std::io::Error::new(
-                                std::io::ErrorKind::Unsupported, "No prose text preview for this document")))
-                        }
-                    });
-                    if index == 0 { documents.push_back(Ok(result?)); }
-                    else { documents.push_back(result); }
-                }
-                Ok(documents)
-            }).map_err(document::OpenError::Io)?;
-            let documents = worker.join().map_err(|_| document::OpenError::Io(
-                std::io::Error::other("document worker failed")))??;
+            let documents = local_documents::load(paths)?;
             let mut app = Self::default();
             app.0.home.set_local_open_available(documents.len() > 1);
             app.1 = documents;

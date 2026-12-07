@@ -33,6 +33,36 @@ Failed-open recovery has its own production integration target, `terminal_recove
 The Linux prose view retains the selected document/block and page anchor; it
 does not expose Android-style selectable text or provider authority.
 
+## Optional Linux Qt desktop binding (experimental)
+
+`desktop-qt` enables the existing native-ui Qt Widgets application host, not a
+second renderer. It is independent of `terminal`; terminal-only builds do not
+link Qt. The selected core and components revisions are unchanged. Qt 6.4+
+public development headers/libraries are required for the normal Cargo build:
+
+```sh
+cargo run --manifest-path native/alldoc-app/Cargo.toml --features desktop-qt \
+  --bin alldoc-desktop -- --open /local/report.docx
+```
+
+The explicit file is decoded once by the same bounded `alldoc-open` startup
+worker. The existing Home Library then presents its session-local entry.
+Use Tab and Space to open it or activate Reader controls. **Back to Home**
+retains that Library entry and the actual Reader cursor; selecting the entry
+again does not read the file again. Closing drops the session. No provider URI,
+persisted permission, database registration, clipboard or picker is created.
+
+The shared Qt application host currently accepts the button-only Home, not its
+editable search declaration. Search/settings keep the existing unavailable-host
+feedback. This feature is not a desktop fidelity release: long paragraphs are
+currently clipped by the core's unwrapped text label. Keyboard navigation and
+cursor retention at two widths do not establish complete text visibility or
+accessibility stability. A real Qt qualification process also exited with
+SIGSEGV in the later accessibility-inspection phase; its cause is not established.
+The focused source-state regression is `desktop_navigation`. Matched-source
+Rust/C++ compilation and a linked Qt run are separate from a resolved Cargo
+lock/package or Android qualification.
+
 ## Android Reader geometry observation
 
 `android/src/androidTest/java/io/smallthingz/alldoc/qualification/ReaderTextGeometry.java`

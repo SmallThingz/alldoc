@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Regenerate exact-version Android PDF dependency notices from locked Cargo packages."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import subprocess
-from prepare_pdf_source import prepared_pdf
+from prepare_pdf_source import prepared_pdf, package_configs
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = ROOT / 'native/pdf'
@@ -22,8 +23,14 @@ def digest(value):
     return hashlib.sha256(value).hexdigest()
 
 
-def collect(source):
+def gather(source):
     packages = {}
+    configs = package_configs(ROOT)
+    projected = {(source / "vendor" / name / "Cargo.toml").resolve(): (name, config)
+                 for name, config in configs.items()}
+    for manifest, (_, config) in projected.items():
+        if digest(manifest.read_bytes()) != config["files"]["Cargo.toml"]["post"]:
+            raise RuntimeError("projected notice manifest differs from the authenticated source")
     for target in ('aarch64-linux-android', 'x86_64-linux-android'):
         metadata = json.loads(subprocess.check_output([
             'cargo', 'metadata', '--locked', '--offline', '--manifest-path',
@@ -37,9 +44,19 @@ def collect(source):
             seen.add(key)
             todo.extend(nodes[key]['dependencies'])
         for package in metadata['packages']:
-            if package['id'] in seen and (package['source'] is not None or
-                    Path(package['manifest_path']).resolve() == (source / 'vendor/pdf-extract/Cargo.toml').resolve()):
-                packages[(package['name'], package['version'])] = package
+            if package['id'] not in seen:
+                continue
+            manifest = Path(package['manifest_path']).resolve()
+            if package['source'] is None:
+                if manifest == (source / 'Cargo.toml').resolve():
+                    continue  # The app is not an upstream dependency.
+                expected = projected.get(manifest)
+                if expected is None or (package['name'], package['version']) != (expected[0], expected[1]['version']):
+                    raise RuntimeError('Unrecognized path dependency in PDF notices')
+            key = (package['name'], package['version'])
+            if key in packages and packages[key]['id'] != package['id']:
+                raise RuntimeError('Mixed dependency sources in PDF notices')
+            packages[key] = package
 
     output = {}
     inventory = []
@@ -53,12 +70,17 @@ def collect(source):
                     source=package.get('repository'), revision=revision,
                     manifestSha256=digest((directory / 'Cargo.toml.orig').read_bytes()), notices=[])
         if package['source'] is None:
+            projected_name, config = projected[Path(package['manifest_path']).resolve()]
+            config_file = 'third_party/' + projected_name + '.json'
             item['projection'] = {
-                'file': 'third_party/pdf-extract.json',
-                'sha256': digest((ROOT / 'third_party/pdf-extract.json').read_bytes()),
+                'file': config_file,
+                'sha256': digest((ROOT / config_file).read_bytes()),
+                'crateSha256': config['crateSha256'],
+                'patchSha256': config['patchSha256'],
                 'manifestSha256': digest((directory / 'Cargo.toml').read_bytes()),
                 'sourceSha256': digest((directory / 'src/lib.rs').read_bytes()),
             }
+
         files = [file for file in directory.iterdir() if file.is_file() and
                  file.name.upper().startswith(('LICENSE', 'COPYING', 'NOTICE', 'AUTHORS'))]
         if key in DECLARATIONS:
@@ -96,20 +118,37 @@ def collect(source):
             item['notices'].append(dict(file=filename, sha256=digest(data)))
         inventory.append(item)
 
+    return output, inventory
+
+
+def collect(source, *, check=False):
+    output, inventory = gather(source)
     notices = BASE / 'notices'
+    inventory_data = (json.dumps(inventory, indent=2) + '\n').encode()
+    bundle = ('\n\n'.join(f'===== {filename} =====\n' + data.decode('utf-8')
+                            for filename, data in sorted(output.items())) + '\n').encode()
+    expected = {notices/name: data for name, data in output.items()}
+    expected[BASE / 'dependencies-upstream.json'] = inventory_data
+    expected[ROOT / 'app/src/main/assets/pdf-notices.txt'] = bundle
+    if check:
+        for path, data in expected.items():
+            if not path.is_file() or path.read_bytes() != data:
+                raise RuntimeError(f'Stale PDF dependency notice: {path}')
+        print(f'{len(inventory)} Android dependencies: notices match the locked source graph')
+        return
     notices.mkdir(exist_ok=True)
     for file in notices.iterdir():
         if file.is_file() and file.name not in output: file.unlink()
-    for filename, data in sorted(output.items()): (notices / filename).write_bytes(data)
-    (BASE / 'dependencies-upstream.json').write_text(json.dumps(inventory, indent=2) + '\n')
-    bundle = '\n\n'.join(f'===== {filename} =====\n' + data.decode('utf-8') for filename, data in sorted(output.items())) + '\n'
-    (ROOT / 'app/src/main/assets/pdf-notices.txt').write_text(bundle)
-    print(f'{len(inventory)} Android dependencies, {len(output)} notices, {len(bundle.encode())} bundled bytes')
+    for path, data in expected.items(): path.write_bytes(data)
+    print(f'{len(inventory)} Android dependencies, {len(output)} notices, {len(bundle)} bundled bytes')
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='Refuse stale notices without writing files')
+    args = parser.parse_args()
     with prepared_pdf(ROOT, ROOT / 'build/native/pdf', offline=True) as source:
-        collect(source)
+        collect(source, check=args.check)
 
 
 if __name__ == '__main__': main()

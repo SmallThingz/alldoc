@@ -10,7 +10,7 @@ import tomllib
 import sys
 
 from verify_elf import verify_elf
-from prepare_pdf_source import relative
+from prepare_pdf_source import relative, package_configs, source_stamp
 
 
 def identity(path):
@@ -25,37 +25,36 @@ def identity(path):
 
 def inputs(root, prepared):
     root, prepared = Path(root), Path(prepared)
-    config = json.loads((root/"third_party/pdf-extract.json").read_text())
+    configs = package_configs(root)
     for name in ("Cargo.toml", "Cargo.lock"):
         if identity(root/"native/pdf"/name) != identity(prepared/name):
             raise RuntimeError("mixed app and prepared PDF manifest/lock")
     if (prepared/"src").resolve(strict=True) != (root/"native/pdf/src").resolve(strict=True):
         raise RuntimeError("prepared PDF source belongs to another app")
-    stamp = {"upstream_manifest": identity(root/"third_party/pdf-extract.json")["sha256"],
-             "patch": config["patchSha256"], "crate": config["crateSha256"],
-             "lock": identity(root/"native/pdf/Cargo.lock")["sha256"]}
+    stamp = source_stamp(root, configs, prepared/"Cargo.lock")
     if json.loads((prepared/"prepared-source.json").read_text()) != stamp:
         raise RuntimeError("PDF projection stamp mismatch")
-    for name in ("patch", "notice"):
-        if identity(root/relative(config[name]))["sha256"] != config[name+"Sha256"]:
-            raise RuntimeError("PDF projection input mismatch")
-    package = prepared/"vendor/pdf-extract"
-    expected = {name: item["post"] for name, item in config["files"].items()}
-    expected["LICENSE-MIT-DECLARATION.txt"] = config["noticeSha256"]
-    if {str(p.relative_to(package)) for p in package.rglob("*") if p.is_file()} != set(expected):
-        raise RuntimeError("PDF projection inventory mismatch")
-    if any(identity(package/relative(name))["sha256"] != digest for name, digest in expected.items()):
-        raise RuntimeError("PDF projection postimage mismatch")
     names = ["native/build_pdf.py", "native/pdf_build_receipt.py", "native/verify_elf.py",
-             "native/prepare_pdf_source.py", "native/pdf/Cargo.toml", "native/pdf/Cargo.lock",
-             "third_party/pdf-extract.json", config["patch"], config["notice"]]
+             "native/prepare_pdf_source.py", "native/pdf/Cargo.toml", "native/pdf/Cargo.lock"]
+    projection = ["Cargo.toml", "Cargo.lock", "prepared-source.json"]
+    for package_name, config in configs.items():
+        for name in ("patch", "notice"):
+            if identity(root/relative(config[name]))["sha256"] != config[name+"Sha256"]:
+                raise RuntimeError("PDF projection input mismatch")
+        package = prepared/"vendor"/package_name
+        expected = {name: item["post"] for name, item in config["files"].items()}
+        expected[config.get("noticeFile", "LICENSE-MIT-DECLARATION.txt")] = config["noticeSha256"]
+        if {str(p.relative_to(package)) for p in package.rglob("*") if p.is_file()} != set(expected):
+            raise RuntimeError("PDF projection inventory mismatch")
+        if any(identity(package/relative(name))["sha256"] != digest for name, digest in expected.items()):
+            raise RuntimeError("PDF projection postimage mismatch")
+        names += ["third_party/"+package_name+".json", config["patch"], config["notice"]]
+        projection += [str(p.relative_to(prepared)) for p in package.rglob("*") if p.is_file()]
     names += [str(p.relative_to(root)) for p in (root/"native/pdf/src").rglob("*") if p.is_file()]
     for name in (".cargo/config", ".cargo/config.toml"):
         if (root/name).exists():
             names.append(name)
-    projection = ["Cargo.toml", "Cargo.lock", "prepared-source.json"]
-    projection += [str(p.relative_to(prepared)) for p in (prepared/"vendor/pdf-extract").rglob("*") if p.is_file()]
-    return {"app": {name: identity(root/name) for name in sorted(names)},
+    return {"app": {name: identity(root/name) for name in sorted(set(names))},
             "prepared": {name: identity(prepared/name) for name in sorted(projection)}}
 
 

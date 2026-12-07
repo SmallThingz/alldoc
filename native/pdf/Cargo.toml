@@ -19,3 +19,7 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Prepared from the exact registry archive plus the reviewed glyph-lookup patch.
+[patch.crates-io]
+lopdf = { path = "vendor/lopdf" }

@@ -636,7 +636,15 @@
         "file": "lopdf-0.47.0-LICENSE",
         "sha256": "2fb01e6708ea9d53e8b7e74bd82af23bce5256f19f4de93915027a53173c50d8"
       }
-    ]
+    ],
+    "projection": {
+      "file": "third_party/lopdf.json",
+      "sha256": "6f2bcde672d24f5ef6db80d39de880d81743165a4fb0114d0a4c00225f5932c2",
+      "crateSha256": "c6ad532ff9262dd4bfd6e085400cbb39959d48cb8d08518b01b68f77bdf6feca",
+      "patchSha256": "8b55eba100707ccf312358c26322a79a1578eb1c5ec9ca5fb0525b04ff56b525",
+      "manifestSha256": "ab601c5527d1c212e9b5f5aab528228e08e052db3a16ef85daf7e8a2bb80a55a",
+      "sourceSha256": "b710dde8c6f468e9a49190bdee6103bf48a969fea989a269a308433078a761ed"
+    }
   },
   {
     "name": "md-5",
@@ -766,6 +774,8 @@
     "projection": {
       "file": "third_party/pdf-extract.json",
       "sha256": "6c24976975994d3bfa2ffaad24bda82d2e110544ca1bb5a51967a64a815d40a0",
+      "crateSha256": "e5c4820f5811e424ce037d08493ac87752ecc54339e0f1e40c3d17da93278861",
+      "patchSha256": "c8a88ddcb484c3856d61e820825fb795f6b64fe10aee306c1c0cf93a93187d61",
       "manifestSha256": "d92e38dc8dfbaaefc241f6b4d55f955c1cf873b09096c3b47723ea3262c9c917",
       "sourceSha256": "f91829310217196190be7a8b9b62de5182cff0657a63be92cd1356a2314a969a"
     },

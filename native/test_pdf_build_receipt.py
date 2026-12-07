@@ -47,14 +47,22 @@ class PdfBuildReceipt(unittest.TestCase):
             (self.source/name).write_bytes((self.root/"native/pdf"/name).read_bytes())
         (self.source/"src").symlink_to(self.root/"native/pdf/src", target_is_directory=True)
         (self.source/"vendor/pdf-extract/LICENSE-MIT-DECLARATION.txt").write_bytes((self.root/"NOTICE").read_bytes())
-        config = {"patch": "third_party/change.patch", "notice": "NOTICE",
+        config = {"schema":1,"package":"pdf-extract","version":"0.12.1","patch": "third_party/change.patch", "notice": "NOTICE",
                   "patchSha256": receipt.identity(self.root/"third_party/change.patch")["sha256"],
                   "noticeSha256": receipt.identity(self.root/"NOTICE")["sha256"], "crateSha256": "fixture",
                   "files": {"src/lib.rs": {"post": receipt.identity(self.source/"vendor/pdf-extract/src/lib.rs")["sha256"]}}}
         (self.root/"third_party/pdf-extract.json").write_text(json.dumps(config))
+        other = dict(config, package="lopdf", version="0.47.0")
+        (self.root/"third_party/lopdf.json").write_text(json.dumps(other))
+        package = self.source/"vendor/lopdf"
+        (package/"src").mkdir(parents=True)
+        (package/"src/lib.rs").write_bytes((self.source/"vendor/pdf-extract/src/lib.rs").read_bytes())
+        (package/"LICENSE-MIT-DECLARATION.txt").write_bytes((self.root/"NOTICE").read_bytes())
         (self.source/"prepared-source.json").write_text(json.dumps({
-            "upstream_manifest": receipt.identity(self.root/"third_party/pdf-extract.json")["sha256"],
-            "patch": config["patchSha256"], "crate": "fixture",
+            "packages": {name: {
+                "upstream_manifest": receipt.identity(self.root/("third_party/"+name+".json"))["sha256"],
+                "patch": config["patchSha256"], "crate": "fixture",
+            } for name in ("pdf-extract", "lopdf")},
             "lock": receipt.identity(self.source/"Cargo.lock")["sha256"]}))
         (self.root/".cargo/config.toml").write_text('[env]\n')
         self.before = receipt.inputs(self.root, self.source)
@@ -92,7 +100,7 @@ class PdfBuildReceipt(unittest.TestCase):
     def test_changed_source_lock_patch_projection_or_config_refuses(self):
         paths = [self.root/x for x in ("native/pdf/src/main.rs", "native/pdf/Cargo.lock",
                                        "third_party/change.patch", ".cargo/config.toml")]
-        paths.append(self.source/"vendor/pdf-extract/src/lib.rs")
+        paths += [self.source/("vendor/"+name+"/src/lib.rs") for name in ("pdf-extract", "lopdf")]
         for path in paths:
             with self.subTest(path=path):
                 original = path.read_bytes()
@@ -190,6 +198,17 @@ class PdfBuildReceipt(unittest.TestCase):
                 receipt.cargo_executable(command(rows), os.environ, manifest)
         with self.assertRaises(receipt.subprocess.CalledProcessError):
             receipt.cargo_executable(command([selected, done], 1), os.environ, manifest)
+
+
+    def test_lopdf_is_required_and_cannot_borrow_the_other_package_inventory(self):
+        path = self.source/"vendor/lopdf/src/lib.rs"
+        path.rename(path.with_name("different.rs"))
+        with self.assertRaisesRegex(RuntimeError, "inventory mismatch"):
+            self.finish()
+        self.assertFalse(self.output.exists())
+        (self.root/"third_party/lopdf.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.finish()
 
 
 if __name__ == "__main__":

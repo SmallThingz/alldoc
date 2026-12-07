@@ -24,3 +24,15 @@ The packaged executable is named `liballpdf.so` so Android installs it in the na
 MJ PDF was inspected as a behavior reference, not copied: https://gitlab.com/mudlej_android/mj_pdf_reader at `30cca2df37f65c19ff4bf31544fb8ec4e6bc9d2a`. Its PDFView applies whole-page RGB inversion. AllDoc's theme engine is separate.
 
 Regenerate the Android-only notices with `python native/collect_pdf_notices.py` after fetching locked Cargo dependencies. The collector follows both shipped ABI dependency graphs and verifies exact-version attribution. Three upstream MIT packages publish an SPDX declaration without a standalone license file; their bundled notices explicitly preserve that distinction, author attribution and standard MIT terms.
+
+The builder also materializes pinned `lopdf` 0.47.0 plus its glyph-lookup patch
+from `third_party/lopdf.json`. No library fork is retained. The sorted, packed
+name table preserves every upstream alias and code unit; the focused
+`native/test_lopdf_glyphs.py` contract uses the original crate as its oracle.
+This lookup test is not full PDF correctness, Android execution, or evidence of
+lower compiler memory. The release optimizer/profile and format support remain
+unchanged. Both patched packages are included in the observed build receipt.
+
+Use `python3 native/collect_pdf_notices.py --check` with both pinned crates cached
+to verify the bundled licenses against the locked Android dependency graph
+without changing files. Omit `--check` only when intentionally regenerating them.

@@ -1,5 +1,6 @@
 """Offline controls for the actual pinned package and build-time patch."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -19,8 +20,10 @@ class PdfSourcePreparation(unittest.TestCase):
     def setUpClass(cls):
         cls.archive = Path(os.environ.get("PDF_EXTRACT_CRATE",
             str(ROOT / "build/native/pdf/pdf-extract-0.12.1.crate"))).resolve()
-        if not cls.archive.is_file():
-            raise FileNotFoundError("the exact cached pdf-extract crate is required")
+        cls.lopdf_archive = Path(os.environ.get("LOPDF_CRATE",
+            str(ROOT / "build/native/pdf/lopdf-0.47.0.crate"))).resolve()
+        if not cls.archive.is_file() or not cls.lopdf_archive.is_file():
+            raise FileNotFoundError("both exact cached upstream crates are required")
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -39,13 +42,18 @@ class PdfSourcePreparation(unittest.TestCase):
         self.delta = self.root / self.data["patch"]
         self.delta.parent.mkdir(parents=True)
         shutil.copyfile(ROOT / self.data["patch"], self.delta)
+        other = json.loads((ROOT / "third_party/lopdf.json").read_text())
+        shutil.copyfile(ROOT / "third_party/lopdf.json", self.config.with_name("lopdf.json"))
+        other_delta = self.root / other["patch"]
+        other_delta.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / other["patch"], other_delta)
         self.network = patch("urllib.request.urlopen", side_effect=AssertionError("unexpected network"))
         self.network.start()
         self.addCleanup(self.network.stop)
 
     def prepare(self, **kwargs):
         return prepared_pdf(self.root, self.cache, archive=kwargs.pop("archive", self.archive),
-                            offline=True, **kwargs)
+                            lopdf_archive=kwargs.pop("lopdf_archive", self.lopdf_archive), offline=True, **kwargs)
 
     def no_source(self):
         self.assertEqual(list(self.cache.glob("source-*")), [])
@@ -66,6 +74,11 @@ class PdfSourcePreparation(unittest.TestCase):
                 actual = source.parent.parent / fixture
                 self.assertTrue(actual.is_file(), fixture)
                 self.assertEqual(actual.read_bytes(), (ROOT / fixture).read_bytes())
+            lopdf = json.loads((self.root/"third_party/lopdf.json").read_text())
+            for name, identity in lopdf["files"].items():
+                self.assertEqual(hashlib.sha256((source/"vendor/lopdf"/name).read_bytes()).hexdigest(), identity["post"])
+            self.assertFalse((source/"vendor/lopdf/LICENSE-MIT-DECLARATION.txt").exists())
+            self.assertEqual((source/"vendor/lopdf/LICENSE").read_bytes(), (ROOT/lopdf["notice"]).read_bytes())
             package = source / "vendor/pdf-extract"
             for name, identity in self.data["files"].items():
                 self.assertEqual(hashlib.sha256((package / name).read_bytes()).hexdigest(), identity["post"])
@@ -128,6 +141,54 @@ class PdfSourcePreparation(unittest.TestCase):
             with self.prepare() as source:
                 raise RuntimeError("compiler failure")
         self.assertFalse(source.exists())
+        self.no_source()
+
+
+    def test_each_pinned_registry_download_is_verified_and_cached_atomically(self):
+        for name, archive in (("pdf-extract", self.archive), ("lopdf", self.lopdf_archive)):
+            config = json.loads((self.root/"third_party"/(name+".json")).read_text())
+            cache = self.base/("download-"+name)
+            cache.mkdir()
+            payload = archive.read_bytes()
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(payload)) as fetch:
+                self.assertEqual(prepare_pdf_source.package_archive(config, cache, None, False), payload)
+                fetch.assert_called_once_with(config["source"], timeout=45)
+            self.assertEqual([x.name for x in cache.iterdir()], [name+"-"+config["version"]+".crate"])
+            # The outer deny-network mock confirms reuse does not request a second download.
+            self.assertEqual(prepare_pdf_source.package_archive(config, cache, None, False), payload)
+            for failure in ("wrong-url", "oversized"):
+                bad_cache = self.base/(name+"-"+failure)
+                bad_cache.mkdir()
+                bad = dict(config)
+                if failure == "wrong-url":
+                    bad["source"] = "https://example.invalid/unpinned.crate"
+                    with self.assertRaisesRegex(ValueError, "unexpected upstream source"):
+                        prepare_pdf_source.package_archive(bad, bad_cache, None, False)
+                else:
+                    with patch("urllib.request.urlopen", return_value=io.BytesIO(b"x"*(prepare_pdf_source.MAX_ARCHIVE+1))):
+                        with self.assertRaisesRegex(ValueError, "oversized"):
+                            prepare_pdf_source.package_archive(bad, bad_cache, None, False)
+                self.assertEqual(list(bad_cache.iterdir()), [])
+
+    def test_lopdf_archive_patch_and_lookup_postimage_are_independent(self):
+        bad = self.base/"bad-lopdf.crate"
+        bad.write_bytes(self.lopdf_archive.read_bytes() + b"tampered")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            with self.prepare(lopdf_archive=bad): self.fail("wrong lopdf issued")
+        self.no_source()
+        path = self.config.with_name("lopdf.json")
+        original = path.read_bytes()
+        data = json.loads(original)
+        data["files"]["src/encodings/glyphnames.rs"]["post"] = "0" * 64
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            with self.prepare(): self.fail("wrong glyph table issued")
+        self.no_source()
+        path.write_bytes(original)
+        delta = self.root/data["patch"]
+        delta.write_bytes(delta.read_bytes() + b"tampered")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            with self.prepare(): self.fail("wrong lopdf patch issued")
         self.no_source()
 
 

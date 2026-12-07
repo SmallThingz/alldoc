@@ -21,12 +21,12 @@ if (appLibrary.name != 'liballdoc_app.so' || !appLibrary.isFile()) {
 final class NativeUiBridgeInput {
     // crates/native-ui/android/build-jar.sh: deterministic classes and copied rules,
     // with toolchain-dependent JAR metadata.
-    private static final String REVISION = '54ec6a66b5e3521d507950ad45683e6e6bb7a7eb'
+    private static final String REVISION = '8266164d0f59567ec5d2e4b5b5585487b1b18c3d'
 
     static void verify(File jar, File rules) {
         def sha256 = { java.security.MessageDigest.getInstance('SHA-256') }
-        if (!rules.isFile() || rules.length() != 3143 ||
-                sha256().digest(rules.bytes).encodeHex().toString() != '460844b027edaf58ea3d87e41c6c4e93aff4782d9a85f905815ac12f067115eb') {
+        if (!rules.isFile() || rules.length() != 3387 ||
+                sha256().digest(rules.bytes).encodeHex().toString() != '56db059b74d508d187e9cba65adad8c59608f8dfe2a1ddd06c23e497323301d9') {
             throw new GradleException("Expected native-ui ${REVISION} consumer rules at ${rules}")
         }
         if (!jar.isFile()) {
@@ -37,7 +37,7 @@ final class NativeUiBridgeInput {
                 def entries = Collections.list(archive.entries())
                 def files = entries.findAll { !it.directory }
                 def manifest = files.find { it.name == 'META-INF/MANIFEST.MF' }
-                if (files.size() != 17 || entries*.name.toSet().size() != entries.size() || manifest == null) {
+                if (files.size() != 18 || entries*.name.toSet().size() != entries.size() || manifest == null) {
                     throw new IOException('unexpected bridge entries')
                 }
                 if (entries.any { it.directory && (it.size != 0 ||
@@ -68,7 +68,7 @@ final class NativeUiBridgeInput {
                     }
                     payload.update(entryHash.digest())
                 }
-                if (payload.digest().encodeHex().toString() != '9c12c760ee7dadf2e3d0c85ae908b1723c24ce6b8882a255fcc3527da49f00ae') {
+                if (payload.digest().encodeHex().toString() != '3b253fae3484444d4cb8bc5583b5ce6a474b117d40aeb247e4a07a7c20c89f8d') {
                     throw new IOException('bridge class bytes do not match')
                 }
             }
@@ -96,30 +96,13 @@ final class StockAdapterInputs {
         }
     }
 
-    private static void verifyJar(File jar, String adapter, long size, String sha256) {
-        if (!jar.name.endsWith('.jar') || !jar.isFile() || jar.length() != size ||
-                java.security.MessageDigest.getInstance('SHA-256').digest(jar.bytes).encodeHex().toString() != sha256) {
-            throw new GradleException("Expected verified components ${adapter} artifact at ${jar}")
-        }
-    }
-}
-StockAdapterInputs.verify(safJar, pdfJar)
-
-abstract class StageAppLibrary extends DefaultTask {
-    @Optional
-    @InputFile
-    abstract RegularFileProperty getSafJar()
-
-    @Optional
-    @InputFile
-    abstract RegularFileProperty getPdfJar()
-
     // A build-pairing check, not a signature or origin attestation. Scan in
     // bounded chunks with overlap; the marker can straddle a read boundary.
     private static Set<String> adapterMarkers(File so) {
         def markers = [
             saf: '\u0000alldoc.require.saf-document.v1\u0000',
-            pdf: '\u0000alldoc.capability.pdf-reader.v1\u0000'
+            pdf: '\u0000alldoc.capability.pdf-reader.v1\u0000',
+            resumedDocument: '\u0000alldoc.require.document-activity.resumed.v1\u0000'
         ]
         int overlap = markers.values().collect { it.length() }.max() - 1
         Set<String> found = new HashSet<>()
@@ -138,6 +121,40 @@ abstract class StageAppLibrary extends DefaultTask {
         }
         return found
     }
+
+
+    static void verifyLibrary(File library, File saf, File pdf) {
+        def markers = adapterMarkers(library)
+        if (markers.contains('resumedDocument')) {
+            throw new GradleException("The supplied .so requires the resumed DocumentActivity. This stock NativeActivity package lacks its matching document JAR, keep rules and launcher manifest.")
+        }
+        if (markers.contains('saf') != (saf != null)) {
+            throw new GradleException("Pair the picker-enabled .so with -PalldocSafJar; omit it for the default .so")
+        }
+        if (pdf != null && (saf == null || !markers.contains('pdf'))) {
+            throw new GradleException("Supply -PalldocPdfJar only with the PDF-capable .so and -PalldocSafJar")
+        }
+        verify(saf, pdf)
+    }
+
+    private static void verifyJar(File jar, String adapter, long size, String sha256) {
+        if (!jar.name.endsWith('.jar') || !jar.isFile() || jar.length() != size ||
+                java.security.MessageDigest.getInstance('SHA-256').digest(jar.bytes).encodeHex().toString() != sha256) {
+            throw new GradleException("Expected verified components ${adapter} artifact at ${jar}")
+        }
+    }
+}
+StockAdapterInputs.verify(safJar, pdfJar)
+
+abstract class StageAppLibrary extends DefaultTask {
+    @Optional
+    @InputFile
+    abstract RegularFileProperty getSafJar()
+
+    @Optional
+    @InputFile
+    abstract RegularFileProperty getPdfJar()
+
 
     @InputFile
     abstract RegularFileProperty getLibrary()
@@ -159,16 +176,9 @@ abstract class StageAppLibrary extends DefaultTask {
         // Recheck on the always-run staging task, including configuration-cache hits.
         NativeUiBridgeInput.verify(bridgeJar.get().asFile, bridgeRules.get().asFile)
         def source = library.get().asFile
-        def markers = adapterMarkers(source)
         def saf = getSafJar().orNull?.asFile
         def pdf = getPdfJar().orNull?.asFile
-        if (markers.contains('saf') != (saf != null)) {
-            throw new GradleException("Pair the picker-enabled .so with -PalldocSafJar; omit it for the default .so")
-        }
-        if (pdf != null && (saf == null || !markers.contains('pdf'))) {
-            throw new GradleException("Supply -PalldocPdfJar only with the PDF-capable .so and -PalldocSafJar")
-        }
-        StockAdapterInputs.verify(saf, pdf)
+        StockAdapterInputs.verifyLibrary(source, saf, pdf)
         def destination = outputDirectory.get().asFile
         fileSystem.sync {
             from(source) { into 'arm64-v8a' }

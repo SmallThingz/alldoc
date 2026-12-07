@@ -30,15 +30,15 @@ cargo test --manifest-path native/alldoc-app/Cargo.toml --features terminal --te
 ```
 
 Failed-open recovery has its own production integration target, `terminal_recovery`.
-The Linux prose view retains the selected document/block and page anchor; it
+The terminal prose view retains the selected document/block and page anchor; it
 does not expose Android-style selectable text or provider authority.
 
 ## Optional Linux Qt desktop binding (experimental)
 
 `desktop-qt` enables the existing native-ui Qt Widgets application host, not a
 second renderer. It is independent of `terminal`; terminal-only builds do not
-link Qt. The selected core and components revisions are unchanged. Qt 6.4+
-public development headers/libraries are required for the normal Cargo build:
+link Qt. Cargo.lock binds the common core and components revisions. Public Qt
+development headers/libraries are required for the normal Cargo build:
 
 ```sh
 cargo run --manifest-path native/alldoc-app/Cargo.toml --features desktop-qt \
@@ -67,18 +67,33 @@ yet been opened. Hidden rows and older failure buttons cannot dismiss a current
 error. The failure return button names the prior document. More than four inputs
 are rejected before any open. Closing drops all
 entries, errors and return tickets. No provider URI,
-persisted permission, database registration, clipboard or picker is created.
+persisted permission, database registration or picker is created by local opening.
+Opening/closing a document does not copy text; explicit Copy in the Qt Reader
+writes the selected text to the clipboard.
 
-The shared Qt application host currently accepts the button-only Home, not its
-editable search declaration. Search/settings keep the existing unavailable-host
-feedback. This feature is not a desktop fidelity release: long paragraphs are
-currently clipped by the core's unwrapped text label. Keyboard navigation and
-cursor retention at two widths do not establish complete text visibility or
-accessibility stability. A real Qt qualification process also exited with
-SIGSEGV in the later accessibility-inspection phase; its cause is not established.
-The focused source-state regression is `desktop_navigation`. Matched-source
-Rust/C++ compilation and a linked Qt run are separate from a resolved Cargo
-lock/package or Android qualification.
+The Home Find field uses the host's committed-text callback; filtering and
+canonicalization retain the current Home visit. Reader paragraphs use the
+shared native text layout and expose native read-only selection of complete
+measured lines. If the next line cannot fit or measurement is unavailable,
+paging stops rather than presenting a partial line. Back and resize preserve the app's document identity;
+retired controls and accessibility objects do not authorize a successor view.
+Settings still reports unavailable-host feedback.
+
+`desktop_navigation` covers app state. Native keyboard, selection, resize and
+AT-SPI checks are separate from that test. The qualified Linux runtime is Qt
+6.9.3; the observed Qt 6.8.2 AT-SPI GetAll crash is not a supported runtime
+configuration. This remains a text-preview binding, not Android/Word layout
+parity, external IME or complete screen-reader acceptance. Terminal-only builds
+remain independent of Qt. Package redistribution requires the matching runtime
+notices, source obligations and application dependency licensing to be resolved.
+
+The Android migration module consumes `liballdoc_app.so` and the matching core
+bridge JAR/rules. Its package verifier binds the bridge's class payload, not ZIP
+timestamps; optional SAF/PDF artifacts must match the enabled Rust profile.
+The historical `scripts/prepare-native-app` source-view adapter targets core
+54ec6a66 and must not be used with these direct Cargo Git dependencies. Build
+this manifest with its unchanged lock; a Cargo metadata check alone is not a
+linked library or APK.
 
 ## Android Reader geometry observation
 

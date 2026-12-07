@@ -229,7 +229,7 @@ dependencies = [
 [[package]]
 name = "jni-macros"
 version = "0.22.4"
-source = "git+https://github.com/SmallThingz/native-ui.git?rev=95e9c66c3820708109bb73a77ae040cea3d2bcdb#95e9c66c3820708109bb73a77ae040cea3d2bcdb"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=8266164d0f59567ec5d2e4b5b5585487b1b18c3d#8266164d0f59567ec5d2e4b5b5585487b1b18c3d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -314,13 +314,14 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "native-ui"
 version = "0.5.1"
-source = "git+https://github.com/SmallThingz/native-ui.git?rev=95e9c66c3820708109bb73a77ae040cea3d2bcdb#95e9c66c3820708109bb73a77ae040cea3d2bcdb"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=8266164d0f59567ec5d2e4b5b5585487b1b18c3d#8266164d0f59567ec5d2e4b5b5585487b1b18c3d"
 dependencies = [
  "block2",
  "jni",
  "jni-macros",
  "js-sys",
  "libc",
+ "native-ui-panel-layout",
  "native-ui-qt-sys",
  "ndk-sys",
  "objc2",
@@ -339,9 +340,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-ui-panel-layout"
+version = "0.5.1"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=8266164d0f59567ec5d2e4b5b5585487b1b18c3d#8266164d0f59567ec5d2e4b5b5585487b1b18c3d"
+
+[[package]]
 name = "native-ui-qt-sys"
 version = "0.5.1"
-source = "git+https://github.com/SmallThingz/native-ui.git?rev=95e9c66c3820708109bb73a77ae040cea3d2bcdb#95e9c66c3820708109bb73a77ae040cea3d2bcdb"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=8266164d0f59567ec5d2e4b5b5585487b1b18c3d#8266164d0f59567ec5d2e4b5b5585487b1b18c3d"
 dependencies = [
  "cc",
  "pkg-config",
@@ -613,7 +619,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "skia-rs-core"
 version = "0.5.1"
-source = "git+https://github.com/SmallThingz/native-ui.git?rev=95e9c66c3820708109bb73a77ae040cea3d2bcdb#95e9c66c3820708109bb73a77ae040cea3d2bcdb"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=8266164d0f59567ec5d2e4b5b5585487b1b18c3d#8266164d0f59567ec5d2e4b5b5585487b1b18c3d"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -623,7 +629,7 @@ dependencies = [
 [[package]]
 name = "skia-rs-ui"
 version = "0.5.1"
-source = "git+https://github.com/SmallThingz/native-ui.git?rev=95e9c66c3820708109bb73a77ae040cea3d2bcdb#95e9c66c3820708109bb73a77ae040cea3d2bcdb"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=8266164d0f59567ec5d2e4b5b5585487b1b18c3d#8266164d0f59567ec5d2e4b5b5585487b1b18c3d"
 dependencies = [
  "skia-rs-core",
 ]
@@ -637,7 +643,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "smallthingz-native-ui"
 version = "0.1.0"
-source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=ddec6181db38f50b24a74d6593974ed36cae3a8f#ddec6181db38f50b24a74d6593974ed36cae3a8f"
+source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=d213e365b034f0e3f603f30072b1b7804015e609#d213e365b034f0e3f603f30072b1b7804015e609"
 dependencies = [
  "jni",
  "libc",
@@ -648,7 +654,7 @@ dependencies = [
 [[package]]
 name = "smallthingz-saf-document"
 version = "0.1.0"
-source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=ddec6181db38f50b24a74d6593974ed36cae3a8f#ddec6181db38f50b24a74d6593974ed36cae3a8f"
+source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=d213e365b034f0e3f603f30072b1b7804015e609#d213e365b034f0e3f603f30072b1b7804015e609"
 dependencies = [
  "jni",
  "libc",

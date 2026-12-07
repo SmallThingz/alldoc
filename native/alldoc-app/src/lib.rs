@@ -364,15 +364,38 @@ impl Shell {
         if matches!(self.route, Route::Home(_)) { return self.ready_home_drafts(); }
         #[cfg(feature = "managed-document-editor")]
         if let Route::ManagedEditor(scene) = &mut self.route {
-            return match scene.ready() {
+            let progress = scene.ready(self.metrics, self.configuration);
+            return self.apply_editor_progress(progress);
+        }
+        self.ready_external()
+    }
+
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn apply_editor_progress(&mut self, progress: managed_editor::Progress) -> AppChanges {
+        match progress {
                 managed_editor::Progress::None => AppChanges::NONE,
                 managed_editor::Progress::Changed => AppChanges::ALL,
                 managed_editor::Progress::Back => {
                     // Exact settled receipt, not a synthetic Back/activation or wake count.
                     self.show_home(); self.sync_home_drafts(); AppChanges::ALL
                 }
-            };
+                managed_editor::Progress::Incoming(transition) => transition.install(self),
         }
+    }
+
+    // The selected launcher is not switched until its original registration
+    // initializer can lend &Services and Home's cold/warm selector is paired.
+    // This is the actual mounted-editor receive caller, not Home-only admission.
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn receive_editor_document(&mut self,
+        event: native_ui::android::ResumedDocumentEvent<external_picker::resumed::Resources>) -> AppChanges {
+        let Route::ManagedEditor(scene) = &mut self.route else { return AppChanges::NONE; };
+        let progress = scene.receive_document(event, self.metrics, self.configuration);
+        self.apply_editor_progress(progress)
+    }
+
+    #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+    fn ready_external(&mut self) -> AppChanges {
         use external_picker::Progress;
         let (progress, success) = {
             let Route::External(flow) = &mut self.route else { return AppChanges::NONE };

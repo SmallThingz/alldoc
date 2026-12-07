@@ -67,7 +67,24 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
     Path("app/src/main/java/app/smallthingz/alldoc/theme/BitmapTheme.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/state/AppAppearance.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/state/DocumentState.kt"),)
-MANAGED_EDITOR_FILES = (*MANAGED_EDITOR_SOURCES, APP / "android/managed-editor-consumer-rules.pro")
+# Preserve the original editor strings, themed IME/Undo styles, artwork and AX IDs.
+# native_editable_cursor remains an input of the exact shared Kotlin UI pin;
+# these app resources neither duplicate it nor constitute a linked Android module.
+MANAGED_EDITOR_RESOURCES = tuple(Path("app/src/main/res") / name for name in (
+    "values/markdown_editor_history.xml",
+    "values-night/markdown_editor_history.xml",
+    "values/native_selection_attrs.xml",
+    "values/markdown_edit_result.xml",
+    "values/strings.xml",
+    "drawable/ic_reader_back.xml",
+    "drawable/ic_reader_chevron_right.xml",
+    "drawable/ic_reader_close.xml",
+    "drawable/ic_reader_undo.xml",
+    "drawable/ic_reader_redo.xml",
+))
+MANAGED_EDITOR_FILES = (*MANAGED_EDITOR_SOURCES, *MANAGED_EDITOR_RESOURCES,
+                       APP / "android/managed-editor-consumer-rules.pro",
+                       Path("third_party/native-ui/source.json"))
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 ENV.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
            GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")

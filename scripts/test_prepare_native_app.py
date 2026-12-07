@@ -200,6 +200,37 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(managed[p.MANAGED_EDITOR_FILES[0]],
                          ("100644", p.blob((self.repo/p.MANAGED_EDITOR_FILES[0]).read_bytes())))
 
+    def test_managed_editor_resources_retain_stock_identity_and_shared_pin(self):
+        rev = self.add_managed_editor()
+        expected = {Path("app/src/main/res") / name for name in (
+            "values/markdown_editor_history.xml",
+            "values-night/markdown_editor_history.xml",
+            "values/native_selection_attrs.xml",
+            "values/markdown_edit_result.xml",
+            "values/strings.xml",
+            "drawable/ic_reader_back.xml",
+            "drawable/ic_reader_chevron_right.xml",
+            "drawable/ic_reader_close.xml",
+            "drawable/ic_reader_undo.xml",
+            "drawable/ic_reader_redo.xml",
+)}
+        self.assertEqual(set(p.MANAGED_EDITOR_RESOURCES), expected)
+        managed = p.app_inputs(self.repo, rev, managed_editor=True)
+        ordinary = p.app_inputs(self.repo, rev)
+        shared_pin = Path("third_party/native-ui/source.json")
+        self.assertTrue(expected <= managed.keys())
+        self.assertTrue(expected.isdisjoint(ordinary))
+        self.assertIn(shared_pin, managed)
+        self.assertNotIn(shared_pin, ordinary)
+        # Export committed originals, never dirty resource edits or a recreated cursor.
+        for path in expected | {shared_pin}:
+            (self.repo/path).write_text("uncommitted replacement")
+        self.output.mkdir()
+        p.export(self.repo, managed, self.output)
+        for path in expected | {shared_pin}:
+            self.assertEqual((self.output/path).read_bytes(), p.git(self.repo, "show", f"{rev}:{path}"))
+        self.assertFalse((self.output/"app/src/main/res/drawable/native_editable_cursor.xml").exists())
+
     def test_missing_managed_editor_peer_refuses_without_creating_output(self):
         self.add_managed_editor()
         for missing in p.MANAGED_EDITOR_FILES:

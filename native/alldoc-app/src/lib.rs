@@ -12,6 +12,8 @@ mod qt_runtime;
 mod external_picker;
 #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
 mod managed_editor;
+#[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+mod incoming_documents;
 pub mod formats;
 pub mod interop;
 pub mod library;
@@ -58,6 +60,8 @@ enum HomeDraftWatch {
 
 struct Shell {
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    home_input: Option<incoming_documents::HomeInput>,
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     editor: Option<(managed_editor::Editor, native_ui::android::ServiceWake)>,
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     home_drafts: Option<HomeDraftWatch>,
@@ -72,6 +76,8 @@ struct Shell {
 impl Default for Shell {
     fn default() -> Self {
         Self {
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            home_input: None,
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
             editor: None,
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
@@ -119,8 +125,9 @@ fn pdf_system_dark(config: Option<WindowConfiguration>) -> Option<bool> {
 
 impl Shell {
     /// Call only from the original active-registration initializer before Opened.
-    /// The selected shared runner currently lends the wake but not &Services;
-    /// this callsite remains unconnected until that owner supplies the UI-local lend.
+    /// The returned service-init contract supplies the UI-local &Services lend.
+    /// Pair its exact shared patch bytes before connecting this callsite; the
+    /// currently selected source still has the older wake-only initializer.
     /// A genuine action, Send projection or process-global lookup is not a substitute.
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     fn install_managed_editor(&mut self, service: &managed_editor::Services,
@@ -204,6 +211,10 @@ impl Shell {
     }
 
     fn show_home(&mut self) {
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        if !matches!(self.route, Route::Home(_)) {
+            self.home_input = Some(incoming_documents::HomeInput::default());
+        }
         let size = self.metrics;
         self.route = Route::Home(self.home.window_scene(size.width, size.height, density(self.configuration),
             font_scale(self.configuration), native_ui::layout::LayoutDirection::LeftToRight, &[]));
@@ -228,6 +239,7 @@ impl Shell {
         let changes = self.reduce_route(event, open_picker);
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         {
+            self.sync_home_input();
             if matches!(event, AppEvent::Closed) { self.home_drafts = None; self.editor = None; }
             if self.sync_home_drafts() { self.show_home(); return AppChanges::ALL; }
         }
@@ -383,9 +395,9 @@ impl Shell {
         }
     }
 
-    // The selected launcher is not switched until its original registration
-    // initializer can lend &Services and Home's cold/warm selector is paired.
-    // This is the actual mounted-editor receive caller, not Home-only admission.
+    // The selected launcher is not switched until the exact returned service-init
+    // patch bytes are reconciled. incoming_documents composes this actual mounted
+    // editor receiver with Home; neither path invents a service activation.
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     fn receive_editor_document(&mut self,
         event: native_ui::android::ResumedDocumentEvent<external_picker::resumed::Resources>) -> AppChanges {
@@ -396,6 +408,8 @@ impl Shell {
 
     #[cfg(all(target_os = "android", feature = "external-document-picker"))]
     fn ready_external(&mut self) -> AppChanges {
+        #[cfg(feature = "managed-document-editor")]
+        if !self.keep_home_input_current() { return AppChanges::ALL; }
         use external_picker::Progress;
         let (progress, success) = {
             let Route::External(flow) = &mut self.route else { return AppChanges::NONE };
@@ -410,6 +424,8 @@ impl Shell {
             let progress = flow.ready();
             (progress, flow.take_recent_success())
         };
+        #[cfg(feature = "managed-document-editor")]
+        if !self.finish_home_input(&progress, success.as_ref()) { return AppChanges::ALL; }
         if let Some(success) = success {
             self.remember_external(success);
         }

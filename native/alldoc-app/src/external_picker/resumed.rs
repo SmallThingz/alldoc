@@ -47,6 +47,19 @@ impl Drop for Scope {
 }
 
 impl Flow {
+    /// Current Home admission failure, not a live capability or retryable offer.
+    /// Stale is deliberately not represented as a new error over another route.
+    pub(crate) fn failed_admission(error: FlowAdmissionError) -> Option<Self> {
+        let message = match error {
+            FlowAdmissionError::Stale => return None,
+            FlowAdmissionError::Unavailable => UNAVAILABLE,
+            FlowAdmissionError::Refused => BUSY,
+        };
+        Some(Self(Err(OpenFailure::new(message))))
+    }
+    pub(crate) fn unsupported_admission() -> Self {
+        Self(Err(OpenFailure::new("This incoming document is not supported.")))
+    }
     /// Caller must own the actual matching ManagedDecision/editor request, not
     /// derive accepted from attachment, drawing or a result wake. consume is
     /// that exact request's compare-and-consume; denial still consumes only its
@@ -85,6 +98,26 @@ impl Flow {
         if !scope.fence.install(&visit) { return Err(visit); }
         scope.visit = Some(visit);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod admission_failure_tests {
+    use super::*;
+    #[test]
+    fn current_admission_failures_keep_the_existing_failure_representation() {
+        for (error, message) in [(FlowAdmissionError::Unavailable, UNAVAILABLE),
+            (FlowAdmissionError::Refused, BUSY)] {
+            let mut flow = Flow::failed_admission(error).unwrap();
+            assert_eq!(flow.failure().unwrap().message(), message);
+            assert!(matches!(flow.ready(), Progress::None)); // never an implicit retry/open
+            assert!(flow.take_recent_success().is_none());
+        }
+        let mut unsupported = Flow::unsupported_admission();
+        assert!(unsupported.failure().is_some());
+        assert!(matches!(unsupported.ready(), Progress::None));
+        assert!(unsupported.incoming_visit().is_none());
+        assert!(Flow::failed_admission(FlowAdmissionError::Stale).is_none());
     }
 }
 

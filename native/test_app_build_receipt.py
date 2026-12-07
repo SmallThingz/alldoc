@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import contextlib
-import struct
+from test_verify_elf import shared_elf, shared_refusals
 
 import app_build_receipt as app
 
@@ -175,11 +175,7 @@ class AppPublicationControls(unittest.TestCase):
         manifest.write_text('[features]\nexternal-document-picker=[]\n')
         (self.prepared / 'prepared-sources.json').write_text('{}')
         self.artifact = self.root / 'fixture.so'
-        data = bytearray(120); data[:6] = b'\x7fELF\x02\x01'
-        struct.pack_into('<HH', data, 16, 3, 183)
-        struct.pack_into('<Q', data, 32, 64)
-        struct.pack_into('<HH', data, 54, 56, 1)
-        struct.pack_into('<IIQQQQQQ', data, 64, 1, 5, 0, 0, 0, 120, 120, 16384)
+        data = shared_elf()
         self.artifact.write_bytes(data)  # Structural test fixture, never executable evidence.
         self.tools = {name: {'path': '/not-executed/' + name} for name in ('cargo', 'rustc', 'linker')}
 
@@ -254,6 +250,15 @@ class AppPublicationControls(unittest.TestCase):
         with self.controlled(), self.assertRaises(RuntimeError):
             self.build()
         self.assertFalse(self.output.exists())
+
+    def test_stager_rejected_shared_shapes_cannot_get_a_build_receipt(self):
+        for name, data in shared_refusals().items():
+            with self.subTest(name=name):
+                self.artifact.write_bytes(data)
+                with self.controlled(), self.assertRaises(RuntimeError):
+                    self.build()
+                self.assertFalse(self.output.exists())
+                self.assertEqual(self.artifact.read_bytes(), data)
 
     def test_receipt_write_failure_removes_this_calls_copy_not_the_input(self):
         original = Path.write_text

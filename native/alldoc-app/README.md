@@ -106,6 +106,11 @@ caller and this module's `upstream.json`, not a filename or the receipt alone.
 Self-reported metadata cannot establish who ran the builder. This gate neither
 relaxes the owned-PDF/resumed-Activity refusals nor supplies package, pixel,
 accessibility or device acceptance.
+The Python helper rejects the same invalid shared-library structures before
+publishing a receipt; it reads bounded ELF metadata, not a whole-library copy.
+`tests/android_app_pipeline.py` exercises helper-to-stager serialization with a
+simulated linker, real Gradle task and shared malformed inputs. It is a host
+contract test, not an app build. Run it with `JAVA_HOME` and `GRADLE_HOME` set.
 ### Patched upstream build
 
 Keep library modifications in `third_party/patches`, not in a maintained vendor

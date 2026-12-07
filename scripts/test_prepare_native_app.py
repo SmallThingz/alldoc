@@ -140,6 +140,7 @@ class PreparationTests(unittest.TestCase):
         for name in ("Document.kt", "DocumentReadPolicy.kt", "MarkdownDocument.kt", "MarkdownTableLayout.kt", "TexSource.kt"):
             self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/core") / name, managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownSourceCodec.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownDraftStore.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/core/DocumentParser.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/core/NativeDocuments.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/NativeDiagramRenderSession.kt"), managed)

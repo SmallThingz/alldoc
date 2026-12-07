@@ -49,6 +49,7 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
     Path("app/src/main/java/app/smallthingz/alldoc/core") / name for name in (
         "Document.kt", "DocumentReadPolicy.kt", "MarkdownDocument.kt", "MarkdownTableLayout.kt", "TexSource.kt")) + (
     Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownSourceCodec.kt"),
+    Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownDraftStore.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/engine/NativeDiagramRenderSession.kt"),)
 MANAGED_EDITOR_FILES = (*MANAGED_EDITOR_SOURCES, APP / "android/managed-editor-consumer-rules.pro")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}

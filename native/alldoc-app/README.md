@@ -128,6 +128,27 @@ already-applied fallback. Retain upstream licenses/notices with distributed code
 The managed-document patch adds optional APIs only. It does not switch the
 launcher or enable an unfinished editor. Build Android Java bridges/rules from
 this same prepared core; ordinary and managed packaging requirements still apply.
+After independently admitting an Android build, run the maintained helper from
+that prepared root (Cargo/rustc must already be selected and the target available):
+
+```sh
+python3 /absolute/matched-app-source/native/build_app.py \
+  --source /absolute/app-git --revision EXACT_PREPARED_COMMIT \
+  --output /absolute/new-app-link \
+  --linker /absolute/ndk/bin/aarch64-linux-android28-clang \
+  --feature external-pdf-page
+```
+
+The helper authenticates the entire prepared app/core/SDK input trees, lock and
+feature closure before and after the original offline, locked Cargo command. A
+fresh target directory and that invocation's single non-test cdylib artifact are
+required. It emits `liballdoc_app.so` and `app-link.json` only after validation;
+failed runs do not replace an earlier output. Keep the source caches immutable.
+The selected tool bytes/versions are recorded, not a complete compiler/sysroot
+provenance certificate. The helper does not activate any Gradle profile or relax
+the owned-PDF/resumed-Activity package rejections. It does not execute the output.
+A receipt is an observed build binding, not a signature or Android acceptance.
+
 Source preparation/lock resolution is not a linked binary, APK, visual, IME or
 accessibility qualification. Direct unprepared Cargo builds are not supported: the app uses APIs supplied
 by the pinned SDK patch. Build this prepared source view, including for tests.

@@ -1,0 +1,245 @@
+"""Build-input and Cargo stream controls; never invokes Cargo, NDK or Android."""
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import contextlib
+import struct
+
+import app_build_receipt as app
+
+
+class AppLinkControls(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.target = self.root / 'target'
+        self.library = self.target / app.TARGET / 'release/liballdoc_app.so'
+        self.library.parent.mkdir(parents=True)
+        self.library.write_bytes(b'fixture only; not an ELF or accepted build receipt')
+        self.manifest = self.root / 'Cargo.toml'
+        self.manifest.write_text('[features]\nexternal-document-picker=[]\n'
+                                 'external-pdf-reader=["external-document-picker","dep:jni"]\n'
+                                 'external-pdf-page=["external-pdf-reader","sdk/appearance"]\n')
+        self.row = {'reason': 'compiler-artifact', 'manifest_path': str(self.manifest),
+                    'target': {'name': 'alldoc_app', 'crate_types': ['cdylib', 'rlib']},
+                    'profile': {'test': False}, 'features': ['external-document-picker'],
+                    'filenames': [str(self.library)], 'fresh': False}
+        self.finish = {'reason': 'build-finished', 'success': True}
+
+    def receive(self, rows, rc=0):
+        # Real subprocess/stream, synthetic Cargo observations. Output is never executed.
+        script = self.root / 'stream.py'
+        script.write_text('import sys\n' + ''.join(
+            'print(' + repr(json.dumps(row) if not isinstance(row, str) else row) + ')\n' for row in rows)
+            + f'sys.exit({rc})\n')
+        return app.cargo_library([sys.executable, str(script)], dict(os.environ), self.manifest,
+                                 ['external-document-picker'], self.target)
+
+    def test_exact_single_fresh_artifact_from_this_manifest_and_target(self):
+        self.assertEqual(self.receive([self.row, self.finish]), self.library)
+        self.assertFalse((self.root / 'app-link.json').exists())
+
+    def test_cargo_deps_location_is_also_inside_the_private_target(self):
+        path = self.library.parent / 'deps/liballdoc_app.so'
+        path.parent.mkdir(); path.write_bytes(self.library.read_bytes())
+        self.row['filenames'] = [str(path)]
+        self.assertEqual(self.receive([self.row, self.finish]), path)
+
+    def test_wrong_manifest_features_target_test_or_cached_artifact_refuses(self):
+        changes = [
+            {'manifest_path': str(self.root / 'other.toml')}, {'features': []},
+            {'features': ['external-document-picker', 'external-pdf-owned-input']},
+            {'profile': {'test': True}}, {'profile': {}}, {'fresh': True},
+            {'fresh': None}, {'target': {'name': 'alldoc_app', 'crate_types': ['bin']}},
+            {'filenames': [str(self.root / 'liballdoc_app.so')]},
+            {'filenames': [str(self.library), str(self.library)]},
+        ]
+        for change in changes:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.receive([dict(self.row, **change), self.finish])
+
+    def test_non_app_artifact_does_not_qualify_a_same_name_file(self):
+        row = dict(self.row, target={'name': 'not_alldoc', 'crate_types': ['cdylib']})
+        with self.assertRaises(ValueError):
+            self.receive([row, self.finish])
+
+    def test_missing_duplicate_or_failed_completion_refuses(self):
+        for rows in [[self.row], [self.finish], [self.row, self.row, self.finish],
+                     [self.row, dict(self.finish, success=False)],
+                     [self.row, self.finish, self.finish]]:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.receive(rows)
+
+    def test_bad_json_and_wrong_nested_types_are_drained_and_refused(self):
+        for bad in ['not json', '[]', dict(self.row, target=[]), dict(self.row, filenames=[None])]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.receive([bad, self.row, self.finish])
+
+    def test_failed_process_cannot_supply_a_success_message(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.receive([self.row, self.finish], rc=7)
+
+    def test_missing_artifact_refuses_even_after_success(self):
+        self.library.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.receive([self.row, self.finish])
+
+    def test_only_requested_app_feature_closure(self):
+        self.assertEqual(app.features(self.manifest, ['external-pdf-page']),
+                         ['external-document-picker', 'external-pdf-page', 'external-pdf-reader'])
+        self.assertEqual(app.features(self.manifest, []), [])
+        for requested in [['terminal'], ['external-pdf-page', 'external-pdf-page'], ['external-pdf-zoom']]:
+            with self.subTest(requested=requested), self.assertRaises(ValueError):
+                app.features(self.manifest, requested)
+
+    def test_tree_tracks_content_modes_hidden_and_extra_files(self):
+        root = self.root / 'source'; root.mkdir()
+        file = root / 'file.rs'; file.write_bytes(b'actual checked bytes')
+        a = app.tree(root)
+        file.write_bytes(b'different source')
+        self.assertNotEqual(app.tree(root), a)
+        file.write_bytes(b'actual checked bytes'); file.chmod(0o755)
+        self.assertNotEqual(app.tree(root)[0], a[0])
+        file.chmod(0o644)
+        (root / '.hidden').write_text('untracked compile input')
+        self.assertNotEqual(app.tree(root), a)
+        (root / '.hidden').unlink()
+        self.assertEqual(app.tree(root), a)
+
+    def test_tree_reads_symlink_bytes_but_refuses_cycle_or_nonfile(self):
+        root = self.root / 'source'; root.mkdir()
+        (root / 'sub').mkdir(); (root / 'sub/leaf').write_text('same')
+        (root / 'link').symlink_to(root / 'sub', target_is_directory=True)
+        files, _ = app.tree(root)
+        self.assertEqual(files[Path('link/leaf')], files[Path('sub/leaf')])
+        (root / 'sub/cycle').symlink_to(root)
+        with self.assertRaisesRegex(ValueError, 'cyclic'):
+            app.tree(root)
+        (root / 'sub/cycle').unlink()
+        os.mkfifo(root / 'fifo')
+        with self.assertRaisesRegex(ValueError, 'non-file'):
+            app.tree(root)
+
+    def test_existing_output_is_never_a_build_or_cleanup_target(self):
+        output = self.root / 'existing'; output.mkdir()
+        owned = output / 'keep'; owned.write_text('existing owner')
+        with self.assertRaisesRegex(ValueError, 'new'):
+            app.build(self.root, self.root, 'unused', output, [], {}, self.root / 'linker')
+        self.assertEqual(owned.read_text(), 'existing owner')
+
+    def test_output_never_aliases_source_or_symlink_parent(self):
+        for output in [self.root / 'new-output']:
+            with self.assertRaisesRegex(ValueError, 'outside source'):
+                app.build(self.root, self.root, 'unused', output, [], {}, self.root / 'linker')
+        alias = self.root / 'alias'; alias.symlink_to(self.root)
+        with self.assertRaises(ValueError):
+            app.build(self.root, self.root, 'unused', alias / 'out', [], {}, self.root / 'linker')
+
+
+class AppPublicationControls(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo, self.prepared, self.output = [self.root / x for x in ('repo', 'prepared', 'output')]
+        self.repo.mkdir(); self.prepared.mkdir()
+        manifest = self.prepared / app.APP / 'Cargo.toml'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('[features]\nexternal-document-picker=[]\n')
+        (self.prepared / 'prepared-sources.json').write_text('{}')
+        self.artifact = self.root / 'fixture.so'
+        data = bytearray(120); data[:6] = b'\x7fELF\x02\x01'
+        struct.pack_into('<HH', data, 16, 3, 183)
+        struct.pack_into('<Q', data, 32, 64)
+        struct.pack_into('<HH', data, 54, 56, 1)
+        struct.pack_into('<IIQQQQQQ', data, 64, 1, 5, 0, 0, 0, 120, 120, 16384)
+        self.artifact.write_bytes(data)  # Structural test fixture, never executable evidence.
+        self.tools = {name: {'path': '/not-executed/' + name} for name in ('cargo', 'rustc', 'linker')}
+
+    @contextlib.contextmanager
+    def controlled(self, **changes):
+        previous = Path.cwd()
+        try:
+            os.chdir(self.prepared)
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.dict(app.PREP, git=lambda repo, _, spec:
+                    (app.ROOT / spec.split(':', 1)[1]).read_bytes()))
+                for name, default in [('inputs', {'source': 'controlled fixture'}),
+                                      ('configuration', {}), ('tools', self.tools),
+                                      ('cargo_library', self.artifact)]:
+                    options = changes.get(name, {'return_value': default})
+                    stack.enter_context(patch.object(app, name, **options))
+                yield
+        finally:
+            os.chdir(previous)
+
+    def build(self):
+        return app.build(self.repo, self.prepared, 'fixture', self.output,
+                         ['external-document-picker'], {}, self.root / 'ndk-clang')
+
+    def test_result_binds_copied_bytes_and_feature_command_but_is_not_approval(self):
+        with self.controlled():
+            receipt = self.build()
+        self.assertEqual(receipt['binary'], app.identity(self.output / 'liballdoc_app.so'))
+        self.assertEqual(receipt['features'], ['external-document-picker'])
+        self.assertIn('--locked', receipt['command']); self.assertIn('--offline', receipt['command'])
+        self.assertIn('--no-default-features', receipt['command'])
+        self.assertIn('not signing', receipt['scope'])
+        self.assertEqual(json.loads((self.output / 'app-link.json').read_text()), receipt)
+
+    def test_link_failure_emits_no_result_pair(self):
+        with self.controlled(cargo_library={'side_effect': ValueError('failed link observation')}):
+            with self.assertRaisesRegex(ValueError, 'failed link'):
+                self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_changed_source_after_link_or_during_staging_cannot_publish(self):
+        before = {'source': 'A'}
+        for values in [[before, {'source': 'B'}], [before, before, {'source': 'B'}]]:
+            with self.subTest(values=values), self.controlled(inputs={'side_effect': values}):
+                with self.assertRaisesRegex(ValueError, 'source'):
+                    self.build()
+            self.assertFalse(self.output.exists())
+
+    def test_changed_tools_or_configuration_cannot_publish(self):
+        for change in [{'tools': {'side_effect': [self.tools, {}]}},
+                       {'configuration': {'side_effect': [{}, {'changed': True}]}}]:
+            with self.subTest(change=change), self.controlled(**change):
+                with self.assertRaisesRegex(ValueError, 'configuration changed'):
+                    self.build()
+            self.assertFalse(self.output.exists())
+
+    def test_copy_fault_and_invalid_elf_cannot_publish(self):
+        def different_copy(source, target):
+            Path(target).write_bytes(b'different')
+        with self.controlled(), patch.object(app.shutil, 'copy2', different_copy):
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                self.build()
+        self.assertFalse(self.output.exists())
+        self.artifact.write_bytes(b'not an ELF')
+        with self.controlled(), self.assertRaises(RuntimeError):
+            self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_receipt_write_failure_removes_this_calls_copy_not_the_input(self):
+        original = Path.write_text
+        def fail_receipt(path, *args, **kwargs):
+            if path.name == 'app-link.json':
+                raise OSError('injected receipt write failure')
+            return original(path, *args, **kwargs)
+        with self.controlled(), patch.object(Path, 'write_text', fail_receipt):
+            with self.assertRaisesRegex(OSError, 'receipt write failure'):
+                self.build()
+        self.assertFalse(self.output.exists())
+        self.assertTrue(self.artifact.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -14,6 +14,14 @@ def inputPath = { String property ->
     new File(value)
 }
 
+def appReceipt = inputPath('alldocAppReceipt')
+def preparedSourceReceipt = inputPath('alldocPreparedSources')
+def selectedAppRevision = providers.gradleProperty('alldocAppRevision').orNull
+if (!(selectedAppRevision ==~ /[0-9a-f]{40}/)) {
+    throw new GradleException('Supply the selected full app commit with -PalldocAppRevision')
+}
+def selectedUpstreamInputs = file('../upstream.json')
+
 def appLibrary = inputPath('alldocAppSo')
 if (appLibrary.name != 'liballdoc_app.so' || !appLibrary.isFile()) {
     throw new GradleException("Expected the arm64 liballdoc_app.so file at ${appLibrary}")
@@ -97,6 +105,101 @@ final class AppLibraryInput {
 
     static void verifyStaged(File staged, Map original) {
         if (verify(staged) != original) throw new GradleException('Staged app library differs from the selected input')
+    }
+}
+
+// Pairing only: a self-reported build receipt is not a signature or release approval.
+final class AppLinkInput {
+    private static void require(boolean ok, String reason) {
+        if (!ok) throw new GradleException('App link receipt: ' + reason)
+    }
+
+    private static Map read(File file) {
+        // Do not read unbounded metadata or decode malformed UTF-8 by replacement.
+        byte[] data = file.withInputStream { it.readNBytes(1024 * 1024 + 1) }
+        require(data.length <= 1024 * 1024, 'metadata exceeds bound')
+        def text = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(data)).toString()
+        def value = new groovy.json.JsonSlurper().parseText(text)
+        require(value instanceof Map, 'metadata must be an object')
+        return [value: value, identity: [bytes: (long)data.length,
+            sha256: java.security.MessageDigest.getInstance('SHA-256').digest(data).encodeHex().toString()]]
+    }
+
+    private static boolean fingerprint(value) {
+        value instanceof Map && value.keySet() == (['bytes', 'sha256'] as Set) &&
+            (value.bytes instanceof Integer || value.bytes instanceof Long) && value.bytes >= 0 &&
+            value.sha256 instanceof String && value.sha256 ==~ /[0-9a-f]{64}/
+    }
+
+    static Map verify(File receipt, File preparation, File upstream, String revision, Map binary, Set markers) {
+        try {
+            require(revision ==~ /[0-9a-f]{40}/, 'invalid selected app revision')
+            def r = read(receipt), p = read(preparation), u = read(upstream)
+            def link = r.value, prepared = p.value, config = u.value
+            require(link.schema == 1 && link.abi == 'arm64-v8a' && config.schema == 1, 'unsupported schema or ABI')
+            require(link.inputs instanceof Map && link.inputs.app == revision && prepared.app == revision,
+                'wrong app revision')
+            require(fingerprint(link.binary) && link.binary == binary, 'library bytes do not match receipt')
+            require(fingerprint(link.inputs.preparation) && link.inputs.preparation == p.identity,
+                'preparation bytes do not match receipt')
+            require(link.inputs.app_tree instanceof String && link.inputs.app_tree ==~ /[0-9a-f]{40}/ &&
+                link.inputs.content_sha256 instanceof String && link.inputs.content_sha256 ==~ /[0-9a-f]{64}/,
+                'missing prepared source identity')
+            ['manifest', 'lock'].each { name ->
+                require(fingerprint(link.inputs[name]) &&
+                    link.inputs[name].sha256 == prepared[name + '_sha256'], 'wrong prepared ' + name)
+            }
+            require(prepared.core == config.core && prepared.components == config.components,
+                'wrong upstream revision')
+            def expected = []
+            [['core', 'patches', 'third_party/native-ui-rust'],
+             ['components', 'components_patches', 'third_party/native-ui-components']].each { spec ->
+                def identity = config[spec[0]], patches = config[spec[1]]
+                require(identity instanceof Map && identity.revision ==~ /[0-9a-f]{40}/ &&
+                    identity.tree ==~ /[0-9a-f]{40}/ && patches instanceof List, 'invalid upstream identity')
+                require(patches.every { it instanceof Map && it.sha256 ==~ /[0-9a-f]{64}/ &&
+                    it.tree ==~ /[0-9a-f]{40}/ }, 'invalid patch identity')
+                expected.add([path: spec[2], patched_tree: patches ? patches.last().tree : identity.tree,
+                              patches: patches.collect { it.sha256 }])
+            }
+            require(prepared.libraries == expected, 'preparation uses different patches')
+            require(link.inputs.libraries instanceof List && link.inputs.libraries.size() == expected.size(),
+                'missing or duplicate shared libraries')
+            link.inputs.libraries.eachWithIndex { library, index ->
+                require(library instanceof Map && library.keySet() ==
+                    (['path', 'patched_tree', 'patches', 'content_sha256'] as Set) &&
+                    library.content_sha256 instanceof String && library.content_sha256 ==~ /[0-9a-f]{64}/ &&
+                    library.findAll { key, value -> key != 'content_sha256' } == expected[index],
+                    'linked library does not match selected patches')
+            }
+            def features = link.features
+            def supported = ['external-document-picker', 'external-pdf-reader', 'external-pdf-page', 'external-pdf-zoom']
+            require(features instanceof List && features.every { it instanceof String && it in supported } &&
+                features == features.toSet().sort(), 'unsupported or duplicate feature profile')
+            [['external-pdf-reader', 'external-document-picker'], ['external-pdf-page', 'external-pdf-reader'],
+             ['external-pdf-zoom', 'external-pdf-page']].each { edge ->
+                require(!(edge[0] in features) || edge[1] in features, 'incomplete feature profile')
+            }
+            Set expectedMarkers = [] as Set
+            if ('external-document-picker' in features) expectedMarkers.add('saf')
+            if ('external-pdf-reader' in features) expectedMarkers.add('pdf')
+            require(markers == expectedMarkers, 'library capability markers do not match profile')
+            return [receipt: r.identity, preparation: p.identity, upstream: u.identity,
+                    app: revision, binary: binary, features: features]
+        } catch (GradleException error) {
+            throw error
+        } catch (Exception error) {
+            throw new GradleException('Invalid app link inputs: ' + error.message, error)
+        }
+    }
+
+    static void verifyUnchanged(File receipt, File preparation, File upstream, String revision,
+                                Map binary, Set markers, Map original) {
+        require(verify(receipt, preparation, upstream, revision, binary, markers) == original,
+            'inputs changed during staging')
     }
 }
 
@@ -207,7 +310,7 @@ final class StockAdapterInputs {
     }
 
 
-    static void verifyLibrary(File library, File saf, File pdf) {
+    static Set<String> verifyLibrary(File library, File saf, File pdf) {
         def markers = adapterMarkers(library)
         if (markers.contains('ownedPdf')) {
             throw new GradleException("The supplied .so requires the app-owned PDF producer. This stock package lacks its matching Kotlin input bridge, keep rules and liballpdf/liballrun inputs.")
@@ -222,6 +325,7 @@ final class StockAdapterInputs {
             throw new GradleException("Supply -PalldocPdfJar only with the PDF-capable .so and -PalldocSafJar")
         }
         verify(saf, pdf)
+        return markers
     }
 
     private static void verifyJar(File jar, String adapter, long size, String sha256) {
@@ -242,6 +346,18 @@ abstract class StageAppLibrary extends DefaultTask {
     @InputFile
     abstract RegularFileProperty getPdfJar()
 
+
+    @InputFile
+    abstract RegularFileProperty getLinkReceipt()
+
+    @InputFile
+    abstract RegularFileProperty getPreparedSources()
+
+    @InputFile
+    abstract RegularFileProperty getUpstreamInputs()
+
+    @Input
+    abstract Property<String> getAppRevision()
 
     @InputFile
     abstract RegularFileProperty getLibrary()
@@ -266,15 +382,19 @@ abstract class StageAppLibrary extends DefaultTask {
         def saf = getSafJar().orNull?.asFile
         def pdf = getPdfJar().orNull?.asFile
         def original = AppLibraryInput.verify(source)
-        StockAdapterInputs.verifyLibrary(source, saf, pdf)
+        def markers = StockAdapterInputs.verifyLibrary(source, saf, pdf)
+        def linked = AppLinkInput.verify(linkReceipt.get().asFile, preparedSources.get().asFile,
+            upstreamInputs.get().asFile, appRevision.get(), original, markers)
         def destination = outputDirectory.get().asFile
-        fileSystem.sync {
-            from(source) { into 'arm64-v8a' }
-            into destination
+        fileSystem.sync { spec ->
+            spec.from(source) { entry -> entry.into 'arm64-v8a' }
+            spec.into destination
         }
         def staged = new File(destination, 'arm64-v8a/liballdoc_app.so')
         AppLibraryInput.verifyStaged(staged, original)
-        StockAdapterInputs.verifyLibrary(staged, saf, pdf)
+        def stagedMarkers = StockAdapterInputs.verifyLibrary(staged, saf, pdf)
+        AppLinkInput.verifyUnchanged(linkReceipt.get().asFile, preparedSources.get().asFile,
+            upstreamInputs.get().asFile, appRevision.get(), original, stagedMarkers, linked)
     }
 }
 
@@ -311,6 +431,10 @@ android {
 androidComponents.onVariants { variant ->
     def stage = tasks.register("stage${variant.name.capitalize()}AppLibrary", StageAppLibrary) {
         library.fileValue(appLibrary)
+        getLinkReceipt().fileValue(appReceipt)
+        getPreparedSources().fileValue(preparedSourceReceipt)
+        getUpstreamInputs().fileValue(selectedUpstreamInputs)
+        getAppRevision().set(selectedAppRevision)
         if (safJar != null) getSafJar().fileValue(safJar)
         if (pdfJar != null) getPdfJar().fileValue(pdfJar)
         getBridgeJar().fileValue(bridgeJar)

@@ -95,8 +95,17 @@ bridge JAR/rules. Its package verifier binds the bridge's class payload, not ZIP
 timestamps; optional SAF/PDF artifacts must match the enabled Rust profile.
 Staging rejects non-AArch64, PIE/executable, malformed or non-16-KiB shared
 libraries, then rechecks the copied bytes and adapter markers. These checks are
-not an app/core/SDK build receipt: a matched linked-app receipt and actual
-package qualification remain required before accepting a release.
+not a build or runtime attestation. Staging also requires the matching helper
+receipt and its exact preparation record:
+`-PalldocAppReceipt=/absolute/app-link.json`,
+`-PalldocPreparedSources=/absolute/prepared-sources.json`, and
+`-PalldocAppRevision=FULL_SELECTED_APP_COMMIT`. It compares the selected revision,
+patched core/SDK identities and feature/capability markers before copying, then
+rechecks the same metadata and copied library. Source selection comes from the
+caller and this module's `upstream.json`, not a filename or the receipt alone.
+Self-reported metadata cannot establish who ran the builder. This gate neither
+relaxes the owned-PDF/resumed-Activity refusals nor supplies package, pixel,
+accessibility or device acceptance.
 ### Patched upstream build
 
 Keep library modifications in `third_party/patches`, not in a maintained vendor

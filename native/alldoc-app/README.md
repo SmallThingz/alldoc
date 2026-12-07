@@ -270,3 +270,10 @@ Configuration retirement retains presentation; ordinary retirement clears it.
 A failed mount cannot consume a newer snapshot. The original model also retains
 its current private-draft load ID across another save, never a failed/replaced
 request. Matched Android lifecycle/IME execution remains unqualified.
+
+The in-create binder registers only the window lifecycle observer. NativeActivity
+runs its native entry before Activity restores fragments, so the app attaches its
+retained state owner in that same Activity's `onActivityCreated`, before Start.
+`isReady()` remains false beforehand; initialization failure retires only this
+window and is available through `initializationFailure()`. Neither readiness nor
+a lifecycle callback grants editor-leave approval. Do not rebind or poll on redraw.

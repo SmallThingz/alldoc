@@ -66,18 +66,28 @@ class DocumentEditorStore : Fragment(), ViewModelStoreOwner {
         private const val PRESENTATION = "editor-presentation"
         private fun main() = check(Looper.myLooper() === Looper.getMainLooper())
 
-        internal fun bind(receiver: NativeActivity): DocumentEditorStore {
+        internal fun checkInCreate(receiver: NativeActivity) {
             main()
             require(receiver.javaClass.name == "io.smallthingz.nativeui.DocumentActivity")
             check(!receiver.isFinishing && !receiver.isDestroyed)
             val manager = receiver.fragmentManager
             check(!manager.isDestroyed && !manager.isStateSaved)
             val previous = manager.findFragmentByTag(TAG)
+            check(previous == null || previous is DocumentEditorStore && !previous.retired &&
+                !previous.started && previous.window?.get() == null && previous.activity === receiver)
+        }
+
+        /** Called only from this Activity's onActivityCreated callback, after restoration. */
+        internal fun bindAfterCreate(receiver: NativeActivity): DocumentEditorStore {
+            checkInCreate(receiver)
+            val manager = receiver.fragmentManager
+            val previous = manager.findFragmentByTag(TAG)
             if (previous != null) {
                 check(previous is DocumentEditorStore && !previous.retired && previous.activity === receiver)
                 return previous
             }
-            // commitNow confines ownership to this Activity before the binder returns.
+            // The framework has already restored its fragment state. A fresh owner is
+            // committed only now, and still before this Activity reaches onStart.
             val owner = DocumentEditorStore()
             manager.beginTransaction().add(owner, TAG).commitNow()
             check(!owner.retired && owner.activity === receiver && manager.findFragmentByTag(TAG) === owner)

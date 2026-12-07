@@ -47,6 +47,26 @@ public final class DocumentEditorOwnerInstrumentationTest {
     }
 
     @Test(timeout = 10000)
+    public void resumedReceiverOwnsItsReadyPostRestorationWindow() throws Exception {
+        onCurrent(activity -> {
+            Fragment original = activity.getFragmentManager().findFragmentByTag(TAG);
+            assertTrue(original instanceof DocumentEditorStore);
+            // Observe the existing original binding only; never create a model or rebind.
+            java.lang.reflect.Field field = DocumentEditorStore.class.getDeclaredField("window");
+            field.setAccessible(true);
+            Object reference = field.get(original);
+            assertTrue(reference instanceof java.lang.ref.WeakReference);
+            Object value = ((java.lang.ref.WeakReference<?>) reference).get();
+            assertTrue(value instanceof DocumentEditWindow);
+            DocumentEditWindow window = (DocumentEditWindow) value;
+            assertTrue(window.isReady());
+            assertNull(window.initializationFailure());
+            assertSame(window, window.lifecycleFor(activity));
+            assertSame(original, activity.getFragmentManager().findFragmentByTag(TAG));
+        });
+    }
+
+    @Test(timeout = 10000)
     public void ordinaryNativeActivityCannotBorrowTheDocumentEditorOwner() throws Exception {
         onCurrent(activity -> {
             Fragment original = activity.getFragmentManager().findFragmentByTag(TAG);

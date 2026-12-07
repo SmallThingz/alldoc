@@ -22,12 +22,17 @@ import java.io.Closeable
  * This owner drives presentation only. Foreground document authority is the native attempt,
  * not this lifecycle, focus, a window token or the presence of a mounted field.
  */
-internal class DocumentEditWindow private constructor(private val activity: NativeActivity,
-    private val modelOwner: DocumentEditorStore) :
+internal class DocumentEditWindow private constructor(private val activity: NativeActivity) :
     LifecycleOwner, Application.ActivityLifecycleCallbacks, Closeable {
     private val events = LifecycleRegistry(this)
     override val lifecycle: Lifecycle get() = events
     private var dead = false
+    private var created = false
+    private var boundOwner: DocumentEditorStore? = null
+    private var createFailure: Throwable? = null
+    private val modelOwner: DocumentEditorStore get() = checkNotNull(boundOwner) {
+        "The receiving Activity has not restored its editor state owner."
+    }
     private var closing = false
     private var mounting = false
     private var current: Mount? = null
@@ -38,11 +43,12 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
             main()
             require(receiver.javaClass.name == "io.smallthingz.nativeui.DocumentActivity")
             check(!receiver.isFinishing && !receiver.isDestroyed)
-            val owner = DocumentEditorStore.bind(receiver)
-            val window = DocumentEditWindow(receiver, owner)
+            // NativeActivity invokes the native entry BEFORE Activity.onCreate restores
+            // fragments. Register the exact window now, but do not transact a fragment yet.
+            DocumentEditorStore.checkInCreate(receiver)
+            val window = DocumentEditWindow(receiver)
             try {
                 window.events.currentState = Lifecycle.State.CREATED
-                owner.attach(receiver, window)
                 receiver.application.registerActivityLifecycleCallbacks(window)
                 return window
             } catch (failure: Throwable) {
@@ -56,9 +62,18 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
      * Calling this creates the model's real hydration task, not an editor or an admission.
      */
     fun retainedEditor(): MarkdownEditModel {
-        main(); check(!dead)
+        main(); check(isReady()) { createFailure?.message ?: "Editor state owner is not ready." }
         return modelOwner.editor(activity, this)
     }
+
+    /** Readiness is not leave/admission authority. No model is created by this query. */
+    fun isReady(): Boolean {
+        main()
+        return !dead && !closing && created && boundOwner != null &&
+            !activity.isFinishing && !activity.isDestroyed
+    }
+
+    fun initializationFailure(): String? { main(); return createFailure?.toString() }
 
     fun lifecycleFor(receiver: Activity): LifecycleOwner {
         main()
@@ -271,7 +286,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     }
 
     private fun move(a: Activity, state: Lifecycle.State) {
-        if (a === activity && !dead) events.currentState = state
+        if (a === activity && isReady()) events.currentState = state
     }
     override fun onActivityStarted(a: Activity) = move(a, Lifecycle.State.STARTED)
     override fun onActivityResumed(a: Activity) = move(a, Lifecycle.State.RESUMED)
@@ -280,7 +295,22 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         if (a === activity) rememberPresentation()
         move(a, Lifecycle.State.CREATED)
     }
-    override fun onActivityCreated(a: Activity, state: Bundle?) = Unit
+    override fun onActivityCreated(a: Activity, state: Bundle?) {
+        main()
+        if (a !== activity || dead || created) return
+        created = true // reserve before FragmentManager or lifecycle callbacks can reenter
+        try {
+            // Activity has restored and dispatched Create to its platform fragments now.
+            val owner = DocumentEditorStore.bindAfterCreate(activity)
+            if (dead || closing) return
+            boundOwner = owner
+            owner.attach(activity, this)
+            if (dead || closing) { owner.detach(this); boundOwner = null }
+        } catch (failure: Exception) {
+            createFailure = failure
+            try { close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+        }
+    }
     override fun onActivitySaveInstanceState(a: Activity, state: Bundle) = Unit
     override fun onActivityDestroyed(a: Activity) { if (a === activity) close() }
 
@@ -294,7 +324,8 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
             dead = true
             activity.application.unregisterActivityLifecycleCallbacks(this)
             try { current?.close() } finally {
-                modelOwner.detach(this)
+                boundOwner?.detach(this)
+                boundOwner = null
                 events.currentState = Lifecycle.State.DESTROYED
             }
         }

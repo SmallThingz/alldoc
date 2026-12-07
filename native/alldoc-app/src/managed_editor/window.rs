@@ -1,4 +1,5 @@
 //! Main-thread JNI window lifetime; no editor model or input is created by binding.
+//! The app state owner attaches on genuine Activity creation, after framework restoration.
 use jni::{Env, JValue, jni_sig, jni_str, errors::Error,
     objects::{JClassLoader, JObject}, refs::{Global, LoaderContext}, vm::JavaVM};
 use std::{marker::PhantomData, rc::Rc};
@@ -20,6 +21,8 @@ impl Window {
         env.get_method_id(&class, jni_str!("close"), jni_sig!("()V"))?;
         env.get_method_id(&class, jni_str!("retainedEditor"),
             jni_sig!("()Lapp/smallthingz/alldoc/ui/MarkdownEditModel;"))?;
+        env.get_method_id(&class, jni_str!("isReady"), jni_sig!("()Z"))?;
+        env.get_method_id(&class, jni_str!("initializationFailure"), jni_sig!("()Ljava/lang/String;"))?;
         let local = env.call_static_method(&class, jni_str!("bindInCreate"),
             jni_sig!("(Landroid/app/NativeActivity;)Lapp/smallthingz/alldoc/ui/DocumentEditWindow;"),
             &[JValue::Object(activity)])?.l()?;

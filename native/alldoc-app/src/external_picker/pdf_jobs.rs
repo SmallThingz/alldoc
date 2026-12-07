@@ -5,7 +5,7 @@ use super::{
 };
 use crate::platform_contract::Ticket;
 use smallthingz_native_ui::alldoc::pdf::PdfService;
-use std::fs::File;
+use std::{fs::File, sync::Arc};
 
 /// One accepted document per route worker. Drop inside the worker's Slot lifetime.
 #[derive(Default)]
@@ -13,7 +13,7 @@ pub(super) struct PdfJobs(Option<(Ticket, Session)>);
 
 impl PdfJobs {
     pub(super) fn open(
-        &mut self, file: File, ticket: Ticket, service: Option<&PdfService>, cancel: &Stop,
+        &mut self, file: File, ticket: Ticket, service: Option<&Arc<PdfService>>, cancel: &Stop,
     ) -> Reply {
         // Neither a replay nor a foreign open may replace the live renderer.
         let result = match &self.0 {
@@ -91,9 +91,9 @@ impl PdfJobs {
     }
 
     pub(super) fn discard(&mut self, req: BaseRequest) -> Reply {
-        if let Ok(session) = self.session(req.document) {
-            session.discard(req);
-        }
+        if let Ok(session) = self.session(req.document)
+            && let Err(error) = session.discard(req)
+        { return Reply::PdfRetired(req.document, error); }
         // No bitmap for this request remains here. Never acknowledge another request's disposal.
         Reply::Discarded(req)
     }

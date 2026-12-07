@@ -282,7 +282,7 @@ fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Opt
                 #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
                 { Reply::Pdf(ticket, pdf_info::inspect(file, pdf.as_deref(), &stop)) }
                 #[cfg(feature = "external-pdf-page")]
-                { pages.open(file, ticket, pdf.as_deref(), &stop) }
+                { pages.open(file, ticket, pdf.as_ref(), &stop) }
             }),
         };
         // One reply per admitted phase; the owner consumes it before issuing

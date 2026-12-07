@@ -34,6 +34,8 @@ pub(super) struct BaseRequest {
     pub(super) ticket: BaseTicket,
     pub(super) page: u32,
     shown_bytes: u32,
+    /// Exact displayed source to retain while the worker stages this candidate.
+    pub(super) shown_ticket: Option<BaseTicket>,
     body: (i32, i32),
     generation: u64,
 }
@@ -230,6 +232,10 @@ impl<I> PdfPage<I> {
         self.shown.as_ref().map_or(0, |base| base.candidate.bytes)
     }
 
+    fn shown_ticket(&self) -> Option<BaseTicket> {
+        self.shown.as_ref().map(|base| base.candidate.request().ticket)
+    }
+
     fn shown_page(&self) -> Option<u32> {
         self.shown.as_ref().map(|base| base.candidate.request().page)
     }
@@ -258,13 +264,15 @@ impl<I> PdfPage<I> {
         let r = BaseRequest {
             document: self.document, ticket: self.rasters.begin_base(self.target)?,
             page: self.target, body, generation: self.generation, shown_bytes: self.shown_bytes(),
+            shown_ticket: self.shown_ticket(),
         };
         self.load = Load::Pending(r);
         Some(r)
     }
 
     fn admissible(&self, r: BaseRequest) -> bool {
-        self.wanted(r) && r.shown_bytes == self.shown_bytes() && self.rasters.base_completion_current(r.ticket)
+        self.wanted(r) && r.shown_bytes == self.shown_bytes()
+            && r.shown_ticket == self.shown_ticket() && self.rasters.base_completion_current(r.ticket)
     }
 
     /// On rejection, discard on the originating worker and await its idle acknowledgment.
@@ -931,6 +939,32 @@ mod tests {
             assert!(page.take_request().is_none());
             assert_displayed(&page, original, image);
         }
+    }
+
+    #[test]
+    fn render_miss_names_the_displayed_source_after_neighbor_cache_swaps() {
+        let mut page = reader();
+        let first = install_adjacent(&mut page, 0, 31);
+        assert_eq!(first.shown_ticket, None);
+        assert!(page.navigate(NEXT));
+        let second = install_adjacent(&mut page, 1, 92);
+        assert_eq!(second.shown_ticket, Some(first.ticket));
+        assert!(page.navigate(PREVIOUS));
+        assert!(page.take_request().is_none());
+        assert_eq!(page.shown_ticket(), Some(first.ticket));
+        assert!(page.navigate(NEXT));
+        assert!(page.take_request().is_none());
+        assert_eq!(page.shown_ticket(), Some(second.ticket));
+        assert!(page.navigate(NEXT));
+        let third = page.take_request().unwrap();
+        assert_eq!(third.page, 2);
+        assert_eq!(third.shown_ticket, Some(second.ticket));
+        assert!(page.neighbor.is_none());
+        assert_displayed(&page, second, 92);
+        assert!(page.navigate(PREVIOUS));
+        assert_eq!(page.finish_idle(Ok(prepared(third, 99))), Completion::Stale);
+        assert!(page.take_request().is_none());
+        assert_displayed(&page, second, 92);
     }
 
     #[test]

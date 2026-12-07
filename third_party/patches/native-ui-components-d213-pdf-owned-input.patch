@@ -1,0 +1,722 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 34c770ed9abe89af8162efbdd600f65c13aaf74d..3a8f0afa9b05dc328b5294acab1c71f59d952a32 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,6 +13,7 @@ crate-type = ["rlib", "cdylib"]
+ [features]
+ alldoc-reader = ["dep:native-ui"]
+ alldoc-pdf = ["dep:jni", "dep:libc"]
++alldoc-pdf-reader-appearance = ["alldoc-pdf"]
+ alldoc-pdf-bitmap-page = ["alldoc-pdf", "dep:native-ui", "native-ui/android-bitmap-page"]
+ # The root SAF test harness uses the same target dependencies as the leaf.
+ saf-document = ["dep:smallthingz-saf-document", "dep:jni", "dep:libc"]
+diff --git a/app/alldoc/common/pdf/mod.rs b/app/alldoc/common/pdf/mod.rs
+index 54630f68b3d87db6c1a9ce023e821d5b27ce7ba6..47c2b2a268439f643bfaff906e518be620807d55 100644
+--- a/app/alldoc/common/pdf/mod.rs
++++ b/app/alldoc/common/pdf/mod.rs
+@@ -9,6 +9,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
+ mod android;
+ #[cfg(target_os = "android")]
+ pub use android::{PdfBitmap, PdfDocument, PdfService};
++#[cfg(all(target_os = "android", feature = "alldoc-pdf-reader-appearance"))]
++pub use android::PdfReaderDocument;
++
++#[cfg(feature = "alldoc-pdf-reader-appearance")]
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct PdfPaperInk {
++    paper: [u8; 3],
++    ink: [u8; 3],
++    roughness: u8,
++}
++
++#[cfg(feature = "alldoc-pdf-reader-appearance")]
++impl PdfPaperInk {
++    /// Opaque RGB roles and effective stock derivative roughness (0 or 10..=100).
++    pub const fn new(paper: [u8; 3], ink: [u8; 3], roughness: u8) -> Option<Self> {
++        if roughness == 0 || (roughness >= 10 && roughness <= 100) {
++            Some(Self { paper, ink, roughness })
++        } else {
++            None
++        }
++    }
++    pub const fn paper(self) -> [u8; 3] { self.paper }
++    pub const fn ink(self) -> [u8; 3] { self.ink }
++    pub const fn roughness(self) -> u8 { self.roughness }
++}
++
++#[cfg(all(feature = "alldoc-pdf-reader-appearance", any(target_os = "android", test)))]
++mod reader_source;
++#[cfg(all(target_os = "android", feature = "alldoc-pdf-reader-appearance"))]
++pub use reader_source::{PdfOwnedInputLease, PdfReaderPage};
+ 
+ #[cfg(any(test, target_os = "android"))]
+ mod bitmap_lease;
+diff --git a/app/alldoc/android/pdf.rs b/app/alldoc/android/pdf.rs
+index cb63c4b73e424da431f3fcd0c895ceae4d3cc854..5d67ff27862ac75951dc8787fb7baefffec1515c 100644
+--- a/app/alldoc/android/pdf.rs
++++ b/app/alldoc/android/pdf.rs
+@@ -17,6 +17,12 @@ use std::{fs::File, marker::PhantomData, os::fd::AsRawFd, rc::Rc, sync::Arc};
+ type Object = Global<JObject<'static>>;
+ const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+ 
++#[cfg(feature = "alldoc-pdf-reader-appearance")]
++#[path = "pdf_reader.rs"]
++mod reader;
++#[cfg(feature = "alldoc-pdf-reader-appearance")]
++pub use reader::PdfReaderDocument;
++
+ pub struct PdfService {
+     vm: Arc<JavaVM>,
+     class: Global<JClass<'static>>,
+@@ -44,8 +50,12 @@ impl PdfService {
+     /// cannot be reopened). No caller pathname, URI, writable FD, password retry,
+     /// or fallback copy is accepted.
+     pub fn open(&self, file: File, cancel: &Cancellation) -> Result<PdfDocument, Error> {
++        self.open_bounded(file, MAX_FILE_BYTES, cancel)
++    }
++
++    fn open_bounded(&self, file: File, max_bytes: u64, cancel: &Cancellation) -> Result<PdfDocument, Error> {
+         cancel.check()?;
+-        let input = isolate_offset(file)?;
++        let input = isolate_offset(file, max_bytes)?;
+         cancel.check()?;
+         worker(&self.vm, |env| {
+             let status = step(env, Error::OpenFailed, |env| env.new_int_array(1))?;
+@@ -82,7 +92,7 @@ impl PdfService {
+     }
+ }
+ 
+-fn isolate_offset(file: File) -> Result<File, Error> {
++fn isolate_offset(file: File, max_bytes: u64) -> Result<File, Error> {
+     let fd = file.as_raw_fd();
+     // SAFETY: fd is borrowed from a live File; F_GETFL takes no argument and
+     // SEEK_CUR with a zero offset only checks seekability/reads its position.
+@@ -92,7 +102,7 @@ fn isolate_offset(file: File) -> Result<File, Error> {
+     if unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) } == -1 { return Err(Error::NotSeekable); }
+     let stat = file.metadata().map_err(|_| Error::OpenFailed)?;
+     if !stat.is_file() { return Err(Error::NotSeekable); }
+-    if !(1..=MAX_FILE_BYTES).contains(&stat.len()) { return Err(Error::OpenFailed); }
++    if !(1..=max_bytes).contains(&stat.len()) { return Err(Error::OpenFailed); }
+     // ParcelFileDescriptor.fromFd duplicates a file description and would share
+     // its seek position with other users. Reopen this owned fd (no caller path)
+     // so PdfRenderer cannot move the original offset. Fail closed without procfs.
+@@ -121,7 +131,7 @@ impl PdfBitmap {
+     pub const fn region(&self) -> Option<Region> { self.region }
+     pub const fn allocation_bytes(&self) -> u32 { self.allocation_bytes }
+ 
+-    /// Consume an admitted original PDF bitmap into a dependency-owned native-ui leaf token.
++    /// Consume an admitted PDF bitmap into a dependency-owned native-ui leaf token.
+     /// Call only after read-only ticket preflight; install the returned token
+     /// only if the route/ticket is still current. Never exposes JNI to the app.
+     #[cfg(feature = "alldoc-pdf-bitmap-page")]
+@@ -246,11 +256,18 @@ impl PdfDocument {
+     /// intermediate, no readback, and no extra viewer rotation or color filter.
+     pub fn retain_region(
+         &mut self, index: u32, region: Region, cancel: &Cancellation,
++    ) -> Result<PdfBitmap, Error> {
++        self.retain_region_for(index, region, None, cancel)
++    }
++
++    fn retain_region_for(
++        &mut self, index: u32, region: Region, expected: Option<PageMetrics>, cancel: &Cancellation,
+     ) -> Result<PdfBitmap, Error> {
+         cancel.check()?;
+         let size = region.validated_size()?;
+         let vm = Arc::clone(&self.vm);
+         self.page(index, cancel, |env, reader, page, metric| {
++            if expected.is_some_and(|value| value != metric) { return Err(Error::InvalidMetric); }
+             let plan = RasterPlan::region_for_size(metric, region, size)?;
+             retain_bitmap(env, reader, page, BitmapRequest { index, metric, plan, region: Some(region) },
+                 vm, cancel)
+diff --git a/app/alldoc/common/pdf/reader_source.rs b/app/alldoc/common/pdf/reader_source.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dbab5c451f0102f08f91bd904df580b294b152fd
+--- /dev/null
++++ b/app/alldoc/common/pdf/reader_source.rs
+@@ -0,0 +1,384 @@
++//! Trusted app custody and precise base selection for reader appearance.
++use super::{Cancellation, Error, PageMetrics, PdfPaperInk, document_lease::after_close};
++use std::{fs::File, rc::Rc};
++
++/// Transfer one already-owned, immutable app snapshot lease to this reader
++/// worker. This is a trust contract with the app's snapshot owner, not an
++/// immutability check on a descriptor. Do not implement it for a provider
++/// URI, an ordinary read-only export descriptor or a bare pathname.
++pub trait PdfOwnedInputLease {
++    /// Return an owned read-only FD to the complete snapshot, once. The
++    /// owner must keep the exact bytes immutable and available until close.
++    fn open_original(&mut self, cancel: &Cancellation) -> Result<File, Error>;
++
++    /// Use the exact original held by the reader to prepare this logical page.
++    /// Verify the existing producer receipt for the same source, page and
++    /// appearance. None includes unsupported/unavailable projection and
++    /// selects authored rendering. Some transfers a complete, unchanging,
++    /// read-only derivative FD after generation and all writes have ended.
++    fn prepare_page(
++        &mut self, original: &File, page: u32, appearance: PdfPaperInk, cancel: &Cancellation,
++    ) -> Result<Option<File>, Error>;
++
++    /// Release this particular owner reference. Called even if opening the
++    /// original was cancelled or failed. Must support an explicit retry if
++    /// close itself fails, and must not release a different owner's reference.
++    fn close(&mut self) -> Result<(), Error>;
++}
++
++/// Own the provider and the single original File it supplied. The renderer
++/// opens an independent descriptor; the producer borrows the retained File.
++pub(super) struct OwnedPdfInput {
++    lease: Option<Box<dyn PdfOwnedInputLease>>,
++    original: Option<File>,
++    close_attempted: bool,
++}
++
++impl OwnedPdfInput {
++    pub(super) fn acquire(
++        lease: Box<dyn PdfOwnedInputLease>, cancel: &Cancellation,
++    ) -> Result<Self, Error> {
++        let mut owned = Self { lease: Some(lease), original: None, close_attempted: false };
++        let opened = (|| {
++            cancel.check()?;
++            let file = owned.lease.as_mut().ok_or(Error::Unavailable)?.open_original(cancel)?;
++            cancel.check()?;
++            owned.original = Some(file);
++            Ok(())
++        })();
++        match opened {
++            Ok(()) => Ok(owned),
++            Err(error) => after_close(owned.close(), || Err(error)),
++        }
++    }
++
++    pub(super) fn for_renderer(&self) -> Result<File, Error> {
++        self.original.as_ref().ok_or(Error::Unavailable)?.try_clone().map_err(|_| Error::OpenFailed)
++    }
++
++    pub(super) fn prepare(
++        &mut self, page: u32, appearance: PdfPaperInk, cancel: &Cancellation,
++    ) -> Result<Option<File>, Error> {
++        cancel.check()?;
++        let source = self.original.as_ref().ok_or(Error::Unavailable)?;
++        let lease = self.lease.as_mut().ok_or(Error::Unavailable)?;
++        let output = lease.prepare_page(source, page, appearance, cancel)?;
++        cancel.check()?; // Late output remains owned here and closes without rendering.
++        Ok(output)
++    }
++
++    pub(super) fn close(&mut self) -> Result<(), Error> {
++        self.close_attempted = true;
++        self.original = None;
++        if let Some(lease) = &mut self.lease {
++            after_close(lease.close(), || Ok(()))?;
++        }
++        self.lease = None;
++        Ok(())
++    }
++}
++
++impl Drop for OwnedPdfInput {
++    fn drop(&mut self) {
++        if !self.close_attempted { let _ = self.close(); }
++    }
++}
++
++/// Worker-local receipt for exactly one successful base selection. It carries
++/// neither a renderer nor a bitmap, and cannot keep either resource alive.
++#[derive(Clone, Debug)]
++pub struct PdfReaderPage {
++    identity: Rc<()>,
++    page_index: u32,
++    appearance: Option<PdfPaperInk>,
++}
++
++impl PdfReaderPage {
++    pub const fn page_index(&self) -> u32 { self.page_index }
++    /// Effective appearance, not the request. None means authored.
++    pub const fn appearance(&self) -> Option<PdfPaperInk> { self.appearance }
++}
++
++pub(super) struct SelectedPage<D> {
++    receipt: PdfReaderPage,
++    pub(super) metrics: PageMetrics,
++    pub(super) derivative: Option<D>,
++}
++
++impl<D> SelectedPage<D> {
++    pub(super) fn new(
++        page_index: u32, appearance: Option<PdfPaperInk>, metrics: PageMetrics, derivative: Option<D>,
++    ) -> (Self, PdfReaderPage) {
++        debug_assert_eq!(appearance.is_some(), derivative.is_some());
++        let receipt = PdfReaderPage { identity: Rc::new(()), page_index, appearance };
++        (Self { receipt: receipt.clone(), metrics, derivative }, receipt)
++    }
++
++    pub(super) fn matches(&self, receipt: &PdfReaderPage) -> bool {
++        Rc::ptr_eq(&self.receipt.identity, &receipt.identity)
++    }
++}
++
++/// Fixed worker-side capacity. A failed close must keep that renderer owned
++/// but cannot keep its receipt available for new draws.
++pub(super) struct ReaderSelections<D> {
++    slots: [Option<SelectedPage<D>>; 2],
++}
++
++impl<D> ReaderSelections<D> {
++    pub(super) fn new() -> Self { Self { slots: [None, None] } }
++
++    pub(super) fn vacant(&self) -> Result<usize, Error> {
++        self.slots.iter().position(Option::is_none).ok_or(Error::InvalidRaster)
++    }
++
++    pub(super) fn install(&mut self, slot: usize, page_index: u32, appearance: Option<PdfPaperInk>,
++        metrics: PageMetrics, derivative: Option<D>,
++    ) -> PdfReaderPage {
++        debug_assert!(self.slots[slot].is_none());
++        let (selection, receipt) = SelectedPage::new(page_index, appearance, metrics, derivative);
++        self.slots[slot] = Some(selection);
++        receipt
++    }
++
++    pub(super) fn for_page(&mut self, receipt: &PdfReaderPage) -> Option<&mut SelectedPage<D>> {
++        self.slots.iter_mut().flatten().find(|selected| selected.matches(receipt))
++    }
++
++    pub(super) fn retire(
++        &mut self, receipt: &PdfReaderPage, close: impl FnOnce(&mut D) -> Result<(), Error>,
++    ) -> Result<bool, Error> {
++        let Some(slot) = self.slots.iter_mut().find(|slot|
++            slot.as_ref().is_some_and(|selected| selected.matches(receipt))) else { return Ok(false); };
++        Self::clear(slot, close)?;
++        Ok(true)
++    }
++
++    pub(super) fn close_all(&mut self, mut close: impl FnMut(&mut D) -> Result<(), Error>)
++        -> Result<(), Error>
++    {
++        let mut result = Ok(());
++        for slot in &mut self.slots {
++            let closed = Self::clear(slot, &mut close);
++            result = result.and(closed);
++        }
++        result
++    }
++
++    fn clear(
++        slot: &mut Option<SelectedPage<D>>, close: impl FnOnce(&mut D) -> Result<(), Error>,
++    ) -> Result<(), Error> {
++        if let Some(derivative) = slot.as_mut().and_then(|selected| selected.derivative.as_mut()) {
++            close(derivative)?;
++        }
++        *slot = None;
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::cell::{Cell, RefCell};
++
++    #[test]
++    fn appearance_accepts_only_stock_effective_roughness() {
++        let paper = [7, 8, 9];
++        let ink = [240, 241, 242];
++        for roughness in 0..=u8::MAX {
++            let palette = PdfPaperInk::new(paper, ink, roughness);
++            assert_eq!(palette.is_some(), roughness == 0 || (10..=100).contains(&roughness));
++            if let Some(palette) = palette {
++                assert_eq!((palette.paper(), palette.ink(), palette.roughness()), (paper, ink, roughness));
++            }
++        }
++    }
++
++    #[test]
++    fn identical_palette_and_page_never_revive_a_previous_or_foreign_base() {
++        let palette = PdfPaperInk::new([1; 3], [255; 3], 0);
++        let metrics = PageMetrics::new(600, 800).unwrap();
++        let (first, a) = SelectedPage::new(4, palette, metrics, Some(0));
++        let (other, b) = SelectedPage::new(4, palette, metrics, Some(0));
++        let (again, c) = SelectedPage::new(4, palette, metrics, Some(0));
++        let (authored, d) = SelectedPage::<()>::new(4, None, metrics, None);
++        assert!(first.matches(&a.clone()));
++        assert!(other.matches(&b));
++        assert!(again.matches(&c));
++        assert!(!first.matches(&b));
++        assert!(!again.matches(&a));
++        assert!(!again.matches(&b));
++        assert!(!authored.matches(&a));
++        assert!(authored.matches(&d));
++        assert_eq!(again.metrics, metrics);
++        assert_eq!(again.derivative, Some(0));
++        assert_eq!((c.page_index(), c.appearance()), (4, palette));
++        assert_eq!(d.appearance(), None);
++    }
++
++    #[test]
++    fn two_receipts_resolve_independently_and_capacity_needs_no_draw() {
++        let mut live = ReaderSelections::new();
++        let metrics = PageMetrics::new(600, 800).unwrap();
++        let appearance = Some(palette());
++        let mut draw_count = 0;
++        let mut request = |live: &mut ReaderSelections<u8>, marker| {
++            let slot = live.vacant()?;
++            draw_count += 1; // reserve before invoking producer or draw
++            Ok::<_, Error>(live.install(slot, 4, appearance, metrics, Some(marker)))
++        };
++        let a = request(&mut live, 1).unwrap();
++        let b = request(&mut live, 2).unwrap();
++        assert!(matches!(request(&mut live, 3), Err(Error::InvalidRaster)));
++        assert_eq!(draw_count, 2);
++        assert_eq!(live.for_page(&a).unwrap().derivative, Some(1));
++        assert_eq!(live.for_page(&b).unwrap().derivative, Some(2));
++
++        let mut foreign = ReaderSelections::new();
++        let slot = foreign.vacant().unwrap();
++        let f = foreign.install(slot, 4, appearance, metrics, Some(1));
++        assert!(live.for_page(&f).is_none());
++        assert!(!live.retire(&f, |_| panic!("foreign receipt closed a live renderer")).unwrap());
++        assert!(live.retire(&a, |id| { assert_eq!(*id, 1); Ok(()) }).unwrap());
++        assert!(!live.retire(&a, |_| panic!("stale receipt closed B")).unwrap());
++
++        // A cancelled candidate reserves no live row; B remains usable.
++        let unused = live.vacant().unwrap();
++        assert_eq!(live.vacant(), Ok(unused));
++        assert_eq!(live.for_page(&b).unwrap().derivative, Some(2));
++        let again = live.install(unused, 4, appearance, metrics, Some(3));
++        assert!(live.for_page(&a).is_none());
++        assert_eq!(live.for_page(&again).unwrap().derivative, Some(3));
++        assert_eq!(live.for_page(&b).unwrap().derivative, Some(2));
++    }
++
++    #[test]
++    fn closing_both_releases_successes_and_keeps_only_failed_owners_for_retry() {
++        let mut live = ReaderSelections::new();
++        let metrics = PageMetrics::new(600, 800).unwrap();
++        let appearance = Some(palette());
++        let a_slot = live.vacant().unwrap();
++        let a = live.install(a_slot, 1, appearance, metrics, Some(1));
++        let b_slot = live.vacant().unwrap();
++        let b = live.install(b_slot, 2, appearance, metrics, Some(2));
++        let mut attempts = [0; 2];
++        let first = live.close_all(|id| {
++            attempts[(*id - 1) as usize] += 1;
++            if *id == 1 { Err(Error::CloseFailed) } else { Ok(()) }
++        });
++        assert_eq!(first, Err(Error::CloseFailed));
++        assert_eq!(attempts, [1, 1]);
++        // The wrapper is retired on close/failure and cannot draw this slot.
++        assert_eq!(live.for_page(&a).unwrap().derivative, Some(1));
++        assert!(live.for_page(&b).is_none());
++        live.close_all(|id| { attempts[(*id - 1) as usize] += 1; Ok(()) }).unwrap();
++        assert_eq!(attempts, [2, 1]);
++        assert!(live.for_page(&a).is_none());
++        assert!(live.for_page(&b).is_none());
++    }
++
++    fn file() -> File { File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap() }
++    fn palette() -> PdfPaperInk { PdfPaperInk::new([0; 3], [255; 3], 0).unwrap() }
++
++    #[derive(Clone, Copy)]
++    enum Mode { Normal, CancelOpen, CancelPrepare, FailClose }
++
++    struct Lease {
++        trace: Rc<RefCell<Vec<&'static str>>>,
++        mode: Mode,
++        opens: Cell<u8>,
++        close_fails: Cell<bool>,
++        #[cfg(unix)]
++        fd: Cell<std::os::fd::RawFd>,
++    }
++
++    impl PdfOwnedInputLease for Lease {
++        fn open_original(&mut self, cancel: &Cancellation) -> Result<File, Error> {
++            assert_eq!(self.opens.replace(1), 0);
++            self.trace.borrow_mut().push("open-original");
++            let original = file();
++            #[cfg(unix)]
++            self.fd.set(std::os::fd::AsRawFd::as_raw_fd(&original));
++            if matches!(self.mode, Mode::CancelOpen) { cancel.cancel(); }
++            Ok(original)
++        }
++
++        fn prepare_page(
++            &mut self, original: &File, page: u32, appearance: PdfPaperInk, cancel: &Cancellation,
++        ) -> Result<Option<File>, Error> {
++            #[cfg(unix)]
++            assert_eq!(std::os::fd::AsRawFd::as_raw_fd(original), self.fd.get());
++            assert!(original.metadata().unwrap().is_file());
++            assert_eq!((page, appearance), (4, palette()));
++            self.trace.borrow_mut().push("prepare");
++            if matches!(self.mode, Mode::CancelPrepare) { cancel.cancel(); }
++            Ok(Some(file()))
++        }
++
++        fn close(&mut self) -> Result<(), Error> {
++            self.trace.borrow_mut().push("close");
++            if self.close_fails.replace(false) { Err(Error::Unavailable) } else { Ok(()) }
++        }
++    }
++
++    fn fixture(mode: Mode) -> (Box<dyn PdfOwnedInputLease>, Rc<RefCell<Vec<&'static str>>>) {
++        let trace = Rc::new(RefCell::new(Vec::new()));
++        (Box::new(Lease {
++            trace: Rc::clone(&trace), mode, opens: Cell::new(0),
++            close_fails: Cell::new(matches!(mode, Mode::FailClose)),
++            #[cfg(unix)]
++            fd: Cell::new(-1),
++        }), trace)
++    }
++
++    #[test]
++    fn app_lease_supplies_one_original_and_survives_multiple_prepares() {
++        let (lease, trace) = fixture(Mode::Normal);
++        let cancel = Cancellation::default();
++        let mut owned = OwnedPdfInput::acquire(lease, &cancel).unwrap();
++        let original = owned.for_renderer().unwrap();
++        drop(original);
++        for _ in 0..2 {
++            assert!(owned.prepare(4, palette(), &cancel).unwrap().is_some());
++        }
++        assert_eq!(*trace.borrow(), ["open-original", "prepare", "prepare"]);
++        owned.close().unwrap();
++        assert_eq!(owned.for_renderer().unwrap_err(), Error::Unavailable);
++        assert_eq!(owned.prepare(4, palette(), &cancel).unwrap_err(), Error::Unavailable);
++        drop(owned);
++        assert_eq!(*trace.borrow(), ["open-original", "prepare", "prepare", "close"]);
++    }
++
++    #[test]
++    fn cancellation_retires_an_unopened_or_late_original_and_rejects_late_output() {
++        let (lease, trace) = fixture(Mode::Normal);
++        let cancel = Cancellation::default();
++        cancel.cancel();
++        assert!(matches!(OwnedPdfInput::acquire(lease, &cancel), Err(Error::Cancelled)));
++        assert_eq!(*trace.borrow(), ["close"]);
++
++        let (lease, trace) = fixture(Mode::CancelOpen);
++        assert!(matches!(OwnedPdfInput::acquire(lease, &Cancellation::default()), Err(Error::Cancelled)));
++        assert_eq!(*trace.borrow(), ["open-original", "close"]);
++
++        let (lease, trace) = fixture(Mode::CancelPrepare);
++        let cancel = Cancellation::default();
++        let mut owned = OwnedPdfInput::acquire(lease, &cancel).unwrap();
++        assert_eq!(owned.prepare(4, palette(), &cancel).unwrap_err(), Error::Cancelled);
++        drop(owned);
++        assert_eq!(*trace.borrow(), ["open-original", "prepare", "close"]);
++    }
++
++    #[test]
++    fn failed_explicit_close_is_retryable_but_drop_does_not_repeat_it() {
++        for retry in [false, true] {
++            let (lease, trace) = fixture(Mode::FailClose);
++            let mut owned = OwnedPdfInput::acquire(lease, &Cancellation::default()).unwrap();
++            assert_eq!(owned.close(), Err(Error::CloseFailed));
++            if retry { owned.close().unwrap(); }
++            drop(owned);
++            if retry { assert_eq!(*trace.borrow(), ["open-original", "close", "close"]); }
++            else { assert_eq!(*trace.borrow(), ["open-original", "close"]); }
++        }
++    }
++}
+diff --git a/app/alldoc/android/pdf_reader.rs b/app/alldoc/android/pdf_reader.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..524434b65c03573459bc93d422f3c13e1b8028bc
+--- /dev/null
++++ b/app/alldoc/android/pdf_reader.rs
+@@ -0,0 +1,196 @@
++//! Opt-in display-derivative selection on the existing PDF worker.
++use super::{Arc, Cancellation, Error, File, PageMetrics, PdfBitmap, PdfDocument, PdfService, Region, after_close};
++use super::super::{
++    PdfOwnedInputLease, PdfPaperInk, PdfReaderPage, reader_source::{OwnedPdfInput, ReaderSelections},
++};
++use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
++
++// Exact bound of the existing allpdf reader-page producer, not the source cap.
++const MAX_DERIVATIVE_BYTES: u64 = 16 * 1024 * 1024;
++
++/// One authored renderer plus at most two selected or staging derivatives.
++/// All are opened, used and retired on the caller's PDF worker.
++pub struct PdfReaderDocument {
++    // In the implicit drop path, attempt renderer cleanup before releasing
++    // the app source lease. Explicit close also observes cleanup failures.
++    staged: Option<PdfDocument>,
++    selections: ReaderSelections<PdfDocument>,
++    authored: PdfDocument,
++    owned: Option<OwnedPdfInput>,
++    service: Arc<PdfService>,
++    retired: bool,
++}
++
++impl PdfService {
++    /// An ordinary file always displays authored colors and cannot confer
++    /// derivative authority, regardless of its read-only flags.
++    pub fn open_reader(
++        self: &Arc<Self>, file: File, cancel: &Cancellation,
++    ) -> Result<PdfReaderDocument, Error> {
++        let authored = self.open(file, cancel)?;
++        Ok(self.reader(authored, None))
++    }
++
++    /// Adopt one actual app snapshot lease, even on cancellation or failure.
++    /// The original for both the renderer and the producer comes only from it.
++    pub fn open_owned_reader(
++        self: &Arc<Self>, lease: Box<dyn PdfOwnedInputLease>, cancel: &Cancellation,
++    ) -> Result<PdfReaderDocument, Error> {
++        let mut owned = OwnedPdfInput::acquire(lease, cancel)?;
++        let opened = owned.for_renderer().and_then(|file| self.open(file, cancel));
++        let authored = match opened {
++            Ok(authored) => authored,
++            Err(error) => return after_close(owned.close(), || Err(error)),
++        };
++        let mut reader = self.reader(authored, Some(owned));
++        if let Err(error) = cancel.check() {
++            return after_close(reader.close(), || Err(error));
++        }
++        Ok(reader)
++    }
++
++    fn reader(self: &Arc<Self>, authored: PdfDocument, owned: Option<OwnedPdfInput>) -> PdfReaderDocument {
++        PdfReaderDocument {
++            staged: None, selections: ReaderSelections::new(), authored, owned,
++            service: Arc::clone(self), retired: false,
++        }
++    }
++}
++
++impl PdfReaderDocument {
++    pub const fn page_count(&self) -> u32 { self.authored.page_count() }
++
++    /// Draw a base and replace the previous receipt on success. A normal
++    /// failed/cancelled candidate leaves that receipt alone unless retirement
++    /// has started. When both slots are live, refuse before any provider or
++    /// page work; retire one explicitly before using this replacement API.
++    pub fn retain_base_with(
++        &mut self, page: u32, appearance: Option<PdfPaperInk>, cancel: &Cancellation,
++        choose_width: impl FnOnce(PageMetrics) -> Result<u32, Error>,
++    ) -> Result<(PdfBitmap, PdfReaderPage), Error> {
++        self.draw_base(page, appearance, cancel, choose_width, true)
++    }
++
++    /// Draw into a vacant receipt slot without replacing any existing base.
++    /// Both exact receipts can subsequently serve detail. A full table
++    /// returns InvalidRaster before the provider is called or any Page opens.
++    /// The caller owns admission and must retire rejected or evicted bases.
++    ///
++    /// With a retained app snapshot and a requested appearance, the provider
++    /// runs once on this worker, outside a Page lease. None selects authored
++    /// rendering. The width chooser runs at most once, under the draw lease.
++    pub fn retain_additional_base_with(
++        &mut self, page: u32, appearance: Option<PdfPaperInk>, cancel: &Cancellation,
++        choose_width: impl FnOnce(PageMetrics) -> Result<u32, Error>,
++    ) -> Result<(PdfBitmap, PdfReaderPage), Error> {
++        self.draw_base(page, appearance, cancel, choose_width, false)
++    }
++
++    fn draw_base(
++        &mut self, page: u32, appearance: Option<PdfPaperInk>, cancel: &Cancellation,
++        choose_width: impl FnOnce(PageMetrics) -> Result<u32, Error>, replace: bool,
++    ) -> Result<(PdfBitmap, PdfReaderPage), Error> {
++        cancel.check()?;
++        if self.retired { return Err(Error::CloseFailed); }
++        if page >= self.page_count() { return Err(Error::PageOutOfRange); }
++        let slot = self.selections.vacant()?;
++
++        let work = catch_unwind(AssertUnwindSafe(|| {
++            if let (Some(owned), Some(palette)) = (&mut self.owned, appearance) {
++                if let Some(file) = owned.prepare(page, palette, cancel)? {
++                    let metrics = self.authored.page_metrics(page, cancel)?;
++                    self.staged = Some(self.service.open_bounded(file, MAX_DERIVATIVE_BYTES, cancel)?);
++                    let derived = self.staged.as_mut().ok_or(Error::RenderFailed)?;
++                    if derived.page_count() != 1 { return Err(Error::InvalidMetric); }
++                    let mut bitmap = derived.retain_first_with(0, cancel, |metric| {
++                        if metric != metrics { return Err(Error::InvalidMetric); }
++                        choose_width(metric)
++                    })?;
++                    // The derivative's internal page zero never becomes the
++                    // logical page index seen by a ticket or bitmap presenter.
++                    bitmap.page_index = page;
++                    return Ok((bitmap, Some(palette)));
++                }
++            }
++            self.authored.retain_first_with(page, cancel, choose_width).map(|bitmap| (bitmap, None))
++        }));
++        let (bitmap, effective) = match work {
++            Ok(Ok(base)) => base,
++            Ok(Err(error)) => return self.fail_base(error),
++            Err(payload) => {
++                // retain_first_with has already attempted Page cleanup. Retire
++                // before unwinding out of this wrapper; no later tile can use it.
++                self.retired = true;
++                let _ = close_slot(&mut self.staged);
++                resume_unwind(payload);
++            }
++        };
++        if let Err(error) = cancel.check() { return self.fail_base(error); }
++        if replace {
++            if let Err(error) = self.selections.close_all(PdfDocument::close) {
++                return self.fail_base(error);
++            }
++            if let Err(error) = cancel.check() { return self.fail_base(error); }
++        }
++        let receipt = self.selections.install(slot, page, effective, bitmap.page_metrics(), self.staged.take());
++        Ok((bitmap, receipt))
++    }
++
++    /// Draw the original page or exact derivative used by this base. Stale,
++    /// foreign and retired receipts return None without a draw or fallback.
++    pub fn retain_region(
++        &mut self, base: &PdfReaderPage, region: Region, cancel: &Cancellation,
++    ) -> Result<Option<PdfBitmap>, Error> {
++        cancel.check()?;
++        if self.retired { return Ok(None); }
++        let Some(selection) = self.selections.for_page(base) else { return Ok(None); };
++        let (document, physical) = match &mut selection.derivative {
++            Some(derived) => (derived, 0),
++            None => (&mut self.authored, base.page_index()),
++        };
++        let result = document.retain_region_for(physical, region, Some(selection.metrics), cancel);
++        if matches!(result, Err(Error::CloseFailed | Error::Unavailable)) { self.retired = true; }
++        result.map(|mut bitmap| {
++            bitmap.page_index = base.page_index();
++            Some(bitmap)
++        })
++    }
++
++    /// Discard exactly this receipt and its derivative. A stale or foreign
++    /// discard never closes the other base's source.
++    pub fn retire_page(&mut self, base: &PdfReaderPage) -> Result<bool, Error> {
++        if self.retired { return Ok(false); }
++        let result = self.selections.retire(base, PdfDocument::close);
++        if result.is_err() { self.retired = true; }
++        result
++    }
++
++    /// Refuse all further draws and attempt every owned close. Keep any failed
++    /// renderer owner for an explicit retry on the same worker.
++    pub fn close(&mut self) -> Result<(), Error> {
++        self.retired = true;
++        let staged = close_slot(&mut self.staged);
++        let selected = self.selections.close_all(PdfDocument::close);
++        let authored = self.authored.close();
++        staged.and(selected).and(authored)?;
++        // A failed renderer close still owns its lease. Keep app custody
++        // alive for an explicit retry, even though this reader is retired.
++        if let Some(owned) = &mut self.owned { owned.close()?; }
++        self.owned = None;
++        Ok(())
++    }
++
++    fn fail_base<T>(&mut self, error: Error) -> Result<T, Error> {
++        let cleaned = close_slot(&mut self.staged);
++        if cleaned.is_err() || matches!(error, Error::CloseFailed | Error::Unavailable) {
++            self.retired = true;
++        }
++        after_close(cleaned, || Err(error))
++    }
++}
++
++fn close_slot(slot: &mut Option<PdfDocument>) -> Result<(), Error> {
++    if let Some(document) = slot { document.close()?; }
++    *slot = None;
++    Ok(())
++}

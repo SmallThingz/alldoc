@@ -21,7 +21,7 @@ desktop-qt = ["native-ui/qt-widgets", "native-ui/paragraph-declaration"]
 external-document-picker = ["smallthingz-native-ui/saf-document"]
 
 external-pdf-reader = ["external-document-picker", "smallthingz-native-ui/alldoc-pdf"]
-external-pdf-page = ["external-pdf-reader", "smallthingz-native-ui/alldoc-pdf-bitmap-page"]
+external-pdf-page = ["external-pdf-reader", "smallthingz-native-ui/alldoc-pdf-bitmap-page", "smallthingz-native-ui/alldoc-pdf-reader-appearance"]
 external-pdf-zoom = ["external-pdf-page"]
 
 [dependencies]

@@ -1,15 +1,15 @@
 //! Owned by the open worker, inside its Slot lifetime. No renderer or unadmitted bitmap in replies.
 use super::pdf_page::{BaseRequest, Candidate, PreparedBase, Promotion};
-use smallthingz_native_ui::alldoc::pdf::{Cancellation, Error, PdfBitmap, PdfDocument, PdfService};
-use std::{fs::File, marker::PhantomData, rc::Rc};
+use smallthingz_native_ui::alldoc::pdf::{Cancellation, Error, PdfBitmap, PdfReaderDocument, PdfReaderPage, PdfService};
+use std::{fs::File, marker::PhantomData, rc::Rc, sync::Arc};
+use crate::reader::BaseTicket;
 
 #[cfg(feature = "external-pdf-zoom")]
 use super::{zoom_mount::Credit, zoom_worker::{ZoomCandidate, ZoomImage, ZoomRequest}};
-#[cfg(feature = "external-pdf-zoom")]
-use std::sync::Arc;
 
 pub(super) struct Session {
-    doc: Option<PdfDocument>,
+    doc: Option<PdfReaderDocument>,
+    sources: [Option<(BaseTicket, PdfReaderPage)>; 2],
     held: Option<(BaseRequest, PdfBitmap)>,
     #[cfg(feature = "external-pdf-zoom")]
     zoom_held: Option<(ZoomRequest, PdfBitmap, Arc<Credit>)>,
@@ -52,11 +52,11 @@ fn check(cancel: &Cancellation) -> Result<(), &'static str> {
 
 impl Session {
     pub(super) fn open(
-        file: File, service: Option<&PdfService>, cancel: &Cancellation,
+        file: File, service: Option<&Arc<PdfService>>, cancel: &Cancellation,
     ) -> Result<Self, &'static str> {
         check(cancel)?;
-        let doc = service.ok_or(message(Error::Unavailable))?.open(file, cancel).map_err(message)?;
-        let mut session = Self { doc: Some(doc), held: None, _worker_only: PhantomData,
+        let doc = service.ok_or(message(Error::Unavailable))?.open_reader(file, cancel).map_err(message)?;
+        let mut session = Self { doc: Some(doc), sources: [None, None], held: None, _worker_only: PhantomData,
             #[cfg(feature = "external-pdf-zoom")]
             zoom_held: None,
             #[cfg(feature = "external-pdf-zoom")]
@@ -70,13 +70,13 @@ impl Session {
     }
 
     pub(super) fn count(&self) -> u32 {
-        self.doc.as_ref().map_or(0, PdfDocument::page_count)
+        self.doc.as_ref().map_or(0, PdfReaderDocument::page_count)
     }
 
     pub(super) fn is_retired(&self) -> bool { self.doc.is_none() }
 
     fn page_call<T>(
-        &mut self, cancel: &Cancellation, call: impl FnOnce(&mut PdfDocument) -> Result<T, Error>,
+        &mut self, cancel: &Cancellation, call: impl FnOnce(&mut PdfReaderDocument) -> Result<T, Error>,
     ) -> Result<T, &'static str> {
         check(cancel)?;
         let result = call(self.doc.as_mut().ok_or(message(Error::Unavailable))?);
@@ -110,21 +110,74 @@ impl Session {
         if self.zoom_held.is_some() { return Err("PDF region is awaiting promotion or discard."); }
         if self.held.is_some() { return Err("PDF page is awaiting promotion or discard."); }
         if req.ticket.page() != req.page { return Err(message(Error::PageOutOfRange)); }
+        self.keep_source(req.shown_ticket)?;
         let mut plan = None;
-        let bitmap = self.page_call(cancel, |doc| doc.retain_first_with(req.page, cancel, |metrics| {
+        // A new candidate must not retire the still-displayed or cached base.
+        // Ordinary files remain authored; no appearance/custody is fabricated.
+        let (bitmap, source) = self.page_call(cancel, |doc| doc.retain_additional_base_with(req.page, None, cancel, |metrics| {
             let measured = req.plan(metrics)?;
             let width = measured.width;
             plan = Some(measured);
             Ok(width)
         }))?;
-        let plan = plan.ok_or(message(Error::InvalidRaster))?;
-        let candidate = plan.candidate(&bitmap).ok_or(message(Error::InvalidRaster))?;
+        let candidate = plan.and_then(|plan| plan.candidate(&bitmap));
+        let Some(candidate) = candidate else {
+            self.release_receipt(&source)?;
+            return Err(message(Error::InvalidRaster));
+        };
+        let Some(slot) = self.sources.iter_mut().find(|slot| slot.is_none()) else {
+            self.release_receipt(&source)?;
+            return Err("PDF source receipt capacity is unavailable.");
+        };
+        *slot = Some((req.ticket, source));
         self.held = Some((req, bitmap));
         Ok(candidate)
     }
 
-    pub(super) fn discard(&mut self, req: BaseRequest) {
-        drop(self.held.take_if(|(held, _)| *held == req));
+    fn release_receipt(&mut self, receipt: &PdfReaderPage) -> Result<(), &'static str> {
+        let result = self.doc.as_mut().ok_or(message(Error::Unavailable))?.retire_page(receipt);
+        match result {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                let _ = self.retire();
+                Err("PDF source receipt no longer belongs to this reader.")
+            }
+            Err(error) => {
+                let _ = self.retire();
+                Err(message(error))
+            }
+        }
+    }
+
+    fn forget_source(&mut self, ticket: BaseTicket) -> Result<(), &'static str> {
+        if let Some(index) = self.sources.iter().position(|slot| slot.as_ref().is_some_and(|(key, _)| *key == ticket)) {
+            let (_, receipt) = self.sources[index].take().unwrap();
+            self.release_receipt(&receipt)?;
+        }
+        Ok(())
+    }
+
+    fn keep_source(&mut self, ticket: Option<BaseTicket>) -> Result<(), &'static str> {
+        // Refuse a stale/damaged mapping BEFORE retiring any successor source.
+        if let Some(ticket) = ticket
+            && !self.sources.iter().flatten().any(|(key, _)| *key == ticket)
+        { return Err("PDF displayed source is no longer available."); }
+        for index in 0..self.sources.len() {
+            if self.sources[index].as_ref().is_some_and(|(key, _)| Some(*key) != ticket) {
+                let (_, receipt) = self.sources[index].take().unwrap();
+                self.release_receipt(&receipt)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn discard(&mut self, req: BaseRequest) -> Result<(), &'static str> {
+        // A stale discard must not retire an already-promoted/displayed receipt.
+        if self.held.as_ref().is_some_and(|(held, _)| *held == req) {
+            drop(self.held.take());
+            self.forget_source(req.ticket)?;
+        }
+        Ok(())
     }
 
     pub(super) fn promote(
@@ -137,9 +190,12 @@ impl Session {
         // An old acknowledgement must not consume a newer candidate.
         let held = self.held.take_if(|(req, _)| *req == permit.request())
             .ok_or("PDF page request is no longer current.")?;
+        let ticket = held.0.ticket;
         let page = permit.prepare(held.0, held.1);
         // After transfer, release a late result; never recycle promoted pixels.
-        self.after_call(page, cancel)
+        let result = self.after_call(page, cancel);
+        if result.is_err() && !self.is_retired() { self.forget_source(ticket)?; }
+        result
     }
 
     #[cfg(feature = "external-pdf-zoom")]
@@ -153,9 +209,15 @@ impl Session {
         if !credit.covers(req.id) || !req.valid() || self.last_zoom.is_some_and(|id| req.id <= id) {
             return Err(message(Error::InvalidRaster));
         }
+        let source = self.sources.iter().flatten().find(|(ticket, _)| *ticket == req.source.base)
+            .map(|(_, receipt)| receipt.clone()).ok_or("PDF base source is no longer available.")?;
+        // Validate the exact receipt BEFORE pruning; a stale request cannot
+        // retire a successor. The UI drops its neighbor before issuing zoom.
+        self.keep_source(Some(req.source.base))?;
         // An admitted render consumes this route-local serial even on failure.
         self.last_zoom = Some(req.id);
-        let bitmap = self.page_call(cancel, |doc| doc.retain_region(req.source.page, req.plan.region, cancel))?;
+        let bitmap = self.page_call(cancel, |doc| doc.retain_region(&source, req.plan.region, cancel))?
+            .ok_or("PDF base source is no longer available.")?;
         let candidate = req.candidate(&bitmap).map_err(message)?;
         self.zoom_held = Some((req, bitmap, credit));
         Ok(candidate)
@@ -187,6 +249,7 @@ impl Session {
         #[cfg(feature = "external-pdf-zoom")]
         drop(self.zoom_held.take());
         drop(self.held.take());
+        self.sources = [None, None];
         let Some(mut doc) = self.doc.take() else { return Ok(()) };
         // No destructor retry after explicit close. Keep the handle for the
         // single inline retry; repeated failure does not prove FD closure.

@@ -12,6 +12,8 @@ import android.widget.FrameLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import app.smallthingz.alldoc.state.AppAppearance
 import java.io.Closeable
 
@@ -85,7 +87,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
      * slot is the retained host's empty editor slot; this never takes over the window or decor.
      */
     fun mount(slot: FrameLayout, model: MarkdownEditModel, appearance: () -> AppAppearance,
-        onBack: () -> Unit, onSaveCopy: (String) -> Unit, backOwner: () -> (() -> Boolean),
+        onBack: () -> Unit, backOwner: () -> (() -> Boolean),
         fontDocument: () -> Long?, fontInteraction: (Any, Boolean, Long) -> Unit): Mount {
         main()
         check(!mounting && current == null && events.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -93,10 +95,13 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
             model.getApplication<Application>() === activity.application && modelOwner.owns(activity, this, model))
         mounting = true
         try {
-            val route = NativeReaderEditRoute(activity, model, onBack, onSaveCopy, { appearance().theme },
+            var mounted: Mount? = null
+            val route = NativeReaderEditRoute(activity, model, onBack,
+                { draftId -> mounted?.saveCopy(model, draftId) }, { appearance().theme },
                 captureBackOwner = backOwner, appAppearance = appearance, fontDocumentIdentity = fontDocument,
                 onFontInteraction = fontInteraction, documentWindow = this)
             val mount = Mount(slot, route)
+            mounted = mount
             try {
                 check(owns(slot) && slot.childCount == 0 && events.currentState.isAtLeast(Lifecycle.State.STARTED))
                 current = mount
@@ -118,6 +123,17 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         private val route: NativeReaderEditRoute) : View.OnAttachStateChangeListener, Closeable {
         private var retired = false
         private var leave: LeaveTicket? = null
+
+        internal fun saveCopy(model: MarkdownEditModel, draftId: String) {
+            main()
+            val admission = model.state.value.editorAdmission
+            fun current(): Boolean = routeIfCurrent() === route && leave == null &&
+                model.state.value.let { it.draft?.id == draftId && it.editorAdmission == admission }
+            if (!current()) return
+            lifecycleScope.launch {
+                modelOwner.saveCopy(activity, this@DocumentEditWindow, model, draftId, ::current)
+            }
+        }
 
         /** Called only by the receiving Activity's current managed-slot callback.
          * The proof supplier is the original retained native attempt, not attachment.

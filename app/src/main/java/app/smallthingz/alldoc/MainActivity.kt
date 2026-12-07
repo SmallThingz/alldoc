@@ -16,7 +16,6 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.BackEventCompat
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.result.ActivityResultLauncher
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
@@ -34,6 +33,7 @@ import app.smallthingz.alldoc.ui.ReaderAccessModel
 import app.smallthingz.alldoc.sources.LibraryAccess
 import app.smallthingz.alldoc.ui.NativeReaderApp
 import app.smallthingz.alldoc.ui.MarkdownEditModel
+import app.smallthingz.alldoc.ui.MarkdownCopyPicker
 import app.smallthingz.alldoc.fonts.DocumentFontSettingsAdapter
 import app.smallthingz.alldoc.fonts.DocumentFontSettingsActions
 
@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var access: ReaderAccessModel
     private lateinit var nativeApp: NativeReaderApp
     private lateinit var editing: MarkdownEditModel
-    private val markdownCopyPickers = LinkedHashMap<String, ActivityResultLauncher<String>>()
+    private lateinit var markdownCopies: MarkdownCopyPicker
     private var externalDocument = false
     private var windowedCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
     private val openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -93,17 +93,10 @@ class MainActivity : ComponentActivity() {
         reader.restoreExternalOpen(restoredOpen)
         access = ViewModelProvider(this)[ReaderAccessModel::class.java]
         editing = ViewModelProvider(this)[MarkdownEditModel::class.java]
-        lifecycleScope.launch {
-            editing.state.collect { state ->
-                if (state.hydrated) {
-                    val requestId = state.pendingCopy?.requestId
-                    markdownCopyPickers.keys.filter { it != requestId }.forEach { key ->
-                        markdownCopyPickers.remove(key)?.unregister()
-                    }
-                    requestId?.let(::markdownCopyPicker)
-                }
-            }
+        markdownCopies = MarkdownCopyPicker(activityResultRegistry, editing) {
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         }
+        lifecycleScope.launch { editing.state.collect(markdownCopies::observe) }
         updateSystemDark(resources.configuration)
         nativeApp = NativeReaderApp(this, reader, access, onOpen = {
                 try { openDocument.launch(app.smallthingz.alldoc.core.DocumentFormats.pickerMimeTypes) }
@@ -275,38 +268,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         nativeApp.dispose()
-        markdownCopyPickers.values.forEach { it.unregister() }
-        markdownCopyPickers.clear()
+        markdownCopies.close()
         super.onDestroy()
     }
 
-    /** The registry key carries the durable request, including late results after recreation. */
-    private fun markdownCopyPicker(requestId: String): ActivityResultLauncher<String> =
-        markdownCopyPickers.getOrPut(requestId) {
-            activityResultRegistry.register("alldoc-markdown-copy-$requestId", ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
-                editing.acceptSaveCopy(requestId, uri)
-            }
-        }
-
     private fun saveMarkdownCopy(draftId: String) {
-        lifecycleScope.launch {
-            val request = editing.prepareSaveCopy(draftId) ?: return@launch
-            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                editing.cancelPendingPicker(request.requestId, "The copy picker wasn't opened. Return to the draft to save a copy.")
-                return@launch
-            }
-            try {
-                markdownCopyPicker(request.requestId).launch(request.name)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: ActivityNotFoundException) {
-                editing.cancelPendingPicker(request.requestId, "No file picker is available. Your draft is preserved.")
-            } catch (_: SecurityException) {
-                editing.cancelPendingPicker(request.requestId, "The file picker could not be opened. Your draft is preserved.")
-            } catch (_: Exception) {
-                editing.reportPickerUncertain(request.requestId, "The copy picker outcome is uncertain. Your draft is preserved.")
-            }
-        }
+        lifecycleScope.launch { markdownCopies.save(draftId) }
     }
 
     private fun refreshLibraryAccess(returned: Boolean = false) {

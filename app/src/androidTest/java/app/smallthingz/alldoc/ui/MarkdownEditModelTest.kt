@@ -3937,4 +3937,262 @@ class MarkdownEditModelTest {
             }
         }
     }
+    /** Uses the real AndroidX registry and original editor/store; only the system launch
+     * boundary is captured. These cases do not open or write a provider destination.
+     */
+    private class CopyRegistry : androidx.activity.result.ActivityResultRegistry() {
+        val codes = mutableListOf<Int>()
+        var launchFailure: Exception? = null
+        override fun <I, O> onLaunch(requestCode: Int,
+            contract: androidx.activity.result.contract.ActivityResultContract<I, O>, input: I,
+            options: androidx.core.app.ActivityOptionsCompat?) {
+            assertTrue(contract is androidx.activity.result.contract.ActivityResultContracts.CreateDocument)
+            codes += requestCode
+            launchFailure?.let { throw it }
+        }
+    }
+
+    private fun Fixture.copyDraft(): String {
+        val bytes = "# Registry-owned copy\n".toByteArray()
+        main { model.begin { MarkdownEditSource(bytes, "copy.md", MarkdownSourceCodec.hash(bytes)) } }
+        await { it.draft != null && !it.loading && it.writesReady && !it.recoveryChecking }
+        return requireNotNull(model.state.value.draft).id
+    }
+
+    @Test fun copyRegistryLateRetiredAResultCannotConsumeCurrentB() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            lateinit var registry: CopyRegistry
+            lateinit var copies: MarkdownCopyPicker
+            main { registry = CopyRegistry(); copies = MarkdownCopyPicker(registry, fixture.model) { true } }
+            try {
+                runBlocking { withContext(Dispatchers.Main) { copies.save(draft) } }
+                val a = requireNotNull(fixture.model.state.value.pendingCopy).requestId
+                val codeA = registry.codes.single()
+                main { fixture.model.cancelPendingPicker(a, "Explicitly cancel A") }
+                fixture.await { it.pendingCopy == null }
+                main { copies.observe(fixture.model.state.value) }
+                runBlocking { withContext(Dispatchers.Main) { copies.save(draft) } }
+                val b = requireNotNull(fixture.model.state.value.pendingCopy).requestId
+                val codeB = registry.codes.last()
+                assertTrue(a != b); assertTrue(codeA != codeB)
+                val before = recordHashes(File(fixture.root, "markdown-drafts"))
+                main {
+                    registry.dispatchResult(codeA, android.app.Activity.RESULT_OK,
+                        android.content.Intent().setData(Uri.parse("content://fixture.invalid/late-A-never-open")))
+                    registry.dispatchResult(codeA, android.app.Activity.RESULT_CANCELED, null)
+                    assertEquals(b, fixture.model.state.value.pendingCopy?.requestId)
+                    assertNull(fixture.model.state.value.returnedPicker)
+                    assertFalse(fixture.model.state.value.writingCopy)
+                }
+                assertEquals(before, recordHashes(File(fixture.root, "markdown-drafts")))
+                main { registry.dispatchResult(codeB, android.app.Activity.RESULT_CANCELED, null) }
+                fixture.await { it.pendingCopy == null && !it.writingCopy }
+                assertEquals(draft, fixture.model.state.value.draft?.id)
+                assertEquals(2, registry.codes.size)
+            } finally { main { copies.close() } }
+        }
+    }
+
+    @Test fun copyRegistryRestoresResultBeforeRegistrationWithoutRelaunch() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            lateinit var registry: CopyRegistry
+            lateinit var copies: MarkdownCopyPicker
+            main { registry = CopyRegistry(); copies = MarkdownCopyPicker(registry, fixture.model) { true } }
+            try {
+                runBlocking { withContext(Dispatchers.Main) { copies.save(draft) } }
+                val request = requireNotNull(fixture.model.state.value.pendingCopy).requestId
+                val code = registry.codes.single()
+                main {
+                    val state = Bundle().also(registry::onSaveInstanceState)
+                    copies.close()
+                    registry = CopyRegistry().also { it.onRestoreInstanceState(state) }
+                    // Exactly the original raw result can arrive before hydration/observation.
+                    assertTrue(registry.dispatchResult(code, android.app.Activity.RESULT_CANCELED, null))
+                    copies = MarkdownCopyPicker(registry, fixture.model) { true }
+                    copies.observe(MarkdownEditState())
+                    assertEquals(request, fixture.model.state.value.pendingCopy?.requestId)
+                    copies.observe(fixture.model.state.value)
+                }
+                fixture.await { it.pendingCopy == null && !it.writingCopy }
+                main { copies.observe(fixture.model.state.value) }
+                assertTrue(registry.codes.isEmpty())
+                assertEquals(draft, fixture.model.state.value.draft?.id)
+            } finally { main { copies.close() } }
+        }
+    }
+
+    @Test fun copyPickerWithdrawnMountAfterPreparationDoesNotLaunch() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            lateinit var registry: CopyRegistry
+            lateinit var copies: MarkdownCopyPicker
+            main { registry = CopyRegistry(); copies = MarkdownCopyPicker(registry, fixture.model) { true } }
+            try {
+                var checks = 0
+                runBlocking { withContext(Dispatchers.Main) { copies.save(draft) { ++checks == 1 } } }
+                fixture.await { it.pendingCopy == null && !it.preparingCopy }
+                assertTrue(checks >= 2)
+                assertTrue(registry.codes.isEmpty())
+                assertEquals(draft, fixture.model.state.value.draft?.id)
+            } finally { main { copies.close() } }
+        }
+    }
+
+    @Test fun copyPickerNotResumedSettlesRequestWithoutLaunching() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            lateinit var registry: CopyRegistry
+            lateinit var copies: MarkdownCopyPicker
+            main { registry = CopyRegistry(); copies = MarkdownCopyPicker(registry, fixture.model) { false } }
+            try {
+                runBlocking { withContext(Dispatchers.Main) { copies.save(draft) } }
+                fixture.await { it.pendingCopy == null && !it.preparingCopy }
+                assertTrue(registry.codes.isEmpty())
+                assertEquals(draft, fixture.model.state.value.draft?.id)
+            } finally { main { copies.close() } }
+        }
+    }
+
+    @Test fun copyPickerFailureAndUncertainLaunchKeepOriginalDistinctOutcomes() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            lateinit var registry: CopyRegistry
+            lateinit var copies: MarkdownCopyPicker
+            main {
+                registry = CopyRegistry().apply { launchFailure = android.content.ActivityNotFoundException() }
+                copies = MarkdownCopyPicker(registry, fixture.model) { true }
+            }
+            try {
+                runBlocking { withContext(Dispatchers.Main) { copies.save(draft) } }
+                fixture.await { it.pendingCopy == null && !it.preparingCopy }
+                main {
+                    copies.observe(fixture.model.state.value)
+                    registry.launchFailure = java.io.IOException("injected uncertain framework return")
+                }
+                runBlocking { withContext(Dispatchers.Main) { copies.save(draft) } }
+                fixture.await { it.pendingCopy?.state == MarkdownCopyState.UNKNOWN }
+                val request = requireNotNull(fixture.model.state.value.pendingCopy).requestId
+                main { copies.observe(fixture.model.state.value) }
+                runBlocking { withContext(Dispatchers.Main) { copies.save(draft) } }
+                assertEquals(2, registry.codes.size) // no automatic or repeated save retry
+                assertEquals(request, fixture.model.state.value.pendingCopy?.requestId)
+                assertEquals(draft, fixture.model.state.value.draft?.id)
+            } finally { main { copies.close() } }
+        }
+    }
+
+    @Test fun ordinaryBackSettlesCompositionAndRetiresItsOriginalBatchBeforeCheckpoint() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                lateinit var field: MarkdownHistoryTextField
+                lateinit var ime: android.view.inputmethod.InputConnection
+                val completed = CountDownLatch(1)
+                val lock = storeMutex(fixture.model)
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, { completed.countDown() }, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                        field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                    }
+                    instrumentation.waitForIdleSync()
+                    runBlocking { lock.lock() }
+                    try {
+                        scenario.onActivity {
+                            ime = requireNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                            assertTrue(ime.beginBatchEdit())
+                            assertTrue(ime.setComposingText("settled before Back ", 1))
+                            assertTrue(route.handleBack())
+                            assertEquals(-1, android.view.inputmethod.BaseInputConnection.getComposingSpanStart(field.text))
+                            val depth = MarkdownHistoryTextField::class.java.getDeclaredField("batchDepth").apply { isAccessible = true }
+                            assertEquals(0, depth.getInt(field))
+                            assertFalse(ime.finishComposingText()) // retired, not merely disabled
+                            assertFalse(ime.commitText("late old input", 1))
+                            assertEquals(1L, completed.count)
+                            assertSame(field, editor(route.view))
+                        }
+                        fixture.await { it.checkpointing }
+                    } finally { lock.unlock() }
+                    assertTrue(completed.await(20, TimeUnit.SECONDS))
+                    val saved = MarkdownDraftStore(File(fixture.root, "markdown-drafts")).load(draft)
+                    assertEquals(fixture.model.state.value.text, saved.text)
+                    assertTrue(saved.text.contains("settled before Back "))
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
+    @Test fun ordinaryBackFailedCompositionRetirementPreservesTheMountedEditor() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                var backs = 0
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, { backs++ }, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        val field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                        val ime = requireNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                            as android.view.inputmethod.InputConnectionWrapper
+                        assertTrue(ime.setComposingText("still composing ", 1))
+                        ime.setTarget(object : android.view.inputmethod.BaseInputConnection(field, true) {
+                            override fun finishComposingText(): Boolean = false
+                        })
+                        assertTrue(route.handleBack())
+                        assertEquals(0, backs)
+                        assertEquals(draft, fixture.model.state.value.draft?.id)
+                        assertSame(field, editor(route.view)); assertTrue(field.isEnabled)
+                        assertTrue(android.view.inputmethod.BaseInputConnection.getComposingSpanStart(field.text) >= 0)
+                    }
+                    instrumentation.waitForIdleSync()
+                    assertEquals(0, backs)
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
+    @Test fun ordinaryBackOwnerWithdrawalDuringCheckpointCannotPopASuccessor() {
+        Fixture().use { fixture ->
+            fixture.copyDraft()
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                var current = true
+                var backs = 0
+                val lock = storeMutex(fixture.model)
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, { backs++ }, {}, { AppTheme.SYSTEM },
+                            captureBackOwner = { { current } })
+                        activity.setContentView(route.view); route.bind(true)
+                    }
+                    instrumentation.waitForIdleSync()
+                    runBlocking { lock.lock() }
+                    try {
+                        scenario.onActivity {
+                            val field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                            val ime = requireNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                            assertTrue(ime.commitText("accepted before withdrawal ", 1))
+                            assertTrue(route.handleBack()); current = false
+                        }
+                        fixture.await { it.checkpointing }
+                    } finally { lock.unlock() }
+                    fixture.await { !it.checkpointing && !it.dirty }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        assertEquals(0, backs)
+                        assertTrue(requireNotNull(editor(route.view)).isEnabled)
+                        assertTrue(fixture.model.state.value.text.contains("accepted before withdrawal "))
+                    }
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
 }

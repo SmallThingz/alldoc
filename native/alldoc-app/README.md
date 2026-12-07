@@ -252,3 +252,13 @@ resumed-Activity marker; it must not be removed until matching Java/Kotlin class
 managed keep rules, launcher policy and real linked inputs are qualified. The
 `android/managed-editor-consumer-rules.pro` file protects the JNI and framework
 restoration names; it is not APK or R8 acceptance.
+
+The receiving editor now uses the original `MarkdownCopyPicker` policy shared
+with `MainActivity`. Its retained state Fragment hosts AndroidX's existing
+`ActivityResultRegistry` and `CreateDocument` contract; only the platform launch
+transport differs. A mounted Save-copy action rechecks its route/draft/admission
+and actual resume before launch. Result registration waits for model hydration,
+retains the durable request key across recreation, and never relaunches on restore.
+Result-state metadata is not a persisted URI grant. A closed physical mount cancels
+neither an accepted model write nor its receipt. This callback source does not
+complete the native Shell mount, Back/result-wake glue or Android acceptance.

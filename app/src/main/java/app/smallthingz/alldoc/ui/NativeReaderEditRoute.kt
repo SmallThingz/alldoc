@@ -642,7 +642,7 @@ internal class NativeReaderEditRoute(private val activity: Activity,
             state.canReloadSavedDraft) View.VISIBLE else View.GONE
         val currentEditor = ownsEditorBinding(state)
         editor.visibility = if (showingDocument && !state.readOnly && !state.previewVisible && currentEditor) View.VISIBLE else View.GONE
-        editor.isEnabled = canAct && (!leaving || settlingManagedInput) && !state.readOnly && currentEditor
+        editor.isEnabled = canAct && (!leaving || settlingInput) && !state.readOnly && currentEditor
         editorFocusIndicator.visibility = if (editor.visibility == View.VISIBLE && editor.isEnabled && editor.hasFocus()) View.VISIBLE else View.GONE
         refreshHistoryButtons()
         val showRenderedText = showingDocument && (state.readOnly || state.previewVisible)
@@ -824,7 +824,7 @@ internal class NativeReaderEditRoute(private val activity: Activity,
     }
 
     private var managedLeave: ManagedLeave? = null
-    private var settlingManagedInput = false
+    private var settlingInput = false
 
     /** Reserve this exact physical editor for a retained Activity attempt. The caller must
      * install its ticket before start(); a synchronous checkpoint can answer immediately.
@@ -879,12 +879,12 @@ internal class NativeReaderEditRoute(private val activity: Activity,
             if (started || released) return
             started = true
             val inputSettled = if (!owns() || !model.managedLeaveCurrent(original) || !owns()) false else {
-                settlingManagedInput = true
+                settlingInput = true
                 try {
                     render(model.state.value) // an unchanged hold may have been rendered disabled
                     owns() && model.managedLeaveCurrent(original) && owns() &&
                         editor.settleForLeave(original.draft, original.admission)
-                } finally { settlingManagedInput = false }
+                } finally { settlingInput = false }
             }
             if (!inputSettled) {
                 reply(false); return
@@ -983,7 +983,17 @@ internal class NativeReaderEditRoute(private val activity: Activity,
         if (model.state.value.recoveryListing && model.state.value.draft != null) { model.showRetainedText(); return true }
         if (leaving) return true
         val ownsBack = captureBackOwner()
-        leaving = true; render(model.state.value)
+        leaving = true // reserve before IME callbacks; nested Back cannot start another leave
+        if (externalResult == null) {
+            var settled = false
+            try {
+                settled = allowed() && ownsBack() && settleSourceForBack() && allowed() && ownsBack()
+            } finally {
+                if (!settled) { leaving = false; if (!disposed) render(model.state.value) }
+            }
+            if (!settled) return true
+        }
+        render(model.state.value)
         scope.launch {
             try {
                 val saved = if (externalResult == null) model.prepareExternalOpen() else model.flushForLeave()
@@ -993,6 +1003,24 @@ internal class NativeReaderEditRoute(private val activity: Activity,
         }
         return true
     }
+    private fun settleSourceForBack(): Boolean {
+        val before = model.state.value
+        val draft = before.draft ?: return true
+        if (!before.showingDocument || before.readOnly || before.previewVisible) return true
+        if (!ownsEditorBinding(before) || editor.visibility != View.VISIBLE) return false
+        settlingInput = true
+        return try {
+            // Render/reentrant model notifications must not disable the original connection
+            // before its composition and accepted batches settle. Never drain a replacement.
+            render(before)
+            allowed() && editor.settleForLeave(draft.id, before.editorAdmission) &&
+                model.state.value.let { after ->
+                    after.draft?.id == draft.id && after.editorAdmission == before.editorAdmission &&
+                        editor.text?.toString().orEmpty() == after.text
+                }
+        } finally { settlingInput = false }
+    }
+
     override fun saveState(out: Bundle) {
         rememberViewport()
         out.remove("markdownDraft"); out.remove("markdownSelectionStart"); out.remove("markdownSelectionEnd")

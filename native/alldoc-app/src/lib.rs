@@ -626,6 +626,12 @@ pub mod terminal_app {
     }
 
     #[cfg(any(test, target_os = "linux"))]
+    impl From<TerminalApp> for EditorBinding {
+        /// Use the stock committed-input binding for an already admitted app.
+        fn from(app: TerminalApp) -> Self { Self { app, active: None, visit: 0 } }
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
     impl EditorBinding {
         fn reconcile(&mut self) {
             let action = match &self.app.0.route {
@@ -700,7 +706,7 @@ pub mod terminal_app {
         use native_ui::terminal::{TerminalMetrics, TerminalTheme};
         native_ui::terminal::run_with_editor(
             TerminalMetrics::default(), TerminalTheme::default(),
-            EditorBinding { app, ..EditorBinding::default() },
+            EditorBinding::from(app),
             EditorBinding::update,
             EditorBinding::view,
             editor,

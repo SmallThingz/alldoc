@@ -108,3 +108,8 @@ inherits = "release"
 opt-level = "z"
 lto = "off"
 panic = "unwind"
+
+[[test]]
+name = "terminal_error_keyboard"
+path = "tests/terminal_error_keyboard.rs"
+required-features = ["terminal"]

@@ -45,7 +45,10 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
     "DocumentDraftCallbacks.kt", "DocumentLeaveCallbacks.java", "DocumentBackCallbacks.java",
     "MarkdownDraftObservation.kt", "MarkdownCopyPicker.kt", "MarkdownEditModel.kt",
     "MarkdownEditHistory.kt", "MarkdownHistoryTextField.kt", "NativeReaderEditRoute.kt",
-    "NativeReaderEditStatus.kt", "NativeReaderRoute.kt"))
+    "NativeReaderEditStatus.kt", "NativeReaderRoute.kt")) + tuple(
+    Path("app/src/main/java/app/smallthingz/alldoc/core") / name for name in (
+        "Document.kt", "DocumentReadPolicy.kt", "MarkdownDocument.kt", "MarkdownTableLayout.kt", "TexSource.kt")) + (
+    Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownSourceCodec.kt"),)
 MANAGED_EDITOR_FILES = (*MANAGED_EDITOR_SOURCES, APP / "android/managed-editor-consumer-rules.pro")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 ENV.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",

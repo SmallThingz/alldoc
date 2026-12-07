@@ -1,6 +1,6 @@
 package app.smallthingz.alldoc.editing
 
-import app.smallthingz.alldoc.core.DocumentParser
+import app.smallthingz.alldoc.core.DocumentReadPolicy
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -84,7 +84,7 @@ internal data class MarkdownSourceCodec(val bom: Boolean, val newline: MarkdownN
     }
 
     companion object {
-        const val TEXT_LIMIT = DocumentParser.TEXT_LIMIT
+        const val TEXT_LIMIT = DocumentReadPolicy.TEXT_LIMIT
 
         private fun ByteArray.hasUtf8Bom() = size >= 3 &&
             this[0] == 0xef.toByte() && this[1] == 0xbb.toByte() && this[2] == 0xbf.toByte()

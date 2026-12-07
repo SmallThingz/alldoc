@@ -6,7 +6,6 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.Charset
-import java.util.concurrent.CancellationException
 import java.util.zip.ZipFile
 import javax.xml.parsers.SAXParserFactory
 import org.jsoup.nodes.Element
@@ -18,7 +17,7 @@ import org.xml.sax.helpers.DefaultHandler
 
 object DocumentParser {
     const val INPUT_LIMIT = 16 * 1024 * 1024
-    const val TEXT_LIMIT = 512 * 1024
+    const val TEXT_LIMIT = DocumentReadPolicy.TEXT_LIMIT
     const val DIAGRAM_SOURCE_LIMIT = 64 * 1024
     private const val BLOCK_LIMIT = 4096
 
@@ -73,18 +72,10 @@ object DocumentParser {
         return document.takeIf { TexSource.isPreview(it.fidelity) }
     }
 
-    internal fun check(cancel: () -> Boolean) {
-        if (Thread.currentThread().isInterrupted || cancel()) throw CancellationException("Document read cancelled")
-    }
+    internal fun check(cancel: () -> Boolean) = DocumentReadPolicy.check(cancel)
 
-    internal fun removeHiddenSubtrees(root: Element, cancel: () -> Boolean) {
-        // Static text retains searchable until-found content, but not ordinary hidden subtrees.
-        for (element in root.select("[hidden]")) {
-            check(cancel)
-            val value = element.attr("hidden")
-            if (!(value.equals("until-found", ignoreCase = true) && value.all { it <= '\u007f' })) element.remove()
-        }
-    }
+    internal fun removeHiddenSubtrees(root: Element, cancel: () -> Boolean) =
+        DocumentReadPolicy.removeHiddenSubtrees(root, cancel)
 
     private fun ByteArray.startsWith(prefix: ByteArray): Boolean = size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 

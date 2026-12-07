@@ -139,9 +139,9 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
 
         /** JetBrains owns Markdown grammar; the bounded HTML bridge reuses our existing inert DOM parser. */
         fun parse(text: String, truncated: Boolean = false, cancel: () -> Boolean = { false }): MarkdownDocument {
-            fun check() = DocumentParser.check(cancel)
+            fun check() = DocumentReadPolicy.check(cancel)
             check()
-            val limited = text.takeScalarSafe(DocumentParser.TEXT_LIMIT)
+            val limited = text.takeScalarSafe(DocumentReadPolicy.TEXT_LIMIT)
             val source = limited.replace("\r\n", "\n").replace('\r', '\n')
             val flavour = GFMFlavourDescriptor(useSafeLinks = true, absolutizeAnchorLinks = false,
                 makeHttpsAutoLinks = true, useTagFilter = false)
@@ -193,7 +193,7 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
             check()
             val body = Jsoup.parseBodyFragment(html).body()
             check()
-            DocumentParser.removeHiddenSubtrees(body, cancel)
+            DocumentReadPolicy.removeHiddenSubtrees(body, cancel)
             body.select("input[type=checkbox]").forEach { input ->
                 input.replaceWith(TextNode(if (input.hasAttr("checked")) "☑ " else "☐ "))
             }
@@ -303,7 +303,7 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
             var visited = 0
             var measuredVisited = 0
             fun check(depth: Int = 0, measuring: Boolean = false) {
-                DocumentParser.check(cancel)
+                DocumentReadPolicy.check(cancel)
                 val count = if (measuring) ++measuredVisited else ++visited
                 if (count > 200_000 || depth > 64) throw IOException("Markdown structure exceeds its reading limit.")
             }
@@ -320,7 +320,7 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
                     if (kind != MarkdownKind.CODE || (mathFenceClosed == null && markdownDiagramEngine(language) == null)) return
                     check()
                     val separator = if (blocks.isEmpty()) "" else "\n\n"
-                    if (blocks.size >= MAX_BLOCKS || plain.length + separator.length > DocumentParser.TEXT_LIMIT) {
+                    if (blocks.size >= MAX_BLOCKS || plain.length + separator.length > DocumentReadPolicy.TEXT_LIMIT) {
                         tailTruncated = true; return
                     }
                     plain.append(separator)
@@ -332,9 +332,9 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
                 var offset = 0
                 while (offset < content.text.length) {
                     check()
-                    if (blocks.size >= MAX_BLOCKS || plain.length >= DocumentParser.TEXT_LIMIT) { tailTruncated = true; return }
+                    if (blocks.size >= MAX_BLOCKS || plain.length >= DocumentReadPolicy.TEXT_LIMIT) { tailTruncated = true; return }
                     val separator = if (blocks.isEmpty() || offset > 0) "" else "\n\n"
-                    val remaining = DocumentParser.TEXT_LIMIT - plain.length - separator.length
+                    val remaining = DocumentReadPolicy.TEXT_LIMIT - plain.length - separator.length
                     if (remaining <= 0) { tailTruncated = true; return }
                     var end = minOf(content.text.length, offset + MAX_BLOCK_TEXT, offset + remaining)
                     if (end < content.text.length && end > offset && content.text[end - 1].isHighSurrogate() && content.text[end].isLowSurrogate()) end--
@@ -474,7 +474,7 @@ data class MarkdownDocument(val blocks: List<MarkdownBlock>, val plainText: Stri
                     // Two separators per row conservatively cover every possible batch boundary.
                     paddedTotal += counts[columns].toLong() * (prefixWidth + 2) + lastTotals[columns]
                 }
-                padded = padded && paddedTotal <= DocumentParser.TEXT_LIMIT - plain.length
+                padded = padded && paddedTotal <= DocumentReadPolicy.TEXT_LIMIT - plain.length
                 var rows = ArrayList<List<MarkdownText>>()
                 var size = 0
                 val headers = IntArray(64)

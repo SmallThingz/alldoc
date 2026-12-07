@@ -119,6 +119,9 @@ class PreparationTests(unittest.TestCase):
         for name in ("OtherActivity.kt", "NativeMarkdownEditResultHost.kt", "NativeReaderHost.kt"):
             unrelated = self.repo/"app/src/main/java/app/smallthingz/alldoc/ui"/name
             unrelated.write_text("not this receiving editor\n")
+        for name in ("DocumentParser.kt", "NativeDocuments.kt"):
+            unrelated = self.repo/"app/src/main/java/app/smallthingz/alldoc/core"/name
+            unrelated.write_text("not the Markdown-only domain\n")
         return commit(self.repo)
 
     def test_managed_editor_projection_is_explicit_and_excludes_other_activities(self):
@@ -129,6 +132,13 @@ class PreparationTests(unittest.TestCase):
         # The real managed route implements this shared contract, not the stock host.
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderRoute.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderHost.kt"), managed)
+        # Markdown preview must compile from the same domain sources without the
+        # multi-format dispatcher's native importer bindings.
+        for name in ("Document.kt", "DocumentReadPolicy.kt", "MarkdownDocument.kt", "MarkdownTableLayout.kt", "TexSource.kt"):
+            self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/core") / name, managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownSourceCodec.kt"), managed)
+        self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/core/DocumentParser.kt"), managed)
+        self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/core/NativeDocuments.kt"), managed)
         self.assertFalse(set(p.MANAGED_EDITOR_SOURCES) & ordinary.keys())
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/OtherActivity.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeMarkdownEditResultHost.kt"), managed)

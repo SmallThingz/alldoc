@@ -91,7 +91,7 @@ internal object TexSource {
         var index = start
         var lineStart = start
         while (index < end) {
-            if (index % 1024 == 0) DocumentParser.check(cancel)
+            if (index % 1024 == 0) DocumentReadPolicy.check(cancel)
             when (source[index]) {
                 '\r', '\n' -> lineStart = index + 1
                 '~', '\u000c' -> plainProse = false
@@ -120,7 +120,7 @@ internal object TexSource {
             }
             index++
         }
-        DocumentParser.check(cancel)
+        DocumentReadPolicy.check(cancel)
         val body = if (article && plainProse) {
             while (start < end && source[start].isTexSpace()) start++
             while (end > start && source[end - 1].isTexSpace()) end--

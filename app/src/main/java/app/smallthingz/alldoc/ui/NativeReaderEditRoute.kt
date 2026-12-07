@@ -43,7 +43,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.smallthingz.alldoc.R
-import app.smallthingz.alldoc.core.DocumentParser
+import app.smallthingz.alldoc.core.DocumentReadPolicy
 import app.smallthingz.alldoc.editing.MarkdownCopyState
 import app.smallthingz.alldoc.editing.MarkdownSourceCodec
 import app.smallthingz.alldoc.state.AppTheme
@@ -89,7 +89,7 @@ internal class MarkdownSourceInputFilter(private val codec: () -> MarkdownSource
             val retainedLength = dest.length.toLong() - (dend - dstart)
             // CRLF normalization removes at most one of every two incoming code units.
             // Reject an impossible paste before inspecting or materializing its characters.
-            if (retainedLength + (incomingLength + 1L) / 2L > DocumentParser.TEXT_LIMIT)
+            if (retainedLength + (incomingLength + 1L) / 2L > DocumentReadPolicy.TEXT_LIMIT)
                 throw IllegalArgumentException("This editor supports complete Markdown source up to 512 KiB. The insertion was not applied.")
             var hasCr = false
             var normalizedLength = end.toLong() - start
@@ -97,7 +97,7 @@ internal class MarkdownSourceInputFilter(private val codec: () -> MarkdownSource
                 hasCr = true
                 if (index + 1 < end && source[index + 1] == '\n') normalizedLength--
             }
-            if (dest.length.toLong() - (dend - dstart) + normalizedLength > DocumentParser.TEXT_LIMIT)
+            if (dest.length.toLong() - (dend - dstart) + normalizedLength > DocumentReadPolicy.TEXT_LIMIT)
                 throw IllegalArgumentException("This editor supports complete Markdown source up to 512 KiB. The insertion was not applied.")
             val normalized = if (hasCr) SpannableStringBuilder(source, start, end).apply {
                 for (index in length - 1 downTo 0) if (this[index] == '\r') {

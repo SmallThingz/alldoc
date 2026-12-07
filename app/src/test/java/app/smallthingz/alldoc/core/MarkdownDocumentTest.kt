@@ -144,9 +144,9 @@ class MarkdownDocumentTest {
         assertTrue(table.warnings.any { it.contains("excerpt") })
         assertTrue(table.toDocument().toPlainText().startsWith("[Document excerpt: remaining content omitted.]\n\n"))
         assertFalse(table.plainText.startsWith("[Document excerpt:"))
-        val input = MarkdownDocument.parse("x".repeat(DocumentParser.TEXT_LIMIT + 20))
+        val input = MarkdownDocument.parse("x".repeat(DocumentReadPolicy.TEXT_LIMIT + 20))
         assertTrue(input.truncated)
-        assertTrue(input.plainText.length <= DocumentParser.TEXT_LIMIT)
+        assertTrue(input.plainText.length <= DocumentReadPolicy.TEXT_LIMIT)
         assertEquals("[Document excerpt: remaining content omitted.]\n\n" + input.plainText, input.toDocument().toPlainText())
         assertOffsets(input)
     }

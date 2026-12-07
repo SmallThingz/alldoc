@@ -205,8 +205,8 @@
     },
     {
       "path": "third_party/patches/native-ui-components-d213-pdf-owned-input.patch",
-      "sha256": "bd37cd161215d35bdfee36e60b35dde99449a381b2d06cc168dbb05179d7b52c",
-      "tree": "9dfec331ce80d4b973ae6d1400c9a48210f57623",
+      "sha256": "92cca2ad21a4aed94902b250d5c2d0ffcb4cbfa47ce3b602dbd7c544122c1f49",
+      "tree": "530b59cf2882b410a661eff24df8b901b9124a57",
       "files": [
         {
           "path": "Cargo.toml",
@@ -231,9 +231,9 @@
             "bytes": 17222
           },
           "post": {
-            "git_blob": "47c2b2a268439f643bfaff906e518be620807d55",
-            "sha256": "92527f08091d894a612559ac34b99852fb172407280f4fad3e1ac1a86c129abd",
-            "bytes": 18329
+            "git_blob": "4b6bf38cd011d6d2d53f610e1ab6ac1da8bb6f30",
+            "sha256": "bf3d55de8141a21ce4f26d04cea77abef53be9858475a96f03d916593af17ba0",
+            "bytes": 18352
           }
         },
         {
@@ -245,9 +245,9 @@
             "bytes": 19887
           },
           "post": {
-            "git_blob": "5d67ff27862ac75951dc8787fb7baefffec1515c",
-            "sha256": "35f1146e7ff772c1f7fbfaa538f551b6f401f3e7ec309ae182794536d591a6ba",
-            "bytes": 20574
+            "git_blob": "0375ede23203395da86a8933bcd733ab78087d56",
+            "sha256": "9b9182735ca5d627eaa5c380f9f04c01b8b9b5db5fab295e93aebf6b0cd568a0",
+            "bytes": 20597
           }
         },
         {
@@ -255,9 +255,9 @@
           "mode": "100644",
           "pre": null,
           "post": {
-            "git_blob": "dbab5c451f0102f08f91bd904df580b294b152fd",
-            "sha256": "68dc5ab328491c07747db60d1e2326d5a2cf7914ade95476de8876207025c4a3",
-            "bytes": 16054
+            "git_blob": "172e44990dfb2d7c6cd7d560c12e38b84d4d9c39",
+            "sha256": "bc0a29342523c528acf68db7508ca6b3290706a02796b29ac719d337ca3c26d4",
+            "bytes": 21996
           }
         },
         {
@@ -265,9 +265,37 @@
           "mode": "100644",
           "pre": null,
           "post": {
-            "git_blob": "524434b65c03573459bc93d422f3c13e1b8028bc",
-            "sha256": "366e8afd781116c4979d6e3f66fc9bca7a79f98c6c65403e0b2fe599e8cde225",
-            "bytes": 9285
+            "git_blob": "b493a6e824a0ca45099d30296685290b99d8907c",
+            "sha256": "3cbc8385f42c6adf489319438cf99ca8253bcbac94e1cedf7e54e152b7fdb5d7",
+            "bytes": 13255
+          }
+        },
+        {
+          "path": "app/alldoc/android/PdfReader.java",
+          "mode": "100644",
+          "pre": {
+            "git_blob": "d9c74f051b1a43b8b2a9c3581d9514677f5c7a14",
+            "sha256": "2765852739291547cc2032fa20e36a072712794e5b689e6a11fcdab106dba17e",
+            "bytes": 3505
+          },
+          "post": {
+            "git_blob": "e65af4ea7d2ed3fb6dd3bbfa28cc2d9cb391c89e",
+            "sha256": "be03891a2cdb40bd2719a2b821d5c9fbfe80a4794dd1275b7ff4caed7b1fe310",
+            "bytes": 4447
+          }
+        },
+        {
+          "path": "app/alldoc/android/pdf-consumer-rules.pro",
+          "mode": "100644",
+          "pre": {
+            "git_blob": "35dc45c56f4611e45d53acc6000256d79eb71d37",
+            "sha256": "acf4b0408b26b6133a929783b301bfe7a51c9c0b94b599b177dfbd7c50913524",
+            "bytes": 388
+          },
+          "post": {
+            "git_blob": "43bdc053004f6f2bc3ab753d5ce84e252e41b38b",
+            "sha256": "8488651be196ec97b9407bde4d9d25dfc8b61fb1de7e1f44f57c826148449f17",
+            "bytes": 474
           }
         }
       ]

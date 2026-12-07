@@ -11,7 +11,7 @@ index 34c770ed9abe89af8162efbdd600f65c13aaf74d..3a8f0afa9b05dc328b5294acab1c71f5
  # The root SAF test harness uses the same target dependencies as the leaf.
  saf-document = ["dep:smallthingz-saf-document", "dep:jni", "dep:libc"]
 diff --git a/app/alldoc/common/pdf/mod.rs b/app/alldoc/common/pdf/mod.rs
-index 54630f68b3d87db6c1a9ce023e821d5b27ce7ba6..47c2b2a268439f643bfaff906e518be620807d55 100644
+index 54630f68b3d87db6c1a9ce023e821d5b27ce7ba6..4b6bf38cd011d6d2d53f610e1ab6ac1da8bb6f30 100644
 --- a/app/alldoc/common/pdf/mod.rs
 +++ b/app/alldoc/common/pdf/mod.rs
 @@ -9,6 +9,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +19,7 @@ index 54630f68b3d87db6c1a9ce023e821d5b27ce7ba6..47c2b2a268439f643bfaff906e518be6
  #[cfg(target_os = "android")]
  pub use android::{PdfBitmap, PdfDocument, PdfService};
 +#[cfg(all(target_os = "android", feature = "alldoc-pdf-reader-appearance"))]
-+pub use android::PdfReaderDocument;
++pub use android::{PdfOwnedOpenFailure, PdfReaderDocument};
 +
 +#[cfg(feature = "alldoc-pdf-reader-appearance")]
 +#[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,7 +52,7 @@ index 54630f68b3d87db6c1a9ce023e821d5b27ce7ba6..47c2b2a268439f643bfaff906e518be6
  #[cfg(any(test, target_os = "android"))]
  mod bitmap_lease;
 diff --git a/app/alldoc/android/pdf.rs b/app/alldoc/android/pdf.rs
-index cb63c4b73e424da431f3fcd0c895ceae4d3cc854..5d67ff27862ac75951dc8787fb7baefffec1515c 100644
+index cb63c4b73e424da431f3fcd0c895ceae4d3cc854..0375ede23203395da86a8933bcd733ab78087d56 100644
 --- a/app/alldoc/android/pdf.rs
 +++ b/app/alldoc/android/pdf.rs
 @@ -17,6 +17,12 @@ use std::{fs::File, marker::PhantomData, os::fd::AsRawFd, rc::Rc, sync::Arc};
@@ -63,7 +63,7 @@ index cb63c4b73e424da431f3fcd0c895ceae4d3cc854..5d67ff27862ac75951dc8787fb7baeff
 +#[path = "pdf_reader.rs"]
 +mod reader;
 +#[cfg(feature = "alldoc-pdf-reader-appearance")]
-+pub use reader::PdfReaderDocument;
++pub use reader::{PdfOwnedOpenFailure, PdfReaderDocument};
 +
  pub struct PdfService {
      vm: Arc<JavaVM>,
@@ -130,13 +130,13 @@ index cb63c4b73e424da431f3fcd0c895ceae4d3cc854..5d67ff27862ac75951dc8787fb7baeff
                  vm, cancel)
 diff --git a/app/alldoc/common/pdf/reader_source.rs b/app/alldoc/common/pdf/reader_source.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..dbab5c451f0102f08f91bd904df580b294b152fd
+index 0000000000000000000000000000000000000000..172e44990dfb2d7c6cd7d560c12e38b84d4d9c39
 --- /dev/null
 +++ b/app/alldoc/common/pdf/reader_source.rs
-@@ -0,0 +1,384 @@
+@@ -0,0 +1,522 @@
 +//! Trusted app custody and precise base selection for reader appearance.
 +use super::{Cancellation, Error, PageMetrics, PdfPaperInk, document_lease::after_close};
-+use std::{fs::File, rc::Rc};
++use std::{fmt, fs::File, marker::PhantomData, rc::Rc};
 +
 +/// Transfer one already-owned, immutable app snapshot lease to this reader
 +/// worker. This is a trust contract with the app's snapshot owner, not an
@@ -171,21 +171,16 @@ index 0000000000000000000000000000000000000000..dbab5c451f0102f08f91bd904df580b2
 +}
 +
 +impl OwnedPdfInput {
-+    pub(super) fn acquire(
-+        lease: Box<dyn PdfOwnedInputLease>, cancel: &Cancellation,
-+    ) -> Result<Self, Error> {
-+        let mut owned = Self { lease: Some(lease), original: None, close_attempted: false };
-+        let opened = (|| {
-+            cancel.check()?;
-+            let file = owned.lease.as_mut().ok_or(Error::Unavailable)?.open_original(cancel)?;
-+            cancel.check()?;
-+            owned.original = Some(file);
-+            Ok(())
-+        })();
-+        match opened {
-+            Ok(()) => Ok(owned),
-+            Err(error) => after_close(owned.close(), || Err(error)),
-+        }
++    pub(super) fn new(lease: Box<dyn PdfOwnedInputLease>) -> Self {
++        Self { lease: Some(lease), original: None, close_attempted: false }
++    }
++
++    pub(super) fn acquire_original(&mut self, cancel: &Cancellation) -> Result<(), Error> {
++        cancel.check()?;
++        let file = self.lease.as_mut().ok_or(Error::Unavailable)?.open_original(cancel)?;
++        cancel.check()?;
++        self.original = Some(file);
++        Ok(())
 +    }
 +
 +    pub(super) fn for_renderer(&self) -> Result<File, Error> {
@@ -217,6 +212,59 @@ index 0000000000000000000000000000000000000000..dbab5c451f0102f08f91bd904df580b2
 +impl Drop for OwnedPdfInput {
 +    fn drop(&mut self) {
 +        if !self.close_attempted { let _ = self.close(); }
++    }
++}
++
++/// The open attempt has ended. Keep only unconfirmed cleanup owners;
++/// close the renderer first and release input custody only after it closes.
++pub(super) struct ReaderOpenFailure<D> {
++    cause: Error,
++    error: Error,
++    renderer: Option<D>,
++    owned: Option<OwnedPdfInput>,
++    _worker: PhantomData<Rc<()>>,
++}
++
++impl<D> ReaderOpenFailure<D> {
++    pub(super) fn rollback(
++        cause: Error, renderer: Option<D>, mut owned: OwnedPdfInput,
++        close_renderer: impl FnOnce(&mut D) -> Result<(), Error>,
++    ) -> Self {
++        // Once rollback supplies an error handle, only the caller should
++        // retry. In particular Drop cannot release custody behind a failed
++        // renderer close that prevented even the first input close.
++        owned.close_attempted = true;
++        let mut failure = Self {
++            cause, error: cause, renderer, owned: Some(owned), _worker: PhantomData,
++        };
++        if failure.close(close_renderer).is_err() { failure.error = Error::CloseFailed; }
++        failure
++    }
++
++    pub(super) const fn cause(&self) -> Error { self.cause }
++    pub(super) const fn error(&self) -> Error { self.error }
++    pub(super) fn cleanup_pending(&self) -> bool { self.renderer.is_some() || self.owned.is_some() }
++
++    pub(super) fn close(&mut self, close_renderer: impl FnOnce(&mut D) -> Result<(), Error>)
++        -> Result<(), Error>
++    {
++        if let Some(renderer) = &mut self.renderer {
++            after_close(close_renderer(renderer), || Ok(()))?;
++            self.renderer = None;
++        }
++        if let Some(owned) = &mut self.owned {
++            owned.close()?;
++            self.owned = None;
++        }
++        Ok(())
++    }
++}
++
++impl<D> fmt::Debug for ReaderOpenFailure<D> {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("ReaderOpenFailure")
++            .field("cause", &self.cause).field("error", &self.error)
++            .field("cleanup_pending", &self.cleanup_pending()).finish()
 +    }
 +}
 +
@@ -458,20 +506,35 @@ index 0000000000000000000000000000000000000000..dbab5c451f0102f08f91bd904df580b2
 +    }
 +
 +    fn fixture(mode: Mode) -> (Box<dyn PdfOwnedInputLease>, Rc<RefCell<Vec<&'static str>>>) {
++        fixture_with_failed_close(mode, matches!(mode, Mode::FailClose))
++    }
++
++    fn fixture_with_failed_close(mode: Mode, fails: bool)
++        -> (Box<dyn PdfOwnedInputLease>, Rc<RefCell<Vec<&'static str>>>)
++    {
 +        let trace = Rc::new(RefCell::new(Vec::new()));
 +        (Box::new(Lease {
-+            trace: Rc::clone(&trace), mode, opens: Cell::new(0),
-+            close_fails: Cell::new(matches!(mode, Mode::FailClose)),
++            trace: Rc::clone(&trace), mode, opens: Cell::new(0), close_fails: Cell::new(fails),
 +            #[cfg(unix)]
 +            fd: Cell::new(-1),
 +        }), trace)
++    }
++
++    fn acquire(lease: Box<dyn PdfOwnedInputLease>, cancel: &Cancellation)
++        -> Result<OwnedPdfInput, ReaderOpenFailure<()>>
++    {
++        let mut owned = OwnedPdfInput::new(lease);
++        match owned.acquire_original(cancel) {
++            Ok(()) => Ok(owned),
++            Err(cause) => Err(ReaderOpenFailure::rollback(cause, None, owned, |_| unreachable!())),
++        }
 +    }
 +
 +    #[test]
 +    fn app_lease_supplies_one_original_and_survives_multiple_prepares() {
 +        let (lease, trace) = fixture(Mode::Normal);
 +        let cancel = Cancellation::default();
-+        let mut owned = OwnedPdfInput::acquire(lease, &cancel).unwrap();
++        let mut owned = acquire(lease, &cancel).unwrap();
 +        let original = owned.for_renderer().unwrap();
 +        drop(original);
 +        for _ in 0..2 {
@@ -490,26 +553,101 @@ index 0000000000000000000000000000000000000000..dbab5c451f0102f08f91bd904df580b2
 +        let (lease, trace) = fixture(Mode::Normal);
 +        let cancel = Cancellation::default();
 +        cancel.cancel();
-+        assert!(matches!(OwnedPdfInput::acquire(lease, &cancel), Err(Error::Cancelled)));
++        let Err(failure) = acquire(lease, &cancel) else { panic!("cancelled acquire succeeded"); };
++        assert_eq!(failure.error(), Error::Cancelled);
++        assert!(!failure.cleanup_pending());
 +        assert_eq!(*trace.borrow(), ["close"]);
 +
 +        let (lease, trace) = fixture(Mode::CancelOpen);
-+        assert!(matches!(OwnedPdfInput::acquire(lease, &Cancellation::default()), Err(Error::Cancelled)));
++        let Err(failure) = acquire(lease, &Cancellation::default()) else { panic!("late acquire succeeded"); };
++        assert_eq!(failure.error(), Error::Cancelled);
++        assert!(!failure.cleanup_pending());
 +        assert_eq!(*trace.borrow(), ["open-original", "close"]);
 +
 +        let (lease, trace) = fixture(Mode::CancelPrepare);
 +        let cancel = Cancellation::default();
-+        let mut owned = OwnedPdfInput::acquire(lease, &cancel).unwrap();
++        let mut owned = acquire(lease, &cancel).unwrap();
 +        assert_eq!(owned.prepare(4, palette(), &cancel).unwrap_err(), Error::Cancelled);
 +        drop(owned);
 +        assert_eq!(*trace.borrow(), ["open-original", "prepare", "close"]);
 +    }
 +
 +    #[test]
++    fn cancelled_acquire_preserves_failed_input_close_for_explicit_retry() {
++        for after_open in [false, true] {
++            for retry in [false, true] {
++                let cancel = Cancellation::default();
++                let mode = if after_open { Mode::CancelOpen } else {
++                    cancel.cancel();
++                    Mode::Normal
++                };
++                let (lease, trace) = fixture_with_failed_close(mode, true);
++                let Err(mut failure) = acquire(lease, &cancel) else { panic!("cancelled acquire succeeded"); };
++                assert_eq!(failure.cause(), Error::Cancelled);
++                assert_eq!(failure.error(), Error::CloseFailed);
++                assert!(failure.cleanup_pending());
++                if retry {
++                    failure.close(|_| panic!("no renderer was acquired")).unwrap();
++                    assert!(!failure.cleanup_pending());
++                    assert_eq!(failure.error(), Error::CloseFailed);
++                }
++                drop(failure);
++                let mut expected = if after_open { vec!["open-original"] } else { Vec::new() };
++                expected.push("close");
++                if retry { expected.push("close"); }
++                assert_eq!(*trace.borrow(), expected);
++            }
++        }
++    }
++
++    #[test]
++    fn open_rollback_keeps_renderer_and_input_in_order_without_implicit_retry() {
++        for retry in [false, true] {
++            let (lease, trace) = fixture_with_failed_close(Mode::Normal, true);
++            let owned = acquire(lease, &Cancellation::default()).unwrap();
++            let mut failure = ReaderOpenFailure::rollback(Error::OpenFailed, Some(7), owned, |r| {
++                assert_eq!(*r, 7);
++                trace.borrow_mut().push("renderer-failed");
++                Err(Error::CloseFailed)
++            });
++            assert_eq!((failure.cause(), failure.error()), (Error::OpenFailed, Error::CloseFailed));
++            assert!(failure.cleanup_pending());
++            assert_eq!(*trace.borrow(), ["open-original", "renderer-failed"]);
++            if retry {
++                assert_eq!(failure.close(|r| {
++                    assert_eq!(*r, 7);
++                    trace.borrow_mut().push("renderer-closed");
++                    Ok(())
++                }), Err(Error::CloseFailed));
++                assert!(failure.cleanup_pending());
++                failure.close(|_| panic!("already closed renderer retried")).unwrap();
++                assert!(!failure.cleanup_pending());
++                failure.close(|_| panic!("confirmed close is idempotent")).unwrap();
++            }
++            drop(failure);
++            if retry {
++                assert_eq!(*trace.borrow(), ["open-original", "renderer-failed", "renderer-closed", "close", "close"]);
++            } else {
++                assert_eq!(*trace.borrow(), ["open-original", "renderer-failed"]);
++            }
++        }
++    }
++
++    #[test]
++    fn even_a_send_renderer_has_a_worker_local_open_failure() {
++        // If this type ever implements Send, both impls match and inference
++        // fails. This needs no host-specific API or external dependency.
++        trait AmbiguousIfSend<A> { fn marker() {} }
++        impl<T> AmbiguousIfSend<()> for T {}
++        impl<T: Send> AmbiguousIfSend<u8> for T {}
++        let _ = <ReaderOpenFailure<u8> as AmbiguousIfSend<_>>::marker;
++    }
++
++    #[test]
 +    fn failed_explicit_close_is_retryable_but_drop_does_not_repeat_it() {
 +        for retry in [false, true] {
 +            let (lease, trace) = fixture(Mode::FailClose);
-+            let mut owned = OwnedPdfInput::acquire(lease, &Cancellation::default()).unwrap();
++            let mut owned = acquire(lease, &Cancellation::default()).unwrap();
 +            assert_eq!(owned.close(), Err(Error::CloseFailed));
 +            if retry { owned.close().unwrap(); }
 +            drop(owned);
@@ -520,16 +658,21 @@ index 0000000000000000000000000000000000000000..dbab5c451f0102f08f91bd904df580b2
 +}
 diff --git a/app/alldoc/android/pdf_reader.rs b/app/alldoc/android/pdf_reader.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..524434b65c03573459bc93d422f3c13e1b8028bc
+index 0000000000000000000000000000000000000000..b493a6e824a0ca45099d30296685290b99d8907c
 --- /dev/null
 +++ b/app/alldoc/android/pdf_reader.rs
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,278 @@
 +//! Opt-in display-derivative selection on the existing PDF worker.
-+use super::{Arc, Cancellation, Error, File, PageMetrics, PdfBitmap, PdfDocument, PdfService, Region, after_close};
-+use super::super::{
-+    PdfOwnedInputLease, PdfPaperInk, PdfReaderPage, reader_source::{OwnedPdfInput, ReaderSelections},
++use super::{
++    Arc, Cancellation, DocumentLease, Error, File, MAX_FILE_BYTES, Object, PageMetrics, PdfBitmap,
++    PdfDocument, PdfService, Region, after_close, isolate_offset, step, worker,
 +};
-+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
++use super::super::{
++    PdfOwnedInputLease, PdfPaperInk, PdfReaderPage,
++    reader_source::{OwnedPdfInput, ReaderOpenFailure, ReaderSelections},
++};
++use jni::{JValue, jni_sig, jni_str};
++use std::{fmt, marker::PhantomData, os::fd::AsRawFd, panic::{AssertUnwindSafe, catch_unwind, resume_unwind}};
 +
 +// Exact bound of the existing allpdf reader-page producer, not the source cap.
 +const MAX_DERIVATIVE_BYTES: u64 = 16 * 1024 * 1024;
@@ -547,6 +690,33 @@ index 0000000000000000000000000000000000000000..524434b65c03573459bc93d422f3c13e
 +    retired: bool,
 +}
 +
++/// Failed owned open, optionally retaining the exact close-only owners on the
++/// same worker. Dropping this value does not retry explicit rollback. A
++/// pending failure does not prove the renderer or app snapshot was closed.
++#[derive(Debug)]
++#[must_use = "check cleanup_pending and explicitly close on the owning worker"]
++pub struct PdfOwnedOpenFailure(ReaderOpenFailure<PdfDocument>);
++
++impl PdfOwnedOpenFailure {
++    /// Reported open error. CloseFailed takes precedence if rollback failed.
++    /// This verdict is unchanged by later successful cleanup.
++    pub const fn error(&self) -> Error { self.0.error() }
++    /// The error that caused rollback, before any cleanup attempt.
++    pub const fn cause(&self) -> Error { self.0.cause() }
++    pub fn cleanup_pending(&self) -> bool { self.0.cleanup_pending() }
++    /// Retry only unconfirmed cleanup, in order. Never opens or draws.
++    pub fn close(&mut self) -> Result<(), Error> { self.0.close(PdfDocument::close) }
++
++    fn rollback(cause: Error, renderer: Option<PdfDocument>, input: OwnedPdfInput) -> Self {
++        Self(ReaderOpenFailure::rollback(cause, renderer, input, PdfDocument::close))
++    }
++}
++
++impl fmt::Display for PdfOwnedOpenFailure {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(&self.error(), f) }
++}
++impl std::error::Error for PdfOwnedOpenFailure {}
++
 +impl PdfService {
 +    /// An ordinary file always displays authored colors and cannot confer
 +    /// derivative authority, regardless of its read-only flags.
@@ -561,18 +731,68 @@ index 0000000000000000000000000000000000000000..524434b65c03573459bc93d422f3c13e
 +    /// The original for both the renderer and the producer comes only from it.
 +    pub fn open_owned_reader(
 +        self: &Arc<Self>, lease: Box<dyn PdfOwnedInputLease>, cancel: &Cancellation,
-+    ) -> Result<PdfReaderDocument, Error> {
-+        let mut owned = OwnedPdfInput::acquire(lease, cancel)?;
-+        let opened = owned.for_renderer().and_then(|file| self.open(file, cancel));
-+        let authored = match opened {
-+            Ok(authored) => authored,
-+            Err(error) => return after_close(owned.close(), || Err(error)),
-+        };
-+        let mut reader = self.reader(authored, Some(owned));
-+        if let Err(error) = cancel.check() {
-+            return after_close(reader.close(), || Err(error));
++    ) -> Result<PdfReaderDocument, PdfOwnedOpenFailure> {
++        let mut owned = OwnedPdfInput::new(lease);
++        if let Err(cause) = owned.acquire_original(cancel) {
++            return Err(PdfOwnedOpenFailure::rollback(cause, None, owned));
 +        }
-+        Ok(reader)
++        let file = match owned.for_renderer() {
++            Ok(file) => file,
++            Err(cause) => return Err(PdfOwnedOpenFailure::rollback(cause, None, owned)),
++        };
++        let authored = match self.open_owned_document(file, cancel) {
++            Ok(authored) => authored,
++            Err((cause, renderer)) => return Err(PdfOwnedOpenFailure::rollback(cause, renderer, owned)),
++        };
++        if let Err(cause) = cancel.check() {
++            return Err(PdfOwnedOpenFailure::rollback(cause, Some(authored), owned));
++        }
++        Ok(self.reader(authored, Some(owned)))
++    }
++
++    fn open_owned_document(
++        &self, file: File, cancel: &Cancellation,
++    ) -> Result<PdfDocument, (Error, Option<PdfDocument>)> {
++        let before_holder = |cause| (cause, None);
++        cancel.check().map_err(before_holder)?;
++        let input = isolate_offset(file, MAX_FILE_BYTES).map_err(before_holder)?;
++        cancel.check().map_err(before_holder)?;
++        // Promote an EMPTY holder in a separate JNI scope before transferring
++        // any FD. Failure of global promotion cannot lose a live PDF renderer.
++        let handle: Object = worker(&self.vm, |env| {
++            let local = step(env, Error::OpenFailed, |env| {
++                env.call_static_method(&*self.class, jni_str!("createOwned"),
++                    jni_sig!("()Lorg/smallthingz/ui/alldoc/PdfReader;"), &[])?.l()
++            })?;
++            if local.is_null() { return Err(Error::OpenFailed); }
++            step(env, Error::OpenFailed, |env| env.new_global_ref(&local))
++        }).map_err(before_holder)?;
++        let mut doc = PdfDocument {
++            vm: Arc::clone(&self.vm), lease: DocumentLease::new(handle), page_count: 0,
++            _owner: PhantomData,
++        };
++        let opened = worker(&self.vm, |env| {
++            cancel.check()?;
++            let holder = doc.lease.reader()?.as_obj();
++            let status = step(env, Error::OpenFailed, |env| {
++                env.call_method(holder, jni_str!("openOwned"), jni_sig!("(I)I"),
++                    &[JValue::Int(input.as_raw_fd())])?.i()
++            })?;
++            match status {
++                0 => (),
++                1 => return Err(Error::ProtectedOrDenied),
++                _ => return Err(Error::OpenFailed),
++            }
++            cancel.check()?;
++            let count = step(env, Error::OpenFailed, |env| {
++                env.call_method(holder, jni_str!("pageCount"), jni_sig!("()I"), &[])?.i()
++            })?;
++            u32::try_from(count).ok().filter(|&n| n != 0).ok_or(Error::OpenFailed)
++        });
++        match opened {
++            Ok(count) => { doc.page_count = count; Ok(doc) }
++            Err(cause) => Err((cause, Some(doc))),
++        }
 +    }
 +
 +    fn reader(self: &Arc<Self>, authored: PdfDocument, owned: Option<OwnedPdfInput>) -> PdfReaderDocument {
@@ -720,3 +940,72 @@ index 0000000000000000000000000000000000000000..524434b65c03573459bc93d422f3c13e
 +    *slot = None;
 +    Ok(())
 +}
+diff --git a/app/alldoc/android/PdfReader.java b/app/alldoc/android/PdfReader.java
+index d9c74f051b1a43b8b2a9c3581d9514677f5c7a14..e65af4ea7d2ed3fb6dd3bbfa28cc2d9cb391c89e 100644
+--- a/app/alldoc/android/PdfReader.java
++++ b/app/alldoc/android/PdfReader.java
+@@ -11,6 +11,9 @@ import java.io.IOException;
+ public final class PdfReader {
+     private PdfRenderer renderer;
+     private PdfRenderer.Page activePage;
++    private ParcelFileDescriptor openingFd;
++
++    private PdfReader() {}
+ 
+     private PdfReader(ParcelFileDescriptor fd) throws IOException {
+         renderer = new PdfRenderer(fd);
+@@ -41,6 +44,24 @@ public final class PdfReader {
+         }
+     }
+ 
++    // The caller promotes this empty holder before any PDF or duplicate FD
++    // exists. A throwing open leaves all acquired state reachable by close.
++    static PdfReader createOwned() { return new PdfReader(); }
++
++    int openOwned(int rawFd) throws IOException {
++        if (renderer != null || openingFd != null) {
++            throw new IllegalStateException("PDF reader already owns input");
++        }
++        openingFd = ParcelFileDescriptor.fromFd(rawFd);
++        try {
++            renderer = new PdfRenderer(openingFd);
++        } catch (SecurityException protectedOrDenied) {
++            return 1;
++        }
++        openingFd = null; // PdfRenderer now owns the duplicate.
++        return 0;
++    }
++
+     int pageCount() { return renderer.getPageCount(); }
+ 
+     // Retain the exact Page until its close succeeds, including if a cleanup
+@@ -84,8 +105,14 @@ public final class PdfReader {
+         return !Float.isNaN(value) && !Float.isInfinite(value);
+     }
+ 
+-    void close() {
+-        if (renderer == null) return;
++    void close() throws IOException {
++        if (renderer == null) {
++            if (openingFd != null) {
++                openingFd.close();
++                openingFd = null;
++            }
++            return;
++        }
+         try {
+             closePage();
+         } finally {
+diff --git a/app/alldoc/android/pdf-consumer-rules.pro b/app/alldoc/android/pdf-consumer-rules.pro
+index 35dc45c56f4611e45d53acc6000256d79eb71d37..43bdc053004f6f2bc3ab753d5ce84e252e41b38b 100644
+--- a/app/alldoc/android/pdf-consumer-rules.pro
++++ b/app/alldoc/android/pdf-consumer-rules.pro
+@@ -1,6 +1,8 @@
+ # JNI-only names on the dependency's own bridge.
+ -keep class org.smallthingz.ui.alldoc.PdfReader {
+     static org.smallthingz.ui.alldoc.PdfReader open(int,int[]);
++    static org.smallthingz.ui.alldoc.PdfReader createOwned();
++    int openOwned(int);
+     int pageCount();
+     android.graphics.pdf.PdfRenderer$Page openPage(int);
+     void closePage();

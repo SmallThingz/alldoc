@@ -24,6 +24,20 @@ impl Services {
     /// A weak handle to the already-bound UI owner, for the original initializer.
     /// Obtaining it starts no model, observation, worker or editor.
     pub(crate) fn editor(&self) -> Editor { Window::editor(&self._editor) }
+    /// Projection at binding only: no Window/Activity or borrowed picker may cross
+    /// to a document worker, and lack of PDF support still admits other formats.
+    pub(crate) fn document_resources(&self) -> crate::external_picker::resumed::Resources {
+        #[cfg(feature = "external-pdf-owned-input")]
+        let stock = &self.stock.stock;
+        #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-owned-input")))]
+        let stock = &self.stock;
+        crate::external_picker::resumed::Resources {
+            #[cfg(feature = "external-pdf-reader")]
+            pdf: stock.pdf(),
+            #[cfg(feature = "external-pdf-owned-input")]
+            producer: self.stock.producer.clone(),
+        }
+    }
     pub(crate) fn bind(env: &mut Env<'_>, activity: &JObject<'_>) -> Result<Self, String> {
         let stock = Stock::bind(env, activity).map_err(|e| format!("reader service: {e:?}"))?;
         let editor = Window::bind(env, activity).map_err(|e| format!("editor owner: {e:?}"))?;

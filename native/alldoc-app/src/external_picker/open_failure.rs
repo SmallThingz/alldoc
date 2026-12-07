@@ -206,6 +206,8 @@ mod tests {
                 let mailbox = Arc::new(Mutex::new(None));
                 let stop = Arc::new(Stop::default());
                 let live = Live {
+                    #[cfg(feature = "managed-document-editor")]
+                    incoming: None,
                     #[cfg(feature = "external-pdf-zoom")]
                     zoom: Default::default(),
                     owner, phase: Phase::Opening(ticket), stop: stop.clone(),

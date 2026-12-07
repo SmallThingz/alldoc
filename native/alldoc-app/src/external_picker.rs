@@ -44,6 +44,9 @@ use crate::{
     reading_scene::Reader,
 };
 use native_ui::android::ServiceWake;
+mod publication;
+#[cfg(feature = "managed-document-editor")]
+pub(crate) mod resumed;
 use smallthingz_native_ui::saf::{
     self, DocumentPicker, PickCompletion, PickRequest, PickWaiter, ReadOffer, SelectedDocument,
 };
@@ -85,6 +88,9 @@ impl Drop for Slot {
 }
 
 enum Work {
+    #[cfg(feature = "managed-document-editor")]
+    Resumed(Ticket, ContentUri, native_ui::android::ResumedDocumentWorkerPermit,
+        native_ui::android::ResumedDocumentWork),
     #[cfg(feature = "external-pdf-zoom")]
     Zoom(zoom_worker::ZoomWork),
     Await(Ticket, PickWaiter),
@@ -182,6 +188,8 @@ impl Recent {
 }
 
 struct Live {
+    #[cfg(feature = "managed-document-editor")]
+    incoming: Option<resumed::Scope>,
     #[cfg(feature = "external-pdf-zoom")]
     zoom: zoom_route::ZoomRoute,
     recent: Recent,
@@ -264,13 +272,34 @@ fn parse(
 fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Option<Reply>>>, wake: ServiceWake,
     #[cfg(feature = "external-pdf-reader")] pdf: Option<Arc<PdfService>>,
     #[cfg(feature = "external-pdf-owned-input")] producer: Option<Arc<pdf_owned_input::Producer>>,
+    #[cfg(feature = "managed-document-editor")] incoming: Option<Arc<resumed::Fence>>,
 ) {
     #[cfg(feature = "external-pdf-page")]
     let mut pages = pdf_jobs::PdfJobs::default();
-    let mut cancelled = || stop.is_cancelled();
+    let current = || !stop.is_cancelled() && {
+        #[cfg(feature = "managed-document-editor")]
+        { incoming.as_ref().is_none_or(|fence| fence.current()) }
+        #[cfg(not(feature = "managed-document-editor"))]
+        { true }
+    };
+    let mut cancelled = || !current();
     while let Ok(job) = jobs.recv() {
         if cancelled() { break; }
         let reply = match job {
+            #[cfg(feature = "managed-document-editor")]
+            Work::Resumed(ticket, uri, permit, input) => {
+                let result = permit.bind().ok_or(HostError::Cancelled).and_then(|credential| {
+                    input.open(&credential, current)
+                        .map(|file| Receipt::Opened(uri, ReadResource::from_read_only_file(file)))
+                        .map_err(|error| match error.kind() {
+                            std::io::ErrorKind::Interrupted => HostError::Cancelled,
+                            std::io::ErrorKind::PermissionDenied => HostError::Denied,
+                            std::io::ErrorKind::NotFound => HostError::NotFound,
+                            _ => HostError::Io,
+                        })
+                });
+                Reply::Open(HostReply { ticket, result })
+            }
             #[cfg(feature = "external-pdf-zoom")]
             Work::Zoom(cmd) => pages.zoom(cmd, &stop),
             #[cfg(feature = "external-pdf-page")]
@@ -301,13 +330,7 @@ fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Opt
         };
         // One reply per admitted phase; the owner consumes it before issuing
         // another job. A queued wake is not proof of selection or successful I/O.
-        if cancelled() { break; }
-        {
-            let mut slot = out.lock().unwrap_or_else(|e| e.into_inner());
-            if slot.is_some() { break; }
-            *slot = Some(reply);
-        }
-        if wake.wake().is_err() { break; }
+        if !publication::publish(&out, reply, current, || wake.wake().is_ok()) { break; }
     }
 }
 
@@ -342,6 +365,8 @@ impl Flow {
 
     pub(crate) fn ready(&mut self) -> Progress {
         let Ok(live) = &mut self.0 else { return Progress::None };
+        #[cfg(feature = "managed-document-editor")]
+        if live.incoming.as_ref().is_some_and(|scope| !scope.fence.current()) { return Progress::None; }
         let Some(slot) = live.replies.upgrade() else {
             self.0 = Err(OpenFailure::new(UNAVAILABLE));
             return Progress::Changed;
@@ -354,6 +379,8 @@ impl Flow {
             Err(TryLockError::Poisoned(e)) => e.into_inner().take(),
         };
         let Some(reply) = reply else { return Progress::None };
+        #[cfg(feature = "managed-document-editor")]
+        if live.incoming.as_ref().is_some_and(|scope| !scope.fence.current()) { return Progress::None; }
         match live.accept(reply) {
             Ok(progress) => progress,
             Err(error) => { self.0 = Err(OpenFailure::new(error)); Progress::Changed }
@@ -466,6 +493,27 @@ impl Flow {
     }
 }
 
+// Shared by genuine picker activation and an already admitted incoming flow.
+// Slot is owned by the one worker until actual exit, never released by UI cancel.
+fn start_worker(slot: Slot, wake: &ServiceWake,
+    #[cfg(feature = "external-pdf-reader")] pdf: Option<Arc<PdfService>>,
+    #[cfg(feature = "external-pdf-owned-input")] producer: Option<Arc<pdf_owned_input::Producer>>,
+    #[cfg(feature = "managed-document-editor")] incoming: Option<Arc<resumed::Fence>>,
+) -> Result<(Arc<Stop>, SyncSender<Work>, Weak<Mutex<Option<Reply>>>), &'static str> {
+    let stop = Arc::new(Stop::default());
+    let (work, jobs) = sync_channel(1);
+    let out = Arc::new(Mutex::new(None));
+    let replies = Arc::downgrade(&out);
+    let flag = stop.clone();
+    let signal = wake.clone();
+    std::thread::Builder::new().name("alldoc-open".into())
+        .spawn(move || worker(slot, flag, jobs, out, signal,
+            #[cfg(feature = "external-pdf-reader")] pdf,
+            #[cfg(feature = "external-pdf-owned-input")] producer,
+            #[cfg(feature = "managed-document-editor")] incoming)).map_err(|_| UNAVAILABLE)?;
+    Ok((stop, work, replies))
+}
+
 impl Live {
     fn start(picker: &DocumentPicker, wake: &ServiceWake,
         #[cfg(feature = "external-pdf-reader")] pdf: Option<Arc<PdfService>>,
@@ -478,15 +526,11 @@ impl Live {
         let slot = Slot::claim()?;
         #[cfg(feature = "external-pdf-zoom")]
         let (slot, interest) = Slot::claim(wake).ok_or(BUSY)?;
-        let stop = Arc::new(Stop::default());
-        let (work, jobs) = sync_channel(1);
-        let out = Arc::new(Mutex::new(None));
-        let replies = Arc::downgrade(&out);
-        let flag = stop.clone();
-        let signal = wake.clone();
-        // Fail before issuing OS UI if no thread is available.
-        std::thread::Builder::new().name("alldoc-open".into())
-            .spawn(move || worker(slot, flag, jobs, out, signal, #[cfg(feature = "external-pdf-reader")] pdf, #[cfg(feature = "external-pdf-owned-input")] producer)).map_err(|_| UNAVAILABLE)?;
+        // Same original bounded worker; no picker is issued by its prologue.
+        let (stop, work, replies) = start_worker(slot, wake,
+            #[cfg(feature = "external-pdf-reader")] pdf,
+            #[cfg(feature = "external-pdf-owned-input")] producer,
+            #[cfg(feature = "managed-document-editor")] None)?;
         let Some((ticket, Command::PickDocument)) = owner.dispatch(effect) else { return Err(UNAVAILABLE) };
         let (request, waiter) = picker.open_document().map_err(|error| {
             let failure = host_error(error);
@@ -497,6 +541,8 @@ impl Live {
         Ok(Self {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: zoom_route::ZoomRoute::with_interest(interest),
+            #[cfg(feature = "managed-document-editor")]
+            incoming: None,
             recent: Recent::Selecting(expected_recent_uri), owner, phase: Phase::Picking(ticket, request), stop, work, replies })
     }
 
@@ -618,6 +664,8 @@ mod tests {
         let mut flow = Flow(Ok(Live {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: Default::default(),
+            #[cfg(feature = "managed-document-editor")]
+            incoming: None,
             recent: Recent::Done, owner, phase: Phase::Parsing(current), work, replies: Arc::downgrade(&mailbox),
             stop: stop.clone(),
         }));
@@ -649,6 +697,8 @@ mod tests {
         let mut flow = Flow(Ok(Live {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: Default::default(),
+            #[cfg(feature = "managed-document-editor")]
+            incoming: None,
             recent: Recent::Done, owner, phase: Phase::Parsing(current), work,
             replies: Arc::downgrade(&mailbox), stop: Arc::new(Stop::default()) }));
 
@@ -691,6 +741,8 @@ mod tests {
         let mut flow = Flow(Ok(Live {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: Default::default(),
+            #[cfg(feature = "managed-document-editor")]
+            incoming: None,
             recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
             work, replies: Arc::downgrade(&mailbox), stop: Arc::default() }));
         assert!(flow.navigate(old));
@@ -732,6 +784,8 @@ mod tests {
         let mut flow = Flow(Ok(Live {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: Default::default(),
+            #[cfg(feature = "managed-document-editor")]
+            incoming: None,
             recent: Recent::Done, owner, phase: Phase::Parsing(current), work,
             replies: Arc::downgrade(&mailbox), stop: Arc::default(),
         }));
@@ -767,6 +821,8 @@ mod tests {
         let flow = Flow(Ok(Live {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: Default::default(),
+            #[cfg(feature = "managed-document-editor")]
+            incoming: None,
             recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
             work, replies: Arc::downgrade(&mailbox), stop: Arc::default(),
         }));
@@ -808,6 +864,8 @@ mod tests {
         let mut flow = Flow(Ok(Live {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: Default::default(),
+            #[cfg(feature = "managed-document-editor")]
+            incoming: None,
             recent: Recent::Done, owner, phase: Phase::Pdf(current, Box::new(page)), stop: stop.clone(),
             work, replies: Arc::downgrade(&mailbox) }));
         *mailbox.lock().unwrap() = Some(Reply::PdfRetired(stale, "stale"));
@@ -846,6 +904,8 @@ mod tests {
         let mut live = Live {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: Default::default(),
+            #[cfg(feature = "managed-document-editor")]
+            incoming: None,
             recent: Recent::Done, phase: Phase::Opening(ticket), owner, work, replies: Weak::new(),
             stop: Arc::new(Stop::default()),
         };
@@ -966,7 +1026,10 @@ mod tests {
         assert!(page.navigate(ActionId(0x2503))); // Middle page: both stock buttons are enabled.
         let mailbox = Arc::new(Mutex::new(None));
         let (work, jobs) = sync_channel(1);
-        let mut flow = Flow(Ok(Live { zoom: Default::default(), recent: Recent::Done, owner,
+        let mut flow = Flow(Ok(Live { zoom: Default::default(),
+            #[cfg(feature = "managed-document-editor")]
+            incoming: None,
+            recent: Recent::Done, owner,
             phase: Phase::Pdf(document, Box::new(page)), work, replies: Arc::downgrade(&mailbox),
             stop: Arc::default() }));
 

@@ -120,6 +120,10 @@ def features(manifest, requested):
         name = pending.pop()
         if name in result:
             continue
+        # Validate the complete app-feature closure, not only requested roots.
+        # An admitted picker/PDF alias cannot enable an unpaired editor or GUI.
+        if name not in FEATURES:
+            raise ValueError(f'unsupported inherited Android app feature: {name}')
         if name not in declarations:
             raise ValueError('missing feature declaration')
         result.add(name)

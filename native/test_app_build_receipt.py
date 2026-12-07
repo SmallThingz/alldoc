@@ -98,6 +98,42 @@ class AppLinkControls(unittest.TestCase):
             with self.subTest(requested=requested), self.assertRaises(ValueError):
                 app.features(self.manifest, requested)
 
+    def test_inherited_unpaired_editor_profile_refuses(self):
+        # A permitted requested root must not smuggle an unpaired editor through
+        # its own dependency list. Refuse before any Cargo/NDK tool is consulted.
+        self.manifest.write_text(self.manifest.read_text().replace(
+            'external-document-picker=[]',
+            'external-document-picker=["managed-document-editor"]') +
+            'managed-document-editor=[]\n')
+        with self.assertRaisesRegex(ValueError, 'unsupported.*feature'):
+            app.features(self.manifest, ['external-pdf-page'])
+
+    def test_inherited_non_android_profile_refuses(self):
+        original = self.manifest.read_text()
+        for forbidden in ['terminal', 'desktop-qt']:
+            self.manifest.write_text(original.replace('external-document-picker=[]',
+                f'external-document-picker=["{forbidden}"]') + f'{forbidden}=[]\n')
+            with self.subTest(forbidden=forbidden), self.assertRaisesRegex(ValueError, 'unsupported.*feature'):
+                app.features(self.manifest, ['external-pdf-page'])
+
+    def test_supported_cycle_and_dependency_edges_preserve_only_app_features(self):
+        self.manifest.write_text(self.manifest.read_text().replace(
+            'external-document-picker=[]',
+            'external-document-picker=["external-pdf-reader","native-ui/paragraph-declaration","sdk?/optional"]'))
+        self.assertEqual(app.features(self.manifest, ['external-pdf-page']),
+            ['external-document-picker', 'external-pdf-page', 'external-pdf-reader'])
+
+    def test_actual_selected_manifest_keeps_unpaired_editor_ineligible(self):
+        selected = app.ROOT / 'native/alldoc-app/Cargo.toml'
+        # This is the maintained manifest, not the stream fixture above.
+        self.assertIn('managed-document-editor', selected.read_text())
+        with self.assertRaisesRegex(ValueError, 'unsupported.*features'):
+            app.features(selected, ['managed-document-editor'])
+        self.assertEqual(app.features(selected, ['external-pdf-zoom']),
+            ['external-document-picker', 'external-pdf-page', 'external-pdf-reader', 'external-pdf-zoom'])
+        self.assertEqual(app.features(selected, ['external-pdf-owned-input']),
+            ['external-document-picker', 'external-pdf-owned-input', 'external-pdf-page', 'external-pdf-reader'])
+
     def test_cargo_source_and_profile_overrides_refuse_before_any_link(self):
         previous = Path.cwd()
         config = self.root / '.cargo/config.toml'

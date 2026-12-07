@@ -42,14 +42,22 @@ public development headers/libraries are required for the normal Cargo build:
 
 ```sh
 cargo run --manifest-path native/alldoc-app/Cargo.toml --features desktop-qt \
-  --bin alldoc-desktop -- --open /local/report.docx
+  --bin alldoc-desktop -- --open /local/report.docx --open /local/notes.rtf
 ```
 
-The explicit file is decoded once by the same bounded `alldoc-open` startup
-worker. The existing Home Library then presents its session-local entry.
-Use Tab and Space to open it or activate Reader controls. **Back to Home**
-retains that Library entry and the actual Reader cursor; selecting the entry
-again does not read the file again. Closing drops the session. No provider URI,
+Up to four explicit files are decoded once by the same bounded `alldoc-open`
+startup worker. The existing Home Library presents a separate session-local
+entry for each, even if titles or paths match. Use Tab and Space to open an
+entry or activate Reader controls. **Back to Home** retains each entry and its
+own Reader cursor; choosing it again does not read the file again.
+
+An initial failure aborts startup before the GUI. A later failure appears only
+when its Library entry is chosen; that failed entry is consumed and removed,
+without retry. **Back to document** restores the most recently left local Reader
+at its own cursor, or **Back to Home** returns to the Library if no Reader has
+yet been opened. Hidden rows and older failure buttons cannot dismiss a current
+error. More than four inputs are rejected before any open. Closing drops all
+entries, errors and return tickets. No provider URI,
 persisted permission, database registration, clipboard or picker is created.
 
 The shared Qt application host currently accepts the button-only Home, not its

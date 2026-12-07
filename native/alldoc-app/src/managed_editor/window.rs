@@ -6,6 +6,8 @@ use std::{marker::PhantomData, rc::{Rc, Weak}};
 #[path = "draft_callbacks.rs"]
 mod callbacks;
 pub(crate) use callbacks::signal::DraftAvailability;
+#[path = "draft_mailbox.rs"]
+mod mailbox;
 
 pub(super) struct Window {
     callbacks: callbacks::Class,
@@ -16,6 +18,16 @@ pub(super) struct Window {
 /// Weak UI-local access to this registration's existing Window; never rebind it.
 pub(crate) struct Editor(Weak<Window>);
 impl Editor {
+    /// One original Home visit. Shell supplies only its registration's result wake.
+    /// The actual Kotlin watch supplies hydrated model values, never a fabricated sample.
+    pub(crate) fn observe_home(&self, notify: impl Fn() -> bool + Send + Sync + 'static)
+        -> Result<Option<HomeWatch>, Error> {
+        let (inbox, publisher) = mailbox::Inbox::new();
+        let current = publisher.clone();
+        let watch = self.observe_drafts(move || current.current(),
+            move |value| publisher.publish(value, &notify))?;
+        Ok(watch.map(|watch| HomeWatch { inbox, watch }))
+    }
     pub(crate) fn observe_drafts(&self,
         current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl Fn(DraftAvailability) -> bool + Send + Sync + 'static) -> Result<Option<DraftWatch>, Error> {
@@ -79,6 +91,25 @@ impl Window {
         };
         Ok(Some(DraftWatch { callbacks, vm: self.vm.clone(), object, _main: PhantomData }))
     }
+}
+
+/// Current Home result owner. Dropping it revokes publication before JNI teardown;
+/// neither the observer nor a wake can retain a departed Home or the Activity.
+pub(crate) struct HomeWatch { inbox: mailbox::Inbox, watch: DraftWatch }
+impl HomeWatch {
+    pub(crate) fn is_open(&self) -> Result<bool, Error> {
+        self.watch.vm.with_local_frame(4, |env| self.watch.is_open(env))
+    }
+    pub(crate) fn take(&self) -> Result<Option<DraftAvailability>, Error> {
+        // A failed collector must not revive an old Resume action just because
+        // its previous sample was queued before retirement. Inspect only on a
+        // genuine Shell update/result wake; this never schedules polling.
+        if !self.is_open()? { return Ok(Some(DraftAvailability::Unavailable)); }
+        Ok(self.inbox.take())
+    }
+}
+impl Drop for HomeWatch {
+    fn drop(&mut self) { self.inbox.retire(); self.watch.callbacks.retire(); }
 }
 
 /// Drop only this subscription; neither retained model nor accepted writer is retired.

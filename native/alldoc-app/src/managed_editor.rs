@@ -4,7 +4,7 @@ use jni::{Env, objects::JObject};
 mod window;
 use window::Window;
 use std::rc::Rc;
-pub(crate) use window::{DraftAvailability, DraftWatch as DraftObservation, Editor};
+pub(crate) use window::{DraftAvailability, DraftWatch as DraftObservation, Editor, HomeWatch};
 
 #[cfg(feature = "external-pdf-owned-input")]
 type Stock = crate::external_picker::pdf_owned_input::Services;

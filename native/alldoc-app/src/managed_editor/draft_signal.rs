@@ -107,3 +107,7 @@ mod tests {
         assert!(signal.current()); assert!(signal.publish(1));
     }
 }
+
+#[cfg(test)]
+#[path = "draft_mailbox_callbacks_tests.rs"]
+mod mailbox_integration;

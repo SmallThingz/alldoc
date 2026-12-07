@@ -48,7 +48,17 @@ enum Route {
     NeedsHost(HomeEffect),
 }
 
+#[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+enum HomeDraftWatch {
+    Running(managed_editor::HomeWatch),
+    Unavailable, // this visit is spent; only a genuine later Home may observe again
+}
+
 struct Shell {
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    editor: Option<(managed_editor::Editor, native_ui::android::ServiceWake)>,
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    home_drafts: Option<HomeDraftWatch>,
     #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
     zoom_gate: std::rc::Rc<external_picker::zoom_mount::Gate>,
     home: Home,
@@ -60,6 +70,10 @@ struct Shell {
 impl Default for Shell {
     fn default() -> Self {
         Self {
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            editor: None,
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            home_drafts: None,
             #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
             zoom_gate: Default::default(),
             home: Home::session(cfg!(all(target_os = "android", feature = "external-document-picker"))),
@@ -102,6 +116,70 @@ fn pdf_system_dark(config: Option<WindowConfiguration>) -> Option<bool> {
 }
 
 impl Shell {
+    /// Call only from the original active-registration initializer before Opened.
+    /// The selected shared runner currently lends the wake but not &Services;
+    /// this callsite remains unconnected until that owner supplies the UI-local lend.
+    /// A genuine action, Send projection or process-global lookup is not a substitute.
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn install_managed_editor(&mut self, service: &managed_editor::Services,
+        wake: &native_ui::android::ServiceWake) -> bool {
+        if self.editor.is_some() || !matches!(self.route, Route::Unmounted) { return false; }
+        self.editor = Some((service.editor(), wake.clone()));
+        true // only captures this registration; no hydration, observation or admission
+    }
+
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn sync_home_drafts(&mut self) -> bool {
+        if !matches!(&self.route, Route::Home(scene) if self.home.owns(scene)) {
+            self.home_drafts = None; // revoke weak publishers before closing their exact watch
+            // Withdrawing the Resume action is not a claim that the stored drafts are empty.
+            self.home.observe_drafts(false);
+            return false;
+        }
+        if let Some(observation) = &self.home_drafts {
+            match observation {
+                HomeDraftWatch::Running(watch) if !watch.is_open().unwrap_or(false) => {
+                    self.home_drafts = Some(HomeDraftWatch::Unavailable);
+                    return self.home.observe_drafts(false);
+                }
+                _ => return false, // redraw/tab changes retain this visit, never restart a failed one
+            }
+        }
+        let Some((editor, wake)) = &self.editor else { return false; };
+        let wake = wake.clone();
+        self.home_drafts = Some(match editor.observe_home(move || wake.wake().is_ok()) {
+            Ok(Some(watch)) => HomeDraftWatch::Running(watch),
+            Ok(None) | Err(_) => HomeDraftWatch::Unavailable,
+        });
+        // No read/model error is translated into a fresh open, retry or empty snapshot.
+        // The actual hydrated sample arrives through this Activity's existing ready callback.
+        self.home.observe_drafts(false)
+    }
+
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn ready_home_drafts(&mut self) -> AppChanges {
+        if !matches!(&self.route, Route::Home(scene) if self.home.owns(scene)) {
+            return AppChanges::NONE;
+        }
+        let Some(HomeDraftWatch::Running(watch)) = &self.home_drafts else { return AppChanges::NONE; };
+        let value = match watch.take() {
+            Ok(Some(value)) => value,
+            Ok(None) => return AppChanges::NONE,
+            Err(_) => managed_editor::DraftAvailability::Unavailable,
+        };
+        let available = match value {
+            managed_editor::DraftAvailability::Present => true,
+            managed_editor::DraftAvailability::Absent => false,
+            managed_editor::DraftAvailability::Unavailable => {
+                self.home_drafts = Some(HomeDraftWatch::Unavailable);
+                false // withdraw the action, preserve the actual model and accepted writes
+            }
+        };
+        if !self.home.observe_drafts(available) { return AppChanges::NONE; }
+        self.show_home();
+        AppChanges::ALL
+    }
+
     /// Apply only a settled change from the current published native/terminal field.
     /// Canonicalization can require repaint without advancing the route or editor.
     #[cfg(any(feature = "terminal", feature = "desktop-qt"))]
@@ -145,6 +223,16 @@ impl Shell {
     }
 
     fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce(Option<ContentUri>) -> Option<Route>) -> AppChanges {
+        let changes = self.reduce_route(event, open_picker);
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        {
+            if matches!(event, AppEvent::Closed) { self.home_drafts = None; self.editor = None; }
+            if self.sync_home_drafts() { self.show_home(); return AppChanges::ALL; }
+        }
+        changes
+    }
+
+    fn reduce_route(&mut self, event: AppEvent, open_picker: impl FnOnce(Option<ContentUri>) -> Option<Route>) -> AppChanges {
         match event {
             // A same-size repaint must retain the live Home actions/editor visit.
             AppEvent::Resized(size) if size == self.metrics &&
@@ -258,6 +346,8 @@ impl Shell {
 
     #[cfg(all(target_os = "android", feature = "external-document-picker"))]
     fn ready(&mut self) -> AppChanges {
+        #[cfg(feature = "managed-document-editor")]
+        if matches!(self.route, Route::Home(_)) { return self.ready_home_drafts(); }
         use external_picker::Progress;
         let (progress, success) = {
             let Route::External(flow) = &mut self.route else { return AppChanges::NONE };

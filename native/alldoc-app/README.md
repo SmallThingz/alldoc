@@ -298,3 +298,19 @@ a weak UI-local handle; acquiring that handle starts nothing and cannot keep an
 old registration alive. The handle can later install one observation without
 borrowing an unrelated JNI frame. Only the existing service initializer may
 transfer it into the corresponding Shell; that shared handoff is still pending.
+
+
+The managed editor's Home observer now publishes into a bounded, per-visit weak
+mailbox. Shell consumes it only from its original `ready` callback while that
+Home is current. Resize and ordinary Home redraw retain the watch; navigation
+or close drops it before another visit can be observed. Failed signaling removes
+only the matching sample, and unavailable observation does not retry on redraw.
+This is availability only, not permission to open a draft or leave an editor.
+
+`Shell::install_managed_editor` is deliberately **not connected** to the current
+launcher: the selected shared initializer lends the original result wake but not
+its UI-local `Services` backend. The original shared owner must provide that lend
+before initial Home hydration and the real managed route can be enabled. Neither
+a worker-safe projection nor a synthetic activation substitutes for it. The
+existing stock packaging gate remains unchanged; mailbox/leaf tests are not an
+Android application or mounted-editor acceptance result.

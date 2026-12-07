@@ -14,9 +14,6 @@ internal interface NativeDiagramSessionOwner {
     val nativeDiagramSession: NativeDiagramRenderSession?
 }
 
-internal val DocumentSession.nativeDiagramSession: NativeDiagramRenderSession?
-    get() = (this as? NativeDiagramSessionOwner)?.nativeDiagramSession
-
 /** One document's native routes and immutable font environment; construction performs no I/O. */
 internal class NativeDiagramRenderSession(
     context: Context,

@@ -23,7 +23,7 @@ PREP = runpy.run_path(str(ROOT / 'scripts/prepare-native-app'))
 APP = PREP['APP']
 TARGET = 'aarch64-linux-android'
 FEATURES = {'external-document-picker', 'external-pdf-reader', 'external-pdf-page',
-            'external-pdf-zoom', 'external-pdf-owned-input'}
+            'external-pdf-zoom', 'external-pdf-owned-input', 'managed-document-editor'}
 FLAGS = '-C link-arg=-Wl,-z,relro,-z,now,-z,noexecstack,-z,max-page-size=16384'
 
 
@@ -60,7 +60,8 @@ def inputs(repo, prepared, revision):
     config = json.loads(git(repo, 'show', f'{rev}:{APP}/upstream.json'))
     if stamp['app'] != rev or any(stamp[k] != config[k] for k in ('core', 'components')):
         raise ValueError('prepared app/upstream identity mismatch')
-    expected = PREP['app_inputs'](repo, rev, owned_pdf='owned_pdf_sources' in stamp)
+    expected = PREP['app_inputs'](repo, rev, owned_pdf='owned_pdf_sources' in stamp,
+                                 managed_editor='managed_editor_sources' in stamp)
     source_manifest = git(repo, 'show', f'{rev}:{APP}/Cargo.toml')
     original_lock = git(repo, 'show', f'{rev}:{APP}/Cargo.lock')
     manifest, lock = prepared / APP / 'Cargo.toml', prepared / APP / 'Cargo.lock'
@@ -103,6 +104,9 @@ def inputs(repo, prepared, revision):
             str(p): identity(prepared / p)['sha256'] for p in
             (*PREP['OWNED_PDF_FILES'], APP / 'android/owned-pdf-consumer-rules.pro')}:
         raise ValueError('managed input stamp mismatch')
+    if 'managed_editor_sources' in stamp and stamp['managed_editor_sources'] != {
+            str(p): identity(prepared / p)['sha256'] for p in PREP['MANAGED_EDITOR_FILES']}:
+        raise ValueError('managed editor input stamp mismatch')
     expected_all[Path('prepared-sources.json')] = ('100644', PREP['blob'](stamp_path.read_bytes()))
     actual_all, content_hash = tree(prepared)
     if actual_all != expected_all:
@@ -121,8 +125,9 @@ def features(manifest, requested):
         if name in result:
             continue
         # Validate the complete app-feature closure, not only requested roots.
-        # An admitted picker/PDF alias cannot enable an unpaired editor or GUI.
-        if name not in FEATURES:
+        # Native editor linking is explicit. A picker/PDF alias cannot silently
+        # opt into it, and this does not admit the editor to stock APK packaging.
+        if name not in FEATURES or (name == 'managed-document-editor' and name not in requested):
             raise ValueError(f'unsupported inherited Android app feature: {name}')
         if name not in declarations:
             raise ValueError('missing feature declaration')
@@ -208,6 +213,8 @@ def build(repo, prepared, revision, output, requested, env, linker):
     enabled = features(manifest, requested)
     if 'external-pdf-owned-input' in enabled and 'owned_pdf_sources' not in json.loads((prepared / 'prepared-sources.json').read_text()):
         raise ValueError('owned PDF feature needs the original owned source projection')
+    if 'managed-document-editor' in enabled and 'managed_editor_sources' not in json.loads((prepared / 'prepared-sources.json').read_text()):
+        raise ValueError('managed editor feature needs the original editor source projection')
     env = dict(env)
     for key in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'):
         env.pop(key, None)

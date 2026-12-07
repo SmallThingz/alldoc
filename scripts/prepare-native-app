@@ -37,6 +37,16 @@ OWNED_PDF_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc") / nam
     "engine/ManagedPdfInput.kt", "engine/PdfPaperRoughness.kt", "pdf/NativePdfExports.kt",
     "pdf/PdfChildExit.kt", "pdf/PdfColdPhaseProbe.kt", "pdf/OwnedPdfExportCleanup.kt"))
 OWNED_PDF_FILES = (*OWNED_PDF_SOURCES, Path("app/src/main/assets/pdf-notices.txt"))
+# Source binding for the receiving-Activity JNI/model seam, not a standalone
+# Kotlin module/classpath or permission to package an editor in the stock APK.
+# All dependencies/resources still belong to their original app/shared modules.
+MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name for name in (
+    "DocumentEditWindow.kt", "DocumentEditorStore.kt", "DocumentDraftPreparation.kt",
+    "DocumentDraftCallbacks.kt", "DocumentLeaveCallbacks.java", "DocumentBackCallbacks.java",
+    "MarkdownDraftObservation.kt", "MarkdownCopyPicker.kt", "MarkdownEditModel.kt",
+    "MarkdownEditHistory.kt", "MarkdownHistoryTextField.kt", "NativeReaderEditRoute.kt",
+    "NativeReaderEditStatus.kt"))
+MANAGED_EDITOR_FILES = (*MANAGED_EDITOR_SOURCES, APP / "android/managed-editor-consumer-rules.pro")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 ENV.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
            GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
@@ -243,8 +253,8 @@ def prepare_library(repo, rev, core, identity, specs):
     return library, deltas, tree_id(patched)
 
 
-def app_inputs(repo, rev, owned_pdf=False):
-    extra = OWNED_PDF_FILES if owned_pdf else ()
+def app_inputs(repo, rev, owned_pdf=False, managed_editor=False):
+    extra = (OWNED_PDF_FILES if owned_pdf else ()) + (MANAGED_EDITOR_FILES if managed_editor else ())
     files = inventory(repo, rev, [*TREES, *FILES, *extra])
     required = [APP/"Cargo.toml", APP/"Cargo.lock", CONFIG,
                 Path("native/documents/build.rs"), *FILES, *extra]
@@ -255,7 +265,7 @@ def app_inputs(repo, rev, owned_pdf=False):
     return files
 
 
-def prepare(repo, revision, core, output, cargo="cargo", components=None, owned_pdf=False):
+def prepare(repo, revision, core, output, cargo="cargo", components=None, owned_pdf=False, managed_editor=False):
     repo, core = repo.resolve(strict=True), core.resolve(strict=True)
     components = components.resolve(strict=True) if components else None
     rev = git(repo, "rev-parse", "--verify", revision + "^{commit}").strip().decode()
@@ -281,7 +291,7 @@ def prepare(repo, revision, core, output, cargo="cargo", components=None, owned_
         libraries.append((COMPONENTS, components, config["components"], config["components_patches"]))
     projections = [(path, cache, identity, *prepare_library(repo, rev, cache, identity, specs))
                    for path, cache, identity, specs in libraries]
-    appfiles = app_inputs(repo, rev, owned_pdf)
+    appfiles = app_inputs(repo, rev, owned_pdf, managed_editor)
     dst.mkdir(mode=0o700)  # exclusively owned, never overwrite an older build
     try:
         export(repo, appfiles, dst)
@@ -326,6 +336,9 @@ def prepare(repo, revision, core, output, cargo="cargo", components=None, owned_
             receipt["owned_pdf_sources"] = {
                 str(path): sha((dst/path).read_bytes())
                 for path in (*OWNED_PDF_FILES, APP/"android/owned-pdf-consumer-rules.pro")}
+        if managed_editor:
+            receipt["managed_editor_sources"] = {
+                str(path): sha((dst/path).read_bytes()) for path in MANAGED_EDITOR_FILES}
         (dst/"prepared-sources.json").write_text(json.dumps(receipt, indent=2) + "\n")
     except BaseException:
         shutil.rmtree(dst)  # rmtree unlinks our symlinks; never follows into input caches
@@ -343,8 +356,10 @@ def main():
     parser.add_argument("--cargo", default="cargo")
     parser.add_argument("--owned-pdf", action="store_true",
                         help="also export the exact managed producer closure; does not enable packaging")
+    parser.add_argument("--managed-editor", action="store_true",
+                        help="bind receiving-editor JNI/model sources for native linking; not a standalone Kotlin module or APK enablement")
     args = parser.parse_args()
-    dst = prepare(args.source, args.revision, args.core, args.output, args.cargo, args.components, args.owned_pdf)
+    dst = prepare(args.source, args.revision, args.core, args.output, args.cargo, args.components, args.owned_pdf, args.managed_editor)
     print(f"Prepared {dst}; build its native/alldoc-app/Cargo.toml with --locked.")
 
 

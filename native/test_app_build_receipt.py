@@ -123,16 +123,27 @@ class AppLinkControls(unittest.TestCase):
         self.assertEqual(app.features(self.manifest, ['external-pdf-page']),
             ['external-document-picker', 'external-pdf-page', 'external-pdf-reader'])
 
-    def test_actual_selected_manifest_keeps_unpaired_editor_ineligible(self):
+    def test_actual_selected_manifest_admits_only_explicit_editor_native_link(self):
         selected = app.ROOT / 'native/alldoc-app/Cargo.toml'
         # This is the maintained manifest, not the stream fixture above.
         self.assertIn('managed-document-editor', selected.read_text())
-        with self.assertRaisesRegex(ValueError, 'unsupported.*features'):
-            app.features(selected, ['managed-document-editor'])
+        self.assertEqual(app.features(selected, ['managed-document-editor']),
+                         ['external-document-picker', 'managed-document-editor'])
         self.assertEqual(app.features(selected, ['external-pdf-zoom']),
             ['external-document-picker', 'external-pdf-page', 'external-pdf-reader', 'external-pdf-zoom'])
         self.assertEqual(app.features(selected, ['external-pdf-owned-input']),
             ['external-document-picker', 'external-pdf-owned-input', 'external-pdf-page', 'external-pdf-reader'])
+
+    def test_stock_apk_keeps_managed_activity_and_owned_producer_rejections(self):
+        source = (app.ROOT / 'native/alldoc-app/android/build.gradle').read_text()
+        # Native-link support must not weaken the independent stock APK gate.
+        for marker in ('resumedDocument', 'ownedPdf'):
+            start = source.index("if (markers.contains('" + marker + "')) {")
+            end = source.index('}', start)
+            self.assertIn('throw new GradleException', source[start:end])
+        manifest = (app.ROOT / 'native/alldoc-app/android/src/main/AndroidManifest.xml').read_text()
+        self.assertIn('android:name="android.app.NativeActivity"', manifest)
+        self.assertNotIn('android:name="io.smallthingz.nativeui.DocumentActivity"', manifest)
 
     def test_cargo_source_and_profile_overrides_refuse_before_any_link(self):
         previous = Path.cwd()
@@ -235,6 +246,16 @@ class AppPublicationControls(unittest.TestCase):
     def build(self):
         return app.build(self.repo, self.prepared, 'fixture', self.output,
                          ['external-document-picker'], {}, self.root / 'ndk-clang')
+
+    def test_editor_requires_source_projection_before_tools_or_output(self):
+        manifest = self.prepared / app.APP / 'Cargo.toml'
+        manifest.write_text(manifest.read_text() +
+            'managed-document-editor=["external-document-picker","dep:jni"]\n')
+        with self.controlled(tools={'side_effect': AssertionError('queried tools before projection')}):
+            with self.assertRaisesRegex(ValueError, 'editor source projection'):
+                app.build(self.repo, self.prepared, 'fixture', self.output,
+                          ['managed-document-editor'], {}, self.root / 'ndk-clang')
+        self.assertFalse(self.output.exists())
 
     def test_result_binds_copied_bytes_and_feature_command_but_is_not_approval(self):
         with self.controlled():

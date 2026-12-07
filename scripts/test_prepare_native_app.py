@@ -110,6 +110,44 @@ class PreparationTests(unittest.TestCase):
             p.prepare(self.repo, rev, self.core, self.output, cargo="/bin/false", owned_pdf=True)
         self.assertFalse(self.output.exists())
 
+    def add_managed_editor(self):
+        self.app_commit()
+        for name in p.MANAGED_EDITOR_FILES:
+            file = self.repo/name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("tracked " + str(name) + "\n")
+        unrelated = self.repo/"app/src/main/java/app/smallthingz/alldoc/ui/OtherActivity.kt"
+        unrelated.write_text("not this receiving editor\n")
+        return commit(self.repo)
+
+    def test_managed_editor_projection_is_explicit_and_excludes_other_activities(self):
+        rev = self.add_managed_editor()
+        ordinary = p.app_inputs(self.repo, rev)
+        managed = p.app_inputs(self.repo, rev, managed_editor=True)
+        self.assertTrue(set(p.MANAGED_EDITOR_FILES) <= managed.keys())
+        self.assertFalse(set(p.MANAGED_EDITOR_SOURCES) & ordinary.keys())
+        self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/OtherActivity.kt"), managed)
+        self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeMarkdownEditResultHost.kt"), managed)
+        self.assertEqual(managed[p.MANAGED_EDITOR_FILES[0]],
+                         ("100644", p.blob((self.repo/p.MANAGED_EDITOR_FILES[0]).read_bytes())))
+
+    def test_missing_managed_editor_peer_refuses_without_creating_output(self):
+        self.add_managed_editor()
+        for missing in p.MANAGED_EDITOR_FILES:
+            data = (self.repo/missing).read_bytes()
+            (self.repo/missing).unlink()
+            rev = commit(self.repo)
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "missing app input"):
+                p.app_inputs(self.repo, rev, managed_editor=True)
+            self.assertFalse(self.output.exists())
+            (self.repo/missing).write_bytes(data)
+
+    def test_full_prepare_refuses_missing_editor_projection_before_cargo(self):
+        rev = self.app_commit()
+        with self.assertRaisesRegex(ValueError, "missing app input"):
+            p.prepare(self.repo, rev, self.core, self.output, cargo="/bin/false", managed_editor=True)
+        self.assertFalse(self.output.exists())
+
     def test_tree_hash_matches_git_not_file_order(self):
         self.assertEqual(p.tree_id(p.inventory(self.core,self.pin)),self.config["core"]["tree"])
 

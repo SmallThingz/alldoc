@@ -245,13 +245,19 @@ A process-restored draft ID goes through the original private draft hydration pa
 not through its source URI or an incoming Intent. No leave approval is restored.
 The normal ComponentActivity reader/result routes remain unchanged.
 
-This is an owner/binder source stage, **not** an enabled editor route. Rust Shell
-mounting, callbacks, save-copy integration, retained incoming attempts and current
-result publication still need integration. The existing packaging gate refuses the
-resumed-Activity marker; it must not be removed until matching Java/Kotlin classes,
-managed keep rules, launcher policy and real linked inputs are qualified. The
-`android/managed-editor-consumer-rules.pro` file protects the JNI and framework
-restoration names; it is not APK or R8 acceptance.
+The opt-in `managed-document-editor` Rust route composes this owner with the
+original document worker and guarded service initializer. Native source preparation
+requires `scripts/prepare-native-app --managed-editor`: it records the receiving
+editor's JNI/model source peers and keep rules from the selected app revision.
+Only an explicit feature request can link this profile; picker/PDF aliases cannot
+enable it implicitly. This source projection is not a standalone Kotlin module or
+its dependency/resource closure.
+
+The stock APK gate still refuses the resumed-Activity marker. Matching Java/Kotlin
+classes, original module dependencies/resources, managed keep rules, single-launcher
+policy and real linked inputs must be qualified before enabling packaging. The
+`android/managed-editor-consumer-rules.pro` file protects JNI and restoration names;
+it is not APK, R8, mounted-editor or device acceptance.
 
 The receiving editor now uses the original `MarkdownCopyPicker` policy shared
 with `MainActivity`. Its retained state Fragment hosts AndroidX's existing
@@ -261,7 +267,7 @@ and actual resume before launch. Result registration waits for model hydration,
 retains the durable request key across recreation, and never relaunches on restore.
 Result-state metadata is not a persisted URI grant. A closed physical mount cancels
 neither an accepted model write nor its receipt. This callback source does not
-complete the native Shell mount, Back/result-wake glue or Android acceptance.
+establish mounted Android save/IME/result acceptance.
 
 Receiving-window recreation carries the original route presentation through its
 retained state owner. Only the same private draft receives selection/focus after

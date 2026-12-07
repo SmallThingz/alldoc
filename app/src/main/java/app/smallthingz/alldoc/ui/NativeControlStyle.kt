@@ -31,6 +31,12 @@ import smallthingz.ui.interaction.view.isNativeClickActivationKey
 import smallthingz.ui.alldoc.AllDocAppearance
 import smallthingz.ui.reverb.ReverbDesign
 
+/** Shared semantic inputs; keeping them here does not require the Home collection widget. */
+internal data class NativeHomeColors(val text: Int, val secondary: Int, val accent: Int,
+    val surface: Int, val placeholder: Int, val outline: Int, val paper: Int,
+    val field: Int = placeholder, val onAccent: Int? = null, val paperTexture: Boolean = false,
+    val basePalette: ControlPalette? = null, val colorScheme: smallthingz.ui.components.NativeColorScheme? = null)
+
 /** Native controls share semantic colors without depending on the Activity's framework theme. */
 internal data class NativeControlStyle(
     val content: Int, val muted: Int, val accent: Int, val surface: Int, val raised: Int,

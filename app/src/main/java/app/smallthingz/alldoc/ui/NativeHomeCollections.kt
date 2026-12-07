@@ -188,10 +188,6 @@ internal fun nativeHomeItemsWithPreviews(items: List<NativeHomeItem>, preview: (
     return changed ?: items
 }
 
-internal data class NativeHomeColors(val text: Int, val secondary: Int, val accent: Int,
-    val surface: Int, val placeholder: Int, val outline: Int, val paper: Int,
-    val field: Int = placeholder, val onAccent: Int? = null, val paperTexture: Boolean = false,
-    val basePalette: ControlPalette? = null, val colorScheme: smallthingz.ui.components.NativeColorScheme? = null)
 internal data class NativeHomeMetrics(val body: Float, val title: Float, val small: Float, val badge: Float,
     val bodyLine: Int, val titleLine: Int)
 

@@ -153,6 +153,10 @@ class PreparationTests(unittest.TestCase):
         for name in ("NativeTableProjection.kt", "NativeTableScrollGroup.kt", "NativeMarkdownText.kt", "ReaderText.kt", "NativeSelectionMath.kt"):
             self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name, managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/TextGraphemes.kt"), managed)
+        for name in ("NativeControlStyle.kt", "NativeReaderTheme.kt"):
+            self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name, managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/state/AppAppearance.kt"), managed)
+        self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeHomeCollections.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/DocumentEngine.kt"), managed)
         self.assertFalse(set(p.MANAGED_EDITOR_SOURCES) & ordinary.keys())
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/OtherActivity.kt"), managed)

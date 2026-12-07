@@ -972,7 +972,7 @@ pub(crate) fn test_body_value<'a>(node: &Node<'a>, _authored: bool) -> &'a str {
     use native_ui::dsl::Content;
     #[cfg(target_os = "android")]
     if _authored {
-        let Content::SelectableText { field } = node.content else { panic!("missing selectable body") };
+        let Content::SelectableText { field, .. } = node.content else { panic!("missing selectable body") };
         assert!(field.field.enabled && field.field.read_only);
         assert_eq!(field.field.accessible_name, "Document text");
         return field.field.value;
@@ -1407,7 +1407,7 @@ mod tests {
                 assert_eq!(active, 1);
                 assert!(rect.left >= 0 && rect.right <= w && rect.top >= children[2].bounds.bottom);
                 assert!(rect.bottom <= children[4].bounds.top && rect.bottom <= children[5].bounds.top);
-                let Content::SelectableText { field } = body.content else { panic!("selectable body") };
+                let Content::SelectableText { field, .. } = body.content else { panic!("selectable body") };
                 Some((field.action, test_body_value(body, true).to_owned(), rect))
             })
         };
@@ -1654,7 +1654,7 @@ mod tests {
             r.with_node(width, 320, WindowConfiguration::new(1.0, font, None),
                 BACK, ReaderPalette::Inherit, |root| {
                     let Content::Frame { children } = root.content else { panic!("reader frame") };
-                    let Content::SelectableText { field } = children[3].content else { panic!("body") };
+                    let Content::SelectableText { field, .. } = children[3].content else { panic!("body") };
                     (field.action, field.field.value.len())
                 })
         };
@@ -1921,7 +1921,7 @@ mod sheet_slide_scene_tests {
     fn ordinary_text_pager_retires_the_field_visit_without_an_intervening_frame() {
         fn owner(node: &Node<'_>, value: &str) -> Option<ActionId> {
             match node.content {
-                Content::SelectableText { field } => {
+                Content::SelectableText { field, .. } => {
                     assert_eq!(test_body_value(node, true), value);
                     Some(field.action)
                 }
@@ -1980,7 +1980,7 @@ mod sheet_slide_scene_tests {
                 let Content::Frame { children } = root.content else { panic!("reader frame") };
                 assert_eq!(test_body_value(&children[3], authored), expected);
                 match children[3].content {
-                    Content::SelectableText { field } => Some(field.action),
+                    Content::SelectableText { field, .. } => Some(field.action),
                     _ => None,
                 }
             })

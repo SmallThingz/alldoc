@@ -516,7 +516,7 @@ mod tests {
             let mut found = 0;
             for_nodes(root, &mut |node| match node.content {
                 #[cfg(target_os = "android")]
-                Content::SelectableText { field } => {
+                Content::SelectableText { field, .. } => {
                     assert!(field.field.read_only && field.field.enabled);
                     assert_eq!(field.field.accessible_name, "Selected cell value");
                     assert_eq!(field.field.value, expected);
@@ -634,7 +634,7 @@ mod tests {
                 assert_eq!(crate::reading_scene::test_body_value(body, authored), expected);
                 match body.content {
                     #[cfg(target_os = "android")]
-                    Content::SelectableText { field } => Some(field.action),
+                    Content::SelectableText { field, .. } => Some(field.action),
                     _ => None,
                 }
             }).unwrap()

@@ -1217,7 +1217,7 @@ mod tests {
         match root.content {
             Content::Text { text } => text == expected,
             #[cfg(target_os = "android")]
-            Content::SelectableText { field } => field.field.value == expected,
+            Content::SelectableText { field, .. } => field.field.value == expected,
             Content::Frame { children } => children.iter().any(|child| contains(child, expected)),
             _ => false,
         }

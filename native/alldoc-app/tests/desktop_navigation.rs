@@ -293,3 +293,50 @@ fn local_display_identity_cannot_add_scope_lines_from_a_filename() {
     press(&mut app,"Document 2: split     name.rtf");
     assert!(text(&app).contains(&scope));
 }
+
+
+fn editor(app: &DesktopApp) -> Option<(ActionId, String)> {
+    fn find(n: &Node<'_>) -> Option<(ActionId, String)> {
+        match n.content {
+            Content::TextField { field } => Some((field.action, field.field.value.to_owned())),
+            Content::Frame { children } | Content::PassThroughFrame { children } => children.iter().find_map(find),
+            _ => None,
+        }
+    }
+    app.with_editable_node(find).flatten()
+}
+
+#[test]
+fn desktop_settled_search_uses_the_real_home_scope_and_retains_reader_identity() {
+    use native_ui::dsl::TextFieldChange;
+    let mut app = DesktopApp::open_locals(vec![fixture("report.docx"), fixture("table.rtf")]).unwrap();
+    app.update(AppEvent::Opened(WindowMetrics::new(900, 700)));
+    let (field, value) = editor(&app).unwrap(); assert!(value.is_empty());
+    let original_visit = app.editor_visit().unwrap();
+    assert!(!app.committed(TextFieldChange { action: field, value: "report" }).is_empty());
+    assert_eq!(editor(&app), Some((field, "report".into())));
+    assert!(text(&app).contains("report.docx") && !text(&app).contains("table.rtf"));
+    app.update(AppEvent::Resized(WindowMetrics::new(520,700)));
+    assert_eq!(editor(&app), Some((field, "report".into())));
+    assert!(!app.committed(TextFieldChange { action: field, value: "report\n" }).is_empty());
+    assert_eq!(editor(&app), Some((field, "report".into()))); // canonical repaint, not new editor
+    assert_eq!(app.editor_visit(), Some(original_visit));
+    press(&mut app, "report.docx"); press(&mut app, "Next text");
+    let prior = text(&app);
+    assert!(editor(&app).is_none());
+    assert!(app.editor_visit().is_none());
+    assert!(app.committed(TextFieldChange { action: field, value: "table" }).is_empty());
+    assert_eq!(text(&app), prior);
+    press(&mut app, "Back to Home");
+    assert_eq!(editor(&app), Some((field, "report".into())));
+    assert_ne!(app.editor_visit(), Some(original_visit)); // Same action, genuinely new mount.
+    press(&mut app, "report.docx"); assert_eq!(text(&app), prior);
+    press(&mut app, "Back to Home"); press(&mut app, "Recents"); press(&mut app, "Library");
+    let (replacement, _) = editor(&app).unwrap(); assert_ne!(replacement,field);
+    assert!(app.committed(TextFieldChange { action: field, value: "stale" }).is_empty());
+    assert!(!app.committed(TextFieldChange { action: replacement, value: "table" }).is_empty());
+    assert!(text(&app).contains("table.rtf") && !text(&app).contains("report.docx"));
+    app.update(AppEvent::Closed);
+    assert!(app.committed(TextFieldChange { action: replacement, value: "late" }).is_empty());
+    assert!(editor(&app).is_none());
+}

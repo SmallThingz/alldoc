@@ -975,6 +975,15 @@ impl Home {
         effect
     }
 
+    #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+    pub(crate) fn current_document_action(&self, scene: &Scene, id: u64, uri: &str) -> Option<ActionId> {
+        if !self.owns(scene) { return None; }
+        let index = scene.actions.iter().position(|action| matches!(action,
+            HomeAction::OpenDocument(source) if source.id == id && source.uri == uri
+                && source.catalog_generation == self.catalog.generation))?;
+        Some(ActionId(scene.first_action.0 + index as u32))
+    }
+
     /// View-independent IDs for mounted controls are routed only through their originating scene.
     pub fn activate(&mut self, scene: &Scene, action: ActionId) -> Option<HomeEffect> {
         if !self.owns(scene) { return None; }
@@ -1455,13 +1464,13 @@ pub struct Scene {
 }
 
 impl Scene {
-    #[cfg(all(feature = "terminal", any(test, target_os = "linux")))]
-    pub(crate) fn terminal_editor_action(&self) -> Option<ActionId> {
+    #[cfg(any(feature = "terminal", feature = "desktop-qt"))]
+    pub(crate) fn editor_action(&self) -> Option<ActionId> {
         self.search.as_ref().map(|search| search.action)
     }
 
-    #[cfg(all(feature = "terminal", any(test, target_os = "linux")))]
-    pub(crate) fn terminal_editor_value(&self, action: ActionId) -> Option<&str> {
+    #[cfg(any(feature = "terminal", feature = "desktop-qt"))]
+    pub(crate) fn editor_value(&self, action: ActionId) -> Option<&str> {
         self.search.as_ref().filter(|search| search.action == action).map(|search| search.value.as_str())
     }
 

@@ -6,6 +6,8 @@ pub mod drafts;
 mod local_documents;
 #[cfg(all(target_os = "linux", feature = "desktop-qt"))]
 pub mod desktop_app;
+#[cfg(all(target_os = "linux", feature = "desktop-qt"))]
+mod qt_runtime;
 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
 mod external_picker;
 pub mod formats;
@@ -93,6 +95,27 @@ fn update_zoom_controls(previous: Option<WindowConfiguration>, next: Option<Wind
 }
 
 impl Shell {
+    /// Apply only a settled change from the current published native/terminal field.
+    /// Canonicalization can require repaint without advancing the route or editor.
+    #[cfg(any(feature = "terminal", feature = "desktop-qt"))]
+    fn committed_home(&mut self, change: native_ui::dsl::TextFieldChange<'_>) -> AppChanges {
+        let Route::Home(scene) = &self.route else { return AppChanges::NONE; };
+        if !self.home.owns(scene) { return AppChanges::NONE; }
+        let Some(published) = scene.editor_value(change.action) else {
+            return AppChanges::NONE;
+        };
+        let restore_published = published != change.value;
+        if !self.home.edit(scene, change) {
+            // A newline/over-limit paste may normalize to the existing query.
+            // Republish that field even without a model change; otherwise the
+            // editor policy need not receive the canonical text again.
+            // Keep this scene/action/visit: no artificial navigation or edit.
+            return if restore_published { AppChanges::ALL } else { AppChanges::NONE };
+        }
+        self.show_home();
+        AppChanges::ALL
+    }
+
     fn show_home(&mut self) {
         let size = self.metrics;
         self.route = Route::Home(self.home.window_scene(size.width, size.height, density(self.configuration),
@@ -548,21 +571,7 @@ pub mod terminal_app {
         /// Only call with a borrowed change admitted by the current published field.
         pub fn committed(&mut self, change: TextFieldChange<'_>) -> AppChanges {
             if self.3.failure.is_some() { return AppChanges::NONE; }
-            let Route::Home(scene) = &self.0.route else { return AppChanges::NONE; };
-            if !self.0.home.owns(scene) { return AppChanges::NONE; }
-            let Some(published) = scene.terminal_editor_value(change.action) else {
-                return AppChanges::NONE;
-            };
-            let restore_published = published != change.value;
-            if !self.0.home.edit(scene, change) {
-                // A newline/over-limit paste may normalize to the existing query.
-                // Republish that field even without a model change; otherwise the
-                // editor policy need not receive the canonical text again.
-                // Keep this scene/action/visit: no artificial navigation or edit.
-                return if restore_published { AppChanges::ALL } else { AppChanges::NONE };
-            }
-            self.0.show_home();
-            AppChanges::ALL
+            self.0.committed_home(change)
         }
 
         /// Stock terminal declaration: Home uses buttons, not editable fields.
@@ -620,7 +629,7 @@ pub mod terminal_app {
     impl EditorBinding {
         fn reconcile(&mut self) {
             let action = match &self.app.0.route {
-                Route::Home(scene) if self.app.3.failure.is_none() && self.app.0.home.owns(scene) => scene.terminal_editor_action(),
+                Route::Home(scene) if self.app.3.failure.is_none() && self.app.0.home.owns(scene) => scene.editor_action(),
                 _ => None,
             };
             if self.active == action { return; }

@@ -1,0 +1,57 @@
+{
+  "qt_version": "6.9.3",
+  "platform": "linux-x86_64-xcb",
+  "origin": {
+    "filename": "pyside6_essentials-6.9.3-cp39-abi3-manylinux_2_28_x86_64.whl",
+    "size": 97495307,
+    "digests": {
+      "blake2b_256": "85e89396cf11a60f80175bb3c5c1d498d84e87b7af653ab4ea001acf821a3981",
+      "md5": "1e4ecd5477c9f7f5b6cb40813df94257",
+      "sha256": "c70d5544e892b201a677b615156fab6a0fef865e7fc287f55a0eae00a682e83f"
+    },
+    "url": "https://files.pythonhosted.org/packages/85/e8/9396cf11a60f80175bb3c5c1d498d84e87b7af653ab4ea001acf821a3981/pyside6_essentials-6.9.3-cp39-abi3-manylinux_2_28_x86_64.whl"
+  },
+  "members": {
+    "lib/libQt6Core.so.6": {
+      "bytes": 7367488,
+      "sha256": "b24bec505b4ae3f90913e8e6f97ba9d826cbc5e3ce2cc73e7eff86562d795e2b"
+    },
+    "lib/libQt6DBus.so.6": {
+      "bytes": 873448,
+      "sha256": "6160b5947bf0cf1b79d5ac1b13ae17ff94fbaabbf874ed6390ca15df2f94553d"
+    },
+    "lib/libQt6Gui.so.6": {
+      "bytes": 11364728,
+      "sha256": "b6cc17c06afd1b7ae730c4db981255614da8db29273d77df36b51de660645d89"
+    },
+    "lib/libQt6Widgets.so.6": {
+      "bytes": 8138848,
+      "sha256": "56d893ea7c733159e7701ee8c2687e5bb9d9abb952b838ef122b13abc1b96a13"
+    },
+    "lib/libQt6XcbQpa.so.6": {
+      "bytes": 783816,
+      "sha256": "fd6db8510ecee0c8a0a9c0a609785cabd1bfe2278879b2f8f170205485f74a05"
+    },
+    "lib/libicudata.so.73": {
+      "bytes": 32035888,
+      "sha256": "4d24b3a908dd838bea23414e16aa830d05a2a306c475246ab11ef0a00c3037e9"
+    },
+    "lib/libicui18n.so.73": {
+      "bytes": 4477136,
+      "sha256": "ad5410f3e4eb4f01f91d10ddb3780cdbcbeb902ed04a3bc4d3f562b956578d52"
+    },
+    "lib/libicuuc.so.73": {
+      "bytes": 2571736,
+      "sha256": "8ce3427af0d2bf566bb422ce80a12014137d12ed452fe2dd9ed481ee46181168"
+    },
+    "plugins/platforms/libqxcb.so": {
+      "bytes": 23096,
+      "sha256": "c4101cf98d95e1ed8ba60120f71b8d6f31babd15da90cfa945e9cadb087359ad"
+    }
+  },
+  "scope": "Exact internal qualification runtime bytes. Integrity is not redistribution clearance; see repository NOTICE and desktop README.",
+  "application_notices": {
+    "LICENSE": "3b37449f7149b81e08c96c6baa4415310d7ec77774ec4d9e8b67cb0f15f1e754",
+    "NOTICE": "e7b8d6369cbe034d0bae5899bc4ba517d5920400e851b08bc798b5e4298f8e34"
+  }
+}

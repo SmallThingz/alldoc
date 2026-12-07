@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 # Stock semantic terminal host; not an Android entry or a second editor.
 terminal = ["native-ui/terminal-committed-input"]
 # Existing semantic Qt Widgets host; terminal-only builds do not enable Qt.
-desktop-qt = ["native-ui/qt-widgets"]
+desktop-qt = ["native-ui/qt-widgets", "native-ui/paragraph-declaration"]
 # Optional Android integrations; the reader page requires the paired library topics.
 external-document-picker = ["smallthingz-native-ui/saf-document"]
 
@@ -29,8 +29,8 @@ unicode-segmentation = { version = "=1.13.3", default-features = false }
 alldoc-documents = { package = "alldoc", path = "../documents", default-features = false }
 serde_json = "1"
 quick-xml = { version = "=0.42.0", default-features = false }
-native-ui = { git = "https://github.com/SmallThingz/native-ui.git", rev = "f4e656bd4dc23c5f8ddfa9ffca2c5389256713bd", default-features = false, features = ["text-field-declaration"] }
-smallthingz-native-ui = { git = "https://github.com/SmallThingz/native-ui-components.git", rev = "a5e53f5ec2d94d469d2e003d765cd6392577b167", default-features = false, features = ["window-palette", "alldoc-reader"] }
+native-ui = { git = "https://github.com/SmallThingz/native-ui.git", rev = "95e9c66c3820708109bb73a77ae040cea3d2bcdb", default-features = false, features = ["text-field-declaration"] }
+smallthingz-native-ui = { git = "https://github.com/SmallThingz/native-ui-components.git", rev = "ddec6181db38f50b24a74d6593974ed36cae3a8f", default-features = false, features = ["window-palette", "alldoc-reader"] }
 nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["unicode-casefold", "unicode-normalization"] }
 
 [dev-dependencies]
@@ -39,7 +39,7 @@ crc32fast = "=1.5.4"
 
 # Patches in dependency workspaces do not propagate to this application.
 [patch.crates-io]
-jni-macros = { git = "https://github.com/SmallThingz/native-ui.git", rev = "f4e656bd4dc23c5f8ddfa9ffca2c5389256713bd" }
+jni-macros = { git = "https://github.com/SmallThingz/native-ui.git", rev = "95e9c66c3820708109bb73a77ae040cea3d2bcdb" }
 
 [profile.release]
 lto = "thin"
@@ -97,3 +97,10 @@ required-features = ["desktop-qt"]
 name = "desktop_navigation"
 path = "tests/desktop_navigation.rs"
 required-features = ["desktop-qt"]
+
+# Reproducible compact desktop profile; backend selection remains explicit.
+[profile.desktop-release]
+inherits = "release"
+opt-level = "z"
+lto = "off"
+panic = "unwind"

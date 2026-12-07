@@ -10,6 +10,9 @@ use worksheet_grid::Grid;
 #[cfg(all(feature = "terminal", target_os = "linux"))]
 #[path = "terminal_reader.rs"]
 mod terminal_reader;
+#[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+#[path = "qt_reader.rs"]
+mod qt_reader;
 use unicode_segmentation::UnicodeSegmentation;
 use native_ui::{app::WindowConfiguration, dsl::{ActionId, Node}};
 use smallthingz_native_ui::alldoc::{
@@ -390,6 +393,10 @@ enum PageLayout { #[default] Unmeasured, Seek(PageSize), NextStart(PageSize) }
 #[derive(Default)]
 struct PageCursor {
     byte: usize,
+    #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+    qt: RefCell<Option<qt_reader::Fit>>,
+    #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+    qt_visit: Cell<Option<std::num::NonZeroU64>>,
     layout: Cell<PageLayout>,
     #[cfg(all(feature = "terminal", target_os = "linux"))]
     terminal: RefCell<Option<terminal_reader::Fit>>,
@@ -404,6 +411,8 @@ impl PageCursor {
 
     fn seek(&mut self, byte: usize) {
         self.byte = byte;
+        #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+        if let Some(fit) = self.qt.get_mut() { fit.reset_anchor(); }
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         if let Some(fit) = self.terminal.get_mut() { fit.reset_anchor(); }
         if let PageLayout::NextStart(size) = self.layout.get() { self.layout.set(PageLayout::Seek(size)); }
@@ -431,6 +440,12 @@ impl PageCursor {
     }
 
     fn step(&mut self, text: &BlockText, _block: usize, forward: bool) -> bool {
+        #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+        if let Some(fit) = self.qt.get_mut() {
+            let Some(byte) = fit.step(_block, self.byte, forward) else { return false; };
+            self.byte = byte;
+            return true;
+        }
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         if let Some(fit) = self.terminal.get_mut() {
             let Some(byte) = fit.step(_block, text.terminal_text(), self.byte, forward) else { return false; };
@@ -442,6 +457,8 @@ impl PageCursor {
     }
 
     fn last_anchor(&self, length: usize) -> usize {
+        #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+        if self.qt.borrow().is_some() { return length; }
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         if self.terminal.borrow().is_some() { return length; }
         length.saturating_sub(1)
@@ -513,6 +530,15 @@ impl Reader {
         }
     }
 
+    /// A remount is a fresh selection visit even for the same parked document.
+    #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+    pub(crate) fn begin_qt_visit(&self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.cursor.qt_visit.set(NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+            |n| n.checked_add(1)).ok().and_then(std::num::NonZeroU64::new));
+    }
+
     #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
     pub(crate) fn identify_local(&mut self, name: &str) {
         if let Some(scope) = &mut self.external_scope {
@@ -540,6 +566,31 @@ impl Reader {
         // original layout, text slicing and cursor; only the caller IDs differ.
         self.with_text_node(width, height, configuration, controls.back,
             [controls.previous, controls.next], palette, submit)
+    }
+
+    #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+    pub(crate) fn present_qt(
+        &self, width: i32, height: i32, configuration: Option<WindowConfiguration>,
+        back: ActionId, paging: Option<[ActionId; 2]>, palette: ReaderPalette<'_>,
+        mut frame: native_ui::app::Frame<'_, native_ui::qt::QtHost<'_>>,
+        focus: Option<ActionId>,
+    ) -> Result<(), native_ui::qt::Error> {
+        let density = crate::density(configuration);
+        let font = crate::font_scale(configuration);
+        let pixels = (16.0 * density * font).round().clamp(1.0, 4096.0) as i32;
+        let layout = ReaderSectionLayout::new(width, height, density, font, self.sheet_paging());
+        let bounds = qt_reader::body_bounds(&layout, back, palette);
+        let key = (bounds.right - bounds.left, bounds.bottom - bounds.top, pixels);
+        if let Some(block) = self.content.as_ref().ok().and_then(|p| p.blocks.get(self.at)) {
+            let paragraph = qt_reader::declaration(&block.text, pixels);
+            let measured = if key.0 > 0 && key.1 > 0 { frame.measure_paragraph_lines(&paragraph, key.0) }
+                else { Err(native_ui::qt::Error::InvalidSize) };
+            qt_reader::Fit::prepare(&mut self.cursor.qt.borrow_mut(), key, self.at,
+                self.cursor.byte, &block.text, measured);
+        }
+        #[cfg(feature = "terminal")]
+        let _ = self.cursor.terminal.borrow_mut().take();
+        self.with_text_body(&layout, back, paging.unwrap_or([PREVIOUS, NEXT]), palette, |root| crate::desktop_app::present_frame(frame, root, focus))
     }
 
     /// Keep the picker on text preview by default. Only XLSX and packaged ODS
@@ -582,6 +633,10 @@ impl Reader {
     fn page(&self, text: &BlockText) -> Range<usize> { self.page_info(text).0 }
 
     fn page_info(&self, text: &BlockText) -> (Range<usize>, bool, bool) {
+        #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+        if let Some(fit) = self.cursor.qt.borrow().as_ref() {
+            return fit.page_info(self.at, self.cursor.byte);
+        }
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         if let Some(fit) = self.cursor.terminal.borrow_mut().as_mut() {
             return fit.page_info(self.at, text.terminal_text(), self.cursor.byte);
@@ -727,6 +782,8 @@ impl Reader {
         metrics: native_ui::terminal::TerminalMetrics,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
+        #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+        let _ = self.cursor.qt.borrow_mut().take();
         // The bundled terminal path has no provider or alternate grid.
         if self.grid.is_some() {
             return self.with_node(width_px, height_px, configuration, back, palette, submit);
@@ -767,6 +824,8 @@ impl Reader {
         let layout = ReaderSectionLayout::new(width_px, height_px, density, font_scale, self.sheet_paging());
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         let _ = self.cursor.terminal.borrow_mut().take();
+        #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+        let _ = self.cursor.qt.borrow_mut().take();
         self.cursor.resize(PageSize::new(layout.body_size(), density, font_scale));
         self.with_text_body(&layout, back, paging, palette, submit)
     }
@@ -841,6 +900,12 @@ impl Reader {
         };
         let scope = self.external_scope.as_deref().unwrap_or(SCOPE);
 
+        #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+        if self.cursor.qt.borrow().as_ref().is_some_and(|f| f.blocked(self.at, self.cursor.byte)) {
+            has_next = false;
+            // A measured blocked line must not hide its preceding valid page.
+            if self.cursor.qt.borrow().as_ref().is_some_and(|f| f.unavailable()) { has_prev = false; }
+        }
         let paging = (has_prev || has_next).then_some(ReaderPaging {
             previous: ReaderAction { label: "Previous text", action: paging[0].0, enabled: has_prev },
             next: ReaderAction { label: "Next text", action: paging[1].0, enabled: has_next },
@@ -873,6 +938,30 @@ impl Reader {
                 return layout.with_body_node(text, actions, palette,
                     |bounds, _| native_ui::ui!(frame(bounds, None, &rows)), submit);
             }
+        }
+        #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+        if let Some(fit) = self.cursor.qt.borrow().as_ref() {
+            if let Some(block) = self.content.as_ref().ok().and_then(|p| p.blocks.get(self.at))
+                && let Some((top, clip_height, full_height)) = fit.crop(self.at, self.cursor.byte)
+            {
+                let mut paragraph = qt_reader::declaration(&block.text, fit.pixels());
+                if let Some(visit) = self.cursor.qt_visit.get() {
+                    let (page, _, _) = fit.page_info(self.at, self.cursor.byte);
+                    paragraph = paragraph.with_qt_selection(native_ui::qt::QtParagraphSelection::new(
+                        visit, self.at as u64, page.start, page.end));
+                }
+                let (w, h) = layout.body_size();
+                let child = Node { bounds: native_ui::IRect::new(0, -top, w, full_height - top),
+                    background: None, content: native_ui::dsl::Content::Paragraph { paragraph: &paragraph } };
+                let paragraph_nodes = [child];
+                // The SDK owns the outer body bounds. Preserve the complete-line
+                // crop in a local inner frame which it does not resize.
+                let clip = native_ui::ui!(frame(native_ui::IRect::new(0, 0, w, clip_height.min(h)), None, &paragraph_nodes));
+                let children = [clip];
+                return layout.with_body_node(text, actions, palette,
+                    |bounds, _| native_ui::ui!(frame(bounds, None, &children)), submit);
+            }
+            return layout.with_node(ReaderText { scope, status: fit.failure_message(), body: "" }, actions, palette, submit);
         }
         layout.with_node(text, actions, palette, submit)
     }

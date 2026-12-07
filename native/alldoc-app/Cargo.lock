@@ -82,6 +82,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "cc"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
+dependencies = [
+ "find-msvc-tools",
+ "shlex",
+]
+
+[[package]]
 name = "cfb"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -146,6 +156,12 @@ dependencies = [
  "scopeguard",
  "simdutf8",
 ]
+
+[[package]]
+name = "find-msvc-tools"
+version = "0.1.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
 name = "flate2"
@@ -213,7 +229,7 @@ dependencies = [
 [[package]]
 name = "jni-macros"
 version = "0.22.4"
-source = "git+https://github.com/SmallThingz/native-ui.git?rev=54ec6a66b5e3521d507950ad45683e6e6bb7a7eb#54ec6a66b5e3521d507950ad45683e6e6bb7a7eb"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=95e9c66c3820708109bb73a77ae040cea3d2bcdb#95e9c66c3820708109bb73a77ae040cea3d2bcdb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -298,12 +314,14 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "native-ui"
 version = "0.5.1"
-source = "git+https://github.com/SmallThingz/native-ui.git?rev=54ec6a66b5e3521d507950ad45683e6e6bb7a7eb#54ec6a66b5e3521d507950ad45683e6e6bb7a7eb"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=95e9c66c3820708109bb73a77ae040cea3d2bcdb#95e9c66c3820708109bb73a77ae040cea3d2bcdb"
 dependencies = [
  "block2",
  "jni",
  "jni-macros",
  "js-sys",
+ "libc",
+ "native-ui-qt-sys",
  "ndk-sys",
  "objc2",
  "objc2-app-kit",
@@ -314,8 +332,19 @@ dependencies = [
  "skia-rs-core",
  "skia-rs-ui",
  "thiserror",
+ "unicode-segmentation",
+ "unicode-width",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "native-ui-qt-sys"
+version = "0.5.1"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=95e9c66c3820708109bb73a77ae040cea3d2bcdb#95e9c66c3820708109bb73a77ae040cea3d2bcdb"
+dependencies = [
+ "cc",
+ "pkg-config",
 ]
 
 [[package]]
@@ -443,6 +472,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -548,6 +583,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "shlex"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -572,7 +613,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "skia-rs-core"
 version = "0.5.1"
-source = "git+https://github.com/SmallThingz/native-ui.git?rev=54ec6a66b5e3521d507950ad45683e6e6bb7a7eb#54ec6a66b5e3521d507950ad45683e6e6bb7a7eb"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=95e9c66c3820708109bb73a77ae040cea3d2bcdb#95e9c66c3820708109bb73a77ae040cea3d2bcdb"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -582,7 +623,7 @@ dependencies = [
 [[package]]
 name = "skia-rs-ui"
 version = "0.5.1"
-source = "git+https://github.com/SmallThingz/native-ui.git?rev=54ec6a66b5e3521d507950ad45683e6e6bb7a7eb#54ec6a66b5e3521d507950ad45683e6e6bb7a7eb"
+source = "git+https://github.com/SmallThingz/native-ui.git?rev=95e9c66c3820708109bb73a77ae040cea3d2bcdb#95e9c66c3820708109bb73a77ae040cea3d2bcdb"
 dependencies = [
  "skia-rs-core",
 ]
@@ -596,7 +637,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "smallthingz-native-ui"
 version = "0.1.0"
-source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=5fc9354649fdfc028364f693dfa0fcd3dc73c504#5fc9354649fdfc028364f693dfa0fcd3dc73c504"
+source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=ddec6181db38f50b24a74d6593974ed36cae3a8f#ddec6181db38f50b24a74d6593974ed36cae3a8f"
 dependencies = [
  "jni",
  "libc",
@@ -607,7 +648,7 @@ dependencies = [
 [[package]]
 name = "smallthingz-saf-document"
 version = "0.1.0"
-source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=5fc9354649fdfc028364f693dfa0fcd3dc73c504#5fc9354649fdfc028364f693dfa0fcd3dc73c504"
+source = "git+https://github.com/SmallThingz/native-ui-components.git?rev=ddec6181db38f50b24a74d6593974ed36cae3a8f#ddec6181db38f50b24a74d6593974ed36cae3a8f"
 dependencies = [
  "jni",
  "libc",
@@ -672,6 +713,12 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+
+[[package]]
+name = "unicode-width"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "uuid"

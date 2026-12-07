@@ -1,0 +1,53 @@
+#!/bin/sh
+# Keep this runtime private; neither cwd nor ambient Qt paths select its plugins.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+refuse() { echo 'AllDoc: incomplete or changed desktop package; refusing to start.' >&2; exit 78; }
+case "$root" in *:*|*\;*|*\$*) echo 'AllDoc: installation path cannot contain colon, semicolon or dollar sign.' >&2; exit 78;; esac
+# Require the entire fixed inventory, not merely whichever checksum lines survived.
+expected='LICENSE
+NOTICE
+README.md
+bin/alldoc-desktop
+bin/qt.conf
+lib/libQt6Core.so.6
+lib/libQt6DBus.so.6
+lib/libQt6Gui.so.6
+lib/libQt6Widgets.so.6
+lib/libQt6XcbQpa.so.6
+lib/libicudata.so.73
+lib/libicui18n.so.73
+lib/libicuuc.so.73
+plugins/platforms/libqxcb.so
+run
+runtime-inputs.json'
+listed=$(awk 'NF != 2 || length($1) != 64 || $1 ~ /[^0-9a-f]/ { exit 1 } { print $2 }' "$root/runtime.sha256") || refuse
+listed=$(printf '%s\n' "$listed" | LC_ALL=C sort)
+[ "$listed" = "$expected" ] || refuse
+loader_expected='bin/alldoc-desktop
+bin/qt.conf
+lib/libQt6Core.so.6
+lib/libQt6DBus.so.6
+lib/libQt6Gui.so.6
+lib/libQt6Widgets.so.6
+lib/libQt6XcbQpa.so.6
+lib/libicudata.so.73
+lib/libicui18n.so.73
+lib/libicuuc.so.73
+plugins/platforms
+plugins/platforms/libqxcb.so'
+loader_files=$(cd -- "$root" && find bin lib plugins -mindepth 1 -print | LC_ALL=C sort) || refuse
+[ "$loader_files" = "$loader_expected" ] || refuse
+if ! (cd -- "$root" && sha256sum --strict --check runtime.sha256 >/dev/null); then
+    refuse
+fi
+unset LD_PRELOAD LD_AUDIT QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
+unset QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE QT_QPA_GENERIC_PLUGINS
+unset QML_IMPORT_PATH QML2_IMPORT_PATH
+LD_LIBRARY_PATH="$root/lib"
+QT_PLUGIN_PATH="$root/plugins"
+QT_QPA_PLATFORM_PLUGIN_PATH="$root/plugins/platforms"
+QT_QPA_PLATFORM=xcb
+export LD_LIBRARY_PATH QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QT_QPA_PLATFORM
+# Do not change the caller's working directory: --open may be relative to it.
+exec "$root/bin/alldoc-desktop" "$@"

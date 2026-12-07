@@ -4359,4 +4359,128 @@ class MarkdownEditModelTest {
         }
     }
 
+
+    @Test fun draftObservationUsesHydratedModelAndOnlyChangedAvailability() {
+        Fixture().use { fixture ->
+            fixture.await { it.hydrated && it.writesReady && !it.recoveryChecking }
+            val values = mutableListOf<Boolean>()
+            lateinit var observation: MarkdownDraftObservation
+            main {
+                observation = MarkdownDraftObservation(fixture.model.viewModelScope, fixture.model,
+                    { true }, { values += it; true }, {})
+                observation.start()
+            }
+            try {
+                instrumentation.waitForIdleSync()
+                main { assertEquals(listOf(false), values) }
+                fixture.copyDraft()
+                instrumentation.waitForIdleSync()
+                main {
+                    assertEquals(listOf(false, true), values)
+                    fixture.model.reportInputFailure("Unrelated error must not republish Home availability")
+                }
+                instrumentation.waitForIdleSync()
+                main { assertEquals(listOf(false, true), values) }
+            } finally { main { observation.close() } }
+        }
+    }
+
+    @Test fun draftObservationFailedPublicationRetiresWithoutReplay() {
+        Fixture().use { fixture ->
+            fixture.await { it.hydrated && it.writesReady && !it.recoveryChecking }
+            var calls = 0
+            var retired = 0
+            lateinit var observation: MarkdownDraftObservation
+            main {
+                observation = MarkdownDraftObservation(fixture.model.viewModelScope, fixture.model,
+                    { true }, { calls++; false }, { retired++ })
+                observation.start()
+            }
+            fixture.copyDraft()
+            instrumentation.waitForIdleSync()
+            main {
+                assertEquals(1, calls); assertEquals(1, retired)
+                assertFalse(observation.isOpen); assertNull(observation.failure)
+                observation.close(); assertEquals(1, retired)
+            }
+        }
+    }
+
+    @Test fun draftObservationThrowingPublisherIsNotRetried() {
+        Fixture().use { fixture ->
+            fixture.await { it.hydrated && it.writesReady && !it.recoveryChecking }
+            val failure = IllegalStateException("publication outcome unavailable")
+            var calls = 0
+            lateinit var observation: MarkdownDraftObservation
+            main {
+                observation = MarkdownDraftObservation(fixture.model.viewModelScope, fixture.model,
+                    { true }, { calls++; throw failure }, {})
+                observation.start()
+            }
+            fixture.copyDraft()
+            instrumentation.waitForIdleSync()
+            main {
+                assertEquals(1, calls); assertSame(failure, observation.failure)
+                assertFalse(observation.isOpen)
+            }
+        }
+    }
+
+    @Test fun canceledDraftObserverCannotRetireItsReentrantReplacement() {
+        Fixture().use { fixture ->
+            fixture.await { it.hydrated && it.writesReady && !it.recoveryChecking }
+            val values = mutableListOf<String>()
+            var owner = 1
+            lateinit var first: MarkdownDraftObservation
+            lateinit var second: MarkdownDraftObservation
+            main {
+                first = MarkdownDraftObservation(fixture.model.viewModelScope, fixture.model,
+                    { owner == 1 }, { value ->
+                        values += "A:$value"
+                        owner = 2; first.close()
+                        second = MarkdownDraftObservation(fixture.model.viewModelScope, fixture.model,
+                            { owner == 2 }, { values += "B:$it"; true }, {})
+                        second.start()
+                        true
+                    }, {})
+                first.start()
+            }
+            try {
+                fixture.copyDraft()
+                instrumentation.waitForIdleSync()
+                main {
+                    assertEquals(listOf("A:false", "B:false", "B:true"), values)
+                    assertFalse(first.isOpen); assertTrue(second.isOpen)
+                    first.close(); assertTrue(second.isOpen)
+                }
+            } finally { main { first.close(); second.close() } }
+        }
+    }
+
+    @Test fun closingDraftObservationDoesNotCancelAnAcceptedCheckpoint() {
+        Fixture().use { fixture ->
+            val id = fixture.copyDraft()
+            val lock = storeMutex(fixture.model)
+            lateinit var observation: MarkdownDraftObservation
+            main {
+                observation = MarkdownDraftObservation(fixture.model.viewModelScope, fixture.model,
+                    { true }, { true }, {})
+                observation.start()
+            }
+            runBlocking { lock.lock() }
+            val text = "# Accepted checkpoint remains owned by the model\n"
+            try {
+                main { fixture.model.updateText(text); fixture.model.requestCheckpoint() }
+                fixture.await { it.checkpointing }
+                main { observation.close(); assertFalse(observation.isOpen) }
+            } finally { lock.unlock() }
+            fixture.await { !it.checkpointing && !it.dirty }
+            fixture.restart()
+            fixture.await { it.hydrated && it.writesReady && !it.recoveryChecking }
+            main { fixture.model.openDraft(id) }
+            fixture.await { it.draft?.id == id && !it.loading }
+            main { assertEquals(text, fixture.model.state.value.text) }
+        }
+    }
+
 }

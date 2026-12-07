@@ -36,6 +36,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     private var closing = false
     private var mounting = false
     private var current: Mount? = null
+    private var draftWatch: DraftWatch? = null
 
     companion object {
         private fun main() = check(Looper.myLooper() === Looper.getMainLooper())
@@ -74,6 +75,62 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     }
 
     fun initializationFailure(): String? { main(); return createFailure?.toString() }
+
+    /** One observation requested for a genuine current Home visit, never by mere binding.
+     * Publish a current ticketed mailbox value before
+     * signaling the original ServiceWake. 0/1 mean absent/present after real hydration;
+     * 2 means state-owner initialization failed. A false return stops, never retries.
+     * This may be installed before Activity-created; no model is touched until then.
+     */
+    fun observeDrafts(current: java.util.function.BooleanSupplier,
+        publish: java.util.function.IntPredicate): DraftWatch? {
+        main()
+        if (dead || closing || draftWatch != null) return null
+        val watch = DraftWatch(current, publish)
+        draftWatch = watch
+        watch.startIfReady()
+        return watch
+    }
+
+    inner class DraftWatch internal constructor(
+        private val current: java.util.function.BooleanSupplier,
+        private val publish: java.util.function.IntPredicate,
+    ) : Closeable {
+        private var closed = false
+        private var observation: MarkdownDraftObservation? = null
+        private var problem: Throwable? = null
+        fun isOpen(): Boolean { main(); return !closed && !dead && !closing && draftWatch === this }
+        fun failure(): String? { main(); return (problem ?: observation?.failure ?: createFailure)?.toString() }
+        private fun owns(): Boolean = isOpen() && current.asBoolean && isOpen()
+        internal fun startIfReady() {
+            main()
+            if (!isReady() || closed || observation != null) return
+            try {
+                if (!owns()) { close(); return }
+                val model = retainedEditor()
+                if (!owns()) { close(); return }
+                val next = MarkdownDraftObservation(lifecycleScope, model, ::owns,
+                    { publish.test(if (it) 1 else 0) }, ::close)
+                observation = next
+                next.start()
+            } catch (failure: Exception) { problem = failure; close() }
+        }
+        internal fun unavailable() {
+            main()
+            try { if (owns()) publish.test(2) }
+            catch (failure: Exception) { problem = failure }
+            finally { close() }
+        }
+        override fun close() {
+            main()
+            if (closed) return
+            closed = true
+            if (draftWatch === this) draftWatch = null
+            val old = observation; observation = null
+            if (problem == null) problem = old?.failure
+            old?.close() // only this collector, never the model's accepted checkpoint/writer
+        }
+    }
 
     fun lifecycleFor(receiver: Activity): LifecycleOwner {
         main()
@@ -306,9 +363,11 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
             boundOwner = owner
             owner.attach(activity, this)
             if (dead || closing) { owner.detach(this); boundOwner = null }
+            else draftWatch?.startIfReady()
         } catch (failure: Exception) {
             createFailure = failure
-            try { close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+            try { draftWatch?.unavailable() }
+            finally { try { close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) } }
         }
     }
     override fun onActivitySaveInstanceState(a: Activity, state: Bundle) = Unit
@@ -323,7 +382,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         } finally {
             dead = true
             activity.application.unregisterActivityLifecycleCallbacks(this)
-            try { current?.close() } finally {
+            try { try { draftWatch?.close() } finally { current?.close() } } finally {
                 boundOwner?.detach(this)
                 boundOwner = null
                 events.currentState = Lifecycle.State.DESTROYED

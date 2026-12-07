@@ -741,7 +741,7 @@ impl Home {
 
     // A current mounted Home watch reports availability, not an instruction to
     // open a draft. Repeated samples must retain the current scene/action epoch.
-    #[cfg(any(test, all(target_os = "android", feature = "external-managed-editor")))]
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
     pub(crate) fn observe_drafts(&mut self, available: bool) -> bool {
         if self.has_drafts == available { return false; }
         self.set_has_drafts(available);

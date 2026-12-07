@@ -7,6 +7,7 @@ from pathlib import Path
 
 WINDOW = "app.smallthingz.alldoc.ui.DocumentEditWindow"
 STORE = "app.smallthingz.alldoc.ui.DocumentEditorStore"
+WATCH = WINDOW + "$DraftWatch"
 
 
 def methods(text):
@@ -23,13 +24,19 @@ def methods(text):
     return result
 
 
-def verify(source, window, store):
+def verify(source, window, store, watch):
     # Resolve only declarations actually requested by the production Rust binding.
     pairs = re.findall(r"env\.get_method_id\(&class, jni_str!\(\"([^\"]+)\"\),\s*"
                        r"jni_sig!\(\"([^\"]+)\"\)\)", source)
     factories = re.findall(r"env\.call_static_method\(&class, jni_str!\(\"([^\"]+)\"\),\s*"
                            r"jni_sig!\(\"([^\"]+)\"\)", source)
-    assert len(pairs) == 2 and len(factories) == 1, "binding ABI inventory changed; review its calls"
+    watch_pairs = re.findall(r"env\.get_method_id\(&watch, jni_str!\(\"([^\"]+)\"\),\s*"
+                             r"jni_sig!\(\"([^\"]+)\"\)\)", source)
+    assert len(pairs) == 5 and len(watch_pairs) == 2 and len(factories) == 1, \
+        "binding ABI inventory changed; review its calls"
+    for pair in watch_pairs:
+        declaration = watch.get(pair, "")
+        assert declaration and "public " in declaration and "static " not in declaration, pair
     for pair in pairs:
         declaration = window.get(pair, "")
         assert declaration and "public " in declaration and "static " not in declaration, pair
@@ -47,18 +54,26 @@ def main():
     args = parser.parse_args()
     def compiled(name):
         return methods(subprocess.check_output([args.javap, "-p", "-s", "-classpath", args.classpath, name], text=True))
-    window, store = compiled(WINDOW), compiled(STORE)
+    window, store, watch = compiled(WINDOW), compiled(STORE), compiled(WATCH)
     source = args.window_source.read_text()
-    verify(source, window, store)
+    verify(source, window, store, watch)
     changed = source.replace('jni_str!("retainedEditor")', 'jni_str!("retiredEditor")')
     assert changed != source
     try:
-        verify(changed, window, store)
+        verify(changed, window, store, watch)
     except AssertionError:
         pass
     else:
         raise AssertionError("mismatched actual JNI name was not rejected")
-    print("PASS compiled Window factory/accessor/close and framework constructor; mismatched JNI name rejected")
+    changed_watch = source.replace('jni_str!("isOpen")', 'jni_str!("retiredWatch")')
+    assert changed_watch != source
+    try:
+        verify(changed_watch, window, store, watch)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("mismatched actual watch JNI name was not rejected")
+    print("PASS compiled Window/observation/factory and framework constructor; mismatched Window and Watch names rejected")
     print("Scope: emitted descriptors only, not R8, a linked app, Android JNI invocation or editor execution")
 
 

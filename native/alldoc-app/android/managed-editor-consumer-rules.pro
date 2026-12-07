@@ -7,3 +7,4 @@
 # The JNI accessor names this return type; AndroidViewModelFactory reflects its Application constructor.
 -keepnames class app.smallthingz.alldoc.ui.MarkdownEditModel
 -keepclassmembers class app.smallthingz.alldoc.ui.MarkdownEditModel { public <init>(android.app.Application); }
+-keep class app.smallthingz.alldoc.ui.DocumentEditWindow$DraftWatch { *; }

@@ -277,3 +277,10 @@ retained state owner in that same Activity's `onActivityCreated`, before Start.
 `isReady()` remains false beforehand; initialization failure retires only this
 window and is available through `initializationFailure()`. Neither readiness nor
 a lifecycle callback grants editor-leave approval. Do not rebind or poll on redraw.
+
+`observeDrafts` installs one main-thread observation of that window's actual model,
+starting only after state-owner readiness. It reports 0/1 after hydration and 2
+for initialization failure. The callback must publish to its original ticketed
+mailbox before signaling the existing result wake; false/throw retires the watch
+without replay. Closing a watch cancels only its collector, never accepted writes.
+Rust Shell consumption and real Android execution are not established by this API.

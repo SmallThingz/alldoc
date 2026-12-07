@@ -38,6 +38,8 @@ internal inline fun <T> tracePdfColdPhase(stage: PdfColdStage, enabled: Boolean 
     } finally { if (tracing) android.os.Trace.endSection() }
 }
 
+class PdfTextUnavailableException : IOException("PDF text extraction is unavailable. Image pages remain available.")
+
 /** Read PDF contents and notes, or text on older Android, in a disposable, memory-limited native child. */
 internal object NativePdfExports {
     private data class Module(val executable: File, val launcher: File, val cache: File)
@@ -122,31 +124,41 @@ internal object NativePdfExports {
 
     fun readerPage(fd: ParcelFileDescriptor, snapshot: File?, index: Int, paper: String, ink: String,
         signal: CancellationSignal, roughness: Int = 0): ReaderPageResult =
-        readerPageInput(fd, snapshot, index, paper, ink, signal, roughness, false) {}
+        readerPageInput(fd, snapshot, index, paper, ink, signal, roughness, null) {}
 
     // Only the retained app-owned input bridge uses this route. The path is
     // never accepted from an Intent, picker metadata or a caller assertion.
     internal fun readerOwnedPage(fd: ParcelFileDescriptor, owner: OwnedDocumentInput, index: Int,
         paper: String, ink: String, signal: CancellationSignal, roughness: Int,
-        checkCurrent: () -> Unit): ReaderPageResult = try {
-        readerPageInput(fd, owner.file, index, paper, ink, signal, roughness, true, checkCurrent)
-    } catch (_: OwnedInputUnavailable) { ReaderPageResult.UnclassifiedFallback }
+        cleanup: OwnedPdfExportCleanup, checkCurrent: () -> Unit): ReaderPageResult = try {
+        val result = readerPageInput(fd, owner.file, index, paper, ink, signal, roughness, cleanup, checkCurrent)
+        cleanup.handoffCandidate()
+        result
+    } catch (failure: Throwable) {
+        try { cleanup.closeCandidate() } catch (closeFailure: Throwable) {
+            if (closeFailure !== failure) failure.addSuppressed(closeFailure)
+        }
+        if (failure is OwnedInputUnavailable && !cleanup.pending) ReaderPageResult.UnclassifiedFallback
+        else throw failure
+    }
 
     private fun readerPageInput(fd: ParcelFileDescriptor, snapshot: File?, index: Int,
         paper: String, ink: String, signal: CancellationSignal, roughness: Int,
-        ownedOnly: Boolean, checkCurrent: () -> Unit): ReaderPageResult {
+        owned: OwnedPdfExportCleanup?, checkCurrent: () -> Unit): ReaderPageResult {
         require(validPdfPaperRoughness(roughness))
         val mode = if (roughness == 0) "reader-page-v2" else "reader-page-v3"
         val arguments = listOf(index.toString(), paper, ink).let {
             if (roughness == 0) it else it + roughness.toString()
         }
-        return run(fd, signal, null, mode, snapshot, arguments, index, ownedOnly, checkCurrent) { receipt, directory ->
+        return run(fd, signal, null, mode, snapshot, arguments, index, owned, checkCurrent) { receipt, directory ->
             val status = parseReaderStatus(receipt, index, paper, ink, roughness)
             val sibling = File(directory, "reader-page.pdf")
             if (status == ReaderStatus.APPLIED) {
                 require(Files.isRegularFile(sibling.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
                 require(sibling.length() in 1..MAX_OUTPUT)
                 val descriptor = ParcelFileDescriptor.open(sibling, ParcelFileDescriptor.MODE_READ_ONLY)
+                owned?.ownCandidate(descriptor)
+                if (owned != null) return@run ReaderPageResult.Applied(descriptor)
                 try { ReaderPageResult.Applied(descriptor) }
                 catch (failure: Throwable) {
                     try { descriptor.close() }
@@ -163,7 +175,7 @@ internal object NativePdfExports {
 
     private fun <T> run(fd: ParcelFileDescriptor, signal: CancellationSignal, password: String?, mode: String?,
         snapshot: File?, arguments: List<String>, readerPage: Int? = null,
-        ownedOnly: Boolean = false, checkCurrent: () -> Unit = {}, consume: (String, File) -> T): T {
+        owned: OwnedPdfExportCleanup? = null, checkCurrent: () -> Unit = {}, consume: (String, File) -> T): T {
         val config = module?.takeIf { available() } ?: throw PdfTextUnavailableException()
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
         fun check() {
@@ -178,19 +190,26 @@ internal object NativePdfExports {
         var acquired = false
         var directory: File? = null
         var child: Process? = null
+        var failure: Throwable? = null
         val workers = Executors.newFixedThreadPool(3) { task -> Thread(task, "alldoc-pdf-worker").apply { isDaemon = true } }
+        owned?.ownDrains(workers)
         try {
             tracePdfColdPhase(PdfColdStage.SLOT, traceCold) {
-                while (!slot.tryAcquire().also { acquired = it }) { check(); Thread.sleep(10) }
+                fun tryAcquire(): Boolean =
+                    if (owned == null) slot.tryAcquire().also { acquired = it } else owned.tryAcquireSlot(slot)
+                while (!tryAcquire()) { check(); Thread.sleep(10) }
             }
             check()
             if (!config.cache.isDirectory && !config.cache.mkdirs()) throw IOException("Cannot prepare private PDF storage")
-            directory = Files.createTempDirectory(config.cache.toPath(), "pdf-export-").toFile()
+            directory = if (owned == null) Files.createTempDirectory(config.cache.toPath(), "pdf-export-").toFile()
+                else owned.createDirectory(config.cache.toPath())
             val input = File(directory, "input.pdf")
             val output = File(directory, "result.json")
             val readerOutput = if (readerPage != null) File(directory, "reader-page.pdf") else null
             val limit = if (readerOutput != null) 1024L else MAX_OUTPUT
-            tracePdfColdPhase(PdfColdStage.PREPARE_INPUT, traceCold) { prepareInput(fd, input, snapshot, ownedOnly, ::check) }
+            tracePdfColdPhase(PdfColdStage.PREPARE_INPUT, traceCold) {
+                prepareInput(fd, input, snapshot, ownedOnly = owned != null, cleanupByRequest = owned != null, check = ::check)
+            }
             check()
             val command = mutableListOf(config.launcher.absolutePath, android.os.Process.myPid().toString(), config.executable.absolutePath,
                 input.absolutePath, output.absolutePath)
@@ -200,7 +219,7 @@ internal object NativePdfExports {
             try {
                 if (secret.size > 4096) throw IOException("PDF password exceeds the contents limit")
                 child = tracePdfColdPhase(PdfColdStage.START_PROCESS, traceCold) {
-                    ProcessBuilder(command).directory(directory).start()
+                    ProcessBuilder(command).directory(directory).start().also { owned?.ownChild(it) }
                 }
                 child.outputStream.use { it.write(secret) }
             } finally { secret.fill(0) }
@@ -252,23 +271,25 @@ internal object NativePdfExports {
             }
             if (readerPage != null) probe?.recordNative(readerPage, phases)
             return result
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            throw java.io.InterruptedIOException("PDF text export cancelled")
+        } catch (error: Throwable) {
+            val reported = if (error is InterruptedException) {
+                Thread.currentThread().interrupt()
+                java.io.InterruptedIOException("PDF text export cancelled")
+            } else error
+            failure = reported
+            throw reported
         } finally {
-            child?.let { process ->
-                process.destroy()
-                if (process.isAlive) process.destroyForcibly()
-                runCatching { process.inputStream.close() }
-                runCatching { process.errorStream.close() }
-                runCatching { process.outputStream.close() }
-                try { process.waitFor(1, TimeUnit.SECONDS) }
-                catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            if (owned == null) {
+                child?.let(::stopPdfChild)
+                workers.shutdownNow()
+                directory?.listFiles()?.forEach { it.delete() }
+                directory?.delete()
+                if (acquired) slot.release()
+            } else {
+                val failures = PdfCleanupFailures(failure)
+                failures.attempt { owned.finishProducer() }
+                failures.throwIfFailed()
             }
-            workers.shutdownNow()
-            directory?.listFiles()?.forEach { it.delete() }
-            directory?.delete()
-            if (acquired) slot.release()
         }
     }
 
@@ -276,7 +297,11 @@ internal object NativePdfExports {
 
     /** Only engine-owned immutable snapshots may be linked; external descriptors are copied. */
     internal fun prepareInput(fd: ParcelFileDescriptor, input: File, snapshot: File?,
-        ownedOnly: Boolean = false, check: () -> Unit) {
+        ownedOnly: Boolean = false, check: () -> Unit) =
+        prepareInput(fd, input, snapshot, ownedOnly, cleanupByRequest = false, check = check)
+
+    private fun prepareInput(fd: ParcelFileDescriptor, input: File, snapshot: File?,
+        ownedOnly: Boolean, cleanupByRequest: Boolean, check: () -> Unit) {
         try {
             check()
             val source = Os.fstat(fd.fileDescriptor)
@@ -291,6 +316,7 @@ internal object NativePdfExports {
                     }
                 } catch (_: ErrnoException) { }
                 catch (_: SecurityException) { }
+                if (cleanupByRequest) throw OwnedInputUnavailable()
                 if (input.exists() && !input.delete()) throw IOException("Cannot prepare PDF input")
             }
             if (ownedOnly) throw OwnedInputUnavailable()
@@ -308,7 +334,7 @@ internal object NativePdfExports {
             }
             check()
         } catch (failure: Throwable) {
-            input.delete()
+            if (!cleanupByRequest) input.delete()
             throw failure
         }
     }

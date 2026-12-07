@@ -44,7 +44,6 @@ import app.smallthingz.alldoc.engine.TextBoundary
 import app.smallthingz.alldoc.engine.TextBox
 import app.smallthingz.alldoc.theme.RasterRegion
 
-class PdfTextUnavailableException : IOException("PDF text extraction is unavailable. Image pages remain available.")
 class PdfPasswordUnsupportedException : IOException("Password-protected PDFs require Android 15 or newer.")
 class PdfPasswordException(cause: SecurityException) : IOException("This PDF needs a password, or the password is incorrect.", cause)
 

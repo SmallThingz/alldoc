@@ -5,15 +5,11 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import android.provider.OpenableColumns
-import android.system.ErrnoException
 import android.system.Os
 import app.smallthingz.alldoc.core.DescriptorFlags
 import app.smallthingz.alldoc.fonts.DocumentFontSnapshot
 import app.smallthingz.alldoc.fonts.DocumentFontUsage
-import android.system.OsConstants
-import android.system.StructPollfd
 import app.smallthingz.alldoc.core.DocumentFormats
 import app.smallthingz.alldoc.core.DocumentParser
 import app.smallthingz.alldoc.core.DocumentProbe
@@ -28,15 +24,13 @@ import app.smallthingz.alldoc.theme.BitmapTheme
 import app.smallthingz.alldoc.theme.RegionThemeContext
 import app.smallthingz.alldoc.theme.ThemeSettings
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.security.MessageDigest
 
 /** Local, worker-only document admission. Every descriptor and snapshot has one owner. */
 object DocumentEngine {
-    internal const val PDF_INPUT_LIMIT = 128L * 1024 * 1024
-    private val PDF_HEADER = "%PDF-".toByteArray(Charsets.US_ASCII)
+    internal const val PDF_INPUT_LIMIT = DocumentInputCustody.PDF_INPUT_LIMIT
     fun open(context: Context, uri: Uri, signal: CancellationSignal, password: String? = null): DocumentSession {
         require(uri.scheme == "content") { "Open this document through Android's file picker or a content provider." }
         signal.throwIfCanceled()
@@ -61,7 +55,7 @@ object DocumentEngine {
             val mime = mimeType?.substringBefore(';')?.take(128) ?: "application/octet-stream"
             val prefix = ByteArray(8)
             val seekable = try { Os.pread(fd.fileDescriptor, prefix, 0, prefix.size, 0); true } catch (_: android.system.ErrnoException) { false }
-            val isPdf = prefix.copyOf(5).contentEquals(PDF_HEADER)
+            val isPdf = DocumentInputCustody.isPdfHeader(prefix.copyOf(5))
             if (isPdf && seekable) {
                 // PdfRenderer seeks during construction; dup would move the caller's shared offset.
                 val independent = try {
@@ -70,8 +64,7 @@ object DocumentEngine {
                 if (independent != null) return openPdf(independent, name, password, signal, emptyList())
                 // A granted descriptor may be readable even when reopening its inode is denied.
             }
-            val directory = storage(context)
-            val snapshot = File.createTempFile("document-", ".bin", directory)
+            val snapshot = newSnapshot(context)
             try { copyInput(fd, snapshot, if (isPdf) PDF_INPUT_LIMIT else DocumentParser.INPUT_LIMIT.toLong(), seekable, signal,
                 pdfHeaderLimit = PDF_INPUT_LIMIT,
                 richInputName = name, richInputMimeType = mime) }
@@ -227,7 +220,7 @@ object DocumentEngine {
         try {
             val document = DocumentParser.iwork(snapshot, { signal.isCanceled }) { part ->
                 member = part
-                File.createTempFile("preview-", ".bin", storage(context)).also { pending = it }.outputStream()
+                DocumentInputCustody.newSnapshot(context, "preview-").also { pending = it }.outputStream()
             }
             signal.throwIfCanceled()
             val file = pending ?: return TextSession(name, mime, document, signal)
@@ -256,22 +249,7 @@ object DocumentEngine {
         }
     }
 
-    internal fun newSnapshot(context: Context): File = File.createTempFile("document-", ".bin", storage(context))
-
-    private var storage: File? = null
-    @Synchronized private fun storage(context: Context): File {
-        storage?.let {
-            check(it.isDirectory || it.mkdirs()) { "Cannot prepare private document storage" }
-            return it
-        }
-        val directory = File(context.cacheDir, "documents-${android.os.Process.myPid()}")
-        context.cacheDir.listFiles()?.filter { it.name.matches(Regex("documents-[0-9]+")) }?.forEach {
-            if (it == directory || !File("/proc/${it.name.substringAfter('-')}").exists()) it.deleteRecursively()
-        }
-        check(directory.isDirectory || directory.mkdirs()) { "Cannot prepare private document storage" }
-        storage = directory
-        return directory
-    }
+    internal fun newSnapshot(context: Context): File = DocumentInputCustody.newSnapshot(context)
 
     /** Rich opens identify their bounded prefix within this single copy. Null metadata retains the
      * caller's explicit/provisional raw-text or fingerprint-only budget without selecting a decoder. */
@@ -279,114 +257,13 @@ object DocumentEngine {
         digest: MessageDigest? = null, pdfHeaderLimit: Long = limit, prefix: ByteArray? = null, idleTimeout: Boolean = false,
         richInputName: String? = null, richInputMimeType: String? = null,
         checkCurrent: () -> Unit = {}): Long {
-        checkCurrent()
-        var inputLimit = limit
-        val header = if (pdfHeaderLimit > limit) ByteArray(5) else null
-        var headerSize = 0
-        val richPrefix = richInputName?.let { ByteArray(DocumentProbe.PREFIX_BYTES) }
-        var richPrefixSize = 0
-        var richPrefixResolved = richPrefix == null
-        val size = fd.statSize
-        val ceiling = maxOf(limit, pdfHeaderLimit)
-        if (size > ceiling) throw IOException("This document exceeds the ${ceiling / (1024 * 1024)} MiB input limit.")
-        var deadline = SystemClock.elapsedRealtime() + 30_000
-        val poll = arrayOf(StructPollfd().apply { this.fd = fd.fileDescriptor; events = OsConstants.POLLIN.toShort() })
-        val flags = if (seekable) null else DescriptorFlags.fcntl(fd, OsConstants.F_GETFL, 0)
-        if (flags != null) DescriptorFlags.fcntl(fd, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
-        var total = 0L
-        fun resolveRichPrefix(truncated: Boolean) {
-            if (richPrefixResolved) return
-            richPrefixResolved = true
-            if (DocumentFormats.excludedName(requireNotNull(richInputName)) ||
-                DocumentProbe.excludedContent(requireNotNull(richPrefix).copyOf(richPrefixSize), truncated))
-                throw IOException("This file type is not supported.")
-            if (size > inputLimit) throw IOException("This document exceeds the ${inputLimit / (1024 * 1024)} MiB input limit.")
-        }
-        try { file?.let(::FileOutputStream).use { output ->
-            val bytes = ByteArray(32 * 1024)
-            while (true) {
-                checkCurrent()
-                signal.throwIfCanceled()
-                if (SystemClock.elapsedRealtime() > deadline) throw IOException("The document provider took too long to read.")
-                val requested = when {
-                    !richPrefixResolved -> minOf(bytes.size, requireNotNull(richPrefix).size - richPrefixSize)
-                    else -> bytes.size
-                }
-                val count = try {
-                    if (seekable) Os.pread(fd.fileDescriptor, bytes, 0, requested, total)
-                    else Os.read(fd.fileDescriptor, bytes, 0, requested)
-                } catch (error: ErrnoException) {
-                    if (error.errno == OsConstants.EINTR) continue
-                    if (seekable || error.errno != OsConstants.EAGAIN) throw IOException("The document descriptor is not readable.", error)
-                    try {
-                        Os.poll(poll, 100)
-                        if (poll[0].revents.toInt() and (OsConstants.POLLERR or OsConstants.POLLNVAL) != 0)
-                            throw IOException("The document descriptor is not readable.")
-                    } catch (interrupted: ErrnoException) {
-                        if (interrupted.errno != OsConstants.EINTR) throw IOException("Could not wait for the document provider.", interrupted)
-                    }
-                    continue
-                }
-                if (count == 0) {
-                    fd.checkError()
-                    resolveRichPrefix(false)
-                    break
-                }
-                if (header != null && headerSize < header.size) {
-                    val copied = minOf(count, header.size - headerSize)
-                    bytes.copyInto(header, headerSize, 0, copied)
-                    headerSize += copied
-                    if (headerSize == header.size && header.contentEquals(PDF_HEADER)) inputLimit = pdfHeaderLimit
-                }
-                if (!richPrefixResolved) {
-                    bytes.copyInto(requireNotNull(richPrefix), richPrefixSize, 0, count)
-                    richPrefixSize += count
-                    if (richPrefixSize == DocumentProbe.PREFIX_BYTES) resolveRichPrefix(true)
-                }
-                if (prefix != null && total < prefix.size) {
-                    val offset = total.toInt()
-                    bytes.copyInto(prefix, offset, 0, minOf(count, prefix.size - offset))
-                }
-                if (count.toLong() > inputLimit - total || (header == null || headerSize == header.size) && size > inputLimit)
-                    throw IOException("This document exceeds the ${inputLimit / (1024 * 1024)} MiB input limit.")
-                total += count
-                digest?.update(bytes, 0, count)
-                output?.write(bytes, 0, count)
-                if (idleTimeout) deadline = SystemClock.elapsedRealtime() + 30_000
-            }
-        } } finally {
-            if (flags != null) {
-                val current = DescriptorFlags.fcntl(fd, OsConstants.F_GETFL, 0)
-                DescriptorFlags.fcntl(fd, OsConstants.F_SETFL,
-                    (current and OsConstants.O_NONBLOCK.inv()) or (flags and OsConstants.O_NONBLOCK))
-            }
-        }
-        checkCurrent()
-        signal.throwIfCanceled()
-        return total
-    }
-}
-
-/** Source lifetime is independent of a backend; refreshing never retains a chain of
- * old renderers or gives two deleting owners the same input pathname. */
-internal class OwnedDocumentInput(val file: File) {
-    private var references = 1
-    @Synchronized fun retain(): OwnedDocumentInput {
-        check(references > 0) { "Document input already released" }
-        references++
-        return this
-    }
-    fun release() {
-        val delete = synchronized(this) {
-            check(references > 0) { "Document input already released" }
-            --references == 0
-        }
-        if (delete) retryDelete()
-    }
-    /** A failed final unlink does not restore a reference; never decrement twice. */
-    @Synchronized fun retryDelete() {
-        check(references == 0) { "Document input is still retained" }
-        if (!file.delete() && file.exists()) throw IOException("Could not release document input")
+        return DocumentInputCustody.copyInput(fd, file, limit, seekable, signal, digest, pdfHeaderLimit, prefix,
+            idleTimeout, rich = richInputName?.let { name ->
+                DocumentInputCustody.RichPrefix(DocumentProbe.PREFIX_BYTES,
+                    { DocumentFormats.excludedName(name) }, DocumentProbe::excludedContent)
+            }, descriptorFlags = if (seekable) null else { command, argument ->
+                DescriptorFlags.fcntl(fd, command, argument)
+            }, checkCurrent = checkCurrent)
     }
 }
 

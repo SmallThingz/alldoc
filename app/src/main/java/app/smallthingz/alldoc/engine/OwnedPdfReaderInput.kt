@@ -6,7 +6,8 @@ import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import app.smallthingz.alldoc.pdf.NativePdfExports
-import app.smallthingz.alldoc.pdf.PdfDocument
+import app.smallthingz.alldoc.pdf.OwnedPdfExportCleanup
+import app.smallthingz.alldoc.pdf.PdfCleanupFailures
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -22,12 +23,16 @@ internal class OwnedPdfReaderInput private constructor(private var input: OwnedD
     private var closing = false
     private var descriptorInFlight = false
     private var pendingDescriptorClose: Closeable? = null
+    private var pendingExport: OwnedPdfExportCleanup? = null
     private var pendingDeletion: OwnedDocumentInput? = null
 
     val isReady: Boolean get() = synchronized(this) { phase == Phase.READY }
 
     /** A late result could not close. The worker must retire and explicitly close this owner. */
     val hasPendingDescriptorClose: Boolean get() = synchronized(this) { pendingDescriptorClose != null }
+
+    /** Failed producer cleanup is observable after the scoped request returns. */
+    val hasPendingExportCleanup: Boolean get() = synchronized(this) { !descriptorInFlight && pendingExport != null }
 
     /** Compatibility factory could not finish rollback. Retry only this owner. */
     class AdmissionCleanupFailure internal constructor(
@@ -69,13 +74,13 @@ internal class OwnedPdfReaderInput private constructor(private var input: OwnedD
         checkCurrent: () -> Unit, onAdopt: () -> Unit = {}): Unit = admitSnapshot(
         fd,
         createSnapshot = {
-            PdfDocument.configure(context)
-            DocumentEngine.newSnapshot(context)
+            NativePdfExports.configure(context)
+            DocumentInputCustody.newSnapshot(context)
         },
         copy = { snapshot, prefix ->
             val seekable = try { Os.pread(fd.fileDescriptor, ByteArray(0), 0, 0, 0); true }
                 catch (_: ErrnoException) { false }
-            DocumentEngine.copyInput(fd, snapshot, DocumentEngine.PDF_INPUT_LIMIT,
+            DocumentInputCustody.copyInput(fd, snapshot, DocumentInputCustody.PDF_INPUT_LIMIT,
                 seekable, signal, prefix = prefix, checkCurrent = checkCurrent)
         },
         checkCurrent = { checkCurrent(); signal.throwIfCanceled() },
@@ -101,7 +106,7 @@ internal class OwnedPdfReaderInput private constructor(private var input: OwnedD
             synchronized(this) { input = OwnedDocumentInput(snapshot) }
             val prefix = ByteArray(5)
             val count = copy(snapshot, prefix)
-            if (count < prefix.size || !prefix.contentEquals(byteArrayOf(37, 80, 68, 70, 45)))
+            if (count < prefix.size || !DocumentInputCustody.isPdfHeader(prefix))
                 throw IOException("The admitted input is not a PDF")
         } catch (error: Throwable) {
             failure = error
@@ -134,15 +139,27 @@ internal class OwnedPdfReaderInput private constructor(private var input: OwnedD
 
     fun preparePage(original: ParcelFileDescriptor, page: Int, paper: Int, ink: Int,
         roughness: Int, signal: CancellationSignal, checkCurrent: () -> Unit): ParcelFileDescriptor? =
-        withInput(signal, checkCurrent) { held ->
+        withOwnedExport({ checkCurrent(); signal.throwIfCanceled() }) { held, cleanup ->
             require(page >= 0)
             fun rgb(value: Int) = (value and 0xffffff).toString(16).padStart(6, '0')
-            if (!NativePdfExports.available()) return@withInput null
+            if (!NativePdfExports.available()) return@withOwnedExport null
             when (val result = NativePdfExports.readerOwnedPage(original, held, page,
-                rgb(paper), rgb(ink), signal, roughness, checkCurrent)) {
+                rgb(paper), rgb(ink), signal, roughness, cleanup, checkCurrent)) {
                 is NativePdfExports.ReaderPageResult.Applied -> result.descriptor
                 else -> null // authored; never a different copied source
             }
+        }
+
+    internal fun <D : Closeable> withOwnedExport(checkCurrent: () -> Unit,
+        cleanup: OwnedPdfExportCleanup = OwnedPdfExportCleanup(),
+        work: (OwnedDocumentInput, OwnedPdfExportCleanup) -> D?): D? =
+        withDescriptor(checkCurrent) { held ->
+            synchronized(this) {
+                check(phase == Phase.READY && input === held) { "PDF input retired during work" }
+                pendingExport = cleanup
+            }
+            try { work(held, cleanup) }
+            finally { synchronized(this) { if (!cleanup.pending) pendingExport = null } }
         }
 
     private fun withInput(signal: CancellationSignal, checkCurrent: () -> Unit,
@@ -156,7 +173,9 @@ internal class OwnedPdfReaderInput private constructor(private var input: OwnedD
         work: (OwnedDocumentInput) -> D?): D? {
         val held = synchronized(this) {
             check(phase == Phase.READY) { "PDF input is not ready" }
-            check(!descriptorInFlight && pendingDescriptorClose == null) { "PDF descriptor cleanup is pending" }
+            check(!descriptorInFlight && pendingDescriptorClose == null && pendingExport == null) {
+                "PDF input cleanup is pending"
+            }
             checkNotNull(input).retain().also { descriptorInFlight = true }
         }
         var descriptor: D? = null
@@ -167,6 +186,7 @@ internal class OwnedPdfReaderInput private constructor(private var input: OwnedD
             checkCurrent()
             synchronized(this) {
                 check(phase == Phase.READY && input === held) { "PDF input retired during work" }
+                check(pendingExport == null) { "PDF export cleanup is pending" }
                 released = true
                 release(held)
             }
@@ -207,16 +227,13 @@ internal class OwnedPdfReaderInput private constructor(private var input: OwnedD
             closing = true
         }
         try {
-            val descriptorFailure = try { closeLateDescriptor(); null }
-            catch (failure: Throwable) { failure }
-            // Late output debt and snapshot custody are independent. Try both
-            // on every explicit close; either failed owner remains retryable.
-            try { closeInput() }
-            catch (failure: Throwable) {
-                if (descriptorFailure == null) throw failure
-                if (failure !== descriptorFailure) descriptorFailure.addSuppressed(failure)
-            }
-            if (descriptorFailure != null) throw descriptorFailure
+            val failures = PdfCleanupFailures()
+            failures.attempt { closeLateDescriptor() }
+            failures.attempt { closeOwnedExport() }
+            // Keep snapshot custody until its producer alias has been removed.
+            // A failed late-descriptor close by itself does not prevent input cleanup.
+            if (synchronized(this) { pendingExport == null }) failures.attempt { closeInput() }
+            failures.throwIfFailed()
         } finally {
             synchronized(this) { closing = false }
         }
@@ -230,6 +247,16 @@ internal class OwnedPdfReaderInput private constructor(private var input: OwnedD
         }
         pending.close()
         synchronized(this) { pendingDescriptorClose = null }
+    }
+
+    private fun closeOwnedExport() {
+        val pending = synchronized(this) {
+            val cleanup = pendingExport ?: return
+            if (descriptorInFlight) throw IOException("PDF export cleanup is still in flight")
+            cleanup
+        }
+        pending.close()
+        synchronized(this) { pendingExport = null }
     }
 
     private fun closeInput() {

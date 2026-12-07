@@ -1,9 +1,17 @@
 package app.smallthingz.alldoc.engine
 
+import app.smallthingz.alldoc.pdf.OwnedPdfExportCleanup
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -278,6 +286,243 @@ class OwnedPdfReaderInputTest {
         assertEquals(3, attempts)
         assertFalse(lease.hasPendingDescriptorClose)
         assertFalse(blocked.exists())
+    }
+
+    @Test fun failedOwnedLinkUnlinkRetainsSnapshotAndRetriesOnlyTheExactRequest() = fixture { cache ->
+        val snapshot = File(cache, "source").apply { writeText("A") }
+        val other = File(cache, "other").apply { mkdir() }
+        val untouched = File(other, "input.pdf").apply { writeText("B") }
+        val owner = OwnedDocumentInput(snapshot)
+        val lease = OwnedPdfReaderInput.retain(owner)
+        owner.release()
+        val seen = mutableListOf<Path>()
+        val denied = IOException("owned link unlink failed")
+        var remainingFailures = 2
+        val cleanup = OwnedPdfExportCleanup { path ->
+            seen.add(path)
+            if (path.fileName.toString() == "input.pdf" && remainingFailures-- > 0) throw denied
+            Files.deleteIfExists(path)
+        }
+        lateinit var directory: File
+        val failure = assertThrows(IOException::class.java) {
+            lease.withOwnedExport<Closeable>({}, cleanup) { held, request ->
+                assertSame(owner, held)
+                directory = request.createDirectory(cache.toPath())
+                Files.createLink(directory.toPath().resolve("input.pdf"), snapshot.toPath())
+                File(directory, "result.json").writeText("{}")
+                request.finishProducer()
+                error("returned an unsettled export")
+            }
+        }
+        val link = directory.toPath().resolve("input.pdf")
+        assertSame(denied, failure)
+        assertTrue(Files.isSameFile(link, snapshot.toPath()))
+        assertFalse(File(directory, "result.json").exists()) // Sibling cleanup was attempted.
+        assertTrue(lease.hasPendingExportCleanup)
+        assertThrows(IllegalStateException::class.java) {
+            lease.withOwnedExport<Closeable>({ fail("checked a lease in cleanup debt") }) { _, _ -> error("ran") }
+        }
+        assertEquals(1, seen.count { it == link }) // No silent retry in lease exit or later work.
+        assertSame(denied, assertThrows(IOException::class.java) { lease.close() })
+        assertTrue(snapshot.exists())
+        assertTrue(Files.isSameFile(link, snapshot.toPath()))
+        assertTrue(lease.hasPendingExportCleanup)
+        lease.close(); lease.close()
+        assertFalse(lease.hasPendingExportCleanup)
+        assertFalse(directory.exists())
+        assertFalse(snapshot.exists())
+        assertEquals(3, seen.count { it == link })
+        assertEquals(1, seen.count { it.fileName.toString() == "result.json" })
+        assertEquals("B", untouched.readText())
+        assertTrue(seen.all { it == directory.toPath() || it.parent == directory.toPath() })
+    }
+
+    @Test fun lateCancelledRequestCannotReadOrCloseSuccessorExport() = fixture { cache ->
+        val sourceA = File(cache, "source-A").apply { writeText("A") }
+        val sourceB = File(cache, "source-B").apply { writeText("B") }
+        val ownerA = OwnedDocumentInput(sourceA)
+        val ownerB = OwnedDocumentInput(sourceB)
+        val a = OwnedPdfReaderInput.retain(ownerA)
+        val b = OwnedPdfReaderInput.retain(ownerB)
+        ownerA.release(); ownerB.release()
+        val cancelled = IOException("cancelled after producer handoff")
+        var aClosed = 0
+        var bClosed = 0
+        var checks = 0
+
+        val accepted = b.withOwnedExport({}) { heldB, requestB ->
+            assertSame(ownerB, heldB)
+            val dirB = requestB.createDirectory(cache.toPath())
+            val linkB = Files.createLink(dirB.toPath().resolve("input.pdf"), sourceB.toPath())
+            val outputB = File(dirB, "reader-page.pdf").apply { writeText("B") }.inputStream()
+            val candidateB = Closeable { bClosed++; outputB.close() }
+            requestB.ownCandidate(candidateB)
+            try {
+                assertSame(cancelled, assertThrows(IOException::class.java) {
+                    a.withOwnedExport({ if (++checks == 2) throw cancelled }) { heldA, requestA ->
+                        assertSame(ownerA, heldA)
+                        val dirA = requestA.createDirectory(cache.toPath())
+                        Files.createLink(dirA.toPath().resolve("input.pdf"), sourceA.toPath())
+                        val outputA = File(dirA, "reader-page.pdf").apply { writeText("A") }.inputStream()
+                        val candidateA = Closeable { aClosed++; outputA.close() }
+                        requestA.ownCandidate(candidateA)
+                        requestA.finishProducer()
+                        requestA.handoffCandidate()
+                        assertFalse(dirA.exists())
+                        candidateA
+                    }
+                })
+                a.close(); a.close()
+                assertEquals(1, aClosed)
+                assertFalse(sourceA.exists())
+                assertTrue(Files.isSameFile(linkB, sourceB.toPath()))
+                assertEquals(0, bClosed)
+                assertEquals('B'.code, outputB.read())
+                requestB.finishProducer()
+                requestB.handoffCandidate()
+                candidateB
+            } catch (failure: Throwable) {
+                requestB.close()
+                throw failure
+            }
+        }
+        checkNotNull(accepted).close()
+        b.close(); b.close()
+        assertEquals(1, bClosed)
+        assertFalse(sourceB.exists())
+    }
+
+    @Test fun replacedExportPathDoesNotGrantCleanupAuthorityOverAnotherDirectory() = fixture { cache ->
+        val cleanup = OwnedPdfExportCleanup()
+        val directory = cleanup.createDirectory(cache.toPath()).toPath()
+        val original = cache.toPath().resolve("saved")
+        Files.move(directory, original)
+        val other = Files.createDirectory(cache.toPath().resolve("other"))
+        val otherInput = other.resolve("input.pdf").toFile().apply { writeText("other") }
+        Files.createSymbolicLink(directory, other)
+        assertThrows(IOException::class.java) { cleanup.finishProducer() }
+        assertTrue(cleanup.pending)
+        assertEquals("other", otherInput.readText())
+        Files.delete(directory)
+        Files.move(original, directory)
+        cleanup.close()
+        assertFalse(cleanup.pending)
+        assertEquals("other", otherInput.readText())
+    }
+
+    @Test fun missingExportPathRetainsDebtUntilExactDirectoryReturns() = fixture { cache ->
+        val cleanup = OwnedPdfExportCleanup()
+        val dir = cleanup.createDirectory(cache.toPath()).toPath()
+        val snapshot = File(cache, "snapshot").apply { writeText("original") }.toPath()
+        Files.createLink(dir.resolve("input.pdf"), snapshot)
+        val moved = cache.toPath().resolve("renamed-request")
+        Files.move(dir, moved)
+
+        assertThrows(IOException::class.java) { cleanup.finishProducer() }
+        assertTrue(cleanup.pending)
+        assertTrue(Files.isSameFile(moved.resolve("input.pdf"), snapshot))
+        assertThrows(IOException::class.java) { cleanup.close() }
+        assertTrue(cleanup.pending)
+
+        Files.move(moved, dir)
+        cleanup.close(); cleanup.close()
+        assertFalse(cleanup.pending)
+        assertFalse(Files.exists(dir))
+        assertTrue(Files.exists(snapshot))
+    }
+
+    @Test fun absentFinalUnlinkDoesNotConfirmThisOwnerRemovedTheDirectory() = fixture { cache ->
+        lateinit var directory: Path
+        val moved = cache.toPath().resolve("disappeared-before-unlink")
+        var renameOnUnlink = true
+        val cleanup = OwnedPdfExportCleanup { path ->
+            if (path == directory && renameOnUnlink) {
+                renameOnUnlink = false
+                Files.move(path, moved)
+            }
+            Files.deleteIfExists(path)
+        }
+        directory = cleanup.createDirectory(cache.toPath()).toPath()
+        assertThrows(IOException::class.java) { cleanup.finishProducer() }
+        assertTrue(cleanup.pending)
+        assertTrue(Files.isDirectory(moved))
+        Files.move(moved, directory)
+        cleanup.close()
+        assertFalse(cleanup.pending)
+    }
+
+    @Test fun unprovenInitialDirectoryIdentityNeverBecomesCleanupAuthority() = fixture { cache ->
+        for (throwsOnRead in listOf(false, true)) {
+            var lookups = 0
+            var unlinks = 0
+            lateinit var directory: Path
+            val cleanup = OwnedPdfExportCleanup(attributes = { path ->
+                directory = path
+                val actual = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+                if (++lookups != 1) actual
+                else if (throwsOnRead) throw IOException("initial attributes failed")
+                else object : BasicFileAttributes by actual { override fun fileKey(): Any? = null }
+            }, unlink = { path -> unlinks++; Files.deleteIfExists(path) })
+
+            assertThrows(IOException::class.java) { cleanup.createDirectory(cache.toPath()) }
+            assertTrue(cleanup.pending)
+            val protected = directory.resolve("input.pdf").toFile().apply { writeText("keep") }
+            assertThrows(IOException::class.java) { cleanup.close() }
+            assertTrue(cleanup.pending)
+            assertEquals(1, lookups)
+            assertEquals(0, unlinks)
+            assertEquals("keep", protected.readText())
+        }
+    }
+
+    @Test fun permitBlocksSuccessorUntilExactChildExitAndReleasesOnlyOnce() = fixture { cache ->
+        for (throwsOnStop in listOf(false, true)) {
+            val slot = Semaphore(1, true)
+            var failUnlink = true
+            val refusedUnlink = IOException("unlink failed after child exit")
+            val a = OwnedPdfExportCleanup { path ->
+                if (path.fileName.toString() == "input.pdf" && failUnlink) throw refusedUnlink
+                Files.deleteIfExists(path)
+            }
+            val b = OwnedPdfExportCleanup()
+            assertTrue(a.tryAcquireSlot(slot))
+            val dir = a.createDirectory(cache.toPath()).toPath()
+            dir.resolve("input.pdf").toFile().writeText("keep")
+            var running = true
+            val process = object : Process() {
+                override fun getOutputStream(): OutputStream = OutputStream.nullOutputStream()
+                override fun getInputStream(): InputStream = InputStream.nullInputStream()
+                override fun getErrorStream(): InputStream = InputStream.nullInputStream()
+                override fun waitFor(): Int = exitValue()
+                override fun waitFor(timeout: Long, unit: TimeUnit): Boolean = !running
+                override fun isAlive(): Boolean = running
+                override fun exitValue(): Int {
+                    if (running) throw IllegalThreadStateException()
+                    return 0
+                }
+                override fun destroy() {
+                    if (throwsOnStop && running) throw IOException("child stop failed")
+                }
+                override fun destroyForcibly(): Process = this
+            }
+            a.ownChild(process)
+            assertThrows(IOException::class.java) { a.finishProducer() }
+            assertTrue(a.pending)
+            assertEquals("keep", dir.resolve("input.pdf").toFile().readText())
+            assertEquals(0, slot.availablePermits())
+            assertFalse(b.tryAcquireSlot(slot))
+
+            running = false
+            assertSame(refusedUnlink, assertThrows(IOException::class.java) { a.close() })
+            assertTrue(a.pending) // Files are still owed; the confirmed child no longer holds the slot.
+            assertTrue(b.tryAcquireSlot(slot))
+            failUnlink = false
+            a.close(); a.close()
+            assertFalse(a.pending)
+            assertEquals(0, slot.availablePermits())
+            b.close(); b.close()
+            assertEquals(1, slot.availablePermits())
+        }
     }
 
     private fun writePdfHeader(path: File, prefix: ByteArray): Long {

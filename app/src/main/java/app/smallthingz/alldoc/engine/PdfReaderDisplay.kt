@@ -4,12 +4,6 @@ import android.graphics.Bitmap
 import android.os.CancellationSignal
 import app.smallthingz.alldoc.theme.ThemeSettings
 
-// Keep the threshold in sync with the producer's signed offset division.
-private const val MIN_PDF_PAPER_ROUGHNESS = 10
-
-internal fun validPdfPaperRoughness(roughness: Int) =
-    roughness == 0 || roughness in MIN_PDF_PAPER_ROUGHNESS..100
-
 internal fun ThemeSettings.effectivePdfPaperRoughness(): Int =
     if (paper && allowsModifiers && paperRoughness >= MIN_PDF_PAPER_ROUGHNESS) paperRoughness else 0
 

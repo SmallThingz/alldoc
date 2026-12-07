@@ -299,6 +299,41 @@
           }
         }
       ]
+    },
+    {
+      "path": "third_party/patches/components-d213-pdf-live-close.patch",
+      "sha256": "693ab081a2d1f8e2a2826b42d17408132136bec1ab872dfeb395d3ffb6f51860",
+      "tree": "e5f41ff84ff9aeeba8434a1e2ff48cc64e58bb25",
+      "files": [
+        {
+          "path": "app/alldoc/common/pdf/reader_source.rs",
+          "mode": "100644",
+          "pre": {
+            "git_blob": "172e44990dfb2d7c6cd7d560c12e38b84d4d9c39",
+            "sha256": "bc0a29342523c528acf68db7508ca6b3290706a02796b29ac719d337ca3c26d4",
+            "bytes": 21996
+          },
+          "post": {
+            "git_blob": "47e6df7b3a6caa68185932f40ec4544d55d7705f",
+            "sha256": "fb3e3113992bdf0e1ea99372dfcce3f15fd11ffe91fb0eee42fff0ab64729edd",
+            "bytes": 23683
+          }
+        },
+        {
+          "path": "app/alldoc/android/pdf_reader.rs",
+          "mode": "100644",
+          "pre": {
+            "git_blob": "b493a6e824a0ca45099d30296685290b99d8907c",
+            "sha256": "3cbc8385f42c6adf489319438cf99ca8253bcbac94e1cedf7e54e152b7fdb5d7",
+            "bytes": 13255
+          },
+          "post": {
+            "git_blob": "8911dcbbd456d0aa89515c9d68a4ddd3b001857c",
+            "sha256": "bbfacdeecda45bca9c95620dd12acede91f27c89f9a8f46e52d471ed546742fb",
+            "bytes": 13129
+          }
+        }
+      ]
     }
   ]
 }

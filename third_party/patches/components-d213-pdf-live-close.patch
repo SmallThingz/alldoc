@@ -1,0 +1,84 @@
+diff --git a/app/alldoc/common/pdf/reader_source.rs b/app/alldoc/common/pdf/reader_source.rs
+index 172e44990dfb2d7c6cd7d560c12e38b84d4d9c39..47e6df7b3a6caa68185932f40ec4544d55d7705f 100644
+--- a/app/alldoc/common/pdf/reader_source.rs
++++ b/app/alldoc/common/pdf/reader_source.rs
+@@ -62,6 +62,18 @@ impl OwnedPdfInput {
+         Ok(output)
+     }
+ 
++    // Disarm input Drop before renderer cleanup starts. A renderer failure
++    // leaves the same input available only for an explicit, ordered retry.
++    pub(super) fn close_after_renderers(
++        owned: &mut Option<Self>, close_renderers: impl FnOnce() -> Result<(), Error>,
++    ) -> Result<(), Error> {
++        if let Some(input) = owned.as_mut() { input.close_attempted = true; }
++        close_renderers()?;
++        if let Some(input) = owned.as_mut() { input.close()?; }
++        *owned = None;
++        Ok(())
++    }
++
+     pub(super) fn close(&mut self) -> Result<(), Error> {
+         self.close_attempted = true;
+         self.original = None;
+@@ -497,6 +509,33 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn explicit_live_close_never_drops_input_behind_a_failed_renderer() {
++        for retry in [false, true] {
++            let (lease, trace) = fixture(Mode::Normal);
++            let mut owned = Some(acquire(lease, &Cancellation::default()).unwrap());
++            assert_eq!(OwnedPdfInput::close_after_renderers(&mut owned, || {
++                trace.borrow_mut().push("renderer-failed");
++                Err(Error::CloseFailed)
++            }), Err(Error::CloseFailed));
++            assert!(owned.is_some());
++            assert_eq!(*trace.borrow(), ["open-original", "renderer-failed"]);
++            if retry {
++                OwnedPdfInput::close_after_renderers(&mut owned, || {
++                    trace.borrow_mut().push("renderer-closed");
++                    Ok(())
++                }).unwrap();
++                assert!(owned.is_none());
++            }
++            drop(owned);
++            if retry {
++                assert_eq!(*trace.borrow(), ["open-original", "renderer-failed", "renderer-closed", "close"]);
++            } else {
++                assert_eq!(*trace.borrow(), ["open-original", "renderer-failed"]);
++            }
++        }
++    }
++
+     #[test]
+     fn even_a_send_renderer_has_a_worker_local_open_failure() {
+         // If this type ever implements Send, both impls match and inference
+diff --git a/app/alldoc/android/pdf_reader.rs b/app/alldoc/android/pdf_reader.rs
+index b493a6e824a0ca45099d30296685290b99d8907c..8911dcbbd456d0aa89515c9d68a4ddd3b001857c 100644
+--- a/app/alldoc/android/pdf_reader.rs
++++ b/app/alldoc/android/pdf_reader.rs
+@@ -251,15 +251,13 @@ impl PdfReaderDocument {
+     /// renderer owner for an explicit retry on the same worker.
+     pub fn close(&mut self) -> Result<(), Error> {
+         self.retired = true;
+-        let staged = close_slot(&mut self.staged);
+-        let selected = self.selections.close_all(PdfDocument::close);
+-        let authored = self.authored.close();
+-        staged.and(selected).and(authored)?;
+-        // A failed renderer close still owns its lease. Keep app custody
+-        // alive for an explicit retry, even though this reader is retired.
+-        if let Some(owned) = &mut self.owned { owned.close()?; }
+-        self.owned = None;
+-        Ok(())
++        let Self { staged, selections, authored, owned, .. } = self;
++        OwnedPdfInput::close_after_renderers(owned, || {
++            let staged = close_slot(staged);
++            let selected = selections.close_all(PdfDocument::close);
++            let authored = authored.close();
++            staged.and(selected).and(authored)
++        })
+     }
+ 
+     fn fail_base<T>(&mut self, error: Error) -> Result<T, Error> {

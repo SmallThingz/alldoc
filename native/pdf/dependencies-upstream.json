@@ -764,8 +764,8 @@
       }
     ],
     "projection": {
-      "file": "native/pdf/vendor/pdf-extract/UPSTREAM.json",
-      "sha256": "72f0ef3e8753d84675bc08d4ca48273fc850aef2fc15fb3e9b37cb9c8e0b4a85",
+      "file": "third_party/pdf-extract.json",
+      "sha256": "6c24976975994d3bfa2ffaad24bda82d2e110544ca1bb5a51967a64a815d40a0",
       "manifestSha256": "d92e38dc8dfbaaefc241f6b4d55f955c1cf873b09096c3b47723ea3262c9c917",
       "sourceSha256": "f91829310217196190be7a8b9b62de5182cff0657a63be92cd1356a2314a969a"
     },

@@ -1,0 +1,129 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -15,9 +15,8 @@
+ 
+ [dependencies]
+ adobe-cmap-parser = "0.4.1"
+-encoding_rs = "0.8.34"
+ euclid = "0.20.5"
+-lopdf = {version = "0.42", default-features = false, features = ["wasm_js"]}
++lopdf = {version = "=0.47.0", default-features = false, features = ["wasm_js"]}
+ postscript = "0.14"
+ type1-encoding-parser = "0.1.1"
+ unicode-normalization = "0.1.19"
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,13 +1,11 @@
+ extern crate lopdf;
+ 
+ use adobe_cmap_parser::{ByteMapping, CodeRange, CIDRange};
+-use encoding_rs::UTF_16BE;
+ use lopdf::content::Content;
+ pub use lopdf::*;
+ use euclid::*;
+ use lopdf::encryption::DecryptionError;
+ use std::fmt::{Debug, Formatter};
+-extern crate encoding_rs;
+ extern crate euclid;
+ extern crate adobe_cmap_parser;
+ extern crate type1_encoding_parser;
+@@ -149,28 +147,67 @@
+     0x00f3, 0x00f4, 0x00f5, 0x00f6, 0x00f7, 0x00f8, 0x00f9, 0x00fa, 0x00fb,
+     0x00fc, 0x00fd, 0x00fe, 0x00ff];
+ 
+-fn pdf_to_utf8(s: &[u8]) -> String {
+-    if s.len() > 2 && s[0] == 0xfe && s[1] == 0xff {
+-        return UTF_16BE.decode_without_bom_handling_and_without_replacement(&s[2..]).unwrap().to_string()
++fn pdf_to_utf8(bytes: &[u8]) -> String {
++    to_utf8(&PDFDocEncoding, bytes)
++}
++
++fn to_utf8(encoding: &[u16], bytes: &[u8]) -> String {
++    fn strict(units: impl Iterator<Item = u16>) -> Option<String> {
++        char::decode_utf16(units).map(Result::ok).collect()
++    }
++
++    let text = if bytes.len() > 2 && bytes.starts_with(&[0xfe, 0xff]) {
++        let (pairs, tail) = bytes[2..].as_chunks::<2>();
++        if tail.is_empty() {
++            strict(pairs.iter().copied().map(u16::from_be_bytes))
++        } else {
++            None
++        }
+     } else {
+-        let r : Vec<u8> = s.iter().map(|x| *x).flat_map(|x| {
+-               let k = PDFDocEncoding[x as usize];
+-               vec![(k>>8) as u8, k as u8].into_iter()}).collect();
+-        return UTF_16BE.decode_without_bom_handling_and_without_replacement(&r).unwrap().to_string()
+-    }
+-}
+-
+-fn to_utf8(encoding: &[u16], s: &[u8]) -> String {
+-    if s.len() > 2 && s[0] == 0xfe && s[1] == 0xff {
+-        return UTF_16BE.decode_without_bom_handling_and_without_replacement(&s[2..]).unwrap().to_string()
+-    } else {
+-        let r : Vec<u8> = s.iter().map(|x| *x).flat_map(|x| {
+-            let k = encoding[x as usize];
+-            vec![(k>>8) as u8, k as u8].into_iter()}).collect();
+-        return UTF_16BE.decode_without_bom_handling_and_without_replacement(&r).unwrap().to_string()
+-    }
+-}
+-
++        strict(bytes.iter().map(|&byte| encoding[usize::from(byte)]))
++    };
++    text.unwrap()
++}
++
++#[cfg(test)]
++mod strict_pdf_text_tests {
++    use super::{pdf_to_utf8, to_utf8};
++
++    #[test]
++    fn selected_encoding_keeps_bom_threshold_and_mapped_units() {
++        assert_eq!(pdf_to_utf8(b""), "");
++        assert_eq!(pdf_to_utf8(&[0xfe, 0xff]), "þÿ");
++        assert_eq!(pdf_to_utf8(&[0xff, 0xfe]), "ÿþ");
++        let mut table = [0u16; 256];
++        table[0xfe] = 0x48;
++        table[0xff] = 0x69;
++        table[1] = 0xd83d;
++        table[2] = 0xde42;
++        assert_eq!(to_utf8(&table, &[0xfe, 0xff]), "Hi");
++        assert_eq!(to_utf8(&table, &[0, 1, 2]), "\0🙂");
++    }
++
++    #[test]
++    fn big_endian_keeps_supplementary_and_interior_bom() {
++        let bytes = [0xfe, 0xff, 0x4e, 0x2d, 0xd8, 0x3d, 0xde, 0x42, 0xfe, 0xff, 0, 0];
++        assert_eq!(pdf_to_utf8(&bytes), "中🙂\u{feff}\0");
++    }
++
++    #[test]
++    fn malformed_big_endian_and_mapped_surrogates_are_rejected() {
++        for bytes in [
++            &[0xfe, 0xff, 0][..],
++            &[0xfe, 0xff, 0, 65, 0][..],
++            &[0xfe, 0xff, 0xd8, 0][..],
++            &[0xfe, 0xff, 0xdc, 0][..],
++            &[0xfe, 0xff, 0xd8, 0, 0, 65][..],
++        ] {
++            assert!(std::panic::catch_unwind(|| pdf_to_utf8(bytes)).is_err());
++        }
++        let table = [0xdc00];
++        assert!(std::panic::catch_unwind(|| to_utf8(&table, &[0])).is_err());
++    }
++}
+ 
+ fn maybe_deref<'a>(doc: &'a Document, o: &'a Object) -> &'a Object {
+     match o {
+@@ -2415,7 +2452,7 @@
+     let art_box = get::<Option<Vec<f64>>>(&doc, page_dict, b"ArtBox")
+         .map(|x| (x[0], x[1], x[2], x[3]));
+     output.begin_page(page_num, &media_box, art_box)?;
+-    p.process_stream(&doc, doc.get_page_content(object_id).unwrap(), resources, &media_box, output, page_num)?;
++    p.process_stream(&doc, doc.get_page_content(object_id), resources, &media_box, output, page_num)?;
+     output.end_page()?;
+     Ok(())
+ }

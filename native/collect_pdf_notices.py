@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+from prepare_pdf_source import prepared_pdf
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = ROOT / 'native/pdf'
@@ -21,12 +22,12 @@ def digest(value):
     return hashlib.sha256(value).hexdigest()
 
 
-def main():
+def collect(source):
     packages = {}
     for target in ('aarch64-linux-android', 'x86_64-linux-android'):
         metadata = json.loads(subprocess.check_output([
             'cargo', 'metadata', '--locked', '--offline', '--manifest-path',
-            str(BASE / 'Cargo.toml'), '--format-version', '1', '--filter-platform', target], cwd=ROOT))
+            str(source / 'Cargo.toml'), '--format-version', '1', '--filter-platform', target], cwd=ROOT))
         nodes = {node['id']: node for node in metadata['resolve']['nodes']}
         seen = set()
         todo = [metadata['resolve']['root']]
@@ -37,7 +38,7 @@ def main():
             todo.extend(nodes[key]['dependencies'])
         for package in metadata['packages']:
             if package['id'] in seen and (package['source'] is not None or
-                    Path(package['manifest_path']).resolve() == (BASE / 'vendor/pdf-extract/Cargo.toml').resolve()):
+                    Path(package['manifest_path']).resolve() == (source / 'vendor/pdf-extract/Cargo.toml').resolve()):
                 packages[(package['name'], package['version'])] = package
 
     output = {}
@@ -53,8 +54,8 @@ def main():
                     manifestSha256=digest((directory / 'Cargo.toml.orig').read_bytes()), notices=[])
         if package['source'] is None:
             item['projection'] = {
-                'file': 'native/pdf/vendor/pdf-extract/UPSTREAM.json',
-                'sha256': digest((directory / 'UPSTREAM.json').read_bytes()),
+                'file': 'third_party/pdf-extract.json',
+                'sha256': digest((ROOT / 'third_party/pdf-extract.json').read_bytes()),
                 'manifestSha256': digest((directory / 'Cargo.toml').read_bytes()),
                 'sourceSha256': digest((directory / 'src/lib.rs').read_bytes()),
             }
@@ -104,6 +105,11 @@ def main():
     bundle = '\n\n'.join(f'===== {filename} =====\n' + data.decode('utf-8') for filename, data in sorted(output.items())) + '\n'
     (ROOT / 'app/src/main/assets/pdf-notices.txt').write_text(bundle)
     print(f'{len(inventory)} Android dependencies, {len(output)} notices, {len(bundle.encode())} bundled bytes')
+
+
+def main():
+    with prepared_pdf(ROOT, ROOT / 'build/native/pdf', offline=True) as source:
+        collect(source)
 
 
 if __name__ == '__main__': main()

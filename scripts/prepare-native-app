@@ -52,7 +52,8 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
     Path("app/src/main/java/app/smallthingz/alldoc/core") / name for name in (
         "Document.kt", "DocumentReadPolicy.kt", "MarkdownDocument.kt", "MarkdownTableLayout.kt", "TexSource.kt", "TextWords.kt", "DocumentFormats.kt", "DescriptorFlags.kt", "NativeDocumentLibrary.kt")) + tuple(
     Path("app/src/main/java/app/smallthingz/alldoc/engine") / name for name in (
-        "DiagramTextGeometry.kt", "MathSelectionStructure.kt", "PageText.kt", "PageRegion.kt", "DiagramTextDescription.kt", "DiagramRasterFit.kt")) + tuple(
+        "DiagramTextGeometry.kt", "MathSelectionStructure.kt", "PageText.kt", "PageRegion.kt", "DiagramTextDescription.kt", "DiagramRasterFit.kt", "DiagramFontPlan.kt", "NativeDiagramFontPlan.kt", "NativeDiagramWorkerBinding.kt")) + tuple(
+    Path("app/src/main/java/app/smallthingz/alldoc/fonts") / name for name in ("DocumentFontStore.kt", "DocumentFontStores.kt")) + tuple(
     Path("app/src/main/java/app/smallthingz/alldoc/theme") / name for name in (
         "ThemeSettings.kt", "DocumentColors.kt", "RasterRegion.kt", "RegionThemeContext.kt", "BackdropRegions.kt", "PdfPanel.kt", "ScanPaperMask.kt", "PaperTexture.kt")) + (
     Path("app/src/main/java/app/smallthingz/alldoc/ipc/DescriptorOutput.kt"),

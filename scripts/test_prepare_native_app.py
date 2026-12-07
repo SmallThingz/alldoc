@@ -158,6 +158,11 @@ class PreparationTests(unittest.TestCase):
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/state/AppAppearance.kt"), managed)
         # Diagram label geometry calls this shared canonical word helper at runtime.
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/core/TextWords.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/DiagramFontPlan.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/NativeDiagramFontPlan.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/NativeDiagramWorkerBinding.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/fonts/DocumentFontStore.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/fonts/DocumentFontStores.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/MarkdownLabelViewport.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ipc/DescriptorOutput.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ipc/DocumentApiLimits.kt"), managed)

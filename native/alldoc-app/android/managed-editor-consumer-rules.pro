@@ -8,3 +8,5 @@
 -keepnames class app.smallthingz.alldoc.ui.MarkdownEditModel
 -keepclassmembers class app.smallthingz.alldoc.ui.MarkdownEditModel { public <init>(android.app.Application); }
 -keep class app.smallthingz.alldoc.ui.DocumentEditWindow$DraftWatch { *; }
+# Original observation callback field/methods are owned by the JNI guard.
+-keep class app.smallthingz.alldoc.ui.DocumentDraftCallbacks { *; }

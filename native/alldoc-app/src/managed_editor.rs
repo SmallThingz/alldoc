@@ -3,6 +3,8 @@
 use jni::{Env, objects::JObject};
 mod window;
 use window::Window;
+use std::rc::Rc;
+pub(crate) use window::{DraftAvailability, DraftWatch as DraftObservation, Editor};
 
 #[cfg(feature = "external-pdf-owned-input")]
 type Stock = crate::external_picker::pdf_owned_input::Services;
@@ -14,12 +16,15 @@ type Stock = smallthingz_native_ui::saf::DocumentPicker;
 pub(crate) struct Services {
     pub(crate) stock: Stock,
     // Registration lifetime, not a process cache. Holding this does not issue a leave proof.
-    _editor: Window,
+    _editor: Rc<Window>,
 }
 impl Services {
+    /// A weak handle to the already-bound UI owner, for the original initializer.
+    /// Obtaining it starts no model, observation, worker or editor.
+    pub(crate) fn editor(&self) -> Editor { Window::editor(&self._editor) }
     pub(crate) fn bind(env: &mut Env<'_>, activity: &JObject<'_>) -> Result<Self, String> {
         let stock = Stock::bind(env, activity).map_err(|e| format!("reader service: {e:?}"))?;
         let editor = Window::bind(env, activity).map_err(|e| format!("editor owner: {e:?}"))?;
-        Ok(Self { stock, _editor: editor })
+        Ok(Self { stock, _editor: Rc::new(editor) })
     }
 }

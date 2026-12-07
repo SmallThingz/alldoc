@@ -284,3 +284,17 @@ for initialization failure. The callback must publish to its original ticketed
 mailbox before signaling the existing result wake; false/throw retires the watch
 without replay. Closing a watch cancels only its collector, never accepted writes.
 Rust Shell consumption and real Android execution are not established by this API.
+
+The draft observer's JNI adapter uses the pinned `jni` Rust-field owner for one
+`DocumentDraftCallbacks`, with a UI-local guard. Its original-ticket predicate and
+typed publication callback may capture the weak mailbox and original result wake,
+not the window/model/Activity. Publication must insert the exact receipt before
+signaling and remove only that receipt on failed signal. False or stale
+publication retires this subscription without replay or canceling an accepted
+model write; an unwinding callback also retires before the JNI error policy. This callback adapter does not supply the still-required UI-local
+initializer handoff, Shell mailbox consumption or mounted editor integration.
+The service binder alone retains the strong window owner. Its `editor()` returns
+a weak UI-local handle; acquiring that handle starts nothing and cannot keep an
+old registration alive. The handle can later install one observation without
+borrowing an unrelated JNI frame. Only the existing service initializer may
+transfer it into the corresponding Shell; that shared handoff is still pending.

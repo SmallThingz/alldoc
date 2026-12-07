@@ -2,14 +2,29 @@
 //! The app state owner attaches on genuine Activity creation, after framework restoration.
 use jni::{Env, JValue, jni_sig, jni_str, errors::Error,
     objects::{JClassLoader, JObject}, refs::{Global, LoaderContext}, vm::JavaVM};
-use std::{marker::PhantomData, rc::Rc};
+use std::{marker::PhantomData, rc::{Rc, Weak}};
+#[path = "draft_callbacks.rs"]
+mod callbacks;
+pub(crate) use callbacks::signal::DraftAvailability;
 
 pub(super) struct Window {
+    callbacks: callbacks::Class,
     vm: JavaVM,
     object: Global<JObject<'static>>,
     _main: PhantomData<Rc<()>>,
 }
+/// Weak UI-local access to this registration's existing Window; never rebind it.
+pub(crate) struct Editor(Weak<Window>);
+impl Editor {
+    pub(crate) fn observe_drafts(&self,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+        publish: impl Fn(DraftAvailability) -> bool + Send + Sync + 'static) -> Result<Option<DraftWatch>, Error> {
+        let Some(window) = self.0.upgrade() else { return Ok(None) };
+        window.vm.with_local_frame(8, |env| window.observe_drafts(env, current, publish))
+    }
+}
 impl Window {
+    pub(super) fn editor(this: &Rc<Self>) -> Editor { Editor(Rc::downgrade(this)) }
     pub(super) fn bind(env: &mut Env<'_>, activity: &JObject<'_>) -> Result<Self, Error> {
         let vm = env.get_java_vm()?;
         let loader = env.call_method(activity, jni_str!("getClassLoader"),
@@ -29,6 +44,7 @@ impl Window {
             jni_str!("app.smallthingz.alldoc.ui.DocumentEditWindow$DraftWatch"), true)?;
         env.get_method_id(&watch, jni_str!("close"), jni_sig!("()V"))?;
         env.get_method_id(&watch, jni_str!("isOpen"), jni_sig!("()Z"))?;
+        let callbacks = callbacks::Class::bind(env, &loader)?;
         let local = env.call_static_method(&class, jni_str!("bindInCreate"),
             jni_sig!("(Landroid/app/NativeActivity;)Lapp/smallthingz/alldoc/ui/DocumentEditWindow;"),
             &[JValue::Object(activity)])?.l()?;
@@ -42,29 +58,33 @@ impl Window {
                 return Err(error);
             }
         };
-        Ok(Self { vm, object, _main: PhantomData })
+        Ok(Self { callbacks, vm, object, _main: PhantomData })
     }
 
-    /// UI-local original Home observation. The callback objects must retain its exact
-    /// ticket/visit, publish to its existing mailbox, then signal the original result wake.
-    /// They confer no service activation, editor-leave proof or provider authority.
-    pub(super) fn observe_drafts(&self, env: &mut Env<'_>, current: &JObject<'_>,
-        publish: &JObject<'_>) -> Result<Option<DraftWatch>, Error> {
+    /// UI-local original Home observation. The callbacks retain only the original
+    /// ticket/weak mailbox/wake, not the UI owner. Publish before signaling; remove
+    /// only that exact entry on failure and return false. No picker or leave authority.
+    pub(super) fn observe_drafts(&self, env: &mut Env<'_>,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+        publish: impl Fn(DraftAvailability) -> bool + Send + Sync + 'static) -> Result<Option<DraftWatch>, Error> {
+        let callbacks = self.callbacks.create(env, self.vm.clone(), current, publish)?;
+        let object = callbacks.object();
         let local = env.call_method(self.object.as_obj(), jni_str!("observeDrafts"),
             jni_sig!("(Ljava/util/function/BooleanSupplier;Ljava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/DocumentEditWindow$DraftWatch;"),
-            &[JValue::Object(current), JValue::Object(publish)])?.l()?;
+            &[JValue::Object(object), JValue::Object(object)])?.l()?;
         if local.is_null() { return Ok(None); }
         let object = match env.new_global_ref(&local) {
             Ok(object) => object,
-            Err(error) => { let _ = close_owned(env, &local); return Err(error); }
+            Err(error) => { callbacks.retire(); let _ = close_owned(env, &local); return Err(error); }
         };
-        Ok(Some(DraftWatch { vm: self.vm.clone(), object, _main: PhantomData }))
+        Ok(Some(DraftWatch { callbacks, vm: self.vm.clone(), object, _main: PhantomData }))
     }
 }
 
 /// Drop only this subscription; neither retained model nor accepted writer is retired.
 /// The native caller still checks its original Home ticket/visit when consuming results.
-pub(super) struct DraftWatch {
+pub(crate) struct DraftWatch {
+    callbacks: callbacks::Callbacks,
     vm: JavaVM,
     object: Global<JObject<'static>>,
     _main: PhantomData<Rc<()>>,
@@ -76,6 +96,7 @@ impl DraftWatch {
 }
 impl Drop for DraftWatch {
     fn drop(&mut self) {
+        self.callbacks.retire(); // invalidate before cancellation can reenter
         let _ = self.vm.with_local_frame(4, |env| close_owned(env, self.object.as_obj()));
     }
 }

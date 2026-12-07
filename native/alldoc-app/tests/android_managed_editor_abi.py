@@ -8,6 +8,7 @@ from pathlib import Path
 WINDOW = "app.smallthingz.alldoc.ui.DocumentEditWindow"
 STORE = "app.smallthingz.alldoc.ui.DocumentEditorStore"
 WATCH = WINDOW + "$DraftWatch"
+CALLBACKS = "app.smallthingz.alldoc.ui.DocumentDraftCallbacks"
 
 
 def methods(text):
@@ -17,6 +18,8 @@ def methods(text):
         line = raw.strip()
         if line.startswith("descriptor:"):
             name = re.search(r"([\w.$]+)\(", previous)
+            if not name:
+                name = re.search(r"([\w.$]+);$", previous)
             if name:
                 result[(name.group(1), line.split(":", 1)[1].strip())] = previous
         elif line:
@@ -46,6 +49,26 @@ def verify(source, window, store, watch):
     assert "public " in store.get((STORE, "()V"), ""), "framework restoration needs the public no-argument constructor"
 
 
+def verify_callbacks(source, callbacks):
+    assert 'jni_str!("app.smallthingz.alldoc.ui.DocumentDraftCallbacks")' in source
+    declared = re.findall(r'env\.get_method_id\(&class, jni_str!\("([^"]+)"\),\s*'
+                          r'jni_sig!\("([^"]+)"\)\)', source)
+    registered = re.findall(r'NativeMethod::from_raw_parts\(jni_str!\("([^"]+)"\),\s*'
+                           r'jni_str!\("([^"]+)"\)', source)
+    fields = re.findall(r'env\.get_field_id\(&class, jni_str!\("([^"]+)"\),\s*'
+                       r'jni_sig!\("([^"]+)"\)\)', source)
+    assert len(declared) == 3 and len(registered) == 2 and len(fields) == 1
+    for name, signature in declared:
+        key = (CALLBACKS if name == '<init>' else name, signature)
+        assert key in callbacks, key
+    for pair in registered:
+        value = callbacks.get(pair, '')
+        assert {'private', 'native'} <= set(value.split()) and 'static' not in value.split(), pair
+    field = callbacks.get(fields[0], '')
+    assert fields[0][1] == 'J' and 'private long ' in field and 'static ' not in field, fields[0]
+    assert 'public ' in callbacks.get((CALLBACKS, '()V'), '')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--javap", required=True)
@@ -55,6 +78,28 @@ def main():
     def compiled(name):
         return methods(subprocess.check_output([args.javap, "-p", "-s", "-classpath", args.classpath, name], text=True))
     window, store, watch = compiled(WINDOW), compiled(STORE), compiled(WATCH)
+    callbacks = compiled(CALLBACKS)
+    callback_source = args.window_source.with_name("draft_callbacks.rs").read_text()
+    verify_callbacks(callback_source, callbacks)
+    for changed in [callback_source.replace('jni_str!("state")', 'jni_str!("retiredState")'),
+                    callback_source.replace('jni_str!("(I)Z")', 'jni_str!("(J)Z")')]:
+        assert changed != callback_source
+        try:
+            verify_callbacks(changed, callbacks)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("mismatched callback field/native signature was not rejected")
+    for invalid in ['private final boolean current();', 'public native boolean current();',
+                    'private static native boolean current();']:
+        changed_members = dict(callbacks)
+        changed_members[('current', '()Z')] = invalid
+        try:
+            verify_callbacks(callback_source, changed_members)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("wrong callback method qualifiers were not rejected")
     source = args.window_source.read_text()
     verify(source, window, store, watch)
     changed = source.replace('jni_str!("retainedEditor")', 'jni_str!("retiredEditor")')
@@ -73,7 +118,7 @@ def main():
         pass
     else:
         raise AssertionError("mismatched actual watch JNI name was not rejected")
-    print("PASS compiled Window/observation/factory and framework constructor; mismatched Window and Watch names rejected")
+    print("PASS compiled Window/Watch/Callback fields/native ABI/factory and framework constructor; seven intentional mismatch/qualifier controls rejected")
     print("Scope: emitted descriptors only, not R8, a linked app, Android JNI invocation or editor execution")
 
 

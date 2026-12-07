@@ -92,7 +92,8 @@ final class StockAdapterInputs {
             verifyJar(saf, 'SAF', 10583, '15d2a21b644dde93f9ded5b8d2c811e99defdee3a3a66df1493fde2f86b36afd')
         }
         if (pdf != null) {
-            verifyJar(pdf, 'PDF', 3882, '751fc8216bef8454870534d7dcc1377549b171a8371317b41495d199ee9ece93')
+            // Pinned SDK patch includes owned-open cleanup and its matching keep rules.
+            verifyJar(pdf, 'PDF', 4447, '69a7828218960a488a2e8dc3253d0cb39b33cf73bd84cb5f5919cc7595f0ce7b')
         }
     }
 

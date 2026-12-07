@@ -1,6 +1,6 @@
 """Exercise the actual Gradle input validators without applying Android plugins.
 
-Usage: JAVA_HOME=... GRADLE_HOME=... python3 android_bridge.py CORE_BRIDGE_DIR SAF_JAR PDF_JAR
+Usage: JAVA_HOME=... GRADLE_HOME=... python3 android_bridge.py CORE_BRIDGE_DIR SAF_JAR PDF_JAR [PREVIOUS_PDF_JAR]
 This is a host artifact-pairing test, not a library link, APK, R8 or Android run.
 """
 import os
@@ -12,9 +12,10 @@ from zipfile import ZipFile
 
 
 def main(args):
-    if len(args) != 3:
+    if len(args) not in (3, 4):
         raise SystemExit(__doc__)
-    bridge, saf, pdf = map(lambda p: Path(p).resolve(strict=True), args)
+    bridge, saf, pdf = map(lambda p: Path(p).resolve(strict=True), args[:3])
+    previous = Path(args[3]).resolve(strict=True) if len(args) == 4 else None
     root = Path(__file__).resolve().parents[1]
     source = (root / "android/build.gradle").read_text()
     def actual_class(name, end):
@@ -46,6 +47,14 @@ def main(args):
         variant("bad-manifest.jar", [(n, b + b"Class-Path: unreviewed.jar\r\n\r\n" if n == "META-INF/MANIFEST.MF" else b) for n, b in entries])
         (work / "bad-rules.pro").write_bytes(rules.read_bytes() + b"\n")
         (work / "bad-sdk.jar").write_bytes(b"not a supplied adapter")
+        with ZipFile(pdf) as archive:
+            pdf_entries = [(i.filename, archive.read(i)) for i in archive.infolist() if not i.is_dir()]
+        pdf_rules = "META-INF/proguard/smallthingz-alldoc-pdf.pro"
+        rule_bytes = dict(pdf_entries)[pdf_rules]
+        assert b"createOwned()" in rule_bytes and b"openOwned(int)" in rule_bytes
+        variant("missing-owned-keep.jar", [(n, b.replace(b"    int openOwned(int);\n", b"") if n == pdf_rules else b) for n, b in pdf_entries])
+        assert (work / "missing-owned-keep.jar").read_bytes() != pdf.read_bytes()
+
         marker = lambda name: b"\0alldoc." + name + b".v1\0"
         saf_marker = marker(b"require.saf-document")
         pdf_marker = marker(b"capability.pdf-reader")
@@ -78,6 +87,10 @@ pass('matching optional adapters') { StockAdapterInputs.verify(saf, pdf) }
 pass('feature-off adapters') { StockAdapterInputs.verify(null, null) }
 refuse('wrong SAF') { StockAdapterInputs.verify(new File(dir, 'bad-sdk.jar'), pdf) }
 refuse('wrong PDF') { StockAdapterInputs.verify(saf, new File(dir, 'bad-sdk.jar')) }
+refuse('missing owned-open keep rule') { StockAdapterInputs.verify(saf, new File(dir, 'missing-owned-keep.jar')) }
+if (args.size() == 6) {
+    refuse('previous valid PDF adapter') { StockAdapterInputs.verify(saf, new File(args[5])) }
+}
 pass('base library, no adapters') { StockAdapterInputs.verifyLibrary(new File(dir, 'default.so'), null, null) }
 pass('SAF marker crosses read boundary') { StockAdapterInputs.verifyLibrary(new File(dir, 'saf.so'), saf, null) }
 refuse('missing required SAF') { StockAdapterInputs.verifyLibrary(new File(dir, 'saf.so'), null, null) }
@@ -93,15 +106,15 @@ refuse('late resumed marker cannot use stock launcher') {
         throw expected
     }
 }
-assert controls == 22
-println('PASS 22 actual Gradle validator controls; scanner fixtures are not ELF/link or Android runtime evidence')
+assert controls == (args.size() == 6 ? 24 : 23)
+println("PASS ${controls} actual Gradle validator controls; scanner fixtures are not ELF/link or Android runtime evidence")
 '''
         script = work / "controls.groovy"
         script.write_text(program)
         java = Path(os.environ["JAVA_HOME"]) / "bin/java"
         gradle = Path(os.environ["GRADLE_HOME"]) / "lib"
         subprocess.run([str(java), "-cp", str(gradle / "*"), "groovy.ui.GroovyMain", str(script),
-                        str(work), str(jar), str(rules), str(saf), str(pdf)], check=True)
+                        str(work), str(jar), str(rules), str(saf), str(pdf)] + ([str(previous)] if previous else []), check=True)
 
 
 if __name__ == "__main__":

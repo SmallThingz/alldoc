@@ -23,6 +23,8 @@ external-document-picker = ["smallthingz-native-ui/saf-document"]
 external-pdf-reader = ["external-document-picker", "smallthingz-native-ui/alldoc-pdf"]
 external-pdf-page = ["external-pdf-reader", "smallthingz-native-ui/alldoc-pdf-bitmap-page", "smallthingz-native-ui/alldoc-pdf-reader-appearance"]
 external-pdf-zoom = ["external-pdf-page"]
+# App-owned snapshot/stock producer bridge; requires matching managed and native package inputs.
+external-pdf-owned-input = ["external-pdf-page", "dep:jni", "dep:libc"]
 
 [dependencies]
 unicode-segmentation = { version = "=1.13.3", default-features = false }
@@ -35,6 +37,8 @@ nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["un
 
 # Main separates Android selectable native TextViews from editor declarations.
 [target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "=0.22.4", optional = true }
+libc = { version = "=0.2.191", optional = true }
 native-ui = { git = "https://github.com/SmallThingz/native-ui.git", rev = "8266164d0f59567ec5d2e4b5b5585487b1b18c3d", default-features = false, features = ["selectable-text-declaration"] }
 
 [dev-dependencies]

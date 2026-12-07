@@ -9,6 +9,7 @@ use super::{zoom_mount::Credit, zoom_worker::{ZoomCandidate, ZoomImage, ZoomRequ
 
 pub(super) struct Session {
     doc: Option<PdfReaderDocument>,
+    cleanup: Option<PdfReaderDocument>,
     sources: [Option<(BaseTicket, PdfReaderPage)>; 2],
     held: Option<(BaseRequest, PdfBitmap)>,
     #[cfg(feature = "external-pdf-zoom")]
@@ -30,7 +31,7 @@ const _: fn() = || {
     }
 };
 
-fn message(error: Error) -> &'static str {
+pub(super) fn message(error: Error) -> &'static str {
     match error {
         Error::Cancelled => "PDF preview cancelled.",
         Error::Unavailable => "Android PDF preview is unavailable.",
@@ -56,17 +57,27 @@ impl Session {
     ) -> Result<Self, &'static str> {
         check(cancel)?;
         let doc = service.ok_or(message(Error::Unavailable))?.open_reader(file, cancel).map_err(message)?;
-        let mut session = Self { doc: Some(doc), sources: [None, None], held: None, _worker_only: PhantomData,
+        // Transfer custody first. A failed post-open retirement must remain in
+        // PdfJobs until its original worker exits, not in this local constructor.
+        Ok(Self::from_opened(doc))
+    }
+
+    /// Called only after PdfJobs installs this exact session in its worker slot.
+    pub(super) fn finish_open(&mut self, cancel: &Cancellation) -> Result<u32, &'static str> {
+        if cancel.is_cancelled() {
+            self.retire().map_err(message)?;
+            return Err(message(Error::Cancelled));
+        }
+        Ok(self.count())
+    }
+
+    pub(super) fn from_opened(doc: PdfReaderDocument) -> Self {
+        Self { doc: Some(doc), cleanup: None, sources: [None, None], held: None, _worker_only: PhantomData,
             #[cfg(feature = "external-pdf-zoom")]
             zoom_held: None,
             #[cfg(feature = "external-pdf-zoom")]
             last_zoom: None,
-        };
-        if cancel.is_cancelled() {
-            session.retire().map_err(message)?;
-            return Err(message(Error::Cancelled));
         }
-        Ok(session)
     }
 
     pub(super) fn count(&self) -> u32 {
@@ -250,10 +261,9 @@ impl Session {
         drop(self.zoom_held.take());
         drop(self.held.take());
         self.sources = [None, None];
-        let Some(mut doc) = self.doc.take() else { return Ok(()) };
-        // No destructor retry after explicit close. Keep the handle for the
-        // single inline retry; repeated failure does not prove FD closure.
-        super::close_pdf(|| doc.close())
+        // Only active doc is renderable. Two failed closes retain its exact
+        // close-only owner until this original worker exits; no implicit retry.
+        super::pdf_cleanup::retire(&mut self.doc, &mut self.cleanup, PdfReaderDocument::close)
     }
 }
 

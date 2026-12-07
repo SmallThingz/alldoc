@@ -393,13 +393,22 @@ pub static ALLDOC_SAF_PACKAGING: [u8; b"\0alldoc.require.saf-document.v1\0".len(
 pub static ALLDOC_PDF_READER_CAPABILITY: [u8; b"\0alldoc.capability.pdf-reader.v1\0".len()] =
     *b"\0alldoc.capability.pdf-reader.v1\0";
 
+// Packaging must never silently activate the owned bridge without its Kotlin/producer inputs.
+#[cfg(all(target_os = "android", feature = "external-pdf-owned-input"))]
+#[used]
+#[unsafe(no_mangle)]
+pub static ALLDOC_OWNED_PDF_INPUT: [u8; b"\0alldoc.require.owned-pdf-input.v1\0".len()] =
+    *b"\0alldoc.require.owned-pdf-input.v1\0";
+
 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
 fn start() -> Result<(), native_ui::android::LaunchError> {
     use native_ui::android::ActivityActivation;
-    #[cfg(feature = "external-pdf-reader")]
+    #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-owned-input")))]
     let bind = smallthingz_native_ui::alldoc::AndroidReaderServices::bind;
     #[cfg(not(feature = "external-pdf-reader"))]
     let bind = smallthingz_native_ui::saf::DocumentPicker::bind;
+    #[cfg(feature = "external-pdf-owned-input")]
+    let bind = external_picker::pdf_owned_input::Services::bind;
     native_ui::android::run_with_service(
         Shell::default(),
         None,
@@ -409,8 +418,13 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
             let gate = std::rc::Rc::clone(&shell.zoom_gate);
             shell.reduce(event, |expected| match activation {
                 Some(ActivityActivation::Service(Ok((service, wake)))) => {
+                    #[cfg(feature = "external-pdf-owned-input")]
+                    let producer = service.producer.clone();
+                    #[cfg(feature = "external-pdf-owned-input")]
+                    let service = &service.stock;
                     #[cfg(feature = "external-pdf-reader")]
-                    let flow = external_picker::Flow::start(service.picker(), wake, service.pdf(), expected);
+                    let flow = external_picker::Flow::start(service.picker(), wake, service.pdf(),
+                        #[cfg(feature = "external-pdf-owned-input")] producer, expected);
                     #[cfg(not(feature = "external-pdf-reader"))]
                     let flow = external_picker::Flow::start(service, wake, expected);
                     #[cfg(feature = "external-pdf-zoom")]

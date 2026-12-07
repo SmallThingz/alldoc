@@ -77,18 +77,12 @@ and scripts/fixtures/EXAMPLES-OFFICE.md. The separate scripts/fixtures/simple.do
 smoke fixture comes from Apache POI; its source, hash, attribution and Apache-2.0
 text are retained in scripts/fixtures/README.md and LICENSE-APACHE.txt.
 
-Reverb background texture
--------------------------
-app/src/main/res/drawable-nodpi/reader_noise.png is copied unchanged from
-SmallThingz/reverb, app/src/main/res/drawable-nodpi/settings_noise_tile.png, at
-revision 0278485cd0b20630900cdd6596ecfcfd3486ea59. It is third-party material under
-Reverb's GNU General Public License version 3, not AllDoc's original-work grant.
-Its unchanged SHA-256 is
-55ce1eaa8d7c1b78eb0b8298b101aec91ca1ef1d6b467f8899380046355dc517.
-The complete upstream license is bundled as
-app/src/main/assets/reverb-noise-license.txt and retained in the APK assets.
-Source: https://github.com/SmallThingz/reverb
-See docs/UI_REFERENCE.md for the asset's history and rendering scope.
+Removed background texture
+--------------------------
+The unused GPL-3.0 Reverb reader_noise.png and its asset-specific notice are no
+longer distributed. Their original bytes, provenance and license remain in Git
+history. This removal does not change the licenses or unresolved provenance of
+the other components listed above.
 
 MJ PDF and Dark Reader were inspected as behavioral/design references; their code
 and assets were not copied for that purpose. See docs/INTERFACE.md and

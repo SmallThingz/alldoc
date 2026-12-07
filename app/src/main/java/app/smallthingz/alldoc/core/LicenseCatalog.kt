@@ -106,7 +106,6 @@ internal fun licenseCatalog(assets: Map<String, String>): List<LicenseEntry> {
         "fonts/catalog/liberation-sans-OFL.txt" -> add("font-catalog:liberation-sans", "Liberation Sans, Serif and Mono downloadable font catalog",
             "2.1.5", "SIL Open Font License 1.1", text)
         "octicons-license.txt" -> add("octicons", "GitHub Octicons", "", "MIT", text)
-        "reverb-noise-license.txt" -> add("reverb-noise", "Reverb noise texture", "", "GPL-3.0", text)
         "alldoc-notices.txt" -> add("alldoc", "AllDoc", "", "License and notices", text)
         "native-ui-notices.txt" -> add("native-ui", "Native UI",
             Regex("^smallthingz\\.ui ([^\\r\\n]+)").find(text)?.groupValues?.get(1).orEmpty(),

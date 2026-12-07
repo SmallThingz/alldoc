@@ -33,7 +33,7 @@ Selectable text uses semantic foreground, background and link colors. Invert use
 
 Paper roughness ranges from 0 to 100 and defaults to zero. The slider commits when the gesture ends, avoiding a page render for every thumb movement. The value is saved per hash or with the Home defaults. Raster texture is deterministic and keeps image-preservation policies; it does not schedule animation frames.
 
-App appearance is separate: System follows Android, Light uses light surfaces, Dark uses charcoal, and AMOLED uses a pure-black main canvas. The other app backgrounds use the static Reverb noise tile; AMOLED omits background grain. Foreground cards and controls use flat fills in every app theme. Changing app appearance does not rewrite document themes or recolor covers independently of the document defaults.
+App appearance is separate: System follows Android, Light uses light surfaces, Dark uses charcoal, and AMOLED uses a pure-black main canvas. The unused legacy Reverb texture is no longer bundled; current surfaces are provided by the shared native UI library. Changing app appearance does not rewrite document themes or recolor covers independently of the document defaults.
 
 ## References
 

@@ -223,6 +223,8 @@ class LicenseCatalogTest {
         sourceBytes["native-ui-notices.txt"] = nativeUiNotice.readBytes()
         assertFalse(sourceBytes.containsKey("tesseract-license.txt"))
         assertFalse(sourceBytes.containsKey("leptonica-license.txt"))
+        assertFalse(sourceBytes.containsKey("reverb-noise-license.txt"))
+        assertFalse(File(directory.parentFile, "res/drawable-nodpi/reader_noise.png").exists())
         val carlitoAsset = "fonts/catalog/carlito-OFL.txt"
         val liberationAsset = "fonts/catalog/liberation-sans-OFL.txt"
         sourceBytes[liberationAsset] = File(directory, liberationAsset).readBytes()
@@ -249,7 +251,7 @@ class LicenseCatalogTest {
         assertEquals("Every catalog ID, component name, version and notice remains exact", catalog, licenseCatalog(expanded))
         assertEquals(packaged.keys.associateWith { 1 }, reads)
         assertEquals(catalog.size, catalog.map { it.id }.distinct().size)
-        for (id in listOf("documents", "office", "application", "native-ui", "reverb-noise",
+        for (id in listOf("documents", "office", "application", "native-ui",
             "androidsvg-notices.txt", "material-icons-license.txt", "octicons", "font-catalog:carlito"))
             assertTrue(id, catalog.any { it.id == id })
         val carlito = catalog.single { it.id == "font-catalog:carlito" }

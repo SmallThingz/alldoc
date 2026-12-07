@@ -1,6 +1,7 @@
 package app.smallthingz.alldoc.pdf
 
 import app.smallthingz.alldoc.engine.validPdfPaperRoughness
+import app.smallthingz.alldoc.engine.OwnedDocumentInput
 
 import android.content.Context
 import android.os.CancellationSignal
@@ -120,13 +121,26 @@ internal object NativePdfExports {
     }
 
     fun readerPage(fd: ParcelFileDescriptor, snapshot: File?, index: Int, paper: String, ink: String,
-        signal: CancellationSignal, roughness: Int = 0): ReaderPageResult {
+        signal: CancellationSignal, roughness: Int = 0): ReaderPageResult =
+        readerPageInput(fd, snapshot, index, paper, ink, signal, roughness, false) {}
+
+    // Only the retained app-owned input bridge uses this route. The path is
+    // never accepted from an Intent, picker metadata or a caller assertion.
+    internal fun readerOwnedPage(fd: ParcelFileDescriptor, owner: OwnedDocumentInput, index: Int,
+        paper: String, ink: String, signal: CancellationSignal, roughness: Int,
+        checkCurrent: () -> Unit): ReaderPageResult = try {
+        readerPageInput(fd, owner.file, index, paper, ink, signal, roughness, true, checkCurrent)
+    } catch (_: OwnedInputUnavailable) { ReaderPageResult.UnclassifiedFallback }
+
+    private fun readerPageInput(fd: ParcelFileDescriptor, snapshot: File?, index: Int,
+        paper: String, ink: String, signal: CancellationSignal, roughness: Int,
+        ownedOnly: Boolean, checkCurrent: () -> Unit): ReaderPageResult {
         require(validPdfPaperRoughness(roughness))
         val mode = if (roughness == 0) "reader-page-v2" else "reader-page-v3"
         val arguments = listOf(index.toString(), paper, ink).let {
             if (roughness == 0) it else it + roughness.toString()
         }
-        return run(fd, signal, null, mode, snapshot, arguments, index) { receipt, directory ->
+        return run(fd, signal, null, mode, snapshot, arguments, index, ownedOnly, checkCurrent) { receipt, directory ->
             val status = parseReaderStatus(receipt, index, paper, ink, roughness)
             val sibling = File(directory, "reader-page.pdf")
             if (status == ReaderStatus.APPLIED) {
@@ -148,10 +162,12 @@ internal object NativePdfExports {
     }
 
     private fun <T> run(fd: ParcelFileDescriptor, signal: CancellationSignal, password: String?, mode: String?,
-        snapshot: File?, arguments: List<String>, readerPage: Int? = null, consume: (String, File) -> T): T {
+        snapshot: File?, arguments: List<String>, readerPage: Int? = null,
+        ownedOnly: Boolean = false, checkCurrent: () -> Unit = {}, consume: (String, File) -> T): T {
         val config = module?.takeIf { available() } ?: throw PdfTextUnavailableException()
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
         fun check() {
+            checkCurrent()
             signal.throwIfCanceled()
             if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("PDF text export cancelled")
             if (System.nanoTime() >= deadline) throw IOException("PDF text export exceeded its time limit")
@@ -174,7 +190,7 @@ internal object NativePdfExports {
             val output = File(directory, "result.json")
             val readerOutput = if (readerPage != null) File(directory, "reader-page.pdf") else null
             val limit = if (readerOutput != null) 1024L else MAX_OUTPUT
-            tracePdfColdPhase(PdfColdStage.PREPARE_INPUT, traceCold) { prepareInput(fd, input, snapshot, ::check) }
+            tracePdfColdPhase(PdfColdStage.PREPARE_INPUT, traceCold) { prepareInput(fd, input, snapshot, ownedOnly, ::check) }
             check()
             val command = mutableListOf(config.launcher.absolutePath, android.os.Process.myPid().toString(), config.executable.absolutePath,
                 input.absolutePath, output.absolutePath)
@@ -256,8 +272,11 @@ internal object NativePdfExports {
         }
     }
 
+    private class OwnedInputUnavailable : IOException("Owned PDF input could not be linked unchanged")
+
     /** Only engine-owned immutable snapshots may be linked; external descriptors are copied. */
-    internal fun prepareInput(fd: ParcelFileDescriptor, input: File, snapshot: File?, check: () -> Unit) {
+    internal fun prepareInput(fd: ParcelFileDescriptor, input: File, snapshot: File?,
+        ownedOnly: Boolean = false, check: () -> Unit) {
         try {
             check()
             val source = Os.fstat(fd.fileDescriptor)
@@ -274,6 +293,7 @@ internal object NativePdfExports {
                 catch (_: SecurityException) { }
                 if (input.exists() && !input.delete()) throw IOException("Cannot prepare PDF input")
             }
+            if (ownedOnly) throw OwnedInputUnavailable()
             input.outputStream().use { destination ->
                 val buffer = ByteArray(64 * 1024)
                 var offset = 0L

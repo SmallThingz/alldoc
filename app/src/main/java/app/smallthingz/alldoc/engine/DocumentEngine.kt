@@ -277,7 +277,9 @@ object DocumentEngine {
      * caller's explicit/provisional raw-text or fingerprint-only budget without selecting a decoder. */
     internal fun copyInput(fd: ParcelFileDescriptor, file: File?, limit: Long, seekable: Boolean, signal: CancellationSignal,
         digest: MessageDigest? = null, pdfHeaderLimit: Long = limit, prefix: ByteArray? = null, idleTimeout: Boolean = false,
-        richInputName: String? = null, richInputMimeType: String? = null): Long {
+        richInputName: String? = null, richInputMimeType: String? = null,
+        checkCurrent: () -> Unit = {}): Long {
+        checkCurrent()
         var inputLimit = limit
         val header = if (pdfHeaderLimit > limit) ByteArray(5) else null
         var headerSize = 0
@@ -303,6 +305,7 @@ object DocumentEngine {
         try { file?.let(::FileOutputStream).use { output ->
             val bytes = ByteArray(32 * 1024)
             while (true) {
+                checkCurrent()
                 signal.throwIfCanceled()
                 if (SystemClock.elapsedRealtime() > deadline) throw IOException("The document provider took too long to read.")
                 val requested = when {
@@ -358,6 +361,7 @@ object DocumentEngine {
                     (current and OsConstants.O_NONBLOCK.inv()) or (flags and OsConstants.O_NONBLOCK))
             }
         }
+        checkCurrent()
         signal.throwIfCanceled()
         return total
     }
@@ -377,7 +381,12 @@ internal class OwnedDocumentInput(val file: File) {
             check(references > 0) { "Document input already released" }
             --references == 0
         }
-        if (delete && !file.delete() && file.exists()) throw IOException("Could not release document input")
+        if (delete) retryDelete()
+    }
+    /** A failed final unlink does not restore a reference; never decrement twice. */
+    @Synchronized fun retryDelete() {
+        check(references == 0) { "Document input is still retained" }
+        if (!file.delete() && file.exists()) throw IOException("Could not release document input")
     }
 }
 

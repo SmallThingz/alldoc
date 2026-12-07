@@ -129,6 +129,76 @@ class NativePdfInputTest {
         assertTrue("Metadata must not leave new scratch directories", (scratch.list().orEmpty().toSet() - before).isEmpty())
     }
 
+    @Test fun ownedOnlyRefusesMissingOrMismatchedSnapshotWithoutCopying() = fixture { directory ->
+        val source = File(directory, "source.pdf").apply { writeBytes(pdfOutlineFixture()) }
+        val unrelated = File(directory, "other.pdf").apply { writeText("Different input") }
+        ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+            for (snapshot in listOf(null, File(directory, "missing.pdf"), unrelated)) {
+                val input = File(directory, "input.pdf")
+                assertThrows(IOException::class.java) {
+                    NativePdfExports.prepareInput(fd, input, snapshot, ownedOnly = true) { }
+                }
+                assertFalse("A refused owned source must not be copied", input.exists())
+                assertTrue(source.exists())
+                assertTrue(fd.fileDescriptor.valid())
+            }
+        }
+    }
+
+    @Test fun ownedNativeInputReusesStockCopyAndKeepsIndependentReadonlyDescriptors() = fixture { directory ->
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = File(directory, "source.pdf").apply { writeBytes(pdfOutlineFixture()) }
+        val original = source.readBytes()
+        val owned = app.smallthingz.alldoc.engine.OwnedPdfReaderInput.admit(context,
+            ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY), CancellationSignal()) { }
+        try {
+            owned.openOriginal(CancellationSignal()) { }.use { a ->
+                owned.openOriginal(CancellationSignal()) { }.use { b ->
+                    assertEquals(Os.fstat(a.fileDescriptor).st_ino, Os.fstat(b.fileDescriptor).st_ino)
+                    assertNotEquals(Os.stat(source.path).st_ino, Os.fstat(a.fileDescriptor).st_ino)
+                    Os.lseek(a.fileDescriptor, 5, OsConstants.SEEK_SET)
+                    assertEquals(0L, Os.lseek(b.fileDescriptor, 0, OsConstants.SEEK_CUR))
+                    owned.close()
+                    assertThrows(IllegalStateException::class.java) { owned.openOriginal(CancellationSignal()) { } }
+                    val bytes = ByteArray(original.size)
+                    assertEquals(bytes.size, Os.pread(b.fileDescriptor, bytes, 0, bytes.size, 0))
+                    assertArrayEquals(original, bytes)
+                }
+            }
+        } finally { owned.close() }
+        assertArrayEquals(original, source.readBytes())
+    }
+
+    @Test fun retiredOwnedInputRejectsLateDescriptorWithoutReleasingAnotherOwner() = fixture { directory ->
+        val file = File(directory, "snapshot.pdf").apply { writeBytes(pdfOutlineFixture()) }
+        val original = app.smallthingz.alldoc.engine.OwnedDocumentInput(file)
+        val lease = app.smallthingz.alldoc.engine.OwnedPdfReaderInput.retain(original)
+        var checks = 0
+        try {
+            assertThrows(IllegalStateException::class.java) {
+                lease.openOriginal(CancellationSignal()) { if (++checks == 2) lease.close() }
+            }
+            assertEquals(2, checks)
+            assertTrue("The original owner's file must survive lease retirement", file.exists())
+        } finally { lease.close(); original.release() }
+        assertFalse(file.exists())
+    }
+
+    @Test fun failedOwnedUnlinkRetriesDeletionWithoutDoubleRelease() = fixture { directory ->
+        // A nonempty directory deterministically exercises File.delete failure.
+        // This is a cleanup fault fixture, never an admitted PDF/renderer input.
+        val blocked = File(directory, "blocked").apply { mkdir() }
+        val child = File(blocked, "child").apply { writeText("retained") }
+        val owner = app.smallthingz.alldoc.engine.OwnedDocumentInput(blocked)
+        val lease = app.smallthingz.alldoc.engine.OwnedPdfReaderInput.retain(owner)
+        owner.release()
+        assertThrows(IOException::class.java) { lease.close() }
+        assertTrue(child.delete())
+        lease.close()
+        lease.close()
+        assertFalse(blocked.exists())
+    }
+
     private fun fixture(test: (File) -> Unit) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = Files.createTempDirectory(context.cacheDir.toPath(), "pdf-input-test-").toFile()

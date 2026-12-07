@@ -4195,6 +4195,98 @@ class MarkdownEditModelTest {
         }
     }
 
+    @Test fun standaloneDraftPreparationUsesStoredAppearanceAndOriginalModelWithoutClaimingFonts() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            val base = instrumentation.targetContext
+            val name = "draft-presentation-${UUID.randomUUID()}"
+            val context = object : ContextWrapper(base) {
+                override fun getApplicationContext(): Context = this
+                override fun getSharedPreferences(ignored: String, mode: Int) = base.getSharedPreferences(name, mode)
+            }
+            val store = app.smallthingz.alldoc.state.AppAppearanceStore(context)
+            val appearance = app.smallthingz.alldoc.state.AppAppearance(AppTheme.DARK, paper = false, tint = true)
+            store.writeAppearance(appearance) // test thread, never main
+            val completed = CountDownLatch(1)
+            lateinit var preparation: DocumentDraftPreparation
+            try {
+                main {
+                    preparation = DocumentDraftPreparation(fixture.model.viewModelScope, fixture.model, store,
+                        { true }, { ready -> assertTrue(ready); completed.countDown(); true })
+                    assertNull(preparation.appearance)
+                    preparation.start()
+                }
+                assertTrue(completed.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                main {
+                    assertEquals(appearance, preparation.appearance)
+                    assertEquals(draft, fixture.model.state.value.draft?.id)
+                    assertFalse(fixture.model.hasDocumentFontInteraction)
+                    preparation.close()
+                    assertNull(preparation.appearance)
+                }
+            } finally { main { preparation.close() }; base.deleteSharedPreferences(name) }
+        }
+    }
+
+    @Test fun canceledPreparationAStoredValueOrErrorCannotReplaceCurrentBOrRetryItsWake() {
+        for (lateFailure in listOf(false, true)) Fixture().use { fixture ->
+            fixture.copyDraft()
+            val base = instrumentation.targetContext
+            val name = "draft-preparation-${UUID.randomUUID()}"
+            val entered = CountDownLatch(1); val release = CountDownLatch(1); val bReady = CountDownLatch(1)
+            val context = object : ContextWrapper(base) {
+                override fun getApplicationContext(): Context = this
+                override fun getSharedPreferences(ignored: String, mode: Int): android.content.SharedPreferences {
+                    check(android.os.Looper.myLooper() !== android.os.Looper.getMainLooper())
+                    entered.countDown()
+                    check(release.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                    if (lateFailure) throw java.io.IOException("controlled late appearance failure")
+                    return base.getSharedPreferences(name, mode)
+                }
+            }
+            val bContext = object : ContextWrapper(base) {
+                override fun getApplicationContext(): Context = this
+                override fun getSharedPreferences(ignored: String, mode: Int) = base.getSharedPreferences(name, mode)
+            }
+            val bStore = app.smallthingz.alldoc.state.AppAppearanceStore(bContext)
+            val actual = app.smallthingz.alldoc.state.AppAppearance(AppTheme.LIGHT, paper = true, tint = false)
+            bStore.writeAppearance(actual)
+            lateinit var a: DocumentDraftPreparation; var b: DocumentDraftPreparation? = null
+            var aPublications = 0
+            try {
+                main {
+                    a = DocumentDraftPreparation(fixture.model.viewModelScope, fixture.model,
+                        app.smallthingz.alldoc.state.AppAppearanceStore(context), { true }, { aPublications++; true })
+                    a.start()
+                }
+                assertTrue(entered.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                main {
+                    a.close()
+                    b = DocumentDraftPreparation(fixture.model.viewModelScope, fixture.model, bStore,
+                        { true }, { ready -> assertTrue(ready); bReady.countDown(); true }).also { it.start() }
+                }
+                assertTrue(bReady.await(20, java.util.concurrent.TimeUnit.SECONDS)) // B while A still blocked
+                release.countDown()
+                val field = DocumentDraftPreparation::class.java.getDeclaredField("job").apply { isAccessible = true }
+                val old = field.get(a) as Job
+                runBlocking { withTimeout(20_000) { old.join() } }
+                main {
+                    assertEquals(0, aPublications)
+                    assertNull(a.appearance)
+                    assertEquals(actual, b?.appearance)
+                    a.start() // closed original is never automatically replayed
+                    assertEquals(0, aPublications)
+                }
+            } finally {
+                release.countDown()
+                main { a.close(); b?.close() }
+                val field = DocumentDraftPreparation::class.java.getDeclaredField("job").apply { isAccessible = true }
+                runBlocking { withTimeout(20_000) { (field.get(a) as? Job)?.join(); b?.let { (field.get(it) as? Job)?.join() } } }
+                base.deleteSharedPreferences(name)
+            }
+        }
+    }
+
     @Test fun ordinaryBackNewerAcceptedTextDuringCheckpointCannotPopTheSameEditor() {
         Fixture().use { fixture ->
             val draft = fixture.copyDraft()

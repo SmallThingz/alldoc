@@ -131,6 +131,8 @@ internal class MarkdownEditModel private constructor(application: Application,
     private var documentFontIdentity: Long? = null
     private var documentFontAdmissionCaptured = false
     private var documentFontAdmission = -1L
+    /** Standalone draft presentation must not steal a retained reader font owner. */
+    internal val hasDocumentFontInteraction: Boolean get() = documentFontIdentity != null
 
     internal fun bindDocumentFontInteraction(retainedInStack: Boolean, active: Boolean,
         identity: Long?, onChange: (Any, Boolean, Long) -> Unit) {

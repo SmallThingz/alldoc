@@ -14,3 +14,6 @@
 -keep class app.smallthingz.alldoc.ui.DocumentLeaveCallbacks { *; }
 
 -keep class app.smallthingz.alldoc.ui.DocumentBackCallbacks { *; }
+
+# Prepared standalone editor returned and called by the original JNI guard.
+-keep class app.smallthingz.alldoc.ui.DocumentEditWindow$PreparedDrafts { *; }

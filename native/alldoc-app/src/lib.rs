@@ -45,6 +45,8 @@ enum Route {
     External(external_picker::Flow),
     #[cfg(all(target_os = "android", feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
     Pdf(external_picker::Page),
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    ManagedEditor(managed_editor::Scene),
     NeedsHost(HomeEffect),
 }
 
@@ -306,10 +308,22 @@ impl Shell {
                         };
                         self.route = open_picker(expected).unwrap_or(Route::NeedsHost(effect));
                     }
+                    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+                    Some(HomeEffect::OpenDrafts) => {
+                        // Only this genuine Home action prepares the retained editor.
+                        // The original initializer, not an activation or global lookup,
+                        // must already have installed its weak owner and result wake.
+                        self.route = match &self.editor {
+                            Some((editor, wake)) => Route::ManagedEditor(managed_editor::Scene::open(editor, wake)),
+                            None => Route::NeedsHost(HomeEffect::OpenDrafts),
+                        };
+                    }
                     Some(effect) => self.route = Route::NeedsHost(effect),
                     None if self.home.owns(scene) => return AppChanges::NONE,
                     None => self.show_home(),
                 },
+                #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+                Route::ManagedEditor(scene) if !scene.is_ready() && action == BACK_TO_HOME => self.show_home(),
                 Route::Reader(_) | Route::NeedsHost(_) if action == BACK_TO_HOME => {
                     self.show_home();
                 }
@@ -348,6 +362,17 @@ impl Shell {
     fn ready(&mut self) -> AppChanges {
         #[cfg(feature = "managed-document-editor")]
         if matches!(self.route, Route::Home(_)) { return self.ready_home_drafts(); }
+        #[cfg(feature = "managed-document-editor")]
+        if let Route::ManagedEditor(scene) = &mut self.route {
+            return match scene.ready() {
+                managed_editor::Progress::None => AppChanges::NONE,
+                managed_editor::Progress::Changed => AppChanges::ALL,
+                managed_editor::Progress::Back => {
+                    // Exact settled receipt, not a synthetic Back/activation or wake count.
+                    self.show_home(); self.sync_home_drafts(); AppChanges::ALL
+                }
+            };
+        }
         use external_picker::Progress;
         let (progress, success) = {
             let Route::External(flow) = &mut self.route else { return AppChanges::NONE };
@@ -425,6 +450,8 @@ impl Shell {
                     bounds.right, bounds.bottom, density(self.configuration), BACK_TO_HOME, reader_palette, submit,
                 ));
             }
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            Route::ManagedEditor(scene) => (scene.message(), submit),
             Route::NeedsHost(effect) => (match effect {
                 HomeEffect::EditSearch { .. } => "Text entry requires a connected editor.",
                 HomeEffect::OpenPicker | HomeEffect::RepickRecent(_) | HomeEffect::RequestAccess => {
@@ -450,6 +477,15 @@ impl Shell {
         let failure = flow.failure()?;
         Some(failure.with_node(self.metrics.bounds(), density(self.configuration), font_scale(self.configuration),
             BACK_TO_HOME, submit).unwrap_or(Ok(())))
+    }
+
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn view_android(&self, frame: Frame<'_, native_ui::android::ActivityHost>)
+        -> Result<(), native_ui::android::MountError> {
+        if let Route::ManagedEditor(scene) = &self.route && scene.is_ready() {
+            return scene.view(frame);
+        }
+        self.view(frame)
     }
 
     fn view<H: AppHost>(&self, frame: Frame<'_, H>) -> Result<(), H::Error> {
@@ -556,7 +592,12 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
             })
         },
         Shell::ready,
-        Shell::view,
+        |shell, frame| {
+            #[cfg(feature = "managed-document-editor")]
+            { shell.view_android(frame) }
+            #[cfg(not(feature = "managed-document-editor"))]
+            { shell.view(frame) }
+        },
     )
 }
 

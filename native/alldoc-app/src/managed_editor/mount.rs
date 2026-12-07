@@ -35,6 +35,22 @@ impl Class {
         env.get_method_id(&mount, jni_str!("consumeBack"), jni_sig!("(J)Z"))?;
         Ok(Self { callbacks: callbacks::Class::bind(env, loader)?, back: back_callbacks::Class::bind(env, loader)? })
     }
+    pub(super) fn mount_prepared(&self, window: &Rc<Window>, env: &mut Env<'_>,
+        slot: &JObject<'_>, prepared: &JObject<'_>, notify: impl Fn() -> bool + Send + Sync + 'static)
+        -> Result<Option<MountedEditor>, Error> {
+        // Do not allocate callback owners for a not-yet-STARTED/ineligible frame.
+        if !env.call_method(window.object.as_obj(), jni_str!("canMount"),
+            jni_sig!("(Landroid/widget/FrameLayout;)Z"), &[JValue::Object(slot)])?.z()? { return Ok(None); }
+        let (inbox, publisher) = super::mailbox::Inbox::<i64>::new();
+        let current = publisher.clone();
+        let back = self.back.create(env, window.vm.clone(), move || current.current(),
+            move |token| publisher.publish(token, &notify))?;
+        let local = env.call_method(prepared, jni_str!("mount"),
+            jni_sig!("(Landroid/widget/FrameLayout;Ljava/util/function/LongPredicate;)Lapp/smallthingz/alldoc/ui/DocumentEditWindow$Mount;"),
+            &[JValue::Object(slot), JValue::Object(back.object())])?.l()?;
+        if local.is_null() { return Ok(None); }
+        Self::retain(window, env, local, inbox, back).map(Some)
+    }
     pub(super) fn mount(&self, window: &Rc<Window>, env: &mut Env<'_>, slot: &JObject<'_>,
         callbacks: MountCallbacks<'_, '_>, notify: impl Fn() -> bool + Send + Sync + 'static) -> Result<Option<MountedEditor>, Error> {
         if !env.call_method(window.object.as_obj(), jni_str!("canMount"),
@@ -51,12 +67,16 @@ impl Class {
               JValue::Object(back.object()), JValue::Object(callbacks.back_owner),
               JValue::Object(callbacks.font_document), JValue::Object(callbacks.font_interaction)])?.l()?;
         if local.is_null() { return Err(Error::NullPtr("mounted document editor")); }
+        Self::retain(window, env, local, inbox, back).map(Some)
+    }
+    fn retain(window: &Rc<Window>, env: &mut Env<'_>, local: JObject<'_>,
+        inbox: super::mailbox::Inbox<i64>, back: back_callbacks::Callbacks) -> Result<MountedEditor, Error> {
         let object = match env.new_global_ref(&local) {
             Ok(object) => object,
             Err(error) => { let _ = close_owned(env, &local); return Err(error); }
         };
-        Ok(Some(MountedEditor(Rc::new(Mount { window: Rc::downgrade(window),
-            vm: window.vm.clone(), object, retired: Cell::new(false), inbox, back }))))
+        Ok(MountedEditor(Rc::new(Mount { window: Rc::downgrade(window),
+            vm: window.vm.clone(), object, retired: Cell::new(false), inbox, back })))
     }
 }
 struct Mount { window: Weak<Window>, vm: JavaVM, object: Global<JObject<'static>>, retired: Cell<bool>, inbox: super::mailbox::Inbox<i64>, back: back_callbacks::Callbacks }

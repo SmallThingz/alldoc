@@ -38,6 +38,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     private var resumeEpoch = 0L
     private var current: Mount? = null
     private var draftWatch: DraftWatch? = null
+    private var drafts: PreparedDrafts? = null
 
     companion object {
         private fun main() = check(Looper.myLooper() === Looper.getMainLooper())
@@ -130,6 +131,73 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
             val old = observation; observation = null
             if (problem == null) problem = old?.failure
             old?.close() // only this collector, never the model's accepted checkpoint/writer
+        }
+    }
+
+    /** Called only for the current app Home action, never by binding or a lifecycle edge.
+     * The native caller retains this owner before start. Integer replies use the existing
+     * draft callback ABI: 1 prepared, 2 unavailable; no reply is an editor leave decision. */
+    fun prepareDrafts(current: java.util.function.BooleanSupplier,
+        publish: java.util.function.IntPredicate): PreparedDrafts? {
+        main()
+        if (!isReady() || drafts != null || this.current != null) return null
+        return PreparedDrafts(current, publish).also { drafts = it }
+    }
+    inner class PreparedDrafts internal constructor(
+        private val current: java.util.function.BooleanSupplier,
+        private val publish: java.util.function.IntPredicate,
+    ) : Closeable {
+        private var closed = false
+        private var started = false
+        private var preparation: DocumentDraftPreparation? = null
+        private var model: MarkdownEditModel? = null
+        private var mounted: Mount? = null
+        private fun owns(): Boolean = !closed && drafts === this && isReady() &&
+            current.asBoolean && !closed && drafts === this && isReady()
+        fun start() {
+            main()
+            if (started || !owns()) return
+            started = true
+            val editor = retainedEditor()
+            if (!owns()) return
+            model = editor
+            val work = DocumentDraftPreparation(lifecycleScope, editor,
+                app.smallthingz.alldoc.state.AppAppearanceStore(activity.applicationContext),
+                ::owns, { ok -> publish.test(if (ok) 1 else 2) })
+            preparation = work
+            work.start()
+        }
+        /** Readiness only; failed preparation cannot silently select a default palette. */
+        fun status(): Int {
+            main()
+            if (!owns()) return 2
+            val work = preparation ?: return 0
+            return if (!work.isOpen || work.failure != null) 2 else if (work.appearance != null) 1 else 0
+        }
+        internal fun started() {
+            main()
+            if (mounted == null && status() == 1 && !publish.test(1)) close()
+        }
+        fun mount(slot: FrameLayout, back: java.util.function.LongPredicate): Mount? {
+            main()
+            if (mounted != null || status() != 1 || !canMount(slot)) return null
+            val editor = checkNotNull(model)
+            check(!editor.hasDocumentFontInteraction) // this Home route retains no Reader document
+            val actual = checkNotNull(preparation?.appearance)
+            val next = mountQueuedBack(slot, editor, { actual }, back, { { owns() } }, { null },
+                { _, _, _ -> error("Standalone drafts cannot claim or release a reader font owner.") })
+            mounted = next
+            if (!owns()) { next.close(); mounted = null; return null }
+            return next
+        }
+        override fun close() {
+            main()
+            if (closed) return
+            closed = true
+            if (drafts === this) drafts = null
+            preparation?.close(); preparation = null
+            // Shared frame owns exact Mount retirement; only its waiter is withdrawn here.
+            model = null; mounted = null
         }
     }
 
@@ -412,7 +480,10 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     private fun move(a: Activity, state: Lifecycle.State) {
         if (a === activity && isReady()) events.currentState = state
     }
-    override fun onActivityStarted(a: Activity) = move(a, Lifecycle.State.STARTED)
+    override fun onActivityStarted(a: Activity) {
+        move(a, Lifecycle.State.STARTED)
+        if (a === activity && isReady()) drafts?.started() // real readiness edge, never a new job/open
+    }
     override fun onActivityResumed(a: Activity) = move(a, Lifecycle.State.RESUMED)
     override fun onActivityPaused(a: Activity) {
         if (a === activity) {
@@ -455,7 +526,9 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         } finally {
             dead = true
             activity.application.unregisterActivityLifecycleCallbacks(this)
-            try { try { draftWatch?.close() } finally { current?.close() } } finally {
+            try { try { draftWatch?.close() } finally {
+                try { drafts?.close() } finally { current?.close() }
+            } } finally {
                 boundOwner?.detach(this)
                 boundOwner = null
                 events.currentState = Lifecycle.State.DESTROYED

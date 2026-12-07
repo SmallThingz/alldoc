@@ -8,12 +8,17 @@ mod callbacks;
 pub(crate) use callbacks::signal::DraftAvailability;
 #[path = "draft_mailbox.rs"]
 mod mailbox;
+#[path = "mount.rs"]
 mod mount;
+#[path = "drafts.rs"]
+mod drafts;
+pub(crate) use drafts::{PreparedDrafts, PreparationStatus};
 pub(crate) use mount::{MountedEditor, EditorMount, LeaveRequest, MountCallbacks};
 
 pub(super) struct Window {
     callbacks: callbacks::Class,
     mount: mount::Class,
+    drafts: drafts::Class,
     vm: JavaVM,
     object: Global<JObject<'static>>,
     _main: PhantomData<Rc<()>>,
@@ -21,6 +26,13 @@ pub(super) struct Window {
 /// Weak UI-local access to this registration's existing Window; never rebind it.
 pub(crate) struct Editor(Weak<Window>);
 impl Editor {
+    /// Genuine Home action only. Binding does not start this one-shot preparation.
+    pub(crate) fn prepare_drafts(&self, notify: impl Fn() -> bool + Send + Sync + 'static)
+        -> Result<Option<PreparedDrafts>, Error> {
+        let Some(window) = self.0.upgrade() else { return Ok(None); };
+        window.vm.with_local_frame(8, |env| window.drafts.prepare(&window, env, notify))
+    }
+
     /// Called only from the existing shared managed-frame callback on this UI thread.
     /// A not-yet-STARTED owner returns None; no binding or automatic polling occurs.
     pub(crate) fn mount(&self, env: &mut Env<'_>, slot: &JObject<'_>, callbacks: MountCallbacks<'_, '_>,
@@ -70,6 +82,7 @@ impl Window {
         env.get_method_id(&watch, jni_str!("isOpen"), jni_sig!("()Z"))?;
         let callbacks = callbacks::Class::bind(env, &loader)?;
         let mount = mount::Class::bind(env, &loader, &class)?;
+        let drafts = drafts::Class::bind(env, &loader, &class)?;
         let local = env.call_static_method(&class, jni_str!("bindInCreate"),
             jni_sig!("(Landroid/app/NativeActivity;)Lapp/smallthingz/alldoc/ui/DocumentEditWindow;"),
             &[JValue::Object(activity)])?.l()?;
@@ -83,7 +96,7 @@ impl Window {
                 return Err(error);
             }
         };
-        Ok(Self { callbacks, mount, vm, object, _main: PhantomData })
+        Ok(Self { callbacks, mount, drafts, vm, object, _main: PhantomData })
     }
 
     /// UI-local original Home observation. The callbacks retain only the original

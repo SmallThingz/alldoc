@@ -344,3 +344,14 @@ navigation, authority epoch and settled text at consumption. A failed wake drops
 only its native receipt; withdrawal retires only this waiter, not an accepted
 model write. This adapter does not itself complete the pending Shell route,
 initializer/appearance integration, APK or device acceptance.
+
+The genuine Home draft action now has a `ManagedEditor` Shell route: it prepares
+one retained app model and reads `AppAppearanceStore` off-main, then mounts the
+original `NativeReaderEditRoute` through the shared managed frame. No editor is
+created at binding. This standalone route retains no Reader document and refuses
+to steal an existing document-font owner. A stored appearance failure is not a
+default theme. Its one-shot preparation and Back receipts use the original result
+wake/mailbox; route retirement cancels their waiters, not accepted model writes.
+The UI-local backend initializer is still unconnected in the selected shared API;
+this source composition is not evidence of a running Shell, Android package,
+mounted IME, incoming-document editor leave, or production readiness.

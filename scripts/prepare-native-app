@@ -45,12 +45,14 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
     "DocumentDraftCallbacks.kt", "DocumentLeaveCallbacks.java", "DocumentBackCallbacks.java",
     "MarkdownDraftObservation.kt", "MarkdownCopyPicker.kt", "MarkdownEditModel.kt",
     "MarkdownEditHistory.kt", "MarkdownHistoryTextField.kt", "NativeReaderEditRoute.kt",
-    "NativeReaderEditStatus.kt", "NativeReaderRoute.kt", "NativeMarkdownDiagramRow.kt", "NativeReaderTextView.kt")) + tuple(
+    "NativeReaderEditStatus.kt", "NativeReaderRoute.kt", "NativeMarkdownDiagramRow.kt", "NativeReaderTextView.kt",
+    "NativeTableProjection.kt", "NativeTableScrollGroup.kt", "NativeMarkdownText.kt", "ReaderText.kt", "NativeSelectionMath.kt")) + tuple(
     Path("app/src/main/java/app/smallthingz/alldoc/core") / name for name in (
         "Document.kt", "DocumentReadPolicy.kt", "MarkdownDocument.kt", "MarkdownTableLayout.kt", "TexSource.kt")) + (
     Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownSourceCodec.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownDraftStore.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/engine/NativeDiagramRenderSession.kt"),
+    Path("app/src/main/java/app/smallthingz/alldoc/engine/TextGraphemes.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/theme/BitmapTheme.kt"),)
 MANAGED_EDITOR_FILES = (*MANAGED_EDITOR_SOURCES, APP / "android/managed-editor-consumer-rules.pro")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}

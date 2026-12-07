@@ -3656,4 +3656,285 @@ class MarkdownEditModelTest {
             }
         }
     }
+
+    @Test fun currentManagedLeaveKeepsTheSameEditorForCancelledAAndAcceptedB() {
+        Fixture().use { fixture ->
+            val bytes = "same physical editor\n".toByteArray()
+            main { fixture.model.begin { MarkdownEditSource(bytes, "managed.md", MarkdownSourceCodec.hash(bytes)) } }
+            fixture.await { it.draft != null && !it.loading && it.writesReady && !it.recoveryChecking }
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                lateinit var field: MarkdownHistoryTextField
+                lateinit var a: NativeReaderEditRoute.ManagedLeave
+                lateinit var b: NativeReaderEditRoute.ManagedLeave
+                val answeredA = CountDownLatch(1)
+                val answeredB = CountDownLatch(1)
+                val replies = mutableListOf<Pair<String, Boolean>>()
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, {}, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                        field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity { activity ->
+                        val ime = requireNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                        assertTrue(ime.beginBatchEdit())
+                        assertTrue(ime.setComposingText("composed ", 1))
+                        a = requireNotNull(route.holdManagedLeave({
+                            route.view.isAttachedToWindow && route.view.rootView === activity.window.decorView.rootView
+                        }, { true }) { replies += "A" to it; answeredA.countDown() })
+                        route.bind(true) // ordinary redraw must not turn an unchanged hold into a refusal
+                        a.start()
+                        assertFalse(ime.commitText("retired A", 1))
+                    }
+                    assertTrue(answeredA.await(20, TimeUnit.SECONDS))
+                    scenario.onActivity { activity ->
+                        assertTrue(a.consume()); assertTrue(a.getAsBoolean())
+                        val id = fixture.model.state.value.draft?.id
+                        val admission = fixture.model.state.value.editorAdmission
+                        a.release() // cancel before publication, not before the accepted checkpoint
+                        assertFalse(a.getAsBoolean()); assertSame(field, editor(route.view))
+                        assertTrue(field.isEnabled)
+                        val fresh = requireNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                        assertTrue(fresh.commitText("fresh ", 1))
+                        assertEquals(id, fixture.model.state.value.draft?.id)
+                        assertEquals(admission, fixture.model.state.value.editorAdmission)
+                        b = requireNotNull(route.holdManagedLeave({
+                            route.view.isAttachedToWindow && route.view.rootView === activity.window.decorView.rootView
+                        }, { true }) { replies += "B" to it; answeredB.countDown() })
+                        b.start()
+                    }
+                    assertTrue(answeredB.await(20, TimeUnit.SECONDS))
+                    scenario.onActivity {
+                        assertEquals(listOf("A" to true, "B" to true), replies)
+                        assertTrue(b.consume()); assertFalse(b.consume())
+                        a.release(); assertFalse(a.consume()); assertFalse(a.getAsBoolean())
+                        assertSame(b, route.publicationFence()); assertTrue(b.getAsBoolean())
+                        assertSame(field, editor(route.view))
+                        assertEquals(field.text.toString(), fixture.model.state.value.text)
+                        route.dispose(); assertFalse(b.getAsBoolean())
+                    }
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
+    @Test fun currentManagedHoldCannotAdoptAnEditOrStealBackBeforeStart() {
+        Fixture().use { fixture ->
+            val bytes = "held text\n".toByteArray()
+            main { fixture.model.begin { MarkdownEditSource(bytes, "held.md", MarkdownSourceCodec.hash(bytes)) } }
+            fixture.await { it.draft != null && !it.loading && it.writesReady && !it.recoveryChecking }
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                val replies = mutableListOf<Boolean>()
+                var backs = 0
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, { backs++ }, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        val a = requireNotNull(route.holdManagedLeave({ true }, { true }, { replies += it }))
+                        val original = fixture.model.state.value.text
+                        fixture.model.updateText(original + "changed")
+                        fixture.model.updateText(original) // equal text does not revive the original edit version
+                        a.start(); assertEquals(listOf(false), replies); assertFalse(a.consume()); a.release()
+                        val b = requireNotNull(route.holdManagedLeave({ true }, { true }, { replies += it }))
+                        assertTrue(route.handleBack()); assertEquals(0, backs)
+                        b.start(); assertFalse(b.consume()); b.release()
+                        assertEquals(listOf(false, false), replies)
+                        assertTrue(requireNotNull(editor(route.view)).isEnabled)
+                    }
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
+    @Test fun currentManagedRetirementRefusesAConnectionInsideItsOriginalBatchDrain() {
+        Fixture().use { fixture ->
+            val bytes = "owned batch\n".toByteArray()
+            main { fixture.model.begin { MarkdownEditSource(bytes, "batch.md", MarkdownSourceCodec.hash(bytes)) } }
+            fixture.await { it.draft != null && !it.loading && it.writesReady && !it.recoveryChecking }
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                val answered = CountDownLatch(1)
+                var drainReentries = 0
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, {}, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        val field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                        val ime = requireNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                            as android.view.inputmethod.InputConnectionWrapper
+                        val connectionClass = generateSequence(ime.javaClass as Class<*>?) { it.superclass }
+                            .first { type -> type.declaredFields.any { it.name == "retiring" } }
+                        val retiring = connectionClass.getDeclaredField("retiring").apply { isAccessible = true }
+                        val retired = connectionClass.getDeclaredField("retired").apply { isAccessible = true }
+                        val previous = field.onAvailabilityChanged
+                        field.onAvailabilityChanged = {
+                            previous?.invoke()
+                            if (retiring.getBoolean(ime) && !retired.getBoolean(ime)) {
+                                drainReentries++
+                                assertNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                            }
+                        }
+                        assertTrue(ime.beginBatchEdit())
+                        var nested: NativeReaderEditRoute.ManagedLeave? = null
+                        val hold = requireNotNull(route.holdManagedLeave({
+                            nested = route.holdManagedLeave({ true }, { true }) { error("nested request answered") }
+                            true
+                        }, { true }) { assertTrue(it); answered.countDown() })
+                        assertNull(nested)
+                        hold.start()
+                    }
+                    assertTrue(answered.await(20, TimeUnit.SECONDS))
+                    assertTrue(drainReentries > 0)
+                    scenario.onActivity {
+                        val field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                        val depth = MarkdownHistoryTextField::class.java.getDeclaredField("batchDepth").apply { isAccessible = true }
+                        assertEquals(0, depth.getInt(field)) // no double end or underflow
+                    }
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
+    @Test fun currentManagedWithdrawnWaiterDoesNotCancelAcceptedWriterOrApproveItsSuccessor() {
+        Fixture().use { fixture ->
+            val bytes = "before blocked checkpoint\n".toByteArray()
+            main { fixture.model.begin { MarkdownEditSource(bytes, "blocked.md", MarkdownSourceCodec.hash(bytes)) } }
+            fixture.await { it.draft != null && !it.loading && it.writesReady && !it.recoveryChecking }
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val answeredB = CountDownLatch(1)
+            val writes = java.util.concurrent.atomic.AtomicInteger()
+            val replies = mutableListOf<Pair<String, Boolean>>()
+            val directory = File(fixture.root, "markdown-drafts")
+            val injected = MarkdownDraftStore(directory, replace = { from, to ->
+                if (writes.incrementAndGet() == 1) {
+                    entered.countDown(); check(release.await(20, TimeUnit.SECONDS))
+                }
+                Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            })
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                lateinit var field: MarkdownHistoryTextField
+                lateinit var a: NativeReaderEditRoute.ManagedLeave
+                lateinit var b: NativeReaderEditRoute.ManagedLeave
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, {}, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                        field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        MarkdownEditModel::class.java.getDeclaredField("store").apply { isAccessible = true }
+                            .set(fixture.model, injected)
+                        val ime = requireNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                        assertTrue(ime.commitText("accepted edit ", 1))
+                        fixture.model.requestCheckpoint()
+                    }
+                    assertTrue(entered.await(20, TimeUnit.SECONDS))
+                    scenario.onActivity {
+                        a = requireNotNull(route.holdManagedLeave({ route.view.isAttachedToWindow }, { true }) {
+                            replies += "A" to it
+                        }); a.start()
+                        a.release() // writer remains blocked and owned; only A's waiter is cancelled
+                        assertEquals(listOf("A" to false), replies)
+                        assertTrue(field.isEnabled)
+                        b = requireNotNull(route.holdManagedLeave({ route.view.isAttachedToWindow }, { true }) {
+                            replies += "B" to it; answeredB.countDown()
+                        }); b.start()
+                        assertSame(field, editor(route.view)); assertFalse(field.isEnabled)
+                    }
+                    release.countDown()
+                    assertTrue(answeredB.await(20, TimeUnit.SECONDS))
+                    scenario.onActivity {
+                        assertEquals(listOf("A" to false, "B" to true), replies)
+                        assertTrue(b.consume()); assertTrue(b.getAsBoolean())
+                        a.start(); a.release(); assertFalse(a.consume())
+                        assertSame(b, route.publicationFence()); assertFalse(field.isEnabled)
+                        assertEquals(field.text.toString(), fixture.model.state.value.text)
+                        assertFalse(fixture.model.state.value.dirty)
+                    }
+                    val state = fixture.model.state.value
+                    assertEquals(state.text, MarkdownDraftStore(directory).load(requireNotNull(state.draft).id).text)
+                    assertEquals(1, writes.get())
+                } finally {
+                    release.countDown()
+                    scenario.onActivity { route.dispose() }
+                }
+            }
+        }
+    }
+
+    @Test fun currentManagedFinalProofExceptionReleasesOnlyItsWaiter() {
+        Fixture().use { fixture ->
+            val bytes = "before proof failure\n".toByteArray()
+            main { fixture.model.begin { MarkdownEditSource(bytes, "proof.md", MarkdownSourceCodec.hash(bytes)) } }
+            fixture.await { it.draft != null && !it.loading && it.writesReady && !it.recoveryChecking }
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val answered = CountDownLatch(1)
+            val failProof = java.util.concurrent.atomic.AtomicBoolean()
+            val writes = java.util.concurrent.atomic.AtomicInteger()
+            val replies = mutableListOf<Boolean>()
+            val directory = File(fixture.root, "markdown-drafts")
+            val injected = MarkdownDraftStore(directory, replace = { from, to ->
+                if (writes.incrementAndGet() == 1) {
+                    entered.countDown(); check(release.await(20, TimeUnit.SECONDS))
+                }
+                Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            })
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                lateinit var field: MarkdownHistoryTextField
+                lateinit var pending: NativeReaderEditRoute.ManagedLeave
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, {}, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                        field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        MarkdownEditModel::class.java.getDeclaredField("store").apply { isAccessible = true }
+                            .set(fixture.model, injected)
+                        val ime = requireNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                        assertTrue(ime.commitText("saved despite failed proof", 1))
+                        fixture.model.requestCheckpoint()
+                    }
+                    assertTrue(entered.await(20, TimeUnit.SECONDS))
+                    scenario.onActivity {
+                        pending = requireNotNull(route.holdManagedLeave({ route.view.isAttachedToWindow }, {
+                            check(!failProof.get()) { "injected final proof failure" }; true
+                        }) { replies += it; answered.countDown() })
+                        pending.start(); assertFalse(field.isEnabled)
+                        failProof.set(true)
+                    }
+                    release.countDown()
+                    assertTrue(answered.await(20, TimeUnit.SECONDS))
+                    scenario.onActivity {
+                        assertEquals(listOf(false), replies)
+                        assertTrue(field.isEnabled); assertFalse(pending.consume())
+                        pending.release(); assertEquals(listOf(false), replies)
+                        assertNull(route.publicationFence())
+                        assertFalse(fixture.model.state.value.dirty)
+                    }
+                    val state = fixture.model.state.value
+                    assertEquals(state.text, MarkdownDraftStore(directory).load(requireNotNull(state.draft).id).text)
+                    assertEquals(1, writes.get())
+                } finally {
+                    release.countDown()
+                    scenario.onActivity { route.dispose() }
+                }
+            }
+        }
+    }
 }

@@ -8,6 +8,7 @@ import smallthingz.ui.reverb.ReverbDesign
 import smallthingz.ui.reverb.ReverbApplicationWidgets
 import smallthingz.ui.unit.Density
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -126,17 +127,21 @@ internal class MarkdownExternalResultActions(
     val onPublished: () -> Unit)
 
 /** Retains the shared editor while a separate revision-owned semantic preview is visible. */
-internal class NativeReaderEditRoute(private val activity: ComponentActivity,
+internal class NativeReaderEditRoute(private val activity: Activity,
     private val model: MarkdownEditModel, private val onBack: () -> Unit,
     private val onSaveCopy: (String) -> Unit, private val appTheme: () -> AppTheme,
     private val externalResult: MarkdownExternalResultActions? = null,
     private val captureBackOwner: () -> (() -> Boolean) = { { true } },
     private val appAppearance: () -> AppAppearance = { AppAppearance(appTheme()) },
     private val fontDocumentIdentity: () -> Long? = { null },
-    private val onFontInteraction: (Any, Boolean, Long) -> Unit = { _, _, _ -> }) : NativeReaderRoute {
+    private val onFontInteraction: (Any, Boolean, Long) -> Unit = { _, _, _ -> },
+    documentWindow: DocumentEditWindow? = null) : NativeReaderRoute {
+    private val routeOwner = documentWindow?.lifecycleFor(activity) ?: requireNotNull(activity as? ComponentActivity) {
+        "The native editor requires the receiving Activity's own document window"
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var active = false
-    private var started = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    private var started = routeOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     private var disposed = false
     private var retainedInStack = false
     private var fontInteractionBound = false
@@ -392,7 +397,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
             // Save may follow Stop; retain prior ownership before the lifecycle disables input.
             stoppedSourceFocus = ownedSourceFocus(model.state.value)
             rememberViewport(); releaseViewport(); model.editorHistoryBoundary(historyField)
-            started = false; model.requestCheckpoint(); render(model.state.value)
+            started = false; managedLeave?.release(); model.requestCheckpoint(); render(model.state.value)
         }
     }
     private val collector: Job
@@ -453,10 +458,10 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
         root.addView(viewport, FrameLayout.LayoutParams(-1, -1))
         viewportIndicatorReady = true
         bindViewportIndicator()
-        collector = activity.lifecycleScope.launch {
-            activity.repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect { if (!disposed) render(it) } }
+        collector = routeOwner.lifecycleScope.launch {
+            routeOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect { if (!disposed) render(it) } }
         }
-        activity.lifecycle.addObserver(observer); render(model.state.value)
+        routeOwner.lifecycle.addObserver(observer); render(model.state.value)
     }
     override fun bind(active: Boolean) = bind(active, retainedInStack = active || retainedInStack)
     fun bind(active: Boolean, retainedInStack: Boolean) {
@@ -465,7 +470,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
         if (this.active && !active) { pendingSourceFocus = null; stoppedSourceFocus = null }
         if (!active) { rememberViewport(); releaseViewport(); model.editorHistoryBoundary(historyField) }
         this.active = active && !disposed
-        if (!this.active) { model.requestCheckpoint(); reloadDialog?.dismiss(); pickerReviewDialog?.dismiss() }
+        if (!this.active) { managedLeave?.release(); model.requestCheckpoint(); reloadDialog?.dismiss(); pickerReviewDialog?.dismiss() }
         render(model.state.value)
     }
     private fun render(state: MarkdownEditState) {
@@ -637,7 +642,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
             state.canReloadSavedDraft) View.VISIBLE else View.GONE
         val currentEditor = ownsEditorBinding(state)
         editor.visibility = if (showingDocument && !state.readOnly && !state.previewVisible && currentEditor) View.VISIBLE else View.GONE
-        editor.isEnabled = canAct && !leaving && !state.readOnly && currentEditor
+        editor.isEnabled = canAct && (!leaving || settlingManagedInput) && !state.readOnly && currentEditor
         editorFocusIndicator.visibility = if (editor.visibility == View.VISIBLE && editor.isEnabled && editor.hasFocus()) View.VISIBLE else View.GONE
         refreshHistoryButtons()
         val showRenderedText = showingDocument && (state.readOnly || state.previewVisible)
@@ -818,6 +823,140 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
         }
     }
 
+    private var managedLeave: ManagedLeave? = null
+    private var settlingManagedInput = false
+
+    /** Reserve this exact physical editor for a retained Activity attempt. The caller must
+     * install its ticket before start(); a synchronous checkpoint can answer immediately.
+     */
+    internal fun holdManagedLeave(mounted: () -> Boolean, fence: () -> Boolean,
+        answer: (Boolean) -> Unit): ManagedLeave? {
+        if (!allowed() || leaving || managedLeave != null || externalResult != null ||
+            reloadDialog != null || pickerReviewDialog != null || !editor.isShown) return null
+        val identity = model.managedLeaveIdentity(historyField) ?: return null
+        val hold = ManagedLeave(identity, mounted, fence, answer)
+        managedLeave = hold
+        leaving = true // reserve Back/route ownership before either caller predicate
+        try {
+            if (!hold.reserved()) { hold.release(); return null }
+            return hold
+        } catch (failure: Throwable) {
+            try { hold.release() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+            throw failure
+        }
+    }
+
+    internal fun publicationFence(): java.util.function.BooleanSupplier? = managedLeave
+
+    internal inner class ManagedLeave internal constructor(
+        private val original: MarkdownEditModel.ManagedLeaveIdentity,
+        private val mounted: () -> Boolean, private val fence: () -> Boolean,
+        private val answer: (Boolean) -> Unit,
+    ) : java.util.function.BooleanSupplier {
+        private var identity: MarkdownEditModel.ManagedLeaveIdentity? = null
+        private var waiter: Job? = null
+        private var started = false
+        private var released = false
+        private var replied = false
+        private var approved = false
+        private var taken = false
+
+        private fun owns(): Boolean = !released && managedLeave === this && allowed() && editor.isShown &&
+            reloadDialog == null && pickerReviewDialog == null && mounted() && fence() &&
+            !released && managedLeave === this && allowed() && editor.isShown &&
+            reloadDialog == null && pickerReviewDialog == null
+        internal fun reserved(): Boolean = owns()
+        private fun current(): Boolean = owns() && identity?.let(model::managedLeaveCurrent) == true
+
+        fun start() {
+            try { begin() }
+            catch (failure: Throwable) {
+                try { release() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+                throw failure
+            }
+        }
+        private fun begin() {
+            if (started || released) return
+            started = true
+            val inputSettled = if (!owns() || !model.managedLeaveCurrent(original) || !owns()) false else {
+                settlingManagedInput = true
+                try {
+                    render(model.state.value) // an unchanged hold may have been rendered disabled
+                    owns() && model.managedLeaveCurrent(original) && owns() &&
+                        editor.settleForLeave(original.draft, original.admission)
+                } finally { settlingManagedInput = false }
+            }
+            if (!inputSettled) {
+                reply(false); return
+            }
+            val settled = model.managedLeaveIdentity(historyField)
+            if (settled == null || !original.sameDestination(settled) ||
+                !TextUtils.equals(editor.editableText, settled.text) || !owns()) {
+                reply(false); return
+            }
+            identity = settled
+            rememberViewport()
+            leaving = true
+            render(model.state.value)
+            val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                val saved = try { current() && model.settleManagedLeave(settled, ::current) && current() }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { release(); throw cancelled }
+                catch (failure: Exception) {
+                    // A caller predicate may be the failure. Do not call it
+                    // again while retiring this exact, still-unanswered hold.
+                    release()
+                    return@launch
+                }
+                reply(saved)
+            }
+            waiter = job
+            job.start()
+        }
+
+        private fun reply(value: Boolean) {
+            if (released || replied || managedLeave !== this) return
+            val decision = try {
+                value && current() && identity?.let(model::managedCheckpointDrained) == true
+            } catch (failure: Exception) {
+                release()
+                return
+            }
+            if (released || replied || managedLeave !== this) return
+            replied = true
+            approved = decision
+            try { answer(approved) }
+            catch (failure: Throwable) {
+                try { release() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+                throw failure
+            }
+        }
+
+        /** Compare-and-consume is separate from enqueuing the asynchronous decision. */
+        fun consume(): Boolean {
+            if (taken || !replied || !approved || !current() ||
+                identity?.let(model::managedCheckpointDrained) != true) return false
+            taken = true
+            return true
+        }
+        override fun getAsBoolean(): Boolean = taken && approved && current() &&
+            identity?.let(model::managedCheckpointDrained) == true
+
+        fun release() {
+            if (released) return
+            released = true
+            val unanswered = !replied
+            replied = true
+            val job = waiter; waiter = null
+            val owned = managedLeave === this
+            if (owned) { managedLeave = null; leaving = false }
+            try { job?.cancel() } // not the model's accepted checkpoint writer
+            finally {
+                try { if (owned && !disposed) render(model.state.value) }
+                finally { if (unanswered) answer(false) }
+            }
+        }
+    }
+
     internal suspend fun prepareExternalOpen(): Boolean {
         fun available() = allowed() && reloadDialog == null && pickerReviewDialog == null
         if (!available() || leaving) return false
@@ -833,6 +972,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
     }
 
     override fun handleBack(): Boolean {
+        managedLeave?.let { it.release(); return true } // withdraw this waiter; keep the edited document
         if (externalResult != null && leaving) return true
         reloadDialog?.takeIf { it.isShowing }?.let { it.dismiss(); return true }
         pickerReviewDialog?.takeIf { it.isShowing }?.let { it.dismiss(); return true }
@@ -897,6 +1037,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
         editor.removeOnAttachStateChangeListener(sourceFocusAttachment)
         rememberViewport(); releaseViewport()
         disposed = true; active = false
+        managedLeave?.release()
         retainedInStack = false
         if (fontInteractionBound && !activity.isChangingConfigurations) model.endDocumentFontInteraction(onFontInteraction)
         model.releaseEditorHistoryField(historyField)
@@ -907,7 +1048,7 @@ internal class NativeReaderEditRoute(private val activity: ComponentActivity,
         progressSlot.show(null)
         editButton.close(); previewButton.close()
         commandButtons.forEach { it.close() }; saveButton.close()
-        activity.lifecycle.removeObserver(observer); collector.cancel(); preview.dispose(); scope.cancel()
+        routeOwner.lifecycle.removeObserver(observer); collector.cancel(); preview.dispose(); scope.cancel()
     }
     private fun ownedSourceFocus(state: MarkdownEditState): SourceFocus? {
         val draft = state.draft ?: return null

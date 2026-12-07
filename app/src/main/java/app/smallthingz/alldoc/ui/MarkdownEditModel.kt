@@ -993,6 +993,55 @@ internal class MarkdownEditModel private constructor(application: Application,
         return true
     }
 
+    /** Identity of the actual mounted editor, not a URI, a drawn frame or a save request. */
+    internal class ManagedLeaveIdentity internal constructor(
+        internal val owner: MarkdownEditModel, internal val field: Any,
+        internal val draft: String, internal val admission: Long, internal val navigation: Long,
+        internal val authority: Long, internal val version: Long, internal val text: String,
+    ) {
+        internal fun sameDestination(other: ManagedLeaveIdentity): Boolean = owner === other.owner &&
+            field === other.field && draft == other.draft && admission == other.admission &&
+            navigation == other.navigation && authority == other.authority
+    }
+
+    internal fun managedLeaveIdentity(field: Any): ManagedLeaveIdentity? {
+        val s = mutable.value
+        val draft = s.draft ?: return null
+        if (externalResultOnly || checkpointClosed || checkpointStopped || !s.hydrated ||
+            !s.writesReady || s.readOnly || s.loading || s.recoveryChecking || s.recoveryListing ||
+            navigationWork != null || historyField !== field || historyReplay != null ||
+            s.preparingCopy || s.pendingCopy != null || s.writingCopy || s.retiringReturnedPicker ||
+            s.returnedPicker != null || copyRecoveryOutstanding() || output != null ||
+            pickerRetirement != null || draft.attempt?.let {
+                it.state == MarkdownCopyState.AWAITING_PICKER || it.state == MarkdownCopyState.WRITING ||
+                    it.state == MarkdownCopyState.UNKNOWN && !it.uncertaintyAcknowledged
+            } == true) return null
+        return ManagedLeaveIdentity(this, field, draft.id, s.editorAdmission, navigation,
+            authorityEpoch, editVersion, s.text)
+    }
+
+    internal fun managedLeaveCurrent(proof: ManagedLeaveIdentity): Boolean {
+        val now = managedLeaveIdentity(proof.field) ?: return false
+        return proof.sameDestination(now) && proof.version == now.version && proof.text === now.text
+    }
+
+    internal fun managedCheckpointDrained(proof: ManagedLeaveIdentity): Boolean =
+        managedLeaveCurrent(proof) && !mutable.value.dirty && !mutable.value.checkpointing &&
+            checkpointOwner == null && acceptedCheckpoint == null && failedCheckpoint == null &&
+            historyAnchor == null && historyReplay == null
+
+    internal suspend fun settleManagedLeave(proof: ManagedLeaveIdentity, current: () -> Boolean): Boolean {
+        if (!current() || !managedLeaveCurrent(proof) || !current()) return false
+        // The accepted writer owns its separate finite SupervisorJob. Cancellation of this
+        // UI waiter never cancels that writer or treats an uncertain publication as empty.
+        requestCheckpoint()
+        checkpointOwner?.join()
+        currentCoroutineContext().ensureActive()
+        if (!current() || !managedLeaveCurrent(proof) || !current() || !flushForLeave()) return false
+        currentCoroutineContext().ensureActive()
+        return current() && managedCheckpointDrained(proof) && current()
+    }
+
     /** Call on Main after input retirement and a successful flushForLeave(). */
     fun resultSnapshot(expectedDraftId: String, expectedAdmission: Long): MarkdownEditResultSnapshot? {
         val current = mutable.value

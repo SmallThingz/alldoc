@@ -210,6 +210,32 @@ internal open class MarkdownHistoryTextField(
         return true
     }
 
+    /** Settle only this mounted admission's real IME, then retire that connection.
+     * A failed batch/composition retirement is not a successful editor leave.
+     */
+    internal fun settleForLeave(draftId: String, admission: Long): Boolean {
+        val owner = session ?: return false
+        if (!inputBindingAvailable || !isEnabled || owner.draftId != draftId ||
+            owner.admission != admission || !sessionMatches()) return false
+        val ime = activeConnection
+        val epoch = connection
+        try {
+            if (hasComposition() && (ime == null || !ime.finishComposingText() || hasComposition())) return false
+            if (session !== owner || activeConnection !== ime || connection != epoch || !sessionMatches()) return false
+            if (ime?.retire() == false) return false // never drain a replacement or nested retirement
+            if (session !== owner || activeConnection !== ime || connection != epoch || !sessionMatches()) return false
+            boundary()
+            settleIfReady() // pending history still has its original connection epoch
+            if (session !== owner || activeConnection !== ime || connection != epoch || !historySettled) return false
+            activeConnection = null
+            connection++ // fresh input may reconnect, but old delegates can no longer commit
+            return true
+        } catch (failure: RuntimeException) {
+            refuseInputRetirement(failure)
+            return false
+        }
+    }
+
     /** Admission restoration only. This does not change the route's separate syncing flag. */
     fun withHistoryBinding(block: () -> Unit): Boolean {
         if (!retireInputConnection()) return false
@@ -585,7 +611,7 @@ internal open class MarkdownHistoryTextField(
         if (!inputBindingAvailable) return false
         val previous = activeConnection ?: return true
         try {
-            previous.retire()
+            if (!previous.retire()) return false
         } catch (failure: RuntimeException) {
             refuseInputRetirement(failure)
             return false
@@ -610,9 +636,10 @@ internal open class MarkdownHistoryTextField(
         protected fun current() = !retired && !retiring && owner != null && field.matches(owner, epoch)
 
         /** Balance only this delegate's accepted begins while its original Editable is still current. */
-        fun retire() {
+        fun retire(): Boolean {
             retirementFailure?.let { throw it }
-            if (retired) return
+            if (retired) return true
+            if (retiring) return false // no replacement or second delegate end during this drain
             if (ownedBatches > 0 && owner?.editable !== field.text) {
                 failRetirement(IllegalStateException("The previous input batch no longer owns its Editable."))
             }
@@ -621,6 +648,7 @@ internal open class MarkdownHistoryTextField(
                 while (ownedBatches > 0) endOwnedBatch()
             }
             retired = true
+            return true
         }
 
         private fun endOwnedBatch(): Boolean {

@@ -46,7 +46,24 @@ open a document, set selection, access the clipboard or install a second layout.
 The caller must separately bind the APK, input, window, screenshot and gesture
 receipts. Text/hint matching does not attest a retained ActionId or visit; bind
 those separately before and after the observation, and discard a stale result.
-No instrumentation test entrypoint is provided. The original Android
-qualification caller must integrate it with its matched test package;
-no test runner, Activity or manifest is added here. A standalone compile of this
-helper is not app packaging or device acceptance.
+The migration module uses the same `androidx.test.runner.AndroidJUnitRunner`
+version as the stock app, with test ID `app.smallthingz.alldoc.migration.test`.
+Its selector is `io.smallthingz.alldoc.qualification.ReaderGeometryInstrumentationTest`
+`#readsAlreadyMountedMigrationReader`. Package selection is checked before any
+Activity observation; the stock app and stock test package are rejected. Stock
+tests, their Activity invoker, owned/headless listeners and targets stay unchanged.
+
+The original qualification caller must first establish its admitted Reader in
+that instrumented process. The test does not launch, navigate, poll for or restore
+an Activity. Runner startup without an already-resumed Reader fails rather than
+creating setup or borrowing another caller's window. Required instrumentation
+arguments use the `alldocGeometry.` prefix: `text`, `taskId`, `displayId`,
+`viewportWidth`, `viewportHeight`, `bodyWidth`, `bodyHeight`, `density`,
+`fontScale`, and `layoutDirection` (0 LTR or 1 RTL). Supply measured, matched
+configuration; historical missing values are not defaults. The result is emitted
+under the instrumentation status key `alldoc.reader.geometry`.
+
+`ReaderGeometryTargetTest` exercises the same package gate on the host JVM,
+including zero observation calls for a stock target. Compiling the Android
+caller and passing that gate test do not qualify APK packaging, the runtime
+setup, native pixels, gestures, selection or device ownership.

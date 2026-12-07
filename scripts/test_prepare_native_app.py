@@ -76,6 +76,22 @@ class PreparationTests(unittest.TestCase):
         (out/"a.rs").write_text("owned change")
         self.assertEqual((self.core/"a.rs").read_text(),"before\n")
 
+    def test_relative_build_tools_and_imports_use_patched_view_not_cache(self):
+        tool = self.core/"tools/build.py"; tool.parent.mkdir()
+        tool.write_text("#!/usr/bin/env python3\nfrom helper import source\nprint(source())\n")
+        tool.chmod(0o755)
+        (tool.parent/"helper.py").write_text(
+            'from pathlib import Path\ndef source(): return (Path(__file__).resolve().parents[1]/"a.rs").read_text().strip()\n')
+        pin = commit(self.core)
+        out = self.root/"view";out.mkdir()
+        p.View(self.core,p.inventory(self.core,pin),{Path("a.rs")}).emit(out,{},[])
+        (out/"a.rs").write_text("patched\n")
+        self.assertFalse((out/"tools/build.py").is_symlink())
+        self.assertFalse((out/"tools/helper.py").is_symlink())
+        self.assertTrue(os.access(out/"tools/build.py",os.X_OK))
+        self.assertEqual(subprocess.check_output([str(out/"tools/build.py")]).strip(),b"patched")
+        self.assertEqual((self.core/"a.rs").read_text(),"before\n")
+
     def test_dirty_input_refused_without_output(self):
         rev=self.app_commit();(self.core/"a.rs").write_text("dirty\n")
         with self.assertRaisesRegex(ValueError,"dirty upstream"):

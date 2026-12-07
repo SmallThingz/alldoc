@@ -150,7 +150,9 @@ class View:
     def __init__(self, src, files, owned, real=()):
         self.src, self.files = src, files
         self.children = defaultdict(set)
-        self.owned = {p for p in files if p.name == "Cargo.toml"} | set(owned)
+        # Source-relative build scripts commonly resolve __file__ or $0. A
+        # symlink would silently compile the unpatched upstream Java sources.
+        self.owned = {p for p in files if p.name == "Cargo.toml" or p.suffix in (".py", ".sh")} | set(owned)
         self.real = {Path(".")}
         for p in list(self.owned) + list(real):
             self.real.update(p.parents)
@@ -191,6 +193,7 @@ class View:
                     with out.open("xb") as f:
                         made.append(out)
                         f.write(data)
+                    out.chmod(int(self.files[p][0], 8))
                 else:
                     out.symlink_to(os.path.relpath(self.src/p, out.parent))
                     made.append(out)

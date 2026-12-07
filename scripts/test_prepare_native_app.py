@@ -156,6 +156,10 @@ class PreparationTests(unittest.TestCase):
         for name in ("NativeControlStyle.kt", "NativeReaderTheme.kt"):
             self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name, managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/state/AppAppearance.kt"), managed)
+        # Diagram label geometry calls this shared canonical word helper at runtime.
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/core/TextWords.kt"), managed)
+        for name in ("NativeTextSelection.kt", "NativeReaderPageSelection.kt"):
+            self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name, managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeHomeCollections.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/DocumentEngine.kt"), managed)
         self.assertFalse(set(p.MANAGED_EDITOR_SOURCES) & ordinary.keys())

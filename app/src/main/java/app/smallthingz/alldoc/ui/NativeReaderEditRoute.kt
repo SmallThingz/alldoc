@@ -828,6 +828,11 @@ internal class NativeReaderEditRoute(private val activity: Activity,
     private var managedLeave: ManagedLeave? = null
     private var settlingInput = false
 
+    // A refusal fence for the Window, never proof of editor leave or permission
+    // to consume an incoming occurrence. Includes accepted ordinary Back work.
+    internal val hasLeaveCommitment: Boolean
+        get() = leaving || managedLeave != null || allowPop
+
     /** Reserve this exact physical editor for a retained Activity attempt. The caller must
      * install its ticket before start(); a synchronous checkpoint can answer immediately.
      */

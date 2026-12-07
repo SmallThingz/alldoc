@@ -4332,6 +4332,62 @@ class MarkdownEditModelTest {
         }
     }
 
+    @Test fun incomingManagedLeaveRefusesTheOriginalBackCheckpointWithoutCancelingIt() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                lateinit var field: MarkdownHistoryTextField
+                var backs = 0
+                var attemptCalls = 0
+                val lock = storeMutex(fixture.model)
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, {
+                            assertTrue(route.hasLeaveCommitment)
+                            backs++
+                            route.deferBackPop() // the actual queued-Back callback never lends allowPop
+                        }, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                        field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                        assertFalse(route.hasLeaveCommitment)
+                    }
+                    instrumentation.waitForIdleSync()
+                    runBlocking { lock.lock() }
+                    try {
+                        scenario.onActivity {
+                            val ime = requireNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                            assertTrue(ime.commitText("accepted original Back ", 1))
+                            assertTrue(route.handleBack())
+                        }
+                        fixture.await { it.checkpointing }
+                        scenario.onActivity {
+                            assertTrue(route.hasLeaveCommitment)
+                            assertNull(route.holdManagedLeave(
+                                { attemptCalls++; true }, { attemptCalls++; true }, { attemptCalls++ }))
+                            assertEquals(0, attemptCalls)
+                            assertEquals(0, backs)
+                            assertTrue(route.hasLeaveCommitment)
+                            assertSame(field, editor(route.view))
+                            assertNull(route.publicationFence())
+                        }
+                    } finally { lock.unlock() }
+                    fixture.await { !it.checkpointing && !it.dirty }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        assertEquals(1, backs)
+                        assertEquals(0, attemptCalls)
+                        assertFalse(route.hasLeaveCommitment)
+                        assertSame(field, editor(route.view))
+                        assertEquals(draft, fixture.model.state.value.draft?.id)
+                    }
+                    assertTrue(MarkdownDraftStore(File(fixture.root, "markdown-drafts"))
+                        .load(draft).text.contains("accepted original Back "))
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
     @Test fun mountedPresentationRestoresSelectionWithoutReplacingTheRetainedAdmission() {
         Fixture().use { fixture ->
             val draft = fixture.copyDraft()

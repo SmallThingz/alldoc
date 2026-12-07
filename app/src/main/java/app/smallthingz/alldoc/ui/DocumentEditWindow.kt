@@ -308,7 +308,10 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
             val old = back
             // An already queued live completion is not another Back action.
             if (old?.settled != null && old.current()) return { false }
-            if (backSerial == Long.MAX_VALUE) return { false }
+            // owner() can reenter. Never overwrite a replacement Back or an
+            // incoming leave reserved while that predicate was running.
+            if (back !== old || leave != null || route.hasLeaveCommitment ||
+                routeIfCurrent() !== route || backSerial == Long.MAX_VALUE) return { false }
             val ticket = BackTicket(++backSerial, owner)
             back = ticket
             return ticket::current
@@ -378,7 +381,16 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
             answer: java.util.function.Consumer<Boolean>): LeaveTicket? {
             main()
             if (receiver !== activity || receivingSlot !== slot || routeIfCurrent() !== route || leave != null) return null
-            back = null // an incoming leave supersedes only this mount's ordinary Back waiter
+            // Refusal only: an incoming request cannot steal an accepted ordinary
+            // Back checkpoint or its already-published, not-yet-consumed receipt.
+            // Leave the exact old waiter intact; no approval is inferred here.
+            val previousBack = back
+            if (route.hasLeaveCommitment || (previousBack?.settled != null && previousBack.current())) return null
+            // The Back owner's predicate can synchronously replace the ticket,
+            // mount or route. Its false result is not permission to clear B.
+            if (back !== previousBack || leave != null || routeIfCurrent() !== route ||
+                route.hasLeaveCommitment) return null
+            back = null // only an unchanged, noncommitted obsolete Back may retire
             val ticket = LeaveTicket(proof, answer)
             leave = ticket // reserve before invoking either current-state predicate
             try {

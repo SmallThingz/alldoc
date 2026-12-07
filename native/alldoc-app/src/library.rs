@@ -505,6 +505,8 @@ pub struct Home {
     browse_page: [Option<ResultCursor>; 3],
     show_filters: bool,
     catalog: Catalog,
+    #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+    display_names: Vec<(u64, String)>, // presentation only; never sort/search/source authority
     snapshot_generation: Option<u64>,
     refresh_serial: u64,
     pending_refresh: [Option<u64>; 4],
@@ -535,6 +537,8 @@ impl Default for Home {
             tab: Tab::Recents, library: Query::default(), folder: Query::default(),
             hidden: 0, trail: None, folder_visit: 0, page: [const { Cell::new(ResultCursor::Item(0)) }; 3], browse_page: [None; 3], show_filters: false,
             catalog: Catalog::default(), snapshot_generation: None, refresh_serial: 0, pending_refresh: [None; 4],
+            #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+            display_names: Vec::new(),
             library_load: Load::Loading, folders_load: Load::Loading,
             recents_load: Load::Loading, scoped_load: None, recents: Vec::new(), current_recent: None,
             session_recents: None, picker_available: true,
@@ -646,6 +650,13 @@ impl Home {
 
     pub fn catalog(&self) -> &Catalog { &self.catalog }
 
+    #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+    pub(crate) fn replace_labeled_catalog(&mut self, catalog: Catalog, names: Vec<(u64, String)>) -> bool {
+        if !self.replace_catalog(catalog) { return false; }
+        self.display_names = names;
+        true
+    }
+
     /// Publish a newer authoritative snapshot. Transport generation and the
     /// local row epoch differ when candidate verification happens in memory.
     pub fn replace_catalog(&mut self, mut catalog: Catalog) -> bool {
@@ -656,6 +667,8 @@ impl Home {
         catalog.generation = incoming.max(epoch);
         let had_scope = self.folder_refresh();
         self.catalog = catalog;
+        #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+        self.display_names.clear();
         self.hits.iter_mut().for_each(|hits| *hits.get_mut() = None);
         if let Some(trail) = &mut self.trail {
             if let Some(root) = self.catalog.root(&trail.root).filter(|root|
@@ -1336,7 +1349,10 @@ impl Home {
     }
 
     fn project_document(&self, scene: &mut Scene, rect: IRect, row: DocumentRow<'_>) {
-        let mut label = format!("{} · {}", row.representative.title, row.doc.category.title());
+        let title = &row.representative.title;
+        #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+        let title = self.display_names.iter().find(|(id, _)| *id == row.doc.id).map_or(title, |(_, name)| name);
+        let mut label = format!("{} · {}", title, row.doc.category.title());
         if row.source.title != row.representative.title {
             use std::fmt::Write;
             let _ = write!(label, " · Matched: {}", row.source.title);

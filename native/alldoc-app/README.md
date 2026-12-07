@@ -50,13 +50,22 @@ startup worker. The existing Home Library presents a separate session-local
 entry for each, even if titles or paths match. Use Tab and Space to open an
 entry or activate Reader controls. **Back to Home** retains each entry and its
 own Reader cursor; choosing it again does not read the file again.
+Multi-file entries have stable `Document N: filename` names in the Library,
+Reader heading and failure feedback, so equal basenames remain distinguishable
+without exposing parent paths. Numbers refer to the original input slots, not
+the current sort order; filename sorting and matching remain unchanged. Each
+Reader mount issues its own Back/paging actions; controls from another entry or
+an earlier mount cannot navigate the current one.
+Line/control characters in a multi-file display name become spaces; the original
+basename and document identity are unchanged.
 
 An initial failure aborts startup before the GUI. A later failure appears only
 when its Library entry is chosen; that failed entry is consumed and removed,
 without retry. **Back to document** restores the most recently left local Reader
 at its own cursor, or **Back to Home** returns to the Library if no Reader has
 yet been opened. Hidden rows and older failure buttons cannot dismiss a current
-error. More than four inputs are rejected before any open. Closing drops all
+error. The failure return button names the prior document. More than four inputs
+are rejected before any open. Closing drops all
 entries, errors and return tickets. No provider URI,
 persisted permission, database registration, clipboard or picker is created.
 

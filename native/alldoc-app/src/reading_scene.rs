@@ -29,6 +29,15 @@ const EMPTY: &str = "This example has no readable text.";
 const EXTERNAL_EMPTY: &str = "No readable text blocks in this preview.";
 const FAILED: &str = "Could not read this bundled example.";
 
+/// App-issued controls for one mounted local desktop Reader, not file authority.
+#[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+#[derive(Clone, Copy)]
+pub(crate) struct LocalReaderActions {
+    pub back: ActionId,
+    pub previous: ActionId,
+    pub next: ActionId,
+}
+
 #[derive(Clone, Copy)]
 enum Label {
     Paragraph(u32), Heading(u32), TableCell(u32), SheetCell { row: u32, column: u16 },
@@ -504,6 +513,35 @@ impl Reader {
         }
     }
 
+    #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+    pub(crate) fn identify_local(&mut self, name: &str) {
+        if let Some(scope) = &mut self.external_scope {
+            // Keep the existing two-line scope allocation; do not invent an
+            // extra header row or silently change the shared body geometry.
+            let mut named = String::with_capacity(name.len() + 4 + scope.len());
+            named.push_str(name); named.push_str(" · "); named.push_str(scope);
+            *scope = named;
+        }
+    }
+
+    #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+    pub(crate) fn activate_local(&mut self, action: ActionId, controls: LocalReaderActions) -> bool {
+        let action = if action == controls.previous { PREVIOUS }
+            else if action == controls.next { NEXT } else { return false; };
+        self.activate(action)
+    }
+
+    #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
+    pub(crate) fn with_local_node<R>(
+        &self, width: i32, height: i32, configuration: Option<WindowConfiguration>,
+        controls: LocalReaderActions, palette: ReaderPalette<'_>, submit: impl FnOnce(&Node<'_>) -> R,
+    ) -> R {
+        // The local prose admission cannot create a sheet/grid. Reuse the
+        // original layout, text slicing and cursor; only the caller IDs differ.
+        self.with_text_node(width, height, configuration, controls.back,
+            [controls.previous, controls.next], palette, submit)
+    }
+
     /// Keep the picker on text preview by default. Only XLSX and packaged ODS
     /// with retained source coordinates offer the alternate worksheet grid.
     pub(crate) fn from_picked(doc: Document) -> Self {
@@ -651,7 +689,7 @@ impl Reader {
     ) -> R {
         use native_ui::{IRect, dsl::Content, ui};
         let (Some(grid), Ok(preview)) = (&self.grid, &self.content) else {
-            return self.with_text_node(width_px, height_px, configuration, back, palette, submit);
+            return self.with_text_node(width_px, height_px, configuration, back, [PREVIOUS, NEXT], palette, submit);
         };
         let (w, h) = (width_px.max(0), height_px.max(0));
         let density = crate::density(configuration);
@@ -674,7 +712,7 @@ impl Reader {
         if grid.showing() {
             grid.with_node(w, h - top, density, font, preview, back, palette, present)
         } else {
-            self.with_text_node(w, h - top, configuration, back, palette, present)
+            self.with_text_node(w, h - top, configuration, back, [PREVIOUS, NEXT], palette, present)
         }
     }
 
@@ -711,7 +749,7 @@ impl Reader {
         if let PageLayout::NextStart(size) = self.cursor.layout.get() {
             self.cursor.layout.set(PageLayout::Seek(size));
         }
-        self.with_text_body(&layout, back, palette, submit)
+        self.with_text_body(&layout, back, [PREVIOUS, NEXT], palette, submit)
     }
 
     fn with_text_node<R>(
@@ -720,6 +758,7 @@ impl Reader {
         height_px: i32,
         configuration: Option<WindowConfiguration>,
         back: ActionId,
+        paging: [ActionId; 2],
         palette: ReaderPalette<'_>,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
@@ -729,13 +768,14 @@ impl Reader {
         #[cfg(all(feature = "terminal", target_os = "linux"))]
         let _ = self.cursor.terminal.borrow_mut().take();
         self.cursor.resize(PageSize::new(layout.body_size(), density, font_scale));
-        self.with_text_body(&layout, back, palette, submit)
+        self.with_text_body(&layout, back, paging, palette, submit)
     }
 
     fn with_text_body<R>(
         &self,
         layout: &ReaderSectionLayout<'_>,
         back: ActionId,
+        paging: [ActionId; 2],
         palette: ReaderPalette<'_>,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
@@ -802,8 +842,8 @@ impl Reader {
         let scope = self.external_scope.as_deref().unwrap_or(SCOPE);
 
         let paging = (has_prev || has_next).then_some(ReaderPaging {
-            previous: ReaderAction { label: "Previous text", action: PREVIOUS.0, enabled: has_prev },
-            next: ReaderAction { label: "Next text", action: NEXT.0, enabled: has_next },
+            previous: ReaderAction { label: "Previous text", action: paging[0].0, enabled: has_prev },
+            next: ReaderAction { label: "Next text", action: paging[1].0, enabled: has_next },
         });
         let text = ReaderText { scope, status, body: text };
         let actions = ReaderActions {

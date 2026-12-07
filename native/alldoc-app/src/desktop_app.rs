@@ -2,12 +2,15 @@
 //! Qt owns native controls, focus and the event loop; this is not a second UI port.
 use super::*;
 use library::{Catalog, Category, HomeAction, IndexedDocument, Location, Refresh, Tab};
+use reading_scene::LocalReaderActions;
 use std::{path::PathBuf, sync::atomic::{AtomicU32, Ordering}};
 
 // A bounded batch owns four failure actions above Home's exclusive 0x8000_0000
 // limit, also outside Reader, worksheet and terminal recovery ranges. Retiring
 // a failure never lends its Back to a later error.
 static NEXT_FAILURE: AtomicU32 = AtomicU32::new(0x8000_0000);
+// Fresh controls on every mount, including reopening the same parked Reader.
+static NEXT_READER: AtomicU32 = AtomicU32::new(0x8100_0000);
 
 enum EntryState {
     Parked(reading_scene::Reader),
@@ -17,13 +20,17 @@ enum EntryState {
 }
 struct Entry {
     title: String,
+    display_title: Option<String>,
     // Session-local catalog key, never a path, provider grant or reopen capability.
     key: String,
     state: EntryState,
 }
+impl Entry {
+    fn name(&self) -> &str { self.display_title.as_deref().unwrap_or(&self.title) }
+}
 struct Failure {
     message: String,
-    back: ActionId,
+    back: Option<ActionId>,
     previous: Option<usize>,
 }
 
@@ -31,7 +38,7 @@ struct Failure {
 pub struct DesktopApp {
     shell: Shell,
     entries: Vec<Entry>,
-    active: Option<usize>,
+    active: Option<(usize, LocalReaderActions)>,
     previous: Option<usize>,
     failure: Option<Failure>,
     next_failure: u32,
@@ -52,18 +59,31 @@ impl DesktopApp {
             return Err(document::OpenError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput, "Expected one to four local documents")));
         }
+        let multiple = paths.len() > 1;
         let titles: Vec<String> = paths.iter().map(|path| path.file_name()
             .map_or_else(|| "Local document".into(), |s| s.to_string_lossy().into_owned())).collect();
         let loaded = local_documents::load(paths)?;
         let next_failure = NEXT_FAILURE.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
             |n| n.checked_add(4).filter(|end| *end < 0x8100_0000))
             .map_err(|_| document::OpenError::Io(std::io::Error::other("local action IDs exhausted")))?;
-        let entries = titles.into_iter().zip(loaded).enumerate().map(|(index, (title, result))| Entry {
-            title, key: format!("alldoc-local:{}", index + 1),
-            state: match result {
-                Ok(doc) => EntryState::Parked(reading_scene::Reader::from_external(doc)),
+        let entries = titles.into_iter().zip(loaded).enumerate().map(|(index, (title, result))| {
+            let display_title = multiple.then(|| {
+                // A local basename may contain line/control characters. Only
+                // normalize presentation; sorting/matching retains the basename.
+                let name: String = title.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                    ' '
+                } else { c }).collect();
+                format!("Document {}: {name}", index + 1)
+            });
+            let state = match result {
+                Ok(doc) => {
+                    let mut reader = reading_scene::Reader::from_external(doc);
+                    if let Some(name) = &display_title { reader.identify_local(name); }
+                    EntryState::Parked(reader)
+                }
                 Err(error) => EntryState::Failed(error),
-            },
+            };
+            Entry { title, display_title, key: format!("alldoc-local:{}", index + 1), state }
         }).collect();
         let mut app = Self { entries, next_failure, ..Self::default() };
         app.publish_catalog();
@@ -84,17 +104,33 @@ impl DesktopApp {
                     modified_ms: 0, revision: 1, eligible: true,
                 }],
             }).collect();
-        self.shell.home.replace_catalog(Catalog {
+        let names = self.entries.iter().enumerate()
+            .filter(|(_, entry)| !matches!(entry.state, EntryState::Retired))
+            .filter_map(|(index, entry)| entry.display_title.as_ref().map(|name| (index as u64 + 1, name.clone())))
+            .collect();
+        self.shell.home.replace_labeled_catalog(Catalog {
             generation: self.shell.home.catalog().generation + 1, roots: vec![], documents,
-        });
+        }, names);
     }
 
     fn restore(&mut self, index: usize) -> bool {
         let Some(entry) = self.entries.get_mut(index) else { return false; };
         if !matches!(entry.state, EntryState::Parked(_)) { return false; }
+        let Ok(id) = NEXT_READER.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+            |n| n.checked_add(3).filter(|end| *end < 0x8200_0000)) else {
+                // Never reuse controls or promise a return we cannot install.
+                // Keep the parked Readers until ordinary window close.
+                self.failure = Some(Failure {
+                    message: "Reader navigation identifiers exhausted. Close this window and restart the application.".into(),
+                    back: None, previous: None,
+                });
+                return false;
+            };
         let EntryState::Parked(reader) = std::mem::replace(&mut entry.state, EntryState::Active) else { unreachable!() };
         self.shell.route = Route::Reader(reader);
-        self.active = Some(index);
+        self.active = Some((index, LocalReaderActions {
+            back: ActionId(id), previous: ActionId(id + 1), next: ActionId(id + 2),
+        }));
         true
     }
 
@@ -107,7 +143,7 @@ impl DesktopApp {
         }
         if let Some(failure) = &self.failure {
             return match event {
-                AppEvent::Action(action) if action == failure.back => {
+                AppEvent::Action(action) if Some(action) == failure.back => {
                     let previous = self.failure.take().unwrap().previous;
                     if !previous.is_some_and(|index| self.restore(index)) { self.shell.show_home(); }
                     AppChanges::ALL
@@ -122,13 +158,23 @@ impl DesktopApp {
                 _ => AppChanges::NONE,
             };
         }
-        if event == AppEvent::Action(BACK_TO_HOME) && let Some(index) = self.active.take() {
-            if let Route::Reader(reader) = std::mem::replace(&mut self.shell.route, Route::Unmounted) {
-                self.entries[index].state = EntryState::Parked(reader);
-                self.previous = Some(index);
+        if let Some((index, controls)) = self.active && let AppEvent::Action(action) = event {
+            if action == controls.back {
+                self.active = None;
+                if let Route::Reader(reader) = std::mem::replace(&mut self.shell.route, Route::Unmounted) {
+                    self.entries[index].state = EntryState::Parked(reader);
+                    self.previous = Some(index);
+                }
+                self.shell.show_home();
+                return AppChanges::ALL;
             }
-            self.shell.show_home();
-            return AppChanges::ALL;
+            // Never pass another Reader's controls, including the legacy fixed
+            // Back/pager IDs, to the currently mounted local Reader via Shell.
+            let changed = match &mut self.shell.route {
+                Route::Reader(reader) => reader.activate_local(action, controls),
+                _ => false,
+            };
+            return if changed { AppChanges::ALL } else { AppChanges::NONE };
         }
         let changes = self.shell.update(event);
         // A different, nonlocal Shell reader must not lend an older local
@@ -150,8 +196,8 @@ impl DesktopApp {
                     document::OpenError::Io(_) => "Unable to read this document.",
                     document::OpenError::Parse(_) => "Invalid or unsupported document.",
                 };
-                self.failure = Some(Failure { message: format!("{}: {message}", self.entries[index].title),
-                    back: ActionId(self.next_failure), previous: self.previous });
+                self.failure = Some(Failure { message: format!("{}: {message}", self.entries[index].name()),
+                    back: Some(ActionId(self.next_failure)), previous: self.previous });
                 self.next_failure += 1;
                 // Consume this failed entry once. Drop its error and remove its
                 // row, but retain every other Reader and the previous identity.
@@ -167,13 +213,22 @@ impl DesktopApp {
         if self.closed { return None; }
         if let Some(failure) = &self.failure {
             let bounds = self.shell.metrics.bounds();
+            let Some(back) = failure.back else {
+                return Some(submit(&ui!(text(bounds, None, failure.message.as_str()))));
+            };
             let split = (bounds.bottom / 2).min((80.0 * density(self.shell.configuration)) as i32);
-            let label = if failure.previous.is_some() { "Back to document" } else { "Back to Home" };
+            let label = failure.previous.map_or_else(|| "Back to Home".to_owned(),
+                |index| format!("Back to document: {}", self.entries[index].name()));
             let nodes = [
                 ui!(text(IRect::new(0, 0, bounds.right, split), None, &failure.message)),
-                ui!(button(IRect::new(0, split, bounds.right, 2 * split), None, label, failure.back, true)),
+                ui!(button(IRect::new(0, split, bounds.right, 2 * split), None, label.as_str(), back, true)),
             ];
             return Some(submit(&ui!(frame(bounds, None, &nodes))));
+        }
+        if let Some((_, controls)) = self.active && let Route::Reader(reader) = &self.shell.route {
+            let bounds = self.shell.metrics.bounds();
+            return Some(reader.with_local_node(bounds.right, bounds.bottom, self.shell.configuration,
+                controls, ReaderPalette::Inherit, submit));
         }
         self.shell.with_node(ReaderPalette::Inherit, submit)
     }

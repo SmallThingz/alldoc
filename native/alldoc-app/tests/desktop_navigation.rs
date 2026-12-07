@@ -28,6 +28,7 @@ fn local_library_reader_roundtrip_retains_cursor_at_two_widths() {
         assert!(text(&app).contains("report.docx"));
         let entry=action(&app,"report.docx"); app.update(AppEvent::Action(entry));
         assert!(text(&app).contains("Selected document (DOCX)"));
+        assert!(rows(&app).iter().any(|(s,id)| id.is_none() && s == "Selected document (DOCX)\nText preview; not original layout."));
         let next=action(&app,"Next text"); app.update(AppEvent::Action(next));
         let retained=text(&app);
         let back=action(&app,"Back to Home"); app.update(AppEvent::Action(back));
@@ -133,7 +134,7 @@ fn same_title_entries_are_not_deduplicated_or_keyed_by_the_label() {
     let mut app = DesktopApp::open_locals(paths).unwrap();
     app.update(AppEvent::Opened(WindowMetrics::new(900,700)));
     let entries = |app: &DesktopApp| rows(app).into_iter()
-        .filter_map(|(label,id)| label.starts_with("same.rtf").then_some(id).flatten()).collect::<Vec<_>>();
+        .filter_map(|(label,id)| label.contains("same.rtf").then_some(id).flatten()).collect::<Vec<_>>();
     let first = entries(&app); assert_eq!(first.len(),2); assert_ne!(first[0],first[1]);
     app.update(AppEvent::Action(first[0])); let left = text(&app);
     assert!(left.contains("Name") || left.contains("Bell")); press(&mut app,"Back to Home");
@@ -181,4 +182,114 @@ fn initial_failure_and_input_cap_refuse_before_admitting_a_batch() {
     for paths in [vec![],vec![absent;5]] {
         assert!(matches!(DesktopApp::open_locals(paths),Err(OpenError::Io(e)) if e.kind()==std::io::ErrorKind::InvalidInput));
     }
+}
+
+#[test]
+fn mounted_local_reader_rejects_other_and_previous_mount_controls() {
+    let files = LocalFiles::new();
+    let mut paths = vec![];
+    for name in ["first.docx", "second.docx"] {
+        let path = files.0.join(name);
+        std::fs::copy(fixture("report.docx"), &path).unwrap(); paths.push(path);
+    }
+    let mut app = DesktopApp::open_locals(paths).unwrap();
+    app.update(AppEvent::Opened(WindowMetrics::new(900,700)));
+    press(&mut app,"first.docx");
+    let old_next = press(&mut app,"Next text");
+    let old_previous = action(&app,"Previous text");
+    let first = text(&app);
+    let old_back = press(&mut app,"Back to Home");
+    press(&mut app,"second.docx");
+    let second = text(&app);
+    for stale in [old_next, old_previous, old_back, ActionId(0x2500), ActionId(0x2501), ActionId(0xff00_0001)] {
+        assert!(app.update(AppEvent::Action(stale)).is_empty(), "foreign Reader control was accepted");
+        assert_eq!(text(&app), second);
+    }
+    press(&mut app,"Next text"); assert_ne!(text(&app),second);
+    let second_back = press(&mut app,"Back to Home");
+    press(&mut app,"first.docx"); assert_eq!(text(&app),first);
+    for stale in [old_next, old_previous, old_back, second_back] {
+        assert!(app.update(AppEvent::Action(stale)).is_empty(), "retired mount control was accepted");
+        assert_eq!(text(&app),first);
+    }
+    // Resize is the same mount, not a source of fresh authority.
+    let current = action(&app,"Next text");
+    app.update(AppEvent::Resized(WindowMetrics::new(520,700)));
+    assert_eq!(action(&app,"Next text"),current);
+    assert!(!app.update(AppEvent::Action(current)).is_empty());
+    app.update(AppEvent::Closed);
+    assert!(app.update(AppEvent::Action(current)).is_empty());
+    assert!(app.with_node(|_|()).is_none());
+}
+
+#[test]
+fn multi_document_names_and_error_return_keep_the_original_slot_identity() {
+    let files = LocalFiles::new();
+    let mut same = vec![];
+    for (dir, source) in [("left","table.rtf"),("right","codepage.rtf")] {
+        let dir = files.0.join(dir); std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("same.rtf"); std::fs::copy(fixture(source),&path).unwrap(); same.push(path);
+    }
+    let mut app = DesktopApp::open_locals(vec![same.remove(0),files.malformed(),same.remove(0)]).unwrap();
+    app.update(AppEvent::Opened(WindowMetrics::new(900,700)));
+    let names: Vec<_> = rows(&app).into_iter().filter(|(s,id)| id.is_some() && s.contains("same.rtf")).collect();
+    assert_eq!(names.len(),2);
+    assert_ne!(names[0].0,names[1].0,"distinct documents have identical declared accessible names");
+    press(&mut app,"Document 3: same.rtf");
+    let third = text(&app);
+    assert!(third.contains("Document 3: same.rtf · Selected document (RTF)"));
+    let scope = rows(&app).into_iter().find(|(s,id)| id.is_none() && s.starts_with("Document 3: same.rtf")).unwrap().0;
+    assert_eq!(scope.lines().count(),2); // unchanged shared heading/body geometry
+    assert!(third.contains("Bell"));
+    let before_failure_back = press(&mut app,"Back to Home");
+    press(&mut app,"Document 2: malformed.docx");
+    assert!(text(&app).contains("Document 2: malformed.docx: Invalid or unsupported document."));
+    let destination = action(&app,"Back to document: Document 3: same.rtf");
+    app.update(AppEvent::Action(destination)); assert_eq!(text(&app),third);
+    assert!(app.update(AppEvent::Action(before_failure_back)).is_empty());
+    assert_eq!(text(&app),third);
+    press(&mut app,"Back to Home");
+    assert!(!text(&app).contains("Document 2:"));
+    assert!(text(&app).contains("Document 3: same.rtf")); // never renumber after failure
+    press(&mut app,"Document 1: same.rtf");
+    let first = text(&app);
+    assert!(first.contains("Document 1: same.rtf · Selected document (RTF)"));
+    assert!(first.contains("Name") && first.contains("Value"));
+    assert!(!first.contains(files.0.to_str().unwrap())); // no parent path disclosure
+}
+
+#[test]
+fn display_identity_does_not_replace_filename_sorting() {
+    let files = LocalFiles::new();
+    let mut paths = vec![];
+    for (name, source) in [("z.rtf","table.rtf"),("a.rtf","codepage.rtf")] {
+        let path = files.0.join(name); std::fs::copy(fixture(source),&path).unwrap(); paths.push(path);
+    }
+    let mut app = DesktopApp::open_locals(paths).unwrap();
+    app.update(AppEvent::Opened(WindowMetrics::new(900,900)));
+    let names = |app: &DesktopApp| rows(app).into_iter()
+        .filter_map(|(label,id)| (id.is_some() && label.starts_with("Document ")).then_some(label)).collect::<Vec<_>>();
+    press(&mut app,"Sort and filter"); press(&mut app,"Name A–Z");
+    assert_eq!(names(&app),["Document 2: a.rtf · Documents", "Document 1: z.rtf · Documents"]);
+    press(&mut app,"Document 2: a.rtf"); assert!(text(&app).contains("Bell")); press(&mut app,"Back to Home");
+    press(&mut app,"Sort and filter"); press(&mut app,"Name Z–A");
+    assert_eq!(names(&app),["Document 1: z.rtf · Documents", "Document 2: a.rtf · Documents"]);
+    press(&mut app,"Document 1: z.rtf"); assert!(text(&app).contains("Name"));
+}
+
+#[test]
+fn local_display_identity_cannot_add_scope_lines_from_a_filename() {
+    let files = LocalFiles::new();
+    let path = files.0.join("split\n\r\t\u{2028}\u{2029}name.rtf");
+    std::fs::copy(fixture("table.rtf"),&path).unwrap();
+    let mut app = DesktopApp::open_locals(vec![fixture("report.docx"),path]).unwrap();
+    app.update(AppEvent::Opened(WindowMetrics::new(900,700)));
+    press(&mut app,"Document 2: split     name.rtf");
+    let scope = rows(&app).into_iter().find(|(s,id)| id.is_none() && s.starts_with("Document 2:")).unwrap().0;
+    assert_eq!(scope,"Document 2: split     name.rtf · Selected document (RTF)\nText preview; not original layout.");
+    assert_eq!(scope.lines().count(),2);
+    assert!(text(&app).contains("Name") && text(&app).contains("Value"));
+    press(&mut app,"Back to Home");
+    press(&mut app,"Document 2: split     name.rtf");
+    assert!(text(&app).contains(&scope));
 }

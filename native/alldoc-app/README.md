@@ -228,3 +228,27 @@ This is not a per-document database restore, a settings UI, or access to the
 stock application's separate sandbox. Changes to global defaults affect a new
 open, not an already accepted document. The migration package remains gated on
 its complete matched managed/native inputs and Android qualification.
+
+### Managed editor owner (integration in progress)
+
+`managed-document-editor` composes the existing reader/picker service binder with
+one app `DocumentEditWindow`, bound during the receiving `DocumentActivity`'s
+creation. Its non-UI platform fragment retains the original `MarkdownEditModel`
+through configuration changes using the existing AndroidX ViewModel factory.
+The model is lazy; binding does not mount an editor, read a provider or launch a
+worker/picker. A final owner destruction clears the model only after retiring its
+physical mount; accepted checkpoint writes retain their existing independent owner.
+
+Use `DocumentEditWindow.retainedEditor()` for that window's actual model. Mounting
+an unrelated model, an external-result session or another Activity is rejected.
+A process-restored draft ID goes through the original private draft hydration path,
+not through its source URI or an incoming Intent. No leave approval is restored.
+The normal ComponentActivity reader/result routes remain unchanged.
+
+This is an owner/binder source stage, **not** an enabled editor route. Rust Shell
+mounting, callbacks, save-copy integration, retained incoming attempts and current
+result publication still need integration. The existing packaging gate refuses the
+resumed-Activity marker; it must not be removed until matching Java/Kotlin classes,
+managed keep rules, launcher policy and real linked inputs are qualified. The
+`android/managed-editor-consumer-rules.pro` file protects the JNI and framework
+restoration names; it is not APK or R8 acceptance.

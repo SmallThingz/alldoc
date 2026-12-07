@@ -10,6 +10,8 @@ pub mod desktop_app;
 mod qt_runtime;
 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
 mod external_picker;
+#[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+mod managed_editor;
 pub mod formats;
 pub mod interop;
 pub mod library;
@@ -411,15 +413,25 @@ pub static ALLDOC_PDF_READER_CAPABILITY: [u8; b"\0alldoc.capability.pdf-reader.v
 pub static ALLDOC_OWNED_PDF_INPUT: [u8; b"\0alldoc.require.owned-pdf-input.v1\0".len()] =
     *b"\0alldoc.require.owned-pdf-input.v1\0";
 
+// Even the owner-only stage needs the exact final Activity and managed inputs.
+// Existing stock packaging rejects this marker; it is not a production feature cutover.
+#[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+#[used]
+#[unsafe(no_mangle)]
+pub static ALLDOC_MANAGED_EDITOR_ACTIVITY: [u8; b"\0alldoc.require.document-activity.resumed.v1\0".len()] =
+    *b"\0alldoc.require.document-activity.resumed.v1\0";
+
 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
 fn start() -> Result<(), native_ui::android::LaunchError> {
     use native_ui::android::ActivityActivation;
-    #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-owned-input")))]
+    #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-owned-input"), not(feature = "managed-document-editor")))]
     let bind = smallthingz_native_ui::alldoc::AndroidReaderServices::bind;
-    #[cfg(not(feature = "external-pdf-reader"))]
+    #[cfg(all(not(feature = "external-pdf-reader"), not(feature = "managed-document-editor")))]
     let bind = smallthingz_native_ui::saf::DocumentPicker::bind;
-    #[cfg(feature = "external-pdf-owned-input")]
+    #[cfg(all(feature = "external-pdf-owned-input", not(feature = "managed-document-editor")))]
     let bind = external_picker::pdf_owned_input::Services::bind;
+    #[cfg(feature = "managed-document-editor")]
+    let bind = managed_editor::Services::bind;
     native_ui::android::run_with_service(
         Shell::default(),
         None,
@@ -429,6 +441,10 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
             let gate = std::rc::Rc::clone(&shell.zoom_gate);
             shell.reduce(event, |expected| match activation {
                 Some(ActivityActivation::Service(Ok((service, wake)))) => {
+                    // The wrapper owns only this registration's main-thread window.
+                    // Picker/PDF still receive the original dependency and genuine activation.
+                    #[cfg(feature = "managed-document-editor")]
+                    let service = &service.stock;
                     #[cfg(feature = "external-pdf-owned-input")]
                     let producer = service.producer.clone();
                     #[cfg(feature = "external-pdf-owned-input")]

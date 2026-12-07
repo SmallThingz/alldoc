@@ -1,0 +1,9 @@
+# JNI entry and framework-restored, non-UI state owner. Pair with the same source revision.
+-keep class app.smallthingz.alldoc.ui.DocumentEditWindow { *; }
+-keep class app.smallthingz.alldoc.ui.DocumentEditWindow$Companion { *; }
+-keep class app.smallthingz.alldoc.ui.DocumentEditWindow$Mount { *; }
+-keep class app.smallthingz.alldoc.ui.DocumentEditWindow$Mount$LeaveTicket { *; }
+-keep class app.smallthingz.alldoc.ui.DocumentEditorStore { public <init>(); *; }
+# The JNI accessor names this return type; AndroidViewModelFactory reflects its Application constructor.
+-keepnames class app.smallthingz.alldoc.ui.MarkdownEditModel
+-keepclassmembers class app.smallthingz.alldoc.ui.MarkdownEditModel { public <init>(android.app.Application); }

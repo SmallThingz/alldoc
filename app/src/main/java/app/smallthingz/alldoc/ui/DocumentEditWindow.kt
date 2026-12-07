@@ -20,7 +20,8 @@ import java.io.Closeable
  * This owner drives presentation only. Foreground document authority is the native attempt,
  * not this lifecycle, focus, a window token or the presence of a mounted field.
  */
-internal class DocumentEditWindow private constructor(private val activity: NativeActivity) :
+internal class DocumentEditWindow private constructor(private val activity: NativeActivity,
+    private val modelOwner: DocumentEditorStore) :
     LifecycleOwner, Application.ActivityLifecycleCallbacks, Closeable {
     private val events = LifecycleRegistry(this)
     override val lifecycle: Lifecycle get() = events
@@ -30,15 +31,30 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
 
     companion object {
         private fun main() = check(Looper.myLooper() === Looper.getMainLooper())
-        fun bindInCreate(receiver: NativeActivity): DocumentEditWindow {
+        @JvmStatic fun bindInCreate(receiver: NativeActivity): DocumentEditWindow {
             main()
             require(receiver.javaClass.name == "io.smallthingz.nativeui.DocumentActivity")
             check(!receiver.isFinishing && !receiver.isDestroyed)
-            return DocumentEditWindow(receiver).also {
-                it.events.currentState = Lifecycle.State.CREATED
-                receiver.application.registerActivityLifecycleCallbacks(it)
+            val owner = DocumentEditorStore.bind(receiver)
+            val window = DocumentEditWindow(receiver, owner)
+            try {
+                window.events.currentState = Lifecycle.State.CREATED
+                owner.attach(receiver, window)
+                receiver.application.registerActivityLifecycleCallbacks(window)
+                return window
+            } catch (failure: Throwable) {
+                try { window.close() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+                throw failure
             }
         }
+    }
+
+    /** Original app model retained by this Activity's state owner, never by a native worker.
+     * Calling this creates the model's real hydration task, not an editor or an admission.
+     */
+    fun retainedEditor(): MarkdownEditModel {
+        main(); check(!dead)
+        return modelOwner.editor(activity, this)
     }
 
     fun lifecycleFor(receiver: Activity): LifecycleOwner {
@@ -74,7 +90,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         main()
         check(!mounting && current == null && events.currentState.isAtLeast(Lifecycle.State.STARTED))
         check(owns(slot) && slot.childCount == 0 && !model.externalResultOnly &&
-            model.getApplication<Application>() === activity.application)
+            model.getApplication<Application>() === activity.application && modelOwner.owns(activity, this, model))
         mounting = true
         try {
             val route = NativeReaderEditRoute(activity, model, onBack, onSaveCopy, { appearance().theme },
@@ -212,6 +228,9 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         if (dead) return
         dead = true
         activity.application.unregisterActivityLifecycleCallbacks(this)
-        try { current?.close() } finally { events.currentState = Lifecycle.State.DESTROYED }
+        try { current?.close() } finally {
+            modelOwner.detach(this)
+            events.currentState = Lifecycle.State.DESTROYED
+        }
     }
 }

@@ -1,0 +1,25 @@
+//! Receiving-Activity editor owner, composed with the original service registration.
+//! No model, Activity or window is projected to the per-flow document worker.
+use jni::{Env, objects::JObject};
+mod window;
+use window::Window;
+
+#[cfg(feature = "external-pdf-owned-input")]
+type Stock = crate::external_picker::pdf_owned_input::Services;
+#[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-owned-input")))]
+type Stock = smallthingz_native_ui::alldoc::AndroidReaderServices;
+#[cfg(not(feature = "external-pdf-reader"))]
+type Stock = smallthingz_native_ui::saf::DocumentPicker;
+
+pub(crate) struct Services {
+    pub(crate) stock: Stock,
+    // Registration lifetime, not a process cache. Holding this does not issue a leave proof.
+    _editor: Window,
+}
+impl Services {
+    pub(crate) fn bind(env: &mut Env<'_>, activity: &JObject<'_>) -> Result<Self, String> {
+        let stock = Stock::bind(env, activity).map_err(|e| format!("reader service: {e:?}"))?;
+        let editor = Window::bind(env, activity).map_err(|e| format!("editor owner: {e:?}"))?;
+        Ok(Self { stock, _editor: editor })
+    }
+}

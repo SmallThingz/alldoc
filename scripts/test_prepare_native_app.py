@@ -116,8 +116,9 @@ class PreparationTests(unittest.TestCase):
             file = self.repo/name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("tracked " + str(name) + "\n")
-        unrelated = self.repo/"app/src/main/java/app/smallthingz/alldoc/ui/OtherActivity.kt"
-        unrelated.write_text("not this receiving editor\n")
+        for name in ("OtherActivity.kt", "NativeMarkdownEditResultHost.kt", "NativeReaderHost.kt"):
+            unrelated = self.repo/"app/src/main/java/app/smallthingz/alldoc/ui"/name
+            unrelated.write_text("not this receiving editor\n")
         return commit(self.repo)
 
     def test_managed_editor_projection_is_explicit_and_excludes_other_activities(self):
@@ -125,6 +126,9 @@ class PreparationTests(unittest.TestCase):
         ordinary = p.app_inputs(self.repo, rev)
         managed = p.app_inputs(self.repo, rev, managed_editor=True)
         self.assertTrue(set(p.MANAGED_EDITOR_FILES) <= managed.keys())
+        # The real managed route implements this shared contract, not the stock host.
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderRoute.kt"), managed)
+        self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeReaderHost.kt"), managed)
         self.assertFalse(set(p.MANAGED_EDITOR_SOURCES) & ordinary.keys())
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/OtherActivity.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeMarkdownEditResultHost.kt"), managed)

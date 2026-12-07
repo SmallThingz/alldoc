@@ -125,10 +125,9 @@ fn pdf_system_dark(config: Option<WindowConfiguration>) -> Option<bool> {
 
 impl Shell {
     /// Call only from the original active-registration initializer before Opened.
-    /// The returned service-init contract supplies the UI-local &Services lend.
-    /// Pair its exact shared patch bytes before connecting this callsite; the
-    /// currently selected source still has the older wake-only initializer.
-    /// A genuine action, Send projection or process-global lookup is not a substitute.
+    /// Capture this Activity's already-bound editor owner and original result wake
+    /// from the guarded UI-local initializer. A genuine action, worker projection
+    /// or process-global lookup is not a substitute for this registration.
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     fn install_managed_editor(&mut self, service: &managed_editor::Services,
         wake: &native_ui::android::ServiceWake) -> bool {
@@ -590,18 +589,15 @@ pub static ALLDOC_MANAGED_EDITOR_ACTIVITY: [u8; b"\0alldoc.require.document-acti
 fn start() -> Result<(), native_ui::android::LaunchError> {
     use native_ui::android::ActivityActivation;
     #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-owned-input"), not(feature = "managed-document-editor")))]
-    let bind = smallthingz_native_ui::alldoc::AndroidReaderServices::bind;
+    type Services = smallthingz_native_ui::alldoc::AndroidReaderServices;
     #[cfg(all(not(feature = "external-pdf-reader"), not(feature = "managed-document-editor")))]
-    let bind = smallthingz_native_ui::saf::DocumentPicker::bind;
+    type Services = smallthingz_native_ui::saf::DocumentPicker;
     #[cfg(all(feature = "external-pdf-owned-input", not(feature = "managed-document-editor")))]
-    let bind = external_picker::pdf_owned_input::Services::bind;
+    type Services = external_picker::pdf_owned_input::Services;
     #[cfg(feature = "managed-document-editor")]
-    let bind = managed_editor::Services::bind;
-    native_ui::android::run_with_service(
-        Shell::default(),
-        None,
-        bind,
-        |shell, event, activation| {
+    type Services = managed_editor::Services;
+    let bind = Services::bind;
+    let update = |shell: &mut Shell, event, activation: Option<ActivityActivation<'_, Services, _>>| {
             #[cfg(feature = "external-pdf-zoom")]
             let gate = std::rc::Rc::clone(&shell.zoom_gate);
             shell.reduce(event, |expected| match activation {
@@ -629,15 +625,22 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
                 }
                 _ => None,
             })
-        },
-        Shell::ready,
-        |shell, frame| {
-            #[cfg(feature = "managed-document-editor")]
-            { shell.view_android(frame) }
-            #[cfg(not(feature = "managed-document-editor"))]
-            { shell.view(frame) }
-        },
-    )
+        };
+    #[cfg(feature = "managed-document-editor")]
+    {
+        native_ui::android::run_with_resumed_document_flows_and_service_init(
+            Shell::default(), None, bind, Services::document_resources, false,
+            |shell, service, wake| { shell.install_managed_editor(service, wake); },
+            Shell::document_visit, Shell::receive_document, update, Shell::ready,
+            Shell::view_android,
+        )
+    }
+    #[cfg(not(feature = "managed-document-editor"))]
+    {
+        native_ui::android::run_with_service(
+            Shell::default(), None, bind, update, Shell::ready, Shell::view,
+        )
+    }
 }
 
 #[cfg(all(target_os = "android", not(feature = "external-document-picker")))]

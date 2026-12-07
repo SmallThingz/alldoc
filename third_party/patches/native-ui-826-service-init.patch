@@ -1,0 +1,83 @@
+diff --git a/crates/native-ui/src/android/launch/documents.rs b/crates/native-ui/src/android/launch/documents.rs
+--- a/crates/native-ui/src/android/launch/documents.rs
++++ b/crates/native-ui/src/android/launch/documents.rs
+@@ -60,7 +60,7 @@
+ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+ type Payload = (DocumentAction, DocumentOrigin, Source);
+ pub(super) type Select<S> = Rc<dyn Fn(&S) -> Option<&DocumentVisit>>;
+-pub(super) type InstallWake<S> = Box<dyn FnOnce(&mut S, &ServiceWake)>;
++pub(super) type InstallService<S, B> = Box<dyn FnOnce(&mut S, &B, &ServiceWake)>;
+ pub(super) type Receive<S> = Box<dyn FnMut(&mut S, ResumeNotice) -> AppChanges>;
+ 
+ type DocumentApp<S, U, V> = App<(S, Cell<Option<LaunchError>>), U, V>;
+diff --git a/crates/native-ui/src/android/launch.rs b/crates/native-ui/src/android/launch.rs
+--- a/crates/native-ui/src/android/launch.rs
++++ b/crates/native-ui/src/android/launch.rs
+@@ -307,6 +307,37 @@
+     V: FnMut(&S, Frame<'_, ActivityHost>) -> Result<(), MountError> + 'static,
+     R: Into<AppChanges>,
+ {
++    run_with_resumed_document_flows_and_service_init(state, copy, bind, project, observe_direction,
++        move |state, _, wake| install(state, wake), select, receive, update, ready, view)
++}
++
++/// Like [`run_with_resumed_document_flows`], lending the bound UI-local service
++/// and its original result wake once before Opened. The backend need not be
++/// Send and this borrow cannot escape. Only `project` supplies worker resources.
++/// Binding, projection, registration and Activity checks precede the initializer;
++/// an initializer exception or reentrant close prevents launch. The initializer
++/// must not issue commands or start work. Retain only this registration's handles;
++/// never reuse them across Activity recreation. Publish a current ticketed result
++/// before waking; the wake grants no action authority or pre-Opened replay.
++///
++/// # Errors
++/// The same launch errors as [`run_with_resumed_document_flows`].
++#[cfg(feature = "android-document-ingress")]
++pub fn run_with_resumed_document_flows_and_service_init<S, B, E, P, U, W, V, R>(
++    state: S, copy: Option<ActionId>, bind: fn(&mut Env<'_>, &JObject<'_>) -> Result<B, E>,
++    project: fn(&B) -> P, observe_direction: bool,
++    install: impl FnOnce(&mut S, &B, &ServiceWake) + 'static,
++    select: impl Fn(&S) -> Option<&DocumentVisit> + 'static,
++    receive: impl FnMut(&mut S, ResumedDocumentEvent<P>) -> AppChanges + 'static,
++    update: U, ready: W, view: V,
++) -> Result<(), LaunchError>
++where
++    S: 'static, B: 'static, E: 'static, P: Clone + Send + 'static,
++    U: FnMut(&mut S, AppEvent, Option<ActivityActivation<'_, B, E>>) -> R + 'static,
++    W: FnMut(&mut S) -> AppChanges + 'static,
++    V: FnMut(&S, Frame<'_, ActivityHost>) -> Result<(), MountError> + 'static,
++    R: Into<AppChanges>,
++{
+     run_resumed(state, copy, bind, project, observe_direction, Some(Box::new(install)),
+         select, receive, update, ready, view)
+ }
+@@ -314,7 +345,7 @@
+ #[cfg(feature = "android-document-ingress")]
+ fn run_resumed<S, B, E, P, U, W, V, R>(
+     state: S, copy_action: Option<ActionId>, bind: fn(&mut Env<'_>, &JObject<'_>) -> Result<B, E>,
+-    project: fn(&B) -> P, observe_direction: bool, mut install: Option<documents::InstallWake<S>>,
++    project: fn(&B) -> P, observe_direction: bool, mut install: Option<documents::InstallService<S, B>>,
+     select: impl Fn(&S) -> Option<&DocumentVisit> + 'static,
+     mut receive: impl FnMut(&mut S, ResumedDocumentEvent<P>) -> AppChanges + 'static,
+     mut update: U, mut ready: W, mut view: V,
+@@ -347,7 +378,7 @@
+                 check(env)?;
+                 if registration.active() {
+                     resources = Some(Rc::new((projected, wake.clone(), checkpoint)));
+-                    if let Some(install) = install.take() { install(&mut state.0, wake); }
++                    if let Some(install) = install.take() { install(&mut state.0, backend, wake); }
+                 }
+             }
+         }
+diff --git a/crates/native-ui/src/android.rs b/crates/native-ui/src/android.rs
+--- a/crates/native-ui/src/android.rs
++++ b/crates/native-ui/src/android.rs
+@@ -67,7 +67,7 @@
+ pub use launch::{
+     DocumentOrigin, FlowAdmissionError, ResumedDocumentAttempt, ResumedDocumentEvent,
+     ResumedDocumentFlowJob, ResumedDocumentWork, run_with_resumed_document_flows,
+-    run_with_resumed_document_flows_and_result_wake,
++    run_with_resumed_document_flows_and_result_wake, run_with_resumed_document_flows_and_service_init,
+ };
+ #[doc(hidden)]
+ pub use native_activity::{NativeActivity, native_activity_create, native_activity_create_with_payload, native_activity_create_with_routes};

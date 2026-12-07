@@ -148,6 +148,7 @@ internal class NativeReaderEditRoute(private val activity: Activity,
     private var syncing = false
     private var leaving = false
     private var allowPop = false
+    private var mountedPresentation: Bundle? = null
     private var detailsVisible = false
     private var reloadDialog: NativeFloatingDialog? = null
     private var updateReloadPalette: (() -> Unit)? = null
@@ -475,6 +476,7 @@ internal class NativeReaderEditRoute(private val activity: Activity,
     }
     private fun render(state: MarkdownEditState) {
         if (disposed) return
+        restoreMountedPresentation()
         if (fontInteractionBound) model.bindDocumentFontInteraction(retainedInStack, active,
             fontDocumentIdentity(), onFontInteraction)
         val next = NativeReaderTheme.palette(activity, appAppearance())
@@ -1022,6 +1024,13 @@ internal class NativeReaderEditRoute(private val activity: Activity,
     }
 
     override fun saveState(out: Bundle) {
+        val pending = mountedPresentation
+        val loading = model.state.value
+        if (pending != null && (!loading.hydrated || loading.loading || loading.recoveryChecking)) {
+            out.putAll(pending) // original presentation-only bundle, no attempt/URI/approval
+            model.requestCheckpoint()
+            return
+        }
         rememberViewport()
         out.remove("markdownDraft"); out.remove("markdownSelectionStart"); out.remove("markdownSelectionEnd")
         out.remove("markdownSourceFocusAdmission")
@@ -1042,7 +1051,30 @@ internal class NativeReaderEditRoute(private val activity: Activity,
         }
         model.requestCheckpoint()
     }
-    override fun restoreState(saved: Bundle) {
+    /** Recreated receiving-Activity presentation, never a navigation instruction.
+     * Hydration uses the existing model path. A replaced draft consumes this snapshot without
+     * reopening it; only the currently admitted draft may receive its selection/focus metadata.
+     */
+    internal fun restoreMountedState(saved: Bundle) {
+        if (disposed) return
+        mountedPresentation = Bundle(saved)
+        restoreMountedPresentation()
+    }
+
+    private fun restoreMountedPresentation() {
+        val saved = mountedPresentation ?: return
+        val state = model.state.value
+        if (!state.hydrated || state.loading || state.recoveryChecking) return
+        mountedPresentation = null // consume before selection/focus callbacks can reenter
+        val id = saved.getString("markdownDraft") ?: return
+        if (state.draft?.id != id || state.recoveryListing || state.recoveryDraft != null) return
+        restoreState(saved, navigate = false)
+    }
+
+    override fun restoreState(saved: Bundle) = restoreState(saved, navigate = true)
+
+    private fun restoreState(saved: Bundle, navigate: Boolean) {
+        if (!navigate && model.state.value.draft?.id != saved.getString("markdownDraft")) return
         pendingSourceFocus = saved.getString("markdownDraft")?.takeIf {
             saved.containsKey("markdownSourceFocusAdmission")
         }?.let { SourceFocus(it, saved.getLong("markdownSourceFocusAdmission")) }
@@ -1051,7 +1083,7 @@ internal class NativeReaderEditRoute(private val activity: Activity,
             savedSelection = if (saved.containsKey("markdownSelectionStart") && saved.containsKey("markdownSelectionEnd"))
                 saved.getInt("markdownSelectionStart") to saved.getInt("markdownSelectionEnd") else null
             val current = model.state.value
-            if (current.draft?.id != it) model.openDraft(it)
+            if (current.draft?.id != it) { if (navigate) model.openDraft(it) }
             else if (editor.inputBindingAvailable && boundDraft == it && boundAdmission == current.editorAdmission && savedSelection != null) {
                 val selection = requireNotNull(savedSelection)
                 editor.setSelection(selection.first.coerceIn(0, editor.length()), selection.second.coerceIn(0, editor.length()))
@@ -1061,6 +1093,7 @@ internal class NativeReaderEditRoute(private val activity: Activity,
         restoreSourceFocus(model.state.value)
     }
     override fun dispose() {
+        mountedPresentation = null
         pendingSourceFocus = null; stoppedSourceFocus = null
         editor.removeOnAttachStateChangeListener(sourceFocusAttachment)
         rememberViewport(); releaseViewport()

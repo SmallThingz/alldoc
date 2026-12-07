@@ -165,6 +165,14 @@ internal class MarkdownEditModel private constructor(application: Application,
     }
     private var navigation = 0L
     private var navigationWork: Job? = null
+    private class PendingDraft(val request: Long, val id: String)
+    private var pendingDraft: PendingDraft? = null
+
+    /** Only the current app-private draft navigation may survive another save while loading.
+     * This is restoration metadata, never an input capability or leave/admission proof.
+     */
+    internal fun restorableDraftId(): String? = mutable.value.draft?.id ?:
+        pendingDraft?.takeIf { it.request == navigation && navigationWork?.isActive == true }?.id
     @Volatile private var authorityEpoch = 0L
     private var recoveryEpoch = 0L
     private class RecoveryRequired : IOException("Draft recovery must finish before editing or saving a copy.")
@@ -495,9 +503,13 @@ internal class MarkdownEditModel private constructor(application: Application,
     fun openDraft(id: String) {
         if (!mutable.value.hydrated) {
             val waiting = ++navigation
+            val pending = PendingDraft(waiting, id)
+            pendingDraft = pending
             launchNavigation {
-                state.first { it.hydrated && !it.recoveryChecking }
-                if (waiting == navigation) openDraft(id)
+                try {
+                    state.first { it.hydrated && !it.recoveryChecking }
+                    if (waiting == navigation) openDraft(id)
+                } finally { if (pendingDraft === pending) pendingDraft = null }
             }
             return
         }
@@ -507,23 +519,35 @@ internal class MarkdownEditModel private constructor(application: Application,
         }
         val epoch = authorityEpoch
         val request = ++navigation
+        val pending = PendingDraft(request, id)
+        pendingDraft = pending
         retireInspectedDraftRead()
         launchNavigation {
-            if (!flushForLeave() || request != navigation) return@launchNavigation
-            previewWork?.cancel()
-            val continuation = prepareEditorHistoryReadmission()
-            mutable.value = mutable.value.copy(draft = null, text = "", previewVisible = false,
-                preview = null, previewLoading = false, loading = true, error = null, notice = null,
-                draftChoiceRequired = false, draftChoices = emptyList())
             try {
-                val draft = writableStored(epoch) { store.load(id) }
-                if (request == navigation && epoch == authorityEpoch && mutable.value.writesReady) adopt(draft, continuation)
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { if (request == navigation) fail("Couldn’t open this draft", failure) }
-            finally { if (request == navigation) {
-                if (mutable.value.draft == null) resetEditorHistory(null, 0)
-                mutable.value = mutable.value.copy(loading = false)
-            } }
+                if (!flushForLeave() || request != navigation) return@launchNavigation
+                previewWork?.cancel()
+                val continuation = prepareEditorHistoryReadmission()
+                mutable.value = mutable.value.copy(draft = null, text = "", previewVisible = false,
+                    preview = null, previewLoading = false, loading = true, error = null, notice = null,
+                    draftChoiceRequired = false, draftChoices = emptyList())
+                try {
+                    val draft = writableStored(epoch) { store.load(id) }
+                    if (request == navigation && epoch == authorityEpoch && mutable.value.writesReady) adopt(draft, continuation)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) {
+                    // A failure observer may synchronously save Activity state. Retire this
+                    // target before reporting it, without clearing a reentrant replacement.
+                    if (pendingDraft === pending) pendingDraft = null
+                    if (request == navigation) fail("Couldn’t open this draft", failure)
+                }
+                finally {
+                    if (pendingDraft === pending) pendingDraft = null
+                    if (request == navigation) {
+                        if (mutable.value.draft == null) resetEditorHistory(null, 0)
+                        mutable.value = mutable.value.copy(loading = false)
+                    }
+                }
+            } finally { if (pendingDraft === pending) pendingDraft = null }
         }
     }
 
@@ -536,7 +560,7 @@ internal class MarkdownEditModel private constructor(application: Application,
             previewWork?.cancel()
             resetEditorHistory(null, 0)
             mutable.value = mutable.value.copy(draft = null, text = "", previewVisible = false,
-                preview = null, previewLoading = false, error = null, notice = null, draftChoiceRequired = false, draftChoices = emptyList())
+                preview = null, previewLoading = false, loading = false, error = null, notice = null, draftChoiceRequired = false, draftChoices = emptyList())
             refreshDrafts()
         }
     }

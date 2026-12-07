@@ -35,6 +35,9 @@ class DocumentEditorStore : Fragment(), ViewModelStoreOwner {
     private var started = false
     private var editor: MarkdownEditModel? = null
     private var restoreDraft: String? = null
+    // Presentation only. Never retain a Mount, leave ticket, native attempt or approval.
+    internal class Presentation internal constructor(val state: Bundle)
+    private var presentation: Presentation? = null
     private var window: WeakReference<DocumentEditWindow>? = null
     private val observation = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var copies: MarkdownCopyPicker? = null
@@ -60,6 +63,7 @@ class DocumentEditorStore : Fragment(), ViewModelStoreOwner {
         private const val TAG = "app.smallthingz.alldoc.document-editor-store"
         private const val DRAFT = "draft"
         private const val RESULTS = "copy-results"
+        private const val PRESENTATION = "editor-presentation"
         private fun main() = check(Looper.myLooper() === Looper.getMainLooper())
 
         internal fun bind(receiver: NativeActivity): DocumentEditorStore {
@@ -92,6 +96,7 @@ class DocumentEditorStore : Fragment(), ViewModelStoreOwner {
         super.onCreate(state)
         retainInstance = true
         restoreDraft = state?.getString(DRAFT)
+        presentation = state?.getBundle(PRESENTATION)?.let { Presentation(Bundle(it)) }
         results.onRestoreInstanceState(state?.getBundle(RESULTS))
     }
 
@@ -131,6 +136,24 @@ class DocumentEditorStore : Fragment(), ViewModelStoreOwner {
         return !retired && activity === receiver && window?.get() === caller && editor === model
     }
 
+    internal fun presentation(receiver: NativeActivity, caller: DocumentEditWindow,
+        model: MarkdownEditModel): Presentation? = if (owns(receiver, caller, model)) presentation else null
+
+    internal fun rememberPresentation(receiver: NativeActivity, caller: DocumentEditWindow,
+        model: MarkdownEditModel, state: Bundle) {
+        if (owns(receiver, caller, model)) presentation = Presentation(Bundle(state))
+    }
+
+    internal fun consumePresentation(receiver: NativeActivity, caller: DocumentEditWindow,
+        model: MarkdownEditModel, expected: Presentation) {
+        if (owns(receiver, caller, model) && presentation === expected) presentation = null
+    }
+
+    internal fun clearPresentation(receiver: NativeActivity, caller: DocumentEditWindow) {
+        main()
+        if (activity === receiver && window?.get() === caller) presentation = null
+    }
+
     internal suspend fun saveCopy(receiver: NativeActivity, caller: DocumentEditWindow,
         model: MarkdownEditModel, draftId: String, current: () -> Boolean) {
         main()
@@ -148,10 +171,12 @@ class DocumentEditorStore : Fragment(), ViewModelStoreOwner {
     }
 
     override fun onSaveInstanceState(out: Bundle) {
+        window?.get()?.rememberPresentation()
+        presentation?.let { out.putBundle(PRESENTATION, Bundle(it.state)) }
         out.putBundle(RESULTS, Bundle().also(results::onSaveInstanceState))
         editor?.let { model ->
             model.requestCheckpoint()
-            model.state.value.draft?.id?.let { out.putString(DRAFT, it) }
+            model.restorableDraftId()?.let { out.putString(DRAFT, it) }
         } ?: restoreDraft?.let { out.putString(DRAFT, it) }
         super.onSaveInstanceState(out)
     }
@@ -167,8 +192,13 @@ class DocumentEditorStore : Fragment(), ViewModelStoreOwner {
     }
 
     private fun retireWindow() {
-        val old = window?.get(); window = null
-        old?.close() // retires the exact mount/leave waiter, not its accepted model writer
+        val old = window?.get()
+        try {
+            if (activity?.isChangingConfigurations == true) old?.rememberPresentation()
+        } finally {
+            if (window?.get() === old) window = null
+            old?.close() // retires the exact mount/leave waiter, not its accepted model writer
+        }
     }
 
     override fun onDetach() {
@@ -183,6 +213,7 @@ class DocumentEditorStore : Fragment(), ViewModelStoreOwner {
             observation.cancel()
             copies?.close(); copies = null
             editor = null
+            presentation = null
             try { models.clear() } finally { super.onDestroy() }
         }
     }

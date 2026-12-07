@@ -262,3 +262,11 @@ retains the durable request key across recreation, and never relaunches on resto
 Result-state metadata is not a persisted URI grant. A closed physical mount cancels
 neither an accepted model write nor its receipt. This callback source does not
 complete the native Shell mount, Back/result-wake glue or Android acceptance.
+
+Receiving-window recreation carries the original route presentation through its
+retained state owner. Only the same private draft receives selection/focus after
+hydration; no source permission, incoming attempt or leave approval is restored.
+Configuration retirement retains presentation; ordinary retirement clears it.
+A failed mount cannot consume a newer snapshot. The original model also retains
+its current private-draft load ID across another save, never a failed/replaced
+request. Matched Android lifecycle/IME execution remains unqualified.

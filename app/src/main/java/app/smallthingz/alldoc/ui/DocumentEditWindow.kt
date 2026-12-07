@@ -28,6 +28,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     private val events = LifecycleRegistry(this)
     override val lifecycle: Lifecycle get() = events
     private var dead = false
+    private var closing = false
     private var mounting = false
     private var current: Mount? = null
 
@@ -66,7 +67,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     }
 
     private fun owns(slot: FrameLayout): Boolean {
-        if (dead || activity.isDestroyed || activity.isFinishing || !slot.isAttachedToWindow) return false
+        if (dead || closing || activity.isDestroyed || activity.isFinishing || !slot.isAttachedToWindow) return false
         val content = activity.findViewById<View>(android.R.id.content) ?: return false
         var ctx = slot.context
         while (ctx !== activity && ctx is ContextWrapper && ctx !is Activity) {
@@ -90,7 +91,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         onBack: () -> Unit, backOwner: () -> (() -> Boolean),
         fontDocument: () -> Long?, fontInteraction: (Any, Boolean, Long) -> Unit): Mount {
         main()
-        check(!mounting && current == null && events.currentState.isAtLeast(Lifecycle.State.STARTED))
+        check(!closing && !mounting && current == null && events.currentState.isAtLeast(Lifecycle.State.STARTED))
         check(owns(slot) && slot.childCount == 0 && !model.externalResultOnly &&
             model.getApplication<Application>() === activity.application && modelOwner.owns(activity, this, model))
         mounting = true
@@ -100,7 +101,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
                 { draftId -> mounted?.saveCopy(model, draftId) }, { appearance().theme },
                 captureBackOwner = backOwner, appAppearance = appearance, fontDocumentIdentity = fontDocument,
                 onFontInteraction = fontInteraction, documentWindow = this)
-            val mount = Mount(slot, route)
+            val mount = Mount(slot, route, model)
             mounted = mount
             try {
                 check(owns(slot) && slot.childCount == 0 && events.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -108,11 +109,16 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
                 route.view.addOnAttachStateChangeListener(mount)
                 slot.addView(route.view, FrameLayout.LayoutParams(-1, -1))
                 check(mount.routeIfCurrent() === route)
+                val saved = modelOwner.presentation(activity, this, model)
+                saved?.let { route.restoreMountedState(it.state) }
                 route.bind(true)
                 check(mount.routeIfCurrent() === route)
+                mount.markInstalled()
+                // A failing/reentrant mount cannot consume a newer saved presentation.
+                saved?.let { modelOwner.consumePresentation(activity, this, model, it) }
                 return mount
             } catch (t: Throwable) {
-                mount.close()
+                try { mount.close() } catch (cleanup: Throwable) { t.addSuppressed(cleanup) }
                 throw t
             }
         } finally { mounting = false }
@@ -120,9 +126,32 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
 
     /** Retain this identity across suspension, not just the draft ID. A new mount is distinct. */
     internal inner class Mount internal constructor(private val slot: FrameLayout,
-        private val route: NativeReaderEditRoute) : View.OnAttachStateChangeListener, Closeable {
+        private val route: NativeReaderEditRoute,
+        private val model: MarkdownEditModel) : View.OnAttachStateChangeListener, Closeable {
         private var retired = false
+        private var installed = false
+        private var retiring = false
+        private var capturing = false
         private var leave: LeaveTicket? = null
+
+        internal fun markInstalled() { main(); check(routeIfCurrent() === route); installed = true }
+
+        internal fun rememberPresentation() {
+            main()
+            if (!retiring) capturePresentation()
+        }
+        private fun capturePresentation() {
+            if (!installed || retired || capturing || current !== this || dead || !route.view.isAttachedToWindow ||
+                !modelOwner.owns(activity, this@DocumentEditWindow, model)) return
+            capturing = true
+            try {
+                val saved = Bundle()
+                route.saveState(saved)
+                // Checkpoint notifications may retire the route or replace the window.
+                if (!retired && current === this && !dead)
+                    modelOwner.rememberPresentation(activity, this@DocumentEditWindow, model, saved)
+            } finally { capturing = false }
+        }
 
         internal fun saveCopy(model: MarkdownEditModel, draftId: String) {
             main()
@@ -206,7 +235,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
 
         fun routeIfCurrent(): NativeReaderEditRoute? {
             main()
-            return route.takeIf { !retired && current === this && owns(slot) &&
+            return route.takeIf { !retired && !retiring && current === this && owns(slot) &&
                 route.view.isAttachedToWindow && route.view.parent === slot && slot.childCount == 1 }
         }
         override fun onViewAttachedToWindow(v: View) = Unit
@@ -214,18 +243,31 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         override fun close() = retire(false)
         private fun retire(inDetach: Boolean) {
             main()
-            if (retired) return
-            retired = true
-            if (current === this) current = null
-            val ticket = leave; leave = null
-            val root = route.view
-            root.removeOnAttachStateChangeListener(this)
-            try { try { ticket?.close() } finally { route.dispose() } } finally {
-                // Do not edit a child array while the framework is dispatching detachment.
-                if (inDetach) Handler(Looper.getMainLooper()).post { if (root.parent === slot) slot.removeView(root) }
-                else if (root.parent === slot) slot.removeView(root)
+            if (retired || retiring) return
+            retiring = true
+            try {
+                if (installed && current === this) {
+                    if (activity.isChangingConfigurations) capturePresentation()
+                    else modelOwner.clearPresentation(activity, this@DocumentEditWindow)
+                }
+            } finally {
+                retired = true
+                if (current === this) current = null
+                val ticket = leave; leave = null
+                val root = route.view
+                root.removeOnAttachStateChangeListener(this)
+                try { try { ticket?.close() } finally { route.dispose() } } finally {
+                    // Do not edit a child array while the framework dispatches detachment.
+                    if (inDetach) Handler(Looper.getMainLooper()).post { if (root.parent === slot) slot.removeView(root) }
+                    else if (root.parent === slot) slot.removeView(root)
+                }
             }
         }
+    }
+
+    internal fun rememberPresentation() {
+        main()
+        if (!dead) current?.rememberPresentation()
     }
 
     private fun move(a: Activity, state: Lifecycle.State) {
@@ -234,19 +276,27 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     override fun onActivityStarted(a: Activity) = move(a, Lifecycle.State.STARTED)
     override fun onActivityResumed(a: Activity) = move(a, Lifecycle.State.RESUMED)
     override fun onActivityPaused(a: Activity) = move(a, Lifecycle.State.STARTED)
-    override fun onActivityStopped(a: Activity) = move(a, Lifecycle.State.CREATED)
+    override fun onActivityStopped(a: Activity) {
+        if (a === activity) rememberPresentation()
+        move(a, Lifecycle.State.CREATED)
+    }
     override fun onActivityCreated(a: Activity, state: Bundle?) = Unit
     override fun onActivitySaveInstanceState(a: Activity, state: Bundle) = Unit
     override fun onActivityDestroyed(a: Activity) { if (a === activity) close() }
 
     override fun close() {
         main()
-        if (dead) return
-        dead = true
-        activity.application.unregisterActivityLifecycleCallbacks(this)
-        try { current?.close() } finally {
-            modelOwner.detach(this)
-            events.currentState = Lifecycle.State.DESTROYED
+        if (dead || closing) return
+        closing = true
+        try {
+            if (activity.isChangingConfigurations) rememberPresentation()
+        } finally {
+            dead = true
+            activity.application.unregisterActivityLifecycleCallbacks(this)
+            try { current?.close() } finally {
+                modelOwner.detach(this)
+                events.currentState = Lifecycle.State.DESTROYED
+            }
         }
     }
 }

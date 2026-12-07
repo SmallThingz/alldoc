@@ -4195,4 +4195,168 @@ class MarkdownEditModelTest {
         }
     }
 
+    @Test fun mountedPresentationRestoresSelectionWithoutReplacingTheRetainedAdmission() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            val admission = fixture.model.state.value.editorAdmission
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                val saved = Bundle()
+                var backs = 0
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, { backs++ }, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity { activity ->
+                        val original = requireNotNull(editor(route.view))
+                        assertTrue(original.requestFocus())
+                        original.setSelection(3, 8)
+                        route.saveState(saved)
+                        assertTrue(saved.containsKey("markdownSourceFocusAdmission"))
+                        route.dispose()
+                        route = NativeReaderEditRoute(activity, fixture.model, { backs++ }, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view)
+                        route.restoreMountedState(saved); route.bind(true)
+                        val restored = requireNotNull(editor(route.view))
+                        assertFalse(original === restored)
+                        assertEquals(3, restored.selectionStart); assertEquals(8, restored.selectionEnd)
+                        assertTrue(restored.hasFocus())
+                        assertEquals(draft, fixture.model.state.value.draft?.id)
+                        assertEquals(admission, fixture.model.state.value.editorAdmission)
+                        assertNull(route.publicationFence()) // selection is not leave approval
+                        assertEquals(0, backs)
+                    }
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
+    @Test fun mountedPresentationForOldDraftCannotReopenItOverCurrentDraft() {
+        Fixture().use { fixture ->
+            val old = fixture.copyDraft()
+            val saved = Bundle().apply {
+                putString("markdownDraft", old); putInt("markdownSelectionStart", 2); putInt("markdownSelectionEnd", 7)
+                putLong("markdownSourceFocusAdmission", fixture.model.state.value.editorAdmission)
+            }
+            val bytes = "# Different currently admitted draft\n".toByteArray()
+            main { fixture.model.begin { MarkdownEditSource(bytes, "current.md", MarkdownSourceCodec.hash(bytes)) } }
+            fixture.await { it.draft != null && it.draft.id != old && !it.loading && it.writesReady }
+            val before = fixture.model.state.value
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, {}, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        requireNotNull(editor(route.view)).setSelection(1)
+                        route.restoreMountedState(saved); route.bind(true)
+                        assertEquals(1, requireNotNull(editor(route.view)).selectionStart)
+                        assertSame(before.draft, fixture.model.state.value.draft)
+                        assertEquals(before.editorAdmission, fixture.model.state.value.editorAdmission)
+                        assertFalse(fixture.model.state.value.loading)
+                        assertNull(route.publicationFence())
+                    }
+                    instrumentation.waitForIdleSync()
+                    assertEquals(before.draft?.id, fixture.model.state.value.draft?.id)
+                    assertEquals(before.editorAdmission, fixture.model.state.value.editorAdmission)
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
+    @Test fun mountedPresentationWaitsForActualHydrationAndSurvivesAnInterveningSave() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            fixture.flush()
+            val saved = Bundle().apply {
+                putString("markdownDraft", draft); putInt("markdownSelectionStart", 4); putInt("markdownSelectionEnd", 9)
+            }
+            val lock = storeMutex(fixture.model)
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, {}, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                    }
+                    instrumentation.waitForIdleSync()
+                    runBlocking { lock.lock() }
+                    try {
+                        main { fixture.model.openDraft(draft) }
+                        fixture.await { it.loading && it.draft == null }
+                        scenario.onActivity {
+                            route.restoreMountedState(saved); route.bind(true)
+                            val roundTrip = Bundle().also(route::saveState)
+                            assertEquals(draft, roundTrip.getString("markdownDraft"))
+                            assertEquals(4, roundTrip.getInt("markdownSelectionStart"))
+                            assertEquals(9, roundTrip.getInt("markdownSelectionEnd"))
+                            route.restoreMountedState(roundTrip)
+                            assertNull(route.publicationFence())
+                        }
+                    } finally { lock.unlock() }
+                    fixture.await { !it.loading && it.draft?.id == draft }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        route.bind(true)
+                        val restored = requireNotNull(editor(route.view))
+                        assertEquals(4, restored.selectionStart); assertEquals(9, restored.selectionEnd)
+                        assertEquals(draft, fixture.model.state.value.draft?.id)
+                        assertNull(route.publicationFence())
+                    }
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
+
+    @Test fun replacedPrivateDraftLoadCannotRestoreItsStaleTarget() {
+        Fixture().use { fixture ->
+            val original = fixture.copyDraft()
+            val lock = storeMutex(fixture.model)
+            runBlocking { lock.lock() }
+            try {
+                main { fixture.model.openDraft(original) }
+                fixture.await { it.loading && it.draft == null }
+                main {
+                    assertEquals(original, fixture.model.restorableDraftId())
+                    fixture.model.showDrafts()
+                    assertNull(fixture.model.restorableDraftId())
+                }
+            } finally { lock.unlock() }
+            fixture.await { !it.loading && it.draft == null }
+            main { assertNull(fixture.model.restorableDraftId()) }
+        }
+    }
+
+    @Test fun failedPrivateDraftLoadIsNotSavedAsAnAutomaticRetry() {
+        Fixture().use { fixture ->
+            fixture.copyDraft()
+            val failureSnapshots = mutableListOf<String?>()
+            lateinit var observer: Job
+            main {
+                observer = fixture.model.viewModelScope.launch(Dispatchers.Unconfined,
+                    start = CoroutineStart.UNDISPATCHED) {
+                    fixture.model.state.collect {
+                        if (it.error?.startsWith("Couldn’t open this draft") == true)
+                            failureSnapshots += fixture.model.restorableDraftId()
+                    }
+                }
+                fixture.model.openDraft("missing-registered-draft")
+            }
+            try {
+                fixture.await { !it.loading && it.error != null }
+                main {
+                    assertTrue(failureSnapshots.isNotEmpty())
+                    assertTrue(failureSnapshots.all { it == null })
+                    assertNull(fixture.model.restorableDraftId())
+                }
+            } finally { main { observer.cancel() } }
+        }
+    }
+
 }

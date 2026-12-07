@@ -128,6 +128,12 @@ Source preparation/lock resolution is not a linked binary, APK, visual, IME or
 accessibility qualification. Direct unprepared Cargo builds are not supported: the app uses APIs supplied
 by the pinned SDK patch. Build this prepared source view, including for tests.
 
+`--owned-pdf` also exports the eight managed input/producer units and PDF
+notices from the same committed app revision. Missing units or owned consumer
+rules refuse preparation; no whole stock editor/parser source tree is imported.
+This only prepares sources. It does not activate the feature, approve native
+producer binaries, or lift the migration package's owned-PDF rejection.
+
 Format parsers should supply semantic content to the shared native-ui layout and
 theme path. Platform text shaping, selection, accessibility and image codecs
 remain behind that shared API. Document images retain their colors: dark mode

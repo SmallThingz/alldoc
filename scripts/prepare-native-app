@@ -30,6 +30,12 @@ TREES = [APP, Path("native/documents"), Path("app/src/main/assets/examples"),
          Path("app/src/androidTest/assets/office")]
 FILES = [Path("native/render/core/src/reader_limits.rs"), Path("scripts/fixtures/simple.doc"),
          Path("LICENSE"), Path("NOTICE")]
+# Optional managed producer closure; never export the whole stock app source tree.
+OWNED_PDF_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc") / name for name in (
+    "engine/DocumentInputCustody.kt", "engine/OwnedPdfReaderInput.kt",
+    "engine/ManagedPdfInput.kt", "engine/PdfPaperRoughness.kt", "pdf/NativePdfExports.kt",
+    "pdf/PdfChildExit.kt", "pdf/PdfColdPhaseProbe.kt", "pdf/OwnedPdfExportCleanup.kt"))
+OWNED_PDF_FILES = (*OWNED_PDF_SOURCES, Path("app/src/main/assets/pdf-notices.txt"))
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 ENV.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
            GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
@@ -236,7 +242,19 @@ def prepare_library(repo, rev, core, identity, specs):
     return library, deltas, tree_id(patched)
 
 
-def prepare(repo, revision, core, output, cargo="cargo", components=None):
+def app_inputs(repo, rev, owned_pdf=False):
+    extra = OWNED_PDF_FILES if owned_pdf else ()
+    files = inventory(repo, rev, [*TREES, *FILES, *extra])
+    required = [APP/"Cargo.toml", APP/"Cargo.lock", CONFIG,
+                Path("native/documents/build.rs"), *FILES, *extra]
+    if owned_pdf:
+        required.append(APP/"android/owned-pdf-consumer-rules.pro")
+    for path in required:
+        require(path in files, f"missing app input: {path}")
+    return files
+
+
+def prepare(repo, revision, core, output, cargo="cargo", components=None, owned_pdf=False):
     repo, core = repo.resolve(strict=True), core.resolve(strict=True)
     components = components.resolve(strict=True) if components else None
     rev = git(repo, "rev-parse", "--verify", revision + "^{commit}").strip().decode()
@@ -262,9 +280,7 @@ def prepare(repo, revision, core, output, cargo="cargo", components=None):
         libraries.append((COMPONENTS, components, config["components"], config["components_patches"]))
     projections = [(path, cache, identity, *prepare_library(repo, rev, cache, identity, specs))
                    for path, cache, identity, specs in libraries]
-    appfiles = inventory(repo, rev, [*TREES, *FILES])
-    for path in [APP/"Cargo.toml", APP/"Cargo.lock", CONFIG, Path("native/documents/build.rs"), *FILES]:
-        require(path in appfiles, f"missing app input: {path}")
+    appfiles = app_inputs(repo, rev, owned_pdf)
     dst.mkdir(mode=0o700)  # exclusively owned, never overwrite an older build
     try:
         export(repo, appfiles, dst)
@@ -305,6 +321,10 @@ def prepare(repo, revision, core, output, cargo="cargo", components=None):
                                  for path, _, _, _, deltas, tree in projections],
                    "manifest_sha256": sha(manifest.read_bytes()), "lock_sha256": sha(lock.read_bytes()),
                    "scope": "Source preparation + Cargo lock only; not compilation, link, APK or runtime acceptance."}
+        if owned_pdf:
+            receipt["owned_pdf_sources"] = {
+                str(path): sha((dst/path).read_bytes())
+                for path in (*OWNED_PDF_FILES, APP/"android/owned-pdf-consumer-rules.pro")}
         (dst/"prepared-sources.json").write_text(json.dumps(receipt, indent=2) + "\n")
     except BaseException:
         shutil.rmtree(dst)  # rmtree unlinks our symlinks; never follows into input caches
@@ -320,8 +340,10 @@ def main():
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--revision", default="HEAD", help="committed app revision, ignoring worktree edits")
     parser.add_argument("--cargo", default="cargo")
+    parser.add_argument("--owned-pdf", action="store_true",
+                        help="also export the exact managed producer closure; does not enable packaging")
     args = parser.parse_args()
-    dst = prepare(args.source, args.revision, args.core, args.output, args.cargo, args.components)
+    dst = prepare(args.source, args.revision, args.core, args.output, args.cargo, args.components, args.owned_pdf)
     print(f"Prepared {dst}; build its native/alldoc-app/Cargo.toml with --locked.")
 
 

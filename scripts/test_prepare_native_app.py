@@ -62,6 +62,54 @@ class PreparationTests(unittest.TestCase):
         cfg = copy.deepcopy(self.config); cfg["patches"] = [spec]
         return cfg,patch
 
+    def add_owned_pdf(self):
+        self.app_commit()
+        for name in (*p.OWNED_PDF_FILES, p.APP/"android/owned-pdf-consumer-rules.pro"):
+            file = self.repo/name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("tracked " + str(name) + "\n")
+        unrelated = self.repo/"app/src/main/java/app/smallthingz/alldoc/StockEditor.kt"
+        unrelated.write_text("not a producer input\n")
+        return commit(self.repo)
+
+    def test_default_does_not_export_stock_or_owned_producer_sources(self):
+        rev = self.add_owned_pdf()
+        files = p.app_inputs(self.repo, rev)
+        self.assertTrue(set(p.OWNED_PDF_FILES).isdisjoint(files))
+        self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/StockEditor.kt"), files)
+
+    def test_owned_closure_uses_only_committed_allowlist_and_carries_notice(self):
+        rev = self.add_owned_pdf()
+        victim = p.OWNED_PDF_SOURCES[0]
+        original = (self.repo/victim).read_bytes()
+        (self.repo/victim).write_bytes(b"dirty local editor change")
+        files = p.app_inputs(self.repo, rev, owned_pdf=True)
+        kotlin = {path for path in files if path.suffix == ".kt"}
+        self.assertEqual(kotlin, set(p.OWNED_PDF_SOURCES))
+        self.output.mkdir()
+        p.export(self.repo, files, self.output)
+        self.assertEqual((self.output/victim).read_bytes(), original)
+        self.assertFalse((self.output/victim).is_symlink())
+        self.assertTrue((self.output/"app/src/main/assets/pdf-notices.txt").is_file())
+        self.assertTrue((self.output/p.APP/"android/owned-pdf-consumer-rules.pro").is_file())
+
+    def test_incomplete_owned_closure_refuses_each_missing_input(self):
+        self.add_owned_pdf()
+        for missing in (*p.OWNED_PDF_FILES, p.APP/"android/owned-pdf-consumer-rules.pro"):
+            data = (self.repo/missing).read_bytes()
+            (self.repo/missing).unlink()
+            rev = commit(self.repo)
+            with self.assertRaisesRegex(ValueError, "missing app input"):
+                p.app_inputs(self.repo, rev, owned_pdf=True)
+            self.assertFalse(self.output.exists())
+            (self.repo/missing).write_bytes(data)
+
+    def test_full_prepare_refuses_incomplete_owned_closure_before_output(self):
+        rev = self.app_commit()
+        with self.assertRaisesRegex(ValueError, "missing app input"):
+            p.prepare(self.repo, rev, self.core, self.output, cargo="/bin/false", owned_pdf=True)
+        self.assertFalse(self.output.exists())
+
     def test_tree_hash_matches_git_not_file_order(self):
         self.assertEqual(p.tree_id(p.inventory(self.core,self.pin)),self.config["core"]["tree"])
 

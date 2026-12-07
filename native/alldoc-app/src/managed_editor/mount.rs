@@ -5,21 +5,22 @@ use jni::{Env, JValue, jni_sig, jni_str, errors::Error,
 use std::{cell::Cell, marker::PhantomData, rc::{Rc, Weak}};
 #[path = "leave_callbacks.rs"]
 mod callbacks;
+#[path = "back_callbacks.rs"]
+mod back_callbacks;
 
 /// Existing application callbacks. They must capture the real route/document,
 /// settings and Back owner; this layer supplies no default approval or theme.
 pub(crate) struct MountCallbacks<'a, 'local> {
     pub appearance: &'a JObject<'local>,
-    pub back: &'a JObject<'local>,
     pub back_owner: &'a JObject<'local>,
     pub font_document: &'a JObject<'local>,
     pub font_interaction: &'a JObject<'local>,
 }
-pub(super) struct Class { callbacks: callbacks::Class }
+pub(super) struct Class { callbacks: callbacks::Class, back: back_callbacks::Class }
 impl Class {
     pub(super) fn bind(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClass<'_>) -> Result<Self, Error> {
         env.get_method_id(window, jni_str!("canMount"), jni_sig!("(Landroid/widget/FrameLayout;)Z"))?;
-        env.get_method_id(window, jni_str!("mount"), jni_sig!("(Landroid/widget/FrameLayout;Lapp/smallthingz/alldoc/ui/MarkdownEditModel;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function3;)Lapp/smallthingz/alldoc/ui/DocumentEditWindow$Mount;"))?;
+        env.get_method_id(window, jni_str!("mountQueuedBack"), jni_sig!("(Landroid/widget/FrameLayout;Lapp/smallthingz/alldoc/ui/MarkdownEditModel;Lkotlin/jvm/functions/Function0;Ljava/util/function/LongPredicate;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function3;)Lapp/smallthingz/alldoc/ui/DocumentEditWindow$Mount;"))?;
         let mount = LoaderContext::Loader(loader).load_class(env,
             jni_str!("app.smallthingz.alldoc.ui.DocumentEditWindow$Mount"), true)?;
         env.get_method_id(&mount, jni_str!("close"), jni_sig!("()V"))?;
@@ -31,18 +32,23 @@ impl Class {
         env.get_method_id(&ticket, jni_str!("close"), jni_sig!("()V"))?;
         env.get_method_id(&ticket, jni_str!("consume"), jni_sig!("()Z"))?;
         env.get_method_id(&ticket, jni_str!("getAsBoolean"), jni_sig!("()Z"))?;
-        Ok(Self { callbacks: callbacks::Class::bind(env, loader)? })
+        env.get_method_id(&mount, jni_str!("consumeBack"), jni_sig!("(J)Z"))?;
+        Ok(Self { callbacks: callbacks::Class::bind(env, loader)?, back: back_callbacks::Class::bind(env, loader)? })
     }
     pub(super) fn mount(&self, window: &Rc<Window>, env: &mut Env<'_>, slot: &JObject<'_>,
-        callbacks: MountCallbacks<'_, '_>) -> Result<Option<MountedEditor>, Error> {
+        callbacks: MountCallbacks<'_, '_>, notify: impl Fn() -> bool + Send + Sync + 'static) -> Result<Option<MountedEditor>, Error> {
         if !env.call_method(window.object.as_obj(), jni_str!("canMount"),
             jni_sig!("(Landroid/widget/FrameLayout;)Z"), &[JValue::Object(slot)])?.z()? { return Ok(None); }
+        let (inbox, publisher) = super::mailbox::Inbox::<i64>::new();
+        let current = publisher.clone();
+        let back = self.back.create(env, window.vm.clone(), move || current.current(),
+            move |token| publisher.publish(token, &notify))?;
         let model = env.call_method(window.object.as_obj(), jni_str!("retainedEditor"),
             jni_sig!("()Lapp/smallthingz/alldoc/ui/MarkdownEditModel;"), &[])?.l()?;
-        let local = env.call_method(window.object.as_obj(), jni_str!("mount"),
-            jni_sig!("(Landroid/widget/FrameLayout;Lapp/smallthingz/alldoc/ui/MarkdownEditModel;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function3;)Lapp/smallthingz/alldoc/ui/DocumentEditWindow$Mount;"),
+        let local = env.call_method(window.object.as_obj(), jni_str!("mountQueuedBack"),
+            jni_sig!("(Landroid/widget/FrameLayout;Lapp/smallthingz/alldoc/ui/MarkdownEditModel;Lkotlin/jvm/functions/Function0;Ljava/util/function/LongPredicate;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function3;)Lapp/smallthingz/alldoc/ui/DocumentEditWindow$Mount;"),
             &[JValue::Object(slot), JValue::Object(&model), JValue::Object(callbacks.appearance),
-              JValue::Object(callbacks.back), JValue::Object(callbacks.back_owner),
+              JValue::Object(back.object()), JValue::Object(callbacks.back_owner),
               JValue::Object(callbacks.font_document), JValue::Object(callbacks.font_interaction)])?.l()?;
         if local.is_null() { return Err(Error::NullPtr("mounted document editor")); }
         let object = match env.new_global_ref(&local) {
@@ -50,10 +56,10 @@ impl Class {
             Err(error) => { let _ = close_owned(env, &local); return Err(error); }
         };
         Ok(Some(MountedEditor(Rc::new(Mount { window: Rc::downgrade(window),
-            vm: window.vm.clone(), object, retired: Cell::new(false) }))))
+            vm: window.vm.clone(), object, retired: Cell::new(false), inbox, back }))))
     }
 }
-struct Mount { window: Weak<Window>, vm: JavaVM, object: Global<JObject<'static>>, retired: Cell<bool> }
+struct Mount { window: Weak<Window>, vm: JavaVM, object: Global<JObject<'static>>, retired: Cell<bool>, inbox: super::mailbox::Inbox<i64>, back: back_callbacks::Callbacks }
 impl Mount {
     fn current(&self, env: &mut Env<'_>) -> Result<bool, Error> {
         if self.retired.get() || self.window.upgrade().is_none() { return Ok(false); }
@@ -71,11 +77,25 @@ impl MountedEditor {
 impl Drop for MountedEditor {
     fn drop(&mut self) {
         if self.0.retired.replace(true) { return; }
+        self.0.inbox.retire();
+        self.0.back.retire();
         let _ = self.0.vm.with_local_frame(4, |env| close_owned(env, self.0.object.as_obj()));
     }
 }
 pub(crate) struct EditorMount(Weak<Mount>);
 impl EditorMount {
+    /// The original Shell::ready calls this on its current editor route. No
+    /// receipt means no navigation; the wake alone is not a settled Back result.
+    pub(crate) fn take_back(&self) -> Result<bool, Error> {
+        let Some(mount) = self.0.upgrade() else { return Ok(false); };
+        let Some(token) = mount.inbox.take() else { return Ok(false); };
+        mount.vm.with_local_frame(4, |env| {
+            if !mount.current(env)? { return Ok(false); }
+            env.call_method(mount.object.as_obj(), jni_str!("consumeBack"),
+                jni_sig!("(J)Z"), &[JValue::Long(token)])?.z()
+        })
+    }
+
     pub(crate) fn is_current(&self) -> Result<bool, Error> {
         let Some(mount) = self.0.upgrade() else { return Ok(false); };
         mount.vm.with_local_frame(4, |env| mount.current(env))

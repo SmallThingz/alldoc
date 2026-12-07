@@ -35,6 +35,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     }
     private var closing = false
     private var mounting = false
+    private var resumeEpoch = 0L
     private var current: Mount? = null
     private var draftWatch: DraftWatch? = null
 
@@ -203,6 +204,17 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         } finally { mounting = false }
     }
 
+    /** Shell variant: the existing editor supplies the actual settled result. The
+     * callback only publishes its token and signals the original registration. */
+    fun mountQueuedBack(slot: FrameLayout, model: MarkdownEditModel, appearance: () -> AppAppearance,
+        publish: java.util.function.LongPredicate, backOwner: () -> (() -> Boolean),
+        fontDocument: () -> Long?, fontInteraction: (Any, Boolean, Long) -> Unit): Mount {
+        var mounted: Mount? = null
+        return mount(slot, model, appearance, { mounted?.publishBack(publish) },
+            { mounted?.captureBackOwner(backOwner()) ?: { false } }, fontDocument, fontInteraction)
+            .also { mounted = it }
+    }
+
     /** Retain this identity across suspension, not just the draft ID. A new mount is distinct. */
     internal inner class Mount internal constructor(private val slot: FrameLayout,
         private val route: NativeReaderEditRoute,
@@ -212,6 +224,52 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         private var retiring = false
         private var capturing = false
         private var leave: LeaveTicket? = null
+        private var backSerial = 0L
+        private var back: BackTicket? = null
+        private inner class BackTicket(val serial: Long, val owner: () -> Boolean) {
+            val epoch = resumeEpoch
+            val destination = model.backIdentity()
+            var settled: MarkdownEditModel.BackIdentity? = null
+            private fun local(): Boolean = back === this && epoch == resumeEpoch &&
+                events.currentState.isAtLeast(Lifecycle.State.RESUMED) && leave == null &&
+                routeIfCurrent() === route && model.backDestinationCurrent(destination)
+            fun current(): Boolean = local() && owner() && local()
+        }
+        internal fun captureBackOwner(owner: () -> Boolean): () -> Boolean {
+            main()
+            val old = back
+            // An already queued live completion is not another Back action.
+            if (old?.settled != null && old.current()) return { false }
+            if (backSerial == Long.MAX_VALUE) return { false }
+            val ticket = BackTicket(++backSerial, owner)
+            back = ticket
+            return ticket::current
+        }
+        internal fun publishBack(publish: java.util.function.LongPredicate) {
+            main()
+            route.deferBackPop() // never lend allowPop to a later keyboard event
+            val ticket = back ?: return
+            if (ticket.settled != null || !ticket.current()) return
+            ticket.settled = model.backIdentity()
+            var sent = false
+            try {
+                if (ticket.current()) sent = publish.test(ticket.serial)
+            } finally {
+                if (!sent && back === ticket) back = null
+            }
+        }
+        /** Consume only the exact queued receipt after the original result wake.
+         * Pause, a replaced mount/admission or further text edits never revive it. */
+        fun consumeBack(serial: Long): Boolean {
+            main()
+            val ticket = back?.takeIf { it.serial == serial } ?: return false
+            val settled = ticket.settled ?: return false
+            val accepted = ticket.current() && model.backContentCurrent(settled) &&
+                ticket.current() && model.backContentCurrent(settled)
+            if (back !== ticket) return false // a reentrant predicate cannot consume its replacement
+            back = null
+            return accepted
+        }
 
         internal fun markInstalled() { main(); check(routeIfCurrent() === route); installed = true }
 
@@ -252,6 +310,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
             answer: java.util.function.Consumer<Boolean>): LeaveTicket? {
             main()
             if (receiver !== activity || receivingSlot !== slot || routeIfCurrent() !== route || leave != null) return null
+            back = null // an incoming leave supersedes only this mount's ordinary Back waiter
             val ticket = LeaveTicket(proof, answer)
             leave = ticket // reserve before invoking either current-state predicate
             try {
@@ -331,6 +390,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
                 }
             } finally {
                 retired = true
+                back = null
                 if (current === this) current = null
                 val ticket = leave; leave = null
                 val root = route.view
@@ -354,7 +414,13 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     }
     override fun onActivityStarted(a: Activity) = move(a, Lifecycle.State.STARTED)
     override fun onActivityResumed(a: Activity) = move(a, Lifecycle.State.RESUMED)
-    override fun onActivityPaused(a: Activity) = move(a, Lifecycle.State.STARTED)
+    override fun onActivityPaused(a: Activity) {
+        if (a === activity) {
+            // Retire old approval even if the same Activity resumes before ready dispatch.
+            if (resumeEpoch == Long.MAX_VALUE) close() else ++resumeEpoch
+        }
+        move(a, Lifecycle.State.STARTED)
+    }
     override fun onActivityStopped(a: Activity) {
         if (a === activity) rememberPresentation()
         move(a, Lifecycle.State.CREATED)

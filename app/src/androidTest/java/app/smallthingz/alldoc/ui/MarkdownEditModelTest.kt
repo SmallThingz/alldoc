@@ -4195,6 +4195,51 @@ class MarkdownEditModelTest {
         }
     }
 
+    @Test fun ordinaryBackNewerAcceptedTextDuringCheckpointCannotPopTheSameEditor() {
+        Fixture().use { fixture ->
+            val draft = fixture.copyDraft()
+            ActivityScenario.launch(ReaderTestActivity::class.java).use { scenario ->
+                lateinit var route: NativeReaderEditRoute
+                lateinit var field: MarkdownHistoryTextField
+                var backs = 0
+                val lock = storeMutex(fixture.model)
+                try {
+                    scenario.onActivity { activity ->
+                        route = NativeReaderEditRoute(activity, fixture.model, { backs++ }, {}, { AppTheme.SYSTEM })
+                        activity.setContentView(route.view); route.bind(true)
+                        field = requireNotNull(editor(route.view)) as MarkdownHistoryTextField
+                    }
+                    instrumentation.waitForIdleSync()
+                    runBlocking { lock.lock() }
+                    try {
+                        scenario.onActivity {
+                            val ime = requireNotNull(field.onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+                            assertTrue(ime.commitText("first settled Back ", 1))
+                            assertTrue(route.handleBack())
+                        }
+                        fixture.await { it.checkpointing }
+                        scenario.onActivity {
+                            val before = fixture.model.backIdentity()
+                            val state = fixture.model.state.value
+                            fixture.model.retainEditorCommit(draft, state.editorAdmission, state.text + "later accepted text")
+                            assertTrue(fixture.model.backDestinationCurrent(before))
+                            assertFalse(fixture.model.backContentCurrent(before))
+                        }
+                    } finally { lock.unlock() }
+                    fixture.await { !it.checkpointing && !it.dirty }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity {
+                        assertEquals(0, backs)
+                        assertSame(field, editor(route.view))
+                        assertEquals(draft, fixture.model.state.value.draft?.id)
+                        assertTrue(fixture.model.state.value.text.endsWith("later accepted text"))
+                        assertTrue(field.isEnabled)
+                    }
+                } finally { scenario.onActivity { route.dispose() } }
+            }
+        }
+    }
+
     @Test fun mountedPresentationRestoresSelectionWithoutReplacingTheRetainedAdmission() {
         Fixture().use { fixture ->
             val draft = fixture.copyDraft()

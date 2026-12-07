@@ -23,10 +23,11 @@ pub(crate) struct Editor(Weak<Window>);
 impl Editor {
     /// Called only from the existing shared managed-frame callback on this UI thread.
     /// A not-yet-STARTED owner returns None; no binding or automatic polling occurs.
-    pub(crate) fn mount(&self, env: &mut Env<'_>, slot: &JObject<'_>, callbacks: MountCallbacks<'_, '_>)
+    pub(crate) fn mount(&self, env: &mut Env<'_>, slot: &JObject<'_>, callbacks: MountCallbacks<'_, '_>,
+        notify: impl Fn() -> bool + Send + Sync + 'static)
         -> Result<Option<MountedEditor>, Error> {
         let Some(window) = self.0.upgrade() else { return Ok(None); };
-        window.mount.mount(&window, env, slot, callbacks)
+        window.mount.mount(&window, env, slot, callbacks, notify)
     }
 
     /// One original Home visit. Shell supplies only its registration's result wake.

@@ -12,3 +12,5 @@
 -keep class app.smallthingz.alldoc.ui.DocumentDraftCallbacks { *; }
 # Exact settled-leave callback; native field owns only the original proof/reply.
 -keep class app.smallthingz.alldoc.ui.DocumentLeaveCallbacks { *; }
+
+-keep class app.smallthingz.alldoc.ui.DocumentBackCallbacks { *; }

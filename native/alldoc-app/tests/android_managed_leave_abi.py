@@ -9,7 +9,7 @@ from android_managed_editor_abi import methods
 PREFIX = 'app.smallthingz.alldoc.ui.'
 TYPES = {'window': PREFIX+'DocumentEditWindow', 'mount': PREFIX+'DocumentEditWindow$Mount',
          'ticket': PREFIX+'DocumentEditWindow$Mount$LeaveTicket',
-         'class': PREFIX+'DocumentLeaveCallbacks',
+         'class': PREFIX+'DocumentLeaveCallbacks', 'back_class': PREFIX+'DocumentBackCallbacks',
          'reply': 'io.smallthingz.nativeui.DocumentActivity$DecisionReply'}
 
 
@@ -18,8 +18,8 @@ def pairs(source, receiver):
                       r'jni_sig!\("([^"]+)"\)\)', source)
 
 
-def verify(mount, callbacks, compiled, keep):
-    expected = {'window': 2, 'mount': 3, 'ticket': 4, 'class': 3, 'reply': 1}
+def verify(mount, callbacks, compiled, keep, back_callbacks):
+    expected = {'window': 2, 'mount': 4, 'ticket': 4, 'class': 3, 'reply': 1}
     for owner, count in expected.items():
         source = mount if owner in ('window', 'mount', 'ticket') else callbacks
         declarations = pairs(source, owner)
@@ -45,6 +45,25 @@ def verify(mount, callbacks, compiled, keep):
     assert 'public ' in compiled['class'].get(('getAsBoolean', '()Z'), '')
     assert 'env.is_instance_of(reply, &*self.reply)?' in callbacks
     assert '-keep class '+TYPES['class']+' { *; }' in keep
+    # The Back endpoint consumes a Kotlin-issued long token, not a Boolean approval.
+    declarations = pairs(back_callbacks, 'class')
+    assert len(declarations) == 3
+    for name, signature in declarations:
+        key = (TYPES['back_class'] if name == '<init>' else name, signature)
+        assert key in compiled['back_class'], ('back', key)
+    native = re.findall(r'NativeMethod::from_raw_parts\(jni_str!\("([^"]+)"\),\s*'
+                        r'jni_str!\("([^"]+)"\)', back_callbacks)
+    assert set(native) == {('current', '()Z'), ('publish', '(J)Z')}
+    for key in native:
+        tokens = set(compiled['back_class'].get(key, '').split())
+        assert {'private', 'native'} <= tokens and 'static' not in tokens, key
+    fields = re.findall(r'env\.get_field_id\(&class, jni_str!\("([^"]+)"\),\s*'
+                        r'jni_sig!\("([^"]+)"\)\)', back_callbacks)
+    assert fields == [('state', 'J')]
+    assert 'private long ' in compiled['back_class'].get(fields[0], '')
+    assert 'public ' in compiled['back_class'].get(('test', '(J)Z'), '')
+    assert 'public ' in compiled['back_class'].get(('getAsBoolean', '()Z'), '')
+    assert '-keep class '+TYPES['back_class']+' { *; }' in keep
     # Guard validation and calls must use the same exact signatures.
     for owner in ('window', 'mount', 'ticket'):
         for name, signature in pairs(mount, owner):
@@ -66,25 +85,34 @@ def main():
     source = a.source.read_text()
     callbacks = a.source.with_name('leave_callbacks.rs').read_text()
     keep = a.keep.read_text()
-    verify(source, callbacks, compiled, keep)
+    back_callbacks = a.source.with_name('back_callbacks.rs').read_text()
+    verify(source, callbacks, compiled, keep, back_callbacks)
     for changed in [source.replace('jni_str!("canMount")', 'jni_str!("isReady")'),
                     source.replace('jni_sig!("(Landroid/widget/FrameLayout;)Z")', 'jni_sig!("(Landroid/view/View;)Z")'),
                     source.replace('jni_str!("consume")', 'jni_str!("consumed")')]:
-        try: verify(changed, callbacks, compiled, keep)
+        try: verify(changed, callbacks, compiled, keep, back_callbacks)
         except AssertionError: pass
         else: raise AssertionError('mismatched actual mount/ticket binding was accepted')
     for field in ['state', 'complete']:
         changed = callbacks.replace('jni_str!("'+field+'")', 'jni_str!("retired_'+field+'")')
-        try: verify(source, changed, compiled, keep)
+        try: verify(source, changed, compiled, keep, back_callbacks)
         except AssertionError: pass
         else: raise AssertionError('mismatched callback binding was accepted')
     for bad in ['public native void complete(boolean);', 'private static native void complete(boolean);']:
         changed = {key: dict(value) for key, value in compiled.items()}
         changed['class'][('complete', '(Z)V')] = bad
-        try: verify(source, callbacks, changed, keep)
+        try: verify(source, callbacks, changed, keep, back_callbacks)
         except AssertionError: pass
         else: raise AssertionError('mismatched callback qualifiers were accepted')
-    print('PASS actual emitted mount/ticket/callback/reply JNI ABI and seven mismatch/qualifier controls')
+    for bad_source, bad_keep in [
+        (back_callbacks.replace('(J)Z', '(I)Z'), keep),
+        (back_callbacks.replace('jni_str!("state")', 'jni_str!("stale")'), keep),
+        (back_callbacks, keep.replace('-keep class '+TYPES['back_class']+' { *; }', '')),
+    ]:
+        try: verify(source, callbacks, compiled, bad_keep, bad_source)
+        except AssertionError: pass
+        else: raise AssertionError('mismatched Back token/owner/keep binding was accepted')
+    print('PASS actual emitted mount/ticket/leave/Back/reply JNI ABI and ten mismatch/qualifier controls')
     print('Scope: no linked native methods, R8, mounted Android editor, checkpoint or provider execution.')
 
 

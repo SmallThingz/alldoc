@@ -332,3 +332,15 @@ Drop cancels this waiter, not an accepted model write; withdrawal must also canc
 the matching shared attempt. Full Shell route/initializer, package and same-editor
 Android acceptance are still required; JNI metadata and callback tests are not those
 acceptance results.
+
+The managed mount now publishes ordinary Back as a bounded, exact Kotlin mount
+receipt. `Editor::mount` takes the original registration's result-only wake
+closure; `MountCallbacks` still requires the actual appearance, captured route
+owner and document-font callbacks. On the current editor route, `Shell::ready`
+must call `EditorMount::take_back` and navigate only on `true`, never replay Back.
+The original editor still settles IME input and awaits its accepted checkpoint.
+The receipt rechecks the same mount, resumed interval, draft, editor admission,
+navigation, authority epoch and settled text at consumption. A failed wake drops
+only its native receipt; withdrawal retires only this waiter, not an accepted
+model write. This adapter does not itself complete the pending Shell route,
+initializer/appearance integration, APK or device acceptance.

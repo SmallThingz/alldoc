@@ -1017,6 +1017,28 @@ internal class MarkdownEditModel private constructor(application: Application,
         return true
     }
 
+    /** Ordinary Back identity. Check destination across IME settlement, then also
+     * text/version across the asynchronous save and queued UI result. Capturing this
+     * does not authorize leaving, saving, or consuming any external request. */
+    internal class BackIdentity internal constructor(
+        private val owner: MarkdownEditModel, private val field: Any?,
+        private val draft: String?, private val admission: Long,
+        private val navigation: Long, private val authority: Long,
+        private val version: Long, private val text: String,
+    ) {
+        internal fun sameDestination(other: BackIdentity): Boolean = owner === other.owner &&
+            field === other.field && draft == other.draft && admission == other.admission &&
+            navigation == other.navigation && authority == other.authority
+        internal fun sameContent(other: BackIdentity): Boolean = sameDestination(other) &&
+            version == other.version && text === other.text
+    }
+    internal fun backIdentity(): BackIdentity = mutable.value.let {
+        BackIdentity(this, historyField, it.draft?.id, it.editorAdmission, navigation,
+            authorityEpoch, editVersion, it.text)
+    }
+    internal fun backDestinationCurrent(proof: BackIdentity): Boolean = proof.sameDestination(backIdentity())
+    internal fun backContentCurrent(proof: BackIdentity): Boolean = proof.sameContent(backIdentity())
+
     /** Identity of the actual mounted editor, not a URI, a drawn frame or a save request. */
     internal class ManagedLeaveIdentity internal constructor(
         internal val owner: MarkdownEditModel, internal val field: Any,

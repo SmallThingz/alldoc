@@ -985,26 +985,35 @@ internal class NativeReaderEditRoute(private val activity: Activity,
         if (model.state.value.recoveryListing && model.state.value.draft != null) { model.showRetainedText(); return true }
         if (leaving) return true
         val ownsBack = captureBackOwner()
+        val destination = model.backIdentity()
         leaving = true // reserve before IME callbacks; nested Back cannot start another leave
         if (externalResult == null) {
             var settled = false
             try {
-                settled = allowed() && ownsBack() && settleSourceForBack() && allowed() && ownsBack()
+                settled = allowed() && ownsBack() && model.backDestinationCurrent(destination) &&
+                    settleSourceForBack() && model.backDestinationCurrent(destination) && allowed() && ownsBack()
             } finally {
                 if (!settled) { leaving = false; if (!disposed) render(model.state.value) }
             }
             if (!settled) return true
         }
+        val settled = model.backIdentity()
+        fun current(): Boolean = destination.sameDestination(settled) && model.backContentCurrent(settled) &&
+            allowed() && ownsBack() && model.backContentCurrent(settled)
         render(model.state.value)
         scope.launch {
             try {
-                val saved = if (externalResult == null) model.prepareExternalOpen() else model.flushForLeave()
-                if (saved && allowed() && ownsBack()) { allowPop = true; onBack() }
+                val saved = current() &&
+                    (if (externalResult == null) model.prepareExternalOpen() else model.flushForLeave())
+                if (saved && current()) { allowPop = true; onBack() }
             }
             finally { leaving = false; if (!disposed) render(model.state.value) }
         }
         return true
     }
+    /** Queued Shell navigation consumes its receipt directly, not a synthetic second Back. */
+    internal fun deferBackPop() { allowPop = false }
+
     private fun settleSourceForBack(): Boolean {
         val before = model.state.value
         val draft = before.draft ?: return true

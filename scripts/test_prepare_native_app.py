@@ -158,6 +158,8 @@ class PreparationTests(unittest.TestCase):
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/state/AppAppearance.kt"), managed)
         # Diagram label geometry calls this shared canonical word helper at runtime.
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/core/TextWords.kt"), managed)
+        for name in ("DiagramTextGeometry.kt", "MathSelectionStructure.kt", "PageText.kt", "PageRegion.kt", "DiagramTextDescription.kt", "DiagramRasterFit.kt"):
+            self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/engine") / name, managed)
         # Actual key/grip/anchor implementations, not a precompiled stock UI fallback.
         for name in ("NativeTextSelectionKeys.kt", "ReaderSelectionGrips.kt", "DisplacedGripDrag.kt", "MathFractionGrip.kt", "MathGripObservation.kt", "NativeHorizontalAnchor.kt", "ReaderSelectionText.kt"):
             self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name, managed)

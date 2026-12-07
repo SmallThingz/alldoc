@@ -49,7 +49,9 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
     "NativeTableProjection.kt", "NativeTableScrollGroup.kt", "NativeMarkdownText.kt", "ReaderText.kt", "NativeSelectionMath.kt", "NativeControlStyle.kt", "NativeReaderTheme.kt", "NativeTextSelection.kt", "NativeReaderPageSelection.kt",
     "NativeTextSelectionKeys.kt", "ReaderSelectionGrips.kt", "DisplacedGripDrag.kt", "MathFractionGrip.kt", "MathGripObservation.kt", "NativeHorizontalAnchor.kt", "ReaderSelectionText.kt")) + tuple(
     Path("app/src/main/java/app/smallthingz/alldoc/core") / name for name in (
-        "Document.kt", "DocumentReadPolicy.kt", "MarkdownDocument.kt", "MarkdownTableLayout.kt", "TexSource.kt", "TextWords.kt")) + (
+        "Document.kt", "DocumentReadPolicy.kt", "MarkdownDocument.kt", "MarkdownTableLayout.kt", "TexSource.kt", "TextWords.kt")) + tuple(
+    Path("app/src/main/java/app/smallthingz/alldoc/engine") / name for name in (
+        "DiagramTextGeometry.kt", "MathSelectionStructure.kt", "PageText.kt", "PageRegion.kt", "DiagramTextDescription.kt", "DiagramRasterFit.kt")) + (
     Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownSourceCodec.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownDraftStore.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/engine/NativeDiagramRenderSession.kt"),

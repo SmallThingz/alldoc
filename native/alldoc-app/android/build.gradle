@@ -18,6 +18,88 @@ def appLibrary = inputPath('alldocAppSo')
 if (appLibrary.name != 'liballdoc_app.so' || !appLibrary.isFile()) {
     throw new GradleException("Expected the arm64 liballdoc_app.so file at ${appLibrary}")
 }
+final class AppLibraryInput {
+    private static java.nio.ByteBuffer read(RandomAccessFile file, long offset, int length) {
+        if (offset < 0 || offset > file.length() - length) throw new IOException('truncated ELF range')
+        byte[] bytes = new byte[length]
+        file.seek(offset)
+        file.readFully(bytes)
+        return java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    }
+
+    // Structure and content binding only, not a link receipt or origin attestation.
+    static Map verify(File library) {
+        try {
+            return new RandomAccessFile(library, 'r').withCloseable { file ->
+                def h = read(file, 0, 64)
+                if (h.getInt(0) != 0x464c457f || h.get(4) != 2 || h.get(5) != 1 || h.get(6) != 1 ||
+                        Short.toUnsignedInt(h.getShort(16)) != 3 || Short.toUnsignedInt(h.getShort(18)) != 183 ||
+                        h.getInt(20) != 1 || h.getLong(24) != 0 || Short.toUnsignedInt(h.getShort(52)) != 64) {
+                    throw new IOException('expected an AArch64 shared ELF library')
+                }
+                long offset = h.getLong(32)
+                int size = Short.toUnsignedInt(h.getShort(54)), count = Short.toUnsignedInt(h.getShort(56))
+                if (size != 56 || count == 0 || count == 65535 || offset < 64 || offset > file.length() - count * 56L) {
+                    throw new IOException('invalid ELF program headers')
+                }
+                List loads = []
+                def dynamic = null
+                int dynamics = 0
+                for (int i = 0; i < count; i++) {
+                    def ph = read(file, offset + i * 56L, 56)
+                    int type = ph.getInt(0), flags = ph.getInt(4)
+                    long start = ph.getLong(8), address = ph.getLong(16), bytes = ph.getLong(32)
+                    long memory = ph.getLong(40), align = ph.getLong(48)
+                    if (start < 0 || bytes < 0 || start > file.length() - bytes) throw new IOException('invalid ELF segment range')
+                    if (type == 1) {
+                        if (address < 0 || memory < bytes || address > Long.MAX_VALUE - memory || align < 16384 || (align & (align - 1)) != 0 ||
+                                address % align != start % align || (flags & 3) == 3) {
+                            throw new IOException('invalid, writable-executable or non-16-KiB load segment')
+                        }
+                        if (bytes > 0) loads.add([start, address, bytes])
+                    } else if (type == 3) {
+                        throw new IOException('an executable worker is not the app shared library')
+                    } else if (type == 2) {
+                        if (++dynamics != 1 || bytes < 16 || bytes % 16 != 0 || address < 0 || memory < bytes) throw new IOException('invalid dynamic section')
+                        dynamic = [start, address, bytes]
+                        boolean ended = false
+                        for (long entry = 0; entry < bytes; entry += 16) {
+                            def d = read(file, start + entry, 16)
+                            long tag = d.getLong(0), value = d.getLong(8)
+                            if (tag == 0) { ended = true; break }
+                            if (tag == 0x6ffffffbL && (value & 0x08000000L) != 0) throw new IOException('PIE is not a shared library')
+                        }
+                        if (!ended) throw new IOException('unterminated dynamic section')
+                    } else if (type == 0x6474e551 && (flags & 1) != 0) {
+                        throw new IOException('executable native stack')
+                    }
+                }
+                if (loads.isEmpty() || dynamics != 1) throw new IOException('missing load/dynamic segment')
+                if (!loads.any { load ->
+                    dynamic[0] >= load[0] && dynamic[2] <= load[2] &&
+                    dynamic[0] - load[0] <= load[2] - dynamic[2] &&
+                    dynamic[1] >= load[1] && dynamic[1] - load[1] == dynamic[0] - load[0]
+                }) throw new IOException('dynamic section is not mapped by a file-backed load segment')
+                // Hash the same open object, not a same-name replacement after validation.
+                def digest = java.security.MessageDigest.getInstance('SHA-256')
+                long length = file.length(), bytes = 0
+                file.seek(0)
+                byte[] buffer = new byte[65536]
+                int n
+                while ((n = file.read(buffer)) != -1) { digest.update(buffer, 0, n); bytes += n }
+                if (bytes != length || bytes != file.length()) throw new IOException('library changed while hashing')
+                return [bytes: bytes, sha256: digest.digest().encodeHex().toString()]
+            }
+        } catch (IOException error) {
+            throw new GradleException("Invalid app library at ${library}: ${error.message}", error)
+        }
+    }
+
+    static void verifyStaged(File staged, Map original) {
+        if (verify(staged) != original) throw new GradleException('Staged app library differs from the selected input')
+    }
+}
+
 final class NativeUiBridgeInput {
     // crates/native-ui/android/build-jar.sh: deterministic classes and copied rules,
     // with toolchain-dependent JAR metadata.
@@ -183,12 +265,16 @@ abstract class StageAppLibrary extends DefaultTask {
         def source = library.get().asFile
         def saf = getSafJar().orNull?.asFile
         def pdf = getPdfJar().orNull?.asFile
+        def original = AppLibraryInput.verify(source)
         StockAdapterInputs.verifyLibrary(source, saf, pdf)
         def destination = outputDirectory.get().asFile
         fileSystem.sync {
             from(source) { into 'arm64-v8a' }
             into destination
         }
+        def staged = new File(destination, 'arm64-v8a/liballdoc_app.so')
+        AppLibraryInput.verifyStaged(staged, original)
+        StockAdapterInputs.verifyLibrary(staged, saf, pdf)
     }
 }
 

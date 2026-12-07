@@ -93,6 +93,10 @@ notices, source obligations and application dependency licensing to be resolved.
 The Android migration module consumes `liballdoc_app.so` and the matching core
 bridge JAR/rules. Its package verifier binds the bridge's class payload, not ZIP
 timestamps; optional SAF/PDF artifacts must match the enabled Rust profile.
+Staging rejects non-AArch64, PIE/executable, malformed or non-16-KiB shared
+libraries, then rechecks the copied bytes and adapter markers. These checks are
+not an app/core/SDK build receipt: a matched linked-app receipt and actual
+package qualification remain required before accepting a release.
 ### Patched upstream build
 
 Keep library modifications in `third_party/patches`, not in a maintained vendor

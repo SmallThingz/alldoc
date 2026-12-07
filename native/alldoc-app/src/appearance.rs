@@ -246,6 +246,16 @@ impl DocumentAppearance {
         }
     }
 
+    /// Read-only application-default snapshot from ManagedPdfInput, not a stored
+    /// document's settings or write authority. Unsupported image transforms keep
+    /// the original authored page rather than silently ignoring that preference.
+    pub(crate) fn from_managed_reader_snapshot(value: &[i32]) -> Option<Self> {
+        let &[1, mode @ 0..=6, roughness @ 0..=100, paper @ 0..=1, tint @ 0..=1, image] = value
+            else { return None; };
+        if !matches!(image, 1 | 2) { return None; } // KEEP/AUTO; DIM/RECOLOR not implemented here.
+        Some(Self::from_saved(mode, Some(paper != 0), Some(tint != 0), Some(roughness)))
+    }
+
     /// Requested semantic paper/ink for the existing PDF producer. Unknown
     /// system mode and Original keep authored pages; chrome is not authority.
     /// This says nothing about whether a particular PDF can be transformed.
@@ -350,6 +360,24 @@ pub enum DocumentBrush<'a> { Paper(DocumentPaint), Solid(Color), Pixels(&'a [u32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_reader_snapshot_preserves_saved_roles_and_declines_unknown_policy() {
+        let dark = DocumentAppearance::from_managed_reader_snapshot(&[1, 1, 40, 1, 0, 2]).unwrap();
+        assert_eq!(dark, DocumentAppearance::from_saved(1, Some(true), Some(false), Some(40)));
+        assert_eq!(dark.pdf_roles(Some(false)), dark.pdf_roles(Some(true)));
+        let original = DocumentAppearance::from_managed_reader_snapshot(&[1, 0, 20, 0, 0, 1]).unwrap();
+        assert_eq!(original.pdf_roles(Some(true)), None);
+        let system = DocumentAppearance::from_managed_reader_snapshot(&[1, 6, 20, 0, 0, 2]).unwrap();
+        assert_eq!(system.pdf_roles(None), None);
+        assert_ne!(system.pdf_roles(Some(false)), system.pdf_roles(Some(true)));
+        for invalid in [vec![], vec![1, 1, 40, 1, 0], vec![1, 1, 40, 1, 0, 2, 7],
+            vec![0, 1, 40, 1, 0, 2], vec![1, 7, 40, 1, 0, 2], vec![1, 1, 101, 1, 0, 2],
+            vec![1, 1, -1, 1, 0, 2], vec![1, 1, 40, 2, 0, 2], vec![1, 1, 40, 1, -1, 2],
+            vec![1, 1, 40, 1, 0, 3], vec![1, 1, 40, 1, 0, 0], vec![1, 1, 40, 1, 0, 99]] {
+            assert_eq!(DocumentAppearance::from_managed_reader_snapshot(&invalid), None);
+        }
+    }
 
     #[test]
     fn pdf_roles_require_actual_system_sample_and_preserve_original() {

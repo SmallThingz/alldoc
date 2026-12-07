@@ -120,6 +120,7 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
     target: u32,
     generation: u64,
     appearance: Option<PdfPaperInk>,
+    document_appearance: Option<crate::appearance::DocumentAppearance>,
     layout: ReaderLayout,
     rasters: ReaderRasters,
     load: Load,
@@ -131,10 +132,27 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
 impl<I> PdfPage<I> {
     pub(super) fn new(document: Ticket, scope: RenderScope, page_count: u32) -> Option<Self> {
         (1..=i32::MAX as u32).contains(&page_count).then(|| Self {
-            document, count: page_count, target: 0, generation: 0, appearance: None,
+            document, count: page_count, target: 0, generation: 0, appearance: None, document_appearance: None,
             layout: ReaderLayout::new(0, 0, 1.0),
             rasters: ReaderRasters::open(scope, 0), load: Load::Needed, shown: None, neighbor: None,
         })
+    }
+
+    pub(super) fn set_document_appearance(&mut self, value: Option<crate::appearance::DocumentAppearance>) {
+        self.document_appearance = value;
+    }
+
+    fn requested_appearance(&self, system_dark: Option<bool>) -> Option<PdfPaperInk> {
+        let (paper, ink, roughness) = self.document_appearance?.pdf_roles(system_dark)?;
+        PdfPaperInk::new(paper, ink, roughness)
+    }
+
+    pub(super) fn appearance_changes(&self, system_dark: Option<bool>) -> bool {
+        self.requested_appearance(system_dark) != self.appearance
+    }
+
+    pub(super) fn apply_system_dark(&mut self, system_dark: Option<bool>) {
+        self.set_appearance(self.requested_appearance(system_dark));
     }
 
     pub(super) fn set_appearance(&mut self, appearance: Option<PdfPaperInk>) {
@@ -479,6 +497,24 @@ mod tests {
 
     fn ink(dark: bool) -> Option<PdfPaperInk> {
         PdfPaperInk::new(if dark { [0; 3] } else { [255; 3] }, if dark { [238; 3] } else { [32; 3] }, 0)
+    }
+
+    #[test]
+    fn saved_original_and_unavailable_snapshot_do_not_guess_system_appearance() {
+        use crate::appearance::{DocumentAppearance, ReadingMode};
+        for settings in [None, Some(DocumentAppearance { mode: ReadingMode::Original, ..Default::default() })] {
+            let mut page = reader();
+            page.set_document_appearance(settings);
+            page.apply_system_dark(Some(true));
+            let request = page.take_request().unwrap();
+            assert_eq!(request.appearance, None);
+            assert!(!page.appearance_changes(Some(false)));
+            assert!(!page.appearance_changes(None));
+        }
+        let mut page = reader();
+        page.set_document_appearance(Some(DocumentAppearance::default()));
+        page.apply_system_dark(None);
+        assert!(page.appearance_changes(Some(true)));
     }
 
     #[test]

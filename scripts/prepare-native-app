@@ -32,6 +32,7 @@ FILES = [Path("native/render/core/src/reader_limits.rs"), Path("scripts/fixtures
          Path("LICENSE"), Path("NOTICE")]
 # Optional managed producer closure; never export the whole stock app source tree.
 OWNED_PDF_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc") / name for name in (
+    "theme/ThemeSettings.kt", "state/ReaderAppearancePreferences.kt",
     "engine/DocumentInputCustody.kt", "engine/OwnedPdfReaderInput.kt",
     "engine/ManagedPdfInput.kt", "engine/PdfPaperRoughness.kt", "pdf/NativePdfExports.kt",
     "pdf/PdfChildExit.kt", "pdf/PdfColdPhaseProbe.kt", "pdf/OwnedPdfExportCleanup.kt"))

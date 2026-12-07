@@ -46,6 +46,17 @@ internal class ManagedPdfInput private constructor(private val context: Context)
         incoming = null
     }
 
+    /** Snapshot defaults once for this accepted flow, before PDF custody/render work.
+     * No listener, write, document registration or Activity is created. */
+    fun appearance(nonce: Long): IntArray {
+        current(nonce)
+        val saved = app.smallthingz.alldoc.state.ReaderAppearancePreferences.read {
+            context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+        }
+        current(nonce) // A blocked preference read cannot carry approval into a successor.
+        return app.smallthingz.alldoc.state.ReaderAppearancePreferences.encode(saved)
+    }
+
     fun admit(borrowedFd: Int, nonce: Long) {
         begin(nonce)
         check(!admissionAttempted)

@@ -98,13 +98,20 @@ enum Work {
     Discard(BaseRequest),
 
 }
+#[cfg(feature = "external-pdf-page")]
+struct OpenedPdf {
+    count: u32,
+    // Only the matching open receipt installs this immutable default snapshot.
+    appearance: Option<crate::appearance::DocumentAppearance>,
+}
+
 enum Reply {
     #[cfg(feature = "external-pdf-zoom")]
     Zoom(zoom_worker::ZoomReply),
     #[cfg(feature = "external-pdf-page")]
     PdfRetired(Ticket, &'static str),
     #[cfg(feature = "external-pdf-page")]
-    PdfOpened(Ticket, Result<u32, &'static str>),
+    PdfOpened(Ticket, Result<OpenedPdf, &'static str>),
     #[cfg(feature = "external-pdf-page")]
     Rendered(BaseRequest, Result<Candidate, &'static str>),
     #[cfg(feature = "external-pdf-page")]
@@ -429,22 +436,27 @@ impl Flow {
         changed
     }
 
+    pub(crate) fn pdf_appearance_changes(&self, system_dark: Option<bool>) -> bool {
+        matches!(&self.0, Ok(live) if matches!(&live.phase, Phase::Pdf(_, page)
+            if page.appearance_changes(system_dark)))
+    }
+
     pub(crate) fn viewport(&mut self, width: i32, height: i32, density: f32,
-        appearance: Option<smallthingz_native_ui::alldoc::pdf::PdfPaperInk>,
+        system_dark: Option<bool>,
     ) {
-        self.demand(|page| { page.set_appearance(appearance); page.set_viewport(width, height, density); true });
+        self.demand(|page| { page.apply_system_dark(system_dark); page.set_viewport(width, height, density); true });
     }
 
     pub(crate) fn ready_at(&mut self, width: i32, height: i32, density: f32,
-        appearance: Option<smallthingz_native_ui::alldoc::pdf::PdfPaperInk>,
+        system_dark: Option<bool>,
     ) -> Progress {
         // Invalidate a resized demand before preflight/commit. Dispatch the first
         // or replacement base only after the preceding worker reply has settled.
         #[cfg(feature = "external-pdf-zoom")]
         let was_live = self.0.is_ok();
-        self.viewport(width, height, density, appearance);
+        self.viewport(width, height, density, system_dark);
         let progress = self.ready();
-        self.viewport(width, height, density, appearance);
+        self.viewport(width, height, density, system_dark);
         #[cfg(feature = "external-pdf-zoom")]
         if (was_live && self.0.is_err() || self.0.as_ref().is_ok_and(|live| live.zoom.redraw()))
             && matches!(progress, Progress::None) {
@@ -530,12 +542,13 @@ impl Live {
                 use crate::reader::RenderScope;
                 use std::sync::atomic::AtomicU64;
                 static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
-                let count = result?;
+                let opened = result?;
                 let document = NEXT_SCOPE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                     .map_err(|_| UNAVAILABLE)?;
                 let scope = RenderScope { document, lease: 1, generation: 0 };
-                self.phase = Phase::Pdf(ticket, Box::new(PdfPage::new(ticket, scope, count)
-                    .ok_or("The PDF has no readable page.")?));
+                let mut page = PdfPage::new(ticket, scope, opened.count).ok_or("The PDF has no readable page.")?;
+                page.set_document_appearance(opened.appearance);
+                self.phase = Phase::Pdf(ticket, Box::new(page));
                 Ok(Progress::Changed)
             }
             #[cfg(feature = "external-pdf-zoom")]
@@ -631,7 +644,7 @@ mod tests {
         let current = dispatched(&mut owner);
         let stale = dispatched(&mut PlatformOwner::new().unwrap());
         // Bundled office-guide.pdf: three pages, each 600 x 800 points.
-        let mailbox = Arc::new(Mutex::new(Some(Reply::PdfOpened(stale, Ok(3)))));
+        let mailbox = Arc::new(Mutex::new(Some(Reply::PdfOpened(stale, Ok(OpenedPdf { count: 3, appearance: None })))));
         let (work, jobs) = sync_channel(1);
         let mut flow = Flow(Ok(Live {
             #[cfg(feature = "external-pdf-zoom")]
@@ -641,7 +654,7 @@ mod tests {
 
         assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
-        *mailbox.lock().unwrap() = Some(Reply::PdfOpened(current, Ok(3)));
+        *mailbox.lock().unwrap() = Some(Reply::PdfOpened(current, Ok(OpenedPdf { count: 3, appearance: None })));
         assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::Changed));
         let Work::Render(r) = jobs.try_recv().unwrap() else { panic!("expected first render") };
         assert_eq!((r.document, r.page, r.ticket.page()), (current, 0, 0));
@@ -708,6 +721,40 @@ mod tests {
 
     #[cfg(feature = "external-pdf-owned-input")]
     #[test]
+    fn saved_defaults_arrive_only_with_the_current_open_and_never_from_a_late_reply() {
+        use crate::appearance::{DocumentAppearance, ReadingMode};
+        use std::sync::mpsc::TryRecvError;
+        let mut owner = PlatformOwner::new().unwrap();
+        let current = dispatched(&mut owner);
+        let stale = dispatched(&mut PlatformOwner::new().unwrap());
+        let mailbox = Arc::new(Mutex::new(None));
+        let (work, jobs) = sync_channel(1);
+        let mut flow = Flow(Ok(Live {
+            #[cfg(feature = "external-pdf-zoom")]
+            zoom: Default::default(),
+            recent: Recent::Done, owner, phase: Phase::Parsing(current), work,
+            replies: Arc::downgrade(&mailbox), stop: Arc::default(),
+        }));
+        let saved_dark = DocumentAppearance { mode: ReadingMode::Dark, ..Default::default() };
+        let saved_light = DocumentAppearance { mode: ReadingMode::Light, ..Default::default() };
+        let opened = |appearance| OpenedPdf { count: 3, appearance: Some(appearance) };
+        *mailbox.lock().unwrap() = Some(Reply::PdfOpened(stale, Ok(opened(saved_light))));
+        assert!(matches!(flow.ready_at(480, 960, 1.0, Some(false)), Progress::None));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        *mailbox.lock().unwrap() = Some(Reply::PdfOpened(current, Ok(opened(saved_dark))));
+        assert!(matches!(flow.ready_at(480, 960, 1.0, Some(false)), Progress::Changed));
+        let Work::Render(b) = jobs.try_recv().unwrap() else { panic!("current saved appearance render") };
+        assert_eq!(b.appearance, smallthingz_native_ui::alldoc::pdf::PdfPaperInk::new([0; 3], [238; 3], 0));
+        assert!(!flow.pdf_appearance_changes(Some(true))); // explicit Dark ignores system toggles
+        *mailbox.lock().unwrap() = Some(Reply::PdfOpened(stale, Err("late A open failure")));
+        assert!(matches!(flow.ready_at(480, 960, 1.0, Some(false)), Progress::None));
+        *mailbox.lock().unwrap() = Some(Reply::PdfOpened(current, Ok(opened(saved_light))));
+        assert!(matches!(flow.ready_at(480, 960, 1.0, Some(false)), Progress::None));
+        assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[cfg(feature = "external-pdf-owned-input")]
+    #[test]
     fn same_geometry_shell_night_change_cancels_old_request_before_ready() {
         use crate::{Shell, Route, reader::RenderScope};
         use native_ui::app::{AppEvent, WindowConfiguration, WindowMetrics};
@@ -715,7 +762,8 @@ mod tests {
         let ticket = dispatched(&mut owner);
         let mailbox = Arc::new(Mutex::new(None));
         let (work, jobs) = sync_channel(1);
-        let page = PdfPage::new(ticket, RenderScope { document: 1, lease: 1, generation: 0 }, 2).unwrap();
+        let mut page = PdfPage::new(ticket, RenderScope { document: 1, lease: 1, generation: 0 }, 2).unwrap();
+        page.set_document_appearance(Some(crate::appearance::DocumentAppearance::default()));
         let flow = Flow(Ok(Live {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: Default::default(),
@@ -728,13 +776,13 @@ mod tests {
             configuration: Some(light), ..Shell::default() };
         shell.pdf_viewport(shell.metrics);
         let Work::Render(a) = jobs.try_recv().unwrap() else { panic!("light render") };
-        assert_eq!(a.appearance, crate::pdf_appearance(Some(light)));
+        assert_eq!(a.appearance, smallthingz_native_ui::alldoc::pdf::PdfPaperInk::new([255; 3], [32; 3], 0));
         assert!(!shell.update(AppEvent::WindowConfiguration(Some(dark))).is_empty());
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
         *mailbox.lock().unwrap() = Some(Reply::Rendered(a, Err("late light failure")));
         shell.ready();
         let Work::Render(b) = jobs.try_recv().unwrap() else { panic!("dark replacement") };
-        assert_eq!(b.appearance, crate::pdf_appearance(Some(dark)));
+        assert_eq!(b.appearance, smallthingz_native_ui::alldoc::pdf::PdfPaperInk::new([0; 3], [238; 3], 0));
         assert_ne!(a.ticket, b.ticket);
         *mailbox.lock().unwrap() = Some(Reply::Rendered(a, Err("duplicate A error")));
         shell.ready();

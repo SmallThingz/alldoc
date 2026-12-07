@@ -39,6 +39,7 @@ impl Producer {
             // the worker-only factory on the Activity thread.
             env.get_static_method_id(&class, jni_str!("newEmpty"),
                 jni_sig!("(Landroid/content/Context;)Lapp/smallthingz/alldoc/engine/ManagedPdfInput;"))?;
+            env.get_method_id(&class, jni_str!("appearance"), jni_sig!("(J)[I"))?;
             env.get_method_id(&class, jni_str!("admit"), jni_sig!("(IJ)V"))?;
             env.get_method_id(&class, jni_str!("openOriginal"), jni_sig!("(J)I"))?;
             env.get_method_id(&class, jni_str!("preparePage"), jni_sig!("(IIIIIJ)I"))?;
@@ -79,6 +80,21 @@ pub(super) struct Lease {
     _worker: PhantomData<Rc<()>>,
 }
 impl Lease {
+    pub(super) fn appearance(&self, cancel: &Cancellation) -> Result<Option<crate::appearance::DocumentAppearance>, Error> {
+        self.call(cancel, |env, nonce| {
+            let value = step(env, Error::Unavailable, |env| {
+                let value = env.call_method(self.object.as_obj(), jni_str!("appearance"),
+                    jni_sig!("(J)[I"), &[JValue::Long(nonce)])?.l()?;
+                let value = env.cast_local::<jni::objects::JIntArray>(value)?;
+                if value.len(env)? != 6 { return Ok(None); }
+                let mut snapshot = [0; 6];
+                value.get_region(env, 0, &mut snapshot)?;
+                Ok(crate::appearance::DocumentAppearance::from_managed_reader_snapshot(&snapshot))
+            })?;
+            Ok(value)
+        })
+    }
+
     fn call<T>(&self, cancel: &Cancellation, call: impl FnOnce(&mut Env<'_>, i64) -> Result<T, Error>) -> Result<T, Error> {
         if cancel.is_cancelled() || self.stop.is_cancelled() { return Err(Error::Cancelled); }
         let stop = self.stop.clone();

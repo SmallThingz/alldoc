@@ -169,7 +169,7 @@ Source preparation/lock resolution is not a linked binary, APK, visual, IME or
 accessibility qualification. Direct unprepared Cargo builds are not supported: the app uses APIs supplied
 by the pinned SDK patch. Build this prepared source view, including for tests.
 
-`--owned-pdf` also exports the eight managed input/producer units and PDF
+`--owned-pdf` also exports the explicit managed input/producer and shared appearance units and PDF
 notices from the same committed app revision. Missing units or owned consumer
 rules refuse preparation; no whole stock editor/parser source tree is imported.
 This only prepares sources. It does not activate the feature, approve native
@@ -216,3 +216,15 @@ under the instrumentation status key `alldoc.reader.geometry`.
 including zero observation calls for a stock target. Compiling the Android
 caller and passing that gate test do not qualify APK packaging, the runtime
 setup, native pixels, gestures, selection or device ownership.
+
+For the optional owned-PDF route, the existing open worker reads one global
+reader-appearance snapshot from its own application's `reader` preferences.
+The stock ReaderModel and this adapter use the same decoder. The snapshot
+travels with the accepted PDF-open ticket; stale results cannot reset a later
+reader. System mode uses the actual window sample; Original and unavailable
+snapshots retain authored pages. Unsupported DIM/RECOLOR image preferences also
+retain authored pages rather than silently applying a different image policy.
+This is not a per-document database restore, a settings UI, or access to the
+stock application's separate sandbox. Changes to global defaults affect a new
+open, not an already accepted document. The migration package remains gated on
+its complete matched managed/native inputs and Android qualification.

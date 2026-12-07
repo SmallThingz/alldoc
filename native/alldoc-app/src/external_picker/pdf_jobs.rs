@@ -1,5 +1,5 @@
 use super::{
-    Reply, Stop,
+    Reply, Stop, OpenedPdf,
     pdf_page::{BaseRequest, Promotion},
     pdf_session::Session,
 };
@@ -32,7 +32,7 @@ impl PdfJobs {
             Some(_) => Err("PDF document ticket does not match."),
             None => Session::open(file, service, cancel).and_then(|session| {
                 let (_, session) = self.0.insert((ticket, session));
-                session.finish_open(cancel)
+                session.finish_open(cancel).map(|count| OpenedPdf { count, appearance: None })
             }),
         };
         Reply::PdfOpened(ticket, result)
@@ -47,10 +47,13 @@ impl PdfJobs {
             if cancel.is_cancelled() { return Err(message(Error::Cancelled)); }
             let service = service.ok_or(message(Error::Unavailable))?;
             let lease = producer.lease(file, cancel.clone()).map_err(message)?;
+            // Read on this original worker and carry only this ticket's settled
+            // snapshot. No UI preference I/O or invented document-state lookup.
+            let appearance = lease.appearance(cancel).map_err(message)?;
             match service.open_owned_reader(Box::new(lease), cancel) {
                 Ok(doc) => {
                     let (_, session) = self.0.insert((ticket, Session::from_opened(doc)));
-                    session.finish_open(cancel)
+                    session.finish_open(cancel).map(|count| OpenedPdf { count, appearance })
                 }
                 Err(mut failure) => {
                     let error = failure.error();

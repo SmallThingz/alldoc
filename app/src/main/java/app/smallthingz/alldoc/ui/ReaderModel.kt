@@ -27,6 +27,7 @@ import app.smallthingz.alldoc.engine.SheetRaster
 import app.smallthingz.alldoc.engine.SheetGeometry
 import app.smallthingz.alldoc.engine.SheetViewport
 import app.smallthingz.alldoc.engine.WorkbookInfo
+import app.smallthingz.alldoc.state.ReaderAppearancePreferences
 import app.smallthingz.alldoc.state.FixedPageFormat
 import app.smallthingz.alldoc.state.SheetPosition
 import kotlinx.coroutines.CompletableDeferred
@@ -2285,21 +2286,7 @@ class ReaderModel internal constructor(application: Application, private val sup
     // StateWorker may drain an early preference write before the model's initialization read.
     private fun loadDefaultAppearance(): ThemeSettings {
         if (!defaultLoaded) {
-            defaultAppearance = runCatching {
-                val saved = preferences()
-                val mode = ReadingMode.valueOf(saved.getString("mode", "SYSTEM")!!)
-                val hasSavedAppearance = saved.contains("mode") || saved.contains("imageTreatment") ||
-                    saved.contains("paperRoughness") || saved.contains("paper") || saved.contains("tint")
-                // Older preferences without a roughness key mean zero, not the new-value default.
-                val roughness = saved.getInt("paperRoughness", if (hasSavedAppearance) 0 else 20)
-                ThemeSettings(mode,
-                    when {
-                        saved.contains("imageTreatment") -> ImageTreatment.valueOf(saved.getString("imageTreatment", "AUTO")!!)
-                        else -> ImageTreatment.AUTO
-                    }, roughness,
-                    saved.getBoolean("paper", mode == ReadingMode.SEPIA),
-                    saved.getBoolean("tint", mode == ReadingMode.SEPIA)).normalized()
-            }.getOrDefault(ThemeSettings(ReadingMode.SYSTEM, paperRoughness = 0))
+            defaultAppearance = ReaderAppearancePreferences.read { preferences() }
             defaultLoaded = true
         }
         return defaultAppearance

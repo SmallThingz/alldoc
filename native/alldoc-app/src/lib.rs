@@ -95,17 +95,8 @@ fn update_zoom_controls(previous: Option<WindowConfiguration>, next: Option<Wind
 }
 
 #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
-fn pdf_appearance(config: Option<WindowConfiguration>) -> Option<smallthingz_native_ui::alldoc::pdf::PdfPaperInk> {
-    #[cfg(feature = "external-pdf-owned-input")]
-    {
-        // The migration route currently has no persisted reader-settings binding.
-        // Use its actual document default, not a fabricated saved preference or chrome color.
-        let (paper, ink, roughness) = appearance::DocumentAppearance::default()
-            .pdf_roles(config.and_then(|c| c.system_dark))?;
-        smallthingz_native_ui::alldoc::pdf::PdfPaperInk::new(paper, ink, roughness)
-    }
-    #[cfg(not(feature = "external-pdf-owned-input"))]
-    { let _ = config; None }
+fn pdf_system_dark(config: Option<WindowConfiguration>) -> Option<bool> {
+    config.and_then(|c| c.system_dark)
 }
 
 impl Shell {
@@ -147,7 +138,7 @@ impl Shell {
             let bounds = size.bounds();
             #[cfg(feature = "external-pdf-zoom")]
             flow.zoom_geometry(bounds, zoom_scales(self.configuration));
-            flow.viewport(bounds.right, bounds.bottom, density(self.configuration), pdf_appearance(self.configuration));
+            flow.viewport(bounds.right, bounds.bottom, density(self.configuration), pdf_system_dark(self.configuration));
         }
     }
 
@@ -185,7 +176,7 @@ impl Shell {
                     return if resized || font_changed { AppChanges::ALL } else { AppChanges::NONE };
                 }
                 #[cfg(all(target_os = "android", feature = "external-pdf-owned-input"))]
-                if pdf_appearance(previous) != pdf_appearance(next) && matches!(self.route, Route::External(_)) {
+                if let Route::External(flow) = &self.route && flow.pdf_appearance_changes(pdf_system_dark(next)) {
                     // Invalidate before a result-ready callback can promote the old palette.
                     self.pdf_viewport(self.metrics);
                     return AppChanges::ALL;
@@ -273,7 +264,7 @@ impl Shell {
                 let bounds = self.metrics.bounds();
                 #[cfg(feature = "external-pdf-zoom")]
                 flow.zoom_geometry(bounds, zoom_scales(self.configuration));
-                flow.ready_at(bounds.right, bounds.bottom, density(self.configuration), pdf_appearance(self.configuration))
+                flow.ready_at(bounds.right, bounds.bottom, density(self.configuration), pdf_system_dark(self.configuration))
             };
             #[cfg(not(feature = "external-pdf-page"))]
             let progress = flow.ready();

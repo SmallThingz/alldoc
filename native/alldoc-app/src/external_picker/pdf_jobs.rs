@@ -9,12 +9,23 @@ use std::{fs::File, sync::Arc};
 
 /// One accepted document per route worker. Drop inside the worker's Slot lifetime.
 #[derive(Default)]
-pub(super) struct PdfJobs(Option<(Ticket, Session)>);
+pub(super) struct PdfJobs(Option<(Ticket, Session)>,
+    #[cfg(feature = "external-pdf-owned-input")]
+    Option<smallthingz_native_ui::alldoc::pdf::PdfOwnedOpenFailure>,
+);
 
 impl PdfJobs {
     pub(super) fn open(
-        &mut self, file: File, ticket: Ticket, service: Option<&Arc<PdfService>>, cancel: &Stop,
+        &mut self, file: File, ticket: Ticket, service: Option<&Arc<PdfService>>, cancel: &Arc<Stop>,
+        #[cfg(feature = "external-pdf-owned-input")] producer: Option<&Arc<super::pdf_owned_input::Producer>>,
     ) -> Reply {
+        // A failed cleanup belongs to this worker until exit; never replace it.
+        #[cfg(feature = "external-pdf-owned-input")]
+        if self.1.is_some() { return Reply::PdfOpened(ticket, Err("PDF cleanup is still unconfirmed.")); }
+        #[cfg(feature = "external-pdf-owned-input")]
+        if self.0.is_none() && let Some(producer) = producer {
+            return self.open_owned(file, ticket, service, cancel, producer);
+        }
         // Neither a replay nor a foreign open may replace the live renderer.
         let result = match &self.0 {
             Some((held, _)) if *held == ticket => Err("PDF document is already open."),
@@ -25,6 +36,34 @@ impl PdfJobs {
                 count
             }),
         };
+        Reply::PdfOpened(ticket, result)
+    }
+
+    #[cfg(feature = "external-pdf-owned-input")]
+    fn open_owned(&mut self, file: File, ticket: Ticket, service: Option<&Arc<PdfService>>,
+        cancel: &Arc<Stop>, producer: &super::pdf_owned_input::Producer) -> Reply {
+        use super::pdf_session::message;
+        use smallthingz_native_ui::alldoc::pdf::Error;
+        let result = (|| {
+            if cancel.is_cancelled() { return Err(message(Error::Cancelled)); }
+            let service = service.ok_or(message(Error::Unavailable))?;
+            let lease = producer.lease(file, cancel.clone()).map_err(message)?;
+            match service.open_owned_reader(Box::new(lease), cancel) {
+                Ok(doc) => {
+                    let session = Session::from_opened(doc);
+                    let count = session.count();
+                    self.0 = Some((ticket, session));
+                    Ok(count)
+                }
+                Err(mut failure) => {
+                    let error = failure.error();
+                    // Exactly one explicit rollback retry. It never opens/draws.
+                    if failure.cleanup_pending() { let _ = failure.close(); }
+                    if failure.cleanup_pending() { self.1 = Some(failure); }
+                    Err(message(error))
+                }
+            }
+        })();
         Reply::PdfOpened(ticket, result)
     }
 

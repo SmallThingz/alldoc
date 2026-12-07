@@ -26,6 +26,8 @@ version = "0.1.0"
 dependencies = [
  "alldoc",
  "crc32fast",
+ "jni",
+ "libc",
  "native-ui",
  "nucleo-matcher",
  "quick-xml",

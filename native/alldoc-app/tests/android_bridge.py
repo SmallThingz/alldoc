@@ -65,6 +65,7 @@ def main(args):
         # Two valid capabilities in the first chunk must not hide a resumed marker
         # that crosses the second boundary. These files are scanner fixtures, not ELFs.
         (work / "resumed.so").write_bytes((saf_marker + pdf_marker).ljust(2 * 65536 - 7, b"x") + resumed_marker)
+        (work / "owned-pdf.so").write_bytes((saf_marker + pdf_marker).ljust(2 * 65536 - 7, b"x") + marker(b"require.owned-pdf-input"))
         program = '''import org.gradle.api.GradleException
 ''' + classes + r'''
 int controls = 0
@@ -106,7 +107,14 @@ refuse('late resumed marker cannot use stock launcher') {
         throw expected
     }
 }
-assert controls == (args.size() == 6 ? 24 : 23)
+refuse('late owned-PDF marker cannot omit producer package') {
+    try { StockAdapterInputs.verifyLibrary(new File(dir, 'owned-pdf.so'), saf, pdf) }
+    catch (GradleException expected) {
+        assert expected.message.contains('requires the app-owned PDF producer'): expected.message
+        throw expected
+    }
+}
+assert controls == (args.size() == 6 ? 25 : 24)
 println("PASS ${controls} actual Gradle validator controls; scanner fixtures are not ELF/link or Android runtime evidence")
 '''
         script = work / "controls.groovy"

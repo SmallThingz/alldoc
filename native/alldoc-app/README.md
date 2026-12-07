@@ -10,7 +10,9 @@ cargo run --manifest-path native/alldoc-app/Cargo.toml --profile terminal-releas
 
 Use app-controlled regular files, not provider URIs or concurrently replaced
 paths. Up to four explicit files are decoded by one startup worker before the
-terminal is acquired. A failed batch opens no Reader. The first document opens
+terminal is acquired. An initial failure opens no Reader. Later failures appear only when chosen,
+and **Back to document** restores the previous Reader at its retained page.
+Errors are consumed once, without automatic retry. The first document opens
 at startup; return **Back to Home**, then choose **Open a document** to advance.
 A new Reader starts at the beginning. Closing drops any remaining documents.
 Without `--open`, the usual Home starts. `--help` does not acquire the terminal.
@@ -26,3 +28,7 @@ The terminal requires panic unwinding to restore terminal modes; the
 ```sh
 cargo test --manifest-path native/alldoc-app/Cargo.toml --features terminal --test terminal_sequence
 ```
+
+Failed-open recovery has its own production integration target, `terminal_recovery`.
+The Linux prose view retains the selected document/block and page anchor; it
+does not expose Android-style selectable text or provider authority.

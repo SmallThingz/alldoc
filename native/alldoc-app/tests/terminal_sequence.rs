@@ -46,12 +46,12 @@ fn same_shell_rtf_docx_fb2_transitions_retire_cursor_cache_and_home_admission() 
  println!("same Shell: RTF terminal EOF -> Home -> DOCX byte0/heading -> Home -> {} FB2 pages, reverse, exhausted Home and close",all.len());
 }
 #[test]
-fn pending_batch_close_and_failed_batch_do_not_install_a_reader() {
+fn pending_batch_close_and_failed_initial_open_do_not_install_a_reader() {
  let mut app=TerminalApp::open_locals(vec![path("table.rtf"),path("report.docx")]).unwrap();
  app.update(AppEvent::Closed);app.update(AppEvent::Opened(size(60,45)));
  assert!(app.with_node(|n|button(n,"Open a document")).flatten().is_none());
  assert!(app.with_node(|n|button(n,"Open Office guide example")).flatten().is_some());
- assert!(TerminalApp::open_locals(vec![path("table.rtf"),path("missing.docx")]).is_err());
+ assert!(TerminalApp::open_locals(vec![path("missing.docx"),path("table.rtf")]).is_err());
  assert!(TerminalApp::open_locals(Vec::new()).is_err());
  assert!(TerminalApp::open_locals(vec![path("table.rtf");5]).is_err());
 }

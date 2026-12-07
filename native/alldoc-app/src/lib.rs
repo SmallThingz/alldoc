@@ -417,11 +417,36 @@ pub mod terminal_app {
     use native_ui::dsl::TextFieldChange;
 
     /// The existing AllDoc routes, without Android picker or clipboard authority.
-    pub struct TerminalApp(Shell, std::collections::VecDeque<document::Document>, bool);
+    pub struct TerminalApp(Shell, std::collections::VecDeque<Result<document::Document, document::OpenError>>, bool, Recovery);
+
+    #[derive(Default)]
+    struct Recovery {
+        // Move the actual Reader, including its immutable text, format and page cache.
+        // Neither a failed candidate nor Back reconstructs it from byte zero.
+        previous: Option<reading_scene::Reader>,
+        failure: Option<LocalFailure>,
+        next_back: u32,
+    }
+
+    struct LocalFailure { message: &'static str, back: ActionId }
+
+    impl Recovery {
+        fn failed(&mut self, error: document::OpenError) {
+            let message = match error {
+                document::OpenError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => "Document not found.",
+                document::OpenError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => "Document access denied.",
+                document::OpenError::Io(_) => "Unable to read this document.",
+                document::OpenError::Parse(_) => "Invalid or unsupported document.",
+            };
+            // One four-ID range per bounded batch; never alias an old error's Back.
+            self.failure = Some(LocalFailure { message, back: ActionId(self.next_back) });
+            self.next_back += 1;
+        }
+    }
 
     impl Default for TerminalApp {
         fn default() -> Self {
-            Self(Shell { home: Home::session(false), ..Shell::default() }, Default::default(), false)
+            Self(Shell { home: Home::session(false), ..Shell::default() }, Default::default(), false, Recovery::default())
         }
     }
 
@@ -436,7 +461,9 @@ pub mod terminal_app {
         /// Decode a bounded, explicit local batch on one startup worker before
         /// raw mode. First Opened installs the first document; subsequent ones
         /// require Back and the current Home's genuine Open-a-document action.
-        /// A failed batch enters no terminal; close drops all remaining documents.
+        /// An initial failure enters no terminal. Later errors are retained until
+        /// their explicit Home admission; Back restores the actual previous Reader.
+        /// Close drops the pending batch, error and retained Reader without replay.
         /// No picker, permission, recents registration or live editor replacement.
         #[cfg(target_os = "linux")]
         pub fn open_locals(paths: Vec<std::path::PathBuf>) -> Result<Self, document::OpenError> {
@@ -444,15 +471,26 @@ pub mod terminal_app {
                 return Err(document::OpenError::Io(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput, "Expected one to four local documents")));
             }
+            use std::sync::atomic::{AtomicU32, Ordering};
+            // Disjoint from Reader and Home actions. Reserve once before any I/O;
+            // at most three later errors can be shown by this four-document batch.
+            static NEXT_BACK: AtomicU32 = AtomicU32::new(0x3800_0000);
+            let next_back = NEXT_BACK.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+                |n| n.checked_add(4).filter(|next| *next < 0x3900_0000))
+                .map_err(|_| document::OpenError::Io(std::io::Error::other("local action IDs exhausted")))?;
             let worker = std::thread::Builder::new().name("alldoc-open".into()).spawn(move || {
                 let mut documents = std::collections::VecDeque::with_capacity(paths.len());
-                for path in paths {
-                    let doc = document::open(&path, &mut || false)?;
-                    if !matches!(document::external_text_kind(&doc), Some(document::ExternalTextKind::Document)) {
-                        return Err(document::OpenError::Io(std::io::Error::new(
-                            std::io::ErrorKind::Unsupported, "No prose text preview for this document")));
-                    }
-                    documents.push_back(doc);
+                for (index, path) in paths.into_iter().enumerate() {
+                    let result = document::open(&path, &mut || false).and_then(|doc| {
+                        if matches!(document::external_text_kind(&doc), Some(document::ExternalTextKind::Document)) {
+                            Ok(doc)
+                        } else {
+                            Err(document::OpenError::Io(std::io::Error::new(
+                                std::io::ErrorKind::Unsupported, "No prose text preview for this document")))
+                        }
+                    });
+                    if index == 0 { documents.push_back(Ok(result?)); }
+                    else { documents.push_back(result); }
                 }
                 Ok(documents)
             }).map_err(document::OpenError::Io)?;
@@ -462,20 +500,57 @@ pub mod terminal_app {
             app.0.home.set_local_open_available(documents.len() > 1);
             app.1 = documents;
             app.2 = true;
+            app.3.next_back = next_back;
             Ok(app)
         }
 
         pub fn update(&mut self, event: AppEvent) -> AppChanges {
-            if event == AppEvent::Closed { self.1.clear(); self.2 = false; }
+            if event == AppEvent::Closed {
+                self.1.clear(); self.2 = false; self.3 = Recovery::default();
+                self.0.home.set_local_open_available(false);
+                return self.0.reduce(event, |_| None);
+            }
+            if let Some(failure) = &self.3.failure {
+                return match event {
+                    AppEvent::Action(action) if action == failure.back => {
+                        self.3.failure = None;
+                        if let Some(reader) = self.3.previous.take() { self.0.route = Route::Reader(reader); }
+                        else { self.0.show_home(); }
+                        AppChanges::ALL
+                    }
+                    // Hidden Home, Reader and retired error actions cannot dismiss
+                    // this failure, consume the next candidate or mutate the anchor.
+                    AppEvent::Action(_) => AppChanges::NONE,
+                    AppEvent::Opened(_) | AppEvent::Resized(_) | AppEvent::WindowConfiguration(_) => {
+                        self.0.reduce(event, |_| None);
+                        AppChanges::ALL
+                    }
+                    _ => AppChanges::NONE,
+                };
+            }
             let pending = &mut self.1;
-            let changes = self.0.reduce(event, |expected| {
-                if expected.is_some() { return None; } // no borrowed recent-file authority
-                pending.pop_front().map(|doc| Route::Reader(reading_scene::Reader::from_external(doc)))
-            });
+            let mut failure = None;
+            let changes = if matches!(event, AppEvent::Action(BACK_TO_HOME)) && matches!(self.0.route, Route::Reader(_)) {
+                let Route::Reader(reader) = std::mem::replace(&mut self.0.route, Route::Unmounted) else { unreachable!() };
+                self.3.previous = Some(reader);
+                self.0.show_home();
+                AppChanges::ALL
+            } else {
+                let changes = self.0.reduce(event, |expected| {
+                    if expected.is_some() { return None; } // no borrowed recent-file authority
+                    match pending.pop_front()? {
+                        Ok(doc) => Some(Route::Reader(reading_scene::Reader::from_external(doc))),
+                        Err(error) => { failure = Some(error); None }
+                    }
+                });
+                if matches!(self.0.route, Route::Reader(_)) { self.3.previous = None; }
+                changes
+            };
+            if let Some(error) = failure { self.3.failed(error); }
             let opened = matches!(event, AppEvent::Opened(_)) && self.2;
             if opened {
                 self.2 = false;
-                if let Some(doc) = self.1.pop_front() {
+                if let Some(Ok(doc)) = self.1.pop_front() {
                     self.0.route = Route::Reader(reading_scene::Reader::from_external(doc));
                 }
             }
@@ -485,6 +560,7 @@ pub mod terminal_app {
 
         /// Only call with a borrowed change admitted by the current published field.
         pub fn committed(&mut self, change: TextFieldChange<'_>) -> AppChanges {
+            if self.3.failure.is_some() { return AppChanges::NONE; }
             let Route::Home(scene) = &self.0.route else { return AppChanges::NONE; };
             if !self.0.home.owns(scene) { return AppChanges::NONE; }
             let Some(published) = scene.terminal_editor_value(change.action) else {
@@ -504,6 +580,16 @@ pub mod terminal_app {
 
         /// Stock terminal declaration: Home uses buttons, not editable fields.
         pub fn with_node<R>(&self, submit: impl FnOnce(&Node<'_>) -> R) -> Option<R> {
+            if let Some(failure) = &self.3.failure {
+                let bounds = self.0.metrics.bounds();
+                let split = (bounds.bottom / 2).min((80.0 * density(self.0.configuration)) as i32);
+                let label = if self.3.previous.is_some() { "Back to document" } else { "Back to Home" };
+                let controls = [
+                    ui!(text(IRect::new(0, 0, bounds.right, split), None, failure.message)),
+                    ui!(button(IRect::new(0, split, bounds.right, 2 * split), None, label, failure.back, true)),
+                ];
+                return Some(submit(&ui!(frame(bounds, None, &controls))));
+            }
             #[cfg(target_os = "linux")]
             if let Route::Reader(reader) = &self.0.route {
                 let bounds = self.0.metrics.bounds();
@@ -516,6 +602,7 @@ pub mod terminal_app {
 
         /// Editable Home for the line-editor runner; other routes keep their stock declarations.
         pub fn with_editable_node<R>(&self, submit: impl FnOnce(&Node<'_>) -> R) -> Option<R> {
+            if self.3.failure.is_some() { return self.with_node(submit); }
             match &self.0.route {
                 Route::Home(scene) => Some(scene.with_editable_node(submit)),
                 _ => self.with_node(submit),
@@ -546,7 +633,7 @@ pub mod terminal_app {
     impl EditorBinding {
         fn reconcile(&mut self) {
             let action = match &self.app.0.route {
-                Route::Home(scene) if self.app.0.home.owns(scene) => scene.terminal_editor_action(),
+                Route::Home(scene) if self.app.3.failure.is_none() && self.app.0.home.owns(scene) => scene.terminal_editor_action(),
                 _ => None,
             };
             if self.active == action { return; }

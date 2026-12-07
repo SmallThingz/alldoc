@@ -8,7 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut paths = Vec::new();
     while let Some(flag) = args.next() {
         if flag == "--help" && paths.is_empty() && args.next().is_none() {
-            println!("Usage: alldoc-terminal [--open FILE]...\nPreview up to four explicit local prose documents as text, not original layout.\nDecode before startup; after Back, Open a document advances the batch.\nUse app-controlled regular files, not provider URIs or concurrently replaced paths.");
+            println!("Usage: alldoc-terminal [--open FILE]...\nPreview up to four explicit local prose documents as text, not original layout.\nDecode before startup; after Back, Open a document advances the batch.\nInitial failure exits; later errors offer Back to the previous document.\nUse app-controlled regular files, not provider URIs or concurrently replaced paths.");
             return Ok(());
         }
         if flag != "--open" { return Err("Usage: alldoc-terminal [--open FILE]...".into()); }

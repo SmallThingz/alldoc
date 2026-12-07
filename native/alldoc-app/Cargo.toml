@@ -80,3 +80,8 @@ inherits = "release"
 opt-level = "z"
 lto = false
 panic = "unwind"
+
+[[test]]
+name = "terminal_recovery"
+path = "tests/terminal_recovery.rs"
+required-features = ["terminal"]

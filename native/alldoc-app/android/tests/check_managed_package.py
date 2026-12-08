@@ -69,7 +69,7 @@ def main():
             check_dex_entries(package)
             native_payload(package, json.loads(args.app_link.read_bytes()), json.loads(args.renderer_receipt.read_bytes()))
         verify_resources(args.apk, args.aapt2)
-        count = check_receiver_dex.verify([args.apk], args.dexdump, editor=True)
+        count = check_receiver_dex.verify([args.apk], args.dexdump, editor=True, reader_back=True)
         after = args.apk.stat()
         if ((before.st_dev, before.st_ino, before.st_size, before.st_ctime_ns)
                 != (after.st_dev, after.st_ino, after.st_size, after.st_ctime_ns)):

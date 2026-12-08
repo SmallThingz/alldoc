@@ -177,6 +177,8 @@ def check_manifest(dump, theme_id, icon_id, managed=False, *, managed_workers=Fa
     expect(len(app.findall("activity-alias")), 0, "migration Activity aliases")
     name = "io.smallthingz.nativeui.DocumentActivity" if managed else "android.app.NativeActivity"
     expect(native.get(ANDROID + "name"), f'"{name}"', "migration launcher class")
+    back = ANDROID + "enableOnBackInvokedCallback"
+    expect(native.get(back, app.get(back)), "true", "platform Back dispatch")
     expect(native.get(ANDROID + "launchMode"), "1" if managed else None, "migration launch mode")
     expect(native.get(ANDROID + "theme", "@" + theme_id), "@" + theme_id, "NativeActivity theme")
     expect(native.get(ANDROID + "exported"), "true", "NativeActivity exported")

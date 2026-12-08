@@ -254,6 +254,14 @@ impl Shell {
         changes
     }
 
+    #[cfg(target_os = "android")]
+    fn reader_back_scope(&self) -> Option<native_ui::app::SystemBackScope> {
+        match &self.route {
+            Route::Reader(reader) => reader.home_back,
+            _ => None,
+        }
+    }
+
     fn reduce_route(&mut self, event: AppEvent, open_picker: impl FnOnce(Option<ContentUri>) -> Option<Route>) -> AppChanges {
         match event {
             // A same-size repaint must retain the live Home actions/editor visit.
@@ -321,10 +329,17 @@ impl Shell {
                 if let Route::Reader(reader) = &mut self.route { reader.invalidate_grid_layout(); }
                 if matches!(self.route, Route::Home(_)) { self.show_home(); }
             }
+            #[cfg(target_os = "android")]
+            AppEvent::SystemBackCommitted(scope) if self.reader_back_scope() == Some(scope) => {
+                self.show_home();
+            }
             AppEvent::Action(action) => match &mut self.route {
                 Route::Home(scene) => match self.home.activate(scene, action) {
                     Some(HomeEffect::OpenOfficeGuideExample) => {
-                        self.route = Route::Reader(reading_scene::Reader::open_example());
+                        let reader = reading_scene::Reader::open_example();
+                        #[cfg(target_os = "android")]
+                        let reader = reader.returning_home();
+                        self.route = Route::Reader(reader);
                     }
                     Some(HomeEffect::Refresh(request)) => {
                         self.home.finish_refresh(request, Load::Unavailable);
@@ -545,6 +560,13 @@ impl Shell {
         self.view(frame)
     }
 
+    fn present_scene<H: AppHost>(&self, frame: Frame<'_, H>, root: &Node<'_>) -> Result<(), H::Error> {
+        #[cfg(target_os = "android")]
+        { frame.present_with_system_back(root, self.reader_back_scope()) }
+        #[cfg(not(target_os = "android"))]
+        { frame.present(root) }
+    }
+
     fn view<H: AppHost>(&self, frame: Frame<'_, H>) -> Result<(), H::Error> {
         // System night mode is not proof of the mounted controls’ Material foreground.
         #[cfg(all(target_os = "android", feature = "external-document-picker"))]
@@ -566,11 +588,11 @@ impl Shell {
             // A replacement route also crosses the actual host boundary. None
             // from with_node is NOT an image-free presentation.
             return self.with_node(ReaderPalette::Inherit, |root| {
-                self.zoom_gate.present_stock(root,|| frame.take().unwrap().present(root)).unwrap_or(Ok(()))
+                self.zoom_gate.present_stock(root, || self.present_scene(frame.take().unwrap(), root)).unwrap_or(Ok(()))
             }).unwrap_or(Ok(()));
         }
         #[cfg(not(all(target_os = "android", feature = "external-pdf-zoom")))]
-        self.with_node(ReaderPalette::Inherit, |root| frame.present(root)).unwrap_or(Ok(()))
+        self.with_node(ReaderPalette::Inherit, |root| self.present_scene(frame, root)).unwrap_or(Ok(()))
     }
 }
 
@@ -1301,6 +1323,27 @@ mod tests {
 
     fn shell_with_picker() -> Shell {
         Shell { home: Home::session(true), ..Shell::default() }
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn only_the_displayed_internal_reader_visit_accepts_system_back() {
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
+        click(&mut shell, "Open Office guide example");
+        let first = shell.reader_back_scope().unwrap();
+        click(&mut shell, "Next text");
+        shell.update(AppEvent::Resized(WindowMetrics::new(640, 360)));
+        assert_eq!(shell.reader_back_scope(), Some(first));
+        assert!(!shell.update(AppEvent::SystemBackCommitted(first)).is_empty());
+        assert!(shell.reader_back_scope().is_none());
+        click(&mut shell, "Open Office guide example");
+        let second = shell.reader_back_scope().unwrap();
+        assert_ne!(second, first);
+        assert!(shell.update(AppEvent::SystemBackCommitted(first)).is_empty());
+        assert_eq!(shell.reader_back_scope(), Some(second));
+        assert!(!shell.update(AppEvent::SystemBackCommitted(second)).is_empty());
+        assert!(matches!(shell.route, Route::Home(_)));
     }
 
     #[test]

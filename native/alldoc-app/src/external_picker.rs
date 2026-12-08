@@ -633,7 +633,11 @@ impl Live {
             (Phase::Parsing(expected), Reply::Parse(ticket, result)) if *expected == ticket => {
                 let reader = result?;
                 self.recent.complete(ticket, RecentKind::SemanticReader);
-                Ok(Progress::Open(reader))
+                #[cfg(feature = "managed-document-editor")]
+                if self.incoming.is_some() {
+                    return Ok(Progress::Open(reader));
+                }
+                Ok(Progress::Open(reader.returning_home()))
             }
             // Includes any stale reader/error/file. Drop it without disturbing a
             // newer operation or guessing which route is currently visible.
@@ -928,7 +932,10 @@ mod tests {
         assert!(live.recent.take().is_none()); // Opened, not yet read.
         assert!(matches!(live.accept(Reply::Parse(stale, Err("late"))), Ok(Progress::None)));
         let parsed = semantic(file, &mut || false);
-        assert!(matches!(live.accept(Reply::Parse(t, parsed)), Ok(Progress::Open(_))));
+        let Ok(Progress::Open(reader)) = live.accept(Reply::Parse(t, parsed)) else {
+            panic!("the selected document should open");
+        };
+        assert!(reader.home_back.is_some());
         let success = live.recent.take().unwrap();
         assert_eq!(success.ticket, ticket);
         assert_eq!(success.uri.as_str(), uri.as_str());

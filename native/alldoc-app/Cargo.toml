@@ -41,7 +41,7 @@ nucleo-matcher = { version = "=0.3.1", default-features = false, features = ["un
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "=0.22.4", optional = true }
 libc = { version = "=0.2.191", optional = true }
-native-ui = { git = "https://github.com/SmallThingz/native-ui.git", rev = "8266164d0f59567ec5d2e4b5b5585487b1b18c3d", default-features = false, features = ["selectable-text-declaration"] }
+native-ui = { git = "https://github.com/SmallThingz/native-ui.git", rev = "8266164d0f59567ec5d2e4b5b5585487b1b18c3d", default-features = false, features = ["selectable-text-declaration", "frame-system-back"] }
 
 [dev-dependencies]
 # Same checksum crate/version used by the shared documents ZIP fixture writer.

@@ -472,6 +472,8 @@ impl PageCursor {
 }
 
 pub struct Reader {
+    #[cfg(target_os = "android")]
+    pub(super) home_back: Option<native_ui::app::SystemBackScope>,
     content: Result<TextPreview, &'static str>,
     external_scope: Option<String>,
     grid: Option<RefCell<Grid>>,
@@ -482,6 +484,17 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Bind once when navigation inside AllDoc installs a new Reader visit.
+    /// A redraw keeps this token so it cannot reorder the platform selection callback.
+    #[cfg(target_os = "android")]
+    pub(super) fn returning_home(mut self) -> Self {
+        use std::{num::NonZeroU32, sync::atomic::{AtomicU32, Ordering}};
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        self.home_back = NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .ok().and_then(NonZeroU32::new).map(native_ui::app::SystemBackScope);
+        self
+    }
+
     pub fn open_example() -> Self {
         Self::decode(OFFICE_GUIDE)
     }
@@ -493,6 +506,8 @@ impl Reader {
             content, external_scope: None, grid: None, at: 0, cursor: PageCursor::default(),
             #[cfg(target_os = "android")]
             displayed: Cell::new(None),
+            #[cfg(target_os = "android")]
+            home_back: None,
         }
     }
 
@@ -527,6 +542,8 @@ impl Reader {
             content, external_scope: Some(scope), grid: None, at: 0, cursor: PageCursor::default(),
             #[cfg(target_os = "android")]
             displayed: Cell::new(None),
+            #[cfg(target_os = "android")]
+            home_back: None,
         }
     }
 

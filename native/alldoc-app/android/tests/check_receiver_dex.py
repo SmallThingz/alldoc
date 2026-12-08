@@ -21,6 +21,14 @@ MEMBERS = {
 NATIVES = {'visit', 'offer', 'retire', 'lifecycle', 'managedDecision'}
 
 
+# Selected native-ui loads one of these by name when the first Reader claims Back.
+BACK_COMMIT = 'Lio/smallthingz/nativeui/RustBackCommit;'
+BACK_ANIMATION = 'Lio/smallthingz/nativeui/RustBackAnimation;'
+BACK_INTERFACES = {
+    BACK_COMMIT: 'Landroid/window/OnBackInvokedCallback;',
+    BACK_ANIMATION: 'Landroid/window/OnBackAnimationCallback;',
+}
+
 APP = 'Lapp/smallthingz/alldoc/'
 WINDOW = APP + 'ui/DocumentEditWindow'
 STATIC, NATIVE = 0x8, 0x100
@@ -62,11 +70,20 @@ def editor_lookups():
     return required
 
 
-def verify(files, dexdump, editor=False):
+def verify(files, dexdump, editor=False, *, reader_back=False):
     needed = {(RECEIVER + c, n, d): NATIVE if c == ';' and n in NATIVES else 0
               for c, members in MEMBERS.items() for n, d in members.items()}
     if editor:
         needed.update(editor_lookups())
+    interfaces = set()
+    if reader_back:
+        for owner in BACK_INTERFACES:
+            needed[owner, '<init>', '(J)V'] = 0
+            needed[owner, 'token', 'J'] = 0
+            needed[owner, 'onBackInvoked', '()V'] = NATIVE
+        for name in ('onBackStarted', 'onBackProgressed'):
+            needed[BACK_ANIMATION, name, '(Landroid/window/BackEvent;)V'] = NATIVE
+        needed[BACK_ANIMATION, 'onBackCancelled', '()V'] = NATIVE
     owners = {c for c, _, _ in needed}
     seen_classes, found = set(), set()
     for file in files:
@@ -82,6 +99,9 @@ def verify(files, dexdump, editor=False):
                     if owner:
                         seen_classes.add(owner)
                     name = desc = None
+                elif owner in BACK_INTERFACES and (match := re.fullmatch(r"    #\d+\s+: '([^']+)'", line.rstrip())):
+                    if match[1] == BACK_INTERFACES[owner]:
+                        interfaces.add(owner)
                 elif owner and (match := re.match(r"      name\s+: '([^']+)'", line)):
                     name, desc = match[1], None
                 elif owner and (match := re.match(r"      type\s+: '([^']+)'", line)):
@@ -96,6 +116,8 @@ def verify(files, dexdump, editor=False):
                 raise ValueError('dexdump failed: ' + str(file))
     if found != needed.keys():
         raise ValueError('missing JNI ABI: ' + ', '.join(c + '->' + n + d for c, n, d in sorted(needed.keys() - found)))
+    if reader_back and interfaces != BACK_INTERFACES.keys():
+        raise ValueError('missing Android Back interface on: ' + ', '.join(sorted(BACK_INTERFACES.keys() - interfaces)))
     return len(found)
 
 
@@ -104,8 +126,9 @@ if __name__ == '__main__':
     parser.add_argument('dex', nargs='+', help='all program DEX files from the same shrinker output')
     parser.add_argument('--dexdump', default='dexdump')
     parser.add_argument('--editor', action='store_true', help='include editor creation, observation, mount, leave, Back and descriptor JNI lookups')
+    parser.add_argument('--reader-back', action='store_true', help='include API 33 and 34+ native Reader Back callbacks')
     args = parser.parse_args()
     try:
-        print(f'{verify(args.dex, args.dexdump, args.editor)} JNI members resolved (DEX only).')
+        print(f'{verify(args.dex, args.dexdump, args.editor, reader_back=args.reader_back)} JNI members resolved (DEX only).')
     except (OSError, ValueError) as error:
         parser.exit(1, f'receiver ABI check failed: {error}\n')

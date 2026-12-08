@@ -14,10 +14,30 @@ internal object DescriptorFlags {
     @Throws(ErrnoException::class, IOException::class)
     fun fcntl(descriptor: ParcelFileDescriptor, command: Int, argument: Int = 0): Int {
         if (Build.VERSION.SDK_INT >= 30) return Api30.fcntl(descriptor.fileDescriptor, command, argument)
-        if (!NativeDocumentLibrary.AVAILABLE) throw IOException("Native descriptor operations are unavailable.")
-        val result = fcntlNative(descriptor.fd, command, argument)
+        val result = Legacy.fcntl(descriptor.fd, command, argument)
         if (result < 0) throw ErrnoException("fcntl", -result)
         return result
+    }
+
+    // Loaded only on API 28–29. The app library supplies this primitive, not
+    // NativeDocuments decoding; never change that library's availability bit.
+    private object Legacy {
+        private val available = NativeDocumentLibrary.AVAILABLE || try {
+            System.loadLibrary("alldoc_app")
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+
+        fun fcntl(fd: Int, command: Int, argument: Int): Int {
+            if (!available) throw IOException("Native descriptor operations are unavailable.")
+            return try { fcntlNative(fd, command, argument) }
+            catch (failure: UnsatisfiedLinkError) {
+                throw IOException("Native descriptor operations are unavailable.", failure)
+            }
+        }
     }
 
     @RequiresApi(30)

@@ -13,6 +13,8 @@ mod external_picker;
 #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
 mod managed_editor;
 #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+mod descriptor_flags;
+#[cfg(all(target_os = "android", feature = "managed-document-editor"))]
 mod incoming_documents;
 pub mod formats;
 pub mod interop;

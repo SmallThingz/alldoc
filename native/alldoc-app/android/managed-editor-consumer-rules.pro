@@ -17,3 +17,8 @@
 
 # Prepared standalone editor returned and called by the original JNI guard.
 -keep class app.smallthingz.alldoc.ui.DocumentEditWindow$PreparedDrafts { *; }
+
+# API 28–29 symbol is shared with stock liballdoc; the app supplies flags only.
+-keepclasseswithmembers,includedescriptorclasses class app.smallthingz.alldoc.core.DescriptorFlags {
+    private static native int fcntlNative(int, int, int);
+}

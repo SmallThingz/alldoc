@@ -210,6 +210,39 @@ class AppLinkControls(unittest.TestCase):
             app.build(self.root, self.root, 'unused', alias / 'out', [], {}, self.root / 'linker')
 
 
+class DescriptorToolControls(unittest.TestCase):
+    def test_non_editor_profile_does_not_query_or_change_native_tools(self):
+        env = {'ALLDOC_DOC_CC': 'untouched'}
+        with patch.object(app.subprocess, 'check_output', side_effect=AssertionError('unexpected tool')):
+            self.assertEqual(app.descriptor_tools(env, Path('/not-present'), []), {})
+        self.assertEqual(env, {'ALLDOC_DOC_CC': 'untouched'})
+
+    def test_editor_binds_invocation_name_and_archive_and_detects_change(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            cc = root / 'aarch64-linux-android28-clang'
+            clang = root / 'clang'; clang.write_bytes(b'controlled compiler; never executed')
+            cc.symlink_to(clang)
+            ar = root / 'llvm-ar'; ar.write_bytes(b'controlled archive tool; never executed')
+            env = {'ALLDOC_DOC_CC': '/host/cc', 'ALLDOC_DOC_AR': '/host/ar', 'ALLDOC_DOC_JNI_INCLUDE': '/old/jni'}
+            with patch.object(app.subprocess, 'check_output', return_value='controlled version') as version:
+                before = app.descriptor_tools(env, cc, ['managed-document-editor'])
+                self.assertEqual(env, {'ALLDOC_DOC_CC': str(cc), 'ALLDOC_DOC_AR': str(ar)})
+                self.assertEqual(version.call_args_list[0].args[0], [str(cc), '--version'])
+                self.assertEqual(before['ALLDOC_DOC_CC']['resolved_path'], str(clang))
+                ar.write_bytes(b'different archive tool')
+                self.assertNotEqual(app.descriptor_tools(env, cc, ['managed-document-editor']), before)
+                ar.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    app.descriptor_tools(env, cc, ['managed-document-editor'])
+
+    def test_host_or_newer_minimum_api_compiler_refuses_before_execution(self):
+        for name in ('cc', 'clang', 'aarch64-linux-android30-clang'):
+            with self.subTest(name=name), patch.object(app.subprocess, 'check_output', side_effect=AssertionError('executed')):
+                with self.assertRaisesRegex(ValueError, 'API-28'):
+                    app.descriptor_tools({}, Path('/unused') / name, ['managed-document-editor'])
+
+
 class AppPublicationControls(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -266,6 +299,16 @@ class AppPublicationControls(unittest.TestCase):
         self.assertIn('--no-default-features', receipt['command'])
         self.assertIn('not signing', receipt['scope'])
         self.assertEqual(json.loads((self.output / 'app-link.json').read_text()), receipt)
+
+    def test_editor_c_archive_tool_change_cannot_publish(self):
+        manifest = self.prepared / app.APP / 'Cargo.toml'
+        manifest.write_text(manifest.read_text() + 'managed-document-editor=["external-document-picker"]\n')
+        (self.prepared / 'prepared-sources.json').write_text('{"managed_editor_sources": []}')
+        with self.controlled(), patch.object(app, 'descriptor_tools', side_effect=[{'compiler': 'A'}, {'compiler': 'B'}]):
+            with self.assertRaisesRegex(ValueError, 'tool.*changed'):
+                app.build(self.repo, self.prepared, 'fixture', self.output,
+                          ['managed-document-editor'], {}, self.root / 'aarch64-linux-android28-clang')
+        self.assertFalse(self.output.exists())
 
     def test_link_failure_emits_no_result_pair(self):
         with self.controlled(cargo_library={'side_effect': ValueError('failed link observation')}):

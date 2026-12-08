@@ -186,6 +186,22 @@ def link_configuration(prepared, env):
     return observed
 
 
+def descriptor_tools(env, linker, enabled):
+    """Bind the flags-only C archive to the same API-28 NDK as the app link."""
+    if 'managed-document-editor' not in enabled:
+        return {}
+    if linker.name != 'aarch64-linux-android28-clang':
+        raise ValueError('managed descriptor compiler must be the API-28 AArch64 NDK linker')
+    env.pop('ALLDOC_DOC_JNI_INCLUDE', None)  # no parser JNI transport in this profile
+    result = {}
+    for key, path in [('ALLDOC_DOC_CC', linker), ('ALLDOC_DOC_AR', linker.parent / 'llvm-ar')]:
+        env[key] = str(path)  # preserve argv[0]: NDK clang selects target/API by name
+        result[key] = {'path': str(path), 'resolved_path': str(path.resolve(strict=True)),
+                       **identity(path),
+                       'version': subprocess.check_output([str(path), '--version'], env=env, text=True).strip()}
+    return result
+
+
 def build(repo, prepared, revision, output, requested, env, linker):
     """Fresh output/target only. Failure leaves no accepted binary/receipt pair."""
     if not Path(output).is_absolute() or not Path(linker).is_absolute():
@@ -223,6 +239,7 @@ def build(repo, prepared, revision, output, requested, env, linker):
     env['CARGO_TARGET_DIR'] = str(output / 'target')
     configs = link_configuration(prepared, env)
     selected_tools = tools(env, linker)
+    c_tools = descriptor_tools(env, linker, enabled)
     env['RUSTC'] = selected_tools['rustc']['path']
     command = [selected_tools['cargo']['path'], 'build', '--locked', '--offline', '--release',
                '--lib', '--no-default-features', '--target', TARGET, '-j', '1',
@@ -233,6 +250,7 @@ def build(repo, prepared, revision, output, requested, env, linker):
     try:
         artifact = cargo_library(command, env, manifest, enabled, output / 'target')
         if (inputs(repo, prepared, revision) != before or tools(env, linker) != selected_tools
+                or descriptor_tools(env, linker, enabled) != c_tools
                 or link_configuration(prepared, env) != configs
                 or any(identity(ROOT / name) != value for name, value in helpers.items())):
             raise ValueError('app source, tool or Cargo configuration changed during link')
@@ -245,6 +263,7 @@ def build(repo, prepared, revision, output, requested, env, linker):
             raise ValueError('app source changed during staging')
         receipt = {'schema': 1, 'abi': 'arm64-v8a', 'inputs': before, 'tools': selected_tools, 'helpers': helpers,
                    'cargo_configs': configs, 'command': command, 'features': enabled,
+                   'descriptor_tools': c_tools,
                    'rustflags': FLAGS, 'binary': binary,
                    'scope': 'Successful app link/source binding only; not signing, full toolchain provenance, package or device acceptance.'}
         (output / 'app-link.json').write_text(json.dumps(receipt, sort_keys=True, indent=2) + '\n')

@@ -1,6 +1,8 @@
 //! Bounded read-only semantic previews; no file, network, font or macro execution.
 #[cfg(feature = "legacy-jni")]
 mod fuzzy;
+#[cfg(feature = "descriptor-flags")]
+pub mod descriptor_flags;
 mod binary_ppt;
 mod binary_word;
 mod epub;
@@ -754,7 +756,6 @@ pub unsafe extern "C" fn alldoc_doc_free(buffer: Buffer) {
 }
 #[cfg(feature = "legacy-jni")]
 extern "C" {
-    fn alldoc_descriptor_fcntl(fd: i32, command: i32, argument: i32) -> i32;
     fn alldoc_doc_jni(
         env: *mut c_void,
         cls: *mut c_void,
@@ -784,7 +785,7 @@ pub unsafe extern "C" fn Java_app_smallthingz_alldoc_core_DescriptorFlags_fcntlN
     command: i32,
     argument: i32,
 ) -> i32 {
-    alldoc_descriptor_fcntl(fd, command, argument)
+    descriptor_flags::fcntl(fd, command, argument)
 }
 
 #[cfg(test)]

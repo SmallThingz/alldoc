@@ -1,7 +1,5 @@
-/* JNI transport and descriptor flags. Text uses UTF-16 input and length-prefixed UTF-8 output. */
+/* JNI transport. Text uses UTF-16 input and length-prefixed UTF-8 output. */
 #include <jni.h>
-#include <errno.h>
-#include <fcntl.h>
 #include <stdint.h>
 #include <stdlib.h>
 struct buffer { uint8_t *ptr; size_t len, capacity; };
@@ -47,12 +45,4 @@ jbyteArray alldoc_doc_jni(JNIEnv *e, jclass cls, jbyteArray input, jstring name,
 }
 jbyteArray alldoc_fuzzy_jni(JNIEnv *e, jclass cls, jbyteArray input, jstring query, jobject cancel) {
     return transport(e,cls,input,query,cancel,1);
-}
-
-/* F_GETFL/F_SETFL operate on the borrowed descriptor without duplicating or closing it. */
-int32_t alldoc_descriptor_fcntl(int32_t fd, int32_t command, int32_t argument) {
-    if (command != F_GETFL && command != F_SETFL) return -EINVAL;
-    int result;
-    do { result = fcntl(fd, command, argument); } while (result == -1 && errno == EINTR);
-    return result == -1 ? -errno : result;
 }

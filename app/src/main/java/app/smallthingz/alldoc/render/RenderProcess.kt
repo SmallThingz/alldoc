@@ -7,6 +7,8 @@ import app.smallthingz.alldoc.fonts.DocumentFontSnapshot
 
 /** Mandatory native limit launcher; child and scratch belong to this call. */
 internal object RenderProcess {
+    const val PRINT_TEXT_RECEIPT_LIMIT = 4 * 1024 * 1024
+
     class Module(executable: File, launcher: File, cache: File, val packaged: Boolean = false) {
         val executable = executable.absoluteFile
         val launcher = launcher.absoluteFile
@@ -187,7 +189,7 @@ internal object RenderProcess {
                 val metadata = File(dir, "print-text")
                 if (metadata.isFile) {
                     val size = metadata.length()
-                    if (size !in 1..app.smallthingz.alldoc.ui.PrintTextReceipt.LIMIT.toLong()) throw IOException("Invalid print text receipt")
+                    if (size !in 1..PRINT_TEXT_RECEIPT_LIMIT.toLong()) throw IOException("Invalid print text receipt")
                     val bytes = ByteArray(size.toInt())
                     DataInputStream(metadata.inputStream()).use { it.readFully(bytes); if (it.read() != -1) throw IOException("Print text receipt changed") }
                     check(poll, deadline)

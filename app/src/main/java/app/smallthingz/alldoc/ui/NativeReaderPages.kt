@@ -121,7 +121,6 @@ internal fun nativePageRetryPosition(pageStart: Int, pageSize: Int, viewportStar
 }
 
 /** Native, virtualized page surface. The host keeps one instance for a document owner. */
-internal const val NATIVE_READER_COPY_TEST_MARKER = "app.smallthingz.alldoc.test.selectionCopyWrite"
 
 internal class NativeReaderPages(context: Context, private val callbacks: NativeReaderPagesCallbacks) : RecyclerView(context) {
     private var state: NativeReaderPagesState? = null

@@ -1,10 +1,11 @@
 package app.smallthingz.alldoc.ui
 
+import app.smallthingz.alldoc.render.RenderProcess
 import java.io.DataInputStream
 
 /** Per-page, per-worker receipt. Pixel witnesses refer to the caller's final scaled bitmap. */
 internal object PrintTextReceipt {
-    const val LIMIT = 4 * 1024 * 1024
+    const val LIMIT = RenderProcess.PRINT_TEXT_RECEIPT_LIMIT
 
     fun read(bytes: ByteArray, page: Int, rasterWidth: Int, rasterHeight: Int, monochrome: Boolean, pixel: (Int, Int) -> Int, check: () -> Unit): PrintTextLayer? {
         require(bytes.size in 1..LIMIT)

@@ -53,6 +53,8 @@ import java.util.WeakHashMap
 import smallthingz.ui.controls.ControlPalette
 import smallthingz.ui.alldoc.allDocSelectionTextColor
 
+internal const val NATIVE_READER_COPY_TEST_MARKER = "app.smallthingz.alldoc.test.selectionCopyWrite"
+
 /** A prose offset or an offset in the displayed labels of one diagram occurrence. */
 internal data class MarkdownRangePoint(val source: Int, val label: Int = -1, val boundText: String? = null,
     val boundMath: MathSelectionStructure? = null) : Comparable<MarkdownRangePoint> {

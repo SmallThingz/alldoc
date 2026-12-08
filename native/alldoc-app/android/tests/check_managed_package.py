@@ -7,6 +7,7 @@ import subprocess
 import zipfile
 from pathlib import Path
 
+import check_compiled_editor
 import check_compiled_theme
 import check_receiver_dex
 
@@ -49,6 +50,11 @@ def check_dex_entries(package):
         raise ValueError('expected a contiguous DEX sequence with one entry per name')
 
 
+def verify_resources(package, aapt2):
+    check_compiled_theme.verify(package, aapt2, managed=True, managed_workers=True)
+    check_compiled_editor.verify(package, aapt2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('apk', type=Path)
@@ -62,7 +68,7 @@ def main():
         with zipfile.ZipFile(args.apk) as package:
             check_dex_entries(package)
             native_payload(package, json.loads(args.app_link.read_bytes()), json.loads(args.renderer_receipt.read_bytes()))
-        check_compiled_theme.verify(args.apk, args.aapt2, managed=True, managed_workers=True)
+        verify_resources(args.apk, args.aapt2)
         count = check_receiver_dex.verify([args.apk], args.dexdump, editor=True)
         after = args.apk.stat()
         if ((before.st_dev, before.st_ino, before.st_size, before.st_ctime_ns)
@@ -70,7 +76,7 @@ def main():
             raise ValueError('APK changed during verification')
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         parser.exit(1, f'managed package check failed: {error}\n')
-    print(f'Matched three native payloads, the compiled managed launcher and {count} JNI members.')
+    print(f'Matched three native payloads, the managed launcher and editor resources, and {count} JNI members.')
 
 
 if __name__ == '__main__':

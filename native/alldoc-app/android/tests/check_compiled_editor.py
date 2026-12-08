@@ -101,6 +101,11 @@ def check(dump):
     return ids
 
 
+def verify(package, aapt2):
+    return check(lambda kind, *options: subprocess.check_output(
+        [aapt2, 'dump', kind, package, *options], text=True))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('package')
@@ -109,8 +114,7 @@ if __name__ == '__main__':
     parser.add_argument('--java', default='java', help='JDK source launcher for --r-jar')
     args = parser.parse_args()
     try:
-        ids = check(lambda kind, *options: subprocess.check_output(
-            [args.aapt2, 'dump', kind, args.package, *options], text=True))
+        ids = verify(args.package, args.aapt2)
         if args.r_jar:
             fields = [('app.smallthingz.alldoc', name) for name in (BASE, CARET)]
             fields += [('smallthingz.ui', name) for name in (MARKER, BACKGROUND, LIGHT + 'foreground', LIGHT + 'popup',

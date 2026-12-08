@@ -26,9 +26,17 @@ impl Class {
     pub(super) fn create(&self, env: &mut Env<'_>, vm: JavaVM,
         current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl Fn(DraftAvailability) -> bool + Send + Sync + 'static) -> Result<Callbacks, Error> {
+        self.create_with(env, vm, Signals::new(current, publish))
+    }
+    pub(super) fn library_filter(&self, env: &mut Env<'_>, vm: JavaVM,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+        publish: impl Fn(i32) -> bool + Send + Sync + 'static) -> Result<Callbacks, Error> {
+        self.create_with(env, vm, Signals::for_values(-1..=15, current, publish))
+    }
+    fn create_with(&self, env: &mut Env<'_>, vm: JavaVM, signals: Signals) -> Result<Callbacks, Error> {
         let local = env.new_object(&*self.0, jni_sig!("()V"), &[])?;
         let object = env.new_global_ref(&local)?; // no native field exists if promotion fails
-        let signals = Arc::new(Signals::new(current, publish));
+        let signals = Arc::new(signals);
         let owned = Callbacks { vm, object, signals, _main: PhantomData };
         // SAFETY: checked private long, initially zero, exclusively managed as Arc<Signals>.
         // The guard already owns failure cleanup; no lock survives a callback or retirement.

@@ -13,7 +13,6 @@ import app.smallthingz.alldoc.core.takeScalarSafe
 import app.smallthingz.alldoc.core.NativeFuzzy
 import app.smallthingz.alldoc.core.DocumentFormats
 import app.smallthingz.alldoc.core.DocumentProbe
-import java.io.Closeable
 import java.util.Locale
 import kotlinx.coroutines.suspendCancellableCoroutine
 
@@ -29,7 +28,7 @@ internal suspend fun <T> cancellableCatalogRead(read: (CancellationSignal) -> T)
     }
 
 /** Disposable location index, separate from hash-bound reading history. All calls require a worker. */
-class LibraryCatalog(context: Context, name: String = "library.db", private val maxEntries: Int = MAX_ENTRIES) : Closeable {
+class LibraryCatalog(context: Context, name: String = "library.db", private val maxEntries: Int = MAX_ENTRIES) : LibraryTypeStore {
     init { require(maxEntries in 1..MAX_ENTRIES) }
     private var closed = false
     private val helper = object : SQLiteOpenHelper(context.applicationContext, name, null, 10,
@@ -357,12 +356,12 @@ class LibraryCatalog(context: Context, name: String = "library.db", private val 
         if (scalar(database(), "SELECT revision FROM ledger WHERE id=1", signal = signal) != expected)
             throw ConcurrentModificationException("Library changed while reading a page.")
     }
-    @Synchronized fun hiddenTypes(): Set<LibraryCategory> {
+    @Synchronized override fun hiddenTypes(): Set<LibraryCategory> {
         val mask = scalar(database(), "SELECT hidden FROM configuration WHERE id=1").toInt()
         return LibraryCategory.available.filterTo(linkedSetOf()) { mask and (1 shl it.code) != 0 }
     }
     /** Filter preferences do not change the rows of any explicit LibraryQuery. */
-    @Synchronized fun setHiddenTypes(categories: Set<LibraryCategory>) = transaction { db ->
+    @Synchronized override fun setHiddenTypes(categories: Set<LibraryCategory>) = transaction { db ->
         val mask = categories.filter { it in LibraryCategory.available }.fold(0) { value, category -> value or (1 shl category.code) }
         if (scalar(db, "SELECT hidden FROM configuration WHERE id=1") != mask.toLong()) {
             db.execSQL("UPDATE configuration SET hidden=? WHERE id=1", arrayOf(mask))

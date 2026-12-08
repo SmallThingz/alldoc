@@ -28,3 +28,6 @@
 -keepclasseswithmembers,includedescriptorclasses class app.smallthingz.alldoc.core.DescriptorFlags {
     private static native int fcntlNative(int, int, int);
 }
+
+# Returned by the receiving window; JNI delivers only catalog results.
+-keep class app.smallthingz.alldoc.ui.LibraryFilterBinding { public boolean store(int); public void close(); }

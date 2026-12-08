@@ -463,6 +463,16 @@ pub enum HomeAction {
     Retry(Refresh),
 }
 
+impl HomeAction {
+    fn uses_type_controls(&self) -> bool {
+        matches!(self, Self::ShowFilters | Self::ShowSort | Self::SetSort(_) |
+            Self::ToggleCategory(_) | Self::ShowAllTypes)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FilterStatus { Loading, Ready, Unavailable }
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HomeEffect {
     OpenPicker,
@@ -506,6 +516,7 @@ struct OpenMenu {
 
 #[derive(Debug)]
 pub struct Home {
+    filter_status: FilterStatus,
     tab: Tab,
     library: Query,
     folder: Query,
@@ -545,7 +556,7 @@ pub struct Home {
 impl Default for Home {
     fn default() -> Self {
         Self {
-            tab: Tab::Recents, library: Query::default(), folder: Query::default(),
+            filter_status: FilterStatus::Ready, tab: Tab::Recents, library: Query::default(), folder: Query::default(),
             hidden: 0, trail: None, folder_visit: 0, page: [const { Cell::new(ResultCursor::Item(0)) }; 3], browse_page: [None; 3], open_menu: None,
             catalog: Catalog::default(), snapshot_generation: None, refresh_serial: 0, pending_refresh: [None; 4],
             #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
@@ -757,6 +768,18 @@ impl Home {
         self.set_has_drafts(available);
         true
     }
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    pub(crate) fn filter_status(&mut self, status: FilterStatus) {
+        if self.filter_status != status {
+            self.filter_status = status;
+            self.open_menu = None;
+            self.changed();
+        }
+    }
+
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    pub(crate) fn hidden_types(&self) -> u8 { self.hidden }
+
     pub fn set_hidden_types(&mut self, mask: u8) {
         self.hidden = mask & 15;
         self.hits.iter_mut().for_each(|hits| *hits.get_mut() = None);
@@ -877,6 +900,7 @@ impl Home {
     }
 
     pub fn reduce(&mut self, action: HomeAction) -> Option<HomeEffect> {
+        if self.filter_status != FilterStatus::Ready && action.uses_type_controls() { return None; }
         let index = self.tab as usize;
         let effect = match action {
             HomeAction::SelectTab(tab) => {
@@ -1235,6 +1259,7 @@ impl Home {
         });
         let content_end = dock.map_or(height, |(_, end)| end);
         let mut scene = Scene {
+            type_controls_ready: self.filter_status == FilterStatus::Ready,
             bounds: IRect::new(0, 0, width, height), direction, dock, pager: None,
             first_action: ActionId(self.next_action.get()), revision: self.revision,
             actions: Vec::new(), parts: Vec::new(), search: None,
@@ -1326,6 +1351,9 @@ impl Home {
             }
         }
         let mut items = Vec::new();
+        if self.filter_status == FilterStatus::Unavailable && self.tab != Tab::Recents {
+            items.push(Item::Text("Library settings are unavailable."));
+        }
         match self.tab {
             _ if self.open_menu.is_some() => {}
             Tab::Recents => {
@@ -1507,6 +1535,7 @@ struct Search {
 }
 
 pub struct Scene {
+    type_controls_ready: bool,
     bounds: IRect,
     direction: LayoutDirection,
     dock: Option<(IRect, i32)>, // dock bounds and disjoint upper content end
@@ -1588,13 +1617,14 @@ impl Scene {
                 }
             }
             let content = match part.action {
-                Some(action) => Content::Button {
-                    label_layout: match self.actions[(action.0 - self.first_action.0) as usize] {
-                        HomeAction::ShowFilters | HomeAction::ShowSort => ButtonLabelLayout::Wrap,
-                        _ => ButtonLabelLayout::PlatformDefault,
-                    },
-                    label: &part.label, action, enabled: true,
-                },
+                Some(action) => {
+                    let item = &self.actions[(action.0 - self.first_action.0) as usize];
+                    let is_menu = matches!(item, HomeAction::ShowFilters | HomeAction::ShowSort);
+                    Content::Button {
+                        label_layout: if is_menu { ButtonLabelLayout::Wrap } else { ButtonLabelLayout::PlatformDefault },
+                        label: &part.label, action, enabled: self.type_controls_ready || !item.uses_type_controls(),
+                    }
+                }
                 None => Content::Text { text: &part.label },
             };
             children.push(Node { bounds: part.bounds, background: None, content });

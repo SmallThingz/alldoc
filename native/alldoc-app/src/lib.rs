@@ -68,6 +68,8 @@ struct Shell {
     editor: Option<(managed_editor::Editor, native_ui::android::ServiceWake)>,
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     home_drafts: Option<HomeDraftWatch>,
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    library_filters: Option<Result<managed_editor::LibraryFilters, ()>>,
     #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
     zoom_gate: std::rc::Rc<external_picker::zoom_mount::Gate>,
     home: Home,
@@ -86,6 +88,8 @@ impl Default for Shell {
             editor: None,
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
             home_drafts: None,
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            library_filters: None,
             #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
             zoom_gate: Default::default(),
             home: Home::session(cfg!(all(target_os = "android", feature = "external-document-picker"))),
@@ -137,6 +141,7 @@ impl Shell {
     fn install_managed_editor(&mut self, service: &managed_editor::Services,
         wake: &native_ui::android::ServiceWake) -> bool {
         if self.editor.is_some() || !matches!(self.route, Route::Unmounted) { return false; }
+        self.home.filter_status(library::FilterStatus::Loading);
         self.editor = Some((service.editor(), wake.clone()));
         true // only captures this registration; no hydration, observation or admission
     }
@@ -218,7 +223,26 @@ impl Shell {
         self.host_direction.unwrap_or(LayoutDirection::LeftToRight)
     }
 
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn take_library_filters(&mut self) -> bool {
+        let Some(result) = self.library_filters.as_ref().and_then(|binding| binding.as_ref().ok())
+            .and_then(|binding| binding.take()) else { return false; };
+        if let Some(mask) = result.filter(|mask| *mask != self.home.hidden_types()) { self.home.set_hidden_types(mask); }
+        self.home.filter_status(library::FilterStatus::Ready);
+        true
+    }
+
     fn show_home(&mut self) {
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        if let Some((editor, wake)) = &self.editor {
+            if self.library_filters.is_none() {
+                let wake = wake.clone();
+                let binding = editor.library_filters(move || wake.wake().is_ok()).ok().flatten().ok_or(());
+                if binding.is_err() { self.home.filter_status(library::FilterStatus::Unavailable); }
+                self.library_filters = Some(binding);
+            }
+            self.take_library_filters();
+        }
         #[cfg(target_os = "android")]
         if !matches!(self.route, Route::Home(_)) {
             self.home.dismiss_menu();
@@ -266,6 +290,8 @@ impl Shell {
     }
 
     fn reduce_route(&mut self, event: AppEvent, open_picker: impl FnOnce(Option<ContentUri>) -> Option<Route>) -> AppChanges {
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        let previous_mask = self.home.hidden_types();
         match event {
             // A same-size repaint must retain the live Home actions/editor visit.
             AppEvent::Resized(size) if size == self.metrics &&
@@ -372,7 +398,18 @@ impl Shell {
                         };
                     }
                     // The Home model has applied the new visibility to this session.
-                    Some(HomeEffect::StoreHiddenTypes(_)) => self.show_home(),
+                    Some(HomeEffect::StoreHiddenTypes(mask)) => {
+                        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+                        if let Some(Ok(filters)) = &self.library_filters {
+                            if !filters.store(mask).unwrap_or(false) {
+                                self.home.set_hidden_types(filters.take().flatten().unwrap_or(previous_mask));
+                                self.home.filter_status(library::FilterStatus::Unavailable);
+                                self.library_filters = Some(Err(()));
+                            }
+                        }
+                        let _ = mask;
+                        self.show_home();
+                    }
                     Some(effect) => self.route = Route::NeedsHost(effect),
                     None if self.home.owns(scene) => return AppChanges::NONE,
                     None => self.show_home(),
@@ -403,6 +440,8 @@ impl Shell {
                 _ => return AppChanges::NONE,
             },
             AppEvent::Closed => {
+                #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+                if self.editor.is_some() { self.library_filters = None; self.home.filter_status(library::FilterStatus::Loading); }
                 self.home.clear_session_recents();
                 self.configuration = None;
                 self.host_direction = None;
@@ -417,7 +456,12 @@ impl Shell {
     #[cfg(all(target_os = "android", feature = "external-document-picker"))]
     fn ready(&mut self) -> AppChanges {
         #[cfg(feature = "managed-document-editor")]
-        if matches!(self.route, Route::Home(_)) { return self.ready_home_drafts(); }
+        if matches!(self.route, Route::Home(_)) {
+            let changed = self.take_library_filters();
+            if changed { self.show_home(); }
+            let drafts = self.ready_home_drafts();
+            return if changed { AppChanges::ALL } else { drafts };
+        }
         #[cfg(feature = "managed-document-editor")]
         if let Route::ManagedEditor(scene) = &mut self.route {
             let progress = scene.ready(self.metrics, self.configuration);

@@ -116,7 +116,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1336,8 +1335,7 @@ class ReaderModel internal constructor(application: Application, private val sup
             }
         }
         library.setAppearance(effectivePreviewSettings)
-        StateWorker.execute {
-            drainStateWrites()
+        ReaderStateQueue.afterWrites {
             val app = runCatching { appAppearanceStore.readAppearance() }.getOrElse { stateFailure(it); AppAppearance() }
             val saved = loadDefaultAppearance()
             viewModelScope.launch {
@@ -1501,7 +1499,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         var prepared: PreparedDocument? = null
         try {
             try { withContext(Dispatchers.IO) { prepared = traceReaderStage("AllDoc.source.prepare", block) } }
-            finally { withContext(NonCancellable + StateDispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } } }
+            finally { withContext(NonCancellable + ReaderStateQueue.dispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } } }
             return requireNotNull(prepared).also { prepared = null }
         } finally {
             prepared?.let { orphan -> withContext(NonCancellable + Dispatchers.IO) { orphan.close() } }
@@ -2185,7 +2183,7 @@ class ReaderModel internal constructor(application: Application, private val sup
             val warnings = linkedSetOf<String>()
             try {
                 val options = readState { store.copySettings() }
-                val existing = withContext(NonCancellable + StateDispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
+                val existing = withContext(NonCancellable + ReaderStateQueue.dispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
                 if (existing != null) {
                     warnings += existing
                     // A failed reference write forbids more deletion, not truthful usage observation.
@@ -2206,7 +2204,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                     try { withContext(Dispatchers.IO) { status = sources.status(options) } }
                     finally {
                         // Receipt acknowledgement is a durability boundary, including on cancellation.
-                        references = withContext(NonCancellable + StateDispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
+                        references = withContext(NonCancellable + ReaderStateQueue.dispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
                         references?.let(warnings::add)
                     }
                     val completed = requireNotNull(status)
@@ -2241,7 +2239,7 @@ class ReaderModel internal constructor(application: Application, private val sup
         viewModelScope.launch {
             try {
                 val warnings = linkedSetOf<String>()
-                val existing = withContext(NonCancellable + StateDispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
+                val existing = withContext(NonCancellable + ReaderStateQueue.dispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
                 existing?.let(warnings::add)
                 if (existing == null) {
                     var after: String? = null
@@ -2251,7 +2249,7 @@ class ReaderModel internal constructor(application: Application, private val sup
                         try { withContext(Dispatchers.IO) { change = sources.clear(after) } }
                         finally {
                             // A cancelled caller still commits reference invalidations for its durable batch.
-                            references = withContext(NonCancellable + StateDispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
+                            references = withContext(NonCancellable + ReaderStateQueue.dispatcher) { traceReaderStage("AllDoc.source.reconcile") { reconcileImports() } }
                             references?.let(warnings::add)
                         }
                         val completed = requireNotNull(change)
@@ -5715,37 +5713,9 @@ class ReaderModel internal constructor(application: Application, private val sup
         }
     }
     companion object {
-        // Ordered across model lifetimes so rapid changes cannot persist an older selection last.
-        private val StateWorker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
-            Thread(task, "alldoc-state").apply { isDaemon = true }
-        }
-        private val StateDispatcher = StateWorker.asCoroutineDispatcher()
-        private val PendingWrites = LinkedHashMap<String, () -> Unit>()
         private val AppAppearanceWriteSequence = java.util.concurrent.atomic.AtomicLong()
-        private var writeScheduled = false
-        internal suspend fun <T> orderedStateRead(block: () -> T): T = withContext(StateDispatcher) {
-            drainStateWrites()
-            block()
-        }
-        internal fun enqueueStateWrite(key: String, action: () -> Unit) {
-            synchronized(PendingWrites) {
-                PendingWrites[key] = action
-                if (!writeScheduled) {
-                    writeScheduled = true
-                    StateWorker.execute { drainStateWrites() }
-                }
-            }
-        }
-        // StateWorker is the only consumer; reads use this barrier before loading a hash.
-        private fun drainStateWrites() {
-            val batch = synchronized(PendingWrites) {
-                PendingWrites.values.toList().also {
-                    PendingWrites.clear()
-                    writeScheduled = false
-                }
-            }
-            batch.forEach { it() }
-        }
+        internal suspend fun <T> orderedStateRead(block: () -> T): T = ReaderStateQueue.read(block)
+        internal fun enqueueStateWrite(key: String, action: () -> Unit) = ReaderStateQueue.write(key, action)
         // One bounded SQLite connection per app process, accessed only on StateWorker.
         private var SharedStore: DocumentStore? = null
         private var SharedSources: DocumentSources? = null

@@ -69,6 +69,12 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         return modelOwner.editor(activity, this)
     }
 
+    fun observeLibraryFilters(publish: java.util.function.IntPredicate): LibraryFilterBinding? {
+        main()
+        if (dead || closing || activity.isFinishing || activity.isDestroyed) return null
+        return LibraryFilterBinding(activity.application, lifecycleScope, publish).also { it.start() }
+    }
+
     /** Readiness is not leave/admission authority. No model is created by this query. */
     fun isReady(): Boolean {
         main()

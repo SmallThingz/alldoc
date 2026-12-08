@@ -10,6 +10,9 @@ pub(crate) use callbacks::signal::DraftAvailability;
 mod mailbox;
 #[path = "mount.rs"]
 mod mount;
+#[path = "library_filters.rs"]
+mod library_filters;
+pub(crate) use library_filters::LibraryFilters;
 #[path = "drafts.rs"]
 mod drafts;
 pub(crate) use drafts::{PreparedDrafts, PreparationStatus};
@@ -80,6 +83,7 @@ impl Window {
             jni_str!("app.smallthingz.alldoc.ui.DocumentEditWindow$DraftWatch"), true)?;
         env.get_method_id(&watch, jni_str!("close"), jni_sig!("()V"))?;
         env.get_method_id(&watch, jni_str!("isOpen"), jni_sig!("()Z"))?;
+        library_filters::check(env, &loader, &class)?;
         let callbacks = callbacks::Class::bind(env, &loader)?;
         let mount = mount::Class::bind(env, &loader, &class)?;
         let drafts = drafts::Class::bind(env, &loader, &class)?;

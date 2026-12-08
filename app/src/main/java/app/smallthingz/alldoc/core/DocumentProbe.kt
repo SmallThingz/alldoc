@@ -45,7 +45,7 @@ internal object DocumentProbe {
         var bytes = ByteArray(PREFIX_BYTES)
         var used = 0
         while (true) {
-            DocumentParser.check(cancel)
+            DocumentReadPolicy.check(cancel)
             if (used == bytes.size) {
                 if (bytes.size == PREFIX_BYTES && bytes.starts(ZIP)) bytes = bytes.copyOf(ZIP_PREFIX) else break
             }
@@ -53,7 +53,7 @@ internal object DocumentProbe {
             if (count <= 0) break
             used += count
         }
-        DocumentParser.check(cancel)
+        DocumentReadPolicy.check(cancel)
         val prefixFull = used == bytes.size
         return identify(if (prefixFull) bytes else bytes.copyOf(used), prefixFull, cancel)
     }
@@ -62,7 +62,7 @@ internal object DocumentProbe {
         identify(bytes, truncated, cancel).mime
 
     fun identify(bytes: ByteArray, truncated: Boolean = false, cancel: () -> Boolean = { false }): Identification {
-        DocumentParser.check(cancel)
+        DocumentReadPolicy.check(cancel)
         return if (bytes.starts(ZIP)) zip(bytes, truncated, cancel) else Identification(content(bytes, truncated))
     }
 
@@ -95,7 +95,7 @@ internal object DocumentProbe {
         }
         val prefix = if (bytes.size > PREFIX_BYTES) bytes.copyOf(PREFIX_BYTES) else bytes
         val text = try {
-            DocumentParser.decode(prefix, truncated || prefix.size < bytes.size).trimStart()
+            DocumentReadPolicy.decode(prefix, truncated || prefix.size < bytes.size).trimStart()
         } catch (_: IOException) { return null }
         val head = text.take(2048)
         return when {
@@ -273,7 +273,7 @@ internal object DocumentProbe {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
                 val buffer = ByteArray(4096)
                 repeat(32) {
-                    DocumentParser.check(cancel)
+                    DocumentReadPolicy.check(cancel)
                     // A saved preview preserves a compatible package hint; it never identifies an arbitrary ZIP as iWork.
                     val entry = zip.nextEntry ?: return if (truncated || savedPreview) incomplete else unsupported
                     val name = entry.name
@@ -285,7 +285,7 @@ internal object DocumentProbe {
                     val preview = if (name in previewNames) ByteArray(5) else null
                     val metadata = if (name == "mimetype" || name == "[Content_Types].xml") StringBuilder() else null
                     while (true) {
-                        DocumentParser.check(cancel)
+                        DocumentReadPolicy.check(cancel)
                         if (expanded == ZIP_EXPANDED) return incomplete
                         val count = zip.read(buffer, 0, minOf(buffer.size, ZIP_EXPANDED - expanded))
                         if (count <= 0) break

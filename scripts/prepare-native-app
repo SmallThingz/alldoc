@@ -41,6 +41,7 @@ OWNED_PDF_FILES = (*OWNED_PDF_SOURCES, Path("app/src/main/assets/pdf-notices.txt
 # Kotlin module/classpath or permission to package an editor in the stock APK.
 # All dependencies/resources still belong to their original app/shared modules.
 MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name for name in (
+    "ReaderStateQueue.kt", "LibraryTypeSettings.kt", "LibraryFilterBinding.kt",
     "DocumentEditWindow.kt", "DocumentEditorStore.kt", "DocumentDraftPreparation.kt",
     "DocumentDraftCallbacks.kt", "DocumentLeaveCallbacks.java", "DocumentBackCallbacks.java",
     "MarkdownDraftObservation.kt", "MarkdownCopyPicker.kt", "MarkdownEditModel.kt",
@@ -50,6 +51,7 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
     "NativeTextSelectionKeys.kt", "ReaderSelectionGrips.kt", "DisplacedGripDrag.kt", "MathFractionGrip.kt", "MathGripObservation.kt", "NativeHorizontalAnchor.kt", "ReaderSelectionText.kt",
     "NativeReaderWidgets.kt", "NativeReaderProgress.kt", "DiagramRowLifecycleTrace.kt", "MarkdownLabelImage.kt", "MarkdownLabelViewport.kt")) + tuple(
     Path("app/src/main/java/app/smallthingz/alldoc/core") / name for name in (
+        "DocumentProbe.kt", "NativeFuzzy.kt", "NativeDocuments.kt",
         "Document.kt", "DocumentReadPolicy.kt", "MarkdownDocument.kt", "MarkdownTableLayout.kt", "TexSource.kt", "TextWords.kt", "DocumentFormats.kt", "DescriptorFlags.kt", "NativeDocumentLibrary.kt")) + tuple(
     Path("app/src/main/java/app/smallthingz/alldoc/engine") / name for name in (
         "DiagramTextGeometry.kt", "MathSelectionStructure.kt", "PageText.kt", "PageRegion.kt", "DiagramTextDescription.kt", "DiagramRasterFit.kt", "DiagramFontPlan.kt", "NativeDiagramFontPlan.kt", "NativeDiagramWorkerBinding.kt", "DiagramRenderer.kt", "DiagramSystemFontCatalog.kt", "NativeDiagramBaseline.kt", "NativeDiagramProcess.kt", "DiagramTiming.kt", "DocumentInputCustody.kt", "Spreadsheet.kt", "WorksheetRequestTiming.kt", "SheetRenderAdmission.kt", "WorksheetPatchPixels.kt", "DiagramLayoutBackend.kt", "DiagramRasterSelection.kt", "DiagramSvgPayload.kt", "DiagramSvgReuse.kt", "DiagramTypefaceResolver.kt", "PageSelectionContext.kt", "DiagramFontUsage.kt", "DiagramReaderPaint.kt", "DiagramSvgCache.kt")) + tuple(
@@ -65,6 +67,9 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
     Path("app/src/main/java/app/smallthingz/alldoc/engine/NativeDiagramRenderSession.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/engine/TextGraphemes.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/theme/BitmapTheme.kt"),
+    Path("app/src/main/java/app/smallthingz/alldoc/state/LibraryDocument.kt"),
+    Path("app/src/main/java/app/smallthingz/alldoc/state/LibraryCatalog.kt"),
+    Path("app/src/main/java/app/smallthingz/alldoc/state/LibraryTypeStore.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/state/AppAppearance.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/state/DocumentState.kt"),)
 # Preserve the original editor strings, themed IME/Undo styles, artwork and AX IDs.

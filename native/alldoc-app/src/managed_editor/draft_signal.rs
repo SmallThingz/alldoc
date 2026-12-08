@@ -15,12 +15,17 @@ pub(super) struct Signals {
     live: AtomicBool,
     publishing: AtomicBool,
     current: Box<dyn Fn() -> bool + Send + Sync>,
-    publish: Box<dyn Fn(DraftAvailability) -> bool + Send + Sync>,
+    values: std::ops::RangeInclusive<i32>,
+    publish: Box<dyn Fn(i32) -> bool + Send + Sync>,
 }
 impl Signals {
     pub(super) fn new(current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl Fn(DraftAvailability) -> bool + Send + Sync + 'static) -> Self {
-        Self { thread: std::thread::current().id(), live: AtomicBool::new(true),
+        Self::for_values(0..=2, current, move |raw| DraftAvailability::try_from(raw).is_ok_and(&publish))
+    }
+    pub(super) fn for_values(values: std::ops::RangeInclusive<i32>,
+        current: impl Fn() -> bool + Send + Sync + 'static, publish: impl Fn(i32) -> bool + Send + Sync + 'static) -> Self {
+        Self { values, thread: std::thread::current().id(), live: AtomicBool::new(true),
             publishing: AtomicBool::new(false), current: Box::new(current), publish: Box::new(publish) }
     }
     pub(super) fn retire(&self) { self.live.store(false, Ordering::Release); }
@@ -35,7 +40,7 @@ impl Signals {
     pub(super) fn publish(&self, value: i32) -> bool {
         if self.thread != std::thread::current().id() { return false; }
         let mut failed = Failed(self, true);
-        let Ok(value) = DraftAvailability::try_from(value) else { return false };
+        if !self.values.contains(&value) { return false; }
         if self.publishing.swap(true, Ordering::AcqRel) { return false; }
         let _publishing = Publishing(&self.publishing);
         // Publication owns rollback of its exact mailbox entry if signaling fails.

@@ -97,8 +97,6 @@ internal class ReaderLibrary(private val application: Application, parent: Corou
     private val settingsLoaded = MutableStateFlow(false)
     val settingsReady: StateFlow<Boolean> get() = settingsLoaded
     private var queryGeneration = 0L
-    private var settingsRevision = 0L
-    @Volatile private var persistedHiddenTypes = emptySet<LibraryCategory>()
     var hiddenTypes by Delegates.observable<Set<LibraryCategory>>(emptySet()) { _, old, new -> if (old != new) onChange() }
         private set
     val pages = combine(filter, settingsLoaded) { request, ready -> request.takeIf { ready } }.filterNotNull().flatMapLatest { request ->
@@ -223,21 +221,18 @@ internal class ReaderLibrary(private val application: Application, parent: Corou
         } // The shared preview cache and visible cards may both retain this immutable bitmap.
     }
 
-    init {
-        val revision = settingsRevision
-        scope.launch {
-            try {
-                val saved = ReaderModel.orderedStateRead { LibraryCatalog(application).use { it.hiddenTypes().also { value -> persistedHiddenTypes = value } } }
-                if (revision == settingsRevision) {
-                    hiddenTypes = saved
-                    filter.value = LibraryRequest(filter.value.query.copy(excluded = saved))
-                    setFolderQuery(folderFilter.value.query.copy(excluded = saved))
-                }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { onError("Library settings couldn’t be loaded.") }
-            finally { settingsLoaded.value = true }
-        }
+    private fun applyHiddenTypes(selected: Set<LibraryCategory>) {
+        hiddenTypes = selected
+        filter.value = LibraryRequest(filter.value.query.copy(excluded = selected))
+        setFolderQuery(folderFilter.value.query.copy(excluded = selected))
     }
+
+    private val typeSettings = LibraryTypeSettings(scope, { LibraryCatalog(application) }, ::applyHiddenTypes) { message, failure ->
+        Log.e("AllDoc", message, failure)
+        onError(message)
+    }
+
+    init { typeSettings.load { settingsLoaded.value = true } }
 
     fun setFilter(text: String, category: LibraryCategory?, browseReturn: LibraryBrowseReturn? = null) {
         val current = filter.value.query
@@ -395,37 +390,9 @@ internal class ReaderLibrary(private val application: Application, parent: Corou
 
     fun updateHiddenTypes(value: Set<LibraryCategory>) {
         if (closed || settingsLoaded.value && hiddenTypes == value) return
-        val revision = ++settingsRevision
         val requested = value.toSet()
-        hiddenTypes = requested
-        filter.value = LibraryRequest(filter.value.query.copy(excluded = requested))
-        setFolderQuery(folderFilter.value.query.copy(excluded = requested))
-        // Accepted settings survive model teardown and coalesce with newer selections.
-        ReaderModel.enqueueStateWrite("library-hidden-types") {
-            var restored = persistedHiddenTypes
-            val saved = try {
-                LibraryCatalog(application).use { store ->
-                    restored = store.hiddenTypes()
-                    persistedHiddenTypes = restored
-                    store.setHiddenTypes(requested)
-                    persistedHiddenTypes = requested
-                }
-                true
-            } catch (failure: Exception) {
-                Log.e("AllDoc", "Could not save library settings", failure)
-                restored = persistedHiddenTypes
-                false
-            }
-            scope.launch {
-                if (closed || revision != settingsRevision) return@launch
-                if (!saved) {
-                    hiddenTypes = restored
-                    filter.value = LibraryRequest(filter.value.query.copy(excluded = restored))
-                    setFolderQuery(folderFilter.value.query.copy(excluded = restored))
-                    onError("Library settings couldn’t be saved.")
-                }
-            }
-        }
+        typeSettings.store(requested)
+        applyHiddenTypes(requested)
     }
 
     private fun updateCatalog(action: () -> Boolean) {

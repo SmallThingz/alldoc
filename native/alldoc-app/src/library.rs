@@ -969,7 +969,7 @@ impl Home {
                 let (shown, page) = self.indexed.as_ref()?.rows.as_ref()?;
                 if page.generation != generation || index >= page.labels.len() { return None; }
                 // Back from the reader returns to the row the user actually opened.
-                self.page[Tab::Library as usize].set(ResultCursor::Item(shown.offset));
+                self.page[Tab::Library as usize].set(ResultCursor::Item(shown.offset.checked_add(index)?));
                 Some(HomeEffect::OpenIndexed { generation, index })
             }
             HomeAction::OpenDocument(source) if self.filter_status != FilterStatus::Loading => {
@@ -1517,11 +1517,13 @@ impl Home {
         let limit = (slots - 1).min(48);
         let cursor = &self.page[Tab::Library as usize];
         let page = match cursor.get() {
-            ResultCursor::Page(page) => page,
+            ResultCursor::Page(page) => {
+                cursor.set(ResultCursor::Item(page.saturating_mul(limit)));
+                page
+            }
             ResultCursor::Item(offset) => offset / limit,
         };
         let offset = page.saturating_mul(limit);
-        cursor.set(ResultCursor::Item(offset));
         let key = PageQuery { text: search_term(&self.library.text).to_owned(), sort: self.library.sort,
             hidden: self.hidden, offset, limit };
         let failed = indexed.failed.as_ref() == Some(&key);
@@ -1571,7 +1573,10 @@ impl Home {
     #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
     pub(crate) fn finish_indexed_page(&mut self, key: PageQuery, result: Result<Page, ()>) {
         if let Some(indexed) = &mut self.indexed {
-            if !indexed.accept(key, result) { self.page[Tab::Library as usize].set(ResultCursor::Item(0)); }
+            let library = Tab::Library as usize;
+            let reordered = result.as_ref().is_ok_and(|page| indexed.generation.is_some_and(|prior| prior != page.generation));
+            if reordered { self.browse_page[library] = None; }
+            if !indexed.accept(key, result) || reordered { self.page[library].set(ResultCursor::Item(0)); }
             self.changed();
         }
     }
@@ -2109,6 +2114,42 @@ mod tests {
                 Some(HomeEffect::OpenIndexed { generation: 4, index: 0 }));
             assert_eq!(draw(&home).page_query.as_ref(), Some(&first));
         }
+    }
+
+    #[test]
+    fn indexed_reader_return_keeps_the_selected_item_across_capacity_changes() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let wide = draw(&home).page_query.unwrap();
+        let documents = |start: usize, count: usize| (start..start + count)
+            .map(|i| format!("Document {i}")).collect::<Vec<_>>();
+        let rank = wide.limit - 1;
+        home.finish_indexed_page(wide.clone(), Ok(Page {
+            generation: 11, labels: documents(0, wide.limit), more: true,
+        }));
+        let rows = draw(&home);
+        let label = format!("Document {rank}");
+        assert_eq!(home.activate(&rows, control(&rows, &label)),
+            Some(HomeEffect::OpenIndexed { generation: 11, index: rank }));
+        // A same-size Home frame on Back must not erase the selected item's rank.
+        assert_eq!(draw(&home).page_query.unwrap(), wide);
+        let (w, h, d) = (280, 480, 1.0);
+        let narrow = home.scene(w, h, d, &[]).page_query.unwrap();
+        assert!(narrow.limit < wide.limit);
+        assert!(narrow.offset <= rank && rank < narrow.offset + narrow.limit);
+        home.finish_indexed_page(narrow.clone(), Ok(Page {
+            generation: 11, labels: documents(narrow.offset, narrow.limit), more: true,
+        }));
+        let restored = home.scene(w, h, d, &[]);
+        assert!(labels(&restored).contains(&label.as_str()));
+
+        // A new catalog at the first window may have reordered every document.
+        assert_eq!(draw(&home).page_query.unwrap(), wide);
+        home.finish_indexed_page(wide.clone(), Ok(Page {
+            generation: 12, labels: documents(0, wide.limit), more: true,
+        }));
+        assert_eq!(home.scene(w, h, d, &[]).page_query.unwrap().offset, 0);
     }
 
     #[test]

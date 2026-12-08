@@ -19,7 +19,7 @@ pub(crate) struct Page {
 
 #[derive(Debug, Default)]
 pub(crate) struct IndexedPages {
-    generation: Option<i64>,
+    pub(super) generation: Option<i64>,
     pub rows: Option<(PageQuery, Page)>,
     pub failed: Option<PageQuery>,
 }

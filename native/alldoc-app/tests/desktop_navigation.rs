@@ -356,7 +356,8 @@ fn library_type_changes_keep_the_filter_open_and_apply_to_decoded_documents() {
     let retired = press(&mut app, "Hide Books");
     assert!(app.update(AppEvent::Action(retired)).is_empty());
     assert!(rows(&app).iter().any(|(label, id)| label == "Show Books" && id.is_some()));
-    press(&mut app, "Done with filters");
+    press(&mut app, "Done with filters · 3/4");
+    assert!(text(&app).contains("Filter documents · 3/4"));
     assert!(text(&app).contains(report) && !text(&app).contains("fb2-visible-source.fb2"));
     assert_eq!(editor(&app), Some((field, "report".into())));
     assert!(!app.committed(native_ui::dsl::TextFieldChange { action: field, value: "" }).is_empty());

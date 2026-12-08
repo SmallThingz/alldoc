@@ -1296,11 +1296,15 @@ impl Home {
             if has_query {
                 scene.button(clear_bounds, "Clear search".into(), HomeAction::SetQuery(String::new()));
             }
-            scene.button(filter_bounds, if self.menu_is(LibraryMenu::Filter) {
-                "Done with filters".into()
+            let filter_action = if self.menu_is(LibraryMenu::Filter) { "Done with filters" } else { "Filter documents" };
+            let filter_label = if self.hidden == 0 {
+                filter_action.into()
             } else {
-                "Filter documents".into()
-            }, HomeAction::ShowFilters);
+                let total = Category::ALL.len();
+                let included = total - self.hidden.count_ones() as usize;
+                format!("{filter_action} · {included}/{total}")
+            };
+            scene.button(filter_bounds, filter_label, HomeAction::ShowFilters);
             scene.button(sort_bounds, if self.menu_is(LibraryMenu::Sort) {
                 "Done sorting".into()
             } else {

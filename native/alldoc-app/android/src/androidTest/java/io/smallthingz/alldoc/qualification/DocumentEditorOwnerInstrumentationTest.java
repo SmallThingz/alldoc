@@ -97,9 +97,9 @@ public final class DocumentEditorOwnerInstrumentationTest {
         }
     }
 
-    private interface Check { void run(Activity activity) throws Exception; }
+    interface Check { void run(Activity activity) throws Exception; }
 
-    private static void onCurrent(Check check) throws Exception {
+    static void onCurrent(Check check) throws Exception {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         ReaderGeometryTarget.read(runner.getTargetContext().getPackageName(),
                 runner.getContext().getPackageName(), () -> {

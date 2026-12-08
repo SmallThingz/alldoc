@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: Apache-2.0
+package io.smallthingz.alldoc.qualification;
+
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.text.TextUtils;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.Button;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.util.function.Predicate;
+import org.junit.Assume;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.*;
+
+/** Observe a previously arranged fixture failure on the original managed window. */
+@RunWith(AndroidJUnit4.class)
+public final class LibraryPagingInstrumentationTest {
+    @Test public void retainedDocumentAndRetryExposeTheStockOrderAndAction() throws Exception {
+        Bundle args = InstrumentationRegistry.getArguments();
+        Assume.assumeTrue("requires a previously arranged fixture paging failure",
+                args.containsKey("alldocLibrary.edge") || args.containsKey("alldocLibrary.fixtureLabel"));
+        String edge = args.getString("alldocLibrary.edge");
+        assertTrue("expected earlier or later edge", "earlier".equals(edge) || "later".equals(edge));
+        String rowLabel = args.getString("alldocLibrary.fixtureLabel");
+        assertTrue("visible fixture row required", rowLabel != null && !rowLabel.isEmpty());
+        boolean earlier = "earlier".equals(edge);
+        String name = earlier ? "Retry earlier documents" : "Retry loading more documents";
+        DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
+            View root = activity.findViewById(android.R.id.content);
+            Button retry = uniqueButton(root, b -> TextUtils.equals(name, b.getContentDescription()));
+            Button row = uniqueButton(root, b -> rowLabel.contentEquals(b.getText()));
+            assertNotNull("retry action must be visible", retry);
+            assertNotNull("fixture row must still be visible", row);
+            assertNotSame(row, retry);
+            assertTrue(row.isEnabled() && row.isClickable());
+            assertEquals("Retry", retry.getText().toString());
+            Rect file = new Rect(), control = new Rect();
+            assertTrue(row.getGlobalVisibleRect(file));
+            assertTrue(retry.getGlobalVisibleRect(control));
+            assertTrue(earlier ? control.bottom <= file.top : file.bottom <= control.top);
+            AccessibilityNodeInfo node = retry.createAccessibilityNodeInfo();
+            try {
+                assertEquals(name, String.valueOf(node.getContentDescription()));
+                assertTrue(node.isEnabled() && node.isClickable() && node.isFocusable() && node.isVisibleToUser());
+                assertTrue(node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
+            } finally {
+                node.recycle();
+            }
+        });
+    }
+
+    private static Button uniqueButton(View view, Predicate<Button> match) {
+        if (view == null || !view.isShown()) return null;
+        if (view instanceof Button && match.test((Button) view)) return (Button) view;
+        if (!(view instanceof ViewGroup)) return null;
+        ViewGroup parent = (ViewGroup) view;
+        Button found = null;
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            Button child = uniqueButton(parent.getChildAt(i), match);
+            if (child != null) {
+                assertNull("ambiguous visible control", found);
+                found = child;
+            }
+        }
+        return found;
+    }
+}

@@ -1320,6 +1320,8 @@ impl Home {
             page_query: None,
             type_controls_ready: self.filter_status == FilterStatus::Ready,
             bounds: IRect::new(0, 0, width, height), direction, dock, pager: None,
+            #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+            paging_retry: None,
             first_action: ActionId(self.next_action.get()), revision: self.revision,
             actions: Vec::new(), parts: Vec::new(), search: None,
         };
@@ -1685,6 +1687,8 @@ pub struct Scene {
     bounds: IRect,
     direction: LayoutDirection,
     dock: Option<(IRect, i32)>, // dock bounds and disjoint upper content end
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    paging_retry: Option<(usize, native_ui::dsl::ControlPresentation<'static>)>,
     pager: Option<(IRect, bool, bool)>, // row and occupied Previous/Next slots
     first_action: ActionId,
     revision: u64,
@@ -1709,6 +1713,20 @@ impl Scene {
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    fn retry_page_button(&mut self, bounds: IRect, name: &'static str) {
+        let slot = self.button(bounds, name.into(), HomeAction::Retry(Refresh::Library));
+        #[cfg(feature = "managed-document-editor")]
+        {
+            let id = self.parts[slot].action.expect("paging retry button");
+            let button = native_ui::dsl::ControlPresentation::named_button("Retry", name, id, true)
+                .expect("static paging retry caption and accessible name");
+            self.paging_retry = Some((slot, button));
+        }
+        #[cfg(not(feature = "managed-document-editor"))]
+        let _ = slot;
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
     fn pending_page(&mut self, bounds: IRect, shown: usize, more: bool, forward: bool, failed: bool) {
         let next_page = shown.checked_add(1).filter(|_| more);
         let previous = if forward { shown > 0 } else { failed };
@@ -1721,12 +1739,12 @@ impl Scene {
         if forward {
             if previous { self.button(leading, "Previous results".into(), HomeAction::Page(shown - 1)); }
             if failed {
-                self.button(trailing, "Retry loading more documents".into(), HomeAction::Retry(Refresh::Library));
+                self.retry_page_button(trailing, "Retry loading more documents");
             } else {
                 self.text(trailing, "Loading more documents".into());
             }
         } else {
-            if failed { self.button(leading, "Retry earlier documents".into(), HomeAction::Retry(Refresh::Library)); }
+            if failed { self.retry_page_button(leading, "Retry earlier documents"); }
             if let Some(page) = next_page { self.button(trailing, "Next results".into(), HomeAction::Page(page)); }
         }
     }
@@ -1835,6 +1853,10 @@ impl Scene {
             };
             children.push(Node { bounds: part.bounds, background: None, content });
         }
+        #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+        if let Some((slot, button)) = &self.paging_retry {
+            children[*slot].content = Content::Presented(button);
+        }
         // A native Button may be rebound by position. Never put a file and
         // a pager action in the same leaf slot, nor rebind Previous to Next.
         let zero = IRect::new(0, 0, 0, 0);
@@ -1864,7 +1886,8 @@ pub(crate) fn test_home_button(root: &Node<'_>, label: &str) -> Option<(IRect, A
     let r = root.bounds;
     if r.left >= r.right || r.top >= r.bottom { return None; }
     match root.content {
-        Content::Button { label: name, action, enabled: true, .. } if name == label => Some((r, action)),
+        ref button if button.button_name() == Some(label) =>
+            button.button_action().and_then(|(action, enabled)| enabled.then_some((r, action))),
         Content::Frame { children } => children.iter().find_map(|n| test_home_button(n, label))
             .map(|(b, id)| (IRect::new(r.left + b.left, r.top + b.top, r.left + b.right, r.top + b.bottom), id)),
         _ => None,
@@ -2101,6 +2124,44 @@ mod tests {
         assert!(!labels(&filtered).contains(&"Retry earlier documents"));
     }
 
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn indexed_retry_caption_and_accessible_name_match_the_stock_edge() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.set_load(Refresh::Library, Load::Ready);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let first = draw(&home).page_query.unwrap();
+        let page = || Ok(Page { generation: 3, labels: vec!["Same.rtf".into()], more: true });
+        home.finish_indexed_page(first.clone(), page());
+        let first_rows = draw(&home);
+        home.activate(&first_rows, control(&first_rows, "Next results"));
+        let next = draw(&home).page_query.unwrap();
+        for (request, index, name) in [(next.clone(), 1, "Retry loading more documents"),
+                                      (first, 0, "Retry earlier documents")] {
+            home.finish_indexed_page(request, Err(()));
+            let offered = draw(&home);
+            let id = control(&offered, name);
+            offered.with_node(|root| {
+                let Content::Frame { children: groups } = &root.content else { panic!("Home root") };
+                let Content::Frame { children } = &groups[0].content else { panic!("content") };
+                let Content::Frame { children: slots } = &children.last().unwrap().content else { panic!("pager") };
+                let button = &slots[index].content;
+                assert_eq!(button.button_caption(), Some("Retry"));
+                assert_eq!(button.button_name(), Some(name));
+                assert_eq!(button.button_action(), Some((id, true)));
+                assert_ne!(slots[1 - index].content.button_action(), Some((id, true)));
+            });
+            assert!(matches!(home.activate(&offered, id), Some(HomeEffect::Refresh(_))));
+            assert!(home.activate(&offered, id).is_none());
+            if index == 1 {
+                home.finish_indexed_page(next.clone(), page());
+                let second_rows = draw(&home);
+                home.activate(&second_rows, control(&second_rows, "Previous results"));
+            }
+        }
+    }
+
     #[test]
     fn indexed_recovery_uses_the_original_directional_pager_slots() {
         for (w, h) in [(280, 480), (440, 900)] {
@@ -2151,7 +2212,7 @@ mod tests {
                     let Content::Frame { children: slots } = &pager.content else { panic!("expected recovery pager frame") };
                     assert_eq!(pager.bounds, before);
                     assert_eq!(slots.len(), 2);
-                    assert!(matches!(slots[0].content, Content::Button { action: id, enabled: true, .. } if id == action));
+                    assert_eq!(slots[0].content.button_action(), Some((action, true)));
                     let (edge, _) = test_home_button(root, "Retry earlier documents").unwrap();
                     let (file, _) = test_home_button(root, "Middle.rtf").unwrap();
                     assert!(edge.bottom <= file.top);

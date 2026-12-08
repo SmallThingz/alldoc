@@ -47,7 +47,12 @@ def editor_lookups():
     for prefix in ('Draft', 'Leave', 'Back'):
         classes[prefix.lower() + '_callbacks'] = {'class': APP + 'ui/Document' + prefix + 'Callbacks;'}
     classes['leave_callbacks']['reply'] = RECEIVER + '$DecisionReply;'
-    required = {(APP + 'core/DescriptorFlags;', 'fcntlNative', '(III)I'): STATIC | NATIVE}
+    cancel = APP + 'core/NativeFuzzy$Cancellation;'
+    required = {
+        (APP + 'core/DescriptorFlags;', 'fcntlNative', '(III)I'): STATIC | NATIVE,
+        (APP + 'core/NativeFuzzy;', 'matchesNative', '([BLjava/lang/String;' + cancel + ')[B'): STATIC | NATIVE,
+        (cancel, 'isCancelled', '()Z'): 0,
+    }
     for filename, owners in classes.items():
         code = (root / (filename + '.rs')).read_text()
         hits = LOOKUP.findall(code)

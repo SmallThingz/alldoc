@@ -203,9 +203,10 @@ def descriptor_tools(env, linker, enabled):
     return result
 
 
-# Only the two name-lookups done by the platform/VM. DocumentActivity's own
+# Only the name-lookups done by the platform/VM. DocumentActivity's own
 # private native methods are registered by the bound Activity, not dlsym.
-MANAGED_EXPORTS = ('ANativeActivity_onCreate', 'Java_app_smallthingz_alldoc_core_DescriptorFlags_fcntlNative')
+MANAGED_EXPORTS = ('ANativeActivity_onCreate', 'Java_app_smallthingz_alldoc_core_DescriptorFlags_fcntlNative',
+                'Java_app_smallthingz_alldoc_core_NativeFuzzy_matchesNative')
 
 
 def managed_manifest(prepared):

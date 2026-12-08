@@ -6,11 +6,13 @@ import java.nio.ByteOrder
 
 /** Nucleo matching in bounded batches; Kotlin never retains a second full library index. */
 internal object NativeFuzzy {
+    fun interface Cancellation { fun isCancelled(): Boolean }
+
     fun matches(query: String, names: List<String>, checkCancelled: () -> Unit): BooleanArray {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(query.length <= 128 && names.size <= 128)
         checkCancelled()
-        check(NativeDocuments.isAvailable()) { "Library search is unavailable." }
+        check(NativeDocumentLibrary.supportAvailable) { "Library search is unavailable." }
         val encodedNames = ArrayList<ByteArray>(names.size)
         var size = Short.SIZE_BYTES
         for (name in names) {
@@ -25,9 +27,13 @@ internal object NativeFuzzy {
             wire.putShort(encoded.size.toShort())
             wire.put(encoded)
         }
-        val result = matchesNative(wire.array(), query, NativeDocuments.Cancellation {
-            checkCancelled(); Thread.currentThread().isInterrupted
-        })
+        val result = try {
+            matchesNative(wire.array(), query, Cancellation {
+                checkCancelled(); Thread.currentThread().isInterrupted
+            })
+        } catch (failure: UnsatisfiedLinkError) {
+            throw IllegalStateException("Library search is unavailable.", failure)
+        }
         checkCancelled()
         check(result != null && result.size == names.size && result.all { it == 0.toByte() || it == 1.toByte() }) {
             "Library search failed."
@@ -35,5 +41,5 @@ internal object NativeFuzzy {
         return BooleanArray(names.size) { result[it] != 0.toByte() }
     }
     @JvmStatic private external fun matchesNative(input: ByteArray, query: String,
-        cancellation: NativeDocuments.Cancellation): ByteArray?
+        cancellation: Cancellation): ByteArray?
 }

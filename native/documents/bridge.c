@@ -5,7 +5,6 @@
 struct buffer { uint8_t *ptr; size_t len, capacity; };
 struct context { JNIEnv *env; jobject cancel; jmethodID poll; };
 extern struct buffer alldoc_doc_parse(const uint8_t *, size_t, const uint16_t *, size_t, void *, int32_t (*)(void *));
-extern struct buffer alldoc_fuzzy_match(const uint8_t *, size_t, const uint16_t *, size_t, void *, int32_t (*)(void *));
 extern void alldoc_doc_free(struct buffer);
 static void fail(JNIEnv *e, const char *type, const char *message) {
     if ((*e)->ExceptionCheck(e)) return;
@@ -17,7 +16,9 @@ static int32_t poll(void *opaque) {
     jboolean answer = (*c->env)->CallBooleanMethod(c->env,c->cancel,c->poll);
     return (*c->env)->ExceptionCheck(c->env) ? 2 : answer ? 1 : 0;
 }
-static jbyteArray transport(JNIEnv *e, jclass cls, jbyteArray input, jstring name, jobject cancel, int fuzzy) {
+typedef struct buffer (*decoder)(const uint8_t *, size_t, const uint16_t *, size_t, void *, int32_t (*)(void *));
+typedef void (*release_buffer)(struct buffer);
+static jbyteArray transport(JNIEnv *e, jclass cls, jbyteArray input, jstring name, jobject cancel, int fuzzy, decoder decode, release_buffer release) {
     (void)cls;
     if (!input || !name || !cancel) { fail(e,"java/lang/NullPointerException","Null document argument"); return NULL; }
     jsize len = (*e)->GetArrayLength(e,input), nlen = (*e)->GetStringLength(e,name);
@@ -31,18 +32,20 @@ static jbyteArray transport(JNIEnv *e, jclass cls, jbyteArray input, jstring nam
     if (!data) { fail(e,"java/lang/OutOfMemoryError","Document input allocation failed"); return NULL; }
     (*e)->GetByteArrayRegion(e,input,0,len,(jbyte *)data);
     if ((*e)->ExceptionCheck(e)) { free(data); return NULL; }
-    struct buffer output = (fuzzy ? alldoc_fuzzy_match : alldoc_doc_parse)(data,(size_t)len,hint,(size_t)nlen,&context,poll); free(data);
+    struct buffer output = decode(data,(size_t)len,hint,(size_t)nlen,&context,poll); free(data);
     jbyteArray answer = NULL;
     if (!(*e)->ExceptionCheck(e)) {
         if (output.len > (fuzzy ? 128 : 2*1024*1024)) fail(e,"java/lang/IllegalStateException","Document protocol limit exceeded");
         else { answer = (*e)->NewByteArray(e,(jsize)output.len); if (answer) (*e)->SetByteArrayRegion(e,answer,0,(jsize)output.len,(jbyte *)output.ptr); }
     }
-    alldoc_doc_free(output); return answer;
+    release(output); return answer;
 }
 
+#ifndef ALLDOC_CATALOG_ONLY
 jbyteArray alldoc_doc_jni(JNIEnv *e, jclass cls, jbyteArray input, jstring name, jobject cancel) {
-    return transport(e,cls,input,name,cancel,0);
+    return transport(e,cls,input,name,cancel,0,alldoc_doc_parse,alldoc_doc_free);
 }
-jbyteArray alldoc_fuzzy_jni(JNIEnv *e, jclass cls, jbyteArray input, jstring query, jobject cancel) {
-    return transport(e,cls,input,query,cancel,1);
+#endif
+jbyteArray alldoc_fuzzy_jni(JNIEnv *e, jclass cls, jbyteArray input, jstring query, jobject cancel, decoder decode, release_buffer release) {
+    return transport(e,cls,input,query,cancel,1,decode,release);
 }

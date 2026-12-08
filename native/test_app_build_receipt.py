@@ -350,15 +350,16 @@ class AppPublicationControls(unittest.TestCase):
 
     def test_managed_wrong_export_kind_is_not_a_link_pair(self):
         self.managed_fixture()
-        entry, descriptor = app.MANAGED_EXPORTS
-        for name, kind in [('data', 'OBJECT GLOBAL DEFAULT 5'), ('local', 'FUNC LOCAL DEFAULT 5'),
-                           ('hidden', 'FUNC GLOBAL HIDDEN 5'), ('undefined', 'FUNC GLOBAL DEFAULT UND')]:
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'missing managed.*' + descriptor):
-                self.managed_build('1: 1000 8 FUNC GLOBAL DEFAULT 5 ' + entry + '\n2: 2000 4 ' + kind + ' ' + descriptor)
-            self.assertFalse(self.output.exists())
-        with self.assertRaisesRegex(ValueError, 'missing managed.*' + entry):
-            self.managed_build('1: 1000 8 FUNC GLOBAL DEFAULT 5 ' + descriptor)
-        self.assertFalse(self.output.exists())
+        names = app.MANAGED_EXPORTS
+        self.assertIn('Java_app_smallthingz_alldoc_core_NativeFuzzy_matchesNative', names)
+        for missing in names:
+            good = [f'1: 1000 8 FUNC GLOBAL DEFAULT 5 {name}' for name in names if name != missing]
+            for kind in (None, 'OBJECT GLOBAL DEFAULT 5', 'FUNC LOCAL DEFAULT 5',
+                         'FUNC GLOBAL HIDDEN 5', 'FUNC GLOBAL DEFAULT UND'):
+                rows = good if kind is None else [*good, f'2: 2000 4 {kind} {missing}']
+                with self.subTest(missing=missing, kind=kind), self.assertRaisesRegex(ValueError, 'missing managed.*' + missing):
+                    self.managed_build('\n'.join(rows))
+                self.assertFalse(self.output.exists())
 
     def test_managed_manifest_does_not_silently_retarget_changed_stock_policy(self):
         stock = self.managed_fixture()

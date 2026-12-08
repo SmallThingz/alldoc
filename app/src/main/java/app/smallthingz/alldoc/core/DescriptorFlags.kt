@@ -22,17 +22,8 @@ internal object DescriptorFlags {
     // Loaded only on API 28–29. The app library supplies this primitive, not
     // NativeDocuments decoding; never change that library's availability bit.
     private object Legacy {
-        private val available = NativeDocumentLibrary.AVAILABLE || try {
-            System.loadLibrary("alldoc_app")
-            true
-        } catch (_: UnsatisfiedLinkError) {
-            false
-        } catch (_: SecurityException) {
-            false
-        }
-
         fun fcntl(fd: Int, command: Int, argument: Int): Int {
-            if (!available) throw IOException("Native descriptor operations are unavailable.")
+            if (!NativeDocumentLibrary.supportAvailable) throw IOException("Native descriptor operations are unavailable.")
             return try { fcntlNative(fd, command, argument) }
             catch (failure: UnsatisfiedLinkError) {
                 throw IOException("Native descriptor operations are unavailable.", failure)

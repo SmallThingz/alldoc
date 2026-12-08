@@ -11,7 +11,8 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["legacy-jni"]
-legacy-jni = ["dep:nucleo-matcher", "descriptor-flags"]
+legacy-jni = ["catalog-jni"]
+catalog-jni = ["dep:nucleo-matcher", "descriptor-flags"]
 descriptor-flags = []
 
 [dependencies]

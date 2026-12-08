@@ -51,7 +51,7 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
     "NativeTextSelectionKeys.kt", "ReaderSelectionGrips.kt", "DisplacedGripDrag.kt", "MathFractionGrip.kt", "MathGripObservation.kt", "NativeHorizontalAnchor.kt", "ReaderSelectionText.kt",
     "NativeReaderWidgets.kt", "NativeReaderProgress.kt", "DiagramRowLifecycleTrace.kt", "MarkdownLabelImage.kt", "MarkdownLabelViewport.kt")) + tuple(
     Path("app/src/main/java/app/smallthingz/alldoc/core") / name for name in (
-        "DocumentProbe.kt", "NativeFuzzy.kt", "NativeDocuments.kt",
+        "DocumentProbe.kt", "NativeFuzzy.kt",
         "Document.kt", "DocumentReadPolicy.kt", "MarkdownDocument.kt", "MarkdownTableLayout.kt", "TexSource.kt", "TextWords.kt", "DocumentFormats.kt", "DescriptorFlags.kt", "NativeDocumentLibrary.kt")) + tuple(
     Path("app/src/main/java/app/smallthingz/alldoc/engine") / name for name in (
         "DiagramTextGeometry.kt", "MathSelectionStructure.kt", "PageText.kt", "PageRegion.kt", "DiagramTextDescription.kt", "DiagramRasterFit.kt", "DiagramFontPlan.kt", "NativeDiagramFontPlan.kt", "NativeDiagramWorkerBinding.kt", "DiagramRenderer.kt", "DiagramSystemFontCatalog.kt", "NativeDiagramBaseline.kt", "NativeDiagramProcess.kt", "DiagramTiming.kt", "DocumentInputCustody.kt", "OfficeRasterTier.kt", "Spreadsheet.kt", "WorksheetRequestTiming.kt", "SheetRenderAdmission.kt", "WorksheetPatchPixels.kt", "DiagramLayoutBackend.kt", "DiagramRasterSelection.kt", "DiagramSvgPayload.kt", "DiagramSvgReuse.kt", "DiagramTypefaceResolver.kt", "PageSelectionContext.kt", "DiagramFontUsage.kt", "DiagramReaderPaint.kt", "DiagramSvgCache.kt")) + tuple(

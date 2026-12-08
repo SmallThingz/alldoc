@@ -1,6 +1,6 @@
 //! Bounded read-only semantic previews; no file, network, font or macro execution.
-#[cfg(feature = "legacy-jni")]
-mod fuzzy;
+#[cfg(feature = "catalog-jni")]
+pub mod fuzzy;
 #[cfg(feature = "descriptor-flags")]
 pub mod descriptor_flags;
 mod binary_ppt;
@@ -712,7 +712,7 @@ pub fn encode(result: Result<Document>) -> Vec<u8> {
     out
 }
 
-#[cfg(feature = "legacy-jni")]
+#[cfg(feature = "catalog-jni")]
 #[repr(C)]
 pub struct Buffer {
     ptr: *mut u8,
@@ -749,8 +749,8 @@ pub unsafe extern "C" fn alldoc_doc_parse(
     std::mem::forget(out);
     answer
 }
-#[cfg(feature = "legacy-jni")]
-#[no_mangle]
+#[cfg(feature = "catalog-jni")]
+#[cfg_attr(feature = "legacy-jni", no_mangle)]
 pub unsafe extern "C" fn alldoc_doc_free(buffer: Buffer) {
     drop(Vec::from_raw_parts(buffer.ptr, buffer.len, buffer.capacity));
 }

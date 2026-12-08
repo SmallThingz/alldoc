@@ -163,6 +163,10 @@ class PreparationTests(unittest.TestCase):
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownDraftStore.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/core/DocumentParser.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/core/NativeDocuments.kt"), managed)
+        for path in ("core/NativeFuzzy.kt", "sources/DocumentSnapshot.kt", "ui/IndexedLibraryInput.kt"):
+            member = Path("app/src/main/java/app/smallthingz/alldoc") / path
+            self.assertIn(member, managed)
+            self.assertNotIn(member, ordinary)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/NativeDiagramRenderSession.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/DocumentDiagramSession.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/theme/BitmapTheme.kt"), managed)

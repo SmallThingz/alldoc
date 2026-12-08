@@ -33,3 +33,6 @@
 -keep class app.smallthingz.alldoc.ui.LibraryFilterBinding { public boolean store(int); public void close(); }
 -keep class app.smallthingz.alldoc.ui.LibraryPageRead { public long generation(); public java.lang.String label(int); public void close(); }
 -keep class app.smallthingz.alldoc.ui.IndexedLibraryInput { public java.lang.String uri(); public java.lang.String displayName(); public int openReadFd(); public void accepted(); public void close(); }
+-keepclasseswithmembers,includedescriptorclasses class app.smallthingz.alldoc.core.NativeFuzzy { private static native byte[] matchesNative(...); }
+-keep interface app.smallthingz.alldoc.core.NativeFuzzy$Cancellation { boolean isCancelled(); }
+-keepclassmembers class * implements app.smallthingz.alldoc.core.NativeFuzzy$Cancellation { boolean isCancelled(); }

@@ -26,7 +26,7 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut objects = Vec::with_capacity(2);
     for source in ["descriptor_flags.c"].into_iter()
-        .chain(cfg!(feature = "legacy-jni").then_some("bridge.c")) {
+        .chain(cfg!(feature = "catalog-jni").then_some("bridge.c")) {
         println!("cargo:rerun-if-changed={source}");
         let object = out.join(source).with_extension("o");
         let mut cc = Command::new(&compiler);
@@ -34,6 +34,7 @@ fn main() {
                  "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
                  "-Wall", "-Wextra", "-Werror", "-c", source, "-o"]).arg(&object);
         if source == "bridge.c" {
+            if !cfg!(feature = "legacy-jni") { cc.arg("-DALLDOC_CATALOG_ONLY"); }
             if let Some(include) = env::var_os("ALLDOC_DOC_JNI_INCLUDE") {
                 cc.arg("-I").arg(&include).arg("-I").arg(PathBuf::from(include).join("linux"));
             }

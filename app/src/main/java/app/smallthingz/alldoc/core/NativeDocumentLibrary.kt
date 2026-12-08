@@ -1,9 +1,12 @@
 package app.smallthingz.alldoc.core
 
-/** One lazy shared load for the legacy document and descriptor JNI entrypoints. */
+/** Shared primitives may live in the stock document library or the managed app library. */
 internal object NativeDocumentLibrary {
-    val AVAILABLE = try {
-        System.loadLibrary("alldoc")
+    val AVAILABLE = load("alldoc")
+    val supportAvailable: Boolean by lazy { AVAILABLE || load("alldoc_app") }
+
+    private fun load(name: String): Boolean = try {
+        System.loadLibrary(name)
         true
     } catch (_: UnsatisfiedLinkError) {
         false

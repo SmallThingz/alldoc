@@ -166,7 +166,8 @@ final class AppLinkInput {
             'missing managed source inventory')
         require(pair instanceof Map && pair.inputs instanceof Map && pair.inputs.keySet() ==
             ([DOCUMENT + 'DocumentActivity.java', DOCUMENT + 'consumer-rules.pro', EDITOR_RULES] as Set) &&
-            pair.dynamic_functions == ['ANativeActivity_onCreate', 'Java_app_smallthingz_alldoc_core_DescriptorFlags_fcntlNative'],
+            pair.dynamic_functions == ['ANativeActivity_onCreate', 'Java_app_smallthingz_alldoc_core_DescriptorFlags_fcntlNative',
+                'Java_app_smallthingz_alldoc_core_NativeFuzzy_matchesNative'],
             'wrong managed Activity pairing')
         def manifest = new File(receipt.parentFile, 'managed-AndroidManifest.xml')
         checkFile(manifest, pair.manifest)

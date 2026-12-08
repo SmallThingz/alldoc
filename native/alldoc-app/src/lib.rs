@@ -15,6 +15,8 @@ mod managed_editor;
 #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
 mod descriptor_flags;
 #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+pub use alldoc_documents::fuzzy::Java_app_smallthingz_alldoc_core_NativeFuzzy_matchesNative;
+#[cfg(all(target_os = "android", feature = "managed-document-editor"))]
 mod incoming_documents;
 pub mod formats;
 pub mod interop;

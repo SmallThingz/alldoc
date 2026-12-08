@@ -76,7 +76,7 @@ fn matches(input: &[u8], query: &str, cancelled: &mut dyn FnMut() -> bool) -> Op
 }
 
 // The same checked C/JNI boundary as document parsing; matching itself is safe Rust.
-#[no_mangle]
+#[cfg_attr(feature = "legacy-jni", no_mangle)]
 pub unsafe extern "C" fn alldoc_fuzzy_match(
     input: *const u8,
     len: usize,
@@ -112,6 +112,8 @@ extern "C" {
         input: *mut c_void,
         query: *mut c_void,
         cancel: *mut c_void,
+        decode: unsafe extern "C" fn(*const u8, usize, *const u16, usize, *mut c_void, extern "C" fn(*mut c_void) -> i32) -> Buffer,
+        release: unsafe extern "C" fn(Buffer),
     ) -> *mut c_void;
 }
 #[no_mangle]
@@ -122,7 +124,7 @@ pub unsafe extern "C" fn Java_app_smallthingz_alldoc_core_NativeFuzzy_matchesNat
     query: *mut c_void,
     cancel: *mut c_void,
 ) -> *mut c_void {
-    alldoc_fuzzy_jni(env, cls, input, query, cancel)
+    alldoc_fuzzy_jni(env, cls, input, query, cancel, alldoc_fuzzy_match, crate::alldoc_doc_free)
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ dependencies = [
  "crc32fast",
  "encoding_rs",
  "flate2",
+ "nucleo-matcher",
  "quick-xml",
  "unicode-bidi",
 ]

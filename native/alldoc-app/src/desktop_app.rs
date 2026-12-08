@@ -22,6 +22,7 @@ enum EntryState {
 struct Entry {
     title: String,
     display_title: Option<String>,
+    category: Category,
     // Session-local catalog key, never a path, provider grant or reopen capability.
     key: String,
     state: EntryState,
@@ -81,15 +82,21 @@ impl DesktopApp {
                 } else { c }).collect();
                 format!("Document {}: {name}", index + 1)
             });
-            let state = match result {
+            let (state, category) = match result {
                 Ok(doc) => {
+                    let category = match document::external_text_kind(&doc) {
+                        Some(document::ExternalTextKind::Sheet) => Category::Spreadsheets,
+                        Some(document::ExternalTextKind::Slides) => Category::Presentations,
+                        Some(document::ExternalTextKind::Document) if matches!(doc.format.as_str(), "FB2" | "EPUB") => Category::Books,
+                        _ => Category::Documents,
+                    };
                     let mut reader = reading_scene::Reader::from_external(doc);
                     if let Some(name) = &display_title { reader.identify_local(name); }
-                    EntryState::Parked(reader)
+                    (EntryState::Parked(reader), category)
                 }
-                Err(error) => EntryState::Failed(error),
+                Err(error) => (EntryState::Failed(error), Category::Documents),
             };
-            Entry { title, display_title, key: format!("alldoc-local:{}", index + 1), state }
+            Entry { title, display_title, category, key: format!("alldoc-local:{}", index + 1), state }
         }).collect();
         let mut app = Self { entries, next_failure, ..Self::default() };
         app.publish_catalog();
@@ -104,7 +111,7 @@ impl DesktopApp {
         let documents = self.entries.iter().enumerate()
             .filter(|(_, entry)| !matches!(entry.state, EntryState::Retired))
             .map(|(index, entry)| IndexedDocument {
-                id: index as u64 + 1, hash: None, category: Category::Documents,
+                id: index as u64 + 1, hash: None, category: entry.category,
                 canonical_uri: entry.key.clone(), locations: vec![Location {
                     uri: entry.key.clone(), title: entry.title.clone(), mime_hint: None,
                     modified_ms: 0, revision: 1, eligible: true,

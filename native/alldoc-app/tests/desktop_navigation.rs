@@ -340,3 +340,37 @@ fn desktop_settled_search_uses_the_real_home_scope_and_retains_reader_identity()
     assert!(app.committed(TextFieldChange { action: replacement, value: "late" }).is_empty());
     assert!(editor(&app).is_none());
 }
+
+#[test]
+fn library_type_changes_keep_the_filter_open_and_apply_to_decoded_documents() {
+    let book = Path::new(env!("CARGO_MANIFEST_DIR")).join("../documents/fixtures/fb2-visible-source.fb2");
+    let mut app = DesktopApp::open_locals(vec![fixture("report.docx"), book]).unwrap();
+    app.update(AppEvent::Opened(WindowMetrics::new(900, 700)));
+    let report = "Document 1: report.docx · Documents";
+    let book = "Document 2: fb2-visible-source.fb2 · Books";
+    assert!(text(&app).contains(report) && text(&app).contains(book));
+
+    let (field, _) = editor(&app).unwrap();
+    assert!(!app.committed(native_ui::dsl::TextFieldChange { action: field, value: "report" }).is_empty());
+    press(&mut app, "Sort and filter");
+    let retired = press(&mut app, "Hide Books");
+    assert!(app.update(AppEvent::Action(retired)).is_empty());
+    assert!(rows(&app).iter().any(|(label, id)| label == "Show Books" && id.is_some()));
+    press(&mut app, "Done with filters");
+    assert!(text(&app).contains(report) && !text(&app).contains("fb2-visible-source.fb2"));
+    assert_eq!(editor(&app), Some((field, "report".into())));
+    assert!(!app.committed(native_ui::dsl::TextFieldChange { action: field, value: "" }).is_empty());
+    assert!(text(&app).contains(report) && !text(&app).contains("fb2-visible-source.fb2"));
+    press(&mut app, report);
+    press(&mut app, "Back to Home");
+    assert!(text(&app).contains(report) && !text(&app).contains("fb2-visible-source.fb2"));
+
+    press(&mut app, "Sort and filter");
+    press(&mut app, "Hide Documents");
+    press(&mut app, "Show Books");
+    press(&mut app, "Hide Books");
+    press(&mut app, "Done with filters");
+    assert!(text(&app).contains("No matches"));
+    press(&mut app, "Show all types");
+    assert!(text(&app).contains(report) && text(&app).contains(book));
+}

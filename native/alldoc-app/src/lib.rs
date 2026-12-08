@@ -362,6 +362,8 @@ impl Shell {
                             None => Route::NeedsHost(HomeEffect::OpenDrafts),
                         };
                     }
+                    // The Home model has applied the new visibility to this session.
+                    Some(HomeEffect::StoreHiddenTypes(_)) => self.show_home(),
                     Some(effect) => self.route = Route::NeedsHost(effect),
                     None if self.home.owns(scene) => return AppChanges::NONE,
                     None => self.show_home(),

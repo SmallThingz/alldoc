@@ -126,6 +126,8 @@ class PreparationTests(unittest.TestCase):
         document_extension.parent.mkdir(parents=True, exist_ok=True)
         document_extension.write_text("stock document session only\n")
         (document_extension.parent/"DocumentEngine.kt").write_text("stock dispatcher only\n")
+        for name in ("OfficeSession.kt", "NativeSheetRaster.kt"):
+            (document_extension.parent/name).write_text("stock render session only\n")
         return commit(self.repo)
 
     def test_managed_editor_projection_is_explicit_and_excludes_other_activities(self):
@@ -169,6 +171,14 @@ class PreparationTests(unittest.TestCase):
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/render/WordReaderCommand.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/render/RetainedSlideProcess.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/render/WorkbookProcess.kt"), managed)
+        self.assertIn(Path('app/src/main/java/app/smallthingz/alldoc/engine/DocumentInputCustody.kt'), managed)
+        self.assertIn(Path('app/src/main/java/app/smallthingz/alldoc/engine/Spreadsheet.kt'), managed)
+        self.assertIn(Path('app/src/main/java/app/smallthingz/alldoc/engine/WorksheetRequestTiming.kt'), managed)
+        self.assertIn(Path('app/src/main/java/app/smallthingz/alldoc/engine/SheetRenderAdmission.kt'), managed)
+        self.assertIn(Path('app/src/main/java/app/smallthingz/alldoc/engine/WorksheetPatchPixels.kt'), managed)
+        self.assertIn(Path('app/src/main/java/app/smallthingz/alldoc/render/PpsWire.kt'), managed)
+        self.assertNotIn(Path('app/src/main/java/app/smallthingz/alldoc/engine/OfficeSession.kt'), managed)
+        self.assertNotIn(Path('app/src/main/java/app/smallthingz/alldoc/engine/NativeSheetRaster.kt'), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/fonts/DocumentFontUsage.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/render/NativeDocumentFonts.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/render/RenderCache.kt"), managed)

@@ -3,21 +3,8 @@ package app.smallthingz.alldoc.engine
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.CancellationSignal
-import java.io.Closeable
 import app.smallthingz.alldoc.theme.RasterRegion
 import app.smallthingz.alldoc.theme.ThemeSettings
-
-/** An owned patch. Tiled replies keep the validated bytes through the reader's publication guard. */
-internal sealed interface WorksheetPatchPixels : Closeable {
-    class Full(val bitmap: Bitmap) : WorksheetPatchPixels {
-        override fun close() = bitmap.recycle()
-    }
-
-    interface RawTiles : WorksheetPatchPixels {
-        /** Pass the ordered tile images to the consumer, then transfer ownership on success. */
-        fun <T> copyTiles(consume: (List<Bitmap>) -> T): T
-    }
-}
 
 /** Only this explicit promise permits retaining a callback reference until render returns.
  * RETURNED_UNCHANGED means that successful return owns this exact bitmap, with its original

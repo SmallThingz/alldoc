@@ -462,6 +462,8 @@ pub enum HomeAction {
     FolderUp,
     EditSearch,
     CloseSearch,
+    /// Clear the query from a settled empty result, without opening or focusing the editor.
+    ClearResultSearch,
     SetQuery(String),
     SetSort(Sort),
     ToggleCategory(Category),
@@ -501,6 +503,7 @@ pub enum HomeEffect {
     Refresh(RefreshRequest),
     StoreHiddenTypes(u8),
     EditSearch { tab: Tab, editor: ActionId, value: String },
+    ClearResultField(ActionId),
 }
 
 #[derive(Debug, Default)]
@@ -1015,6 +1018,9 @@ impl Home {
                 let query = if slot == 0 { &self.library } else { &self.folder };
                 Some(HomeEffect::EditSearch { tab: self.tab, editor: self.editor, value: query.text.clone() })
             }
+            HomeAction::ClearResultSearch => {
+                return self.set_query("").then_some(HomeEffect::ClearResultField(self.editor));
+            }
             HomeAction::SetQuery(value) => {
                 self.set_query(&value);
                 return None;
@@ -1218,7 +1224,7 @@ impl Home {
             if !search_term(&query.text).is_empty() || self.hidden != 0 {
                 out.push(Item::Text(if scope.is_some() { "No matching documents" } else { "No matches" }));
                 if !search_term(&query.text).is_empty() {
-                    out.push(Item::Action("Clear search", HomeAction::SetQuery(String::new())));
+                    out.push(Item::Action("Clear search", HomeAction::ClearResultSearch));
                 }
                 if self.hidden != 0 { out.push(Item::Action("Show all types", HomeAction::ShowAllTypes)); }
             } else if let Some(scope) = scope {
@@ -1551,7 +1557,7 @@ impl Home {
                                 else { "Choose more document types to see your files." }.into());
                             top += row;
                         }
-                        let clear = ("Clear search".into(), HomeAction::SetQuery(String::new()));
+                        let clear = ("Clear search".into(), HomeAction::ClearResultSearch);
                         let all = ("Show all types".into(), HomeAction::ShowAllTypes);
                         if search && types {
                             scene.buttons(bounds(top), [clear, all]);
@@ -2130,6 +2136,38 @@ mod tests {
         let filtered = draw(&home);
         assert!(!labels(&filtered).contains(&"Second.rtf"));
         assert!(!labels(&filtered).contains(&"Retry earlier documents"));
+    }
+
+    #[test]
+    fn result_clear_belongs_to_the_settled_query_not_the_header_or_a_later_edit() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.reduce(HomeAction::SetQuery("old".into()));
+
+        for replacement in ["new", "new "] {
+            let loading = draw(&home);
+            let query = loading.page_query.unwrap();
+            home.finish_indexed_page(query, Ok(Page { generation: 1, labels: Vec::new(), more: false }));
+            let empty = draw(&home);
+            let mut clears = empty.parts.iter().filter(|p| p.label == "Clear search")
+                .map(|p| p.action.expect("a clear action"));
+            let header = clears.next().unwrap();
+            let card = clears.next().unwrap();
+            assert!(clears.next().is_none());
+            let (editor, header_action) = empty.search_control(header).unwrap();
+            assert!(matches!(header_action, HomeAction::SetQuery(value) if value.is_empty()));
+            assert!(matches!(empty.search_control(card), Some((id, HomeAction::ClearResultSearch)) if id == editor));
+            let effect = home.activate_with_query(&empty, card, Some((editor, replacement.into())));
+            if replacement == "new" {
+                assert_eq!(effect, None, "the old card must not clear newer input");
+                assert_eq!(home.library.text, "new");
+            } else {
+                assert_eq!(effect, Some(HomeEffect::ClearResultField(editor)));
+                assert!(home.library.text.is_empty());
+            }
+            assert_eq!(home.activate(&empty, card), None, "the retired action cannot be replayed");
+        }
     }
 
     #[cfg(feature = "managed-document-editor")]

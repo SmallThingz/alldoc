@@ -548,6 +548,15 @@ impl Shell {
                         };
                     }
                     // The Home model has applied the new visibility to this session.
+                    Some(HomeEffect::ClearResultField(editor)) => {
+                        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+                        if let Some(field) = self.library_search.as_ref().filter(|field| field.action == editor)
+                            && !field.clear_without_focus().unwrap_or(false) {
+                            self.library_search = None;
+                        }
+                        let _ = editor;
+                        self.show_home();
+                    }
                     Some(HomeEffect::StoreHiddenTypes(mask)) => {
                         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                         if let Some(Ok(filters)) = &self.library_filters {

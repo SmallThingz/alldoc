@@ -159,10 +159,14 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
 
     fun query(): String? = if (ownsField()) escapeQuery ?: input.text.toString() else null
 
+    fun clearWithoutFocus(): Boolean {
+        if (!ownsField()) return false
+        if (!input.text.isNullOrEmpty()) input.text?.clear()
+        return ownsField()
+    }
+
     fun clearAndFocus() {
-        if (!ownsField()) return
-        input.text?.clear()
-        focus()
+        if (clearWithoutFocus()) focus()
     }
 
     private fun focus() {

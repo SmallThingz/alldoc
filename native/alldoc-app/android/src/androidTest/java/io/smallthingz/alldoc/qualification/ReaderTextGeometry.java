@@ -153,6 +153,7 @@ public final class ReaderTextGeometry {
         // Do not silently report an axis-aligned box during an ancestor animation.
         View node = field;
         for (int depth = 0; ; depth++) {
+            require(!node.isLayoutRequested(), "pending Reader layout");
             require(depth < 2048 && node.getMatrix().isIdentity() && node.getAnimation() == null,
                     "transformed or animating Reader ancestry");
             if (node == decor) break;

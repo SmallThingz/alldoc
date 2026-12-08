@@ -1531,8 +1531,8 @@ impl Home {
         let failed = indexed.failed.as_ref() == Some(&key);
         match indexed.rows_for(&key) {
             None if failed => {
-                scene.text(bounds(top), "Library documents could not be loaded".into());
-                scene.button(bounds(top + row), "Retry library results".into(), HomeAction::Retry(Refresh::Library));
+                scene.text(bounds(top), "Library results couldn't be updated.".into());
+                scene.retry_page_button(bounds(top + row), "Retry library results");
             }
             None => scene.text(bounds(top), "Loading documents".into()),
             Some((shown, result)) => {
@@ -2122,6 +2122,35 @@ mod tests {
         let filtered = draw(&home);
         assert!(!labels(&filtered).contains(&"Second.rtf"));
         assert!(!labels(&filtered).contains(&"Retry earlier documents"));
+    }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn initial_indexed_failure_offers_results_retry_without_a_document() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.set_load(Refresh::Library, Load::Ready);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let query = draw(&home).page_query.unwrap();
+        home.finish_indexed_page(query.clone(), Err(()));
+        let failed = draw(&home);
+        let action = control(&failed, "Retry library results");
+        failed.with_node(|root| {
+            let Content::Frame { children: groups } = &root.content else { panic!("Home root") };
+            let Content::Frame { children } = &groups[0].content else { panic!("content") };
+            let retry = children.iter().find(|n| n.content.button_action() == Some((action, true))).unwrap();
+            assert_eq!(retry.content.button_caption(), Some("Retry"));
+            assert_eq!(retry.content.button_name(), Some("Retry library results"));
+            assert!(children.iter().any(|n| matches!(n.content, Content::Text { text: "Library results couldn't be updated." })));
+        });
+        let Some(HomeEffect::Refresh(request)) = home.activate(&failed, action) else { panic!("results retry") };
+        assert_eq!(request.target, Refresh::Library);
+        assert!(home.finish_refresh(request, Load::Ready));
+        assert!(home.activate(&failed, action).is_none());
+        home.finish_indexed_page(query, Ok(Page { generation: 4, labels: vec!["Ready.rtf".into()], more: false }));
+        let loaded = draw(&home);
+        assert!(labels(&loaded).contains(&"Ready.rtf"));
+        assert!(!labels(&loaded).contains(&"Retry library results"));
     }
 
     #[cfg(feature = "managed-document-editor")]

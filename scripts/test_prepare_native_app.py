@@ -171,6 +171,7 @@ class PreparationTests(unittest.TestCase):
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/render/WordReaderCommand.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/render/RetainedSlideProcess.kt"), managed)
         self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/render/WorkbookProcess.kt"), managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/theme/TreemapStrokeContrast.kt"), managed)
         self.assertIn(Path('app/src/main/java/app/smallthingz/alldoc/engine/DiagramLayoutBackend.kt'), managed)
         self.assertIn(Path('app/src/main/java/app/smallthingz/alldoc/engine/DiagramRasterSelection.kt'), managed)
         self.assertIn(Path('app/src/main/java/app/smallthingz/alldoc/engine/DiagramSvgPayload.kt'), managed)

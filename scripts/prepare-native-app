@@ -57,7 +57,7 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
         "DocRenderCore.kt", "RenderProcess.kt", "NativeDocumentFonts.kt", "RenderCache.kt", "SystemDiagramFontInspections.kt", "RenderSlot.kt", "WordReaderCommand.kt", "RetainedSlideProcess.kt", "WorkbookProcess.kt", "PpsWire.kt")) + tuple(
     Path("app/src/main/java/app/smallthingz/alldoc/fonts") / name for name in ("DocumentFontStore.kt", "DocumentFontStores.kt", "DocumentFontUsage.kt")) + tuple(
     Path("app/src/main/java/app/smallthingz/alldoc/theme") / name for name in (
-        "ThemeSettings.kt", "DocumentColors.kt", "RasterRegion.kt", "RegionThemeContext.kt", "BackdropRegions.kt", "PdfPanel.kt", "ScanPaperMask.kt", "PaperTexture.kt")) + (
+        "ThemeSettings.kt", "DocumentColors.kt", "RasterRegion.kt", "RegionThemeContext.kt", "BackdropRegions.kt", "PdfPanel.kt", "ScanPaperMask.kt", "PaperTexture.kt", "TreemapStrokeContrast.kt")) + (
     Path("app/src/main/java/app/smallthingz/alldoc/ipc/DescriptorOutput.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/ipc/DocumentApiLimits.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/editing/MarkdownSourceCodec.kt"),

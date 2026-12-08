@@ -42,6 +42,7 @@ def editor_lookups():
     classes = {'mount': {'window': window, 'mount': WINDOW + '$Mount;', 'ticket': WINDOW + '$Mount$LeaveTicket;'},
                'window': {'class': window, 'watch': WINDOW + '$DraftWatch;'},
                'library_page': {'window': window, 'class': APP + 'ui/LibraryPageRead;', 'input': APP + 'ui/IndexedLibraryInput;'},
+               'library_search': {'window': window, 'class': APP + 'ui/WindowLibrarySearch;'},
                'library_filters': {'window': window, 'class': APP + 'ui/LibraryFilterBinding;'},
                'drafts': {'window': window, 'prepared': WINDOW + '$PreparedDrafts;'}}
     for prefix in ('Draft', 'Leave', 'Back'):

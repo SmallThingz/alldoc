@@ -204,7 +204,7 @@ impl Catalog {
     }
 
     fn hits(&self, scope: Option<Scope<'_>>, query: &Query, hidden: u8) -> Vec<DocumentHit> {
-        let text = query.text.trim();
+        let text = search_term(&query.text);
         let mut fuzzy = (!text.is_empty()).then(|| (
             Pattern::parse(text, CaseMatching::Ignore, Normalization::Smart),
             Matcher::new(Config::DEFAULT),
@@ -461,6 +461,7 @@ pub enum HomeAction {
     EnterChild { root: String, generation: u64, parent: String, child: String },
     FolderUp,
     EditSearch,
+    CloseSearch,
     SetQuery(String),
     SetSort(Sort),
     ToggleCategory(Category),
@@ -608,6 +609,12 @@ fn home_row(height: u32, density: f32, font: f32, filters: bool, fonts: &mut Fon
 fn home_result_stride(content_end: i32, used: i32, row: i32, count: usize) -> usize {
     let slots = (content_end.saturating_sub(used).max(0) / row) as usize;
     if count <= slots.min(48) { count } else { slots.saturating_sub(1).min(48) }
+}
+
+// The stock Kotlin catalog trims Java whitespace and space characters.
+// Rust also trims NEXT LINE, and leaves the four information separators intact.
+fn search_term(text: &str) -> &str {
+    text.trim_matches(|ch: char| (ch.is_whitespace() && ch != '\u{85}') || ('\u{1c}'..='\u{1f}').contains(&ch))
 }
 
 const QUERY_UNITS: usize = 128;
@@ -988,7 +995,7 @@ impl Home {
             }
             HomeAction::EnterChild { root, generation, parent, child } if self.tab == Tab::Folders => {
                 let scope = self.scope()?;
-                if !self.folder.text.trim().is_empty() || scope.root.uri != root ||
+                if !search_term(&self.folder.text).is_empty() || scope.root.uri != root ||
                     scope.folder != Some(parent.as_str()) || scope.root.hierarchy.as_ref()?.generation != generation ||
                     !self.catalog.children(scope).iter().any(|edge| edge.child == child) { return None; }
                 let trail = self.trail.as_mut()?;
@@ -1093,11 +1100,11 @@ impl Home {
         let value = query_text(value, &mut joined);
         let query = if slot == 0 { &mut self.library } else { &mut self.folder };
         if query.text == value { return false; }
-        if query.text.trim() != value.trim() {
+        if search_term(&query.text) != search_term(value) {
             let index = self.tab as usize;
             *self.hits[slot].get_mut() = None;
-            if query.text.trim().is_empty() { self.browse_page[index] = Some(self.page[index].get()); }
-            self.page[index].set(if value.trim().is_empty() {
+            if search_term(&query.text).is_empty() { self.browse_page[index] = Some(self.page[index].get()); }
+            self.page[index].set(if search_term(value).is_empty() {
                 self.browse_page[index].take().unwrap_or(ResultCursor::Item(0))
             } else { ResultCursor::Item(0) });
         }
@@ -1190,9 +1197,9 @@ impl Home {
         if !rows.is_empty() {
             out.push(Item::Documents(rows));
         } else if matches!(load, Load::Ready) {
-            if !query.text.trim().is_empty() || self.hidden != 0 {
+            if !search_term(&query.text).is_empty() || self.hidden != 0 {
                 out.push(Item::Text(if scope.is_some() { "No matching documents" } else { "No matches" }));
-                if !query.text.trim().is_empty() {
+                if !search_term(&query.text).is_empty() {
                     out.push(Item::Action("Clear search", HomeAction::SetQuery(String::new())));
                 }
                 if self.hidden != 0 { out.push(Item::Action("Show all types", HomeAction::ShowAllTypes)); }
@@ -1227,7 +1234,7 @@ impl Home {
                 }
                 _ => {}
             }
-            if self.folder.text.trim().is_empty() {
+            if search_term(&self.folder.text).is_empty() {
                 if let Some(snapshot) = snapshot {
                     out.extend(self.catalog.children(scope).into_iter().map(|edge|
                         Item::Child { edge, root: &scope.root.uri, generation: snapshot.generation }));
@@ -1269,6 +1276,11 @@ impl Home {
 
     pub(crate) fn window_scene(&self, width_px: u32, height_px: u32, density: f32, font: f32,
         direction: LayoutDirection, catalogs: &[&str]) -> Scene {
+        self.window_scene_with_search(width_px, height_px, density, font, direction, catalogs, None)
+    }
+
+    pub(crate) fn window_scene_with_search(&self, width_px: u32, height_px: u32, density: f32, font: f32,
+        direction: LayoutDirection, catalogs: &[&str], active_search: Option<ActionId>) -> Scene {
         let width = width_px.min(i32::MAX as u32) as i32;
         let height = height_px.min(i32::MAX as u32) as i32;
         let row = self.row_height(height_px, density, font);
@@ -1338,8 +1350,10 @@ impl Home {
             let area = bounds(top);
             let width = area.right - area.left;
             let has_query = !query.text.is_empty();
-            let action_width = width / if has_query { 4 } else { 3 };
-            let clear_width = if has_query { action_width } else { 0 };
+            let editing = active_search == Some(self.editor);
+            let has_trailing = has_query || editing;
+            let action_width = width / if has_trailing { 4 } else { 3 };
+            let clear_width = if has_trailing { action_width } else { 0 };
             let search_width = width - clear_width - 2 * action_width;
             let [search_bounds, clear_bounds, filter_bounds, sort_bounds] =
                 scene.row(area, [search_width, clear_width, action_width, action_width]);
@@ -1349,6 +1363,8 @@ impl Home {
             scene.search = Some(Search { button, action: self.editor, value: query.text.clone(), bounds: search_bounds });
             if has_query {
                 scene.button(clear_bounds, "Clear search".into(), HomeAction::SetQuery(String::new()));
+            } else if editing {
+                scene.button(clear_bounds, "Close search".into(), HomeAction::CloseSearch);
             }
             let filter_action = if self.menu_is(LibraryMenu::Filter) { "Done with filters" } else { "Filter documents" };
             let filter_label = if self.hidden == 0 {
@@ -1488,7 +1504,7 @@ impl Home {
         };
         let offset = page.saturating_mul(limit);
         cursor.set(ResultCursor::Item(offset));
-        let key = PageQuery { text: self.library.text.clone(), sort: self.library.sort,
+        let key = PageQuery { text: search_term(&self.library.text).to_owned(), sort: self.library.sort,
             hidden: self.hidden, offset, limit };
         match indexed.result.as_ref().filter(|(query, _)| query == &key).map(|(_, page)| page) {
             None => scene.text(bounds(top), "Loading documents".into()),
@@ -1498,7 +1514,7 @@ impl Home {
             }
             Some(Ok(result)) => {
                 if result.labels.is_empty() {
-                    let search = !key.text.trim().is_empty();
+                    let search = !key.text.is_empty();
                     let types = key.hidden != 0;
                     scene.text(bounds(top), if search || types { "No matches" } else { "No documents found" }.into());
                     if search || types {
@@ -1646,6 +1662,20 @@ pub struct Scene {
 }
 
 impl Scene {
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    pub(crate) fn search_bounds(&self, editor: ActionId) -> Option<IRect> {
+        let search = self.search.as_ref().filter(|s| s.action == editor)?;
+        let r = search.bounds;
+        (r.left < r.right && r.top < r.bottom).then_some(r)
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    pub(crate) fn search_control(&self, action: ActionId) -> Option<(ActionId, &HomeAction)> {
+        let id = self.search.as_ref()?.action;
+        let index = action.0.checked_sub(self.first_action.0)?;
+        Some((id, self.actions.get(index as usize)?))
+    }
+
     fn result_pager(&mut self, paging: IRect, page: usize, more: bool) {
         let w = paging.right - paging.left;
         let h = paging.bottom - paging.top;
@@ -1706,15 +1736,20 @@ impl Scene {
     /// Stock Android activity runner accepts the platform search request button,
     /// not an editable TextField declaration.
     pub fn with_node<T>(&self, render: impl FnOnce(&Node<'_>) -> T) -> T {
-        self.render(false, render)
+        self.render(false, None, render)
     }
 
     /// Hosts with a native editor callback can replace that button with the field.
     pub fn with_editable_node<T>(&self, render: impl FnOnce(&Node<'_>) -> T) -> T {
-        self.render(true, render)
+        self.render(true, None, render)
     }
 
-    fn render<T>(&self, editable: bool, render: impl FnOnce(&Node<'_>) -> T) -> T {
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    pub(crate) fn with_search_slot<T>(&self, editor: ActionId, render: impl FnOnce(&Node<'_>) -> T) -> T {
+        self.render(false, Some(editor), render)
+    }
+
+    fn render<T>(&self, editable: bool, inline: Option<ActionId>, render: impl FnOnce(&Node<'_>) -> T) -> T {
         let search = self.search.as_ref().filter(|_| editable);
         let field = search.map(|search| TextFieldDeclaration {
             action: search.action, field: TextField::new(&search.value, "Find documents"),
@@ -1722,6 +1757,10 @@ impl Scene {
         let pager_slots;
         let mut children = Vec::with_capacity(self.parts.len() + usize::from(self.pager.is_none()));
         for (index, part) in self.parts.iter().enumerate() {
+            if self.search.as_ref().is_some_and(|s| inline == Some(s.action) && s.button == index) {
+                children.push(native_ui::ui!(frame(part.bounds, None, &[])));
+                continue;
+            }
             if let (Some(search), Some(field)) = (search, &field) {
                 if index == search.button {
                     children.push(Node::text_field(search.bounds, None, field));
@@ -1965,6 +2004,65 @@ mod tests {
                     let next = home.scene(width, height, 1.0, &[]);
                     assert!(next.page_query.unwrap().text.is_empty());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_query_padding_preserves_the_active_page_and_raw_editor_value() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.reduce(HomeAction::SetQuery("report".into()));
+        let key = draw(&home).page_query.unwrap();
+        home.finish_indexed_page(key.clone(), Ok(Page {
+            generation: 23, labels: vec!["Report.docx".into()], more: false,
+        }));
+
+        for text in ["report ", "\u{a0}report\u{a0}", "\u{1c}report\u{1f}"] {
+            home.reduce(HomeAction::SetQuery(text.into()));
+            let scene = draw(&home);
+            assert_eq!(scene.search.as_ref().unwrap().value, text);
+            assert_eq!(scene.page_query.as_ref(), Some(&key));
+            let row = control(&scene, "Report.docx");
+            assert_eq!(home.activate(&scene, row),
+                Some(HomeEffect::OpenIndexed { generation: 23, index: 0 }));
+        }
+        home.reduce(HomeAction::SetQuery("report\u{85}".into()));
+        let changed = draw(&home);
+        assert_ne!(changed.page_query.as_ref(), Some(&key));
+        assert!(!labels(&changed).contains(&"Report.docx"));
+    }
+
+    #[test]
+    fn indexed_query_controls_belong_to_the_visible_search_activation() {
+        for (width, height) in [(280, 480), (440, 900)] {
+            for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+                let mut home = Home::session(true);
+                home.reduce(HomeAction::SelectTab(Tab::Library));
+                let draw = |home: &Home, field| home.window_scene_with_search(width, height, 1.0, 1.0,
+                    direction, &[], field);
+                let launcher = draw(&home, None);
+                assert!(!labels(&launcher).contains(&"Close search"));
+                let Some(HomeEffect::EditSearch { editor, .. }) =
+                    home.activate(&launcher, control(&launcher, "Find documents")) else { panic!("search action"); };
+                let editing = draw(&home, Some(editor));
+                let close = control(&editing, "Close search");
+                assert!(matches!(editing.search_control(close), Some((id, HomeAction::CloseSearch)) if id == editor));
+                let bounds = editing.search_bounds(editor).unwrap();
+                assert!(bounds.left >= 0 && bounds.right <= width as i32);
+                assert!(home.commit_search(editor, "Report".into()));
+                let typed = draw(&home, Some(editor));
+                assert!(!labels(&typed).contains(&"Close search"));
+                assert!(typed.search_control(close).is_none());
+                assert!(matches!(typed.search_control(control(&typed, "Clear search")),
+                    Some((id, HomeAction::SetQuery(value))) if id == editor && value.is_empty()));
+                home.reduce(HomeAction::SelectTab(Tab::Recents));
+                home.reduce(HomeAction::SelectTab(Tab::Library));
+                let returned = draw(&home, Some(editor));
+                assert!(returned.search_bounds(editor).is_none());
+                assert!(!home.commit_search(editor, "late".into()));
+                assert_eq!(returned.search.unwrap().value, "Report");
             }
         }
     }

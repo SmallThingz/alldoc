@@ -1,0 +1,79 @@
+//! One inline search control. The receiving Window and its result registration outlive redraws.
+use super::{Editor, callbacks, close_owned, mailbox};
+use jni::{Env, JValue, errors::Error, jni_sig, jni_str, objects::{JClass, JClassLoader, JObject, JString},
+    refs::{Global, LoaderContext, Reference}, vm::JavaVM};
+use native_ui::{IRect, dsl::ActionId};
+use std::num::NonZeroU32;
+
+pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClass<'_>) -> Result<(), Error> {
+    env.get_method_id(window, jni_str!("openLibrarySearch"),
+        jni_sig!("(Ljava/lang/String;Ljava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/WindowLibrarySearch;"))?;
+    let class = LoaderContext::Loader(loader).load_class(env, jni_str!("app.smallthingz.alldoc.ui.WindowLibrarySearch"), true)?;
+    env.get_method_id(&class, jni_str!("place"), jni_sig!("(IIII)Z"))?;
+    env.get_method_id(&class, jni_str!("query"), jni_sig!("()Ljava/lang/String;"))?;
+    env.get_method_id(&class, jni_str!("clearAndFocus"), jni_sig!("()V"))?;
+    env.get_method_id(&class, jni_str!("close"), jni_sig!("()V"))?;
+    Ok(())
+}
+
+pub(crate) struct LibrarySearch {
+    pub(crate) action: ActionId,
+    pub(crate) back: NonZeroU32,
+    inbox: mailbox::Inbox<bool>,
+    callbacks: callbacks::Callbacks,
+    vm: JavaVM,
+    binding: Global<JObject<'static>>,
+}
+
+impl Editor {
+    pub(crate) fn open_search(&self, action: ActionId, value: &str, back: NonZeroU32,
+        notify: impl Fn() -> bool + Send + Sync + 'static) -> Result<Option<LibrarySearch>, Error> {
+        let Some(window) = self.0.upgrade() else { return Ok(None); };
+        let (inbox, publisher) = mailbox::Inbox::new();
+        let current = publisher.clone();
+        window.vm.with_local_frame(8, |env| {
+            let callbacks = window.callbacks.values(env, window.vm.clone(), 0..=1, move || current.current(),
+                move |value| publisher.publish(value == 1, &notify))?;
+            let value = env.new_string(value)?;
+            let local = env.call_method(window.object.as_obj(), jni_str!("openLibrarySearch"),
+                jni_sig!("(Ljava/lang/String;Ljava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/WindowLibrarySearch;"),
+                &[JValue::Object(&value), JValue::Object(callbacks.object())])?.l()?;
+            if local.is_null() { return Ok(None); }
+            let binding = match env.new_global_ref(&local) {
+                Ok(binding) => binding,
+                Err(error) => { callbacks.retire(); let _ = close_owned(env, &local); return Err(error); }
+            };
+            Ok(Some(LibrarySearch { action, back, inbox, callbacks, binding, vm: window.vm.clone() }))
+        })
+    }
+}
+
+impl LibrarySearch {
+    pub(crate) fn place(&self, r: IRect) -> Result<bool, Error> {
+        self.vm.with_local_frame(4, |env| env.call_method(&self.binding, jni_str!("place"), jni_sig!("(IIII)Z"),
+            &[JValue::Int(r.left), JValue::Int(r.top), JValue::Int(r.right), JValue::Int(r.bottom)])?.z())
+    }
+
+    pub(crate) fn clear_and_focus(&self) -> Result<(), Error> {
+        self.vm.with_local_frame(4, |env| env.call_method(&self.binding, jni_str!("clearAndFocus"), jni_sig!("()V"), &[])?.v())
+    }
+
+    /// A span-only selection/composition change never replaces the live Editable.
+    /// Only a text notification reads its current value; a closed binding returns None.
+    pub(crate) fn take(&self) -> Option<Result<Option<String>, Error>> {
+        if !self.callbacks.current() || !self.inbox.take()? { return Some(Ok(None)); }
+        Some(self.vm.with_local_frame(4, |env| {
+            let text = env.call_method(&self.binding, jni_str!("query"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+            if text.is_null() { return Ok(None); }
+            JString::cast_local(env, text)?.try_to_string(env).map(Some)
+        }))
+    }
+}
+
+impl Drop for LibrarySearch {
+    fn drop(&mut self) {
+        self.inbox.retire();
+        self.callbacks.retire();
+        let _ = self.vm.with_local_frame(4, |env| close_owned(env, self.binding.as_obj()));
+    }
+}

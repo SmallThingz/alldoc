@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+package io.smallthingz.alldoc.qualification;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.os.SystemClock;
+import android.text.Editable;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.widget.Button;
+import android.widget.EditText;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.*;
+
+@RunWith(AndroidJUnit4.class)
+public final class LibrarySearchInstrumentationTest {
+    @Test public void libraryQueryKeepsTheComposingEditorAcrossResultPresentation() {
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        assertEquals(ReaderGeometryTarget.APP, runner.getTargetContext().getPackageName());
+        assertEquals(ReaderGeometryTarget.TEST, runner.getContext().getPackageName());
+        Intent home = new Intent(Intent.ACTION_MAIN)
+                .setClassName(ReaderGeometryTarget.APP, ReaderGeometryTarget.MANAGED)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try (ActivityScenario<Activity> window = ActivityScenario.launch(home)) {
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            AtomicReference<EditText> live = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
+            AtomicReference<InputConnection> connection = new AtomicReference<>();
+            whenVisible(window, EditText.class,
+                    e -> e.hasFocus() && "Find documents".equals(e.getContentDescription()), editor -> {
+                live.set(editor);
+                buffer.set(editor.getText());
+                InputConnection input = editor.onCreateInputConnection(new EditorInfo());
+                assertNotNull(input);
+                connection.set(input);
+                assertTrue(input.setComposingText("report", 1));
+                assertTrue(input.setSelection(1, 4));
+            });
+            // Clear is published by Shell only after the original registration takes the query.
+            EditText editor = live.get();
+            button(window, "Clear search", clear -> {
+                assertTrue(editor.isAttachedToWindow() && editor.hasFocus());
+                assertSame(buffer.get(), editor.getText());
+                assertEquals("report", editor.getText().toString());
+                assertEquals(1, editor.getSelectionStart());
+                assertEquals(4, editor.getSelectionEnd());
+                assertEquals(0, BaseInputConnection.getComposingSpanStart(buffer.get()));
+                assertEquals(6, BaseInputConnection.getComposingSpanEnd(buffer.get()));
+                assertTrue(connection.get().finishComposingText());
+                assertTrue(clear.performClick());
+            });
+            button(window, "Close search", close -> {
+                assertTrue(editor.isAttachedToWindow() && editor.hasFocus());
+                assertEquals(0, editor.length());
+                assertEquals(-1, BaseInputConnection.getComposingSpanStart(editor.getText()));
+                assertTrue(close.performClick());
+            });
+            button(window, "Find documents", b -> assertFalse(editor.isAttachedToWindow()));
+        }
+    }
+
+    private static void button(ActivityScenario<Activity> window, String name, Consumer<Button> check) {
+        whenVisible(window, Button.class, b -> name.contentEquals(b.getText()), check);
+    }
+
+    private static <T extends View> void whenVisible(ActivityScenario<Activity> window, Class<T> type,
+            Predicate<T> match, Consumer<T> check) {
+        long end = SystemClock.uptimeMillis() + 5000;
+        AtomicReference<T> found = new AtomicReference<>();
+        do {
+            window.onActivity(activity -> {
+                T view = find(activity.findViewById(android.R.id.content), type, match);
+                if (view != null) {
+                    check.accept(view);
+                    found.set(view);
+                }
+            });
+            if (found.get() != null) return;
+            SystemClock.sleep(16);
+        } while (SystemClock.uptimeMillis() < end);
+        throw new AssertionError("Timed out waiting for visible " + type.getSimpleName());
+    }
+
+    private static <T extends View> T find(View v, Class<T> type, Predicate<T> match) {
+        if (v == null || !v.isShown()) return null;
+        if (type.isInstance(v) && match.test(type.cast(v))) return type.cast(v);
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                T child = find(group.getChildAt(i), type, match);
+                if (child != null) return child;
+            }
+        }
+        return null;
+    }
+}

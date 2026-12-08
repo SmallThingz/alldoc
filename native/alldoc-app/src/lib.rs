@@ -18,6 +18,8 @@ mod descriptor_flags;
 pub use alldoc_documents::fuzzy::Java_app_smallthingz_alldoc_core_NativeFuzzy_matchesNative;
 #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
 mod incoming_documents;
+#[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+mod home_search;
 pub mod formats;
 pub mod interop;
 pub mod library;
@@ -77,6 +79,8 @@ struct Shell {
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     home_drafts: Option<HomeDraftWatch>,
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    library_search: Option<managed_editor::LibrarySearch>,
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     library_filters: Option<Result<managed_editor::LibraryFilters, ()>>,
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     library_page: Option<(library::PageQuery, Option<managed_editor::PageRead>)>,
@@ -98,6 +102,8 @@ impl Default for Shell {
             editor: None,
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
             home_drafts: None,
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            library_search: None,
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
             library_filters: None,
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
@@ -282,8 +288,12 @@ impl Shell {
 
     fn home_scene(&self) -> Scene {
         let size = self.metrics;
-        self.home.window_scene(size.width, size.height, density(self.configuration),
-            font_scale(self.configuration), self.home_direction(), &[])
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        let editing = self.library_search.as_ref().map(|field| field.action);
+        #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
+        let editing = None;
+        self.home.window_scene_with_search(size.width, size.height, density(self.configuration),
+            font_scale(self.configuration), self.home_direction(), &[], editing)
     }
 
     fn show_home(&mut self) {
@@ -305,7 +315,10 @@ impl Shell {
         }
         self.route = Route::Home(self.home_scene());
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
-        if self.bind_indexed_read() { self.route = Route::Home(self.home_scene()); }
+        {
+            if self.bind_indexed_read() { self.route = Route::Home(self.home_scene()); }
+            self.sync_home_input();
+        }
     }
 
     #[cfg(any(test, not(all(target_os = "android", feature = "external-document-picker"))))]
@@ -324,6 +337,15 @@ impl Shell {
     }
 
     fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce(OpenRequest) -> Option<Route>) -> AppChanges {
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        if let AppEvent::Action(action) = event {
+            if self.search_control(action) { return AppChanges::ALL; }
+            if self.take_search_text() {
+                // The field changed while an action from the old results was queued.
+                self.show_home();
+                return AppChanges::ALL;
+            }
+        }
         let changes = self.reduce_route(event, open_picker);
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         {
@@ -337,7 +359,12 @@ impl Shell {
     #[cfg(target_os = "android")]
     fn route_back_scope(&self) -> Option<native_ui::app::SystemBackScope> {
         match &self.route {
-            Route::Home(scene) => self.home.menu_back_owner(scene).map(native_ui::app::SystemBackScope),
+            Route::Home(scene) => {
+                let owner = self.home.menu_back_owner(scene);
+                #[cfg(feature = "managed-document-editor")]
+                let owner = owner.or_else(|| self.current_search().map(|f| f.back));
+                owner.map(native_ui::app::SystemBackScope)
+            }
             Route::Reader(reader) => reader.home_back,
             #[cfg(feature = "managed-document-editor")]
             Route::External(flow) => flow.indexed_loading_back().map(native_ui::app::SystemBackScope),
@@ -417,7 +444,19 @@ impl Shell {
             #[cfg(target_os = "android")]
             AppEvent::SystemBackCommitted(scope) => {
                 let handled = match &self.route {
-                    Route::Home(scene) => self.home.dismiss_menu_if_current(scene, scope.0),
+                    Route::Home(scene) => {
+                        if self.home.dismiss_menu_if_current(scene, scope.0) { true }
+                        else {
+                            #[cfg(feature = "managed-document-editor")]
+                            if self.current_search().is_some_and(|f| f.back == scope.0) {
+                                self.take_search_text();
+                                self.library_search = None;
+                                self.show_home();
+                                return AppChanges::ALL;
+                            }
+                            false
+                        }
+                    }
                     Route::Reader(reader) => reader.home_back == Some(scope),
                     #[cfg(feature = "managed-document-editor")]
                     Route::External(flow) => flow.indexed_loading_back() == Some(scope.0),
@@ -428,6 +467,10 @@ impl Shell {
             }
             AppEvent::Action(action) => match &mut self.route {
                 Route::Home(scene) => match self.home.activate(scene, action) {
+                    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+                    Some(HomeEffect::EditSearch { tab, editor, value }) => {
+                        self.start_search(tab, editor, value);
+                    }
                     Some(HomeEffect::OpenOfficeGuideExample) => {
                         let reader = reading_scene::Reader::open_example();
                         #[cfg(target_os = "android")]
@@ -535,13 +578,14 @@ impl Shell {
     fn ready(&mut self) -> AppChanges {
         #[cfg(feature = "managed-document-editor")]
         if matches!(self.route, Route::Home(_)) {
+            let search = self.take_search_text();
             let filters = self.take_library_filters();
             // Rebind before accepting any row result queued for a displaced filter.
-            if filters { self.show_home(); }
+            if filters || search { self.show_home(); }
             let changed = self.take_indexed_page();
             if changed { self.show_home(); }
             let drafts = self.ready_home_drafts();
-            return if filters || changed { AppChanges::ALL } else { drafts };
+            return if filters || search || changed { AppChanges::ALL } else { drafts };
         }
         #[cfg(feature = "managed-document-editor")]
         if let Route::ManagedEditor(scene) = &mut self.route {
@@ -690,6 +734,20 @@ impl Shell {
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     fn view_android(&self, frame: Frame<'_, native_ui::android::ActivityHost>)
         -> Result<(), native_ui::android::MountError> {
+        if let (Route::Home(scene), Some(field)) = (&self.route, &self.library_search)
+            && self.home.owns(scene) && let Some(bounds) = scene.search_bounds(field.action) {
+            return scene.with_search_slot(field.action, |root| {
+                let present = || {
+                    self.present_scene(frame, root)?;
+                    field.place(bounds)?;
+                    Ok(())
+                };
+                #[cfg(feature = "external-pdf-zoom")]
+                { self.zoom_gate.present_stock(root, present).unwrap_or(Ok(())) }
+                #[cfg(not(feature = "external-pdf-zoom"))]
+                { present() }
+            });
+        }
         if let Route::ManagedEditor(scene) = &self.route && scene.is_ready() {
             return scene.view(frame);
         }

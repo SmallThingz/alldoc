@@ -23,6 +23,7 @@ impl Shell {
     /// Navigation/close drops only this route's selection. A Home redraw or an
     /// admitted Home job keeps its original owned visit; Back creates a fresh one.
     pub(crate) fn sync_home_input(&mut self) {
+        if self.current_search().is_none() { self.library_search = None; }
         let keep = matches!(self.route, Route::Home(_)) ||
             matches!(self.route, Route::External(_)) && self.home_input.as_ref()
                 .is_some_and(|p| p.pending.is_some());

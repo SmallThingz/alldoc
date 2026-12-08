@@ -1,17 +1,10 @@
 package app.smallthingz.alldoc.ui
 
-import smallthingz.ui.alldoc.AllDocFieldOutlines
-
-import smallthingz.ui.alldoc.AllDocFieldLabels
-
-import smallthingz.ui.alldoc.AllDocEditableFields
-
 import smallthingz.ui.scroll.NativeScrollIndicatorScrollView
 import smallthingz.ui.reverb.ReverbDesign
 
 import android.content.Context
 import android.text.Editable
-import android.text.InputFilter
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.View
@@ -39,23 +32,18 @@ import smallthingz.ui.components.NativeChoiceSemantics
 import smallthingz.ui.components.NativeDividerLayout
 import smallthingz.ui.components.NativeGroupEdges
 import smallthingz.ui.components.NativeGroupLayout
-import smallthingz.ui.components.NativeLabeledTextField
-import smallthingz.ui.components.NativeLabeledTextFieldStyle
 import smallthingz.ui.components.NativeMaterialButtonStyle
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativeMenuChoices
 import smallthingz.ui.components.NativeModalWindowRuntime
 import smallthingz.ui.components.NativePopupMenu
 import smallthingz.ui.components.NativeText
-import smallthingz.ui.components.NativeTextFieldStyle
 import smallthingz.ui.components.NativeTextRole
 import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.controls.ControlPalette
 import smallthingz.ui.scroll.NativeVerticalScrollState
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.unit.Density
-
-internal const val LIBRARY_QUERY_LIMIT = 128
 
 /** One retained search surface, including its document filters and catalog order. */
 internal class NativeLibraryControls(context: Context) : LinearLayout(context) {
@@ -84,18 +72,9 @@ internal class NativeLibraryControls(context: Context) : LinearLayout(context) {
     private var leadingShown = false
     private var trailingMode = 0
     private var clearQuery = ""
-    private val searchFieldStyle = NativeLabeledTextFieldStyle(
-        containerColor = initialPalette.raised, errorColor = initialPalette.accent, minimumEditorWidthDp = 128f,
-            minimumWidthDp = 0f, editorStyle = NativeTextFieldStyle(radiusDp = 16f, horizontalPaddingDp = 8f,
-                verticalPaddingDp = 8f, textStyle = NativeTextStyle(16f, 24f)))
-    private val searchField = NativeLabeledTextField(context, initialPalette, "Find documents", searchFieldStyle)
-        .also { AllDocFieldLabels.enable(it); AllDocFieldOutlines.enable(it) }
+    private val searchFieldStyle = librarySearchStyle(initialPalette)
+    private val searchField = librarySearchField(context, initialPalette, searchFieldStyle)
     private val input = searchField.editor.apply {
-        AllDocEditableFields.enable(this)
-        contentDescription = "Find documents"
-        setSingleLine(true)
-        imeOptions = EditorInfo.IME_ACTION_SEARCH
-        filters += InputFilter.LengthFilter(LIBRARY_QUERY_LIMIT)
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {

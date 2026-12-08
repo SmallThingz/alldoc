@@ -53,6 +53,7 @@ pub(super) struct Callbacks {
 }
 impl Callbacks {
     pub(super) fn object(&self) -> &JObject<'_> { self.object.as_obj() }
+    pub(super) fn current(&self) -> bool { self.signals.current() }
     pub(super) fn retire(&self) { self.signals.retire(); }
 }
 impl Drop for Callbacks {

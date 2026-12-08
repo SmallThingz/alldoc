@@ -10,6 +10,9 @@ pub(crate) use callbacks::signal::DraftAvailability;
 mod mailbox;
 #[path = "mount.rs"]
 mod mount;
+#[path = "library_search.rs"]
+mod library_search;
+pub(crate) use library_search::LibrarySearch;
 #[path = "library_filters.rs"]
 mod library_filters;
 #[path = "library_page.rs"]
@@ -87,6 +90,7 @@ impl Window {
         env.get_method_id(&watch, jni_str!("close"), jni_sig!("()V"))?;
         env.get_method_id(&watch, jni_str!("isOpen"), jni_sig!("()Z"))?;
         library_filters::check(env, &loader, &class)?;
+        library_search::check(env, &loader, &class)?;
         library_page::check(env, &loader, &class)?;
         let callbacks = callbacks::Class::bind(env, &loader)?;
         let mount = mount::Class::bind(env, &loader, &class)?;

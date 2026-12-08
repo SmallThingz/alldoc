@@ -82,6 +82,15 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         return LibraryFilterBinding(activity.application, lifecycleScope, publish).also { it.start() }
     }
 
+    fun openLibrarySearch(query: String, ready: java.util.function.IntPredicate): WindowLibrarySearch? {
+        main()
+        if (!isReady() || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return null
+        val host = activity.findViewById<FrameLayout>(android.R.id.content) ?: return null
+        if (!host.isAttachedToWindow) return null
+        return WindowLibrarySearch(host, query, { !dead && !closing && !activity.isFinishing &&
+            !activity.isDestroyed && activity.findViewById<View>(android.R.id.content) === host }, ready)
+    }
+
     fun selectLibraryRow(page: LibraryPageRead, generation: Long, index: Int): IndexedLibraryInput? {
         main()
         if (page.owner !== lifecycleScope || dead || closing || activity.isFinishing || activity.isDestroyed ||

@@ -1,0 +1,123 @@
+package app.smallthingz.alldoc.ui
+
+import android.text.InputFilter
+import android.text.SpannableStringBuilder
+import android.content.Context
+import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import androidx.core.view.doOnLayout
+import androidx.core.widget.doAfterTextChanged
+import app.smallthingz.alldoc.state.AppTheme
+import java.io.Closeable
+import java.util.function.IntPredicate
+
+/** One search activation in the same Activity content frame that hosts the published Home. */
+internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
+    private val current: () -> Boolean, private val ready: IntPredicate) : Closeable {
+    private val colors = NativeControlStyle(NativeReaderTheme.palette(host.context, AppTheme.SYSTEM))
+    private val field = librarySearchField(host.context, colors.palette,
+        librarySearchStyle(colors.palette).copy(containerColor = colors.field))
+    private val input = field.editor
+    private var closed = false
+    private var mounted = false
+    private var retired = false
+    private val ime = host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    private val keyboard = Runnable {
+        if (ownsField() && input.isShown && input.hasFocus() && input.hasWindowFocus())
+            ime.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    init {
+        field.isSaveEnabled = false
+        input.isSaveEnabled = false
+        // The shared single-line reducer removes CR/LF. Filter after the stock length cap
+        // so even a large paste edits a bounded buffer and keeps the remaining spans.
+        input.filters += InputFilter { source, start, end, _, _, _ ->
+            if ((start until end).none { source[it] == '\n' || source[it] == '\r' }) null
+            else SpannableStringBuilder(source, start, end).apply {
+                for (i in lastIndex downTo 0) if (this[i] == '\n' || this[i] == '\r') delete(i, i + 1)
+            }
+        }
+        input.setText(query)
+        input.setSelection(input.length())
+        input.setOnEditorActionListener { _, action, _ ->
+            if (action != EditorInfo.IME_ACTION_SEARCH || !ownsField()) false
+            else { input.removeCallbacks(keyboard); ime.hideSoftInputFromWindow(input.windowToken, 0); true }
+        }
+    }
+
+    private fun ownsField() = !closed && !retired && current() && field.parent === host && field.isAttachedToWindow
+    private val watcher = input.doAfterTextChanged {
+        if (ownsField() && !ready.test(1)) retired = true
+    }
+    private val detached = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewDetachedFromWindow(v: View) {
+            retire()
+        }
+    }
+
+    private fun retire(): Boolean {
+        if (!closed && !retired) {
+            retired = true
+            input.removeCallbacks(keyboard)
+            ready.test(0)
+        }
+        return false
+    }
+
+    /** Called after successful ordinary Home presentation. Reflow leaves the Editable in place. */
+    fun place(left: Int, top: Int, right: Int, bottom: Int): Boolean {
+        if (closed || retired || !current() || right <= left || bottom <= top || !host.isAttachedToWindow) return retire()
+        val old = field.layoutParams as? FrameLayout.LayoutParams
+        if (!mounted || old == null || old.leftMargin != left || old.topMargin != top ||
+            old.width != right - left || old.height != bottom - top) {
+            val params = FrameLayout.LayoutParams(right - left, bottom - top, Gravity.LEFT or Gravity.TOP)
+            params.leftMargin = left
+            params.topMargin = top
+            if (!mounted) {
+                field.addOnAttachStateChangeListener(detached)
+                host.addView(field, params)
+                mounted = true
+                focus()
+            } else field.layoutParams = params
+        }
+        if (!ownsField()) return retire()
+        if (host.getChildAt(host.childCount - 1) !== field) field.bringToFront()
+        return true
+    }
+
+    fun query(): String? = if (ownsField()) input.text.toString() else null
+
+    fun clearAndFocus() {
+        if (!ownsField()) return
+        input.text?.clear()
+        focus()
+    }
+
+    private fun focus() {
+        input.removeCallbacks(keyboard)
+        if (!ownsField()) return
+        val previous = host.findFocus()
+        input.doOnLayout {
+            if (ownsField() && (host.findFocus() === previous || input.hasFocus()) && input.requestFocus())
+                input.post(keyboard)
+        }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        input.removeCallbacks(keyboard)
+        input.removeTextChangedListener(watcher)
+        input.setOnEditorActionListener(null)
+        field.removeOnAttachStateChangeListener(detached)
+        if (field.parent === host) {
+            if (input.hasFocus()) ime.hideSoftInputFromWindow(input.windowToken, 0)
+            host.removeView(field)
+        }
+    }
+}

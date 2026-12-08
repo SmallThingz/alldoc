@@ -8,7 +8,7 @@ def sourcePaths = ['native/render/core/src/bin/render.rs', 'native/render/core/s
     'native/render/core/src/word_reader_cli.rs', 'native/render/core/src/reader_wire.rs',
     'native/render/patches/wordcraft.patch', 'native/render/projection.json', 'native/runner/allrun.c']
 if (editor) {
-    sourcePaths += ['native/render/build.py', 'native/render/core/Cargo.lock', 'native/render/diagram-link.json',
+    sourcePaths += ['native/render/build.py', 'native/render/core/build.rs', 'native/render/core/Cargo.lock', 'native/render/diagram-link.json',
         'native/render/merman-source.json', 'native/render/merman-source.sha256', 'native/render/merman-consumer/source.json',
         'native/render/core/src/markdown_math.rs', 'native/render/core/src/diagram_managed_dispatch.rs',
         'third_party/diagram-source-closure.json']
@@ -26,7 +26,8 @@ ext.alldocRenderWorkerPair = providers.fileContents(layout.projectDirectory.file
         def checked = sourcePaths.toSet()
         if (editor) {
             // Check every built reader, layout and raster source, including additions and removals.
-            ['native/render/core/src', 'native/render/patches', 'native/render/office-fonts'].each { root ->
+            ['native/render/core/src', 'native/render/core/include', 'native/render/merman-consumer/src',
+             'native/render/patches', 'native/render/office-fonts'].each { root ->
                 def installed = [] as Set
                 new File(owner, root).eachFileRecurse(groovy.io.FileType.FILES) { file ->
                     installed.add(owner.toPath().relativize(file.toPath()).toString().replace(File.separatorChar, '/' as char))
@@ -41,6 +42,24 @@ ext.alldocRenderWorkerPair = providers.fileContents(layout.projectDirectory.file
                         path.split('/', -1).any { it in ['', '.', '..'] })
                     throw new GradleException('Invalid diagram build input path')
                 checked.add(path)
+            }
+            def consumerRoot = 'native/render/merman-consumer'
+            def consumer = new JsonSlurper().parse(new File(owner, consumerRoot + '/source.json'))
+            consumer.files.each { entry ->
+                def path = entry.path
+                if (!(path instanceof String) || !path.startsWith(consumerRoot + '/') ||
+                        path.split('/', -1).any { it in ['', '.', '..'] })
+                    throw new GradleException('Invalid Merman consumer source path')
+                if (receipt.sources_sha256[path] != entry.sha256)
+                    throw new GradleException("Renderer receipt differs from the selected Merman consumer: ${path}")
+                checked.add(path)
+            }
+            // The producer verifies the exported upstream tree. Packaging needs only its pinned manifest.
+            def upstream = new JsonSlurper().parse(new File(owner, 'native/render/merman-source.json'))
+            upstream.exportFiles.each { relative, entry ->
+                def path = upstream.destination + '/' + relative
+                if (receipt.sources_sha256[path] != entry.sha256)
+                    throw new GradleException("Renderer receipt differs from the selected Merman export: ${path}")
             }
             checked.add('.cargo/config.toml')
             checked.add('native/render/core/Cargo.toml')

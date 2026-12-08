@@ -82,6 +82,14 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         return LibraryFilterBinding(activity.application, lifecycleScope, publish).also { it.start() }
     }
 
+    fun selectLibraryRow(page: LibraryPageRead, generation: Long, index: Int): IndexedLibraryInput? {
+        main()
+        if (page.owner !== lifecycleScope || dead || closing || activity.isFinishing || activity.isDestroyed ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return null
+        val row = page.selected(generation, index) ?: return null
+        return IndexedLibraryInput(activity.application, row)
+    }
+
     fun readLibraryPage(text: String, sort: String, hidden: Int, offset: Int, limit: Int,
         ready: java.util.function.IntPredicate): LibraryPageRead? {
         main()

@@ -190,6 +190,7 @@ mod tests {
                   selected: &ContentUri) -> Self {
             let mut attempt = None;
             shell.reduce(AppEvent::Action(action), |target| {
+                let crate::OpenRequest::Picker(target) = target else { panic!("expected picker"); };
                 assert!(target.as_ref() == expected);
                 let mut owner = PlatformOwner::new().unwrap();
                 let pick = owner.request(Command::PickDocument).unwrap();
@@ -258,7 +259,7 @@ mod tests {
 
         // An inline launch failure must not make an already queued tap current again.
         shell.reduce(AppEvent::Action(old), |expected| {
-            assert!(expected.is_none());
+            assert!(matches!(expected, crate::OpenRequest::Picker(None)));
             Some(Route::External(Flow(Err(OpenFailure::new(UNAVAILABLE)))))
         });
         let fresh = action(&shell, CHOOSE).unwrap();
@@ -389,7 +390,7 @@ mod tests {
         let mut calls = 0;
         shell.reduce(AppEvent::Action(current), |expected| {
             calls += 1;
-            assert!(expected.is_none()); // fresh selection, not a prior document/Retry
+            assert!(matches!(expected, crate::OpenRequest::Picker(None))); // fresh selection, not a prior document/Retry
             None
         });
         assert!(shell.reduce(AppEvent::Action(current), |_| panic!("current offer repeated")).is_empty());
@@ -460,7 +461,7 @@ mod tests {
         shell.update(AppEvent::Opened(WindowMetrics::new(480, 920)));
         shell.route = Route::External(Flow(Err(OpenFailure::new(UNAVAILABLE))));
         let choose = action(&shell, "Choose another document").unwrap();
-        shell.reduce(AppEvent::Action(choose), |expected| { assert!(expected.is_none()); None });
+        shell.reduce(AppEvent::Action(choose), |expected| { assert!(matches!(expected, crate::OpenRequest::Picker(None))); None });
         assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::OpenPicker)));
         assert!(shell.reduce(AppEvent::Action(choose), |_| panic!("replayed activation")).is_empty());
         shell.update(AppEvent::Action(BACK_TO_HOME));

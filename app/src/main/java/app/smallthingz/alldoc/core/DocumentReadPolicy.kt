@@ -9,6 +9,7 @@ import org.jsoup.nodes.Element
 
 /** Common bounded text rules; no file dispatch or native importer dependency. */
 internal object DocumentReadPolicy {
+    const val INPUT_LIMIT = 16 * 1024 * 1024
     const val TEXT_LIMIT = 512 * 1024
 
     fun check(cancel: () -> Boolean) {

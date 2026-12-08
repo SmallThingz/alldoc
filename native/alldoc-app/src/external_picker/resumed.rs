@@ -121,6 +121,22 @@ mod admission_failure_tests {
     }
 }
 
+impl Flow {
+    /// Called only from a real Library row activation in the original registration.
+    pub(crate) fn indexed(row: crate::managed_editor::IndexedInput, resources: Resources, wake: &ServiceWake) -> Self {
+        let open = || {
+            let reservation = Reservation::claim(wake).ok_or(BUSY)?;
+            let mut owner = PlatformOwner::new().map_err(|_| UNAVAILABLE)?;
+            let effect = owner.request(Command::OpenIndexedRow).map_err(|_| UNAVAILABLE)?;
+            let Some((ticket, Command::OpenIndexedRow)) = owner.dispatch(effect) else { return Err(UNAVAILABLE); };
+            let row = Arc::new(row);
+            Live::launch_reserved(reservation, wake, resources, owner, ticket, None,
+                Recent::Indexed { ticket, row: row.clone() }, Work::Indexed(ticket, row))
+        };
+        Self(open().map_err(OpenFailure::new))
+    }
+}
+
 impl Live {
     fn from_admitted(reservation: Reservation, guard: DocumentFlowGuard,
         job: ResumedDocumentFlowJob<Resources>, proof: DocumentResumeProof, uri: ContentUri) -> Result<Self, &'static str> {
@@ -132,21 +148,26 @@ impl Live {
         let effect = owner.request(Command::OpenRead(uri)).map_err(|_| UNAVAILABLE)?;
         let Some((ticket, Command::OpenRead(uri))) = owner.dispatch(effect) else { return Err(UNAVAILABLE); };
         let ResumedDocumentFlowJob { permit, work: input, ready, resources } = job;
+        Self::launch_reserved(reservation, &ready, resources, owner, ticket, Some(scope), Recent::Done,
+            Work::Resumed(ticket, uri, permit, input))
+    }
+
+    fn launch_reserved(reservation: Reservation, wake: &ServiceWake, resources: Resources, owner: PlatformOwner,
+        ticket: Ticket, incoming: Option<Scope>, recent: Recent, first: Work) -> Result<Self, &'static str> {
         let Reservation { slot, #[cfg(feature = "external-pdf-zoom")] interest } = reservation;
-        let (stop, work, replies) = start_worker(slot, &ready,
+        let (stop, work, replies) = start_worker(slot, wake,
             #[cfg(feature = "external-pdf-reader")] resources.pdf,
             #[cfg(feature = "external-pdf-owned-input")] resources.producer,
-            Some(scope.fence.clone()))?;
+            incoming.as_ref().map(|scope| scope.fence.clone()))?;
         #[cfg(not(feature = "external-pdf-reader"))]
         let _ = resources;
         let live = Self {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: zoom_route::ZoomRoute::with_interest(interest),
-            incoming: Some(scope), recent: Recent::Done, owner, phase: Phase::Opening(ticket), stop, work, replies,
+            incoming, recent, owner, phase: Phase::Opening(ticket), stop, work, replies,
         };
-        // A stopped/reentrant admission never enqueues an open on its new worker.
-        if !live.incoming.as_ref().unwrap().fence.current() { return Err(UNAVAILABLE); }
-        live.work.try_send(Work::Resumed(ticket, uri, permit, input)).map_err(|_| UNAVAILABLE)?;
+        if live.incoming.as_ref().is_some_and(|scope| !scope.fence.current()) { return Err(UNAVAILABLE); }
+        live.work.try_send(first).map_err(|_| UNAVAILABLE)?;
         Ok(live)
     }
 }

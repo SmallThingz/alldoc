@@ -1,5 +1,6 @@
 package app.smallthingz.alldoc.engine
 
+import app.smallthingz.alldoc.sources.DocumentSnapshot
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -256,15 +257,9 @@ object DocumentEngine {
     internal fun copyInput(fd: ParcelFileDescriptor, file: File?, limit: Long, seekable: Boolean, signal: CancellationSignal,
         digest: MessageDigest? = null, pdfHeaderLimit: Long = limit, prefix: ByteArray? = null, idleTimeout: Boolean = false,
         richInputName: String? = null, richInputMimeType: String? = null,
-        checkCurrent: () -> Unit = {}): Long {
-        return DocumentInputCustody.copyInput(fd, file, limit, seekable, signal, digest, pdfHeaderLimit, prefix,
-            idleTimeout, rich = richInputName?.let { name ->
-                DocumentInputCustody.RichPrefix(DocumentProbe.PREFIX_BYTES,
-                    { DocumentFormats.excludedName(name) }, DocumentProbe::excludedContent)
-            }, descriptorFlags = if (seekable) null else { command, argument ->
-                DescriptorFlags.fcntl(fd, command, argument)
-            }, checkCurrent = checkCurrent)
-    }
+        checkCurrent: () -> Unit = {}): Long =
+        DocumentSnapshot.copyDocumentInput(fd, file, limit, seekable, signal, digest, pdfHeaderLimit, prefix,
+            idleTimeout, richInputName, richInputMimeType, checkCurrent)
 }
 
 internal open class OwnedSession internal constructor(

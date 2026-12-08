@@ -93,6 +93,8 @@ enum Work {
         native_ui::android::ResumedDocumentWork),
     #[cfg(feature = "external-pdf-zoom")]
     Zoom(zoom_worker::ZoomWork),
+    #[cfg(feature = "managed-document-editor")]
+    Indexed(Ticket, Arc<crate::managed_editor::IndexedInput>),
     Await(Ticket, PickWaiter),
     Open(Ticket, ContentUri, SelectedDocument),
     Parse(Ticket, ReadResource),
@@ -159,6 +161,8 @@ pub(crate) struct RecentSuccess {
 enum Recent {
     Selecting(Option<ContentUri>),
     Accepted { ticket: Ticket, uri: ContentUri },
+    #[cfg(feature = "managed-document-editor")]
+    Indexed { ticket: Ticket, row: Arc<crate::managed_editor::IndexedInput> },
     Ready(RecentSuccess),
     Done,
 }
@@ -169,6 +173,17 @@ impl Recent {
     }
 
     fn complete(&mut self, ticket: Ticket, kind: RecentKind) {
+        #[cfg(feature = "managed-document-editor")]
+        if let Self::Indexed { ticket: opened, row } = self {
+            if *opened == ticket {
+                row.accepted();
+                *self = match ContentUri::parse(&row.uri) {
+                    Some(uri) => Self::Ready(RecentSuccess { ticket, uri, display_name: Some(row.name.clone()), kind }),
+                    None => Self::Done, // file: has no SAF repick identity
+                };
+            }
+            return;
+        }
         if !matches!(self, Self::Accepted { ticket: open, .. } if *open == ticket) { return; }
         if let Self::Accepted { ticket, uri } = std::mem::replace(self, Self::Done) {
             // The ordinary picker open carries no name. Do not query or reopen for one.
@@ -204,6 +219,8 @@ struct Live {
 impl Drop for Live {
     fn drop(&mut self) {
         self.stop.cancel();
+        #[cfg(feature = "managed-document-editor")]
+        if let Recent::Indexed { row, .. } = &self.recent { row.cancel(); }
         // Phase drops the original PickRequest. Dropping the mailboxes releases
         // the idle worker and any unread descriptor/preview; never join here.
     }
@@ -308,6 +325,17 @@ fn worker(_slot: Slot, stop: Arc<Stop>, jobs: Receiver<Work>, out: Arc<Mutex<Opt
             Work::Promote(p) => pages.promote(p, &stop),
             #[cfg(feature = "external-pdf-page")]
             Work::Discard(req) => pages.discard(req),
+            #[cfg(feature = "managed-document-editor")]
+            Work::Indexed(ticket, row) => {
+                let result = row.open().map(|file| Receipt::OpenedIndexedRow(ReadResource::from_read_only_file(file)))
+                    .map_err(|kind| match kind {
+                        std::io::ErrorKind::Interrupted => HostError::Cancelled,
+                        std::io::ErrorKind::PermissionDenied => HostError::Denied,
+                        std::io::ErrorKind::NotFound => HostError::NotFound,
+                        _ => HostError::Io,
+                    });
+                Reply::Open(HostReply { ticket, result })
+            }
             Work::Await(ticket, waiter) => Reply::Pick(ticket, waiter.wait()),
             Work::Open(ticket, uri, selected) => {
                 // Only this selection object can open its provider. URI text is
@@ -576,9 +604,13 @@ impl Live {
             }
             (Phase::Opening(expected), Reply::Open(reply)) if *expected == reply.ticket => {
                 let ticket = reply.ticket;
-                let Receipt::Opened(uri, file) = self.owner.receive(reply).map_err(|_| UNAVAILABLE)?
-                    .map_err(message)? else { return Err(UNAVAILABLE) };
-                self.recent = Recent::Accepted { ticket, uri };
+                let file = match self.owner.receive(reply).map_err(|_| UNAVAILABLE)?.map_err(message)? {
+                    Receipt::Opened(uri, file) => { self.recent = Recent::Accepted { ticket, uri }; file }
+                    #[cfg(feature = "managed-document-editor")]
+                    Receipt::OpenedIndexedRow(file) if matches!(&self.recent,
+                        Recent::Indexed { ticket: current, .. } if *current == ticket) => file,
+                    _ => return Err(UNAVAILABLE),
+                };
                 self.phase = Phase::Parsing(ticket);
                 self.work.try_send(Work::Parse(ticket, file)).map_err(|_| UNAVAILABLE)?;
                 Ok(Progress::Changed)

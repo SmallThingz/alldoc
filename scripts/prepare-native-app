@@ -41,7 +41,7 @@ OWNED_PDF_FILES = (*OWNED_PDF_SOURCES, Path("app/src/main/assets/pdf-notices.txt
 # Kotlin module/classpath or permission to package an editor in the stock APK.
 # All dependencies/resources still belong to their original app/shared modules.
 MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name for name in (
-    "ReaderStateQueue.kt", "LibraryTypeSettings.kt", "LibraryFilterBinding.kt", "LibraryPageRead.kt",
+    "ReaderStateQueue.kt", "LibraryTypeSettings.kt", "LibraryFilterBinding.kt", "LibraryPageRead.kt", "IndexedLibraryInput.kt",
     "DocumentEditWindow.kt", "DocumentEditorStore.kt", "DocumentDraftPreparation.kt",
     "DocumentDraftCallbacks.kt", "DocumentLeaveCallbacks.java", "DocumentBackCallbacks.java",
     "MarkdownDraftObservation.kt", "MarkdownCopyPicker.kt", "MarkdownEditModel.kt",
@@ -67,6 +67,7 @@ MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui
     Path("app/src/main/java/app/smallthingz/alldoc/engine/NativeDiagramRenderSession.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/engine/TextGraphemes.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/theme/BitmapTheme.kt"),
+    Path("app/src/main/java/app/smallthingz/alldoc/sources/DocumentSnapshot.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/state/LibraryDocument.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/state/LibraryCatalog.kt"),
     Path("app/src/main/java/app/smallthingz/alldoc/state/LibraryTypeStore.kt"),

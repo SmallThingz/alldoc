@@ -61,6 +61,12 @@ enum HomeDraftWatch {
     Unavailable, // this visit is spent; only a genuine later Home may observe again
 }
 
+enum OpenRequest {
+    Picker(Option<ContentUri>),
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    Indexed(managed_editor::IndexedInput),
+}
+
 struct Shell {
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     home_input: Option<incoming_documents::HomeInput>,
@@ -268,7 +274,6 @@ impl Shell {
         let Some((key, read)) = &mut self.library_page else { return false; };
         if scene.page_query.as_ref() != Some(key) || !self.home.owns(scene) { return false; }
         let Some(result) = read.as_ref().and_then(managed_editor::PageRead::take) else { return false; };
-        *read = None;
         self.home.finish_indexed_page(key.clone(), result);
         true
     }
@@ -316,7 +321,7 @@ impl Shell {
         }
     }
 
-    fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce(Option<ContentUri>) -> Option<Route>) -> AppChanges {
+    fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce(OpenRequest) -> Option<Route>) -> AppChanges {
         let changes = self.reduce_route(event, open_picker);
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         {
@@ -336,7 +341,7 @@ impl Shell {
         }
     }
 
-    fn reduce_route(&mut self, event: AppEvent, open_picker: impl FnOnce(Option<ContentUri>) -> Option<Route>) -> AppChanges {
+    fn reduce_route(&mut self, event: AppEvent, open_picker: impl FnOnce(OpenRequest) -> Option<Route>) -> AppChanges {
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         let previous_mask = self.home.hidden_types();
         match event {
@@ -434,12 +439,25 @@ impl Shell {
                         self.home.finish_refresh(request, Load::Unavailable);
                         self.show_home();
                     }
+                    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+                    Some(effect @ HomeEffect::OpenIndexed { generation, index }) => {
+                        let input = self.library_page.as_ref().and_then(|(key, read)| {
+                            if scene.page_query.as_ref() != Some(key) { return None; }
+                            self.editor.as_ref()?.0.select_indexed(read.as_ref()?, generation, index).ok().flatten()
+                        });
+                        if let Some(row) = input {
+                            self.route = open_picker(OpenRequest::Indexed(row)).unwrap_or(Route::NeedsHost(effect));
+                        } else {
+                            self.retire_indexed_read();
+                            self.show_home();
+                        }
+                    }
                     Some(effect @ (HomeEffect::OpenPicker | HomeEffect::RepickRecent(_))) => {
                         let expected = match &effect {
                             HomeEffect::RepickRecent(target) => Some(target.uri().clone()),
                             _ => None,
                         };
-                        self.route = open_picker(expected).unwrap_or(Route::NeedsHost(effect));
+                        self.route = open_picker(OpenRequest::Picker(expected)).unwrap_or(Route::NeedsHost(effect));
                     }
                     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                     Some(HomeEffect::OpenDrafts) => {
@@ -478,7 +496,7 @@ impl Shell {
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
                 Route::External(flow) if flow.failure().is_some_and(|f| f.chooses(action)) => {
                     // A new foreground selection, even if the failed open began from Recents.
-                    self.route = open_picker(None).unwrap_or(Route::NeedsHost(HomeEffect::OpenPicker));
+                    self.route = open_picker(OpenRequest::Picker(None)).unwrap_or(Route::NeedsHost(HomeEffect::OpenPicker));
                 }
                 #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
                 Route::External(flow) => {
@@ -755,19 +773,26 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
             let gate = std::rc::Rc::clone(&shell.zoom_gate);
             shell.reduce(event, |expected| match activation {
                 Some(ActivityActivation::Service(Ok((service, wake)))) => {
-                    // The wrapper owns only this registration's main-thread window.
-                    // Picker/PDF still receive the original dependency and genuine activation.
-                    #[cfg(feature = "managed-document-editor")]
-                    let service = &service.stock;
-                    #[cfg(feature = "external-pdf-owned-input")]
-                    let producer = service.producer.clone();
-                    #[cfg(feature = "external-pdf-owned-input")]
-                    let service = &service.stock;
-                    #[cfg(feature = "external-pdf-reader")]
-                    let flow = external_picker::Flow::start(service.picker(), wake, service.pdf(),
-                        #[cfg(feature = "external-pdf-owned-input")] producer, expected);
-                    #[cfg(not(feature = "external-pdf-reader"))]
-                    let flow = external_picker::Flow::start(service, wake, expected);
+                    let flow = match expected {
+                        #[cfg(feature = "managed-document-editor")]
+                        OpenRequest::Indexed(row) => external_picker::Flow::indexed(row, service.document_resources(), wake),
+                        OpenRequest::Picker(expected) => {
+                            // The wrapper owns only this registration's main-thread window.
+                            // Picker/PDF still receive the original dependency and genuine activation.
+                            #[cfg(feature = "managed-document-editor")]
+                            let service = &service.stock;
+                            #[cfg(feature = "external-pdf-owned-input")]
+                            let producer = service.producer.clone();
+                            #[cfg(feature = "external-pdf-owned-input")]
+                            let service = &service.stock;
+                            #[cfg(feature = "external-pdf-reader")]
+                            let flow = external_picker::Flow::start(service.picker(), wake, service.pdf(),
+                                #[cfg(feature = "external-pdf-owned-input")] producer, expected);
+                            #[cfg(not(feature = "external-pdf-reader"))]
+                            let flow = external_picker::Flow::start(service, wake, expected);
+                            flow
+                        }
+                    };
                     #[cfg(feature = "external-pdf-zoom")]
                     let flow = {
                         let mut flow = flow;
@@ -914,7 +939,7 @@ pub mod terminal_app {
                 AppChanges::ALL
             } else {
                 let changes = self.0.reduce(event, |expected| {
-                    if expected.is_some() { return None; } // no borrowed recent-file authority
+                    if !matches!(expected, OpenRequest::Picker(None)) { return None; } // no borrowed recent-file authority
                     match pending.pop_front()? {
                         Ok(doc) => Some(Route::Reader(reading_scene::Reader::from_external(doc))),
                         Err(error) => { failure = Some(error); None }
@@ -1503,7 +1528,7 @@ mod tests {
 
         let mut launches = 0;
         shell.reduce(AppEvent::Action(current), |expected| {
-            assert!(expected.is_none());
+            assert!(matches!(expected, OpenRequest::Picker(None)));
             launches += 1;
             None
         });
@@ -1569,7 +1594,7 @@ mod tests {
         let unexpected = |_| panic!("stale action must not launch any picker");
         assert!(shell.reduce(AppEvent::Action(stale), unexpected).is_empty());
         shell.reduce(AppEvent::Action(current), |expected| {
-            assert!(expected.as_ref() == Some(&uri));
+            assert!(matches!(expected, OpenRequest::Picker(Some(target)) if target == uri));
             None // provider is not attached
         });
         assert!(matches!(shell.route, Route::NeedsHost(HomeEffect::RepickRecent(_))));

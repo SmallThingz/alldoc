@@ -14,7 +14,7 @@ mod mount;
 mod library_filters;
 #[path = "library_page.rs"]
 mod library_page;
-pub(crate) use library_page::PageRead;
+pub(crate) use library_page::{IndexedInput, PageRead};
 pub(crate) use library_filters::LibraryFilters;
 #[path = "drafts.rs"]
 mod drafts;

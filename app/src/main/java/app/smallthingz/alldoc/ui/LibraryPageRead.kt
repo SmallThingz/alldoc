@@ -10,10 +10,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** One request on the receiving window. Only its own completed page may signal the Shell. */
-internal class LibraryPageRead(scope: CoroutineScope, ready: IntPredicate, read: suspend () -> LibraryPage) : Closeable {
+internal class LibraryPageRead(internal val owner: CoroutineScope, ready: IntPredicate, read: suspend () -> LibraryPage) : Closeable {
     private var closed = false
     private var page: LibraryPage? = null
-    private val job: Job = scope.launch {
+    private val job: Job = owner.launch {
         val result = try {
             try { read() } catch (_: ConcurrentModificationException) {
                 // Stock rejects a page spanning catalog generations. Restart this live query once.
@@ -30,6 +30,9 @@ internal class LibraryPageRead(scope: CoroutineScope, ready: IntPredicate, read:
     }
 
     fun generation(): Long = checkNotNull(page).generation
+
+    fun selected(generation: Long, index: Int) =
+        page?.takeIf { !closed && it.generation == generation }?.rows?.getOrNull(index)
 
     fun label(index: Int): String {
         val row = checkNotNull(page).rows[index]

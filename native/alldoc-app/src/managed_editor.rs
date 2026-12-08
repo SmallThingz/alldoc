@@ -6,7 +6,7 @@ mod scene;
 pub(crate) use scene::{Scene, Progress};
 use window::Window;
 use std::rc::Rc;
-pub(crate) use window::{PageRead, LibraryFilters, DraftAvailability, DraftWatch as DraftObservation, Editor, HomeWatch, MountedEditor, EditorMount, LeaveRequest, MountCallbacks, PreparedDrafts, PreparationStatus};
+pub(crate) use window::{IndexedInput, PageRead, LibraryFilters, DraftAvailability, DraftWatch as DraftObservation, Editor, HomeWatch, MountedEditor, EditorMount, LeaveRequest, MountCallbacks, PreparedDrafts, PreparationStatus};
 
 #[cfg(feature = "external-pdf-owned-input")]
 type Stock = crate::external_picker::pdf_owned_input::Services;

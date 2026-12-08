@@ -108,6 +108,8 @@ pub enum Command {
     /// by multiple readers). Closing a resource does not revoke its grant.
     ReleaseRead(SafTarget),
     OpenRead(ContentUri),
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    OpenIndexedRow,
     /// Exact admitted selection, not a request to look it up again on completion.
     CopyText(String),
 }
@@ -130,6 +132,8 @@ pub enum Receipt {
     Persisted(SafTarget),
     Released(SafTarget),
     Opened(ContentUri, ReadResource),
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    OpenedIndexedRow(ReadResource),
     Copied,
 }
 
@@ -140,6 +144,8 @@ enum Expected {
     Persist(SafTarget),
     Release(SafTarget),
     Open(ContentUri),
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    IndexedRow,
     Copy,
 }
 
@@ -151,6 +157,8 @@ impl Expected {
             Command::InspectPersistedRead(target) => Self::Inspect(target.clone()),
             Command::PersistRead(target) => Self::Persist(target.clone()),
             Command::ReleaseRead(target) => Self::Release(target.clone()),
+            #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+            Command::OpenIndexedRow => Self::IndexedRow,
             Command::OpenRead(uri) => Self::Open(uri.clone()),
             Command::CopyText(_) => Self::Copy,
         }
@@ -163,6 +171,8 @@ impl Expected {
             (Self::Inspect(a), Receipt::PersistedReadState(b, _)) => a == b,
             (Self::Persist(a), Receipt::Persisted(b)) | (Self::Release(a), Receipt::Released(b)) => a == b,
             (Self::Open(a), Receipt::Opened(b, _)) => a == b,
+            #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+            (Self::IndexedRow, Receipt::OpenedIndexedRow(_)) => true,
             (Self::Copy, Receipt::Copied) => true,
             _ => false,
         }

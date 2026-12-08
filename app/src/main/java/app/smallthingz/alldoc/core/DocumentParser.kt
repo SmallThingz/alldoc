@@ -13,7 +13,7 @@ import java.io.StringReader
 import org.xml.sax.helpers.DefaultHandler
 
 object DocumentParser {
-    const val INPUT_LIMIT = 16 * 1024 * 1024
+    const val INPUT_LIMIT = DocumentReadPolicy.INPUT_LIMIT
     const val TEXT_LIMIT = DocumentReadPolicy.TEXT_LIMIT
     const val DIAGRAM_SOURCE_LIMIT = 64 * 1024
     private const val BLOCK_LIMIT = 4096

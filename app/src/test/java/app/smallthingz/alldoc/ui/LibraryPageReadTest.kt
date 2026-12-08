@@ -80,6 +80,22 @@ class LibraryPageReadTest {
         assertTrue(results.isEmpty())
     }
 
+    @Test fun selectionKeepsTheExactMatchingLocationOnlyWhileItsPageIsCurrent() {
+        val parent = Job()
+        val scope = CoroutineScope(parent + Dispatchers.Unconfined)
+        try {
+            val other = note.copy(id = 27, uri = "content://fixture/second", revision = 15)
+            val read = LibraryPageRead(scope, { true }) { LibraryPage(9, listOf(note, other)) }
+            assertSame(note, read.selected(9, 0))
+            assertSame(other, read.selected(9, 1))
+            assertNull(read.selected(8, 1))
+            assertNull(read.selected(9, -1))
+            assertNull(read.selected(9, 2))
+            read.close()
+            assertNull(read.selected(9, 0))
+        } finally { parent.cancel() }
+    }
+
     @Test fun emptyPageFailureAndRefusedWakeAreDistinct() {
         val parent = Job()
         val scope = CoroutineScope(parent + Dispatchers.Unconfined)

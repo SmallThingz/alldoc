@@ -10,10 +10,8 @@ import android.os.OperationCanceledException
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import android.system.Os
 import android.util.Log
 import app.smallthingz.alldoc.core.DocumentFormats
-import app.smallthingz.alldoc.core.DocumentParser
 import app.smallthingz.alldoc.core.takeScalarSafe
 import app.smallthingz.alldoc.engine.DocumentEngine
 import app.smallthingz.alldoc.engine.DiagramFontPlan
@@ -25,9 +23,6 @@ import app.smallthingz.alldoc.state.LibraryCatalog
 import app.smallthingz.alldoc.state.LibraryDocument
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
-
-internal class UnsupportedDocumentNameException : IOException("This file type is not supported.")
 
 /** UI source admission. I/O belongs on a worker; null copy settings leave retained payloads untouched. */
 class DocumentSources internal constructor(context: Context, private val persistedRead: ((Uri) -> Boolean)? = null,
@@ -134,7 +129,7 @@ class DocumentSources internal constructor(context: Context, private val persist
         timing?.mark(ReaderTiming.Stage.METADATA_READY)
         var snapshot: File? = null
         try {
-            val admitted = admitSnapshot(uri, name, mime, signal)
+            val admitted = DocumentSnapshot.admit(context, uri, name, mime, signal)
             snapshot = admitted.first
             val hash = admitted.second
             // Snapshot admission includes provider acquisition, copying and SHA-256 hashing.
@@ -232,7 +227,7 @@ class DocumentSources internal constructor(context: Context, private val persist
         val name = document.title.takeScalarSafe(256).ifBlank { "Document" }
         val mime = document.mimeType?.take(128)
         timing?.mark(ReaderTiming.Stage.METADATA_READY)
-        val (file, hash) = if (recovery == null) admitSnapshot(uri, name, mime, signal)
+        val (file, hash) = if (recovery == null) DocumentSnapshot.admit(context, uri, name, mime, signal)
             else admitRecoverySnapshot(uri, recovery, signal)
         return IndexedInput(file, hash, uri, name, mime, document.hash)
     }
@@ -284,27 +279,6 @@ class DocumentSources internal constructor(context: Context, private val persist
             catch (closing: Throwable) { failure.addSuppressed(closing) }
             throw failure
         }
-    }
-
-    private fun admitSnapshot(uri: Uri, name: String, mime: String?, signal: CancellationSignal): Pair<File, String> {
-        if (DocumentFormats.excludedTextName(name)) throw UnsupportedDocumentNameException()
-        val input = LibraryInput.open(context, uri, signal)
-        var file: File? = null
-        try {
-            val hash = input.use { fd ->
-                file = DocumentEngine.newSnapshot(context)
-                val digest = MessageDigest.getInstance("SHA-256")
-                val prefix = ByteArray(8)
-                val seekable = try { Os.pread(fd.fileDescriptor, prefix, 0, prefix.size, 0); true }
-                    catch (_: android.system.ErrnoException) { false }
-                val pdf = DocumentFormats.isPdf(name, mime) || prefix.copyOf(5).contentEquals("%PDF-".toByteArray())
-                DocumentEngine.copyInput(fd, requireNotNull(file), if (pdf) DocumentEngine.PDF_INPUT_LIMIT else DocumentParser.INPUT_LIMIT.toLong(),
-                    seekable, signal, digest, pdfHeaderLimit = DocumentEngine.PDF_INPUT_LIMIT,
-                    richInputName = name, richInputMimeType = mime)
-                digest.digest().hex()
-            }
-            return requireNotNull(file) to hash
-        } catch (failure: Throwable) { file?.delete(); throw failure }
     }
 
     private fun finish(snapshot: File, hash: String, name: String, mime: String?, original: Uri?, recoverable: Boolean,

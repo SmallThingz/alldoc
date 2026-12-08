@@ -11,6 +11,14 @@ pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClas
     env.get_method_id(&class, jni_str!("generation"), jni_sig!("()J"))?;
     env.get_method_id(&class, jni_str!("label"), jni_sig!("(I)Ljava/lang/String;"))?;
     env.get_method_id(&class, jni_str!("close"), jni_sig!("()V"))?;
+    env.get_method_id(window, jni_str!("selectLibraryRow"),
+        jni_sig!("(Lapp/smallthingz/alldoc/ui/LibraryPageRead;JI)Lapp/smallthingz/alldoc/ui/IndexedLibraryInput;"))?;
+    let input = LoaderContext::Loader(loader).load_class(env, jni_str!("app.smallthingz.alldoc.ui.IndexedLibraryInput"), true)?;
+    env.get_method_id(&input, jni_str!("uri"), jni_sig!("()Ljava/lang/String;"))?;
+    env.get_method_id(&input, jni_str!("displayName"), jni_sig!("()Ljava/lang/String;"))?;
+    env.get_method_id(&input, jni_str!("openReadFd"), jni_sig!("()I"))?;
+    env.get_method_id(&input, jni_str!("accepted"), jni_sig!("()V"))?;
+    env.get_method_id(&input, jni_str!("close"), jni_sig!("()V"))?;
     Ok(())
 }
 
@@ -74,6 +82,56 @@ impl Drop for PageRead {
     fn drop(&mut self) {
         self.inbox.retire();
         self.callbacks.retire();
+        let _ = self.vm.with_local_frame(4, |env| close_owned(env, self.binding.as_obj()));
+    }
+}
+
+
+/// The captured Java object contains the application, exact catalog row and cancellation signal.
+pub(crate) struct IndexedInput {
+    vm: JavaVM,
+    binding: Global<JObject<'static>>,
+    pub(crate) uri: String,
+    pub(crate) name: String,
+}
+
+impl Editor {
+    pub(crate) fn select_indexed(&self, page: &PageRead, generation: i64, index: usize)
+        -> Result<Option<IndexedInput>, Error> {
+        if index >= page.limit { return Ok(None); }
+        let Some(window) = self.0.upgrade() else { return Ok(None); };
+        window.vm.with_local_frame(8, |env| {
+            let object = env.call_method(window.object.as_obj(), jni_str!("selectLibraryRow"),
+                jni_sig!("(Lapp/smallthingz/alldoc/ui/LibraryPageRead;JI)Lapp/smallthingz/alldoc/ui/IndexedLibraryInput;"),
+                &[JValue::Object(&page.binding), JValue::Long(generation), JValue::Int(index as i32)])?.l()?;
+            if object.is_null() { return Ok(None); }
+            let uri = env.call_method(&object, jni_str!("uri"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+            let name = env.call_method(&object, jni_str!("displayName"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+            Ok(Some(IndexedInput { vm: window.vm.clone(), binding: env.new_global_ref(&object)?,
+                uri: JString::cast_local(env, uri)?.try_to_string(env)?,
+                name: JString::cast_local(env, name)?.try_to_string(env)? }))
+        })
+    }
+}
+
+impl IndexedInput {
+    pub(crate) fn open(&self) -> Result<std::fs::File, std::io::ErrorKind> {
+        use std::{io::ErrorKind, os::fd::FromRawFd};
+        let fd = self.vm.with_local_frame(4, |env| env.call_method(&self.binding, jni_str!("openReadFd"),
+            jni_sig!("()I"), &[])?.i()).map_err(|_| ErrorKind::Other)?;
+        match fd {
+            -2 => Err(ErrorKind::Interrupted),
+            -3 => Err(ErrorKind::PermissionDenied),
+            -4 => Err(ErrorKind::NotFound),
+            value if value < 0 => Err(ErrorKind::Other),
+            // SAFETY: The one-shot Java method detached this read-only descriptor from its owner.
+            fd => Ok(unsafe { std::fs::File::from_raw_fd(fd) }),
+        }
+    }
+    pub(crate) fn accepted(&self) {
+        let _ = self.vm.with_local_frame(4, |env| env.call_method(&self.binding, jni_str!("accepted"), jni_sig!("()V"), &[])?.v());
+    }
+    pub(crate) fn cancel(&self) {
         let _ = self.vm.with_local_frame(4, |env| close_owned(env, self.binding.as_obj()));
     }
 }

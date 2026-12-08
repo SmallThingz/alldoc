@@ -36,23 +36,8 @@ internal object LibraryInput {
         catch (_: ErrnoException) { false }
     }
 
-    fun open(context: Context, uri: Uri, signal: CancellationSignal): ParcelFileDescriptor {
-        signal.throwIfCanceled()
-        return when (uri.scheme) {
-            "file" -> try {
-                val descriptor = Os.open(requireNotNull(uri.path), OsConstants.O_RDONLY or OsConstants.O_NONBLOCK or
-                    OsConstants.O_CLOEXEC or OsConstants.O_NOFOLLOW, 0)
-                try {
-                    if (!OsConstants.S_ISREG(Os.fstat(descriptor).st_mode)) throw IOException("Choose a regular document file.")
-                    signal.throwIfCanceled()
-                    ParcelFileDescriptor.dup(descriptor)
-                } finally { try { Os.close(descriptor) } catch (_: ErrnoException) { } }
-            } catch (failure: ErrnoException) { throw IOException("The document is unavailable.", failure) }
-            "content" -> context.contentResolver.openFileDescriptor(uri, "r", signal)
-                ?: throw IOException("The source is unavailable.")
-            else -> throw IOException("Choose a local document.")
-        }
-    }
+    fun open(context: Context, uri: Uri, signal: CancellationSignal): ParcelFileDescriptor =
+        DocumentSnapshot.open(context, uri, signal)
 
     /** At most 8 KiB, or 64 KiB for ZIP metadata; a stalled pipe cannot hold discovery indefinitely. */
     fun mime(context: Context, uri: Uri, signal: CancellationSignal): DocumentProbe.Identification = open(context, uri, signal).use { fd ->

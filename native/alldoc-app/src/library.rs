@@ -455,6 +455,8 @@ pub enum HomeAction {
     DismissRecent { hash: String, revision: u64 },
     UndoRecent(RecentUndo),
     OpenDocument(OpenLocation),
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    OpenIndexed { generation: i64, index: usize },
     EnterRoot(String),
     EnterChild { root: String, generation: u64, parent: String, child: String },
     FolderUp,
@@ -493,6 +495,8 @@ pub enum HomeEffect {
     DismissRecent { hash: String, revision: u64 },
     UndoRecent(RecentUndo),
     OpenDocument(OpenLocation),
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    OpenIndexed { generation: i64, index: usize },
     Refresh(RefreshRequest),
     StoreHiddenTypes(u8),
     EditSearch { tab: Tab, editor: ActionId, value: String },
@@ -951,6 +955,14 @@ impl Home {
                 self.recent_undo.as_ref() == Some(&receipt) => {
                 self.recent_undo = None;
                 Some(HomeEffect::UndoRecent(receipt))
+            }
+            #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+            HomeAction::OpenIndexed { generation, index } if self.tab == Tab::Library &&
+                self.open_menu.is_none() && self.filter_status == FilterStatus::Ready => {
+                let (_, result) = self.indexed.as_ref()?.result.as_ref()?;
+                let page = result.as_ref().ok()?;
+                if page.generation != generation || index >= page.labels.len() { return None; }
+                Some(HomeEffect::OpenIndexed { generation, index })
             }
             HomeAction::OpenDocument(source) if self.filter_status != FilterStatus::Loading => {
                 let scope = match self.tab {
@@ -1506,8 +1518,8 @@ impl Home {
                         }
                     }
                 }
-                for label in &result.labels {
-                    scene.text(bounds(top), label.clone());
+                for (index, label) in result.labels.iter().enumerate() {
+                    scene.button(bounds(top), label.clone(), HomeAction::OpenIndexed { generation: result.generation, index });
                     top += row;
                 }
                 if page > 0 || result.more { scene.result_pager(bounds(top), page, result.more); }
@@ -1958,6 +1970,26 @@ mod tests {
     }
 
     #[test]
+    fn indexed_actions_belong_to_the_rendered_row_and_visit() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let first = draw(&home).page_query.unwrap();
+        home.finish_indexed_page(first.clone(), Ok(Page {
+            generation: 11, labels: vec!["Report".into(), "Report".into()], more: false,
+        }));
+        let current = draw(&home);
+        let rows: Vec<_> = current.parts.iter().filter(|p| p.label == "Report").map(|p| p.action.unwrap()).collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(home.activate(&current, rows[1]), Some(HomeEffect::OpenIndexed { generation: 11, index: 1 }));
+        assert!(home.activate(&current, rows[0]).is_none());
+        home.finish_indexed_page(first, Err(()));
+        let failed = draw(&home);
+        assert!(home.activate(&failed, rows[1]).is_none());
+        assert!(home.reduce(HomeAction::OpenIndexed { generation: 11, index: 1 }).is_none());
+    }
+
+    #[test]
     fn indexed_windows_follow_visible_query_sort_size_and_filter_state() {
         let mut home = Home::session(true);
         home.indexed = Some(IndexedPages::default());
@@ -1971,7 +2003,7 @@ mod tests {
         home.finish_indexed_page(key.clone(), Ok(page));
         let ready = draw(&home);
         assert!(labels(&ready).contains(&"Report 0"));
-        assert!(ready.actions.iter().all(|a| !matches!(a, HomeAction::OpenDocument(_))));
+        assert_eq!(ready.actions.iter().filter(|a| matches!(a, HomeAction::OpenIndexed { .. })).count(), key.limit);
         let next = control(&ready, "Next results");
         home.activate(&ready, next);
         let second = draw(&home);

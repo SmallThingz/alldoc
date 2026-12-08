@@ -1486,9 +1486,25 @@ impl Home {
             }
             Some(Ok(result)) => {
                 if result.labels.is_empty() {
-                    scene.text(bounds(top), if key.text.trim().is_empty() && key.hidden == 0 {
-                        "No documents found"
-                    } else { "No matches" }.into());
+                    let search = !key.text.trim().is_empty();
+                    let types = key.hidden != 0;
+                    scene.text(bounds(top), if search || types { "No matches" } else { "No documents found" }.into());
+                    if search || types {
+                        top += row;
+                        if slots >= 3 {
+                            scene.text(bounds(top), if search { "Try another name or clear your search." }
+                                else { "Choose more document types to see your files." }.into());
+                            top += row;
+                        }
+                        let clear = ("Clear search".into(), HomeAction::SetQuery(String::new()));
+                        let all = ("Show all types".into(), HomeAction::ShowAllTypes);
+                        if search && types {
+                            scene.buttons(bounds(top), [clear, all]);
+                        } else {
+                            let (label, action) = if search { clear } else { all };
+                            scene.button(bounds(top), label, action);
+                        }
+                    }
                 }
                 for label in &result.labels {
                     scene.text(bounds(top), label.clone());
@@ -1902,6 +1918,43 @@ mod tests {
         let note = OpenLocation { id: 7, catalog_generation: 2, revision: 9,
             expected_hash: Some("hash-7".into()), uri: "scope-note".into(), mime_hint: None };
         assert_eq!(home.reduce(HomeAction::OpenDocument(note.clone())), Some(HomeEffect::OpenDocument(note)));
+    }
+
+    #[test]
+    fn empty_indexed_library_recovers_each_filter_without_changing_the_other() {
+        for (width, height) in [(280, 480), (440, 900)] {
+            for (text, hidden) in [("missing", 0), ("", Category::Books.bit()), ("missing", Category::Books.bit()), ("", 0)] {
+                let mut home = Home::session(true);
+                home.indexed = Some(IndexedPages::default());
+                home.reduce(HomeAction::SelectTab(Tab::Library));
+                home.set_hidden_types(hidden);
+                home.reduce(HomeAction::SetQuery(text.into()));
+                let loading = home.scene(width, height, 1.0, &[]);
+                let key = loading.page_query.clone().unwrap();
+                assert!(!labels(&loading).contains(&"No matches"));
+                home.finish_indexed_page(key, Ok(Page { generation: 9, labels: vec![], more: false }));
+                let empty = home.scene(width, height, 1.0, &[]);
+                let filtered = !text.is_empty() || hidden != 0;
+                let message = if filtered { "No matches" } else { "No documents found" };
+                let (_, card) = empty.parts.split_at(empty.parts.iter().position(|p| p.label == message).unwrap());
+                let clear = card.iter().find(|p| p.label == "Clear search").and_then(|p| p.action);
+                let all = card.iter().find(|p| p.label == "Show all types").and_then(|p| p.action);
+                assert_eq!(clear.is_some(), !text.is_empty());
+                assert_eq!(all.is_some(), hidden != 0);
+                if let Some(all) = all {
+                    assert!(matches!(home.activate(&empty, all), Some(HomeEffect::StoreHiddenTypes(0))));
+                    let next = home.scene(width, height, 1.0, &[]);
+                    let query = next.page_query.as_ref().unwrap();
+                    assert_eq!((&*query.text, query.hidden), (text, 0));
+                    assert!(labels(&next).contains(&"Loading documents"));
+                    assert!(home.activate(&empty, all).is_none());
+                } else if let Some(clear) = clear {
+                    home.activate(&empty, clear);
+                    let next = home.scene(width, height, 1.0, &[]);
+                    assert!(next.page_query.unwrap().text.is_empty());
+                }
+            }
+        }
     }
 
     #[test]

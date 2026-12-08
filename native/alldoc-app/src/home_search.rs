@@ -1,4 +1,4 @@
-use crate::{Route, Shell, library::{HomeAction, HomeEffect, Tab}, managed_editor::LibrarySearch, platform_contract};
+use crate::{Route, Shell, library::{HomeAction, HomeEffect, Tab}, managed_editor::{LibrarySearch, SearchChange}, platform_contract};
 use native_ui::dsl::ActionId;
 
 impl Shell {
@@ -49,8 +49,13 @@ impl Shell {
     pub(super) fn take_search_text(&mut self) -> bool {
         let Some(field) = self.current_search() else { return false; };
         match field.take() {
-            Some(Ok(Some(text))) => self.home.commit_search(field.action, text),
-            Some(Ok(None) | Err(_)) => { self.library_search = None; true }
+            Some(Ok(SearchChange::Query(text))) => self.home.commit_search(field.action, text),
+            Some(Ok(SearchChange::Dismiss(text))) => {
+                self.home.commit_search(field.action, text);
+                self.library_search = None;
+                true
+            }
+            Some(Ok(SearchChange::Retired) | Err(_)) => { self.library_search = None; true }
             None => false,
         }
     }

@@ -4,6 +4,7 @@ import android.text.InputFilter
 import android.text.SpannableStringBuilder
 import android.content.Context
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -24,6 +25,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private var closed = false
     private var mounted = false
     private var retired = false
+    private var escapeQuery: String? = null
     private val ime = host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private val keyboard = Runnable {
         if (ownsField() && input.isShown && input.hasFocus() && input.hasWindowFocus())
@@ -41,6 +43,17 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
                 for (i in lastIndex downTo 0) if (this[i] == '\n' || this[i] == '\r') delete(i, i + 1)
             }
         }
+        input.setOnKeyListener { _, code, event ->
+            if (code != KeyEvent.KEYCODE_ESCAPE || event.action != KeyEvent.ACTION_DOWN || !ownsField()) false
+            else {
+                if (escapeQuery == null) {
+                    escapeQuery = input.text.toString()
+                    input.removeCallbacks(keyboard)
+                    if (!ready.test(2)) retired = true
+                }
+                true
+            }
+        }
         input.setText(query)
         input.setSelection(input.length())
         input.setOnEditorActionListener { _, action, _ ->
@@ -51,7 +64,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
 
     private fun ownsField() = !closed && !retired && current() && field.parent === host && field.isAttachedToWindow
     private val watcher = input.doAfterTextChanged {
-        if (ownsField() && !ready.test(1)) retired = true
+        if (escapeQuery == null && ownsField() && !ready.test(1)) retired = true
     }
     private val detached = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) = Unit
@@ -90,7 +103,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         return true
     }
 
-    fun query(): String? = if (ownsField()) input.text.toString() else null
+    fun query(): String? = if (ownsField()) escapeQuery ?: input.text.toString() else null
 
     fun clearAndFocus() {
         if (!ownsField()) return
@@ -114,6 +127,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         input.removeCallbacks(keyboard)
         input.removeTextChangedListener(watcher)
         input.setOnEditorActionListener(null)
+        input.setOnKeyListener(null)
         field.removeOnAttachStateChangeListener(detached)
         if (field.parent === host) {
             if (input.hasFocus()) ime.hideSoftInputFromWindow(input.windowToken, 0)

@@ -16,10 +16,12 @@ pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClas
     Ok(())
 }
 
+pub(crate) enum SearchChange { Query(String), Dismiss(String), Retired }
+
 pub(crate) struct LibrarySearch {
     pub(crate) action: ActionId,
     pub(crate) back: NonZeroU32,
-    inbox: mailbox::Inbox<bool>,
+    inbox: mailbox::Inbox<i32>,
     callbacks: callbacks::Callbacks,
     vm: JavaVM,
     binding: Global<JObject<'static>>,
@@ -32,8 +34,8 @@ impl Editor {
         let (inbox, publisher) = mailbox::Inbox::new();
         let current = publisher.clone();
         window.vm.with_local_frame(8, |env| {
-            let callbacks = window.callbacks.values(env, window.vm.clone(), 0..=1, move || current.current(),
-                move |value| publisher.publish(value == 1, &notify))?;
+            let callbacks = window.callbacks.values(env, window.vm.clone(), 0..=2, move || current.current(),
+                move |value| publisher.publish(value, &notify))?;
             let value = env.new_string(value)?;
             let local = env.call_method(window.object.as_obj(), jni_str!("openLibrarySearch"),
                 jni_sig!("(Ljava/lang/String;Ljava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/WindowLibrarySearch;"),
@@ -59,13 +61,15 @@ impl LibrarySearch {
     }
 
     /// A span-only selection/composition change never replaces the live Editable.
-    /// Only a text notification reads its current value; a closed binding returns None.
-    pub(crate) fn take(&self) -> Option<Result<Option<String>, Error>> {
-        if !self.callbacks.current() || !self.inbox.take()? { return Some(Ok(None)); }
+    pub(crate) fn take(&self) -> Option<Result<SearchChange, Error>> {
+        if !self.callbacks.current() { return Some(Ok(SearchChange::Retired)); }
+        let notice = self.inbox.take()?;
+        if notice == 0 { return Some(Ok(SearchChange::Retired)); }
         Some(self.vm.with_local_frame(4, |env| {
             let text = env.call_method(&self.binding, jni_str!("query"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
-            if text.is_null() { return Ok(None); }
-            JString::cast_local(env, text)?.try_to_string(env).map(Some)
+            if text.is_null() { return Ok(SearchChange::Retired); }
+            let value = JString::cast_local(env, text)?.try_to_string(env)?;
+            Ok(if notice == 2 { SearchChange::Dismiss(value) } else { SearchChange::Query(value) })
         }))
     }
 }

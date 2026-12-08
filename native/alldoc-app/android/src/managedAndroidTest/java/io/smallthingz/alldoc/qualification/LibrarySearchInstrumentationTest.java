@@ -6,6 +6,7 @@ import android.app.Instrumentation;
 import android.content.Intent;
 import android.os.SystemClock;
 import android.text.Editable;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.BaseInputConnection;
@@ -67,7 +68,20 @@ public final class LibrarySearchInstrumentationTest {
                 assertEquals(-1, BaseInputConnection.getComposingSpanStart(editor.getText()));
                 assertTrue(close.performClick());
             });
-            button(window, "Find documents", b -> assertFalse(editor.isAttachedToWindow()));
+            button(window, "Find documents", b -> {
+                assertFalse(editor.isAttachedToWindow());
+                assertTrue(b.performClick());
+            });
+            // The registered result pump runs after this dispatch. Escape must retain the
+            // preceding edit even when the query's ordinary notification is still pending.
+            whenVisible(window, EditText.class, e -> e.hasFocus() && "Find documents".equals(e.getContentDescription()), e -> {
+                live.set(e);
+                InputConnection input = e.onCreateInputConnection(new EditorInfo());
+                assertNotNull(input);
+                assertTrue(input.commitText("new query", 1));
+                assertTrue(e.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE)));
+            });
+            button(window, "Find: new query", b -> assertFalse(live.get().isAttachedToWindow()));
         }
     }
 

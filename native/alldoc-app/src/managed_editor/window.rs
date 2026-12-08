@@ -12,7 +12,7 @@ mod mailbox;
 mod mount;
 #[path = "library_search.rs"]
 mod library_search;
-pub(crate) use library_search::LibrarySearch;
+pub(crate) use library_search::{LibrarySearch, SearchChange};
 #[path = "library_filters.rs"]
 mod library_filters;
 #[path = "library_page.rs"]

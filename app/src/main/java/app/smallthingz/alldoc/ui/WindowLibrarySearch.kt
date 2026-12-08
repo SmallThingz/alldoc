@@ -1,8 +1,11 @@
 package app.smallthingz.alldoc.ui
 
+import android.content.ComponentCallbacks
+import android.content.Context
+import android.content.res.Configuration
 import android.text.InputFilter
 import android.text.SpannableStringBuilder
-import android.content.Context
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -11,16 +14,27 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import androidx.core.view.doOnLayout
 import androidx.core.widget.doAfterTextChanged
-import app.smallthingz.alldoc.state.AppTheme
+import app.smallthingz.alldoc.state.AppAppearance
+import app.smallthingz.alldoc.state.AppAppearanceStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import java.io.Closeable
 import java.util.function.IntPredicate
 
 /** One search activation in the same Activity content frame that hosts the published Home. */
-internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
+internal class WindowLibrarySearch(private val host: FrameLayout, query: String, private val scope: CoroutineScope,
     private val current: () -> Boolean, private val ready: IntPredicate) : Closeable {
-    private val colors = NativeControlStyle(NativeReaderTheme.palette(host.context, AppTheme.SYSTEM))
+    private var appearance = AppAppearance()
+    private var colors = NativeControlStyle(NativeReaderTheme.palette(host.context, appearance))
     private val field = librarySearchField(host.context, colors.palette,
         librarySearchStyle(colors.palette).copy(containerColor = colors.field))
+    private var appearanceRead: Job? = null
+    private val resourcesChanged = object : ComponentCallbacks {
+        override fun onConfigurationChanged(config: Configuration) = applyAppearance()
+        override fun onLowMemory() = Unit
+    }
     private val input = field.editor
     private var closed = false
     private var mounted = false
@@ -73,7 +87,42 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         }
     }
 
+    private fun applyAppearance() {
+        if (!ownsField()) return
+        val next = NativeControlStyle(NativeReaderTheme.palette(host.context, appearance))
+        if (next == colors) return
+        colors = next
+        field.applyPalette(next.palette)
+        field.applyStyle(librarySearchStyle(next.palette).copy(containerColor = next.field))
+    }
+
+    private fun watchAppearance() {
+        host.context.registerComponentCallbacks(resourcesChanged)
+        val store = AppAppearanceStore(host.context)
+        appearanceRead = scope.launch {
+            try {
+                val saved = ReaderStateQueue.read { store.currentAppearance() }
+                if (ownsField()) {
+                    appearance = saved
+                    applyAppearance()
+                }
+            } catch (canceled: CancellationException) {
+                throw canceled
+            } catch (failure: Exception) {
+                Log.w("AllDoc", "Unable to read Library search appearance", failure)
+            }
+        }
+    }
+
+    private fun stopWatchingAppearance() {
+        val job = appearanceRead ?: return
+        appearanceRead = null
+        job.cancel()
+        host.context.unregisterComponentCallbacks(resourcesChanged)
+    }
+
     private fun retire(): Boolean {
+        stopWatchingAppearance()
         if (!closed && !retired) {
             retired = true
             input.removeCallbacks(keyboard)
@@ -95,6 +144,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
                 field.addOnAttachStateChangeListener(detached)
                 host.addView(field, params)
                 mounted = true
+                watchAppearance()
                 focus()
             } else field.layoutParams = params
         }
@@ -124,6 +174,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     override fun close() {
         if (closed) return
         closed = true
+        stopWatchingAppearance()
         input.removeCallbacks(keyboard)
         input.removeTextChangedListener(watcher)
         input.setOnEditorActionListener(null)

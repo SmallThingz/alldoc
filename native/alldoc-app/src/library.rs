@@ -768,7 +768,7 @@ impl Home {
         self.set_has_drafts(available);
         true
     }
-    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
     pub(crate) fn filter_status(&mut self, status: FilterStatus) {
         if self.filter_status != status {
             self.filter_status = status;
@@ -942,7 +942,7 @@ impl Home {
                 self.recent_undo = None;
                 Some(HomeEffect::UndoRecent(receipt))
             }
-            HomeAction::OpenDocument(source) => {
+            HomeAction::OpenDocument(source) if self.filter_status != FilterStatus::Loading => {
                 let scope = match self.tab {
                     Tab::Recents => return None,
                     Tab::Library => None,
@@ -1140,11 +1140,6 @@ impl Home {
     }
 
     fn document_items<'a>(&'a self, out: &mut Vec<Item<'a>>, scope: Option<Scope<'a>>, query: &Query) {
-        let cache = &self.hits[scope.is_some() as usize];
-        if cache.borrow().is_none() {
-            *cache.borrow_mut() = Some(self.catalog.hits(scope, query, self.hidden));
-        }
-        let rows = Ref::map(cache.borrow(), |cache| cache.as_deref().unwrap_or_default());
         let target = self.folder_refresh().filter(|_| scope.is_some()).unwrap_or(Refresh::Library);
         let load = if scope.is_some() {
             self.scoped_load.as_ref().map_or(&self.library_load, |(_, load)| load)
@@ -1159,27 +1154,37 @@ impl Home {
                 out.push(Item::Action(if scope.is_some() { "Retry folder documents" }
                     else { "Retry library results" }, HomeAction::Retry(target)));
             }
-            Load::Ready if rows.is_empty() => {
-                if !query.text.trim().is_empty() || self.hidden != 0 {
-                    out.push(Item::Text(if scope.is_some() { "No matching documents" } else { "No matches" }));
-                    if !query.text.trim().is_empty() {
-                        out.push(Item::Action("Clear search", HomeAction::SetQuery(String::new())));
-                    }
-                    if self.hidden != 0 { out.push(Item::Action("Show all types", HomeAction::ShowAllTypes)); }
-                } else if let Some(scope) = scope {
-                    out.push(Item::Text(if scope.folder.is_some() { "No indexed documents in this folder" }
-                        else { "No indexed documents in this location" }));
-                } else if self.access {
-                    out.push(Item::Text("No documents found"));
-                    out.push(Item::Action("Open a document", HomeAction::OpenPicker));
-                } else {
-                    out.push(Item::Text("Browse your documents"));
-                    out.push(Item::Action("Allow document access", HomeAction::RequestAccess));
-                }
-            }
             Load::Ready => {}
         }
-        if !rows.is_empty() { out.push(Item::Documents(rows)); }
+        if self.filter_status == FilterStatus::Loading {
+            if matches!(load, Load::Ready) { out.push(Item::Text("Loading documents")); }
+            return;
+        }
+        let cache = &self.hits[scope.is_some() as usize];
+        if cache.borrow().is_none() {
+            *cache.borrow_mut() = Some(self.catalog.hits(scope, query, self.hidden));
+        }
+        let rows = Ref::map(cache.borrow(), |cache| cache.as_deref().unwrap_or_default());
+        if !rows.is_empty() {
+            out.push(Item::Documents(rows));
+        } else if matches!(load, Load::Ready) {
+            if !query.text.trim().is_empty() || self.hidden != 0 {
+                out.push(Item::Text(if scope.is_some() { "No matching documents" } else { "No matches" }));
+                if !query.text.trim().is_empty() {
+                    out.push(Item::Action("Clear search", HomeAction::SetQuery(String::new())));
+                }
+                if self.hidden != 0 { out.push(Item::Action("Show all types", HomeAction::ShowAllTypes)); }
+            } else if let Some(scope) = scope {
+                out.push(Item::Text(if scope.folder.is_some() { "No indexed documents in this folder" }
+                    else { "No indexed documents in this location" }));
+            } else if self.access {
+                out.push(Item::Text("No documents found"));
+                out.push(Item::Action("Open a document", HomeAction::OpenPicker));
+            } else {
+                out.push(Item::Text("Browse your documents"));
+                out.push(Item::Action("Allow document access", HomeAction::RequestAccess));
+            }
+        }
     }
 
     fn folder_items<'a>(&'a self, out: &mut Vec<Item<'a>>) {
@@ -1767,6 +1772,57 @@ mod tests {
                 }),
             }],
         }
+    }
+
+    #[test]
+    fn indexed_documents_wait_for_saved_type_filters() {
+        fn document_ids(home: &Home) -> Vec<u64> {
+            let mut items = Vec::new();
+            match home.tab {
+                Tab::Library => home.document_items(&mut items, None, &home.library),
+                Tab::Folders => home.folder_items(&mut items),
+                Tab::Recents => unreachable!(),
+            }
+            items.iter().filter_map(|item| match item {
+                Item::Documents(hits) => Some(hits.iter()),
+                _ => None,
+            }).flatten().map(|&hit| home.catalog.row(hit).doc.id).collect()
+        }
+
+        let mut home = Home::default();
+        home.replace_catalog(fixture());
+        home.set_load(Refresh::Library, Load::Ready);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        assert_eq!(document_ids(&home), [7, 3, 9]);
+        let book = OpenLocation { id: 3, catalog_generation: 2, revision: 9,
+            expected_hash: Some("hash-3".into()), uri: "outside".into(), mime_hint: None };
+        home.filter_status(FilterStatus::Loading);
+        assert!(document_ids(&home).is_empty(), "cached Library rows escaped during settings load");
+        assert!(home.reduce(HomeAction::OpenDocument(book.clone())).is_none());
+
+        home.reduce(HomeAction::SelectTab(Tab::Folders));
+        home.reduce(HomeAction::EnterRoot("root-grant".into()));
+        {
+            let mut items = Vec::new();
+            home.folder_items(&mut items);
+            assert!(items.iter().any(|i| matches!(i, Item::Child { edge, .. } if edge.child == "opaque-child")));
+            assert!(items.iter().any(|i| matches!(i, Item::Text("Loading documents"))));
+            assert!(!items.iter().any(|i| matches!(i, Item::Documents(_))));
+        }
+        home.reduce(HomeAction::EnterChild { root: "root-grant".into(), generation: 11,
+            parent: "opaque-root".into(), child: "opaque-child".into() });
+        assert!(document_ids(&home).is_empty());
+        assert!(home.hits[1].borrow().is_none());
+
+        home.set_hidden_types(Category::Books.bit());
+        home.filter_status(FilterStatus::Ready);
+        assert_eq!(document_ids(&home), [7]);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        assert_eq!(document_ids(&home), [7, 9]);
+        assert!(home.reduce(HomeAction::OpenDocument(book)).is_none());
+        let note = OpenLocation { id: 7, catalog_generation: 2, revision: 9,
+            expected_hash: Some("hash-7".into()), uri: "scope-note".into(), mime_hint: None };
+        assert_eq!(home.reduce(HomeAction::OpenDocument(note.clone())), Some(HomeEffect::OpenDocument(note)));
     }
 
     fn ids(catalog: &Catalog, sort: Sort) -> Vec<u64> {

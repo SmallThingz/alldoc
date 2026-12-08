@@ -101,14 +101,7 @@ android {
 }
 apply from: rootProject.file('scripts/native-ui-notices.gradle')
 
-// Activity's navigation-event metadata uses binary Compose annotations only.
-// Keep compile metadata available while the native app packages no Compose runtime classes.
-configurations.configureEach {
- if (name.endsWith('RuntimeClasspath')) {
-  exclude group: 'androidx.compose.runtime', module: 'runtime-annotation'
-  exclude group: 'androidx.compose.runtime', module: 'runtime-annotation-android'
- }
-}
+apply from: rootProject.file('scripts/native-ui-runtime.gradle')
 
 dependencies {
  implementation project(':native-ui')

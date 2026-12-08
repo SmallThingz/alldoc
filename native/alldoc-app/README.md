@@ -284,7 +284,17 @@ its dependency/resource closure.
 
 The managed Gradle profile pairs the receiver, editor sources, resources and shrinker
 rules with their native link receipt. The editor rules preserve the names used by
-JNI and restoration. Qualify the mounted editor on the resulting APK.
+JNI and restoration. Check the packaged arm64 app and both preview workers against
+the receipts used for that build. Put the Android SDK build-tools on PATH.
+
+```sh
+python3 native/alldoc-app/android/tests/check_managed_package.py path/to/app.apk \
+  --app-link path/to/app-link.json --renderer-receipt build/native/render/receipt-arm64-v8a.json
+```
+
+The check also reads the APK's compiled theme, launcher, native extraction setting
+and JNI members across its DEX files. Mounted editor behavior requires execution
+of the same APK on Android.
 
 The receiving editor now uses the original `MarkdownCopyPicker` policy shared
 with `MainActivity`. Its retained state Fragment hosts AndroidX's existing

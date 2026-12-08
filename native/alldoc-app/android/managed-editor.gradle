@@ -10,6 +10,7 @@ project(':native-ui') {
     apply from: new File(checkout, 'scripts/native-ui-consumer.gradle')
 }
 
+apply from: new File(checkout, 'scripts/native-ui-runtime.gradle')
 apply from: new File(checkout, 'scripts/native-ui-notices.gradle')
 apply from: new File(checkout, 'scripts/render-worker-pair.gradle')
 apply from: new File(checkout, 'scripts/app-notices.gradle')

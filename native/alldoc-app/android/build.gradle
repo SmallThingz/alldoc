@@ -180,7 +180,7 @@ final class AppLinkInput {
         // Pair the checkout's included modules with the original native producer's app projection.
         def checkout = new File(upstream.parentFile, '../..')
         def moduleFiles = ['third_party/native-ui/source.json', 'scripts/native-ui.settings.gradle', 'scripts/native-ui-consumer.gradle',
-            'scripts/render-worker-pair.gradle', 'scripts/app-notices.gradle', 'LICENSE', 'NOTICE', 'scripts/native-ui-notices.gradle', 'scripts/native-ui-notices.py', 'scripts/native-ui-attribution.py', UI_NOTICE,
+            'scripts/render-worker-pair.gradle', 'scripts/app-notices.gradle', 'LICENSE', 'NOTICE', 'scripts/native-ui-runtime.gradle', 'scripts/native-ui-notices.gradle', 'scripts/native-ui-notices.py', 'scripts/native-ui-attribution.py', UI_NOTICE,
             'third_party/androidsvg.json', 'third_party/androidsvg/build.gradle', 'third_party/androidsvg/prepare-source.py',
             'third_party/androidsvg/src/main/AndroidManifest.xml']
         moduleFiles.each { path ->

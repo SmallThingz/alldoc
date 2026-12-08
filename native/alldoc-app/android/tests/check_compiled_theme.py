@@ -159,12 +159,14 @@ def check_launcher(ids, values, dump):
                [(tag, "@" + ids[name]) for tag, name in expected], f"{ICON} ({q}) layers")
 
 
-def check_manifest(dump, theme_id, icon_id, managed=False):
+def check_manifest(dump, theme_id, icon_id, managed=False, *, managed_workers=False):
     manifest = xml_tree(dump)
     expect(manifest.tag, "manifest", "manifest root")
     expect(manifest.get("package"), f'"{PACKAGE}"', "manifest package")
     app = one(manifest.findall("application"), "manifest application")
     expect(app.get(ANDROID + "theme"), "@" + theme_id, "application theme")
+    if managed_workers:
+        expect(app.get(ANDROID + "extractNativeLibs"), "true", "managed renderer extraction")
     for attr in ("icon", "roundIcon"):
         expect(app.get(ANDROID + attr), "@" + icon_id, "application " + attr)
     native = one(app.findall("activity"), "single migration Activity")
@@ -199,22 +201,29 @@ def check_negative(ids, values):
     raise ValueError("night-v34 accent mutation went undetected")
 
 
+def verify(package, aapt2, managed=False, *, managed_workers=False):
+    def dump(kind, *extra):
+        return subprocess.check_output([aapt2, "dump", kind, package, *extra], text=True)
+
+    ids, values = decode_resources(dump("resources"))
+    check_theme(ids, values)
+    check_manifest(dump("xmltree", "--file", "AndroidManifest.xml"), ids[THEME], ids[ICON], managed,
+                   managed_workers=managed_workers)
+    check_launcher(ids, values, dump)
+    check_negative(ids, values)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", help="already linked Android resource package or APK")
     parser.add_argument("--aapt2", default="aapt2", help="Android SDK build-tools aapt2")
     parser.add_argument("--managed-editor", action="store_true", help="require the singleTop document receiver, not the stock launcher")
+    parser.add_argument("--managed-workers", action="store_true",
+                        help="check the merged managed launcher and nativeLibraryDir extraction")
     args = parser.parse_args()
 
-    def dump(kind, *extra):
-        return subprocess.check_output([args.aapt2, "dump", kind, args.package, *extra], text=True)
-
     try:
-        ids, values = decode_resources(dump("resources"))
-        check_theme(ids, values)
-        check_manifest(dump("xmltree", "--file", "AndroidManifest.xml"), ids[THEME], ids[ICON], args.managed_editor)
-        check_launcher(ids, values, dump)
-        check_negative(ids, values)
+        verify(args.package, args.aapt2, args.managed_editor or args.managed_workers, managed_workers=args.managed_workers)
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         parser.exit(1, f"compiled theme check failed: {error}\n")
     print("Compiled theme, adaptive icon, launch backdrop and selected launcher checks passed; accent mutation rejected.")

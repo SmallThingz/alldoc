@@ -30,7 +30,7 @@ def expect(actual, expected, context):
         raise ValueError(f"{context}: expected {expected!r}, got {actual!r}")
 
 
-def decode_resources(dump):
+def decode_resources(dump, tracked=TRACKED):
     ids, values = {}, {}
     name = config = None
     in_app = False
@@ -39,7 +39,7 @@ def decode_resources(dump):
             in_app = line.split()[1] == f"name={PACKAGE}"
             name = None
         elif in_app and (entry := re.match(r"    resource (0x\w+) (\S+)", line)):
-            name = entry[2] if entry[2] in TRACKED else None
+            name = entry[2] if entry[2] in tracked else None
             if name:
                 ids[name] = entry[1]
                 values[name] = {}
@@ -51,14 +51,14 @@ def decode_resources(dump):
             expect(config in values[name], False, f"{name}: duplicate ({config})")
             value = variant[2]
             if name.startswith("style/"):
-                style = re.fullmatch(r"\(style\) size=\d+ parent=(\S+)(?: \(0x\w+\))?", value)
+                style = re.fullmatch(r"\(style\) size=\d+(?: parent=(\S+)(?: \(0x\w+\))?)?", value)
                 if not style:
                     raise ValueError(f"{name} ({config}): unsupported style {value!r}")
                 value = (style[1], {})
             values[name][config] = value
         elif name and name.startswith("style/") and (item := re.fullmatch(r"        (0x\w+)=(.+)", line)):
             values[name][config][1][item[1]] = item[2]
-    expect(set(values), TRACKED, "compiled migration resources")
+    expect(set(values), tracked, "compiled migration resources")
     return ids, values
 
 

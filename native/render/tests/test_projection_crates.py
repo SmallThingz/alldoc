@@ -442,8 +442,11 @@ class CrateProjectionTests(unittest.TestCase):
             "native/render/office-fonts/fixture.txt", "native/render/projection.json", "native/render/build.py",
             "native/runner/allrun.c", ".cargo/config.toml", "native/render/patches/html5ever.patch",
             "native/render/patches/generate-html-named-entities.py",
-            "native/render/vendor/craft-libs/src/lib.rs", "native/render/vendor/craft-i18n/src/lib.rs",
         }
+        expected.update(
+            f"native/render/vendor/{name}/{path}"
+            for name, component in self.manifest.items() for path in component["files"]
+        )
         self.assertEqual(set(hashes), expected)
         self.assertTrue(all(not Path(name).is_absolute() for name in hashes))
         self.assertNotIn(str(self.archive), hashes)
@@ -478,6 +481,13 @@ class CrateProjectionTests(unittest.TestCase):
         for name, identity in receipt["binaries"].items():
             data = (self.root / "build/native/render/host" / name).read_bytes()
             self.assertEqual(identity, {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+
+    def test_prepared_source_change_during_build_prevents_receipt(self):
+        prepared = self.vendor / "git-source/src/lib.rs"
+        self.after_compile = lambda: prepared.write_bytes(b"changed after preparation")
+        with self.assertRaisesRegex(RuntimeError, "Renderer sources changed during build"):
+            self.invoke_main()
+        self.assertFalse((self.root / "build/native/render/receipt-host.json").exists())
 
     def test_archive_change_during_inert_producer_cannot_publish_receipt(self):
         self.after_compile = lambda: self.archive.write_bytes(self.archive.read_bytes() + b"changed")

@@ -645,7 +645,8 @@ def diagram_link(abi, args, env, log):
 
 
 def source_hashes():
-    for component in json.loads((BASE / "projection.json").read_text()).values():
+    manifest = json.loads((BASE / "projection.json").read_text())
+    for component in manifest.values():
         if component_kind(component) == "crate":
             crate_archive(component)
             if "namedEntities" in component:
@@ -653,9 +654,8 @@ def source_hashes():
     paths = [p for base in [BASE/"core", BASE/"patches", BASE/"office-fonts"] for p in base.rglob("*") if p.is_file()]
     paths += [BASE/"projection.json", BASE/"build.py", Path("native/runner/allrun.c")]
     paths.append(Path(".cargo/config.toml"))
-    manifest = json.loads((BASE / "projection.json").read_text())
-    for name in ("craft-libs", "craft-i18n"):
-        paths.extend(BASE / "vendor" / name / member for member in manifest[name]["files"])
+    for name, component in manifest.items():
+        paths.extend(BASE / "vendor" / name / member for member in component["files"])
     sources = {str(path): digest(path) for path in sorted(paths)}
     sources.update(diagram_source_hashes())
     return sources

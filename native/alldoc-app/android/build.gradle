@@ -398,7 +398,16 @@ abstract class StageAppLibrary extends DefaultTask {
     }
 }
 
+// Prepared Reader/editor sources import the app namespace's generated BuildConfig.
+// Keep observation off in ordinary builds and impossible to enable in release.
+def readerObservationFlags = [
+    DIAGRAM_TIMING: 'alldocDiagramTiming',
+    READER_TIMING: 'alldocReaderTiming',
+    MATH_GRIP_OBSERVATION: 'alldocMathGripObservation'
+]
+
 android {
+    buildFeatures { buildConfig true }
     namespace 'app.smallthingz.alldoc'
     compileSdk 37
 
@@ -412,6 +421,7 @@ android {
         versionCode 1
         versionName '0.1.0'
         ndk { abiFilters 'arm64-v8a' }
+        readerObservationFlags.each { field, ignored -> buildConfigField 'boolean', field, 'false' }
     }
 
     sourceSets.configureEach { jniLibs.setSrcDirs([]) }
@@ -421,6 +431,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            readerObservationFlags.each { field, prop ->
+                buildConfigField 'boolean', field, providers.gradleProperty(prop)
+                    .map { it.toBoolean().toString() }.getOrElse('false')
+            }
+        }
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), bridgeRules

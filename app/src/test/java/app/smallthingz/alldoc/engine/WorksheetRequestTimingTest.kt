@@ -1,5 +1,6 @@
 package app.smallthingz.alldoc.engine
 
+import app.smallthingz.alldoc.BuildConfig
 import java.util.concurrent.CancellationException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -9,6 +10,17 @@ import app.smallthingz.alldoc.engine.WorksheetRequestTiming.Stage
 import app.smallthingz.alldoc.engine.WorksheetRequestTiming.Outcome
 
 class WorksheetRequestTimingTest {
+    @Test fun variantExposesOnlyOptedInDebugLeases() {
+        if (!BuildConfig.DEBUG) assertFalse(BuildConfig.READER_TIMING)
+        val token = requireNotNull(WorksheetRequestTiming(true).reserve(false))
+        WorksheetRequestTiming.capture(token) {
+            assertSame(token, WorksheetRequestTiming.leased())
+            assertSame(if (BuildConfig.DEBUG && BuildConfig.READER_TIMING) token else null,
+                WorksheetRequestTiming.current())
+        }
+        assertNull(WorksheetRequestTiming.current())
+    }
+
     @Test fun disabledObservationAndNullCaptureDoNotReadAClockOrReserveARequest() {
         var reads = 0
         val timing = WorksheetRequestTiming(false, { reads++; 1L })

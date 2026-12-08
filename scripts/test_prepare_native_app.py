@@ -130,6 +130,16 @@ class PreparationTests(unittest.TestCase):
             (document_extension.parent/name).write_text("stock render session only\n")
         return commit(self.repo)
 
+    def test_managed_preview_requires_its_patched_svg_notice(self):
+        notice = Path("app/src/main/assets/androidsvg-notices.txt")
+        rev = self.add_managed_editor()
+        self.assertIn(notice, p.app_inputs(self.repo, rev, managed_editor=True))
+        self.assertNotIn(notice, p.app_inputs(self.repo, rev))
+        (self.repo / notice).unlink()
+        without_notice = commit(self.repo)
+        with self.assertRaisesRegex(ValueError, "missing app input: .*androidsvg-notices"):
+            p.app_inputs(self.repo, without_notice, managed_editor=True)
+
     def test_managed_editor_projection_is_explicit_and_excludes_other_activities(self):
         rev = self.add_managed_editor()
         ordinary = p.app_inputs(self.repo, rev)

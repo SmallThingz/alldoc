@@ -1244,11 +1244,19 @@ impl Home {
             _ => None,
         } {
             let area = bounds(top);
-            let [search_bounds, filter_bounds] = scene.split(area, (area.right - area.left) / 2);
+            let width = area.right - area.left;
+            let has_query = !query.text.is_empty();
+            let search_width = if has_query { width / 3 } else { width / 2 };
+            let clear_width = if has_query { (width - search_width) / 2 } else { 0 };
+            let [search_bounds, clear_bounds, filter_bounds] =
+                scene.row(area, [search_width, clear_width, width - search_width - clear_width]);
             let button = scene.button(search_bounds,
-                if query.text.is_empty() { "Find a document".into() } else { format!("Find: {}", query.text) },
+                if query.text.is_empty() { "Find documents".into() } else { format!("Find: {}", query.text) },
                 HomeAction::EditSearch);
             scene.search = Some(Search { button, action: self.editor, value: query.text.clone(), bounds: search_bounds });
+            if has_query {
+                scene.button(clear_bounds, "Clear search".into(), HomeAction::SetQuery(String::new()));
+            }
             scene.button(filter_bounds,
                 if self.show_filters { "Done with filters".into() } else { format!("Sort and filter · {}", query.sort.title()) },
                 HomeAction::ShowFilters);
@@ -1521,7 +1529,7 @@ impl Scene {
     fn render<T>(&self, editable: bool, render: impl FnOnce(&Node<'_>) -> T) -> T {
         let search = self.search.as_ref().filter(|_| editable);
         let field = search.map(|search| TextFieldDeclaration {
-            action: search.action, field: TextField::new(&search.value, "Find a document"),
+            action: search.action, field: TextField::new(&search.value, "Find documents"),
         });
         let pager_slots;
         let mut children = Vec::with_capacity(self.parts.len() + usize::from(self.pager.is_none()));
@@ -2108,7 +2116,7 @@ mod tests {
         });
         scene.with_editable_node(|root| {
             assert!(upper_items(root).iter().any(|node| matches!(&node.content, Content::TextField { field } if
-                field.field.accessible_name == "Find a document")));
+                field.field.accessible_name == "Find documents")));
         });
         let change = format!("{}\n🚀", "x".repeat(127));
         let editor = scene.search.as_ref().unwrap().action;

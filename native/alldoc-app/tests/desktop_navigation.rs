@@ -374,3 +374,26 @@ fn library_type_changes_keep_the_filter_open_and_apply_to_decoded_documents() {
     press(&mut app, "Show all types");
     assert!(text(&app).contains(report) && text(&app).contains(book));
 }
+
+#[test]
+fn clear_matching_search_preserves_the_library_editor_and_rejects_stale_actions() {
+    use native_ui::dsl::TextFieldChange;
+    let mut app = DesktopApp::open_locals(vec![fixture("report.docx"), fixture("table.rtf")]).unwrap();
+    app.update(AppEvent::Opened(WindowMetrics::new(900, 700)));
+    let (field, _) = editor(&app).unwrap();
+    let visit = app.editor_visit().unwrap();
+    for width in [900, 520] {
+        app.update(AppEvent::Resized(WindowMetrics::new(width, 700)));
+        assert!(!text(&app).contains("Clear search"));
+        assert!(!app.committed(TextFieldChange { action: field, value: "report" }).is_empty());
+        assert!(text(&app).contains("report.docx") && !text(&app).contains("table.rtf"));
+        let old_clear = action(&app, "Clear search");
+        assert!(!app.committed(TextFieldChange { action: field, value: "table" }).is_empty());
+        assert!(app.update(AppEvent::Action(old_clear)).is_empty());
+        assert_eq!(editor(&app), Some((field, "table".into())));
+        press(&mut app, "Clear search");
+        assert_eq!(editor(&app), Some((field, String::new())));
+        assert_eq!(app.editor_visit(), Some(visit));
+        assert!(text(&app).contains("report.docx") && text(&app).contains("table.rtf"));
+    }
+}

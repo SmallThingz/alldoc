@@ -1100,7 +1100,7 @@ pub mod terminal_app {
             assert_eq!(editor(&exhausted.app, ""), old_action); // same logical Home field
             assert_eq!(visible(&exhausted), None); // do not reissue the spent visit
             assert!(exhausted.committed(TextFieldChange { action: old_action, value: "late" }).is_empty());
-            let _ = button(&exhausted, "Find a document"); // stock fallback remains usable
+            let _ = button(&exhausted, "Find documents"); // stock fallback remains usable
             press(&mut exhausted, "Recents");
             press(&mut exhausted, "Library");
             assert_eq!(visible(&exhausted), None);

@@ -27,13 +27,7 @@ import static org.junit.Assert.*;
 @RunWith(AndroidJUnit4.class)
 public final class LibrarySearchInstrumentationTest {
     @Test public void libraryQueryKeepsTheComposingEditorAcrossResultPresentation() {
-        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
-        assertEquals(ReaderGeometryTarget.APP, runner.getTargetContext().getPackageName());
-        assertEquals(ReaderGeometryTarget.TEST, runner.getContext().getPackageName());
-        Intent home = new Intent(Intent.ACTION_MAIN)
-                .setClassName(ReaderGeometryTarget.APP, ReaderGeometryTarget.MANAGED)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try (ActivityScenario<Activity> window = ActivityScenario.launch(home)) {
+        try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
             button(window, "Find documents", b -> assertTrue(b.performClick()));
             AtomicReference<EditText> live = new AtomicReference<>();
@@ -83,6 +77,35 @@ public final class LibrarySearchInstrumentationTest {
             });
             button(window, "Find: new query", b -> assertFalse(live.get().isAttachedToWindow()));
         }
+    }
+
+    @Test public void typingAndSwitchingTabsInOneDispatchKeepsBothInputs() {
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            whenVisible(window, EditText.class, e -> e.hasFocus() && "Find documents".equals(e.getContentDescription()), e -> {
+                Button recents = find(e.getRootView(), Button.class, b -> "Recents".contentEquals(b.getText()));
+                assertNotNull(recents);
+                InputConnection input = e.onCreateInputConnection(new EditorInfo());
+                assertNotNull(input);
+                assertTrue(input.commitText("tab query", 1));
+                assertTrue(recents.performClick());
+            });
+            button(window, "Recents (selected)", b -> assertNull(find(b.getRootView(), EditText.class,
+                    e -> "Find documents".equals(e.getContentDescription()))));
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            button(window, "Find: tab query", b -> assertTrue(b.isEnabled()));
+        }
+    }
+
+    private static ActivityScenario<Activity> launchHome() {
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        assertEquals(ReaderGeometryTarget.APP, runner.getTargetContext().getPackageName());
+        assertEquals(ReaderGeometryTarget.TEST, runner.getContext().getPackageName());
+        Intent home = new Intent(Intent.ACTION_MAIN)
+                .setClassName(ReaderGeometryTarget.APP, ReaderGeometryTarget.MANAGED)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return ActivityScenario.launch(home);
     }
 
     private static void button(ActivityScenario<Activity> window, String name, Consumer<Button> check) {

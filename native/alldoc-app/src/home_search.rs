@@ -46,17 +46,25 @@ impl Shell {
         true
     }
 
+    pub(super) fn poll_search(&self) -> Option<(ActionId, Result<SearchChange, jni::errors::Error>)> {
+        let field = self.current_search()?;
+        Some((field.action, field.take()?))
+    }
+
     pub(super) fn take_search_text(&mut self) -> bool {
-        let Some(field) = self.current_search() else { return false; };
-        match field.take() {
-            Some(Ok(SearchChange::Query(text))) => self.home.commit_search(field.action, text),
-            Some(Ok(SearchChange::Dismiss(text))) => {
-                self.home.commit_search(field.action, text);
+        let Some((editor, change)) = self.poll_search() else { return false; };
+        self.apply_search_change(editor, change)
+    }
+
+    pub(super) fn apply_search_change(&mut self, editor: ActionId, change: Result<SearchChange, jni::errors::Error>) -> bool {
+        match change {
+            Ok(SearchChange::Query(text)) => self.home.commit_search(editor, text),
+            Ok(SearchChange::Dismiss(text)) => {
+                self.home.commit_search(editor, text);
                 self.library_search = None;
                 true
             }
-            Some(Ok(SearchChange::Retired) | Err(_)) => { self.library_search = None; true }
-            None => false,
+            Ok(SearchChange::Retired) | Err(_) => { self.library_search = None; true }
         }
     }
 }

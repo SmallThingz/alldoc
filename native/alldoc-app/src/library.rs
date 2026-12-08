@@ -1077,9 +1077,24 @@ impl Home {
 
     /// View-independent IDs for mounted controls are routed only through their originating scene.
     pub fn activate(&mut self, scene: &Scene, action: ActionId) -> Option<HomeEffect> {
+        self.activate_with_query(scene, action, None)
+    }
+
+    /// Process a text edit and an action delivered from the same displayed Home.
+    pub(crate) fn activate_with_query(&mut self, scene: &Scene, id: ActionId,
+        query: Option<(ActionId, String)>) -> Option<HomeEffect> {
         if !self.owns(scene) { return None; }
-        let index = action.0.checked_sub(scene.first_action.0)? as usize;
-        self.reduce(scene.actions.get(index)?.clone())
+        let offered = id.0.checked_sub(scene.first_action.0).and_then(|i| scene.actions.get(i as usize));
+        if let Some((editor, text)) = query {
+            let field = scene.search.as_ref().filter(|s| s.action == editor && self.editor == editor)?;
+            let same_term = search_term(&field.value) == search_term(&text);
+            // Navigation stays valid across a changed filter. A result row belongs
+            // to the filter that produced it. Take the text even for an obsolete tap.
+            if self.commit_search(editor, text) && !same_term && !matches!(offered, Some(HomeAction::SelectTab(_))) {
+                return None;
+            }
+        }
+        self.reduce(offered?.clone())
     }
 
     pub fn edit(&mut self, scene: &Scene, change: TextFieldChange<'_>) -> bool {
@@ -2006,6 +2021,68 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pending_search_delivers_the_selected_tab_without_activating_a_displaced_row() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let library = draw(&home);
+        let editor = library.search.as_ref().unwrap().action;
+        let recents = control(&library, "Recents");
+        home.activate_with_query(&library, recents, Some((editor, "report".into())));
+        assert_eq!(home.tab, Tab::Recents);
+        assert!(!home.commit_search(editor, "late".into()));
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let key = draw(&home).page_query.unwrap();
+        assert_eq!(key.text, "report");
+        home.finish_indexed_page(key, Ok(Page { generation: 41, labels: vec!["Report.docx".into()], more: false }));
+        let displayed = draw(&home);
+        let field = displayed.search.as_ref().unwrap().action;
+        let row = control(&displayed, "Report.docx");
+        assert_eq!(home.activate_with_query(&displayed, row, Some((field, "invoice".into()))), None);
+        let changed = draw(&home);
+        assert_eq!(changed.page_query.as_ref().unwrap().text, "invoice");
+        assert!(!labels(&changed).contains(&"Report.docx"));
+        assert_eq!(home.activate_with_query(&displayed, recents, Some((editor, "obsolete".into()))), None);
+        assert_eq!(home.tab, Tab::Library);
+        assert_eq!(draw(&home).page_query.unwrap().text, "invoice");
+    }
+
+    #[test]
+    fn pending_search_rejects_retired_bindings_and_preserves_the_tab_effect() {
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let old = draw(&home);
+        let editor = old.search.as_ref().unwrap().action;
+        let current = draw(&home);
+        assert_eq!(home.activate_with_query(&old, control(&old, "Recents"), Some((editor, "stale".into()))), None);
+        assert!(home.library.text.is_empty());
+        home.resume_pending = true;
+        assert_eq!(home.activate_with_query(&current, control(&current, "Recents"), Some((editor, "fresh".into()))),
+            Some(HomeEffect::CancelResume));
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let new_visit = draw(&home);
+        assert_eq!(home.activate_with_query(&new_visit, control(&new_visit, "Recents"), Some((editor, "late".into()))), None);
+        assert_eq!(home.library.text, "fresh");
+        assert_eq!(home.tab, Tab::Library);
+    }
+
+    #[test]
+    fn pending_search_padding_preserves_a_current_indexed_row() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.reduce(HomeAction::SetQuery("report".into()));
+        let key = draw(&home).page_query.unwrap();
+        home.finish_indexed_page(key, Ok(Page { generation: 17, labels: vec!["Report.docx".into()], more: false }));
+        let scene = draw(&home);
+        let editor = scene.search.as_ref().unwrap().action;
+        let row = control(&scene, "Report.docx");
+        assert_eq!(home.activate_with_query(&scene, row, Some((editor, "report ".into()))),
+            Some(HomeEffect::OpenIndexed { generation: 17, index: 0 }));
+        assert_eq!(draw(&home).search.unwrap().value, "report ");
     }
 
     #[test]

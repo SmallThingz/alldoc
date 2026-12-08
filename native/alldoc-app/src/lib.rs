@@ -338,15 +338,21 @@ impl Shell {
 
     fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce(OpenRequest) -> Option<Route>) -> AppChanges {
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
-        if let AppEvent::Action(action) = event {
+        let query = if let AppEvent::Action(action) = event {
             if self.search_control(action) { return AppChanges::ALL; }
-            if self.take_search_text() {
-                // The field changed while an action from the old results was queued.
-                self.show_home();
-                return AppChanges::ALL;
+            match self.poll_search() {
+                Some((editor, Ok(managed_editor::SearchChange::Query(value)))) => Some((editor, value)),
+                Some((editor, change)) => {
+                    self.apply_search_change(editor, change);
+                    self.show_home();
+                    return AppChanges::ALL;
+                }
+                None => None,
             }
-        }
-        let changes = self.reduce_route(event, open_picker);
+        } else { None };
+        #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
+        let query = None;
+        let changes = self.reduce_route(event, open_picker, query);
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         {
             self.sync_home_input();
@@ -372,7 +378,8 @@ impl Shell {
         }
     }
 
-    fn reduce_route(&mut self, event: AppEvent, open_picker: impl FnOnce(OpenRequest) -> Option<Route>) -> AppChanges {
+    fn reduce_route(&mut self, event: AppEvent, open_picker: impl FnOnce(OpenRequest) -> Option<Route>,
+        query: Option<(ActionId, String)>) -> AppChanges {
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         let previous_mask = self.home.hidden_types();
         match event {
@@ -466,7 +473,7 @@ impl Shell {
                 self.show_home();
             }
             AppEvent::Action(action) => match &mut self.route {
-                Route::Home(scene) => match self.home.activate(scene, action) {
+                Route::Home(scene) => match self.home.activate_with_query(scene, action, query) {
                     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                     Some(HomeEffect::EditSearch { tab, editor, value }) => {
                         self.start_search(tab, editor, value);

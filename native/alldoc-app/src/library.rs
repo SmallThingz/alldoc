@@ -48,7 +48,7 @@ pub enum Sort {
 }
 
 impl Sort {
-    const ALL: [Self; 4] = [Self::ModifiedDesc, Self::Type, Self::NameAsc, Self::NameDesc];
+    const ALL: [Self; 4] = [Self::Type, Self::NameAsc, Self::NameDesc, Self::ModifiedDesc];
     const fn title(self) -> &'static str {
         match self {
             Self::Type => "Type",
@@ -458,6 +458,7 @@ pub enum HomeAction {
     ToggleCategory(Category),
     ShowAllTypes,
     ShowFilters,
+    ShowSort,
     Page(usize),
     Retry(Refresh),
 }
@@ -493,6 +494,9 @@ enum ResultCursor {
     Page(usize), // Explicit page request, pending a nonempty layout.
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LibraryMenu { Filter, Sort }
+
 #[derive(Debug)]
 pub struct Home {
     tab: Tab,
@@ -503,7 +507,7 @@ pub struct Home {
     folder_visit: u32,
     page: [Cell<ResultCursor>; 3],
     browse_page: [Option<ResultCursor>; 3],
-    show_filters: bool,
+    open_menu: Option<LibraryMenu>,
     catalog: Catalog,
     #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
     display_names: Vec<(u64, String)>, // presentation only; never sort/search/source authority
@@ -535,7 +539,7 @@ impl Default for Home {
     fn default() -> Self {
         Self {
             tab: Tab::Recents, library: Query::default(), folder: Query::default(),
-            hidden: 0, trail: None, folder_visit: 0, page: [const { Cell::new(ResultCursor::Item(0)) }; 3], browse_page: [None; 3], show_filters: false,
+            hidden: 0, trail: None, folder_visit: 0, page: [const { Cell::new(ResultCursor::Item(0)) }; 3], browse_page: [None; 3], open_menu: None,
             catalog: Catalog::default(), snapshot_generation: None, refresh_serial: 0, pending_refresh: [None; 4],
             #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
             display_names: Vec::new(),
@@ -692,7 +696,7 @@ impl Home {
             } else {
                 self.trail = None;
                 self.folder.text.clear();
-                if self.tab == Tab::Folders { self.show_filters = false; }
+                if self.tab == Tab::Folders { self.open_menu = None; }
             }
         }
         if had_scope != self.folder_refresh() {
@@ -827,7 +831,7 @@ impl Home {
         if trail.visited.len() > 1 { trail.visited.pop(); } else {
             self.trail = None;
             self.folder.text.clear();
-            self.show_filters = false;
+            self.open_menu = None;
         }
         self.scope_changed();
         true
@@ -835,8 +839,8 @@ impl Home {
 
     /// Handles in-Home Back; the shell owns system Back and reader navigation.
     pub fn back(&mut self) -> bool {
-        if self.show_filters {
-            self.show_filters = false;
+        if self.open_menu.is_some() {
+            self.open_menu = None;
         } else if self.tab != Tab::Folders || !self.folder_up() {
             return false;
         }
@@ -852,7 +856,7 @@ impl Home {
                     self.page[index].set(ResultCursor::Item(0));
                 } else {
                     self.tab = tab;
-                    self.show_filters = false;
+                    self.open_menu = None;
                     self.rebind_editor();
                 }
                 if self.resume_pending {
@@ -940,7 +944,7 @@ impl Home {
                 *self.hits[slot].get_mut() = None;
                 self.page[index].set(ResultCursor::Item(0));
                 self.browse_page[index] = None;
-                self.show_filters = false;
+                self.open_menu = None;
                 None
             }
             HomeAction::ToggleCategory(category) => {
@@ -951,8 +955,10 @@ impl Home {
                 self.set_hidden_types(0);
                 Some(HomeEffect::StoreHiddenTypes(0))
             }
-            HomeAction::ShowFilters if self.search_slot().is_some() => {
-                self.show_filters = !self.show_filters;
+            HomeAction::ShowFilters | HomeAction::ShowSort => {
+                self.search_slot()?;
+                let menu = if action == HomeAction::ShowSort { LibraryMenu::Sort } else { LibraryMenu::Filter };
+                self.open_menu = (self.open_menu != Some(menu)).then_some(menu);
                 None
             }
             HomeAction::Page(page) => { self.page[index].set(ResultCursor::Page(page)); None }
@@ -1175,7 +1181,7 @@ impl Home {
     }
 
     pub(crate) fn row_height(&self, height: u32, density: f32, font: f32) -> i32 {
-        home_row(height, density, font, self.show_filters, &mut self.fonts.borrow_mut())
+        home_row(height, density, font, self.open_menu.is_some(), &mut self.fonts.borrow_mut())
     }
 
     pub(crate) fn window_scene(&self, width_px: u32, height_px: u32, density: f32, font: f32,
@@ -1183,7 +1189,7 @@ impl Home {
         let width = width_px.min(i32::MAX as u32) as i32;
         let height = height_px.min(i32::MAX as u32) as i32;
         let row = self.row_height(height_px, density, font);
-        let slots = if self.show_filters { 6 } else { 7 };
+        let slots = if self.open_menu.is_some() { 6 } else { 7 };
         // Keep the flat fallback for a root too small to give each fixed slot
         // even one pixel. Never infer IME, direction or bar insets from size.
         let dock = (width >= 3 && height >= slots).then(|| {
@@ -1214,7 +1220,7 @@ impl Home {
             (label, HomeAction::SelectTab(tab))
         }));
         let mut top = if dock.is_some() { 0 } else { row };
-        if !self.show_filters {
+        if self.open_menu.is_none() {
             if self.picker_available {
                 scene.buttons(bounds(top), [
                     ("Open a document".into(), HomeAction::OpenPicker),
@@ -1246,10 +1252,11 @@ impl Home {
             let area = bounds(top);
             let width = area.right - area.left;
             let has_query = !query.text.is_empty();
-            let search_width = if has_query { width / 3 } else { width / 2 };
-            let clear_width = if has_query { (width - search_width) / 2 } else { 0 };
-            let [search_bounds, clear_bounds, filter_bounds] =
-                scene.row(area, [search_width, clear_width, width - search_width - clear_width]);
+            let action_width = width / if has_query { 4 } else { 3 };
+            let clear_width = if has_query { action_width } else { 0 };
+            let search_width = width - clear_width - 2 * action_width;
+            let [search_bounds, clear_bounds, filter_bounds, sort_bounds] =
+                scene.row(area, [search_width, clear_width, action_width, action_width]);
             let button = scene.button(search_bounds,
                 if query.text.is_empty() { "Find documents".into() } else { format!("Find: {}", query.text) },
                 HomeAction::EditSearch);
@@ -1257,30 +1264,34 @@ impl Home {
             if has_query {
                 scene.button(clear_bounds, "Clear search".into(), HomeAction::SetQuery(String::new()));
             }
-            scene.button(filter_bounds,
-                if self.show_filters { "Done with filters".into() } else { format!("Sort and filter · {}", query.sort.title()) },
-                HomeAction::ShowFilters);
+            scene.button(filter_bounds, if self.open_menu == Some(LibraryMenu::Filter) {
+                "Done with filters".into()
+            } else {
+                "Filter documents".into()
+            }, HomeAction::ShowFilters);
+            scene.button(sort_bounds, if self.open_menu == Some(LibraryMenu::Sort) {
+                "Done sorting".into()
+            } else {
+                format!("Sort documents · {}", query.sort.title())
+            }, HomeAction::ShowSort);
             top += row;
-            if self.show_filters {
-                for pair in Sort::ALL.chunks_exact(2) {
-                    scene.buttons(bounds(top), [pair[0], pair[1]].map(|sort| (
-                        if sort == query.sort { format!("{} (selected)", sort.title()) } else { sort.title().into() },
-                        HomeAction::SetSort(sort),
-                    )));
+            if self.open_menu == Some(LibraryMenu::Sort) {
+                for sort in Sort::ALL {
+                    let label = if sort == query.sort { format!("{} (selected)", sort.title()) } else { sort.title().into() };
+                    scene.button(bounds(top), label, HomeAction::SetSort(sort));
                     top += row;
                 }
-                for pair in Category::ALL.chunks_exact(2) {
-                    scene.buttons(bounds(top), [pair[0], pair[1]].map(|category| (
-                        format!("{} {}", if self.hidden & category.bit() == 0 { "Hide" } else { "Show" }, category.title()),
-                        HomeAction::ToggleCategory(category),
-                    )));
+            } else if self.open_menu == Some(LibraryMenu::Filter) {
+                for category in Category::ALL {
+                    let verb = if self.hidden & category.bit() == 0 { "Hide" } else { "Show" };
+                    scene.button(bounds(top), format!("{verb} {}", category.title()), HomeAction::ToggleCategory(category));
                     top += row;
                 }
             }
         }
         let mut items = Vec::new();
         match self.tab {
-            _ if self.show_filters => {}
+            _ if self.open_menu.is_some() => {}
             Tab::Recents => {
                 self.recent_items(&mut items, CommonAction::Cancel.label(catalogs));
                 if self.has_drafts { items.insert(0, Item::Action("Resume Markdown drafts", HomeAction::OpenDrafts)); }

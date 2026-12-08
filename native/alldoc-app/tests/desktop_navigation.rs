@@ -269,10 +269,10 @@ fn display_identity_does_not_replace_filename_sorting() {
     app.update(AppEvent::Opened(WindowMetrics::new(900,900)));
     let names = |app: &DesktopApp| rows(app).into_iter()
         .filter_map(|(label,id)| (id.is_some() && label.starts_with("Document ")).then_some(label)).collect::<Vec<_>>();
-    press(&mut app,"Sort and filter"); press(&mut app,"Name A–Z");
+    press(&mut app,"Sort documents"); press(&mut app,"Name A–Z");
     assert_eq!(names(&app),["Document 2: a.rtf · Documents", "Document 1: z.rtf · Documents"]);
     press(&mut app,"Document 2: a.rtf"); assert!(text(&app).contains("Bell")); press(&mut app,"Back to Home");
-    press(&mut app,"Sort and filter"); press(&mut app,"Name Z–A");
+    press(&mut app,"Sort documents"); press(&mut app,"Name Z–A");
     assert_eq!(names(&app),["Document 1: z.rtf · Documents", "Document 2: a.rtf · Documents"]);
     press(&mut app,"Document 1: z.rtf"); assert!(text(&app).contains("Name"));
 }
@@ -352,7 +352,7 @@ fn library_type_changes_keep_the_filter_open_and_apply_to_decoded_documents() {
 
     let (field, _) = editor(&app).unwrap();
     assert!(!app.committed(native_ui::dsl::TextFieldChange { action: field, value: "report" }).is_empty());
-    press(&mut app, "Sort and filter");
+    press(&mut app, "Filter documents");
     let retired = press(&mut app, "Hide Books");
     assert!(app.update(AppEvent::Action(retired)).is_empty());
     assert!(rows(&app).iter().any(|(label, id)| label == "Show Books" && id.is_some()));
@@ -365,7 +365,7 @@ fn library_type_changes_keep_the_filter_open_and_apply_to_decoded_documents() {
     press(&mut app, "Back to Home");
     assert!(text(&app).contains(report) && !text(&app).contains("fb2-visible-source.fb2"));
 
-    press(&mut app, "Sort and filter");
+    press(&mut app, "Filter documents");
     press(&mut app, "Hide Documents");
     press(&mut app, "Show Books");
     press(&mut app, "Hide Books");
@@ -396,4 +396,50 @@ fn clear_matching_search_preserves_the_library_editor_and_rejects_stale_actions(
         assert_eq!(app.editor_visit(), Some(visit));
         assert!(text(&app).contains("report.docx") && text(&app).contains("table.rtf"));
     }
+}
+
+#[test]
+fn switching_library_menus_preserves_query_and_retires_the_previous_choices() {
+    use native_ui::dsl::TextFieldChange;
+
+    let mut app = DesktopApp::open_locals(vec![fixture("report.docx"), fixture("table.rtf")]).unwrap();
+    app.update(AppEvent::Opened(WindowMetrics::new(900, 700)));
+    let (field, _) = editor(&app).unwrap();
+    let visit = app.editor_visit();
+    assert!(!app.committed(TextFieldChange { action: field, value: "report" }).is_empty());
+
+    press(&mut app, "Filter documents");
+    let visible_categories: Vec<_> = rows(&app).into_iter()
+        .filter(|(label, id)| id.is_some() && label.starts_with("Hide "))
+        .map(|(label, _)| label).collect();
+    assert_eq!(visible_categories, ["Hide Documents", "Hide Presentations", "Hide Spreadsheets", "Hide Books"]);
+    let hide = action(&app, "Hide Documents");
+    assert!(!text(&app).contains("Name A–Z"));
+    press(&mut app, "Sort documents");
+    assert!(!text(&app).contains("Hide Documents"));
+    assert!(app.update(AppEvent::Action(hide)).is_empty());
+    let sort_choices = ["Type", "Name A–Z", "Name Z–A", "Recently modified (selected)"];
+    let choices: Vec<_> = rows(&app).into_iter()
+        .filter(|(label, id)| id.is_some() && sort_choices.contains(&label.as_str()))
+        .map(|(label, _)| label).collect();
+    assert_eq!(choices, sort_choices);
+
+    let old_sort = action(&app, "Name Z–A");
+    app.update(AppEvent::Resized(WindowMetrics::new(520, 400)));
+    press(&mut app, "Filter documents");
+    assert!(app.update(AppEvent::Action(old_sort)).is_empty());
+    assert!(text(&app).contains("Done with filters"));
+    press(&mut app, "Sort documents");
+    press(&mut app, "Name A–Z");
+    assert!(text(&app).contains("Sort documents · Name A–Z"));
+    assert!(text(&app).contains("report.docx") && !text(&app).contains("table.rtf"));
+    assert_eq!(editor(&app), Some((field, "report".into())));
+    assert_eq!(app.editor_visit(), visit);
+
+    press(&mut app, "Filter documents");
+    let retired = action(&app, "Hide Documents");
+    press(&mut app, "Recents");
+    press(&mut app, "Library");
+    assert!(app.update(AppEvent::Action(retired)).is_empty());
+    assert!(text(&app).contains("report.docx") && !text(&app).contains("Done with filters"));
 }

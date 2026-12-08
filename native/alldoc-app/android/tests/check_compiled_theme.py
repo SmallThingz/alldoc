@@ -165,6 +165,7 @@ def check_manifest(dump, theme_id, icon_id, managed=False, *, managed_workers=Fa
     expect(manifest.get("package"), f'"{PACKAGE}"', "manifest package")
     app = one(manifest.findall("application"), "manifest application")
     expect(app.get(ANDROID + "theme"), "@" + theme_id, "application theme")
+    expect(app.get(ANDROID + "supportsRtl"), "true", "application layout direction support")
     if managed_workers:
         expect(app.get(ANDROID + "extractNativeLibs"), "true", "managed renderer extraction")
     for attr in ("icon", "roundIcon"):

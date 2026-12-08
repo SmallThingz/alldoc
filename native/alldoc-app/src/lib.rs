@@ -34,6 +34,7 @@ use native_ui::{
     IRect,
     app::{AppChanges, AppEvent, AppHost, Frame, WindowConfiguration, WindowMetrics},
     dsl::{ActionId, Node},
+    layout::LayoutDirection,
     ui,
 };
 use smallthingz_native_ui::alldoc::ReaderPalette;
@@ -73,6 +74,7 @@ struct Shell {
     route: Route,
     metrics: WindowMetrics,
     configuration: Option<WindowConfiguration>,
+    host_direction: Option<LayoutDirection>,
 }
 
 impl Default for Shell {
@@ -90,6 +92,7 @@ impl Default for Shell {
             route: Route::Unmounted,
             metrics: WindowMetrics::new(0, 0),
             configuration: None,
+            host_direction: None,
         }
     }
 }
@@ -211,6 +214,10 @@ impl Shell {
         AppChanges::ALL
     }
 
+    fn home_direction(&self) -> LayoutDirection {
+        self.host_direction.unwrap_or(LayoutDirection::LeftToRight)
+    }
+
     fn show_home(&mut self) {
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         if !matches!(self.route, Route::Home(_)) {
@@ -218,7 +225,7 @@ impl Shell {
         }
         let size = self.metrics;
         self.route = Route::Home(self.home.window_scene(size.width, size.height, density(self.configuration),
-            font_scale(self.configuration), native_ui::layout::LayoutDirection::LeftToRight, &[]));
+            font_scale(self.configuration), self.home_direction(), &[]));
     }
 
     #[cfg(any(test, not(all(target_os = "android", feature = "external-document-picker"))))]
@@ -266,6 +273,15 @@ impl Shell {
                 if matches!(self.route, Route::Home(_) | Route::Unmounted) {
                     self.show_home();
                 }
+            }
+            AppEvent::HostLayoutDirection(next) => {
+                if matches!(self.route, Route::Unmounted) { return AppChanges::NONE; }
+                let previous = self.home_direction();
+                self.host_direction = next;
+                if previous == self.home_direction() || !matches!(self.route, Route::Home(_)) {
+                    return AppChanges::NONE;
+                }
+                self.show_home();
             }
             AppEvent::WindowConfiguration(next) => {
                 if self.configuration == next { return AppChanges::NONE; }
@@ -363,6 +379,7 @@ impl Shell {
             AppEvent::Closed => {
                 self.home.clear_session_recents();
                 self.configuration = None;
+                self.host_direction = None;
                 self.route = Route::Unmounted;
                 return AppChanges::NONE;
             }
@@ -631,7 +648,7 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
     #[cfg(feature = "managed-document-editor")]
     {
         native_ui::android::run_with_resumed_document_flows_and_service_init(
-            Shell::default(), None, bind, Services::document_resources, false,
+            Shell::default(), None, bind, Services::document_resources, true,
             |shell, service, wake| { shell.install_managed_editor(service, wake); },
             Shell::document_visit, Shell::receive_document, update, Shell::ready,
             Shell::view_android,
@@ -647,7 +664,7 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
 
 #[cfg(all(target_os = "android", not(feature = "external-document-picker")))]
 fn start() -> Result<(), native_ui::android::LaunchError> {
-    native_ui::run(Shell::default(), Shell::update, Shell::view)
+    native_ui::android::run_observing_host_direction(Shell::default(), Shell::update, Shell::view)
 }
 
 #[cfg(target_os = "android")]
@@ -1408,6 +1425,71 @@ mod tests {
 
     fn home_target(shell: &Shell, label: &str) -> Option<(IRect, ActionId)> {
         shell.with_node(ReaderPalette::Inherit, |root| library::test_home_button(root, label)).flatten()
+    }
+
+    #[test]
+    fn observed_host_direction_reflows_home_at_the_same_size() {
+        use LayoutDirection::{LeftToRight, RightToLeft};
+        let mut shell = shell_with_picker();
+        for i in 1..=11 {
+            let uri = ContentUri::parse(&format!("content://test/document/{i}")).unwrap();
+            shell.home.record_session_open(uri, Some(format!("File {i}")), "Unnamed");
+        }
+        let viewport = WindowMetrics::new(479, 720); // dock width 451 after 14px margins
+        let config = WindowConfiguration::new(1.0, 1.0, Some(false));
+        let find = |shell: &Shell, label| home_target(shell, label).expect(label);
+
+        // Delivery without an open host must not seed a new window.
+        assert!(shell.update(AppEvent::HostLayoutDirection(Some(RightToLeft))).is_empty());
+        shell.update(AppEvent::Opened(viewport));
+        shell.update(AppEvent::WindowConfiguration(config));
+        assert_eq!(shell.host_direction, None);
+        let (left, old) = find(&shell, "Recents (selected)");
+        assert_eq!((left.left, left.right), (14, 164));
+        let next = find(&shell, "Next results").0;
+        assert_eq!((next.left, next.right), (239, 467));
+        assert!(home_target(&shell, "Previous results").is_none());
+
+        assert!(!shell.update(AppEvent::HostLayoutDirection(Some(RightToLeft))).is_empty());
+        assert_eq!(shell.metrics, viewport);
+        assert_eq!(shell.configuration, config);
+        let right = find(&shell, "Recents (selected)");
+        assert_eq!((right.0.left, right.0.right), (315, 465));
+        assert_ne!(old, right.1);
+        assert!(shell.update(AppEvent::Action(old)).is_empty());
+        let rtl_next = find(&shell, "Next results").0;
+        assert_eq!((rtl_next.left, rtl_next.right, rtl_next.top, rtl_next.bottom),
+            (12, 240, next.top, next.bottom));
+        assert!(home_target(&shell, "Previous results").is_none());
+
+        assert!(shell.update(AppEvent::HostLayoutDirection(Some(RightToLeft))).is_empty());
+        assert_eq!(find(&shell, "Recents (selected)"), right);
+        click(&mut shell, "Next results");
+        let last = "Recent 1 · Select again: File 1";
+        let last_row = find(&shell, last);
+        let rtl_prev = find(&shell, "Previous results").0;
+        assert_eq!((rtl_prev.left, rtl_prev.right), (240, 467));
+        assert!(home_target(&shell, "Next results").is_none());
+
+        assert!(!shell.update(AppEvent::HostLayoutDirection(Some(LeftToRight))).is_empty());
+        let ltr_prev = find(&shell, "Previous results").0;
+        assert_eq!((ltr_prev.left, ltr_prev.right), (12, 239));
+        assert_eq!(find(&shell, last).0, last_row.0); // no page/content reset
+        let current = find(&shell, "Recents (selected)");
+        assert!(shell.update(AppEvent::HostLayoutDirection(None)).is_empty());
+        assert_eq!(shell.host_direction, None); // withdrawal, not observed LTR
+        assert_eq!(find(&shell, "Recents (selected)"), current);
+
+        assert!(!shell.update(AppEvent::HostLayoutDirection(Some(RightToLeft))).is_empty());
+        assert!(!shell.update(AppEvent::HostLayoutDirection(None)).is_empty());
+        assert_eq!(find(&shell, "Recents (selected)").0, left);
+        click(&mut shell, "Previous results");
+        assert!(home_target(&shell, last).is_none());
+        assert!(!shell.update(AppEvent::HostLayoutDirection(Some(RightToLeft))).is_empty());
+        shell.update(AppEvent::Closed);
+        assert_eq!(shell.host_direction, None);
+        shell.update(AppEvent::Opened(viewport));
+        assert_eq!(find(&shell, "Recents (selected)").0, left);
     }
 
     #[test]

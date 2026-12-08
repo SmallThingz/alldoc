@@ -62,6 +62,7 @@ import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import io.smallthingz.alldoc.qualification.LibraryFailureBounds
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -1059,6 +1060,37 @@ class NativeReaderHomeTest {
                 scenario.onActivity { assertEquals("Only the attached owner's latest event is acknowledged", listOf(latest), consumed) }
             } finally { scenario.onActivity { home.release() } }
         }
+    }
+
+    @Test fun captureInitialLibraryFailureBounds() {
+        org.junit.Assume.assumeTrue(LibraryFailureBounds.requested(InstrumentationRegistry.getArguments()))
+        val result = launchReaderTestActivity().use { scenario ->
+            lateinit var home: NativeReaderHome
+            lateinit var sample: Bundle
+            scenario.onActivity { activity ->
+                home = NativeReaderHome(activity)
+                home.restoreHomeState(Bundle().apply { putInt("tab", 1) })
+                val colors = NativeHomeColors(Color.BLACK, Color.DKGRAY, Color.BLUE,
+                    Color.WHITE, Color.LTGRAY, Color.GRAY, Color.WHITE)
+                home.render(NativeReaderHomeState(colors = colors,
+                    refresh = LoadState.Error(IllegalStateException("Fixture read failure"))))
+                activity.setContentView(home)
+            }
+            try {
+                awaitView(scenario) {
+                    val retry = home.button("Retry library results")
+                    home.hasWindowFocus() && !home.isLayoutRequested && retry?.isShown == true && retry.width > 0
+                }
+                scenario.onActivity { activity ->
+                    val status = nativeTestViews(home).filterIsInstance<smallthingz.ui.components.NativeText>()
+                        .single { it.isShown && it.text.toString() == "Library results couldn't be updated." }
+                    val retry = requireNotNull(home.button("Retry library results"))
+                    sample = LibraryFailureBounds.read(activity.findViewById(android.R.id.content), status, retry)
+                }
+                sample
+            } finally { scenario.onActivity { home.release() } }
+        }
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, result)
     }
 
     @Test fun libraryRetryRequiresCurrentVisibleFailureAndInputOwner() {

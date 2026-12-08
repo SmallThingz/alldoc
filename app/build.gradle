@@ -95,6 +95,7 @@ android {
  // Keep renderer fixtures in place; only debug builds bundle the example gallery.
  sourceSets {
   androidTest.kotlin.directories.add(rootProject.file('test-support/headless').absolutePath)
+  androidTest.java.srcDir(rootProject.file('native/alldoc-app/android/src/sharedAndroidTest/java'))
   main.res.srcDir(rootProject.file('native/alldoc-app/android/src/shared/res'))
   main.assets.setSrcDirs([])
   debug.assets.setSrcDirs([])

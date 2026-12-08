@@ -521,7 +521,10 @@ android {
     sourceSets {
         main.res.srcDir('src/shared/res')
         androidTest.java.srcDir 'test-support'
-        if (useManagedEditor) androidTest.java.srcDir 'src/managedAndroidTest/java'
+        if (useManagedEditor) {
+            androidTest.java.srcDir 'src/managedAndroidTest/java'
+            androidTest.java.srcDir 'src/sharedAndroidTest/java'
+        }
         test.java.srcDir 'test-support'
     }
 

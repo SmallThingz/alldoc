@@ -59,6 +59,7 @@ public final class LibraryPagingInstrumentationTest {
         Bundle args = InstrumentationRegistry.getArguments();
         Assume.assumeTrue("requires an already arranged initial Library read failure",
                 "initial".equals(args.getString("alldocLibrary.edge")));
+        Bundle sample = new Bundle();
         DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
             View root = activity.findViewById(android.R.id.content);
             String message = "Library results couldn't be updated.";
@@ -80,7 +81,11 @@ public final class LibraryPagingInstrumentationTest {
             } finally {
                 node.recycle();
             }
+            if (LibraryFailureBounds.requested(args)) {
+                sample.putAll(LibraryFailureBounds.read(root, status, retry));
+            }
         });
+        if (!sample.isEmpty()) InstrumentationRegistry.getInstrumentation().sendStatus(0, sample);
     }
 
     private static Button uniqueButton(View view, Predicate<Button> match) {

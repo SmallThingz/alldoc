@@ -518,6 +518,7 @@ android {
 
     sourceSets.configureEach { jniLibs.setSrcDirs([]) }
     sourceSets {
+        main.res.srcDir('src/shared/res')
         androidTest.java.srcDir 'test-support'
         test.java.srcDir 'test-support'
     }

@@ -15,7 +15,8 @@ BACKDROP = "color/launch_backdrop"
 ICON = "mipmap/ic_launcher"
 BG = "drawable/ic_alldoc_background"
 FG = "drawable/ic_alldoc_foreground"
-TRACKED = {THEME, WINDOW, PLATFORM, ACCENT, BACKDROP, ICON, BG, FG}
+BACKUP_RULES = "xml/data_extraction_rules"
+TRACKED = {BACKUP_RULES, THEME, WINDOW, PLATFORM, ACCENT, BACKDROP, ICON, BG, FG}
 
 # Stable android:color IDs in the binary, not device-resolved RGB values.
 ACCENTS = {
@@ -159,12 +160,14 @@ def check_launcher(ids, values, dump):
                [(tag, "@" + ids[name]) for tag, name in expected], f"{ICON} ({q}) layers")
 
 
-def check_manifest(dump, theme_id, icon_id, managed=False, *, managed_workers=False):
+def check_manifest(dump, theme_id, icon_id, managed=False, *, managed_workers=False, backup_rules_id):
     manifest = xml_tree(dump)
     expect(manifest.tag, "manifest", "manifest root")
     expect(manifest.get("package"), f'"{PACKAGE}"', "manifest package")
     app = one(manifest.findall("application"), "manifest application")
     expect(app.get(ANDROID + "theme"), "@" + theme_id, "application theme")
+    expect(app.get(ANDROID + "allowBackup"), "false", "application backup policy")
+    expect(app.get(ANDROID + "dataExtractionRules"), "@" + backup_rules_id, "application extraction rules")
     expect(app.get(ANDROID + "supportsRtl"), "true", "application layout direction support")
     if managed_workers:
         expect(app.get(ANDROID + "extractNativeLibs"), "true", "managed renderer extraction")
@@ -188,6 +191,25 @@ def check_manifest(dump, theme_id, icon_id, managed=False, *, managed_workers=Fa
            "migration launcher intents")
 
 
+def check_extraction_rules(variants, dump):
+    expect(set(variants), {""}, "extraction rule configurations")
+    member = re.fullmatch(r"\(file\) (\S+) type=XML", variants[""])
+    if not member:
+        raise ValueError("expected packaged extraction rules XML")
+    root = xml_tree(dump("xmltree", "--file", member[1]))
+    expect((root.tag, root.attrib), ("data-extraction-rules", {}), "extraction rule root")
+    expect(sorted(policy.tag for policy in root), ["cloud-backup", "device-transfer"], "extraction policies")
+    domains = {"root", "file", "database", "sharedpref", "external",
+               "device_root", "device_file", "device_database", "device_sharedpref"}
+    for policy in root:
+        expect(policy.attrib, {}, policy.tag)
+        expect(len(policy), len(domains), policy.tag + " exclusions")
+        expect({node.get("domain") for node in policy}, {f'"{domain}"' for domain in domains}, policy.tag + " domains")
+        for node in policy:
+            expect((node.tag, len(node), set(node.attrib), node.get("path")),
+                   ("exclude", 0, {"domain", "path"}, '"."'), policy.tag + " exclusion")
+
+
 def check_negative(ids, values):
     # Swap one decoded night reference for the already-present day reference.
     # No marker counts change, and the input package is never written.
@@ -209,8 +231,9 @@ def verify(package, aapt2, managed=False, *, managed_workers=False):
     ids, values = decode_resources(dump("resources"))
     check_theme(ids, values)
     check_manifest(dump("xmltree", "--file", "AndroidManifest.xml"), ids[THEME], ids[ICON], managed,
-                   managed_workers=managed_workers)
+                   managed_workers=managed_workers, backup_rules_id=ids[BACKUP_RULES])
     check_launcher(ids, values, dump)
+    check_extraction_rules(values[BACKUP_RULES], dump)
     check_negative(ids, values)
 
 

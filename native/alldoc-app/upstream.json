@@ -249,6 +249,209 @@
           }
         }
       ]
+    },
+    {
+      "path": "third_party/patches/native-ui-826-android-polite-status.patch",
+      "sha256": "c297e45a37be4a1692a8cd2a9660001f51db3bdc95ccc6a590d62aff17577978",
+      "tree": "04c236aab8db0584c404af71818fac75171d2e45",
+      "files": [
+        {
+          "path": "crates/native-ui/Cargo.toml",
+          "mode": "100644",
+          "pre": {
+            "sha256": "d9562b42ee969ce6e409ad3266057c02af40c630e478429ca226feb7d696ecae",
+            "git_blob": "dc9777f4adbd642955c4acafb7b666b3414b15b9",
+            "bytes": 14478
+          },
+          "post": {
+            "sha256": "698ad63365e75b9dce8a1ca1593401fa77761b4f574d1bb7d595e0c7e2486547",
+            "git_blob": "9c8d21581d4140ab2ed56c1c4ac4783f3c296d67",
+            "bytes": 14556
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "119b8cd2222fffdf319646cfe95adb4a8142d1e8bb9ebf42a442a3d7c57e348b",
+            "git_blob": "1d4687adea4326b43e8724414262ae40270f4263",
+            "bytes": 24472
+          },
+          "post": {
+            "sha256": "5a1ee67fe5273dc3fdb527b62802c3e72b3075f9d159e21dbbf7c1a16bc69a00",
+            "git_blob": "e9f65ab5178d9b295aa8389054565b8ebf4f5644",
+            "bytes": 24684
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android/action_mount.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "e76106163c3d1ed2f9004855dba43046892600485774e3f24e24b678b668375d",
+            "git_blob": "76718d8e6dd0f63bc62de2023ced2367e54c2f8f",
+            "bytes": 38457
+          },
+          "post": {
+            "sha256": "26452c30f40c00faffb724d5548d0bc52edbc74a4032dbda1abf2596f1a46b4a",
+            "git_blob": "c2c0e975fb786841429364ccda40a84b9cc5dc77",
+            "bytes": 38680
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android/controls.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "28141112127148c5abc8a05bb708a16f7f61bb4e3f7bb5c85bfc905327b1b437",
+            "git_blob": "d83f39b9a28cddeefd5e78245bac5a0c21184186",
+            "bytes": 25359
+          },
+          "post": {
+            "sha256": "446c5f60b8ab0d0e549058db9b34e4bef5490b170e4ec907ee63de1606d3b048",
+            "git_blob": "a0f74661312bd21f774ee3bca4e62906b99ba073",
+            "bytes": 26153
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android/retained_actions.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "3cbd284ceff698f63b042cda58a389e200cae9ce5be5a81f04b80f9a3ff11cf1",
+            "git_blob": "2133a6c48ccdc6e2898ca97491a85dfe237aacd7",
+            "bytes": 35826
+          },
+          "post": {
+            "sha256": "e8035af2578352b4461500ba7e5dd450a43f7337d4bb9effef7d1455decb6558",
+            "git_blob": "fbae67aa6784e4efc4b037dcdfb35cc8e7024330",
+            "bytes": 36776
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android/semantics.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "1bd510c9c8d63f7077cf6b6832cdceebc630d469e8534eb69a2266c0e77d33c2",
+            "git_blob": "846d5a7deb5c496e203ce881ff8dde9489466011",
+            "bytes": 32877
+          },
+          "post": {
+            "sha256": "3f593985ac79d64d6a7c6c970f83c84998c958e4fc8dfbc1d6b905552eeee08c",
+            "git_blob": "32db0d95e3c17a98c9a9f9b148d1263fb1f3b476",
+            "bytes": 33293
+          }
+        },
+        {
+          "path": "crates/native-ui/src/custom_dsl.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "858b434338c7243851a4c053a9b8affd00952d13b52ad000325dd35fb81ed86c",
+            "git_blob": "b12cb004e36e9fef96a03125cdb280c057941997",
+            "bytes": 5985
+          },
+          "post": {
+            "sha256": "186031f47f6241823c6074ae15a6a1ac9b8a3cda9d31dca14882c9413614258a",
+            "git_blob": "6366bf09bad6c1533d948ed04d1e6373b8ad3bb3",
+            "bytes": 6141
+          }
+        },
+        {
+          "path": "crates/native-ui/src/dsl.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "51d2aca0187c78333433328a32ca6fe45be30f8221e6d699e76ec8be24ab744d",
+            "git_blob": "96866cf45848ce66771f8c6c3d0899dcbbe41990",
+            "bytes": 62374
+          },
+          "post": {
+            "sha256": "c758a4f0729396a34c64a154ed393f2cb77031f270a4bcc0136abf96f9623131",
+            "git_blob": "a11cec0c6153c1fc6b4283aa62a5c28dffdbbfad",
+            "bytes": 63010
+          }
+        },
+        {
+          "path": "crates/native-ui/src/dsl/focus/window_input.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "ba6d726c3ffc8ef1d553d4f993e078bf878b73751ef4c0b861fd37920638d10f",
+            "git_blob": "cdfde4ff1b8d0f9d8a9811edd8214eba21def992",
+            "bytes": 74062
+          },
+          "post": {
+            "sha256": "51dccd703317a1bf53823c4ffa358193ec43826768d460ae32ab662b00b23c6a",
+            "git_blob": "544da3b392dc414b5ce74b5811a0c6037e057020",
+            "bytes": 74381
+          }
+        },
+        {
+          "path": "crates/native-ui/src/dsl/hit.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "149fd04df6eabde70016bef9fef6389424be4063ebed33a736356510738c7ae4",
+            "git_blob": "12eeccbaca55839bd27a05733de22bcd57f5d5dc",
+            "bytes": 38007
+          },
+          "post": {
+            "sha256": "117790d03c3f7b9ecb7182857f31a8d2862b0c848ba779f5d837dc9925869f81",
+            "git_blob": "35b648f24a5038f5e431f2961625b35a775b1231",
+            "bytes": 38170
+          }
+        },
+        {
+          "path": "crates/native-ui/src/gpu_frames.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "bc59f66add618fed47560b2a59619b42c5df274280bf8fc660f5fe43833ac92b",
+            "git_blob": "d45a59cb1b9a15595e964db8b877cb631ba4b62a",
+            "bytes": 5321
+          },
+          "post": {
+            "sha256": "28fab1f9280317a9aaec82e08f14c23e29d5b72bdfb1df41801dcddfd34ecd31",
+            "git_blob": "d393e123293fa688f21ace0a88f7febb13c263c6",
+            "bytes": 5492
+          }
+        },
+        {
+          "path": "crates/native-ui/src/styled.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "c1174a01cf6111a8d80f80aecd711d164be3528b5837a3bd0a219697c0de28e0",
+            "git_blob": "ee44500b9b35ce87ad240c3ead20bd637aede853",
+            "bytes": 71846
+          },
+          "post": {
+            "sha256": "70f8264ce98d82cf9031efcb0bab5efcb7d56ac77ca3e4171bc5aa8e95c4eb1f",
+            "git_blob": "e08554e37cf63ce5fa0db9bb0b3a529ae0987142",
+            "bytes": 72209
+          }
+        },
+        {
+          "path": "crates/native-ui/src/styled/shared.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "b7f4761f846bada3c7d0a9b1a9b4c7d46ed0e67f438db2ad959ec1c31afe69c0",
+            "git_blob": "a1ae257c97533606ae4b2c61e020998101c9db1d",
+            "bytes": 9671
+          },
+          "post": {
+            "sha256": "1f50ffa321468e51eac21c927903ab75c5e24559bed5ae46e05c894a199cd05b",
+            "git_blob": "8af4f8f03c2fe9344cba0a20bac3a94c919693e0",
+            "bytes": 9911
+          }
+        },
+        {
+          "path": "crates/native-ui/src/terminal/render.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "0a81fd965fac256e7292cd68784746bdba3b578938223cd4d59b8a794e2d896c",
+            "git_blob": "07bd887c68dd9cf61b1232179ff525b61c04b977",
+            "bytes": 44455
+          },
+          "post": {
+            "sha256": "c7bf6f233c206b6edbecc70a0ce83a6d312f851a36ca31bfaaf299e1cefd95db",
+            "git_blob": "f7d3c0f3ca653de18841187ddf42b8d275b9bcc5",
+            "bytes": 44618
+          }
+        }
+      ]
     }
   ],
   "components_patches": [

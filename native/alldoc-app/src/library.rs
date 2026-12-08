@@ -1322,6 +1322,8 @@ impl Home {
             bounds: IRect::new(0, 0, width, height), direction, dock, pager: None,
             #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
             paging_retry: None,
+            #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+            polite_status: None,
             first_action: ActionId(self.next_action.get()), revision: self.revision,
             actions: Vec::new(), parts: Vec::new(), search: None,
         };
@@ -1531,6 +1533,8 @@ impl Home {
         let failed = indexed.failed.as_ref() == Some(&key);
         match indexed.rows_for(&key) {
             None if failed => {
+                #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+                { scene.polite_status = Some(scene.parts.len()); }
                 scene.text(bounds(top), "Library results couldn't be updated.".into());
                 scene.retry_page_button(bounds(top + row), "Retry library results");
             }
@@ -1689,6 +1693,8 @@ pub struct Scene {
     dock: Option<(IRect, i32)>, // dock bounds and disjoint upper content end
     #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
     paging_retry: Option<(usize, native_ui::dsl::ControlPresentation<'static>)>,
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    polite_status: Option<usize>,
     pager: Option<(IRect, bool, bool)>, // row and occupied Previous/Next slots
     first_action: ActionId,
     revision: u64,
@@ -1849,6 +1855,8 @@ impl Scene {
                         label: &part.label, action, enabled: self.type_controls_ready || !item.uses_type_controls(),
                     }
                 }
+                #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+                None if self.polite_status == Some(index) => Content::AndroidPoliteStatus { text: &part.label },
                 None => Content::Text { text: &part.label },
             };
             children.push(Node { bounds: part.bounds, background: None, content });
@@ -2134,6 +2142,9 @@ mod tests {
         let query = draw(&home).page_query.unwrap();
         home.finish_indexed_page(query.clone(), Err(()));
         let failed = draw(&home);
+        let status = &failed.parts[failed.polite_status.expect("initial failure is a polite status")];
+        assert!(status.action.is_none());
+        assert_eq!(status.label, "Library results couldn't be updated.");
         let action = control(&failed, "Retry library results");
         failed.with_node(|root| {
             let Content::Frame { children: groups } = &root.content else { panic!("Home root") };
@@ -2141,6 +2152,10 @@ mod tests {
             let retry = children.iter().find(|n| n.content.button_action() == Some((action, true))).unwrap();
             assert_eq!(retry.content.button_caption(), Some("Retry"));
             assert_eq!(retry.content.button_name(), Some("Retry library results"));
+            #[cfg(target_os = "android")]
+            assert_eq!(children.iter().filter(|n| matches!(n.content,
+                Content::AndroidPoliteStatus { text: "Library results couldn't be updated." })).count(), 1);
+            #[cfg(not(target_os = "android"))]
             assert!(children.iter().any(|n| matches!(n.content, Content::Text { text: "Library results couldn't be updated." })));
         });
         let Some(HomeEffect::Refresh(request)) = home.activate(&failed, action) else { panic!("results retry") };
@@ -2151,6 +2166,7 @@ mod tests {
         let loaded = draw(&home);
         assert!(labels(&loaded).contains(&"Ready.rtf"));
         assert!(!labels(&loaded).contains(&"Retry library results"));
+        assert!(loaded.polite_status.is_none());
     }
 
     #[cfg(feature = "managed-document-editor")]

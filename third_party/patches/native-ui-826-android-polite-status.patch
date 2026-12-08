@@ -1,0 +1,328 @@
+diff --git a/crates/native-ui/Cargo.toml b/crates/native-ui/Cargo.toml
+index dc9777f4adbd642955c4acafb7b666b3414b15b9..9c8d21581d4140ab2ed56c1c4ac4783f3c296d67 100644
+--- a/crates/native-ui/Cargo.toml
++++ b/crates/native-ui/Cargo.toml
+@@ -20,6 +20,8 @@ android-managed-document-frame = ["android-document-ingress"]
+ frame-system-back = []
+ # Mount a producer-owned, completed Android Bitmap without recoloring its pixels.
+ android-bitmap-page = []
++# Polite status text in the Android Views backend.
++android-polite-status = []
+ default = ["raster"]
+ # Semantic terminal cells and ANSI event/session support, without a pixel renderer.
+ terminal = ["dep:unicode-width", "dep:unicode-segmentation", "dep:libc"]
+diff --git a/crates/native-ui/src/android.rs b/crates/native-ui/src/android.rs
+index 1d4687adea4326b43e8724414262ae40270f4263..e9f65ab5178d9b295aa8389054565b8ebf4f5644 100644
+--- a/crates/native-ui/src/android.rs
++++ b/crates/native-ui/src/android.rs
+@@ -182,6 +182,10 @@ pub enum MountError {
+     /// Native icon actions use the framework ImageView tint API.
+     #[error("Android icon actions require API 21 or later")]
+     UnsupportedIconActionSdk,
++    #[cfg(feature = "android-polite-status")]
++    /// The Android framework live-region property starts at API 19.
++    #[error("polite live regions require Android API 19 or newer")]
++    UnsupportedPoliteStatus,
+     #[cfg(feature = "centered-heading")]
+     /// The accessibility heading requires Android API 28 or newer.
+     #[error("the accessibility heading requires Android API 28 or newer")]
+diff --git a/crates/native-ui/src/android/action_mount.rs b/crates/native-ui/src/android/action_mount.rs
+index 76718d8e6dd0f63bc62de2023ced2367e54c2f8f..c2c0e975fb786841429364ccda40a84b9cc5dc77 100644
+--- a/crates/native-ui/src/android/action_mount.rs
++++ b/crates/native-ui/src/android/action_mount.rs
+@@ -408,12 +408,18 @@ impl AndroidActionBridge {
+     pub(super) fn text<'local>(
+         &self, env: &mut Env<'local>, context: &Context<'_>, label: &str, owns_press: bool,
+     ) -> Result<AndroidView<'local>, MountError> {
++        let text = self.new_text(env, context, owns_press)?;
++        Ok(super::controls::with_label(env, text, label)?)
++    }
++
++    pub(super) fn new_text<'local>(
++        &self, env: &mut Env<'local>, context: &Context<'_>, owns_press: bool,
++    ) -> Result<TextView<'local>, MountError> {
+         let factory = self.widget_factory(env, TouchWidget::Text)?;
+         let args = [JValue::Object(context.as_ref()).as_jni(), JValue::Bool(owns_press).as_jni()];
+         // SAFETY: the pinned text class owns this constructor taking a Context and boolean.
+         let text = unsafe { env.new_object_unchecked(&*factory.class, factory.constructor, &args)? };
+-        let text = env.cast_local::<TextView>(text)?;
+-        Ok(super::controls::with_label(env, text, label)?)
++        Ok(env.cast_local::<TextView>(text)?)
+     }
+ 
+     pub(super) fn listener<'local>(
+diff --git a/crates/native-ui/src/android/controls.rs b/crates/native-ui/src/android/controls.rs
+index d83f39b9a28cddeefd5e78245bac5a0c21184186..a0f74661312bd21f774ee3bca4e62906b99ba073 100644
+--- a/crates/native-ui/src/android/controls.rs
++++ b/crates/native-ui/src/android/controls.rs
+@@ -37,6 +37,16 @@ bind_java_type! {
+ mod choice_description;
+ use choice_description::choice_description;
+ 
++fn bind_mounted_label(
++    env: &mut Env<'_>, view: &JObject<'_>, label: &str,
++) -> std::result::Result<(), MountError> {
++    env.with_local_frame(8, |env| {
++        let text = env.as_cast::<TextView>(view)?;
++        write_label_if_changed(env, &text, label)?;
++        Ok(())
++    })
++}
++
+ pub(super) fn with_label<'local>(
+     env: &mut Env<'local>,
+     widget: TextView<'local>,
+@@ -57,6 +67,23 @@ pub(super) fn text<'local>(
+     with_label(env, widget, label)
+ }
+ 
++#[cfg(feature = "android-polite-status")]
++bind_java_type! {
++    LiveRegionView => android.view.View,
++    methods { fn set_accessibility_live_region(mode: jint) },
++}
++
++#[cfg(feature = "android-polite-status")]
++pub(super) fn polite_status<'local>(
++    env: &mut Env<'local>, widget: TextView<'local>, label: &str,
++) -> std::result::Result<AndroidView<'local>, MountError> {
++    if super::bindings::BuildVersion::sdk_int(env)? < 19 {
++        return Err(MountError::UnsupportedPoliteStatus);
++    }
++    env.as_cast::<LiveRegionView>(&widget)?.set_accessibility_live_region(env, 1)?; // ACCESSIBILITY_LIVE_REGION_POLITE
++    Ok(with_label(env, widget, label)?)
++}
++
+ // JNI resolves a binding's whole method table on first use. Keep API 28 out
+ // of the common View table when a pre-28 app enables centered headings.
+ #[cfg(feature = "centered-heading")]
+@@ -501,17 +528,11 @@ pub(super) fn bind_mounted_presentation(
+         Content::PassiveCaption { caption, direction } => super::passive_caption::bind(env, view, caption, direction, &before_button_label),
+         #[cfg(feature = "icon-action")]
+         Content::IconAction { .. } => unreachable!("icon actions bind through their drawable owner"),
++        #[cfg(feature = "android-polite-status")]
++        Content::AndroidPoliteStatus { text } => bind_mounted_label(env, view, text),
+         #[cfg(feature = "centered-heading")]
+-        Content::CenteredHeading { text } => env.with_local_frame(8, |env| {
+-            let widget = env.as_cast::<TextView>(view)?;
+-            write_label_if_changed(env, &widget, text)?;
+-            Ok(())
+-        }),
+-        Content::Text { text: label } => env.with_local_frame(8, |env| {
+-            let text = env.as_cast::<TextView>(view)?;
+-            write_label_if_changed(env, &text, label)?;
+-            Ok(())
+-        }),
++        Content::CenteredHeading { text } => bind_mounted_label(env, view, text),
++        Content::Text { text } => bind_mounted_label(env, view, text),
+         #[cfg(feature = "named-button")]
+         Content::Presented(crate::dsl::ControlPresentation::NamedButton(b)) => env.with_local_frame(12, |env| {
+             let button = env.as_cast::<Button>(view)?;
+diff --git a/crates/native-ui/src/android/retained_actions.rs b/crates/native-ui/src/android/retained_actions.rs
+index 2133a6c48ccdc6e2898ca97491a85dfe237aacd7..fbae67aa6784e4efc4b037dcdfb35cc8e7024330 100644
+--- a/crates/native-ui/src/android/retained_actions.rs
++++ b/crates/native-ui/src/android/retained_actions.rs
+@@ -53,6 +53,8 @@ impl Builder {
+             Content::CenteredHeading { .. } => Kind::Heading,
+             #[cfg(feature = "passive-caption")]
+             Content::PassiveCaption { .. } => Kind::PassiveCaption,
++            #[cfg(feature = "android-polite-status")]
++            Content::AndroidPoliteStatus { .. } => Kind::PoliteStatus,
+             Content::Text { .. } => Kind::Text,
+             Content::Button { label_layout, .. } => Kind::Button(label_layout),
+             #[cfg(feature = "icon-action")]
+@@ -146,6 +148,8 @@ pub(super) enum Kind {
+     Slider(Cell<SliderState>),
+     #[cfg(feature = "icon-action")]
+     Icon(u32),
++    #[cfg(feature = "android-polite-status")]
++    PoliteStatus,
+     #[cfg(feature = "centered-heading")]
+     Heading,
+     #[cfg(feature = "named-button")]
+@@ -178,6 +182,8 @@ impl Kind {
+             (Kind::PassiveCaption, Content::PassiveCaption { .. }) => true,
+             #[cfg(feature = "centered-heading")]
+             (Kind::Heading, Content::CenteredHeading { .. }) => true,
++            #[cfg(feature = "android-polite-status")]
++            (Kind::PoliteStatus, Content::AndroidPoliteStatus { .. }) => true,
+             (Kind::Frame, Content::Frame { .. }) | (Kind::PassThrough, Content::PassThroughFrame { .. })
+             | (Kind::Group, Content::RadioGroup { .. }) | (Kind::Text, Content::Text { .. })
+             | (Kind::Checkbox(_), Content::CheckboxChip { .. }) => true,
+@@ -664,6 +670,18 @@ mod choice_identity_tests {
+     use crate::dsl::{ActionId, ChoiceId, Content, Node, RadioChoice};
+     use crate::IRect;
+ 
++    #[cfg(feature = "android-polite-status")]
++    #[test]
++    fn a_live_region_is_retained_only_for_another_status() {
++        let bounds = IRect::new(0, 0, 100, 40);
++        let ordinary = Node { bounds, background: None, content: Content::Text { text: "Ready" } };
++        let status = |text| Node { bounds, background: None, content: Content::AndroidPoliteStatus { text } };
++        assert!(Kind::PoliteStatus.matches(&status("Failed")));
++        assert!(Kind::PoliteStatus.matches(&status("Retrying")));
++        assert!(!Kind::Text.matches(&status("Ready")));
++        assert!(!Kind::PoliteStatus.matches(&ordinary));
++    }
++
+     fn radio_node<'a>(choice: &'a RadioChoice<'a>) -> Node<'a> {
+         Node {
+             bounds: IRect::new(0, 0, 100, 40),
+diff --git a/crates/native-ui/src/android/semantics.rs b/crates/native-ui/src/android/semantics.rs
+index 846d5a7deb5c496e203ce881ff8dde9489466011..32db0d95e3c17a98c9a9f9b148d1263fb1f3b476 100644
+--- a/crates/native-ui/src/android/semantics.rs
++++ b/crates/native-ui/src/android/semantics.rs
+@@ -562,6 +562,14 @@ fn add_node<'local, 'listener, 'object: 'listener>(
+             Content::PassiveCaption { caption, direction } => super::passive_caption::mount(env, context, caption, direction),
+             #[cfg(feature = "centered-heading")]
+             Content::CenteredHeading { text } => controls::centered_heading(env, context, text),
++            #[cfg(feature = "android-polite-status")]
++            Content::AndroidPoliteStatus { text } => {
++                let widget = match bridges.text {
++                    Some(bridge) => bridge.new_text(env, context, !pass_through_parent)?,
++                    None => super::bindings::TextView::new(env, context)?,
++                };
++                controls::polite_status(env, widget, text)
++            }
+             Content::Text { text } => match bridges.text {
+                 Some(bridge) => bridge.text(env, context, text, !pass_through_parent),
+                 _ => Ok(controls::text(env, context, text)?),
+diff --git a/crates/native-ui/src/custom_dsl.rs b/crates/native-ui/src/custom_dsl.rs
+index b12cb004e36e9fef96a03125cdb280c057941997..6366bf09bad6c1533d948ed04d1e6373b8ad3bb3 100644
+--- a/crates/native-ui/src/custom_dsl.rs
++++ b/crates/native-ui/src/custom_dsl.rs
+@@ -77,6 +77,8 @@ fn validate(node: &Node<'_>) -> Result<(), UnsupportedContent> {
+         Content::Paragraph { .. } => Err(UnsupportedContent::Paragraph),
+         #[cfg(feature = "centered-heading")]
+         Content::CenteredHeading { .. } => Err(UnsupportedContent::Text),
++        #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++        Content::AndroidPoliteStatus { .. } => Err(UnsupportedContent::Text),
+         Content::Text { .. } => Err(UnsupportedContent::Text),
+         #[cfg(feature = "icon-action")]
+         Content::IconAction { .. } => Err(UnsupportedContent::Button),
+diff --git a/crates/native-ui/src/dsl.rs b/crates/native-ui/src/dsl.rs
+index 96866cf45848ce66771f8c6c3d0899dcbbe41990..a11cec0c6153c1fc6b4283aa62a5c28dffdbbfad 100644
+--- a/crates/native-ui/src/dsl.rs
++++ b/crates/native-ui/src/dsl.rs
+@@ -412,6 +412,12 @@ pub enum Content<'a> {
+         /// Visible text and spoken heading, in inherited reading direction.
+         text: &'a str,
+     },
++    #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++    /// A noninteractive status whose changes a native Android accessibility service may announce.
++    AndroidPoliteStatus {
++        /// Visible and accessible text of the same TextView.
++        text: &'a str,
++    },
+     /// Human-readable plain text.
+     Text {
+         /// Text displayed by the target.
+@@ -812,6 +818,8 @@ impl Node<'_> {
+             Content::Paragraph { paragraph } => Content::Paragraph { paragraph },
+             #[cfg(feature = "centered-heading")]
+             Content::CenteredHeading { text } => Content::CenteredHeading { text },
++            #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++            Content::AndroidPoliteStatus { text } => Content::AndroidPoliteStatus { text },
+             Content::Text { text } => Content::Text { text },
+             #[cfg(feature = "localized-button")]
+             Content::Presented(presentation) => Content::Presented(presentation),
+@@ -874,6 +882,8 @@ impl Node<'_> {
+             Content::Paragraph { .. } => return Err(UnsupportedContent::Paragraph),
+             #[cfg(feature = "centered-heading")]
+             Content::CenteredHeading { .. } => return Err(UnsupportedContent::Text),
++            #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++            Content::AndroidPoliteStatus { .. } => return Err(UnsupportedContent::Text),
+             Content::Text { .. } => return Err(UnsupportedContent::Text),
+             #[cfg(feature = "named-button")]
+             Content::Presented(ControlPresentation::NamedButton(_)) => return Err(UnsupportedContent::Button),
+diff --git a/crates/native-ui/src/dsl/focus/window_input.rs b/crates/native-ui/src/dsl/focus/window_input.rs
+index cdfde4ff1b8d0f9d8a9811edd8214eba21def992..544da3b392dc414b5ce74b5811a0c6037e057020 100644
+--- a/crates/native-ui/src/dsl/focus/window_input.rs
++++ b/crates/native-ui/src/dsl/focus/window_input.rs
+@@ -836,6 +836,10 @@ impl WindowControls {
+                 Content::PassiveCaption { .. } => return Ok(()),
+                 #[cfg(feature = "centered-heading")]
+                 Content::CenteredHeading { .. } => return Ok(()),
++                #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++                Content::AndroidPoliteStatus { .. } if pass_through => return Ok(()),
++                #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++                Content::AndroidPoliteStatus { .. } => None,
+                 Content::Text { .. } if pass_through => return Ok(()),
+                 Content::Text { .. }
+                 | Content::Button { .. }
+diff --git a/crates/native-ui/src/dsl/hit.rs b/crates/native-ui/src/dsl/hit.rs
+index 12eeccbaca55839bd27a05733de22bcd57f5d5dc..35b648f24a5038f5e431f2961625b35a775b1231 100644
+--- a/crates/native-ui/src/dsl/hit.rs
++++ b/crates/native-ui/src/dsl/hit.rs
+@@ -358,6 +358,8 @@ fn target_with_fallback<'scene, 'data>(
+             Content::PassiveCaption { .. } => {},
+             #[cfg(feature = "centered-heading")]
+             Content::CenteredHeading { .. } => {},
++            #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++            Content::AndroidPoliteStatus { .. } if candidates.pass_through => {}
+             Content::Text { .. } if candidates.pass_through => {}
+             #[cfg(feature = "linear-progress-declaration")]
+             Content::LinearProgress { .. } => {}
+diff --git a/crates/native-ui/src/gpu_frames.rs b/crates/native-ui/src/gpu_frames.rs
+index d45a59cb1b9a15595e964db8b877cb631ba4b62a..d393e123293fa688f21ace0a88f7febb13c263c6 100644
+--- a/crates/native-ui/src/gpu_frames.rs
++++ b/crates/native-ui/src/gpu_frames.rs
+@@ -49,6 +49,8 @@ impl Frames for Node<'_> {
+             Content::Paragraph { .. } => return Err(UnsupportedContent::Paragraph),
+             #[cfg(feature = "centered-heading")]
+             Content::CenteredHeading { .. } => return Err(UnsupportedContent::Text),
++            #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++            Content::AndroidPoliteStatus { .. } => return Err(UnsupportedContent::Text),
+             Content::Text { .. } => return Err(UnsupportedContent::Text),
+             #[cfg(feature = "icon-action")]
+             Content::IconAction { .. } => return Err(UnsupportedContent::Button),
+diff --git a/crates/native-ui/src/styled.rs b/crates/native-ui/src/styled.rs
+index ee44500b9b35ce87ad240c3ead20bd637aede853..e08554e37cf63ce5fa0db9bb0b3a529ae0987142 100644
+--- a/crates/native-ui/src/styled.rs
++++ b/crates/native-ui/src/styled.rs
+@@ -1142,6 +1142,8 @@ fn validate_tree(
+         Content::DurationWheel { .. } => Err(StyledRasterError::UnsupportedDurationWheel),
+         #[cfg(all(target_os = "android", feature = "selectable-text-declaration"))]
+         Content::SelectableText { .. } => Err(StyledRasterError::UnsupportedTextField),
++        #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++        Content::AndroidPoliteStatus { .. } => Err(StyledRasterError::UnsupportedAndroidLiveRegion),
+         #[cfg(all(target_os = "android", feature = "android-bitmap-page"))]
+         Content::AndroidBitmap { .. } => Err(StyledRasterError::UnsupportedAndroidBitmap),
+         #[cfg(feature = "read-only-text-field-raster")]
+@@ -1397,6 +1399,8 @@ impl StyledPainter<'_, '_, '_> {
+                         #[cfg(feature = "localized-button")] None);
+                 });
+             }
++            #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++            Content::AndroidPoliteStatus { .. } => unreachable!("live region rejected in preflight"),
+             Content::Text { text } => {
+                 frames.with_content(node.bounds, node.background, |canvas, bounds| {
+                     self.draw_line(
+diff --git a/crates/native-ui/src/styled/shared.rs b/crates/native-ui/src/styled/shared.rs
+index a1ae257c97533606ae4b2c61e020998101c9db1d..8af4f8f03c2fe9344cba0a20bac3a94c919693e0 100644
+--- a/crates/native-ui/src/styled/shared.rs
++++ b/crates/native-ui/src/styled/shared.rs
+@@ -94,6 +94,10 @@ pub enum StyledRasterError {
+     /// A declared editor requires a compatible read-only raster appearance.
+     #[error("declared text fields are unsupported by this target")]
+     UnsupportedTextField,
++    #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++    /// This painter does not provide Android live-region semantics.
++    #[error("Android live regions require a native TextView")]
++    UnsupportedAndroidLiveRegion,
+     #[cfg(all(target_os = "android", feature = "android-bitmap-page"))]
+     /// The original bitmap requires the Android ImageView path.
+     #[error("Android bitmap pages are unsupported by this target")]
+diff --git a/crates/native-ui/src/terminal/render.rs b/crates/native-ui/src/terminal/render.rs
+index 07bd887c68dd9cf61b1232179ff525b61c04b977..f7d3c0f3ca653de18841187ddf42b8d275b9bcc5 100644
+--- a/crates/native-ui/src/terminal/render.rs
++++ b/crates/native-ui/src/terminal/render.rs
+@@ -38,6 +38,8 @@ pub(super) fn validate(node: &Node<'_>, metrics: TerminalMetrics) -> Result<(),
+         Content::Frame { children } | Content::PassThroughFrame { children } => {
+             return children.iter().try_for_each(|child| validate(child, metrics));
+         }
++        #[cfg(all(target_os = "android", feature = "android-polite-status"))]
++        Content::AndroidPoliteStatus { .. } => "Android accessibility live regions",
+         Content::Text { .. } | Content::CheckboxChip { .. } | Content::Radio { .. } => return Ok(()),
+         #[cfg(feature = "terminal-passive-caption")]
+         Content::PassiveCaption { caption, .. } => {

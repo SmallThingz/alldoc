@@ -24,7 +24,7 @@ external-pdf-reader = ["external-document-picker", "smallthingz-native-ui/alldoc
 external-pdf-page = ["external-pdf-reader", "smallthingz-native-ui/alldoc-pdf-bitmap-page", "smallthingz-native-ui/alldoc-pdf-reader-appearance"]
 external-pdf-zoom = ["external-pdf-page"]
 # Optional receiving-Activity editor owner; stock packaging refuses this until paired.
-managed-document-editor = ["external-document-picker", "native-ui/android-managed-document-frame", "native-ui/named-button", "dep:jni", "alldoc-documents/catalog-jni"]
+managed-document-editor = ["external-document-picker", "native-ui/android-managed-document-frame", "native-ui/named-button", "native-ui/android-polite-status", "dep:jni", "alldoc-documents/catalog-jni"]
 # App-owned snapshot/stock producer bridge; requires matching managed and native package inputs.
 external-pdf-owned-input = ["external-pdf-page", "dep:jni", "dep:libc"]
 

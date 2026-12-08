@@ -8,6 +8,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
+import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.util.function.Predicate;
@@ -24,6 +25,7 @@ public final class LibraryPagingInstrumentationTest {
         Assume.assumeTrue("requires a previously arranged fixture paging failure",
                 args.containsKey("alldocLibrary.edge") || args.containsKey("alldocLibrary.fixtureLabel"));
         String edge = args.getString("alldocLibrary.edge");
+        Assume.assumeFalse("initial failure uses the live-region check", "initial".equals(edge));
         assertTrue("expected earlier or later edge", "earlier".equals(edge) || "later".equals(edge));
         String rowLabel = args.getString("alldocLibrary.fixtureLabel");
         assertTrue("visible fixture row required", rowLabel != null && !rowLabel.isEmpty());
@@ -53,14 +55,46 @@ public final class LibraryPagingInstrumentationTest {
         });
     }
 
+    @Test public void initialLibraryFailureExposesOnePoliteStatusAndASeparateRetry() throws Exception {
+        Bundle args = InstrumentationRegistry.getArguments();
+        Assume.assumeTrue("requires an already arranged initial Library read failure",
+                "initial".equals(args.getString("alldocLibrary.edge")));
+        DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
+            View root = activity.findViewById(android.R.id.content);
+            String message = "Library results couldn't be updated.";
+            TextView status = unique(root, TextView.class, t -> message.contentEquals(t.getText()));
+            assertNotNull("initial read failure must be visible", status);
+            Button retry = uniqueButton(root, b -> TextUtils.equals("Retry library results", b.getContentDescription()));
+            assertNotNull("a distinct retry action must be visible", retry);
+            assertNotSame(status, retry);
+            assertEquals("Retry", retry.getText().toString());
+            assertEquals(View.ACCESSIBILITY_LIVE_REGION_NONE, retry.getAccessibilityLiveRegion());
+            assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, status.getAccessibilityLiveRegion());
+            AccessibilityNodeInfo node = status.createAccessibilityNodeInfo();
+            try {
+                assertTrue(node.isVisibleToUser());
+                assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, node.getLiveRegion());
+                assertTrue(TextUtils.equals(message, node.getText()));
+                assertFalse(node.isClickable());
+                assertFalse(node.isFocusable());
+            } finally {
+                node.recycle();
+            }
+        });
+    }
+
     private static Button uniqueButton(View view, Predicate<Button> match) {
+        return unique(view, Button.class, match);
+    }
+
+    private static <T extends View> T unique(View view, Class<T> type, Predicate<T> match) {
         if (view == null || !view.isShown()) return null;
-        if (view instanceof Button && match.test((Button) view)) return (Button) view;
+        if (type.isInstance(view) && match.test(type.cast(view))) return type.cast(view);
         if (!(view instanceof ViewGroup)) return null;
         ViewGroup parent = (ViewGroup) view;
-        Button found = null;
+        T found = null;
         for (int i = 0; i < parent.getChildCount(); i++) {
-            Button child = uniqueButton(parent.getChildAt(i), match);
+            T child = unique(parent.getChildAt(i), type, match);
             if (child != null) {
                 assertNull("ambiguous visible control", found);
                 found = child;

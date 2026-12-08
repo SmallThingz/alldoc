@@ -966,9 +966,10 @@ impl Home {
             #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
             HomeAction::OpenIndexed { generation, index } if self.tab == Tab::Library &&
                 self.open_menu.is_none() && self.filter_status == FilterStatus::Ready => {
-                let (_, result) = self.indexed.as_ref()?.result.as_ref()?;
-                let page = result.as_ref().ok()?;
+                let (shown, page) = self.indexed.as_ref()?.rows.as_ref()?;
                 if page.generation != generation || index >= page.labels.len() { return None; }
+                // Back from the reader returns to the row the user actually opened.
+                self.page[Tab::Library as usize].set(ResultCursor::Item(shown.offset));
                 Some(HomeEffect::OpenIndexed { generation, index })
             }
             HomeAction::OpenDocument(source) if self.filter_status != FilterStatus::Loading => {
@@ -1523,13 +1524,14 @@ impl Home {
         cursor.set(ResultCursor::Item(offset));
         let key = PageQuery { text: search_term(&self.library.text).to_owned(), sort: self.library.sort,
             hidden: self.hidden, offset, limit };
-        match indexed.result.as_ref().filter(|(query, _)| query == &key).map(|(_, page)| page) {
-            None => scene.text(bounds(top), "Loading documents".into()),
-            Some(Err(())) => {
+        let failed = indexed.failed.as_ref() == Some(&key);
+        match indexed.rows_for(&key) {
+            None if failed => {
                 scene.text(bounds(top), "Library documents could not be loaded".into());
                 scene.button(bounds(top + row), "Retry library results".into(), HomeAction::Retry(Refresh::Library));
             }
-            Some(Ok(result)) => {
+            None => scene.text(bounds(top), "Loading documents".into()),
+            Some((shown, result)) => {
                 if result.labels.is_empty() {
                     let search = !key.text.is_empty();
                     let types = key.hidden != 0;
@@ -1555,7 +1557,12 @@ impl Home {
                     scene.button(bounds(top), label.clone(), HomeAction::OpenIndexed { generation: result.generation, index });
                     top += row;
                 }
-                if page > 0 || result.more { scene.result_pager(bounds(top), page, result.more); }
+                if shown != &key {
+                    let forward = key.offset > shown.offset;
+                    scene.pending_page(bounds(top), shown.offset / limit, result.more, forward, failed);
+                } else if page > 0 || result.more {
+                    scene.result_pager(bounds(top), page, result.more);
+                }
             }
         }
         scene.page_query = Some(key);
@@ -1691,6 +1698,25 @@ impl Scene {
         let id = self.search.as_ref()?.action;
         let index = action.0.checked_sub(self.first_action.0)?;
         Some((id, self.actions.get(index as usize)?))
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    fn pending_page(&mut self, bounds: IRect, shown: usize, more: bool, forward: bool, failed: bool) {
+        let other = if forward { shown.checked_sub(1) } else { shown.checked_add(1).filter(|_| more) };
+        let status = if let Some(page) = other {
+            let [leading, trailing] = self.split(bounds, (bounds.right - bounds.left) / 2);
+            let (nav, status) = if forward { (leading, trailing) } else { (trailing, leading) };
+            let label = if forward { "Previous results" } else { "Next results" };
+            self.button(nav, label.into(), HomeAction::Page(page));
+            status
+        } else { bounds };
+        if failed {
+            let label = if forward { "Retry loading more documents" } else { "Retry earlier documents" };
+            self.button(status, label.into(), HomeAction::Retry(Refresh::Library));
+        } else {
+            let label = if forward { "Loading more documents" } else { "Loading earlier documents" };
+            self.text(status, label.into());
+        }
     }
 
     fn result_pager(&mut self, paging: IRect, page: usize, more: bool) {
@@ -2022,6 +2048,66 @@ mod tests {
                     assert!(next.page_query.unwrap().text.is_empty());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn adjacent_indexed_read_keeps_displayed_rows_through_failure_and_retry() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.set_load(Refresh::Library, Load::Ready);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let first = draw(&home).page_query.unwrap();
+        let rows = |label: &str, more| Ok(Page { generation: 7, labels: vec![label.to_owned()], more });
+        home.finish_indexed_page(first.clone(), rows("First.rtf", true));
+        let displayed = draw(&home);
+        home.activate(&displayed, control(&displayed, "Next results"));
+        let loading = draw(&home);
+        let next = loading.page_query.clone().unwrap();
+        assert_eq!(next.offset, first.limit);
+        assert!(labels(&loading).contains(&"First.rtf"));
+        assert!(labels(&loading).contains(&"Loading more documents"));
+        home.finish_indexed_page(next.clone(), Err(()));
+        let failed = draw(&home);
+        assert!(labels(&failed).contains(&"First.rtf"));
+        let retry = control(&failed, "Retry loading more documents");
+        assert!(matches!(home.activate(&failed, retry), Some(HomeEffect::Refresh(_))));
+        assert_eq!(home.activate(&failed, retry), None);
+
+        home.finish_indexed_page(next, rows("Second.rtf", false));
+        let second = draw(&home);
+        assert!(!labels(&second).contains(&"First.rtf"));
+        home.activate(&second, control(&second, "Previous results"));
+        let earlier = draw(&home);
+        assert!(labels(&earlier).contains(&"Second.rtf"));
+        home.finish_indexed_page(first, Err(()));
+        let failed = draw(&home);
+        assert!(labels(&failed).contains(&"Retry earlier documents"));
+        home.reduce(HomeAction::SetQuery("changed".into()));
+        let filtered = draw(&home);
+        assert!(!labels(&filtered).contains(&"Second.rtf"));
+        assert!(!labels(&filtered).contains(&"Retry earlier documents"));
+    }
+
+    #[test]
+    fn opening_a_retained_row_returns_to_its_displayed_page() {
+        for fail in [false, true] {
+            let mut home = Home::session(true);
+            home.indexed = Some(IndexedPages::default());
+            home.reduce(HomeAction::SelectTab(Tab::Library));
+            let first = draw(&home).page_query.unwrap();
+            home.finish_indexed_page(first.clone(), Ok(Page {
+                generation: 4, labels: vec!["Selected.rtf".into()], more: true,
+            }));
+            let start = draw(&home);
+            home.activate(&start, control(&start, "Next results"));
+            let attempted = draw(&home).page_query.unwrap();
+            assert_ne!(attempted, first);
+            if fail { home.finish_indexed_page(attempted, Err(())); }
+            let visible = draw(&home);
+            assert_eq!(home.activate(&visible, control(&visible, "Selected.rtf")),
+                Some(HomeEffect::OpenIndexed { generation: 4, index: 0 }));
+            assert_eq!(draw(&home).page_query.as_ref(), Some(&first));
         }
     }
 

@@ -84,6 +84,8 @@ struct Shell {
     library_filters: Option<Result<managed_editor::LibraryFilters, ()>>,
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     library_page: Option<(library::PageQuery, Option<managed_editor::PageRead>)>,
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    displayed_library_read: Option<managed_editor::PageRead>,
     #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
     zoom_gate: std::rc::Rc<external_picker::zoom_mount::Gate>,
     home: Home,
@@ -108,6 +110,8 @@ impl Default for Shell {
             library_filters: None,
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
             library_page: None,
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            displayed_library_read: None,
             #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
             zoom_gate: Default::default(),
             home: Home::session(cfg!(all(target_os = "android", feature = "external-document-picker"))),
@@ -256,7 +260,8 @@ impl Shell {
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     fn retire_indexed_read(&mut self) {
         self.library_page = None;
-        if let Some(pages) = &mut self.home.indexed { pages.result = None; }
+        self.displayed_library_read = None;
+        if let Some(pages) = &mut self.home.indexed { pages.rows = None; pages.failed = None; }
     }
 
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
@@ -264,8 +269,17 @@ impl Shell {
         let Route::Home(scene) = &self.route else { return false; };
         let Some(key) = scene.page_query.as_ref() else { self.retire_indexed_read(); return false; };
         if self.library_page.as_ref().is_some_and(|(bound, _)| bound == key) { return false; }
+        self.library_page = None;
+        let Some(pages) = &mut self.home.indexed else { self.displayed_library_read = None; return false; };
+        if self.displayed_library_read.is_some() && pages.rows.as_ref().is_some_and(|(shown, _)| shown == key) {
+            pages.failed = None;
+            return false;
+        }
+        let retrying = pages.failed.as_ref() == Some(key);
         let key = key.clone();
-        self.retire_indexed_read();
+        if !pages.begin(&key) {
+            self.displayed_library_read = None;
+        }
         let read = self.editor.as_ref().and_then(|(editor, wake)| {
             let wake = wake.clone();
             editor.library_page(&key, move || wake.wake().is_ok()).ok().flatten()
@@ -273,7 +287,7 @@ impl Shell {
         let failed = read.is_none();
         if failed { self.home.finish_indexed_page(key.clone(), Err(())); }
         self.library_page = Some((key, read));
-        failed
+        failed || retrying
     }
 
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
@@ -282,7 +296,12 @@ impl Shell {
         let Some((key, read)) = &mut self.library_page else { return false; };
         if scene.page_query.as_ref() != Some(key) || !self.home.owns(scene) { return false; }
         let Some(result) = read.as_ref().and_then(managed_editor::PageRead::take) else { return false; };
+        let completed = read.take();
+        if result.is_ok() { self.displayed_library_read = completed; }
         self.home.finish_indexed_page(key.clone(), result);
+        if self.home.indexed.as_ref().is_none_or(|pages| pages.rows.is_none()) {
+            self.displayed_library_read = None;
+        }
         true
     }
 
@@ -487,7 +506,8 @@ impl Shell {
                     Some(HomeEffect::Refresh(request)) => {
                         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                         if request.target == library::Refresh::Library && self.home.indexed.is_some() {
-                            self.retire_indexed_read();
+                            // Retry this request. A previously settled adjacent page remains selectable.
+                            self.library_page = None;
                             self.home.finish_refresh(request, Load::Ready);
                             self.show_home();
                             return AppChanges::ALL;
@@ -497,9 +517,11 @@ impl Shell {
                     }
                     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                     Some(effect @ HomeEffect::OpenIndexed { generation, index }) => {
-                        let input = self.library_page.as_ref().and_then(|(key, read)| {
-                            if scene.page_query.as_ref() != Some(key) { return None; }
-                            self.editor.as_ref()?.0.select_indexed(read.as_ref()?, generation, index).ok().flatten()
+                        let input = scene.page_query.as_ref().and_then(|request| {
+                            let (_, page) = self.home.indexed.as_ref()?.rows_for(request)?;
+                            if page.generation != generation || index >= page.labels.len() { return None; }
+                            self.editor.as_ref()?.0.select_indexed(self.displayed_library_read.as_ref()?, generation, index)
+                                .ok().flatten()
                         });
                         if let Some(row) = input {
                             self.route = open_picker(OpenRequest::Indexed(row)).unwrap_or(Route::NeedsHost(effect));

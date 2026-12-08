@@ -1,4 +1,4 @@
-//! Only the current bounded database window is present. Stock owns ordering and matching.
+//! Keep one settled database page while its adjacent read is pending. Stock owns ordering and matching.
 use super::Sort;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -20,21 +20,42 @@ pub(crate) struct Page {
 #[derive(Debug, Default)]
 pub(crate) struct IndexedPages {
     generation: Option<i64>,
-    pub result: Option<(PageQuery, Result<Page, ()>)>,
+    pub rows: Option<(PageQuery, Page)>,
+    pub failed: Option<PageQuery>,
 }
 
 impl IndexedPages {
+    pub fn rows_for(&self, request: &PageQuery) -> Option<(&PageQuery, &Page)> {
+        let (key, page) = self.rows.as_ref()?;
+        let adjacent = key.limit > 0 && key.limit == request.limit && key.sort == request.sort &&
+            key.hidden == request.hidden && key.text == request.text && !page.labels.is_empty() &&
+            key.offset.abs_diff(request.offset) == key.limit && (request.offset < key.offset || page.more);
+        (key == request || adjacent).then_some((key, page))
+    }
+
+    /// Preserve the settled rows and their original read handle only across neighboring windows.
+    pub fn begin(&mut self, request: &PageQuery) -> bool {
+        self.failed = None;
+        if self.rows_for(request).is_some_and(|(key, _)| key != request) { return true; }
+        self.rows = None;
+        false
+    }
+
     /// A successor generation may have removed or reordered every previous row.
     /// Return to its first window before displaying a nonzero offset.
     pub fn accept(&mut self, key: PageQuery, page: Result<Page, ()>) -> bool {
-        if let Ok(page) = &page {
-            let changed = self.generation.replace(page.generation) != Some(page.generation);
-            if key.offset > 0 && (changed || page.labels.is_empty()) {
-                self.result = None;
-                return false;
-            }
+        let Ok(page) = page else {
+            self.begin(&key);
+            self.failed = Some(key);
+            return true;
+        };
+        self.failed = None;
+        let changed = self.generation.replace(page.generation) != Some(page.generation);
+        if key.offset > 0 && (changed || page.labels.is_empty()) {
+            self.rows = None;
+            return false;
         }
-        self.result = Some((key, page));
+        self.rows = Some((key, page));
         true
     }
 }
@@ -42,6 +63,34 @@ impl IndexedPages {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjacent_failure_never_lends_rows_to_another_window_or_query() {
+        let key = PageQuery { text: "report".into(), sort: Sort::NameAsc, hidden: 4, offset: 0, limit: 2 };
+        let next = PageQuery { offset: 2, ..key.clone() };
+        let mut pages = IndexedPages::default();
+        pages.accept(key.clone(), Ok(Page { generation: 1, labels: vec!["first".into(), "second".into()], more: true }));
+        assert!(pages.begin(&next));
+        pages.accept(next.clone(), Err(()));
+        assert_eq!(pages.failed.as_ref(), Some(&next));
+        assert_eq!(pages.rows_for(&next).unwrap().0, &key);
+        for other in [
+            PageQuery { text: "report 2".into(), ..next.clone() },
+            PageQuery { hidden: 0, ..next.clone() },
+            PageQuery { sort: Sort::NameDesc, ..next.clone() },
+            PageQuery { limit: 1, ..next.clone() },
+            PageQuery { offset: 4, ..next.clone() },
+        ] {
+            assert!(pages.rows_for(&other).is_none());
+        }
+        assert!(pages.begin(&next));
+        assert!(pages.failed.is_none());
+        assert!(!pages.accept(next.clone(), Ok(Page { generation: 2, labels: vec!["changed".into()], more: false })));
+        assert!(pages.rows.is_none());
+        assert!(pages.failed.is_none());
+        pages.accept(key, Ok(Page { generation: 2, labels: vec!["last".into()], more: false }));
+        assert!(pages.rows_for(&next).is_none());
+    }
 
     #[test]
     fn page_after_catalog_change_restarts_at_first_row() {
@@ -52,7 +101,7 @@ mod tests {
         key.offset = 1;
         assert!(pages.accept(key.clone(), page(5, "Second.rtf")));
         assert!(!pages.accept(key.clone(), page(6, "Moved.rtf")));
-        assert!(pages.result.is_none());
+        assert!(pages.rows.is_none());
         key.offset = 0;
         assert!(pages.accept(key.clone(), page(6, "Moved.rtf")));
         key.offset = 1;

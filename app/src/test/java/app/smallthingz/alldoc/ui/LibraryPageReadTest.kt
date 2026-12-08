@@ -96,6 +96,36 @@ class LibraryPageReadTest {
         } finally { parent.cancel() }
     }
 
+    @Test fun adjacentFailureAndRetryKeepSelectionBoundToTheDisplayedPage() {
+        val parent = Job()
+        val scope = CoroutineScope(parent + Dispatchers.Unconfined)
+        try {
+            val next = note.copy(id = 93, uri = "content://fixture/next", revision = 21)
+            val notices = mutableListOf<Int>()
+            val first = LibraryPageRead(scope, { notices.add(it); true }) { LibraryPage(9, listOf(note)) }
+            val failed = LibraryPageRead(scope, { notices.add(it); true }) { error("failed append") }
+            assertSame(note, first.selected(9, 0))
+            assertNull(failed.selected(9, 0))
+            failed.close()
+
+            val gate = CompletableDeferred<Unit>()
+            val retry = LibraryPageRead(scope, { notices.add(it); true }) {
+                gate.await()
+                LibraryPage(9, listOf(next))
+            }
+            assertNull(retry.selected(9, 0))
+            assertSame(note, first.selected(9, 0))
+            gate.complete(Unit)
+            assertEquals(first.label(0), retry.label(0))
+            assertSame(next, retry.selected(9, 0))
+            first.close()
+            assertNull(first.selected(9, 0))
+            assertSame(next, retry.selected(9, 0))
+            assertEquals(listOf(1, -1, 1), notices)
+            retry.close()
+        } finally { parent.cancel() }
+    }
+
     @Test fun emptyPageFailureAndRefusedWakeAreDistinct() {
         val parent = Job()
         val scope = CoroutineScope(parent + Dispatchers.Unconfined)

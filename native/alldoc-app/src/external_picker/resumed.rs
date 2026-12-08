@@ -122,6 +122,17 @@ mod admission_failure_tests {
 }
 
 impl Flow {
+    /// Stock cancels this internal open when Back leaves the loading reader. Retire its
+    /// Back owner as soon as this ticket stops opening/parsing, including on failure.
+    pub(crate) fn indexed_loading_back(&self) -> Option<std::num::NonZeroU32> {
+        let live = self.0.as_ref().ok()?;
+        let Recent::Indexed { ticket, back, .. } = &live.recent else { return None; };
+        match &live.phase {
+            Phase::Opening(current) | Phase::Parsing(current) if current == ticket => *back,
+            _ => None,
+        }
+    }
+
     /// Called only from a real Library row activation in the original registration.
     pub(crate) fn indexed(row: crate::managed_editor::IndexedInput, resources: Resources, wake: &ServiceWake) -> Self {
         let open = || {
@@ -131,7 +142,8 @@ impl Flow {
             let Some((ticket, Command::OpenIndexedRow)) = owner.dispatch(effect) else { return Err(UNAVAILABLE); };
             let row = Arc::new(row);
             Live::launch_reserved(reservation, wake, resources, owner, ticket, None,
-                Recent::Indexed { ticket, row: row.clone() }, Work::Indexed(ticket, row))
+                Recent::Indexed { ticket, row: row.clone(), back: crate::platform_contract::new_back_owner() },
+                Work::Indexed(ticket, row))
         };
         Self(open().map_err(OpenFailure::new))
     }

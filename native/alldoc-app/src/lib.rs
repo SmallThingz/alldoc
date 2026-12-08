@@ -337,6 +337,8 @@ impl Shell {
         match &self.route {
             Route::Home(scene) => self.home.menu_back_owner(scene).map(native_ui::app::SystemBackScope),
             Route::Reader(reader) => reader.home_back,
+            #[cfg(feature = "managed-document-editor")]
+            Route::External(flow) => flow.indexed_loading_back().map(native_ui::app::SystemBackScope),
             _ => None,
         }
     }
@@ -415,6 +417,8 @@ impl Shell {
                 let handled = match &self.route {
                     Route::Home(scene) => self.home.dismiss_menu_if_current(scene, scope.0),
                     Route::Reader(reader) => reader.home_back == Some(scope),
+                    #[cfg(feature = "managed-document-editor")]
+                    Route::External(flow) => flow.indexed_loading_back() == Some(scope.0),
                     _ => false,
                 };
                 if !handled { return AppChanges::NONE; }

@@ -162,7 +162,7 @@ enum Recent {
     Selecting(Option<ContentUri>),
     Accepted { ticket: Ticket, uri: ContentUri },
     #[cfg(feature = "managed-document-editor")]
-    Indexed { ticket: Ticket, row: Arc<crate::managed_editor::IndexedInput> },
+    Indexed { ticket: Ticket, row: Arc<crate::managed_editor::IndexedInput>, back: Option<std::num::NonZeroU32> },
     Ready(RecentSuccess),
     Done,
 }
@@ -174,7 +174,7 @@ impl Recent {
 
     fn complete(&mut self, ticket: Ticket, kind: RecentKind) {
         #[cfg(feature = "managed-document-editor")]
-        if let Self::Indexed { ticket: opened, row } = self {
+        if let Self::Indexed { ticket: opened, row, .. } = self {
             if *opened == ticket {
                 row.accepted();
                 *self = match ContentUri::parse(&row.uri) {

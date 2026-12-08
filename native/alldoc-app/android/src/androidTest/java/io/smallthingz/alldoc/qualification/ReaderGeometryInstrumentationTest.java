@@ -42,6 +42,7 @@ public final class ReaderGeometryInstrumentationTest {
         // Validate package selection before arguments, Activity enumeration or JNI/UI observation.
         Bundle args = InstrumentationRegistry.getArguments();
         String text = required(args, "text");
+        String launcher = args.containsKey("alldocGeometry.launcher") ? required(args, "launcher") : null;
         int task = number(args, "taskId"), display = number(args, "displayId");
         int width = positive(args, "viewportWidth"), height = positive(args, "viewportHeight");
         int bodyWidth = positive(args, "bodyWidth"), bodyHeight = positive(args, "bodyHeight");
@@ -57,7 +58,9 @@ public final class ReaderGeometryInstrumentationTest {
                             .getActivitiesInStage(Stage.RESUMED);
                     require(resumed.size() == 1, "one already-resumed Activity required");
                     Activity activity = resumed.iterator().next();
-                    require(activity.getClass() == NativeActivity.class
+                    require(activity instanceof NativeActivity
+                            && ReaderGeometryTarget.matchesLauncher(launcher, activity.getClass().getName(),
+                                    activity.getComponentName().getClassName())
                             && ReaderGeometryTarget.APP.equals(activity.getPackageName())
                             && ReaderGeometryTarget.APP.equals(activity.getComponentName().getPackageName())
                             && activity.getTaskId() == task, "original migration Activity/task required");

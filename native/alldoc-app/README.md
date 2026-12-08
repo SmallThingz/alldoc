@@ -219,8 +219,10 @@ Activity's main thread, after an independently admitted document is mounted and
 layout settles, call `capture(activity, exactPublishedText, "Document text")`.
 It refuses missing/ambiguous/detached fields, pending layouts and transformed or
 animating ancestry, and returns native UTF-16 line and selection offsets,
-padding, scale and bounds. It does not launch an Activity,
-open a document, set selection, access the clipboard or install a second layout.
+padding, scale and bounds. `selection_bounds_layout_local` encloses the native
+highlight path in layout pixels. It is null for an absent or collapsed selection
+or an empty path. The endpoint fields retain anchor/focus order. It does not launch
+an Activity, open a document, set selection, access the clipboard or install a second layout.
 The caller must separately bind the APK, input, window, screenshot and gesture
 receipts. Text/hint matching does not attest a retained ActionId or visit; bind
 those separately before and after the observation, and discard a stale result.
@@ -237,9 +239,11 @@ an Activity. Runner startup without an already-resumed Reader fails rather than
 creating setup or borrowing another caller's window. Required instrumentation
 arguments use the `alldocGeometry.` prefix: `text`, `taskId`, `displayId`,
 `viewportWidth`, `viewportHeight`, `bodyWidth`, `bodyHeight`, `density`,
-`fontScale`, and `layoutDirection` (0 LTR or 1 RTL). Supply measured, matched
-configuration; historical missing values are not defaults. The result is emitted
-under the instrumentation status key `alldoc.reader.geometry`.
+`fontScale`, and `layoutDirection` (0 LTR or 1 RTL). The default launcher is
+`android.app.NativeActivity`. For a managed build, also pass
+`-e alldocGeometry.launcher io.smallthingz.nativeui.DocumentActivity`. The
+resumed Activity class and its component must both match the selected launcher.
+Supply the measured configuration. The result is emitted under the instrumentation status key `alldoc.reader.geometry`.
 
 `ReaderGeometryTargetTest` exercises the same package gate on the host JVM,
 including zero observation calls for a stock target. Compiling the Android

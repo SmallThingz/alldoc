@@ -27,6 +27,18 @@ public final class ReaderGeometryTargetTest {
         refuses(ReaderGeometryTarget.APP, null);
     }
 
+    @Test public void readerLauncherMustMatchBothTheRequestedProfileAndTheComponent() {
+        String plain = ReaderGeometryTarget.NATIVE, managed = ReaderGeometryTarget.MANAGED;
+        assertTrue(ReaderGeometryTarget.matchesLauncher(null, plain, plain));
+        assertTrue(ReaderGeometryTarget.matchesLauncher(plain, plain, plain));
+        assertTrue(ReaderGeometryTarget.matchesLauncher(managed, managed, managed));
+        assertFalse(ReaderGeometryTarget.matchesLauncher(null, managed, managed));
+        assertFalse(ReaderGeometryTarget.matchesLauncher(managed, plain, plain));
+        assertFalse(ReaderGeometryTarget.matchesLauncher(managed, plain, managed));
+        assertFalse(ReaderGeometryTarget.matchesLauncher(managed, managed, plain));
+        assertFalse(ReaderGeometryTarget.matchesLauncher("other.Activity", "other.Activity", "other.Activity"));
+    }
+
     private static void refuses(String target, String test) {
         int[] calls = {0};
         assertThrows(IllegalStateException.class, () -> ReaderGeometryTarget.read(target, test,

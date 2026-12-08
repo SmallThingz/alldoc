@@ -2,7 +2,9 @@
 package io.smallthingz.alldoc.qualification;
 
 import android.app.Activity;
+import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.Layout;
@@ -91,6 +93,7 @@ public final class ReaderTextGeometry {
                 .put("sdk", android.os.Build.VERSION.SDK_INT)
                 .put("text_utf16_units", buffer.length()).put("text_utf16be_sha256", digest(buffer))
                 .put("selection_start_utf16", start).put("selection_end_utf16", end)
+                .put("selection_bounds_layout_local", selectionBounds(layout, start, end))
                 .put("screen_bounds", rect(new Rect(screen[0], screen[1],
                         screen[0] + field.getWidth(), screen[1] + field.getHeight())))
                 .put("visible_root_coordinates", rect(visible))
@@ -120,6 +123,19 @@ public final class ReaderTextGeometry {
                 && field.getSelectionStart() == start && field.getSelectionEnd() == end,
                 "Reader changed during observation");
         return result;
+    }
+
+    // A bidi or multiline highlight can have several contours. Return their
+    // enclosing box in Layout coordinates, preserving endpoint order in the receipt.
+    @SuppressWarnings("deprecation") // Use the overload supported on minSdk 28.
+    private static Object selectionBounds(Layout layout, int anchor, int focus) throws JSONException {
+        if (anchor == focus) return JSONObject.NULL;
+        Path highlight = new Path();
+        layout.getSelectionPath(Math.min(anchor, focus), Math.max(anchor, focus), highlight);
+        if (highlight.isEmpty()) return JSONObject.NULL;
+        RectF bounds = new RectF();
+        highlight.computeBounds(bounds, true);
+        return new JSONArray().put(bounds.left).put(bounds.top).put(bounds.right).put(bounds.bottom);
     }
 
     private static void live(Activity activity, View decor) {

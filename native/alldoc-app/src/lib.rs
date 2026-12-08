@@ -70,6 +70,8 @@ struct Shell {
     home_drafts: Option<HomeDraftWatch>,
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     library_filters: Option<Result<managed_editor::LibraryFilters, ()>>,
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    library_page: Option<(library::PageQuery, Option<managed_editor::PageRead>)>,
     #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
     zoom_gate: std::rc::Rc<external_picker::zoom_mount::Gate>,
     home: Home,
@@ -90,6 +92,8 @@ impl Default for Shell {
             home_drafts: None,
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
             library_filters: None,
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            library_page: None,
             #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
             zoom_gate: Default::default(),
             home: Home::session(cfg!(all(target_os = "android", feature = "external-document-picker"))),
@@ -142,6 +146,8 @@ impl Shell {
         wake: &native_ui::android::ServiceWake) -> bool {
         if self.editor.is_some() || !matches!(self.route, Route::Unmounted) { return false; }
         self.home.filter_status(library::FilterStatus::Loading);
+        self.home.indexed = Some(library::IndexedPages::default());
+        self.home.set_load(library::Refresh::Library, Load::Ready);
         self.editor = Some((service.editor(), wake.clone()));
         true // only captures this registration; no hydration, observation or admission
     }
@@ -149,6 +155,7 @@ impl Shell {
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
     fn sync_home_drafts(&mut self) -> bool {
         if !matches!(&self.route, Route::Home(scene) if self.home.owns(scene)) {
+            self.retire_indexed_read();
             self.home_drafts = None; // revoke weak publishers before closing their exact watch
             // Withdrawing the Resume action is not a claim that the stored drafts are empty.
             self.home.observe_drafts(false);
@@ -232,6 +239,46 @@ impl Shell {
         true
     }
 
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn retire_indexed_read(&mut self) {
+        self.library_page = None;
+        if let Some(pages) = &mut self.home.indexed { pages.result = None; }
+    }
+
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn bind_indexed_read(&mut self) -> bool {
+        let Route::Home(scene) = &self.route else { return false; };
+        let Some(key) = scene.page_query.as_ref() else { self.retire_indexed_read(); return false; };
+        if self.library_page.as_ref().is_some_and(|(bound, _)| bound == key) { return false; }
+        let key = key.clone();
+        self.retire_indexed_read();
+        let read = self.editor.as_ref().and_then(|(editor, wake)| {
+            let wake = wake.clone();
+            editor.library_page(&key, move || wake.wake().is_ok()).ok().flatten()
+        });
+        let failed = read.is_none();
+        if failed { self.home.finish_indexed_page(key.clone(), Err(())); }
+        self.library_page = Some((key, read));
+        failed
+    }
+
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn take_indexed_page(&mut self) -> bool {
+        let Route::Home(scene) = &self.route else { return false; };
+        let Some((key, read)) = &mut self.library_page else { return false; };
+        if scene.page_query.as_ref() != Some(key) || !self.home.owns(scene) { return false; }
+        let Some(result) = read.as_ref().and_then(managed_editor::PageRead::take) else { return false; };
+        *read = None;
+        self.home.finish_indexed_page(key.clone(), result);
+        true
+    }
+
+    fn home_scene(&self) -> Scene {
+        let size = self.metrics;
+        self.home.window_scene(size.width, size.height, density(self.configuration),
+            font_scale(self.configuration), self.home_direction(), &[])
+    }
+
     fn show_home(&mut self) {
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         if let Some((editor, wake)) = &self.editor {
@@ -249,9 +296,9 @@ impl Shell {
             #[cfg(feature = "managed-document-editor")]
             { self.home_input = Some(incoming_documents::HomeInput::default()); }
         }
-        let size = self.metrics;
-        self.route = Route::Home(self.home.window_scene(size.width, size.height, density(self.configuration),
-            font_scale(self.configuration), self.home_direction(), &[]));
+        self.route = Route::Home(self.home_scene());
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        if self.bind_indexed_read() { self.route = Route::Home(self.home_scene()); }
     }
 
     #[cfg(any(test, not(all(target_os = "android", feature = "external-document-picker"))))]
@@ -377,6 +424,13 @@ impl Shell {
                         self.route = Route::Reader(reader);
                     }
                     Some(HomeEffect::Refresh(request)) => {
+                        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+                        if request.target == library::Refresh::Library && self.home.indexed.is_some() {
+                            self.retire_indexed_read();
+                            self.home.finish_refresh(request, Load::Ready);
+                            self.show_home();
+                            return AppChanges::ALL;
+                        }
                         self.home.finish_refresh(request, Load::Unavailable);
                         self.show_home();
                     }
@@ -457,10 +511,13 @@ impl Shell {
     fn ready(&mut self) -> AppChanges {
         #[cfg(feature = "managed-document-editor")]
         if matches!(self.route, Route::Home(_)) {
-            let changed = self.take_library_filters();
+            let filters = self.take_library_filters();
+            // Rebind before accepting any row result queued for a displaced filter.
+            if filters { self.show_home(); }
+            let changed = self.take_indexed_page();
             if changed { self.show_home(); }
             let drafts = self.ready_home_drafts();
-            return if changed { AppChanges::ALL } else { drafts };
+            return if filters || changed { AppChanges::ALL } else { drafts };
         }
         #[cfg(feature = "managed-document-editor")]
         if let Route::ManagedEditor(scene) = &mut self.route {

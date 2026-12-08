@@ -1,0 +1,41 @@
+package app.smallthingz.alldoc.ui
+
+import app.smallthingz.alldoc.state.LibraryPage
+import java.io.Closeable
+import java.util.function.IntPredicate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+
+/** One request on the receiving window. Only its own completed page may signal the Shell. */
+internal class LibraryPageRead(scope: CoroutineScope, ready: IntPredicate, read: suspend () -> LibraryPage) : Closeable {
+    private var closed = false
+    private var page: LibraryPage? = null
+    private val job: Job = scope.launch {
+        val result = try { read() } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        ensureActive()
+        if (!closed) {
+            page = result
+            if (!ready.test(result?.rows?.size ?: -1)) page = null
+        }
+    }
+
+    fun generation(): Long = checkNotNull(page).generation
+
+    fun label(index: Int): String {
+        val row = checkNotNull(page).rows[index]
+        return buildString {
+            append(row.displayTitle).append(" · ").append(row.category.label)
+            if (row.title != row.displayTitle) append(" · Matched: ").append(row.title)
+        }
+    }
+
+    override fun close() {
+        closed = true
+        page = null
+        job.cancel()
+    }
+}

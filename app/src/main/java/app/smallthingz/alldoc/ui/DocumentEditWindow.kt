@@ -13,6 +13,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.lifecycleScope
+import app.smallthingz.alldoc.state.LibraryCatalog
+import app.smallthingz.alldoc.state.LibraryCategory
+import app.smallthingz.alldoc.state.LibraryQuery
+import app.smallthingz.alldoc.state.LibrarySort
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import app.smallthingz.alldoc.state.AppAppearance
 import java.io.Closeable
@@ -73,6 +80,24 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         main()
         if (dead || closing || activity.isFinishing || activity.isDestroyed) return null
         return LibraryFilterBinding(activity.application, lifecycleScope, publish).also { it.start() }
+    }
+
+    fun readLibraryPage(text: String, sort: String, hidden: Int, offset: Int, limit: Int,
+        ready: java.util.function.IntPredicate): LibraryPageRead? {
+        main()
+        if (dead || closing || activity.isFinishing || activity.isDestroyed) return null
+        require(limit in 1..48 && hidden in 0..15)
+        val application = activity.application
+        val query = LibraryQuery(text = text, sort = LibrarySort.valueOf(sort),
+            excluded = LibraryCategory.available.filterTo(mutableSetOf()) { hidden and (1 shl it.code) != 0 })
+        return LibraryPageRead(lifecycleScope, ready) {
+            withContext(ReaderStateQueue.dispatcher) {
+                val context = currentCoroutineContext()
+                LibraryCatalog(application).use { catalog ->
+                    catalog.readPage(offset, limit + 1, query) { context.ensureActive() }
+                }
+            }
+        }
     }
 
     /** Readiness is not leave/admission authority. No model is created by this query. */

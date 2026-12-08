@@ -28,10 +28,10 @@ impl Class {
         publish: impl Fn(DraftAvailability) -> bool + Send + Sync + 'static) -> Result<Callbacks, Error> {
         self.create_with(env, vm, Signals::new(current, publish))
     }
-    pub(super) fn library_filter(&self, env: &mut Env<'_>, vm: JavaVM,
+    pub(super) fn values(&self, env: &mut Env<'_>, vm: JavaVM, values: std::ops::RangeInclusive<i32>,
         current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl Fn(i32) -> bool + Send + Sync + 'static) -> Result<Callbacks, Error> {
-        self.create_with(env, vm, Signals::for_values(-1..=15, current, publish))
+        self.create_with(env, vm, Signals::for_values(values, current, publish))
     }
     fn create_with(&self, env: &mut Env<'_>, vm: JavaVM, signals: Signals) -> Result<Callbacks, Error> {
         let local = env.new_object(&*self.0, jni_sig!("()V"), &[])?;

@@ -12,6 +12,9 @@ mod mailbox;
 mod mount;
 #[path = "library_filters.rs"]
 mod library_filters;
+#[path = "library_page.rs"]
+mod library_page;
+pub(crate) use library_page::PageRead;
 pub(crate) use library_filters::LibraryFilters;
 #[path = "drafts.rs"]
 mod drafts;
@@ -84,6 +87,7 @@ impl Window {
         env.get_method_id(&watch, jni_str!("close"), jni_sig!("()V"))?;
         env.get_method_id(&watch, jni_str!("isOpen"), jni_sig!("()Z"))?;
         library_filters::check(env, &loader, &class)?;
+        library_page::check(env, &loader, &class)?;
         let callbacks = callbacks::Class::bind(env, &loader)?;
         let mount = mount::Class::bind(env, &loader, &class)?;
         let drafts = drafts::Class::bind(env, &loader, &class)?;

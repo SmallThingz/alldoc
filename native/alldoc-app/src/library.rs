@@ -16,6 +16,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+#[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+#[path = "library/indexed_pages.rs"]
+mod indexed_pages;
+#[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+pub(crate) use indexed_pages::{IndexedPages, Page, PageQuery};
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Category {
@@ -516,6 +522,8 @@ struct OpenMenu {
 
 #[derive(Debug)]
 pub struct Home {
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    pub(crate) indexed: Option<IndexedPages>,
     filter_status: FilterStatus,
     tab: Tab,
     library: Query,
@@ -556,6 +564,8 @@ pub struct Home {
 impl Default for Home {
     fn default() -> Self {
         Self {
+            #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+            indexed: None,
             filter_status: FilterStatus::Ready, tab: Tab::Recents, library: Query::default(), folder: Query::default(),
             hidden: 0, trail: None, folder_visit: 0, page: [const { Cell::new(ResultCursor::Item(0)) }; 3], browse_page: [None; 3], open_menu: None,
             catalog: Catalog::default(), snapshot_generation: None, refresh_serial: 0, pending_refresh: [None; 4],
@@ -1264,6 +1274,8 @@ impl Home {
         });
         let content_end = dock.map_or(height, |(_, end)| end);
         let mut scene = Scene {
+            #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+            page_query: None,
             type_controls_ready: self.filter_status == FilterStatus::Ready,
             bounds: IRect::new(0, 0, width, height), direction, dock, pager: None,
             first_action: ActionId(self.next_action.get()), revision: self.revision,
@@ -1355,6 +1367,13 @@ impl Home {
                 }
             }
         }
+        #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+        if let Some(indexed) = &self.indexed && self.tab == Tab::Library && self.open_menu.is_none() {
+            self.project_indexed_page(indexed, &mut scene, top, content_end, row, bounds);
+            self.last_scene.set(scene.first_action.0);
+            self.next_action.set(scene.first_action.0 + scene.actions.len() as u32);
+            return scene;
+        }
         let mut items = Vec::new();
         if self.filter_status == FilterStatus::Unavailable && self.tab != Tab::Recents {
             items.push(Item::Text("Library settings are unavailable."));
@@ -1426,23 +1445,67 @@ impl Home {
                 if remaining == 0 { break; }
             }
             if last_page > 0 {
-                let paging = bounds(top);
-                let w = paging.right - paging.left;
-                let h = paging.bottom - paging.top;
-                scene.pager = Some((paging, page > 0, page < last_page));
-                // Both logical slots are placed, even when only one has an action.
-                let [prev, next] = scene.split(IRect::new(0, 0, w, h), w / 2);
-                if page > 0 {
-                    scene.button(prev, "Previous results".into(), HomeAction::Page(page - 1));
-                }
-                if page < last_page {
-                    scene.button(next, "Next results".into(), HomeAction::Page(page + 1));
-                }
+                scene.result_pager(bounds(top), page, page < last_page);
             }
         }
         self.last_scene.set(scene.first_action.0);
         self.next_action.set(scene.first_action.0 + scene.actions.len() as u32);
         scene
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    fn project_indexed_page(&self, indexed: &IndexedPages, scene: &mut Scene, mut top: i32,
+        end: i32, row: i32, bounds: impl Fn(i32) -> IRect) {
+        if end.saturating_sub(top) < row { return; }
+        if self.filter_status != FilterStatus::Ready {
+            scene.text(bounds(top), if self.filter_status == FilterStatus::Loading {
+                "Loading documents"
+            } else { "Library settings are unavailable." }.into());
+            return;
+        }
+        let slots = (end.saturating_sub(top) / row) as usize;
+        if slots < 2 {
+            scene.text(bounds(top), "More space is needed to browse documents.".into());
+            return;
+        }
+        let limit = (slots - 1).min(48);
+        let cursor = &self.page[Tab::Library as usize];
+        let page = match cursor.get() {
+            ResultCursor::Page(page) => page,
+            ResultCursor::Item(offset) => offset / limit,
+        };
+        let offset = page.saturating_mul(limit);
+        cursor.set(ResultCursor::Item(offset));
+        let key = PageQuery { text: self.library.text.clone(), sort: self.library.sort,
+            hidden: self.hidden, offset, limit };
+        match indexed.result.as_ref().filter(|(query, _)| query == &key).map(|(_, page)| page) {
+            None => scene.text(bounds(top), "Loading documents".into()),
+            Some(Err(())) => {
+                scene.text(bounds(top), "Library documents could not be loaded".into());
+                scene.button(bounds(top + row), "Retry library results".into(), HomeAction::Retry(Refresh::Library));
+            }
+            Some(Ok(result)) => {
+                if result.labels.is_empty() {
+                    scene.text(bounds(top), if key.text.trim().is_empty() && key.hidden == 0 {
+                        "No documents found"
+                    } else { "No matches" }.into());
+                }
+                for label in &result.labels {
+                    scene.text(bounds(top), label.clone());
+                    top += row;
+                }
+                if page > 0 || result.more { scene.result_pager(bounds(top), page, result.more); }
+            }
+        }
+        scene.page_query = Some(key);
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    pub(crate) fn finish_indexed_page(&mut self, key: PageQuery, result: Result<Page, ()>) {
+        if let Some(indexed) = &mut self.indexed {
+            if !indexed.accept(key, result) { self.page[Tab::Library as usize].set(ResultCursor::Item(0)); }
+            self.changed();
+        }
     }
 
     fn project_document(&self, scene: &mut Scene, rect: IRect, row: DocumentRow<'_>) {
@@ -1540,6 +1603,8 @@ struct Search {
 }
 
 pub struct Scene {
+    #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+    pub(crate) page_query: Option<PageQuery>,
     type_controls_ready: bool,
     bounds: IRect,
     direction: LayoutDirection,
@@ -1553,6 +1618,20 @@ pub struct Scene {
 }
 
 impl Scene {
+    fn result_pager(&mut self, paging: IRect, page: usize, more: bool) {
+        let w = paging.right - paging.left;
+        let h = paging.bottom - paging.top;
+        self.pager = Some((paging, page > 0, more));
+        // Both logical slots are placed, even when only one has an action.
+        let [prev, next] = self.split(IRect::new(0, 0, w, h), w / 2);
+        if page > 0 {
+            self.button(prev, "Previous results".into(), HomeAction::Page(page - 1));
+        }
+        if more {
+            self.button(next, "Next results".into(), HomeAction::Page(page + 1));
+        }
+    }
+
     #[cfg(any(feature = "terminal", feature = "desktop-qt"))]
     pub(crate) fn editor_action(&self) -> Option<ActionId> {
         self.search.as_ref().map(|search| search.action)
@@ -1823,6 +1902,42 @@ mod tests {
         let note = OpenLocation { id: 7, catalog_generation: 2, revision: 9,
             expected_hash: Some("hash-7".into()), uri: "scope-note".into(), mime_hint: None };
         assert_eq!(home.reduce(HomeAction::OpenDocument(note.clone())), Some(HomeEffect::OpenDocument(note)));
+    }
+
+    #[test]
+    fn indexed_windows_follow_visible_query_sort_size_and_filter_state() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let first = draw(&home);
+        let key = first.page_query.clone().unwrap();
+        assert_eq!(key.offset, 0);
+        assert!((1..=48).contains(&key.limit));
+        let page = Page { labels: (0..key.limit).map(|n| format!("Report {n}")).collect(),
+            generation: 8, more: true };
+        home.finish_indexed_page(key.clone(), Ok(page));
+        let ready = draw(&home);
+        assert!(labels(&ready).contains(&"Report 0"));
+        assert!(ready.actions.iter().all(|a| !matches!(a, HomeAction::OpenDocument(_))));
+        let next = control(&ready, "Next results");
+        home.activate(&ready, next);
+        let second = draw(&home);
+        assert_eq!(second.page_query.as_ref().unwrap().offset, key.limit);
+        assert!(!labels(&second).contains(&"Report 0"));
+        assert!(home.activate(&ready, next).is_none());
+        home.reduce(HomeAction::SetQuery("invoice".into()));
+        home.reduce(HomeAction::SetSort(Sort::NameAsc));
+        home.set_hidden_types(Category::Books.bit());
+        let narrow = home.scene(280, 480, 1.0, &[]);
+        let request = narrow.page_query.as_ref().unwrap();
+        assert_eq!(request.offset, 0);
+        assert!(request.limit < key.limit);
+        assert_eq!((&*request.text, request.sort, request.hidden), ("invoice", Sort::NameAsc, Category::Books.bit()));
+        home.filter_status(FilterStatus::Loading);
+        assert!(draw(&home).page_query.is_none());
+        home.filter_status(FilterStatus::Ready);
+        home.reduce(HomeAction::SelectTab(Tab::Recents));
+        assert!(draw(&home).page_query.is_none());
     }
 
     fn ids(catalog: &Catalog, sort: Sort) -> Vec<u64> {

@@ -25,7 +25,7 @@ impl Editor {
         let (inbox, publisher) = mailbox::Inbox::new();
         let current = publisher.clone();
         window.vm.with_local_frame(8, |env| {
-            let callbacks = window.callbacks.library_filter(env, window.vm.clone(), move || current.current(),
+            let callbacks = window.callbacks.values(env, window.vm.clone(), -1..=15, move || current.current(),
                 move |value| publisher.publish(u8::try_from(value).ok(), &notify))?;
             let local = env.call_method(window.object.as_obj(), jni_str!("observeLibraryFilters"),
                 jni_sig!("(Ljava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/LibraryFilterBinding;"),

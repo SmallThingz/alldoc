@@ -120,10 +120,14 @@ native link built with `--feature managed-document-editor` from a
 `app-link.json` and keep the prepared sources at their original location.
 
 The managed build uses the single receiver from that link. Gradle projects the
-recorded Java, Kotlin, resources and both the AndroidSVG and shared UI notices into each variant and
+recorded Java, Kotlin, resources and library notices into each variant and
 uses the bound receiver and editor rules for release shrinking. The shared UI
 partition and patched AndroidSVG module come from the selected checkout.
-Set up its pinned AndroidSVG submodule as for the stock app.
+Set up its pinned AndroidSVG submodule as for the stock app. For diagram and math
+previews, the variant stages the original `liballrender.so` and `liballrun.so`
+from `app/src/main/jniLibs/arm64-v8a`. Keep their normal renderer producer's
+`build/native/render/receipt-arm64-v8a.json` in the selected checkout. Android
+extracts the pair for the existing preview process launcher.
 
 ### Patched upstream build
 

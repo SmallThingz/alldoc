@@ -4,13 +4,24 @@ import org.gradle.api.file.FileSystemOperations
 
 def selection = alldocEditorInputs
 def prepared = alldocPreparedRoot
-def owner = gradle.ext.alldocConsumerRoot
+def checkout = gradle.ext.alldocConsumerRoot
 project(':native-ui') {
     layout.buildDirectory.set(rootProject.layout.buildDirectory.dir('native-ui'))
-    apply from: new File(owner, 'scripts/native-ui-consumer.gradle')
+    apply from: new File(checkout, 'scripts/native-ui-consumer.gradle')
 }
 
-apply from: new File(owner, 'scripts/native-ui-notices.gradle')
+apply from: new File(checkout, 'scripts/native-ui-notices.gradle')
+apply from: new File(checkout, 'scripts/render-worker-pair.gradle')
+apply from: new File(checkout, 'scripts/app-notices.gradle')
+def renderer = alldocRenderWorkerPair
+def workerFiles = renderer.map { pair ->
+    pair.binaries.collectEntries { name, id ->
+        def relative = "app/src/main/jniLibs/arm64-v8a/${name}".toString()
+        if (new File(checkout, relative).length() != id.bytes)
+            throw new GradleException("Missing or changed renderer output: ${name}")
+        [("arm64-v8a/" + name): [relative, id.sha256]]
+    }
+}
 
 project(':androidsvg') {
     layout.buildDirectory.set(layout.projectDirectory.dir('build/alldoc-migration'))
@@ -20,6 +31,11 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+    packaging.jniLibs {
+        // DocRenderCore launches these two producer-stripped executables from nativeLibraryDir.
+        useLegacyPackaging = true
+        keepDebugSymbols += ['**/liballrender.so', '**/liballrun.so', '**/liballdoc_app.so']
     }
     sourceSets.main.manifest.srcFile(selection.manifest)
     selection.rules.each { rule -> buildTypes.release.proguardFile(new File(prepared, rule)) }
@@ -39,11 +55,12 @@ dependencies {
     implementation 'org.jsoup:jsoup:1.24.1'
 }
 
-// Project only the files named in the native link's preparation. Other optional
-// inputs and the example library can coexist in the same prepared directory.
+// Stage only selected files and verify their copied bytes before AGP merges them.
 abstract class EditorFiles extends DefaultTask {
     @Internal abstract DirectoryProperty getPreparedRoot()
     @Input abstract MapProperty<String, List<String>> getEntries()
+    @org.gradle.api.tasks.Optional @InputFile abstract RegularFileProperty getWorkerReceipt()
+    @org.gradle.api.tasks.Optional @Input abstract Property<String> getWorkerReceiptHash()
     @OutputDirectory abstract DirectoryProperty getOutputDirectory()
     @Inject abstract FileSystemOperations getFileSystem()
 
@@ -53,11 +70,25 @@ abstract class EditorFiles extends DefaultTask {
         return entries.get().values().collect { row -> new File(root, row[0]) }
     }
 
+    private static String sha256(File file) {
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        file.withInputStream { input ->
+            new java.security.DigestInputStream(input, digest).transferTo(OutputStream.nullOutputStream())
+        }
+        digest.digest().encodeHex().toString()
+    }
+
+    private void verifyWorkerReceipt() {
+        if (workerReceipt.isPresent() && sha256(workerReceipt.get().asFile) != workerReceiptHash.get())
+            throw new GradleException('Renderer receipt changed after selection')
+    }
+
     @TaskAction
     void projectFiles() {
         def root = preparedRoot.get().asFile
         def dest = outputDirectory.get().asFile
         def members = entries.get()
+        verifyWorkerReceipt()
         fileSystem.sync { spec ->
             members.each { relative, row ->
                 spec.from(new File(root, row[0])) { file -> file.into(new File(relative).parent ?: '') }
@@ -65,14 +96,11 @@ abstract class EditorFiles extends DefaultTask {
             spec.into(dest)
         }
         members.each { relative, row ->
-            def digest = java.security.MessageDigest.getInstance('SHA-256')
-            new File(dest, relative).withInputStream { input ->
-                new java.security.DigestInputStream(input, digest).transferTo(OutputStream.nullOutputStream())
-            }
-            if (digest.digest().encodeHex().toString() != row[1]) {
-                throw new GradleException("Managed editor input changed: ${row[0]}")
+            if (EditorFiles.sha256(new File(dest, relative)) != row[1]) {
+                throw new GradleException("Managed Android input changed: ${row[0]}")
             }
         }
+        verifyWorkerReceipt()
     }
 }
 
@@ -99,6 +127,15 @@ if (groups.assets.containsKey(notice)) throw new GradleException('Duplicate shar
 groups.assets[notice] = [selection.uiNotice, selection.uiNoticeHash]
 
 androidComponents.onVariants { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(tasks.named('generateAllDocNotices'), { it.outputDirectory })
+    def workers = tasks.register("stage${variant.name.capitalize()}EditorWorkers", EditorFiles) {
+        preparedRoot.fileValue(checkout)
+        entries.set(workerFiles)
+        workerReceipt.fileValue(new File(checkout, 'build/native/render/receipt-arm64-v8a.json'))
+        workerReceiptHash.set(renderer.map { it.sha256 })
+        outputs.upToDateWhen { false }
+    }
+    variant.sources.jniLibs.addGeneratedSourceDirectory(workers, { it.outputDirectory })
     groups.each { kind, members ->
         def stage = tasks.register("stage${variant.name.capitalize()}Editor${kind.capitalize()}", EditorFiles) {
             if (kind == 'assets') dependsOn('verifyNativeUiNotices')

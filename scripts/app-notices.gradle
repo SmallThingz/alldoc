@@ -1,0 +1,29 @@
+def owner = gradle.ext.has('alldocConsumerRoot') ? gradle.ext.alldocConsumerRoot : rootProject.projectDir
+
+// Package the same scoped grant and attribution as the published source tree.
+@CacheableTask
+abstract class GenerateAllDocNotices extends DefaultTask {
+ @InputFile @PathSensitive(PathSensitivity.RELATIVE)
+ abstract RegularFileProperty getLicenseFile()
+ @InputFile @PathSensitive(PathSensitivity.RELATIVE)
+ abstract RegularFileProperty getNoticeFile()
+ @OutputDirectory
+ abstract DirectoryProperty getOutputDirectory()
+
+ @TaskAction
+ void generate() {
+  def directory = outputDirectory.get().asFile
+  if (!directory.isDirectory() && !directory.mkdirs()) throw new GradleException('Could not create license assets directory')
+  new File(directory, 'alldoc-notices.txt').setText(
+   licenseFile.get().asFile.getText('UTF-8') + '\n\n' + noticeFile.get().asFile.getText('UTF-8'), 'UTF-8')
+  // This task owns this generated directory; retire outputs from the old OCR task.
+  new File(directory, 'tesseract-license.txt').delete()
+  new File(directory, 'leptonica-license.txt').delete()
+ }
+}
+
+tasks.register('generateAllDocNotices', GenerateAllDocNotices) {
+ licenseFile.set(new File(owner, 'LICENSE'))
+ noticeFile.set(new File(owner, 'NOTICE'))
+ outputDirectory.set(layout.buildDirectory.dir('generated/assets/alldoc-notices'))
+}

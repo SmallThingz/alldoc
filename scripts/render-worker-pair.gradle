@@ -1,0 +1,64 @@
+// Both Android hosts use the existing arm64 reader worker and separate process launcher.
+import groovy.json.JsonSlurper
+
+def editor = gradle.ext.has('alldocConsumerRoot')
+def owner = editor ? gradle.ext.alldocConsumerRoot : rootProject.projectDir
+def receiptFile = new File(owner, 'build/native/render/receipt-arm64-v8a.json')
+def sourcePaths = ['native/render/core/src/bin/render.rs', 'native/render/core/src/lib.rs',
+    'native/render/core/src/word_reader_cli.rs', 'native/render/core/src/reader_wire.rs',
+    'native/render/patches/wordcraft.patch', 'native/render/projection.json', 'native/runner/allrun.c']
+if (editor) {
+    sourcePaths += ['native/render/build.py', 'native/render/core/Cargo.lock', 'native/render/diagram-link.json',
+        'native/render/merman-source.json', 'native/render/merman-source.sha256', 'native/render/merman-consumer/source.json',
+        'native/render/core/src/markdown_math.rs', 'native/render/core/src/diagram_managed_dispatch.rs',
+        'third_party/diagram-source-closure.json']
+}
+// Defer native inputs until a variant actually requests its workers.
+ext.alldocRenderWorkerPair = providers.fileContents(layout.projectDirectory.file(receiptFile.absolutePath)).asBytes
+    .orElse(new byte[0]).map { byte[] bytes ->
+        if (!bytes.length) throw new GradleException("Missing renderer producer receipt at ${receiptFile}")
+        def receipt = new JsonSlurper().parse(bytes, 'UTF-8')
+        if (receipt.abi != 'arm64-v8a' || !(receipt.sources_sha256 instanceof Map))
+            throw new GradleException('Expected the arm64 renderer source receipt')
+        if (editor && (!(receipt.schema_version in [3, 4]) || receipt.producer != 'normal' ||
+                receipt.diagnostic_enabled != false || receipt.requested_features != []))
+            throw new GradleException('Managed previews require the normal renderer')
+        def checked = sourcePaths.toSet()
+        if (editor) {
+            // Check every built reader, layout and raster source, including additions and removals.
+            ['native/render/core/src', 'native/render/patches', 'native/render/office-fonts'].each { root ->
+                def installed = [] as Set
+                new File(owner, root).eachFileRecurse(groovy.io.FileType.FILES) { file ->
+                    installed.add(owner.toPath().relativize(file.toPath()).toString().replace(File.separatorChar, '/' as char))
+                }
+                if (installed != receipt.sources_sha256.keySet().findAll { it.startsWith(root + '/') }.toSet())
+                    throw new GradleException("Renderer source inventory changed: ${root}")
+                checked.addAll(installed)
+            }
+            def recipe = new JsonSlurper().parse(new File(owner, 'native/render/diagram-link.json'))
+            (recipe.runtimeSources + [recipe.fontHeader]).each { path ->
+                if (!(path instanceof String) || !path.startsWith('native/render/') ||
+                        path.split('/', -1).any { it in ['', '.', '..'] })
+                    throw new GradleException('Invalid diagram build input path')
+                checked.add(path)
+            }
+            checked.add('.cargo/config.toml')
+            checked.add('native/render/core/Cargo.toml')
+        }
+        checked.each { path ->
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+            new File(owner, path).withInputStream { input ->
+                new java.security.DigestInputStream(input, digest).transferTo(OutputStream.nullOutputStream())
+            }
+            if (digest.digest().encodeHex().toString() != receipt.sources_sha256[path])
+                throw new GradleException("Renderer source differs from its producer receipt: ${path}")
+        }
+        def binaries = ['liballrender.so', 'liballrun.so'].collectEntries { name ->
+            def id = receipt.binaries?.get(name)
+            if (!(id?.bytes instanceof Number) || id.bytes < 256 || !((id.sha256 ?: '') ==~ /[a-f0-9]{64}/))
+                throw new GradleException("Missing renderer output identity: ${name}")
+            [(name): [bytes: id.bytes, sha256: id.sha256]]
+        }
+        def hash = java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()
+        return [binaries: binaries, sha256: hash]
+    }

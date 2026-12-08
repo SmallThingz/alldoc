@@ -130,9 +130,11 @@ class PreparationTests(unittest.TestCase):
             (document_extension.parent/name).write_text("stock render session only\n")
         return commit(self.repo)
 
-    def test_managed_preview_requires_both_library_notices(self):
+    def test_managed_preview_requires_library_notices(self):
         rev = self.add_managed_editor()
         for notice in (Path("app/src/main/assets/androidsvg-notices.txt"),
+                       Path("app/src/main/assets/render-notices.txt"),
+                       Path("app/src/main/assets/application-notices.txt"),
                        Path("third_party/native-ui/assets/native-ui-notices.txt")):
             with self.subTest(notice=notice):
                 self.assertIn(notice, p.app_inputs(self.repo, rev, managed_editor=True))

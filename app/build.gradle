@@ -141,11 +141,8 @@ def nativeReaderChecks = readerAbis.collectMany { abi ->
 }
 // Verify the actual pair Gradle merges against the native producer that compiled the
 // reader command dispatcher, wire implementation and Word projection used by this checkout.
-def wordReceipt = rootProject.file('build/native/render/receipt-arm64-v8a.json')
-def wordProducerInputs = ['native/render/core/src/bin/render.rs', 'native/render/core/src/lib.rs',
- 'native/render/core/src/word_reader_cli.rs', 'native/render/core/src/reader_wire.rs',
- 'native/render/patches/wordcraft.patch', 'native/render/projection.json', 'native/runner/allrun.c']
- .collectEntries { path -> [(path): rootProject.file(path)] }
+apply from: rootProject.file('scripts/render-worker-pair.gradle')
+def rendererPair = alldocRenderWorkerPair
 def verifyNativeReaders = tasks.register('verifyNativeReaders') {
  doLast {
   def missing = []
@@ -153,8 +150,6 @@ def verifyNativeReaders = tasks.register('verifyNativeReaders') {
    if (!check.library.isFile() || check.library.length() < 256) missing.add(check.label)
   }
   if (!missing.isEmpty()) throw new GradleException("Missing native readers: ${missing.join(', ')}. Run scripts/build from the project root.")
-  if (!wordReceipt.isFile()) throw new GradleException("Build the Android Word renderer with native/render/build.py before packaging.")
-  def receipt = new groovy.json.JsonSlurper().parse(wordReceipt)
   def digest = { File file ->
    def sha = java.security.MessageDigest.getInstance('SHA-256')
    file.withInputStream { stream ->
@@ -170,11 +165,9 @@ def verifyNativeReaders = tasks.register('verifyNativeReaders') {
     throw new GradleException('Packaged PDF worker differs from the qualified paper-grain worker.')
    }
   }
-  if (receipt.abi != 'arm64-v8a' || wordProducerInputs.any { path, file ->
-   receipt.sources_sha256?.get(path) != digest(file)
-  }) throw new GradleException("Rebuild the Word renderer for the current reader sources before packaging.")
+  def pair = rendererPair.get().binaries
   nativeReaderChecks.findAll { it.library.name in ['liballrender.so', 'liballrun.so'] }.each { entry ->
-   def artifact = receipt.binaries?.get(entry.library.name)
+   def artifact = pair[entry.library.name]
    if (artifact?.bytes != entry.library.length() || artifact.sha256 != digest(entry.library))
     throw new GradleException("Packaged ${entry.label} differs from the native build output.")
   }
@@ -202,33 +195,9 @@ tasks.configureEach {
  }
 }
 
-// Package the same scoped grant and attribution as the published source tree.
-@CacheableTask
-abstract class GenerateAllDocNotices extends DefaultTask {
- @InputFile @PathSensitive(PathSensitivity.RELATIVE)
- abstract RegularFileProperty getLicenseFile()
- @InputFile @PathSensitive(PathSensitivity.RELATIVE)
- abstract RegularFileProperty getNoticeFile()
- @OutputDirectory
- abstract DirectoryProperty getOutputDirectory()
+apply from: rootProject.file('scripts/app-notices.gradle')
+def generateAllDocNotices = tasks.named('generateAllDocNotices')
 
- @TaskAction
- void generate() {
-  def directory = outputDirectory.get().asFile
-  if (!directory.isDirectory() && !directory.mkdirs()) throw new GradleException('Could not create license assets directory')
-  new File(directory, 'alldoc-notices.txt').setText(
-   licenseFile.get().asFile.getText('UTF-8') + '\n\n' + noticeFile.get().asFile.getText('UTF-8'), 'UTF-8')
-  // This task owns this generated directory; retire outputs from the old OCR task.
-  new File(directory, 'tesseract-license.txt').delete()
-  new File(directory, 'leptonica-license.txt').delete()
- }
-}
-
-def generateAllDocNotices = tasks.register('generateAllDocNotices', GenerateAllDocNotices) {
- licenseFile.set(rootProject.layout.projectDirectory.file('LICENSE'))
- noticeFile.set(rootProject.layout.projectDirectory.file('NOTICE'))
- outputDirectory.set(layout.buildDirectory.dir('generated/assets/alldoc-notices'))
-}
 @CacheableTask
 abstract class GenerateAllDocAssets extends DefaultTask {
  @Input

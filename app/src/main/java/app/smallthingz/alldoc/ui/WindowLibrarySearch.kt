@@ -24,7 +24,8 @@ import java.io.Closeable
 import java.util.function.IntPredicate
 
 /** One search activation in the same Activity content frame that hosts the published Home. */
-internal class WindowLibrarySearch(private val host: FrameLayout, query: String, private val scope: CoroutineScope,
+internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
+    private val visit: LibraryQuerySelections.Visit, private val scope: CoroutineScope,
     private val current: () -> Boolean, private val ready: IntPredicate) : Closeable {
     private var appearance = AppAppearance()
     private var colors = NativeControlStyle(NativeReaderTheme.palette(host.context, appearance))
@@ -40,6 +41,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private var mounted = false
     private var retired = false
     private var escapeQuery: String? = null
+    private var inputRevision = 0L
     private val ime = host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private val keyboard = Runnable {
         if (ownsField() && input.isShown && input.hasFocus() && input.hasWindowFocus())
@@ -70,14 +72,16 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         }
         input.setText(query)
         input.setSelection(input.length())
+        input.restoreLibraryQuery(query, visit.selection)
         input.setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_SEARCH || !ownsField()) false
             else { input.removeCallbacks(keyboard); ime.hideSoftInputFromWindow(input.windowToken, 0); true }
         }
     }
 
-    private fun ownsField() = !closed && !retired && current() && field.parent === host && field.isAttachedToWindow
+    private fun ownsField() = !closed && !retired && visit.isCurrent() && current() && field.parent === host && field.isAttachedToWindow
     private val watcher = input.doAfterTextChanged {
+        inputRevision++
         if (escapeQuery == null && ownsField() && !ready.test(1)) retired = true
     }
     private val detached = object : View.OnAttachStateChangeListener {
@@ -166,13 +170,17 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         if (!ownsField()) return
         val previous = host.findFocus()
         input.doOnLayout {
-            if (ownsField() && (host.findFocus() === previous || input.hasFocus()) && input.requestFocus())
-                input.post(keyboard)
+            if (!ownsField() || (host.findFocus() !== previous && !input.hasFocus())) return@doOnLayout
+            input.preservingLibrarySelection({ inputRevision }, ::ownsField) {
+                if (input.requestFocus() && ownsField() && input.hasFocus()) input.post(keyboard)
+            }
         }
     }
 
     override fun close() {
         if (closed) return
+        val selection = if (ownsField()) input.libraryQuerySnapshot() else null
+        visit.finish(selection)
         closed = true
         stopWatchingAppearance()
         input.removeCallbacks(keyboard)

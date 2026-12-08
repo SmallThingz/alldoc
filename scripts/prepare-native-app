@@ -41,7 +41,7 @@ OWNED_PDF_FILES = (*OWNED_PDF_SOURCES, Path("app/src/main/assets/pdf-notices.txt
 # Kotlin module/classpath or permission to package an editor in the stock APK.
 # All dependencies/resources still belong to their original app/shared modules.
 MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name for name in (
-    "ReaderStateQueue.kt", "LibrarySearchField.kt", "WindowLibrarySearch.kt", "LibraryTypeSettings.kt", "LibraryFilterBinding.kt", "LibraryPageRead.kt", "IndexedLibraryInput.kt",
+    "ReaderStateQueue.kt", "LibrarySearchField.kt", "WindowLibrarySearch.kt", "NativeLibraryQuerySnapshot.kt", "LibraryTypeSettings.kt", "LibraryFilterBinding.kt", "LibraryPageRead.kt", "IndexedLibraryInput.kt",
     "DocumentEditWindow.kt", "DocumentEditorStore.kt", "DocumentDraftPreparation.kt",
     "DocumentDraftCallbacks.kt", "DocumentLeaveCallbacks.java", "DocumentBackCallbacks.java",
     "MarkdownDraftObservation.kt", "MarkdownCopyPicker.kt", "MarkdownEditModel.kt",

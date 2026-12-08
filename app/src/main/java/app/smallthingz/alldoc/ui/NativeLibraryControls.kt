@@ -471,18 +471,8 @@ internal class NativeLibraryControls(context: Context) : LinearLayout(context) {
         bindFilter?.invoke()
     }
 
-    private inline fun preservingSearchSelection(action: () -> Unit) {
-        val editable = input.text
-        val revision = inputRevision
-        val start = input.selectionStart
-        val end = input.selectionEnd
-        action()
-        if (input.text === editable && inputRevision == revision &&
-            start in 0..editable.length && end in 0..editable.length &&
-            (input.selectionStart != start || input.selectionEnd != end)) {
-            input.setSelection(start, end)
-        }
-    }
+    private inline fun preservingSearchSelection(action: () -> Unit) =
+        input.preservingLibrarySelection({ inputRevision }, change = action)
 
     private fun showSearchLauncher(shown: Boolean) {
         if (leadingShown == shown) return
@@ -543,20 +533,12 @@ internal class NativeLibraryControls(context: Context) : LinearLayout(context) {
         return true
     }
 
-    fun querySnapshot(): NativeLibraryQuerySnapshot? {
-        val text = input.text.toString()
-        val start = input.selectionStart
-        val end = input.selectionEnd
-        return if (start in 0..text.length && end in 0..text.length) NativeLibraryQuerySnapshot(text, start, end) else null
-    }
+    fun querySnapshot() = input.libraryQuerySnapshot()
 
     fun renderScope(query: String, hidden: Set<LibraryCategory>, enabled: Boolean, typesEnabled: Boolean,
         sort: LibrarySort, selection: NativeLibraryQuerySnapshot?) {
         render(query, hidden, enabled, typesEnabled, sort)
-        if (selection != null && selection.query == query && TextUtils.equals(input.text, query) &&
-            selection.start in 0..query.length && selection.end in 0..query.length) {
-            input.setSelection(selection.start, selection.end)
-        }
+        input.restoreLibraryQuery(query, selection)
     }
 
     private fun cancelSearchKeyboardRequest() { removeCallbacks(showSearchKeyboard) }

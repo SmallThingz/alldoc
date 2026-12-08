@@ -12,7 +12,7 @@ impl Shell {
         self.library_search = self.editor.as_ref().and_then(|(owner, wake)| {
             let back = platform_contract::new_back_owner()?;
             let wake = wake.clone();
-            owner.open_search(action, &value, back, move || wake.wake().is_ok()).ok().flatten()
+            owner.open_search(action, &value, tab == Tab::Folders, back, move || wake.wake().is_ok()).ok().flatten()
         });
         if self.library_search.is_some() { self.show_home(); }
         else { self.route = Route::NeedsHost(HomeEffect::EditSearch { tab, editor: action, value }); }

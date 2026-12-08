@@ -89,12 +89,19 @@ public final class LibrarySearchInstrumentationTest {
                 InputConnection input = e.onCreateInputConnection(new EditorInfo());
                 assertNotNull(input);
                 assertTrue(input.commitText("tab query", 1));
+                assertTrue(input.setSelection(1, 6));
                 assertTrue(recents.performClick());
             });
             button(window, "Recents (selected)", b -> assertNull(find(b.getRootView(), EditText.class,
                     e -> "Find documents".equals(e.getContentDescription()))));
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find: tab query", b -> assertTrue(b.isEnabled()));
+            button(window, "Find: tab query", b -> assertTrue(b.performClick()));
+            whenVisible(window, EditText.class, e -> e.hasFocus() && "Find documents".equals(e.getContentDescription()), e -> {
+                assertEquals("tab query", e.getText().toString());
+                assertEquals(1, e.getSelectionStart());
+                assertEquals(6, e.getSelectionEnd());
+                assertEquals(-1, BaseInputConnection.getComposingSpanStart(e.getText()));
+            });
         }
     }
 

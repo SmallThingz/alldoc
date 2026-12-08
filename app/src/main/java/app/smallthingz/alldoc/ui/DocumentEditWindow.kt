@@ -46,6 +46,7 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
     private var current: Mount? = null
     private var draftWatch: DraftWatch? = null
     private var drafts: PreparedDrafts? = null
+    private val searchSelections = LibraryQuerySelections()
 
     companion object {
         private fun main() = check(Looper.myLooper() === Looper.getMainLooper())
@@ -82,12 +83,12 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         return LibraryFilterBinding(activity.application, lifecycleScope, publish).also { it.start() }
     }
 
-    fun openLibrarySearch(query: String, ready: java.util.function.IntPredicate): WindowLibrarySearch? {
+    fun openLibrarySearch(query: String, folder: Boolean, ready: java.util.function.IntPredicate): WindowLibrarySearch? {
         main()
         if (!isReady() || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return null
         val host = activity.findViewById<FrameLayout>(android.R.id.content) ?: return null
         if (!host.isAttachedToWindow) return null
-        return WindowLibrarySearch(host, query, lifecycleScope, { !dead && !closing && !activity.isFinishing &&
+        return WindowLibrarySearch(host, query, searchSelections.begin(folder), lifecycleScope, { !dead && !closing && !activity.isFinishing &&
             !activity.isDestroyed && activity.findViewById<View>(android.R.id.content) === host }, ready)
     }
 

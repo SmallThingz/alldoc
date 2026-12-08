@@ -147,6 +147,7 @@ final class AppLinkInput {
     }
 
     private static final String DOCUMENT = 'third_party/native-ui-rust/crates/native-ui/android/document/'
+    private static final String UI_NOTICE = 'third_party/native-ui/assets/native-ui-notices.txt'
     private static final String EDITOR_RULES = 'native/alldoc-app/android/managed-editor-consumer-rules.pro'
 
     private static void checkFile(File file, Map expected) {
@@ -179,6 +180,7 @@ final class AppLinkInput {
         // Pair the checkout's included modules with the original native producer's app projection.
         def checkout = new File(upstream.parentFile, '../..')
         def moduleFiles = ['third_party/native-ui/source.json', 'scripts/native-ui.settings.gradle', 'scripts/native-ui-consumer.gradle',
+            'scripts/native-ui-notices.gradle', 'scripts/native-ui-notices.py', 'scripts/native-ui-attribution.py', UI_NOTICE,
             'third_party/androidsvg.json', 'third_party/androidsvg/build.gradle', 'third_party/androidsvg/prepare-source.py',
             'third_party/androidsvg/src/main/AndroidManifest.xml']
         moduleFiles.each { path ->
@@ -187,7 +189,7 @@ final class AppLinkInput {
         }
         def appSources = sources.findAll { path, ignored -> path != EDITOR_RULES && !(path in moduleFiles) }
         require(sources.containsKey('app/src/main/assets/androidsvg-notices.txt'), 'missing AndroidSVG notice')
-        return [sources: appSources, document: DOCUMENT + 'DocumentActivity.java',
+        return [sources: appSources, uiNotice: UI_NOTICE, uiNoticeHash: sources[UI_NOTICE], document: DOCUMENT + 'DocumentActivity.java',
                 documentHash: pair.inputs[DOCUMENT + 'DocumentActivity.java'].sha256,
                 rules: [DOCUMENT + 'consumer-rules.pro', EDITOR_RULES], manifest: manifest]
     }

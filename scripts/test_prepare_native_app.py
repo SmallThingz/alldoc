@@ -130,15 +130,20 @@ class PreparationTests(unittest.TestCase):
             (document_extension.parent/name).write_text("stock render session only\n")
         return commit(self.repo)
 
-    def test_managed_preview_requires_its_patched_svg_notice(self):
-        notice = Path("app/src/main/assets/androidsvg-notices.txt")
+    def test_managed_preview_requires_both_library_notices(self):
         rev = self.add_managed_editor()
-        self.assertIn(notice, p.app_inputs(self.repo, rev, managed_editor=True))
-        self.assertNotIn(notice, p.app_inputs(self.repo, rev))
-        (self.repo / notice).unlink()
-        without_notice = commit(self.repo)
-        with self.assertRaisesRegex(ValueError, "missing app input: .*androidsvg-notices"):
-            p.app_inputs(self.repo, without_notice, managed_editor=True)
+        for notice in (Path("app/src/main/assets/androidsvg-notices.txt"),
+                       Path("third_party/native-ui/assets/native-ui-notices.txt")):
+            with self.subTest(notice=notice):
+                self.assertIn(notice, p.app_inputs(self.repo, rev, managed_editor=True))
+                self.assertNotIn(notice, p.app_inputs(self.repo, rev))
+                file = self.repo / notice
+                original = file.read_bytes()
+                file.unlink()
+                without_notice = commit(self.repo)
+                with self.assertRaisesRegex(ValueError, "missing app input: .*" + notice.stem):
+                    p.app_inputs(self.repo, without_notice, managed_editor=True)
+                file.write_bytes(original)
 
     def test_managed_editor_projection_is_explicit_and_excludes_other_activities(self):
         rev = self.add_managed_editor()

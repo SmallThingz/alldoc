@@ -10,6 +10,8 @@ project(':native-ui') {
     apply from: new File(owner, 'scripts/native-ui-consumer.gradle')
 }
 
+apply from: new File(owner, 'scripts/native-ui-notices.gradle')
+
 project(':androidsvg') {
     layout.buildDirectory.set(layout.projectDirectory.dir('build/alldoc-migration'))
 }
@@ -92,9 +94,14 @@ def receiver = 'io/smallthingz/nativeui/DocumentActivity.java'
 if (groups.java.containsKey(receiver)) throw new GradleException('Duplicate DocumentActivity in managed editor sources')
 groups.java[receiver] = [selection.document, selection.documentHash]
 
+def notice = 'native-ui-notices.txt'
+if (groups.assets.containsKey(notice)) throw new GradleException('Duplicate shared UI notice in managed editor assets')
+groups.assets[notice] = [selection.uiNotice, selection.uiNoticeHash]
+
 androidComponents.onVariants { variant ->
     groups.each { kind, members ->
         def stage = tasks.register("stage${variant.name.capitalize()}Editor${kind.capitalize()}", EditorFiles) {
+            if (kind == 'assets') dependsOn('verifyNativeUiNotices')
             preparedRoot.fileValue(prepared)
             entries.set(members)
         }

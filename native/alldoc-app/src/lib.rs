@@ -219,9 +219,11 @@ impl Shell {
     }
 
     fn show_home(&mut self) {
-        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        #[cfg(target_os = "android")]
         if !matches!(self.route, Route::Home(_)) {
-            self.home_input = Some(incoming_documents::HomeInput::default());
+            self.home.dismiss_menu();
+            #[cfg(feature = "managed-document-editor")]
+            { self.home_input = Some(incoming_documents::HomeInput::default()); }
         }
         let size = self.metrics;
         self.route = Route::Home(self.home.window_scene(size.width, size.height, density(self.configuration),
@@ -255,8 +257,9 @@ impl Shell {
     }
 
     #[cfg(target_os = "android")]
-    fn reader_back_scope(&self) -> Option<native_ui::app::SystemBackScope> {
+    fn route_back_scope(&self) -> Option<native_ui::app::SystemBackScope> {
         match &self.route {
+            Route::Home(scene) => self.home.menu_back_owner(scene).map(native_ui::app::SystemBackScope),
             Route::Reader(reader) => reader.home_back,
             _ => None,
         }
@@ -330,7 +333,13 @@ impl Shell {
                 if matches!(self.route, Route::Home(_)) { self.show_home(); }
             }
             #[cfg(target_os = "android")]
-            AppEvent::SystemBackCommitted(scope) if self.reader_back_scope() == Some(scope) => {
+            AppEvent::SystemBackCommitted(scope) => {
+                let handled = match &self.route {
+                    Route::Home(scene) => self.home.dismiss_menu_if_current(scene, scope.0),
+                    Route::Reader(reader) => reader.home_back == Some(scope),
+                    _ => false,
+                };
+                if !handled { return AppChanges::NONE; }
                 self.show_home();
             }
             AppEvent::Action(action) => match &mut self.route {
@@ -564,7 +573,7 @@ impl Shell {
 
     fn present_scene<H: AppHost>(&self, frame: Frame<'_, H>, root: &Node<'_>) -> Result<(), H::Error> {
         #[cfg(target_os = "android")]
-        { frame.present_with_system_back(root, self.reader_back_scope()) }
+        { frame.present_with_system_back(root, self.route_back_scope()) }
         #[cfg(not(target_os = "android"))]
         { frame.present(root) }
     }
@@ -1333,19 +1342,38 @@ mod tests {
         let mut shell = Shell::default();
         shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
         click(&mut shell, "Open Office guide example");
-        let first = shell.reader_back_scope().unwrap();
+        let first = shell.route_back_scope().unwrap();
         click(&mut shell, "Next text");
         shell.update(AppEvent::Resized(WindowMetrics::new(640, 360)));
-        assert_eq!(shell.reader_back_scope(), Some(first));
+        assert_eq!(shell.route_back_scope(), Some(first));
         assert!(!shell.update(AppEvent::SystemBackCommitted(first)).is_empty());
-        assert!(shell.reader_back_scope().is_none());
+        assert!(shell.route_back_scope().is_none());
         click(&mut shell, "Open Office guide example");
-        let second = shell.reader_back_scope().unwrap();
+        let second = shell.route_back_scope().unwrap();
         assert_ne!(second, first);
         assert!(shell.update(AppEvent::SystemBackCommitted(first)).is_empty());
-        assert_eq!(shell.reader_back_scope(), Some(second));
+        assert_eq!(shell.route_back_scope(), Some(second));
         assert!(!shell.update(AppEvent::SystemBackCommitted(second)).is_empty());
         assert!(matches!(shell.route, Route::Home(_)));
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn committed_back_dismisses_only_the_menu_that_published_it() {
+        let mut shell = shell_with_picker();
+        shell.update(AppEvent::Opened(WindowMetrics::new(520, 700)));
+        click(&mut shell, "Library");
+        click(&mut shell, "Filter documents");
+        let filters = shell.route_back_scope().unwrap();
+        click(&mut shell, "Sort documents · Recently modified");
+        let sort = shell.route_back_scope().unwrap();
+        assert_ne!(filters, sort);
+        assert!(shell.update(AppEvent::SystemBackCommitted(filters)).is_empty());
+        assert_eq!(shell.route_back_scope(), Some(sort));
+        assert!(!shell.update(AppEvent::SystemBackCommitted(sort)).is_empty());
+        assert!(matches!(&shell.route, Route::Home(scene) if shell.home.owns(scene)));
+        assert!(shell.route_back_scope().is_none());
+        assert!(shell.update(AppEvent::SystemBackCommitted(sort)).is_empty());
     }
 
     #[test]

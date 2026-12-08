@@ -498,6 +498,13 @@ enum ResultCursor {
 enum LibraryMenu { Filter, Sort }
 
 #[derive(Debug)]
+struct OpenMenu {
+    kind: LibraryMenu,
+    #[cfg(any(target_os = "android", test))]
+    back_owner: Option<std::num::NonZeroU32>,
+}
+
+#[derive(Debug)]
 pub struct Home {
     tab: Tab,
     library: Query,
@@ -507,7 +514,7 @@ pub struct Home {
     folder_visit: u32,
     page: [Cell<ResultCursor>; 3],
     browse_page: [Option<ResultCursor>; 3],
-    open_menu: Option<LibraryMenu>,
+    open_menu: Option<OpenMenu>,
     catalog: Catalog,
     #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
     display_names: Vec<(u64, String)>, // presentation only; never sort/search/source authority
@@ -696,7 +703,6 @@ impl Home {
             } else {
                 self.trail = None;
                 self.folder.text.clear();
-                if self.tab == Tab::Folders { self.open_menu = None; }
             }
         }
         if had_scope != self.folder_refresh() {
@@ -817,6 +823,7 @@ impl Home {
     }
 
     fn scope_changed(&mut self) {
+        if self.tab == Tab::Folders { self.open_menu = None; }
         self.folder_visit = self.folder_visit.checked_add(1).expect("folder visit identifier exhausted");
         self.scoped_load = None;
         self.pending_refresh[3] = None;
@@ -831,10 +838,31 @@ impl Home {
         if trail.visited.len() > 1 { trail.visited.pop(); } else {
             self.trail = None;
             self.folder.text.clear();
-            self.open_menu = None;
         }
         self.scope_changed();
         true
+    }
+
+    fn menu_is(&self, kind: LibraryMenu) -> bool {
+        self.open_menu.as_ref().is_some_and(|menu| menu.kind == kind)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn menu_back_owner(&self, scene: &Scene) -> Option<std::num::NonZeroU32> {
+        if !self.owns(scene) { return None; }
+        self.open_menu.as_ref()?.back_owner
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn dismiss_menu_if_current(&mut self, scene: &Scene, owner: std::num::NonZeroU32) -> bool {
+        if self.menu_back_owner(scene) != Some(owner) { return false; }
+        self.dismiss_menu();
+        true
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn dismiss_menu(&mut self) {
+        if self.open_menu.take().is_some() { self.changed(); }
     }
 
     /// Handles in-Home Back; the shell owns system Back and reader navigation.
@@ -958,7 +986,11 @@ impl Home {
             HomeAction::ShowFilters | HomeAction::ShowSort => {
                 self.search_slot()?;
                 let menu = if action == HomeAction::ShowSort { LibraryMenu::Sort } else { LibraryMenu::Filter };
-                self.open_menu = (self.open_menu != Some(menu)).then_some(menu);
+                self.open_menu = (!self.menu_is(menu)).then(|| OpenMenu {
+                    kind: menu,
+                    #[cfg(any(target_os = "android", test))]
+                    back_owner: crate::platform_contract::new_back_owner(),
+                });
                 None
             }
             HomeAction::Page(page) => { self.page[index].set(ResultCursor::Page(page)); None }
@@ -1264,24 +1296,24 @@ impl Home {
             if has_query {
                 scene.button(clear_bounds, "Clear search".into(), HomeAction::SetQuery(String::new()));
             }
-            scene.button(filter_bounds, if self.open_menu == Some(LibraryMenu::Filter) {
+            scene.button(filter_bounds, if self.menu_is(LibraryMenu::Filter) {
                 "Done with filters".into()
             } else {
                 "Filter documents".into()
             }, HomeAction::ShowFilters);
-            scene.button(sort_bounds, if self.open_menu == Some(LibraryMenu::Sort) {
+            scene.button(sort_bounds, if self.menu_is(LibraryMenu::Sort) {
                 "Done sorting".into()
             } else {
                 format!("Sort documents · {}", query.sort.title())
             }, HomeAction::ShowSort);
             top += row;
-            if self.open_menu == Some(LibraryMenu::Sort) {
+            if self.menu_is(LibraryMenu::Sort) {
                 for sort in Sort::ALL {
                     let label = if sort == query.sort { format!("{} (selected)", sort.title()) } else { sort.title().into() };
                     scene.button(bounds(top), label, HomeAction::SetSort(sort));
                     top += row;
                 }
-            } else if self.open_menu == Some(LibraryMenu::Filter) {
+            } else if self.menu_is(LibraryMenu::Filter) {
                 for category in Category::ALL {
                     let verb = if self.hidden & category.bit() == 0 { "Hide" } else { "Show" };
                     scene.button(bounds(top), format!("{verb} {}", category.title()), HomeAction::ToggleCategory(category));
@@ -2010,6 +2042,38 @@ mod tests {
         assert_eq!(children.len(), 2);
         let Content::Frame { children } = children[0].content else { panic!("missing content group") };
         children
+    }
+
+    #[test]
+    fn back_owners_follow_the_displayed_menu_across_reflow_and_replacement() {
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.reduce(HomeAction::SetQuery("report".into()));
+        let initial = home.scene(520, 400, 1.0, &[]);
+        assert!(home.menu_back_owner(&initial).is_none());
+        home.reduce(HomeAction::ShowFilters);
+        let old = home.scene(520, 400, 1.0, &[]);
+        let filter = home.menu_back_owner(&old).unwrap();
+        let reflow = home.scene(900, 700, 1.0, &[]);
+        assert!(home.menu_back_owner(&old).is_none());
+        assert_eq!(home.menu_back_owner(&reflow), Some(filter));
+        home.reduce(HomeAction::ShowSort);
+        let sort = home.scene(900, 700, 1.0, &[]);
+        let second = home.menu_back_owner(&sort).unwrap();
+        assert_ne!(filter, second);
+        assert!(!home.dismiss_menu_if_current(&sort, filter));
+        assert!(!home.dismiss_menu_if_current(&old, filter));
+        assert_eq!(home.menu_back_owner(&sort), Some(second));
+        assert!(home.dismiss_menu_if_current(&sort, second));
+        assert!(!home.dismiss_menu_if_current(&sort, second));
+        let after = home.scene(900, 700, 1.0, &[]);
+        assert!(home.menu_back_owner(&after).is_none());
+        assert_eq!(home.library.text, "report");
+        home.reduce(HomeAction::ShowSort);
+        let reopened = home.scene(900, 700, 1.0, &[]);
+        assert_ne!(home.menu_back_owner(&reopened).unwrap(), second);
+        home.reduce(HomeAction::SelectTab(Tab::Recents));
+        assert!(home.menu_back_owner(&reopened).is_none());
     }
 
     #[test]

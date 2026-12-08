@@ -18,6 +18,15 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+/// A fresh Back owner for one menu or Reader visit. Exhaustion leaves platform Back unclaimed.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn new_back_owner() -> Option<std::num::NonZeroU32> {
+    use std::sync::atomic::AtomicU32;
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .ok().and_then(std::num::NonZeroU32::new)
+}
+
 /// Opaque provider identifier, never a local path or evidence of permission.
 #[derive(Clone, Eq, PartialEq)]
 pub struct ContentUri(Arc<str>);

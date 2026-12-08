@@ -488,10 +488,7 @@ impl Reader {
     /// A redraw keeps this token so it cannot reorder the platform selection callback.
     #[cfg(target_os = "android")]
     pub(super) fn returning_home(mut self) -> Self {
-        use std::{num::NonZeroU32, sync::atomic::{AtomicU32, Ordering}};
-        static NEXT: AtomicU32 = AtomicU32::new(1);
-        self.home_back = NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .ok().and_then(NonZeroU32::new).map(native_ui::app::SystemBackScope);
+        self.home_back = crate::platform_contract::new_back_owner().map(native_ui::app::SystemBackScope);
         self
     }
 

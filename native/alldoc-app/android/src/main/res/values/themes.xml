@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <color name="window_accent">#6750A4</color>
     <color name="launch_backdrop">#F6F6F6</color>
 
@@ -8,6 +8,7 @@
     </style>
 
     <style name="Theme.AllDoc.Window" parent="Theme.AllDoc.Platform">
+        <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
         <item name="android:colorBackground">@color/launch_backdrop</item>
         <item name="android:windowBackground">@color/launch_backdrop</item>
         <item name="android:statusBarColor">@color/launch_backdrop</item>

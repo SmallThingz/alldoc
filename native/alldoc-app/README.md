@@ -313,13 +313,10 @@ or close drops it before another visit can be observed. Failed signaling removes
 only the matching sample, and unavailable observation does not retry on redraw.
 This is availability only, not permission to open a draft or leave an editor.
 
-`Shell::install_managed_editor` is deliberately **not connected** to the current
-launcher: the selected shared initializer lends the original result wake but not
-its UI-local `Services` backend. The original shared owner must provide that lend
-before initial Home hydration and the real managed route can be enabled. Neither
-a worker-safe projection nor a synthetic activation substitutes for it. The
-existing stock packaging gate remains unchanged; mailbox/leaf tests are not an
-Android application or mounted-editor acceptance result.
+With `managed-document-editor`, the pre-Opened initializer passes the bound
+UI-local `Services` and that registration's result-only wake to
+`Shell::install_managed_editor`. It does not activate the picker or start
+hydration. The stock NativeActivity package does not enable this profile.
 
 The managed editor JNI adapter now retains the original `DocumentEditWindow.mount`
 result. Move `MountedEditor` into the shared frame's retire closure; store only its

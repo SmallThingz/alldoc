@@ -30,7 +30,7 @@ def expect(actual, expected, context):
         raise ValueError(f"{context}: expected {expected!r}, got {actual!r}")
 
 
-def decode_resources(dump, tracked=TRACKED):
+def decode_resources(dump, tracked=TRACKED, *, nodpi=()):
     ids, values = {}, {}
     name = config = None
     in_app = False
@@ -46,6 +46,8 @@ def decode_resources(dump, tracked=TRACKED):
         elif name and (variant := re.fullmatch(r"      \(([^)]*)\) (.+)", line)):
             config = variant[1]
             allowed = r"anydpi(?:-v\d+)?" if name == ICON else r"(?:(?:notnight|night)(?:-v\d+)?|v\d+)?"
+            if name in nodpi:
+                allowed = r"nodpi(?:-v4)?"
             if not re.fullmatch(allowed, config):
                 raise ValueError(f"{name}: unsupported qualifier {config!r}")
             expect(config in values[name], False, f"{name}: duplicate ({config})")
@@ -93,6 +95,9 @@ def check_theme(ids, values):
             for attr, label in (("0x010104e0", "windowLightStatusBar"),
                                 ("0x0101056c", "windowLightNavigationBar")):
                 expect(attrs.get(attr), "false" if night else "true", f"{context} {label}")
+
+            if api >= 29:
+                expect(attrs.get("0x0101058c"), "false", f"{context} forceDarkAllowed")
 
             def check_attribute(attr, name):
                 target = attrs.get(attr)

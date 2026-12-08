@@ -1585,7 +1585,10 @@ impl Scene {
             }
             let content = match part.action {
                 Some(action) => Content::Button {
-                    label_layout: ButtonLabelLayout::PlatformDefault,
+                    label_layout: match self.actions[(action.0 - self.first_action.0) as usize] {
+                        HomeAction::ShowFilters | HomeAction::ShowSort => ButtonLabelLayout::Wrap,
+                        _ => ButtonLabelLayout::PlatformDefault,
+                    },
                     label: &part.label, action, enabled: true,
                 },
                 None => Content::Text { text: &part.label },

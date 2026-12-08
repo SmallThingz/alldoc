@@ -93,3 +93,31 @@ fn real_keyboard_canonical_repaint_resize_back_return_and_close(){
     let bytes=inspect.0.borrow();assert!(bytes.len()>100);
     assert!(bytes.ends_with(b"\x1b[?1049l"),"original session must restore its screen modes");
 }
+
+#[test]
+fn library_shows_the_full_sort_caption_in_terminal_cells() {
+    use alldoc_app::terminal_app::TerminalApp;
+    use native_ui::{app::WindowMetrics, RenderTarget};
+
+    for (columns, rows) in [(60, 45), (92, 25)] {
+        let mut surface = TerminalSurface::new(columns, rows, TerminalMetrics::default(),
+            TerminalTheme::default()).unwrap();
+        let bounds = surface.viewport();
+        let mut app = TerminalApp::default();
+        app.update(AppEvent::Opened(WindowMetrics::new(bounds.right as u32, bounds.bottom as u32)));
+        let library = app.with_node(|node| button(node, "Library")).flatten().unwrap();
+        app.update(AppEvent::Action(library));
+        app.with_node(|node| (&mut surface).render(node)).unwrap().unwrap();
+
+        let mut row = String::new();
+        let mut visible = String::new();
+        for y in 0..rows {
+            surface.row_text(y, &mut row);
+            visible.push_str(row.trim_end());
+            visible.push('\n');
+        }
+        for word in ["Sort documents", "Recently", "modified"] {
+            assert!(visible.contains(word), "Missing {word} at {columns} columns:\n{visible}");
+        }
+    }
+}

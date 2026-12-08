@@ -105,6 +105,31 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    @Test public void pendingEditKeepsTheSortMenuAndTheSameField() {
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            AtomicReference<EditText> field = new AtomicReference<>();
+            whenVisible(window, Button.class, b -> b.isEnabled() && b.getText().toString().startsWith("Sort documents · ")
+                    && find(b.getRootView(), EditText.class, EditText::hasFocus) != null, sort -> {
+                EditText editor = find(sort.getRootView(), EditText.class, EditText::hasFocus);
+                assertEquals("Find documents", editor.getContentDescription());
+                field.set(editor);
+                InputConnection connection = editor.onCreateInputConnection(new EditorInfo());
+                assertNotNull(connection);
+                assertTrue(connection.commitText("edited", 1));
+                assertTrue(sort.performClick());
+            });
+            button(window, "Name A–Z", choice -> assertTrue(choice.performClick()));
+            button(window, "Sort documents · Name A–Z", sort -> {
+                EditText current = find(sort.getRootView(), EditText.class,
+                        e -> "Find documents".equals(e.getContentDescription()));
+                assertSame(field.get(), current);
+                assertEquals("edited", current.getText().toString());
+            });
+        }
+    }
+
     private static ActivityScenario<Activity> launchHome() {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         assertEquals(ReaderGeometryTarget.APP, runner.getTargetContext().getPackageName());

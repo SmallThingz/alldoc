@@ -1088,9 +1088,11 @@ impl Home {
         if let Some((editor, text)) = query {
             let field = scene.search.as_ref().filter(|s| s.action == editor && self.editor == editor)?;
             let same_term = search_term(&field.value) == search_term(&text);
-            // Navigation stays valid across a changed filter. A result row belongs
-            // to the filter that produced it. Take the text even for an obsolete tap.
-            if self.commit_search(editor, text) && !same_term && !matches!(offered, Some(HomeAction::SelectTab(_))) {
+            // The tab bar and filter/sort controls apply to the whole section.
+            // Result rows and their recovery actions belong to the previous search.
+            let section_control = matches!(offered, Some(HomeAction::SelectTab(_) | HomeAction::ShowFilters |
+                HomeAction::ShowSort | HomeAction::ToggleCategory(_) | HomeAction::SetSort(_)));
+            if self.commit_search(editor, text) && !same_term && !section_control {
                 return None;
             }
         }
@@ -2067,6 +2069,37 @@ mod tests {
         assert_eq!(home.activate_with_query(&new_visit, control(&new_visit, "Recents"), Some((editor, "late".into()))), None);
         assert_eq!(home.library.text, "fresh");
         assert_eq!(home.tab, Tab::Library);
+    }
+
+    #[test]
+    fn pending_search_keeps_current_filter_and_sort_commands() {
+        for tab in [Tab::Library, Tab::Folders] {
+            let mut home = Home::session(true);
+            home.replace_catalog(fixture());
+            home.reduce(HomeAction::SelectTab(tab));
+            if tab == Tab::Folders { home.reduce(HomeAction::EnterRoot("root-grant".into())); }
+            let before = draw(&home);
+            let editor = before.search.as_ref().unwrap().action;
+            home.activate_with_query(&before, control(&before, "Filter documents"), Some((editor, "a".into())));
+            assert!(home.menu_is(LibraryMenu::Filter));
+            let filters = draw(&home);
+            let toggle = control(&filters, "Hide Books");
+            let edit = || Some((editor, "ab".to_owned()));
+            assert_eq!(home.activate_with_query(&filters, toggle, edit()),
+                Some(HomeEffect::StoreHiddenTypes(Category::Books.bit())));
+            assert_eq!(home.activate_with_query(&filters, toggle, edit()), None);
+            assert_eq!(home.hidden, Category::Books.bit());
+
+            let updated = draw(&home);
+            home.activate_with_query(&updated, control(&updated, "Sort documents · Recently modified"),
+                Some((editor, "abc".into())));
+            assert!(home.menu_is(LibraryMenu::Sort));
+            let sorts = draw(&home);
+            home.activate_with_query(&sorts, control(&sorts, "Name A–Z"), Some((editor, "abcd".into())));
+            let query = if tab == Tab::Library { &home.library } else { &home.folder };
+            assert_eq!((query.text.as_str(), query.sort), ("abcd", Sort::NameAsc));
+            assert!(home.open_menu.is_none());
+        }
     }
 
     #[test]

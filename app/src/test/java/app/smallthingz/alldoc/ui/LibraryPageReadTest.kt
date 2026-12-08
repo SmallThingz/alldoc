@@ -41,6 +41,45 @@ class LibraryPageReadTest {
         }
     }
 
+    @Test fun catalogChangingDuringReadPublishesOnlyTheReplacementOrOneFailure() {
+        val parent = Job()
+        val scope = CoroutineScope(parent + Dispatchers.Unconfined)
+        try {
+            for (changesAgain in listOf(false, true)) {
+                var reads = 0
+                val results = mutableListOf<Int>()
+                LibraryPageRead(scope, { results.add(it); true }) {
+                    reads++
+                    if (reads == 1 || changesAgain) throw ConcurrentModificationException()
+                    LibraryPage(12, listOf(note))
+                }.use { page ->
+                    assertEquals(2, reads)
+                    assertEquals(listOf(if (changesAgain) -1 else 1), results)
+                    if (changesAgain) assertThrows(IllegalStateException::class.java) { page.generation() }
+                    else assertEquals(12L, page.generation())
+                }
+            }
+        } finally { parent.cancel() }
+    }
+
+    @Test fun retiredReadDoesNotRestartAfterCatalogInvalidation() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + Dispatchers.Unconfined)
+        val entered = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        var reads = 0
+        val results = mutableListOf<Int>()
+        val read = LibraryPageRead(scope, { results.add(it); true }) {
+            reads++
+            withContext(NonCancellable) { entered.complete(Unit); finish.await() }
+            throw ConcurrentModificationException()
+        }
+        entered.await()
+        read.close()
+        finish.complete(Unit)
+        assertEquals(1, reads)
+        assertTrue(results.isEmpty())
+    }
+
     @Test fun emptyPageFailureAndRefusedWakeAreDistinct() {
         val parent = Job()
         val scope = CoroutineScope(parent + Dispatchers.Unconfined)

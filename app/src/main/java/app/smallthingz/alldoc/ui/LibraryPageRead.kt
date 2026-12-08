@@ -14,7 +14,13 @@ internal class LibraryPageRead(scope: CoroutineScope, ready: IntPredicate, read:
     private var closed = false
     private var page: LibraryPage? = null
     private val job: Job = scope.launch {
-        val result = try { read() } catch (cancelled: CancellationException) { throw cancelled }
+        val result = try {
+            try { read() } catch (_: ConcurrentModificationException) {
+                // Stock rejects a page spanning catalog generations. Restart this live query once.
+                ensureActive()
+                read()
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
         ensureActive()
         if (!closed) {

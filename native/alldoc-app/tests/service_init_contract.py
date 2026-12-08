@@ -1,10 +1,10 @@
 """Emit exact selected initializer/launcher bodies with explicit host doubles.
 
-Compilation/runtime of this lane is a type/control-flow contract, NOT the full
-core/SDK/Shell graph, real wake/worker/editor, Android/JNI, or device acceptance.
+The host driver checks launcher types and control flow using the selected
+service registration adapter and controlled window and pump callbacks.
 Usage: service_init_contract.py PATCHED_CORE OUTPUT_DIRECTORY
-Compile emitted .rs with edition2024, --test, android-document-ingress and
-external-document-picker, plus the desired managed/PDF features. Negative cfgs:
+Compile with Rust edition 2024, --test, external-document-picker and
+window-configuration. Enable android-document-ingress for the managed profile. Negative cfgs:
 type_escape (E0521), type_send (E0277), type_projection (E0277).
 """
 from pathlib import Path
@@ -32,6 +32,9 @@ def emit(core, out):
     launch = (core/names[0]).read_text()
     api = section(launch, '#[cfg(feature = "android-document-ingress")]\npub fn run_with_resumed_document_flows<',
                   '/// Like [`run`], but constructs state')
+    service = section(launch, 'pub fn run_with_service<', '/// Bind the final packaged DocumentActivity')
+    delivery = section(launch, 'fn run_initializing_delivery<', 'fn run_initializing_owned<')
+    api = service + delivery + api
     aliases = [s for s in (core/names[1]).read_text().splitlines() if 'type InstallService<' in s]
     assert len(aliases) == 1
     assert 'run_with_resumed_document_flows_and_service_init' in (core/names[2]).read_text()

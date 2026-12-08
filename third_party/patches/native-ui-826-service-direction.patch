@@ -1,0 +1,75 @@
+diff --git a/crates/native-ui/src/android.rs b/crates/native-ui/src/android.rs
+index 1c6c85dca3b4cd90351f957ebf28ee336e77d0dd..1d4687adea4326b43e8724414262ae40270f4263 100644
+--- a/crates/native-ui/src/android.rs
++++ b/crates/native-ui/src/android.rs
+@@ -72,7 +72,7 @@ pub use launch::{
+ #[doc(hidden)]
+ pub use native_activity::{NativeActivity, native_activity_create, native_activity_create_with_payload, native_activity_create_with_routes};
+ #[cfg(feature = "window-configuration")]
+-pub use launch::run_observing_host_direction;
++pub use launch::{run_observing_host_direction, run_with_service_observing_host_direction};
+ pub use launch::{ActivityActivation, ActivityHost, CopyActivation, CopyError, LaunchError, ServiceError, ServiceWake, run, run_with_service};
+ mod window_metrics;
+ mod back;
+diff --git a/crates/native-ui/src/android/launch.rs b/crates/native-ui/src/android/launch.rs
+index 0f026b81d41f79e3a5876f1c8f3bf8b478c918db..882556c848e029ee3d3e295886bc3ff1cdab78fd 100644
+--- a/crates/native-ui/src/android/launch.rs
++++ b/crates/native-ui/src/android/launch.rs
+@@ -186,6 +186,48 @@ impl LaunchMode {
+ /// exception. An ordinary binding or wake-registration failure is delivered
+ /// as a typed unavailable service on an admitted action.
+ pub fn run_with_service<S, B, E, U, W, V, R>(
++    state: S,
++    copy_action: Option<crate::dsl::ActionId>,
++    bind: fn(&mut Env<'_>, &JObject<'_>) -> Result<B, E>,
++    update: U,
++    ready: W,
++    view: V,
++) -> Result<(), LaunchError>
++where
++    S: 'static, B: 'static, E: 'static,
++    U: FnMut(&mut S, AppEvent, Option<ActivityActivation<'_, B, E>>) -> R + 'static,
++    W: FnMut(&mut S) -> AppChanges + 'static,
++    V: FnMut(&S, Frame<'_, ActivityHost>) -> Result<(), MountError> + 'static,
++    R: Into<AppChanges>,
++{
++    run_service::<false, _, _, _, _, _, _, _>(state, copy_action, bind, update, ready, view)
++}
++
++/// Run the bound service and report the resolved content View direction with
++/// the existing layout and display samples. An unresolved View reports None.
++///
++/// # Errors
++/// Returns the same launch and mount errors as [`run_with_service`].
++#[cfg(feature = "window-configuration")]
++pub fn run_with_service_observing_host_direction<S, B, E, U, W, V, R>(
++    state: S,
++    copy_action: Option<crate::dsl::ActionId>,
++    bind: fn(&mut Env<'_>, &JObject<'_>) -> Result<B, E>,
++    update: U,
++    ready: W,
++    view: V,
++) -> Result<(), LaunchError>
++where
++    S: 'static, B: 'static, E: 'static,
++    U: FnMut(&mut S, AppEvent, Option<ActivityActivation<'_, B, E>>) -> R + 'static,
++    W: FnMut(&mut S) -> AppChanges + 'static,
++    V: FnMut(&S, Frame<'_, ActivityHost>) -> Result<(), MountError> + 'static,
++    R: Into<AppChanges>,
++{
++    run_service::<true, _, _, _, _, _, _, _>(state, copy_action, bind, update, ready, view)
++}
++
++fn run_service<const OBSERVE: bool, S, B, E, U, W, V, R>(
+     state: S,
+     copy_action: Option<crate::dsl::ActionId>,
+     bind: fn(&mut Env<'_>, &JObject<'_>) -> Result<B, E>,
+@@ -200,7 +242,7 @@ where
+     V: FnMut(&S, Frame<'_, ActivityHost>) -> Result<(), MountError> + 'static,
+     R: Into<AppChanges>,
+ {
+-    run_initializing_delivery::<false, _, _, _, _>(
++    run_initializing_delivery::<OBSERVE, _, _, _, _>(
+         move |env, activity, pump, events| bind_service(state, bind, env, activity, pump, events),
+         |_, _| {},
+         move |state, event| Ok(update_with_service(state, event, copy_action, &mut update)),

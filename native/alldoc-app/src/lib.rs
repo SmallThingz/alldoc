@@ -656,7 +656,7 @@ fn start() -> Result<(), native_ui::android::LaunchError> {
     }
     #[cfg(not(feature = "managed-document-editor"))]
     {
-        native_ui::android::run_with_service(
+        native_ui::android::run_with_service_observing_host_direction(
             Shell::default(), None, bind, update, Shell::ready, Shell::view,
         )
     }

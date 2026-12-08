@@ -214,6 +214,41 @@
           }
         }
       ]
+    },
+    {
+      "path": "third_party/patches/native-ui-826-service-direction.patch",
+      "sha256": "30e8146af7b1d1ebb1ae19807647cc14a6383a94488555db2d5e6a0d9ee33463",
+      "tree": "14003c7ed42e1d039243e05399cb91b211ddfd78",
+      "files": [
+        {
+          "path": "crates/native-ui/src/android.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "ce64dbceaefece4f8d643e8388a4133bcdcd1cd446336bab9b9271c8a133f06d",
+            "git_blob": "1c6c85dca3b4cd90351f957ebf28ee336e77d0dd",
+            "bytes": 24427
+          },
+          "post": {
+            "sha256": "119b8cd2222fffdf319646cfe95adb4a8142d1e8bb9ebf42a442a3d7c57e348b",
+            "git_blob": "1d4687adea4326b43e8724414262ae40270f4263",
+            "bytes": 24472
+          }
+        },
+        {
+          "path": "crates/native-ui/src/android/launch.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "a824d3b72c2d5d22de70f488d3bde918d5b38db99f9a96a9634b0ff3d537bc96",
+            "git_blob": "0f026b81d41f79e3a5876f1c8f3bf8b478c918db",
+            "bytes": 40244
+          },
+          "post": {
+            "sha256": "c1f69ace4e6692ff64f6c08aa73fa27efc4fe060e166799872f02afcf9390955",
+            "git_blob": "882556c848e029ee3d3e295886bc3ff1cdab78fd",
+            "bytes": 41796
+          }
+        }
+      ]
     }
   ],
   "components_patches": [

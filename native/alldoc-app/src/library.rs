@@ -1555,13 +1555,16 @@ impl Home {
                         }
                     }
                 }
+                let leading_retry = failed && key.offset < shown.offset;
+                let first_row = top;
+                if leading_retry { top += row; }
                 for (index, label) in result.labels.iter().enumerate() {
                     scene.button(bounds(top), label.clone(), HomeAction::OpenIndexed { generation: result.generation, index });
                     top += row;
                 }
                 if shown != &key {
                     let forward = key.offset > shown.offset;
-                    scene.pending_page(bounds(top), shown.offset / limit, result.more, forward, failed);
+                    scene.pending_page(bounds(if leading_retry { first_row } else { top }), shown.offset / limit, result.more, forward, failed);
                 } else if page > 0 || result.more {
                     scene.result_pager(bounds(top), page, result.more);
                 }
@@ -1682,7 +1685,7 @@ pub struct Scene {
     bounds: IRect,
     direction: LayoutDirection,
     dock: Option<(IRect, i32)>, // dock bounds and disjoint upper content end
-    pager: Option<(IRect, bool, bool)>, // row and offered Previous/Next
+    pager: Option<(IRect, bool, bool)>, // row and occupied Previous/Next slots
     first_action: ActionId,
     revision: u64,
     parts: Vec<Part>,
@@ -1707,20 +1710,24 @@ impl Scene {
 
     #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
     fn pending_page(&mut self, bounds: IRect, shown: usize, more: bool, forward: bool, failed: bool) {
-        let other = if forward { shown.checked_sub(1) } else { shown.checked_add(1).filter(|_| more) };
-        let status = if let Some(page) = other {
-            let [leading, trailing] = self.split(bounds, (bounds.right - bounds.left) / 2);
-            let (nav, status) = if forward { (leading, trailing) } else { (trailing, leading) };
-            let label = if forward { "Previous results" } else { "Next results" };
-            self.button(nav, label.into(), HomeAction::Page(page));
-            status
-        } else { bounds };
-        if failed {
-            let label = if forward { "Retry loading more documents" } else { "Retry earlier documents" };
-            self.button(status, label.into(), HomeAction::Retry(Refresh::Library));
+        let next_page = shown.checked_add(1).filter(|_| more);
+        let previous = if forward { shown > 0 } else { failed };
+        let next = forward || next_page.is_some();
+        if !previous && !next { return; }
+        self.pager = Some((bounds, previous, next));
+        let local = IRect::new(0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top);
+        let [leading, trailing] = if previous && next { self.split(local, local.right / 2) } else { [local, local] };
+        // Keep the original two leaf slots even when the row moves above the documents.
+        if forward {
+            if previous { self.button(leading, "Previous results".into(), HomeAction::Page(shown - 1)); }
+            if failed {
+                self.button(trailing, "Retry loading more documents".into(), HomeAction::Retry(Refresh::Library));
+            } else {
+                self.text(trailing, "Loading more documents".into());
+            }
         } else {
-            let label = if forward { "Loading more documents" } else { "Loading earlier documents" };
-            self.text(status, label.into());
+            if failed { self.button(leading, "Retry earlier documents".into(), HomeAction::Retry(Refresh::Library)); }
+            if let Some(page) = next_page { self.button(trailing, "Next results".into(), HomeAction::Page(page)); }
         }
     }
 
@@ -1833,7 +1840,7 @@ impl Scene {
         let zero = IRect::new(0, 0, 0, 0);
         let (band, prev, next) = self.pager.unwrap_or((zero, false, false));
         let empty = || native_ui::ui!(frame(zero, None, &[]));
-        // Offered pager parts are appended last, in Previous then Next order.
+        // Occupied pager slots are appended last, in Previous then Next order.
         let next = if next { children.pop().expect("Next result button") } else { empty() };
         let prev = if prev { children.pop().expect("Previous result button") } else { empty() };
         pager_slots = [prev, next];
@@ -2092,6 +2099,70 @@ mod tests {
         let filtered = draw(&home);
         assert!(!labels(&filtered).contains(&"Second.rtf"));
         assert!(!labels(&filtered).contains(&"Retry earlier documents"));
+    }
+
+    #[test]
+    fn indexed_recovery_uses_the_original_directional_pager_slots() {
+        for (w, h) in [(280, 480), (440, 900)] {
+            for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+                let mut home = Home::session(true);
+                home.indexed = Some(IndexedPages::default());
+                home.set_load(Refresh::Library, Load::Ready);
+                home.reduce(HomeAction::SelectTab(Tab::Library));
+                let draw = |home: &Home| home.window_scene(w, h, 1.0, 1.0, direction, &[]);
+                let first = draw(&home).page_query.unwrap();
+                let page = |name: &str| {
+                    let mut labels = vec![name.to_owned()];
+                    labels.extend((1..first.limit).map(|i| format!("Row {i}")));
+                    Ok(Page { generation: 3, labels, more: true })
+                };
+                home.finish_indexed_page(first.clone(), page("First.rtf"));
+                let start = draw(&home);
+                home.activate(&start, control(&start, "Next results"));
+                let append = draw(&home);
+                let next = append.page_query.clone().unwrap();
+                let (after, previous, more) = append.pager.expect("append status belongs to pager");
+                assert!(!previous && more);
+                let row = append.parts.iter().find(|p| p.label == "First.rtf").unwrap();
+                assert!(row.bounds.bottom <= after.top);
+                let next_limit = next.limit;
+                home.finish_indexed_page(next, page("Middle.rtf"));
+                let middle = draw(&home);
+                home.activate(&middle, control(&middle, "Previous results"));
+                let pending = draw(&home);
+                assert!(labels(&pending).contains(&"Middle.rtf"));
+                assert!(!labels(&pending).contains(&"Loading earlier documents"));
+                home.finish_indexed_page(first, Err(()));
+                let retry = draw(&home);
+                let (before, previous, more) = retry.pager.expect("prepend retry belongs to pager");
+                assert!(previous && more);
+                let row = retry.parts.iter().find(|p| p.label == "Middle.rtf").unwrap();
+                assert!(before.bottom <= row.bounds.top);
+                let slots = &retry.parts[retry.parts.len() - 2..];
+                assert_eq!(slots[0].label, "Retry earlier documents");
+                assert_eq!(slots[1].label, "Next results");
+                assert_eq!(slots[0].bounds.left < slots[1].bounds.left,
+                    direction == LayoutDirection::LeftToRight);
+                let action = control(&retry, "Retry earlier documents");
+                retry.with_node(|root| {
+                    let Content::Frame { children: groups } = &root.content else { panic!("expected Home frame") };
+                    let Content::Frame { children } = &groups[0].content else { panic!("expected content frame") };
+                    let pager = children.last().unwrap();
+                    let Content::Frame { children: slots } = &pager.content else { panic!("expected recovery pager frame") };
+                    assert_eq!(pager.bounds, before);
+                    assert_eq!(slots.len(), 2);
+                    assert!(matches!(slots[0].content, Content::Button { action: id, enabled: true, .. } if id == action));
+                    let (edge, _) = test_home_button(root, "Retry earlier documents").unwrap();
+                    let (file, _) = test_home_button(root, "Middle.rtf").unwrap();
+                    assert!(edge.bottom <= file.top);
+                    let last = format!("Row {}", next_limit - 1);
+                    let (last, _) = test_home_button(root, &last).unwrap();
+                    assert!(last.bottom <= retry.dock.unwrap().1);
+                });
+                assert!(matches!(home.activate(&retry, action), Some(HomeEffect::Refresh(_))));
+                assert!(home.activate(&retry, action).is_none());
+            }
+        }
     }
 
     #[test]

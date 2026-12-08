@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tomllib
+from xml.etree import ElementTree as ET
 
 from pdf_build_receipt import identity, tools, configuration
 from verify_elf import verify_elf
@@ -202,6 +203,61 @@ def descriptor_tools(env, linker, enabled):
     return result
 
 
+# Only the two name-lookups done by the platform/VM. DocumentActivity's own
+# private native methods are registered by the bound Activity, not dlsym.
+MANAGED_EXPORTS = ('ANativeActivity_onCreate', 'Java_app_smallthingz_alldoc_core_DescriptorFlags_fcntlNative')
+
+
+def managed_manifest(prepared):
+    """Select the receiving Activity without adding a launcher or external intent filter."""
+    android = 'http://schemas.android.com/apk/res/android'
+    a = '{' + android + '}'
+    root = ET.parse(prepared / APP / 'android/src/main/AndroidManifest.xml').getroot()
+    activities = root.findall('./application/activity')
+    if len(root.findall('application')) != 1 or len(activities) != 1 or root.findall('./application/activity-alias'):
+        raise ValueError('managed manifest needs one existing launcher')
+    activity = activities[0]
+    filters = activity.findall('intent-filter')
+    if (activity.get(a + 'name') != 'android.app.NativeActivity'
+            or activity.get(a + 'exported') != 'true' or a + 'launchMode' in activity.attrib
+            or [(m.get(a + 'name'), m.get(a + 'value')) for m in activity.findall('meta-data')]
+            != [('android.app.lib_name', 'alldoc_app')]
+            or len(filters) != 1 or len(filters[0]) != 2 or {(c.tag, c.get(a + 'name')) for c in filters[0]}
+            != {('action', 'android.intent.action.MAIN'), ('category', 'android.intent.category.LAUNCHER')}):
+        raise ValueError('review the changed Android launcher before selecting the managed receiver')
+    activity.set(a + 'name', 'io.smallthingz.nativeui.DocumentActivity')
+    activity.set(a + 'launchMode', 'singleTop')
+    ET.register_namespace('android', android)
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True) + b'\n'
+
+
+def managed_activity(prepared, staged, inspector, env):
+    """Inspect the copied bytes; an ELF header or an occurrence of the JNI name is insufficient."""
+    expected = {name.encode() for name in MANAGED_EXPORTS}
+    found = set()
+    with subprocess.Popen([str(inspector), '--dyn-syms', '--wide', str(staged)],
+                          env=dict(env, LC_ALL='C'), stdout=subprocess.PIPE) as child:
+        for line in child.stdout:
+            cols = line.split()
+            if (len(cols) >= 8 and cols[3:6] == [b'FUNC', b'GLOBAL', b'DEFAULT']
+                    and cols[6].isdigit() and cols[6] != b'0'):
+                name = cols[7].partition(b'@@')[0]
+                if name in expected:
+                    found.add(name)
+        if child.wait():
+            raise ValueError('cannot inspect managed Activity dynamic exports')
+    if found != expected:
+        raise ValueError('missing managed Activity dynamic function: ' + ', '.join(n.decode() for n in sorted(expected - found)))
+    document = PREP['CORE'] / 'crates/native-ui/android/document'
+    paths = (document / 'DocumentActivity.java', document / 'consumer-rules.pro',
+             APP / 'android/managed-editor-consumer-rules.pro')
+    manifest = staged.with_name('managed-AndroidManifest.xml')
+    with manifest.open('xb') as out:
+        out.write(managed_manifest(prepared))
+    return {'inputs': {str(p): identity(prepared / p) for p in paths}, 'manifest': identity(manifest),
+            'dynamic_functions': sorted(MANAGED_EXPORTS)}
+
+
 def build(repo, prepared, revision, output, requested, env, linker):
     """Fresh output/target only. Failure leaves no accepted binary/receipt pair."""
     if not Path(output).is_absolute() or not Path(linker).is_absolute():
@@ -240,6 +296,8 @@ def build(repo, prepared, revision, output, requested, env, linker):
     configs = link_configuration(prepared, env)
     selected_tools = tools(env, linker)
     c_tools = descriptor_tools(env, linker, enabled)
+    inspector = linker.with_name('llvm-readelf') if 'managed-document-editor' in enabled else None
+    inspector_id = identity(inspector) if inspector else None
     env['RUSTC'] = selected_tools['rustc']['path']
     command = [selected_tools['cargo']['path'], 'build', '--locked', '--offline', '--release',
                '--lib', '--no-default-features', '--target', TARGET, '-j', '1',
@@ -259,13 +317,19 @@ def build(repo, prepared, revision, output, requested, env, linker):
         shutil.copy2(artifact, output / 'liballdoc_app.so')
         if identity(output / 'liballdoc_app.so') != binary or identity(artifact) != binary:
             raise ValueError('staged app library differs from Cargo output')
-        if inputs(repo, prepared, revision) != before:
-            raise ValueError('app source changed during staging')
         receipt = {'schema': 1, 'abi': 'arm64-v8a', 'inputs': before, 'tools': selected_tools, 'helpers': helpers,
                    'cargo_configs': configs, 'command': command, 'features': enabled,
                    'descriptor_tools': c_tools,
                    'rustflags': FLAGS, 'binary': binary,
                    'scope': 'Successful app link/source binding only; not signing, full toolchain provenance, package or device acceptance.'}
+        if inspector:
+            staged = output / 'liballdoc_app.so'
+            pairing = managed_activity(prepared, staged, inspector, env)
+            if identity(staged) != binary or identity(inspector) != inspector_id:
+                raise ValueError('managed Activity library or inspector changed during inspection')
+            receipt['managed_activity'] = dict(pairing, inspector={'path': str(inspector), **inspector_id})
+        if inputs(repo, prepared, revision) != before:
+            raise ValueError('app source changed during staging')
         (output / 'app-link.json').write_text(json.dumps(receipt, sort_keys=True, indent=2) + '\n')
         return receipt
     except Exception:

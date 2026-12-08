@@ -295,15 +295,87 @@ class AppPublicationControls(unittest.TestCase):
             receipt = self.build()
         self.assertEqual(receipt['binary'], app.identity(self.output / 'liballdoc_app.so'))
         self.assertEqual(receipt['features'], ['external-document-picker'])
+        self.assertNotIn('managed_activity', receipt)
+        self.assertFalse((self.output / 'managed-AndroidManifest.xml').exists())
         self.assertIn('--locked', receipt['command']); self.assertIn('--offline', receipt['command'])
         self.assertIn('--no-default-features', receipt['command'])
         self.assertIn('not signing', receipt['scope'])
         self.assertEqual(json.loads((self.output / 'app-link.json').read_text()), receipt)
 
+
+    def managed_fixture(self):
+        manifest = self.prepared / app.APP / 'Cargo.toml'
+        manifest.write_text(manifest.read_text() + 'managed-document-editor=["external-document-picker"]\n')
+        (self.prepared / 'prepared-sources.json').write_text('{"managed_editor_sources": {}}')
+        android = app.APP / 'android'
+        stock = android / 'src/main/AndroidManifest.xml'
+        doc = app.PREP['CORE'] / 'crates/native-ui/android/document'
+        for name, data in [(stock, (app.ROOT / stock).read_bytes()),
+                           (android / 'managed-editor-consumer-rules.pro', b'app rules'),
+                           (doc / 'DocumentActivity.java', b'receiver'), (doc / 'consumer-rules.pro', b'core rules')]:
+            path = self.prepared / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return self.prepared / stock
+
+    def managed_build(self, rows):
+        inspector = self.root / 'llvm-readelf'
+        inspector.write_text('#!' + sys.executable + '\nimport sys\n'
+            'assert sys.argv[1:3] == ["--dyn-syms","--wide"] and sys.argv[3].endswith("/liballdoc_app.so")\n'
+            'print(' + repr(rows) + ')\n')
+        inspector.chmod(0o700)
+        with self.controlled(), patch.object(app, 'descriptor_tools', return_value={}):
+            return app.build(self.repo, self.prepared, 'fixture', self.output,
+                             ['managed-document-editor'], {}, self.root / 'aarch64-linux-android28-clang')
+
+    def test_managed_pair_records_exact_inputs_and_only_one_launcher(self):
+        stock = self.managed_fixture()
+        original = stock.read_bytes()
+        result = self.managed_build('\n'.join('1: 1000 8 FUNC GLOBAL DEFAULT 5 ' + n for n in app.MANAGED_EXPORTS))
+        pair = result['managed_activity']
+        self.assertEqual(result, json.loads((self.output / 'app-link.json').read_text()))
+        out = self.output / 'managed-AndroidManifest.xml'
+        self.assertEqual(pair['manifest'], app.identity(out))
+        self.assertEqual(pair['dynamic_functions'], sorted(app.MANAGED_EXPORTS))
+        document = 'third_party/native-ui-rust/crates/native-ui/android/document/'
+        self.assertEqual(pair['inputs'], {n: app.identity(self.prepared / n) for n in (
+            document + 'DocumentActivity.java', document + 'consumer-rules.pro',
+            'native/alldoc-app/android/managed-editor-consumer-rules.pro')})
+        activity = app.ET.parse(out).find('./application/activity')
+        android = '{http://schemas.android.com/apk/res/android}'
+        self.assertEqual(activity.get(android + 'name'), 'io.smallthingz.nativeui.DocumentActivity')
+        self.assertEqual(activity.get(android + 'launchMode'), 'singleTop')
+        self.assertEqual(original, stock.read_bytes())
+        self.assertEqual(pair['inspector']['sha256'], app.identity(self.root / 'llvm-readelf')['sha256'])
+
+    def test_managed_wrong_export_kind_is_not_a_link_pair(self):
+        self.managed_fixture()
+        entry, descriptor = app.MANAGED_EXPORTS
+        for name, kind in [('data', 'OBJECT GLOBAL DEFAULT 5'), ('local', 'FUNC LOCAL DEFAULT 5'),
+                           ('hidden', 'FUNC GLOBAL HIDDEN 5'), ('undefined', 'FUNC GLOBAL DEFAULT UND')]:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'missing managed.*' + descriptor):
+                self.managed_build('1: 1000 8 FUNC GLOBAL DEFAULT 5 ' + entry + '\n2: 2000 4 ' + kind + ' ' + descriptor)
+            self.assertFalse(self.output.exists())
+        with self.assertRaisesRegex(ValueError, 'missing managed.*' + entry):
+            self.managed_build('1: 1000 8 FUNC GLOBAL DEFAULT 5 ' + descriptor)
+        self.assertFalse(self.output.exists())
+
+    def test_managed_manifest_does_not_silently_retarget_changed_stock_policy(self):
+        stock = self.managed_fixture()
+        original = stock.read_text()
+        for text in [original.replace('android.app.NativeActivity', 'example.Other'),
+                     original.replace('</application>', '<activity-alias android:name="other"/></application>'),
+                     original.replace('</intent-filter>', '<action android:name="android.intent.action.SEND"/></intent-filter>'),
+                     original.replace('android.app.lib_name', 'android.app.func_name')]:
+            stock.write_text(text)
+            with self.assertRaisesRegex(ValueError, 'launcher'):
+                app.managed_manifest(self.prepared)
+
     def test_editor_c_archive_tool_change_cannot_publish(self):
         manifest = self.prepared / app.APP / 'Cargo.toml'
         manifest.write_text(manifest.read_text() + 'managed-document-editor=["external-document-picker"]\n')
         (self.prepared / 'prepared-sources.json').write_text('{"managed_editor_sources": []}')
+        (self.root / 'llvm-readelf').touch()  # preflight input; never executed here
         with self.controlled(), patch.object(app, 'descriptor_tools', side_effect=[{'compiler': 'A'}, {'compiler': 'B'}]):
             with self.assertRaisesRegex(ValueError, 'tool.*changed'):
                 app.build(self.repo, self.prepared, 'fixture', self.output,

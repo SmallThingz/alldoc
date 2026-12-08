@@ -165,6 +165,18 @@ provenance certificate. The helper does not activate any Gradle profile or relax
 the owned-PDF/resumed-Activity package rejections. It does not execute the output.
 A receipt is an observed build binding, not a signature or Android acceptance.
 
+With `--feature managed-document-editor`, the helper also checks the staged
+library's dynamic function exports for the NativeActivity entry point and the
+API 28–29 descriptor JNI method. It emits `managed-AndroidManifest.xml` beside
+the library and binds it, the selected receiver Java source, and both sets of
+keep rules in `app-link.json`. The manifest replaces the single stock launcher;
+it adds no VIEW/SEND filter. Use the prepared core's
+`android/document/consumer-rules.pro` under `crates/native-ui`, **not**
+`android/document-rules.pro` (the WebView bridge). Check the final linked
+manifest with `check_compiled_theme.py --managed-editor` and the shrunk DEX
+files from the same package with `android/tests/check_receiver_dex.py --editor`. These are build inputs and
+checks, not permission to stage a managed library in the stock package.
+
 Source preparation/lock resolution is not a linked binary, APK, visual, IME or
 accessibility qualification. Direct unprepared Cargo builds are not supported: the app uses APIs supplied
 by the pinned SDK patch. Build this prepared source view, including for tests.
@@ -355,6 +367,6 @@ created at binding. This standalone route retains no Reader document and refuses
 to steal an existing document-font owner. A stored appearance failure is not a
 default theme. Its one-shot preparation and Back receipts use the original result
 wake/mailbox; route retirement cancels their waiters, not accepted model writes.
-The UI-local backend initializer is still unconnected in the selected shared API;
-this source composition is not evidence of a running Shell, Android package,
+The selected UI-local initializer binds the same Activity services and result wake;
+that source composition is not evidence of a running Shell, Android package,
 mounted IME, incoming-document editor leave, or production readiness.

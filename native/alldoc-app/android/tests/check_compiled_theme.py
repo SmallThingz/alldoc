@@ -159,7 +159,7 @@ def check_launcher(ids, values, dump):
                [(tag, "@" + ids[name]) for tag, name in expected], f"{ICON} ({q}) layers")
 
 
-def check_manifest(dump, theme_id, icon_id):
+def check_manifest(dump, theme_id, icon_id, managed=False):
     manifest = xml_tree(dump)
     expect(manifest.tag, "manifest", "manifest root")
     expect(manifest.get("package"), f'"{PACKAGE}"', "manifest package")
@@ -167,20 +167,22 @@ def check_manifest(dump, theme_id, icon_id):
     expect(app.get(ANDROID + "theme"), "@" + theme_id, "application theme")
     for attr in ("icon", "roundIcon"):
         expect(app.get(ANDROID + attr), "@" + icon_id, "application " + attr)
-    native = one([activity for activity in app.findall("activity")
-                  if activity.get(ANDROID + "name") == '"android.app.NativeActivity"'],
-                 "NativeActivity")
+    native = one(app.findall("activity"), "single migration Activity")
+    expect(len(app.findall("activity-alias")), 0, "migration Activity aliases")
+    name = "io.smallthingz.nativeui.DocumentActivity" if managed else "android.app.NativeActivity"
+    expect(native.get(ANDROID + "name"), f'"{name}"', "migration launcher class")
+    expect(native.get(ANDROID + "launchMode"), "1" if managed else None, "migration launch mode")
     expect(native.get(ANDROID + "theme", "@" + theme_id), "@" + theme_id, "NativeActivity theme")
     expect(native.get(ANDROID + "exported"), "true", "NativeActivity exported")
     lib = one([node for node in native.findall("meta-data")
                if node.get(ANDROID + "name") == '"android.app.lib_name"'], "NativeActivity lib_name")
     expect(lib.get(ANDROID + "value"), '"alldoc_app"', "NativeActivity library")
-    for intent in native.findall("intent-filter"):
-        actions = {node.get(ANDROID + "name") for node in intent.findall("action")}
-        categories = {node.get(ANDROID + "name") for node in intent.findall("category")}
-        if '"android.intent.action.MAIN"' in actions and '"android.intent.category.LAUNCHER"' in categories:
-            return
-    raise ValueError("NativeActivity has no MAIN/LAUNCHER intent filter")
+    expect(any(node.get(ANDROID + "name") == '"android.app.func_name"' for node in native.findall("meta-data")),
+           False, "unexpected NativeActivity entry-point override")
+    intent = one(native.findall("intent-filter"), "migration launcher filter")
+    expect(sorted((child.tag, child.get(ANDROID + "name", "")) for child in intent),
+           [("action", '"android.intent.action.MAIN"'), ("category", '"android.intent.category.LAUNCHER"')],
+           "migration launcher intents")
 
 
 def check_negative(ids, values):
@@ -201,6 +203,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", help="already linked Android resource package or APK")
     parser.add_argument("--aapt2", default="aapt2", help="Android SDK build-tools aapt2")
+    parser.add_argument("--managed-editor", action="store_true", help="require the singleTop document receiver, not the stock launcher")
     args = parser.parse_args()
 
     def dump(kind, *extra):
@@ -209,12 +212,12 @@ def main():
     try:
         ids, values = decode_resources(dump("resources"))
         check_theme(ids, values)
-        check_manifest(dump("xmltree", "--file", "AndroidManifest.xml"), ids[THEME], ids[ICON])
+        check_manifest(dump("xmltree", "--file", "AndroidManifest.xml"), ids[THEME], ids[ICON], args.managed_editor)
         check_launcher(ids, values, dump)
         check_negative(ids, values)
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         parser.exit(1, f"compiled theme check failed: {error}\n")
-    print("Compiled theme, adaptive icon, launch backdrop and NativeActivity checks passed; accent mutation rejected.")
+    print("Compiled theme, adaptive icon, launch backdrop and selected launcher checks passed; accent mutation rejected.")
 
 
 if __name__ == "__main__":

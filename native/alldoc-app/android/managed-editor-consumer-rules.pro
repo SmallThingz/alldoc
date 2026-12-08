@@ -8,6 +8,12 @@
 -keepnames class app.smallthingz.alldoc.ui.MarkdownEditModel
 -keepclassmembers class app.smallthingz.alldoc.ui.MarkdownEditModel { public <init>(android.app.Application); }
 -keep class app.smallthingz.alldoc.ui.DocumentEditWindow$DraftWatch { *; }
+# GetMethodID uses the literal routeIfCurrent and mountQueuedBack descriptors.
+# Preserve the type names, not every method of the UI route or Kotlin interfaces.
+-keepnames class app.smallthingz.alldoc.ui.NativeReaderEditRoute
+-keepnames interface kotlin.jvm.functions.Function0
+-keepnames interface kotlin.jvm.functions.Function3
+
 # Original observation callback field/methods are owned by the JNI guard.
 -keep class app.smallthingz.alldoc.ui.DocumentDraftCallbacks { *; }
 # Exact settled-leave callback; native field owns only the original proof/reply.

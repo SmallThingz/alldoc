@@ -85,7 +85,13 @@ MANAGED_EDITOR_RESOURCES = tuple(Path("app/src/main/res") / name for name in (
 MANAGED_EDITOR_FILES = (*MANAGED_EDITOR_SOURCES, *MANAGED_EDITOR_RESOURCES,
                        APP / "android/managed-editor-consumer-rules.pro",
                        Path("app/src/main/assets/androidsvg-notices.txt"),
-                       Path("third_party/native-ui/source.json"))
+                       Path("third_party/native-ui/source.json"),
+                       Path("scripts/native-ui.settings.gradle"),
+                       Path("scripts/native-ui-consumer.gradle"),
+                       Path("third_party/androidsvg.json"),
+                       Path("third_party/androidsvg/build.gradle"),
+                       Path("third_party/androidsvg/prepare-source.py"),
+                       Path("third_party/androidsvg/src/main/AndroidManifest.xml"))
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 ENV.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
            GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")

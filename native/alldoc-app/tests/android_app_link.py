@@ -70,7 +70,7 @@ def main():
             target[path[-1]] = value
             cases[name] = encoded(bad)
         for name, path, value in [
-            ('schema', ['schema'], 2), ('abi', ['abi'], 'x86_64'), ('app', ['inputs', 'app'], 'e' * 40),
+            ('foreign-launcher', ['managed_activity'], {}), ('schema', ['schema'], 2), ('abi', ['abi'], 'x86_64'), ('app', ['inputs', 'app'], 'e' * 40),
             ('binary-hash', ['binary', 'sha256'], 'f' * 64), ('binary-size', ['binary', 'bytes'], 513),
             ('preparation-hash', ['inputs', 'preparation', 'sha256'], 'f' * 64),
             ('preparation-size', ['inputs', 'preparation', 'bytes'], 0),
@@ -127,6 +127,9 @@ def refuse = { String name, Closure check ->
 }
 def verify = { File receipt = link, Set markers = [] as Set ->
     AppLinkInput.verify(receipt, prepared, upstream, revision, binary, markers)
+}
+refuse('ordinary library in the managed launcher') {
+    AppLinkInput.verify(link, prepared, upstream, revision, binary, [] as Set, true)
 }
 def binding = verify()
 pass('same library selected revision preparation and graph') { assert binding.binary == binary && binding.app == revision }
@@ -213,7 +216,7 @@ try {
         assert link.bytes == originalLink && prepared.bytes == originalPrepared && upstream.bytes == originalUpstream
     }
 } finally { org.gradle.testfixtures.internal.ProjectBuilderImpl.stop(project) }
-assert count == args.size() - 2 + 19
+assert count == args.size() - 2 + 20
 println("PASS ${count} host app-link/staging-method controls; synthetic artifacts and stubbed bridge gate, no Android acceptance")
 ''')
         gradle = Path(os.environ['GRADLE_HOME'])

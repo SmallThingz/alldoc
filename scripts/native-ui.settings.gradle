@@ -3,7 +3,8 @@ import groovy.io.FileType
 import java.security.MessageDigest
 
 // Every consumer builds the same explicitly recorded library sources.
-def pinFile = new File(settingsDir, 'third_party/native-ui/source.json')
+def pinFile = new File(gradle.ext.has('alldocConsumerRoot') ? gradle.ext.alldocConsumerRoot : settingsDir,
+                       'third_party/native-ui/source.json')
 def pin = new JsonSlurper().parse(pinFile)
 if (pin.schema != 1 || !(pin.files instanceof Map) ||
     !(pin.base_commit instanceof String) || !(pin.base_commit ==~ /[0-9a-f]{40}/)) {

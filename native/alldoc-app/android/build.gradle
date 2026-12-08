@@ -2,9 +2,21 @@ import javax.inject.Inject
 import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.tasks.Optional
 
+buildscript {
+    if (gradle.ext.alldocManagedEditor) {
+        repositories { google(); mavenCentral() }
+        dependencies { classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21' }
+    }
+}
+
 plugins {
     id 'com.android.application' version '9.5.0'
+    id 'com.android.library' version '9.5.0' apply false
 }
+
+def useManagedEditor = gradle.ext.alldocManagedEditor
+
+if (useManagedEditor) layout.buildDirectory.set(layout.projectDirectory.dir('build/managed-editor'))
 
 def inputPath = { String property ->
     def value = providers.gradleProperty(property).orNull
@@ -134,7 +146,54 @@ final class AppLinkInput {
             value.sha256 instanceof String && value.sha256 ==~ /[0-9a-f]{64}/
     }
 
-    static Map verify(File receipt, File preparation, File upstream, String revision, Map binary, Set markers) {
+    private static final String DOCUMENT = 'third_party/native-ui-rust/crates/native-ui/android/document/'
+    private static final String EDITOR_RULES = 'native/alldoc-app/android/managed-editor-consumer-rules.pro'
+
+    private static void checkFile(File file, Map expected) {
+        require(fingerprint(expected) && file.isFile() && file.length() == expected.bytes, 'missing or changed ' + file.name)
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        file.withInputStream { input ->
+            new java.security.DigestInputStream(input, digest).transferTo(OutputStream.nullOutputStream())
+        }
+        require(digest.digest().encodeHex().toString() == expected.sha256, 'changed ' + file.name)
+    }
+
+    private static Map managedInputs(Map link, Map prepared, Map config, File receipt, File preparation, File upstream) {
+        def pair = link.managed_activity
+        def sources = prepared.managed_editor_sources
+        require(sources instanceof Map && sources.every { k, v -> k instanceof String && v instanceof String && v ==~ /[0-9a-f]{64}/ },
+            'missing managed source inventory')
+        require(pair instanceof Map && pair.inputs instanceof Map && pair.inputs.keySet() ==
+            ([DOCUMENT + 'DocumentActivity.java', DOCUMENT + 'consumer-rules.pro', EDITOR_RULES] as Set) &&
+            pair.dynamic_functions == ['ANativeActivity_onCreate', 'Java_app_smallthingz_alldoc_core_DescriptorFlags_fcntlNative'],
+            'wrong managed Activity pairing')
+        def manifest = new File(receipt.parentFile, 'managed-AndroidManifest.xml')
+        checkFile(manifest, pair.manifest)
+        pair.inputs.each { path, id -> checkFile(new File(preparation.parentFile, path), id) }
+        ['DocumentActivity.java', 'consumer-rules.pro'].each { name ->
+            def path = 'crates/native-ui/android/document/' + name
+            def lastEdit = config.patches.reverse().findResult { patch -> patch.files.find { it.path == path } }
+            require(lastEdit?.post?.sha256 == pair.inputs[DOCUMENT + name].sha256, 'wrong selected ' + name)
+        }
+        require(sources[EDITOR_RULES] == pair.inputs[EDITOR_RULES].sha256, 'editor keep rules differ from preparation')
+        // Pair the checkout's included modules with the original native producer's app projection.
+        def checkout = new File(upstream.parentFile, '../..')
+        def moduleFiles = ['third_party/native-ui/source.json', 'scripts/native-ui.settings.gradle', 'scripts/native-ui-consumer.gradle',
+            'third_party/androidsvg.json', 'third_party/androidsvg/build.gradle', 'third_party/androidsvg/prepare-source.py',
+            'third_party/androidsvg/src/main/AndroidManifest.xml']
+        moduleFiles.each { path ->
+            def selected = new File(checkout, path)
+            checkFile(selected, [bytes: selected.length(), sha256: sources[path]])
+        }
+        def appSources = sources.findAll { path, ignored -> path != EDITOR_RULES && !(path in moduleFiles) }
+        require(sources.containsKey('app/src/main/assets/androidsvg-notices.txt'), 'missing AndroidSVG notice')
+        return [sources: appSources, document: DOCUMENT + 'DocumentActivity.java',
+                documentHash: pair.inputs[DOCUMENT + 'DocumentActivity.java'].sha256,
+                rules: [DOCUMENT + 'consumer-rules.pro', EDITOR_RULES], manifest: manifest]
+    }
+
+    static Map verify(File receipt, File preparation, File upstream, String revision, Map binary, Set markers,
+                      boolean managed = false) {
         try {
             require(revision ==~ /[0-9a-f]{40}/, 'invalid selected app revision')
             def r = read(receipt), p = read(preparation), u = read(upstream)
@@ -177,18 +236,26 @@ final class AppLinkInput {
             }
             def features = link.features
             def supported = ['external-document-picker', 'external-pdf-reader', 'external-pdf-page', 'external-pdf-zoom']
+            if (managed) supported += ['managed-document-editor']
             require(features instanceof List && features.every { it instanceof String && it in supported } &&
                 features == features.toSet().sort(), 'unsupported or duplicate feature profile')
             [['external-pdf-reader', 'external-document-picker'], ['external-pdf-page', 'external-pdf-reader'],
              ['external-pdf-zoom', 'external-pdf-page']].each { edge ->
                 require(!(edge[0] in features) || edge[1] in features, 'incomplete feature profile')
             }
+            require(('managed-document-editor' in features) == managed && link.containsKey('managed_activity') == managed,
+                'launcher does not match the linked feature profile')
+            if (managed) require('external-document-picker' in features, 'managed editor requires the picker')
             Set expectedMarkers = [] as Set
             if ('external-document-picker' in features) expectedMarkers.add('saf')
             if ('external-pdf-reader' in features) expectedMarkers.add('pdf')
+            if (managed) expectedMarkers.add('resumedDocument')
             require(markers == expectedMarkers, 'library capability markers do not match profile')
-            return [receipt: r.identity, preparation: p.identity, upstream: u.identity,
+            def selection = managed ? managedInputs(link, prepared, config, receipt, preparation, upstream) : [:]
+            def result = [receipt: r.identity, preparation: p.identity, upstream: u.identity,
                     app: revision, binary: binary, features: features]
+            if (managed) result.managed = selection
+            return result
         } catch (GradleException error) {
             throw error
         } catch (Exception error) {
@@ -197,8 +264,8 @@ final class AppLinkInput {
     }
 
     static void verifyUnchanged(File receipt, File preparation, File upstream, String revision,
-                                Map binary, Set markers, Map original) {
-        require(verify(receipt, preparation, upstream, revision, binary, markers) == original,
+                                Map binary, Set markers, Map original, boolean managed = false) {
+        require(verify(receipt, preparation, upstream, revision, binary, markers, managed) == original,
             'inputs changed during staging')
     }
 }
@@ -310,13 +377,16 @@ final class StockAdapterInputs {
     }
 
 
-    static Set<String> verifyLibrary(File library, File saf, File pdf) {
+    static Set<String> verifyLibrary(File library, File saf, File pdf, boolean managed = false) {
         def markers = adapterMarkers(library)
         if (markers.contains('ownedPdf')) {
             throw new GradleException("The supplied .so requires the app-owned PDF producer. This stock package lacks its matching Kotlin input bridge, keep rules and liballpdf/liballrun inputs.")
         }
-        if (markers.contains('resumedDocument')) {
+        if (!managed && markers.contains('resumedDocument')) {
             throw new GradleException("The supplied .so requires the resumed DocumentActivity. This stock NativeActivity package lacks its matching document JAR, keep rules and launcher manifest.")
+        }
+        if (managed && (!markers.contains('resumedDocument') || !markers.contains('saf') || markers.contains('pdf') != (pdf != null))) {
+            throw new GradleException('Managed launcher requires the resumed editor and its matching adapter JARs')
         }
         if (markers.contains('saf') != (saf != null)) {
             throw new GradleException("Pair the picker-enabled .so with -PalldocSafJar; omit it for the default .so")
@@ -336,6 +406,16 @@ final class StockAdapterInputs {
     }
 }
 StockAdapterInputs.verify(safJar, pdfJar)
+
+def managedReceiptHash = ''
+if (useManagedEditor) {
+    def markers = StockAdapterInputs.verifyLibrary(appLibrary, safJar, pdfJar, true)
+    def match = AppLinkInput.verify(appReceipt, preparedSourceReceipt, selectedUpstreamInputs,
+        selectedAppRevision, AppLibraryInput.verify(appLibrary), markers, true)
+    ext.alldocEditorInputs = match.managed
+    ext.alldocPreparedRoot = preparedSourceReceipt.parentFile
+    managedReceiptHash = match.receipt.sha256
+}
 
 abstract class StageAppLibrary extends DefaultTask {
     @Optional
@@ -359,6 +439,9 @@ abstract class StageAppLibrary extends DefaultTask {
     @Input
     abstract Property<String> getAppRevision()
 
+    @Input
+    abstract Property<Boolean> getManagedEditor()
+
     @InputFile
     abstract RegularFileProperty getLibrary()
 
@@ -367,6 +450,9 @@ abstract class StageAppLibrary extends DefaultTask {
 
     @InputFile
     abstract RegularFileProperty getBridgeRules()
+
+    @Input
+    abstract Property<String> getConfiguredReceiptHash()
 
     @OutputDirectory
     abstract DirectoryProperty getOutputDirectory()
@@ -382,9 +468,12 @@ abstract class StageAppLibrary extends DefaultTask {
         def saf = getSafJar().orNull?.asFile
         def pdf = getPdfJar().orNull?.asFile
         def original = AppLibraryInput.verify(source)
-        def markers = StockAdapterInputs.verifyLibrary(source, saf, pdf)
+        def markers = StockAdapterInputs.verifyLibrary(source, saf, pdf, managedEditor.getOrElse(false))
         def linked = AppLinkInput.verify(linkReceipt.get().asFile, preparedSources.get().asFile,
-            upstreamInputs.get().asFile, appRevision.get(), original, markers)
+            upstreamInputs.get().asFile, appRevision.get(), original, markers, managedEditor.getOrElse(false))
+        if (managedEditor.getOrElse(false) && linked.receipt.sha256 != configuredReceiptHash.get()) {
+            throw new GradleException('Managed link receipt changed after variant configuration')
+        }
         def destination = outputDirectory.get().asFile
         fileSystem.sync { spec ->
             spec.from(source) { entry -> entry.into 'arm64-v8a' }
@@ -392,9 +481,9 @@ abstract class StageAppLibrary extends DefaultTask {
         }
         def staged = new File(destination, 'arm64-v8a/liballdoc_app.so')
         AppLibraryInput.verifyStaged(staged, original)
-        def stagedMarkers = StockAdapterInputs.verifyLibrary(staged, saf, pdf)
+        def stagedMarkers = StockAdapterInputs.verifyLibrary(staged, saf, pdf, managedEditor.getOrElse(false))
         AppLinkInput.verifyUnchanged(linkReceipt.get().asFile, preparedSources.get().asFile,
-            upstreamInputs.get().asFile, appRevision.get(), original, stagedMarkers, linked)
+            upstreamInputs.get().asFile, appRevision.get(), original, stagedMarkers, linked, managedEditor.getOrElse(false))
     }
 }
 
@@ -451,6 +540,8 @@ androidComponents.onVariants { variant ->
         getPreparedSources().fileValue(preparedSourceReceipt)
         getUpstreamInputs().fileValue(selectedUpstreamInputs)
         getAppRevision().set(selectedAppRevision)
+        getManagedEditor().set(useManagedEditor)
+        getConfiguredReceiptHash().set(managedReceiptHash)
         if (safJar != null) getSafJar().fileValue(safJar)
         if (pdfJar != null) getPdfJar().fileValue(pdfJar)
         getBridgeJar().fileValue(bridgeJar)
@@ -470,4 +561,9 @@ dependencies {
     // classes/rules: only the verified components artifact contains SAF glue.
     if (safJar != null) implementation files(safJar)
     if (pdfJar != null) implementation files(pdfJar)
+}
+
+if (useManagedEditor) {
+    kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    apply from: 'managed-editor.gradle'
 }

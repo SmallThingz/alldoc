@@ -103,14 +103,28 @@ receipt and its exact preparation record:
 patched core/SDK identities and feature/capability markers before copying, then
 rechecks the same metadata and copied library. Source selection comes from the
 caller and this module's `upstream.json`, not a filename or the receipt alone.
-Self-reported metadata cannot establish who ran the builder. This gate neither
-relaxes the owned-PDF/resumed-Activity refusals nor supplies package, pixel,
-accessibility or device acceptance.
+The default stock profile rejects both the owned-PDF and resumed-Activity markers.
 The Python helper rejects the same invalid shared-library structures before
 publishing a receipt; it reads bounded ELF metadata, not a whole-library copy.
 `tests/android_app_pipeline.py` exercises helper-to-stager serialization with a
 simulated linker, real Gradle task and shared malformed inputs. It is a host
 contract test, not an app build. Run it with `JAVA_HOME` and `GRADLE_HOME` set.
+
+### Managed Android editor
+
+Run the migration Gradle project from the selected AllDoc checkout. Add
+`-PalldocManagedEditor=true` and `-PnativeUiDir=/absolute/selected-kotlin-ui`
+to the normal bridge, SAF, revision, library and receipt arguments. Use the
+native link built with `--feature managed-document-editor` from a
+`--managed-editor` preparation. Keep `managed-AndroidManifest.xml` beside
+`app-link.json` and keep the prepared sources at their original location.
+
+The managed build uses the single receiver from that link. Gradle projects the
+recorded Java, Kotlin, resources and AndroidSVG notice into each variant and
+uses the bound receiver and editor rules for release shrinking. The shared UI
+partition and patched AndroidSVG module come from the selected checkout.
+Set up its pinned AndroidSVG submodule as for the stock app.
+
 ### Patched upstream build
 
 Keep library modifications in `third_party/patches`, not in a maintained vendor
@@ -161,8 +175,7 @@ ordinary failed runs do not replace an earlier output. An interrupted run leaves
 its exclusive target for live-process/partial-output reconciliation; do not retry
 or erase it blindly. Keep the source caches immutable.
 The selected tool bytes/versions are recorded, not a complete compiler/sysroot
-provenance certificate. The helper does not activate any Gradle profile or relax
-the owned-PDF/resumed-Activity package rejections. It does not execute the output.
+provenance certificate. Choose the matching Gradle profile separately when packaging the linked output.
 A receipt is an observed build binding, not a signature or Android acceptance.
 
 With `--feature managed-document-editor`, the helper also checks the staged
@@ -265,11 +278,9 @@ Only an explicit feature request can link this profile; picker/PDF aliases canno
 enable it implicitly. This source projection is not a standalone Kotlin module or
 its dependency/resource closure.
 
-The stock APK gate still refuses the resumed-Activity marker. Matching Java/Kotlin
-classes, original module dependencies/resources, managed keep rules, single-launcher
-policy and real linked inputs must be qualified before enabling packaging. The
-`android/managed-editor-consumer-rules.pro` file protects JNI and restoration names;
-it is not APK, R8, mounted-editor or device acceptance.
+The managed Gradle profile pairs the receiver, editor sources, resources and shrinker
+rules with their native link receipt. The editor rules preserve the names used by
+JNI and restoration. Qualify the mounted editor on the resulting APK.
 
 The receiving editor now uses the original `MarkdownCopyPicker` policy shared
 with `MainActivity`. Its retained state Fragment hosts AndroidX's existing

@@ -6,8 +6,12 @@ pluginManagement {
     }
 }
 
+def profile = providers.gradleProperty('alldocManagedEditor').getOrElse('false')
+if (!(profile in ['true', 'false'])) throw new GradleException('alldocManagedEditor requires true or false')
+gradle.ext.alldocManagedEditor = profile == 'true'
+
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositoriesMode.set(gradle.ext.alldocManagedEditor ? RepositoriesMode.PREFER_SETTINGS : RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
         mavenCentral()
@@ -15,3 +19,11 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = 'alldoc-native-app'
+
+if (gradle.ext.alldocManagedEditor) {
+    def owner = new File(settingsDir, '../../..').canonicalFile
+    gradle.ext.alldocConsumerRoot = owner
+    apply from: new File(owner, 'scripts/native-ui.settings.gradle')
+    include ':androidsvg'
+    project(':androidsvg').projectDir = new File(owner, 'third_party/androidsvg')
+}

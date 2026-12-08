@@ -137,8 +137,8 @@ class AppLinkControls(unittest.TestCase):
     def test_stock_apk_keeps_managed_activity_and_owned_producer_rejections(self):
         source = (app.ROOT / 'native/alldoc-app/android/build.gradle').read_text()
         # Native-link support must not weaken the independent stock APK gate.
-        for marker in ('resumedDocument', 'ownedPdf'):
-            start = source.index("if (markers.contains('" + marker + "')) {")
+        for guard in ("!managed && markers.contains('resumedDocument')", "markers.contains('ownedPdf')"):
+            start = source.index("if (" + guard + ") {")
             end = source.index('}', start)
             self.assertIn('throw new GradleException', source[start:end])
         manifest = (app.ROOT / 'native/alldoc-app/android/src/main/AndroidManifest.xml').read_text()

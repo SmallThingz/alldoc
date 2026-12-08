@@ -1,0 +1,103 @@
+// Package the original editor and receiver from the selected native link's prepared sources.
+import javax.inject.Inject
+import org.gradle.api.file.FileSystemOperations
+
+def selection = alldocEditorInputs
+def prepared = alldocPreparedRoot
+def owner = gradle.ext.alldocConsumerRoot
+project(':native-ui') {
+    layout.buildDirectory.set(rootProject.layout.buildDirectory.dir('native-ui'))
+    apply from: new File(owner, 'scripts/native-ui-consumer.gradle')
+}
+
+project(':androidsvg') {
+    layout.buildDirectory.set(layout.projectDirectory.dir('build/alldoc-migration'))
+}
+
+android {
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.manifest.srcFile(selection.manifest)
+    selection.rules.each { rule -> buildTypes.release.proguardFile(new File(prepared, rule)) }
+}
+
+dependencies {
+    implementation project(':native-ui')
+    implementation project(':androidsvg')
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.4.21'
+    implementation 'androidx.activity:activity-ktx:1.13.0'
+    implementation 'androidx.core:core-ktx:1.19.1'
+    implementation 'androidx.recyclerview:recyclerview:1.4.0'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.11.0'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
+    implementation 'org.jetbrains:markdown:0.7.18'
+    implementation 'org.jsoup:jsoup:1.24.1'
+}
+
+// Project only the files named in the native link's preparation. Other optional
+// inputs and the example library can coexist in the same prepared directory.
+abstract class EditorFiles extends DefaultTask {
+    @Internal abstract DirectoryProperty getPreparedRoot()
+    @Input abstract MapProperty<String, List<String>> getEntries()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+    @Inject abstract FileSystemOperations getFileSystem()
+
+    @InputFiles @PathSensitive(PathSensitivity.RELATIVE)
+    List<File> getSourceFiles() {
+        def root = preparedRoot.get().asFile
+        return entries.get().values().collect { row -> new File(root, row[0]) }
+    }
+
+    @TaskAction
+    void projectFiles() {
+        def root = preparedRoot.get().asFile
+        def dest = outputDirectory.get().asFile
+        def members = entries.get()
+        fileSystem.sync { spec ->
+            members.each { relative, row ->
+                spec.from(new File(root, row[0])) { file -> file.into(new File(relative).parent ?: '') }
+            }
+            spec.into(dest)
+        }
+        members.each { relative, row ->
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+            new File(dest, relative).withInputStream { input ->
+                new java.security.DigestInputStream(input, digest).transferTo(OutputStream.nullOutputStream())
+            }
+            if (digest.digest().encodeHex().toString() != row[1]) {
+                throw new GradleException("Managed editor input changed: ${row[0]}")
+            }
+        }
+    }
+}
+
+def groups = [java: [:], kotlin: [:], res: [:], assets: [:]]
+selection.sources.each { path, digest ->
+    def match = path =~ /^app\/src\/main\/(java|res|assets)\/(.+)$/
+    if (!match.matches() || !(match[0][2] ==~ /[A-Za-z0-9_.\/-]+/) ||
+            match[0][2].split('/', -1).any { it in ['', '.', '..'] }) {
+        throw new GradleException("Unexpected managed editor source: ${path}")
+    }
+    def kind = match[0][1], name = match[0][2]
+    if (kind == 'java') {
+        if (name.endsWith('.kt')) kind = 'kotlin'
+        else if (!name.endsWith('.java')) throw new GradleException("Unknown editor source language: ${name}")
+    }
+    groups[kind][name] = [path, digest]
+}
+def receiver = 'io/smallthingz/nativeui/DocumentActivity.java'
+if (groups.java.containsKey(receiver)) throw new GradleException('Duplicate DocumentActivity in managed editor sources')
+groups.java[receiver] = [selection.document, selection.documentHash]
+
+androidComponents.onVariants { variant ->
+    groups.each { kind, members ->
+        def stage = tasks.register("stage${variant.name.capitalize()}Editor${kind.capitalize()}", EditorFiles) {
+            preparedRoot.fileValue(prepared)
+            entries.set(members)
+        }
+        variant.sources[kind].addGeneratedSourceDirectory(stage, { it.outputDirectory })
+    }
+}

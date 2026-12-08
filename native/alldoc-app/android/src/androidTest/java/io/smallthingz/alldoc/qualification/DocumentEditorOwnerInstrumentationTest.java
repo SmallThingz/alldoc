@@ -11,8 +11,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
 import androidx.test.runner.lifecycle.Stage;
-import app.smallthingz.alldoc.ui.DocumentEditWindow;
-import app.smallthingz.alldoc.ui.DocumentEditorStore;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
@@ -31,37 +31,34 @@ public final class DocumentEditorOwnerInstrumentationTest {
     @Test(timeout = 10000)
     public void registeredStateOwnerHasNoSecondViewAndCannotRebindAfterStart() throws Exception {
         onCurrent(activity -> {
-            Fragment original = activity.getFragmentManager().findFragmentByTag(TAG);
-            assertTrue("the native binder must have installed the app owner", original instanceof DocumentEditorStore);
+            Fragment original = owner(activity);
             assertSame(activity, original.getActivity());
             assertTrue(original.getRetainInstance());
             assertNull("state holder must not own a second editor view", original.getView());
-            Object store = ((DocumentEditorStore) original).getViewModelStore();
-            try {
-                DocumentEditWindow.bindInCreate((NativeActivity) activity);
-                fail("a resumed Activity cannot install a new in-create binding");
-            } catch (IllegalStateException expected) { /* no retained owner or model replaced */ }
+            Method getStore = original.getClass().getMethod("getViewModelStore");
+            Object store = getStore.invoke(original);
+            assertNotNull(store);
+            assertBindRejected(activity, (NativeActivity) activity, IllegalStateException.class);
             assertSame(original, activity.getFragmentManager().findFragmentByTag(TAG));
-            assertSame(store, ((DocumentEditorStore) original).getViewModelStore());
+            assertSame(store, getStore.invoke(original));
         });
     }
 
     @Test(timeout = 10000)
     public void resumedReceiverOwnsItsReadyPostRestorationWindow() throws Exception {
         onCurrent(activity -> {
-            Fragment original = activity.getFragmentManager().findFragmentByTag(TAG);
-            assertTrue(original instanceof DocumentEditorStore);
+            Fragment original = owner(activity);
             // Observe the existing original binding only; never create a model or rebind.
-            java.lang.reflect.Field field = DocumentEditorStore.class.getDeclaredField("window");
+            java.lang.reflect.Field field = original.getClass().getDeclaredField("window");
             field.setAccessible(true);
             Object reference = field.get(original);
             assertTrue(reference instanceof java.lang.ref.WeakReference);
             Object value = ((java.lang.ref.WeakReference<?>) reference).get();
-            assertTrue(value instanceof DocumentEditWindow);
-            DocumentEditWindow window = (DocumentEditWindow) value;
-            assertTrue(window.isReady());
-            assertNull(window.initializationFailure());
-            assertSame(window, window.lifecycleFor(activity));
+            Class<?> window = editorType(activity, "DocumentEditWindow");
+            assertTrue(window.isInstance(value));
+            assertEquals(Boolean.TRUE, window.getMethod("isReady").invoke(value));
+            assertNull(window.getMethod("initializationFailure").invoke(value));
+            assertSame(value, window.getMethod("lifecycleFor", Activity.class).invoke(value, activity));
             assertSame(original, activity.getFragmentManager().findFragmentByTag(TAG));
         });
     }
@@ -69,15 +66,35 @@ public final class DocumentEditorOwnerInstrumentationTest {
     @Test(timeout = 10000)
     public void ordinaryNativeActivityCannotBorrowTheDocumentEditorOwner() throws Exception {
         onCurrent(activity -> {
-            Fragment original = activity.getFragmentManager().findFragmentByTag(TAG);
-            assertTrue(original instanceof DocumentEditorStore);
-            try {
-                // No onCreate, attach, native entry or view is invoked on this wrong receiver.
-                DocumentEditWindow.bindInCreate(new NativeActivity());
-                fail("ordinary NativeActivity must not pass the exact receiver check");
-            } catch (IllegalArgumentException expected) { }
+            Fragment original = owner(activity);
+            // No attach, onCreate or native entry is invoked on the wrong receiver.
+            assertBindRejected(activity, new NativeActivity(), IllegalArgumentException.class);
             assertSame(original, activity.getFragmentManager().findFragmentByTag(TAG));
         });
+    }
+
+    // The stock migration profile has no editor classes. Test the actual target's
+    // kept ABI *after* receiver selection; absence is a failure, never a skip.
+    private static Class<?> editorType(Activity target, String name) throws ClassNotFoundException {
+        return Class.forName("app.smallthingz.alldoc.ui." + name, false, target.getClassLoader());
+    }
+
+    private static Fragment owner(Activity activity) throws ClassNotFoundException {
+        Fragment original = activity.getFragmentManager().findFragmentByTag(TAG);
+        assertTrue("the native binder must have installed the app owner",
+                editorType(activity, "DocumentEditorStore").isInstance(original));
+        return original;
+    }
+
+    private static void assertBindRejected(Activity target, NativeActivity receiver,
+            Class<? extends RuntimeException> expected) throws ReflectiveOperationException {
+        Method bind = editorType(target, "DocumentEditWindow").getMethod("bindInCreate", NativeActivity.class);
+        try {
+            bind.invoke(null, receiver);
+            fail("bindInCreate accepted an ineligible receiver");
+        } catch (InvocationTargetException failure) {
+            if (!expected.isInstance(failure.getCause())) throw failure;
+        }
     }
 
     private interface Check { void run(Activity activity) throws Exception; }
@@ -105,7 +122,7 @@ public final class DocumentEditorOwnerInstrumentationTest {
                     assertSame(decor, activity.getWindow().getDecorView());
                     assertEquals(task, activity.getTaskId());
                     assertEquals(Stage.RESUMED, ActivityLifecycleMonitorRegistry.getInstance().getLifecycleStageOf(activity));
-                } catch (Exception | AssertionError error) { failure.set(error); }
+                } catch (Exception | AssertionError | LinkageError error) { failure.set(error); }
             });
             if (failure.get() != null) throw new AssertionError("Document editor owner check failed", failure.get());
             return new JSONObject().put("scope", "owner/binding only; not editor or lifecycle execution parity");

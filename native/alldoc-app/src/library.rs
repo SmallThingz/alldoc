@@ -1063,10 +1063,12 @@ impl Home {
             HomeAction::SetSort(sort) => {
                 let slot = self.search_slot()?;
                 let query = if slot == 0 { &mut self.library } else { &mut self.folder };
-                query.sort = sort;
-                *self.hits[slot].get_mut() = None;
-                self.page[index].set(ResultCursor::Item(0));
-                self.browse_page[index] = None;
+                if query.sort != sort {
+                    query.sort = sort;
+                    *self.hits[slot].get_mut() = None;
+                    self.page[index].set(ResultCursor::Item(0));
+                    self.browse_page[index] = None;
+                }
                 self.open_menu = None;
                 None
             }
@@ -2895,6 +2897,53 @@ mod tests {
         assert_eq!(home.activate_with_query(&scene, row, Some((editor, "report ".into()))),
             Some(HomeEffect::OpenIndexed(IndexedRow { generation: 17, index: 0, document_id: 0 })));
         assert_eq!(draw(&home).search.unwrap().value, "report ");
+    }
+
+    #[test]
+    fn confirming_current_sort_keeps_results_and_search_return_position() {
+        fn second_page(home: &mut Home) -> PageQuery {
+            let first = draw(home).page_query.unwrap();
+            home.finish_indexed_page(first, Ok(Page { generation: 7, labels: vec!["First".into()], more: true }));
+            let shown = draw(home);
+            home.activate(&shown, control(&shown, "Next results"));
+            let second = draw(home).page_query.unwrap();
+            assert_eq!(second.offset, second.limit);
+            home.finish_indexed_page(second.clone(), Ok(Page { generation: 7, labels: vec!["Second".into()], more: false }));
+            second
+        }
+
+        for change_sort in [false, true] {
+            let mut home = Home::session(true);
+            home.indexed = Some(IndexedPages::default());
+            home.reduce(HomeAction::SelectTab(Tab::Library));
+            let browse = second_page(&mut home);
+            let editor = draw(&home).search.unwrap().action;
+            assert!(home.commit_search(editor, "report".into()));
+            let matches = second_page(&mut home);
+            let listing = draw(&home);
+            home.activate(&listing, control(&listing, "Sort documents · Recently modified"));
+            let menu = draw(&home);
+            let back = home.menu_back_owner(&menu).unwrap();
+            let choice = control(&menu, if change_sort { "Name A–Z" } else { "Recently modified (selected)" });
+            home.activate(&menu, choice);
+            let result = draw(&home);
+            assert!(!home.dismiss_menu_if_current(&result, back));
+            let requested = result.page_query.as_ref().unwrap();
+            if change_sort {
+                assert_eq!((requested.sort, requested.offset), (Sort::NameAsc, 0));
+            } else {
+                assert_eq!(requested, &matches);
+                assert!(labels(&result).contains(&"Second"));
+            }
+            assert_eq!(result.search.as_ref().unwrap().action, editor);
+            home.activate(&result, control(&result, "Clear search"));
+            let returned = draw(&home).page_query.unwrap();
+            if change_sort {
+                assert_eq!((returned.sort, returned.offset), (Sort::NameAsc, 0));
+            } else {
+                assert_eq!(returned, browse);
+            }
+        }
     }
 
     #[test]

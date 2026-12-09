@@ -167,6 +167,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private var measuredWidth = 0
     private var measuredRtl = false
     private var measuredConfig: Configuration? = null
+    private var measuredWithLauncher = false
     private var naturalHeight = 0
 
     // Measure a detached field only on a geometry change. Never measure or resize the
@@ -175,11 +176,13 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         if (closed || retired || !visit.isCurrent() || !current() || width !in 1..View.MEASURED_SIZE_MASK) return 0
         val ctx = host.context
         val config = ctx.resources.configuration
-        if (width == measuredWidth && rtl == measuredRtl && config == measuredConfig) return naturalHeight
+        val withLauncher = measureLibraryFind(width - field.paddingLeft - field.paddingRight,
+            ctx.readerDp(LIBRARY_ACTION_DP), ctx.readerDp(LIBRARY_EDITOR_DP), editing == false && input.length() == 0)
+        if (width == measuredWidth && rtl == measuredRtl && config == measuredConfig &&
+            withLauncher == measuredWithLauncher) return naturalHeight
         val probe = librarySearchField(ctx, colors.palette, librarySearchStyle(colors.palette))
         probe.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        val button = if (fitsInline(width, probe.paddingLeft + probe.paddingRight))
-            librarySearchLauncher(ctx, colors.palette) {} else null
+        val button = if (withLauncher) librarySearchLauncher(ctx, colors.palette) {} else null
         try {
             probe.setLeadingContent(button)
             probe.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
@@ -189,23 +192,20 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
             probe.setLeadingContent(null)
             button?.close()
         }
+        measuredWithLauncher = withLauncher
         measuredWidth = width
         measuredRtl = rtl
         measuredConfig = Configuration(config)
         return naturalHeight
     }
 
-    private fun fitsInline(width: Int, padding: Int) = width - padding >=
-        host.context.readerDp(LIBRARY_ACTION_DP) + host.context.readerDp(LIBRARY_EDITOR_DP)
-
     private fun updateLauncher(returningFromEditor: Boolean = false) {
         val slot = field.layoutParams ?: return
         val ctx = host.context
-        // This slot is one row high. Stock wraps the action below the field when its
-        // 128dp editor cannot fit; that second row would be clipped by the managed host.
+        // The shared field handles wrapping and RTL. The Shell may cap its natural
+        // height to protect results or menu choices; don't install a clipped action.
         val show = editing == false && (!input.hasFocus() || returningFromEditor) && input.length() == 0 &&
-            fitsInline(slot.width, field.paddingLeft + field.paddingRight) &&
-            measuredWidth == slot.width && naturalHeight in 1..slot.height
+            measuredWithLauncher && measuredWidth == slot.width && naturalHeight in 1..slot.height
         if (show == (launcher?.parent != null)) return
         input.preservingLibrarySelection({ inputRevision }, ::ownsField) {
             if (show) {

@@ -19,6 +19,11 @@ internal const val LIBRARY_QUERY_LIMIT = 128
 internal const val LIBRARY_ACTION_DP = 48
 internal const val LIBRARY_EDITOR_DP = 128
 
+// Keep room for an immediate keyboard return on wide fields. In a narrow slot
+// only an idle, empty field needs the shared widget to measure its wrapped action.
+internal fun measureLibraryFind(available: Int, action: Int, minEditor: Int, idle: Boolean) =
+    available >= action && (idle || available - action >= minEditor)
+
 internal fun libraryIconAction(context: Context, palette: ControlPalette, name: String, icon: Int,
     action: () -> Unit) = readerAction(context, name, palette, style = NativeMaterialButtonStyle(
         horizontalPaddingDp = 4, minimumWidthDp = LIBRARY_ACTION_DP, minimumHeightDp = LIBRARY_ACTION_DP,

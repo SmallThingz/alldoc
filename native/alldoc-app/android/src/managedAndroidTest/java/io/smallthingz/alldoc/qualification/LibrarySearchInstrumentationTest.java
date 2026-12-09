@@ -386,13 +386,14 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
-    // Run on the existing compact and wide Library fixtures. Never count an offscreen
-    // or clipped second row as an inline search action.
+    // Select a roomy compact slot for the wrapped stock action, or an explicitly
+    // clamped fixture for the direct-editor fallback. Don't infer success from width alone.
     @Test public void idleFindActionFitsTheFieldAndReopensTheSameEditor() {
         String fixture = InstrumentationRegistry.getArguments().getString("alldocLibrary.searchSlot");
-        org.junit.Assume.assumeTrue("requires a specified wide or compact search slot",
-                "wide".equals(fixture) || "compact".equals(fixture));
         boolean wide = "wide".equals(fixture);
+        boolean clamped = "clamped".equals(fixture);
+        org.junit.Assume.assumeTrue("requires wide, compact (wrapped) or clamped search slot",
+                wide || "compact".equals(fixture) || clamped);
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         boolean verifyIme = "true".equals(InstrumentationRegistry.getArguments().getString("alldocLibrary.requireDockedIme"));
         if (verifyIme) assertTrue("docked IME qualification requires API 30+", android.os.Build.VERSION.SDK_INT >= 30);
@@ -425,15 +426,22 @@ public final class LibrarySearchInstrumentationTest {
                 int target = Math.round(48 * density);
                 assertEquals("unexpected measured Find slot width " + slot.getWidth(), wide,
                         slot.getWidth() - slot.getPaddingLeft() - slot.getPaddingRight() >= target + Math.round(128 * density));
-                if (wide) {
-                    assertNotNull("missing inline Find action", action);
+                if (!clamped) {
+                    assertNotNull("missing Find action", action);
                     android.graphics.Rect hit = new android.graphics.Rect(), edit = new android.graphics.Rect();
                     assertTrue(action.getGlobalVisibleRect(hit));
                     assertTrue(editor.getGlobalVisibleRect(edit));
                     assertTrue("clipped touch target", hit.width() >= target && hit.height() >= target);
-                    assertTrue("not inline at the leading edge", hit.top < edit.bottom && hit.bottom > edit.top
-                            && (editor.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
-                                    ? edit.right <= hit.left : hit.right <= edit.left));
+                    if (wide) {
+                        assertTrue("not inline at the leading edge", hit.top < edit.bottom && hit.bottom > edit.top
+                                && (editor.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                                        ? edit.right <= hit.left : hit.right <= edit.left));
+                    } else {
+                        assertTrue("Find should wrap below the editor", hit.top >= edit.bottom);
+                        android.graphics.Rect frame = new android.graphics.Rect();
+                        assertTrue(slot.getGlobalVisibleRect(frame));
+                        assertTrue("Find outside its field", frame.contains(hit));
+                    }
                     assertTrue(action.isFocusable());
                     android.view.accessibility.AccessibilityNodeInfo node = action.createAccessibilityNodeInfo();
                     try {
@@ -456,13 +464,16 @@ public final class LibrarySearchInstrumentationTest {
                     assertTrue(action.requestFocusFromTouch());
                     assertSame(action, sort.getRootView().findFocus());
                 } else {
-                    assertNull("a wrapped Find action would clip the editor", action);
+                    assertNull("clamped slot must not expose a clipped action", action);
+                    assertTrue("fixture has space for a full target; use compact",
+                            slot.getWidth() - slot.getPaddingLeft() - slot.getPaddingRight() < target
+                            || slot.getHeight() - editor.getBottom() - slot.getPaddingBottom() < target);
                     assertTrue(editor.requestFocus());
                 }
             });
-            if (wide) runner.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
+            if (!clamped) runner.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
             whenVisible(window, Button.class, b -> "Close search".contentEquals(b.getText())
-                    && (!wide || !verifyIme || imeSettled(b, true)), close -> {
+                    && (clamped || !verifyIme || imeSettled(b, true)), close -> {
                 assertTrue(field.get().hasFocus());
                 assertSame(buffer.get(), field.get().getText());
                 assertNull(find(close.getRootView(), View.class, v -> v.isClickable() && !(v instanceof EditText)

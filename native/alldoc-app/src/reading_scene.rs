@@ -26,7 +26,7 @@ const FILE_NAME: &str = "office-guide.rtf";
 // After prose text-field owners, before Home actions. Never recycle an ID to
 // refer to a different reader, sheet, cell, or selected value.
 static ACTIONS: AtomicU32 = AtomicU32::new(0x3000_0000);
-fn reader_actions<const N: usize>() -> Option<[ActionId; N]> {
+pub(super) fn reader_actions<const N: usize>() -> Option<[ActionId; N]> {
     let count = u32::try_from(N).ok()?;
     let start = ACTIONS.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
         // Home reserves 0x3fff_ffff for its initial editor.

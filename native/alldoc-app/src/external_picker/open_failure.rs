@@ -217,14 +217,15 @@ mod tests {
                     incoming: None,
                     #[cfg(feature = "external-pdf-zoom")]
                     zoom: Default::default(),
-                    owner, phase: Phase::Opening(Loading::internal(ticket)), stop: stop.clone(),
+                    owner, phase: Phase::Opening(Loading::internal(ticket).unwrap()), stop: stop.clone(),
                     recent, work: tx, replies: Arc::downgrade(&mailbox) };
                 attempt = Some(Self { uri, ticket, work, mailbox, stop });
                 Some(Route::External(Flow(Ok(live))))
             });
             attempt.expect("no fresh chooser activation")
         }
-        fn supply(&self, shell: &mut Shell, bytes: &[u8]) {
+        fn begin_parse(&self, shell: &mut Shell, bytes: &[u8]) -> ReadResource {
+            let opening_home = action(shell, HOME).unwrap();
             let (read, mut write) = std::io::pipe().unwrap();
             write.write_all(bytes).unwrap();
             drop(write);
@@ -232,8 +233,14 @@ mod tests {
             *self.mailbox.lock().unwrap() = Some(Reply::Open(HostReply { ticket: self.ticket,
                 result: Ok(Receipt::Opened(self.uri.clone(), file)) }));
             assert!(!shell.ready().is_empty());
+            assert_eq!(action(shell, HOME), Some(opening_home), "parsing retains the visible escape");
             let Work::Parse(t, resource) = self.work.try_recv().unwrap() else { panic!("expected parse") };
             assert_eq!(t, self.ticket);
+            resource
+        }
+        fn supply(&self, shell: &mut Shell, bytes: &[u8]) {
+            let resource = self.begin_parse(shell, bytes);
+            let t = self.ticket;
             #[cfg(feature = "external-pdf-reader")]
             let reply = parse(t, resource, &mut || false, |_, _| panic!("not a PDF"));
             #[cfg(not(feature = "external-pdf-reader"))]
@@ -267,6 +274,31 @@ mod tests {
     }
 
     #[test]
+    fn visible_back_cancels_the_current_read_before_and_after_parse_dispatch() {
+        let mut shell = Shell { home: Home::session(true), ..Shell::default() };
+        let uri = ContentUri::parse("content://test/document/pending").unwrap();
+        shell.home.record_session_open(uri.clone(), Some("Pending.rtf".into()), "Unnamed document");
+        shell.update(AppEvent::Opened(WindowMetrics::new(480, 920)));
+        let row = "Recent 1 · Select again: Pending.rtf";
+        let mut retired = None;
+        for parsing in [false, true] {
+            let pick = action(&shell, row).unwrap();
+            let attempt = Attempt::choose(&mut shell, pick, Some(&uri), &uri);
+            let back = action(&shell, HOME).unwrap();
+            if parsing { drop(attempt.begin_parse(&mut shell, b"still parsing")); }
+            for stale in [Some(BACK_TO_HOME), retired].into_iter().flatten() {
+                assert!(shell.reduce(AppEvent::Action(stale), |_| panic!("unexpected chooser")).is_empty());
+            }
+            assert_eq!(action(&shell, HOME), Some(back));
+            assert!(!shell.reduce(AppEvent::Action(back), |_| panic!("unexpected chooser")).is_empty());
+            assert!(attempt.stop.is_cancelled());
+            assert!(matches!(shell.route, Route::Home(_)));
+            assert!(action(&shell, row).is_some());
+            retired = Some(back);
+        }
+    }
+
+    #[test]
     fn failed_repick_can_choose_a_different_document_without_replaying_the_row() {
         const CHOOSE: &str = "Choose another document";
         let mut shell = Shell { home: Home::session(true), ..Shell::default() };
@@ -277,6 +309,7 @@ mod tests {
         let row = action(&shell, "Recent 1 · Select again: Earlier.rtf").unwrap();
         let bad = Attempt::choose(&mut shell, row, Some(&first), &first);
         assert!(action(&shell, CHOOSE).is_none()); // open in flight
+        let loading_back = action(&shell, HOME).unwrap();
         let mut malformed = [0u8; 64];
         malformed[..4].copy_from_slice(b"PK\x03\x04"); // routed ZIP, no end record
         bad.supply(&mut shell, &malformed);
@@ -285,6 +318,8 @@ mod tests {
         assert_eq!(item(&shell, "Missing ZIP end record"), Some(None));
         assert!(shell.route_back_scope().is_some(), "a failed internal parse must return to Home");
         assert_eq!(action(&shell, "Back to Home"), Some(BACK_TO_HOME));
+        assert!(shell.reduce(AppEvent::Action(loading_back), |_| panic!("opened picker")).is_empty(),
+            "queued loading Back dismissed the failure");
         let old = action(&shell, CHOOSE).unwrap();
 
         // An inline launch failure must not make an already queued tap current again.
@@ -298,8 +333,13 @@ mod tests {
         let good = Attempt::choose(&mut shell, fresh, None, &second);
         assert_ne!(bad.ticket, good.ticket);
         assert!(shell.reduce(AppEvent::Action(fresh), |_| panic!("duplicate launch")).is_empty());
+        let second_back = action(&shell, HOME).unwrap();
+        assert_ne!(second_back, loading_back);
+        assert!(shell.reduce(AppEvent::Action(loading_back), |_| panic!("opened picker")).is_empty());
         good.supply(&mut shell, br"{\rtf1 New page}");
         assert!(matches!(&shell.route, Route::Reader(_)));
+        assert!(shell.reduce(AppEvent::Action(second_back), |_| panic!("opened picker")).is_empty(),
+            "queued loading Back dismissed the final reader");
         assert!(action(&shell, CHOOSE).is_none());
         shell.update(AppEvent::Action(BACK_TO_HOME));
         assert!(action(&shell, "Recent 2 · Select again: Unnamed document").is_some());

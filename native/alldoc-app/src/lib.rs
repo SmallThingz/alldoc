@@ -658,7 +658,7 @@ impl Shell {
                     self.show_home();
                 }
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
-                Route::External(_) if action == BACK_TO_HOME => self.show_home(),
+                Route::External(flow) if action == flow.home_action() => self.show_home(),
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
                 Route::External(flow) if flow.failure().is_some_and(|f| f.chooses(action)) => {
                     // A new foreground selection, even if the failed open began from Recents.
@@ -795,7 +795,7 @@ impl Shell {
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> Option<R> {
         let bounds = self.metrics.bounds();
-        let (message, submit) = match &self.route {
+        let (message, home, submit) = match &self.route {
             Route::Unmounted => return None,
             Route::Home(scene) => return Some(scene.with_node(submit)),
             Route::Reader(reader) => {
@@ -815,7 +815,7 @@ impl Shell {
                         bounds, density(self.configuration), font_scale(self.configuration), BACK_TO_HOME, submit,
                     ));
                 }
-                (flow.message(), submit)
+                (flow.message(), flow.home_action(), submit)
             }
             #[cfg(all(target_os = "android", feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
             Route::Pdf(page) => {
@@ -824,20 +824,20 @@ impl Shell {
                 ));
             }
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
-            Route::ManagedEditor(scene) => (scene.message(), submit),
+            Route::ManagedEditor(scene) => (scene.message(), BACK_TO_HOME, submit),
             Route::NeedsHost { effect, .. } => (match effect {
                 HomeEffect::EditSearch { .. } => "Text entry requires a connected editor.",
                 HomeEffect::OpenPicker | HomeEffect::RepickRecent(_) | HomeEffect::RequestAccess => {
                     "Opening files requires a connected document provider."
                 }
                 _ => "This action is unavailable in this reader.",
-            }, submit),
+            }, BACK_TO_HOME, submit),
         };
         let split = (bounds.bottom / 2).min((80.0 * density(self.configuration)) as i32);
         let controls = [
             ui!(text(IRect::new(0, 0, bounds.right, split), None, message)),
             ui!(button(IRect::new(0, split, bounds.right, 2 * split), None,
-                "Back to Home", BACK_TO_HOME, true)),
+                "Back to Home", home, true)),
         ];
         Some(submit(&ui!(frame(bounds, None, &controls))))
     }

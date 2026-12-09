@@ -43,7 +43,7 @@ use crate::{
         ReadResource, Receipt, SafTarget, Selection, Ticket},
     reading_scene::Reader,
 };
-use native_ui::android::ServiceWake;
+use native_ui::{android::ServiceWake, dsl::ActionId};
 mod publication;
 #[cfg(feature = "managed-document-editor")]
 pub(crate) mod resumed;
@@ -135,13 +135,29 @@ enum Reply {
 }
 // After the picker returns, Opening and Parsing are one cancellable visit.
 #[derive(Clone, Copy)]
-struct Loading { ticket: Ticket, back: Option<std::num::NonZeroU32> }
+struct Loading {
+    ticket: Ticket,
+    back: Option<std::num::NonZeroU32>, // System Back stays with the external caller for VIEW/SEND.
+    home: ActionId, // The visible escape is local to this visit, including for incoming documents.
+}
+
+fn pending_home_action() -> Result<ActionId, &'static str> {
+    let [home] = crate::reading_scene::reader_actions().ok_or(UNAVAILABLE)?;
+    Ok(home)
+}
+
 impl Loading {
-    fn internal(ticket: Ticket) -> Self { Self { ticket, back: crate::platform_contract::new_back_owner() } }
+    fn new(ticket: Ticket, back: Option<std::num::NonZeroU32>) -> Result<Self, &'static str> {
+        Ok(Self { ticket, back, home: pending_home_action()? })
+    }
+
+    fn internal(ticket: Ticket) -> Result<Self, &'static str> {
+        Self::new(ticket, crate::platform_contract::new_back_owner())
+    }
 }
 
 enum Phase {
-    Picking(Ticket, PickRequest),
+    Picking(Ticket, PickRequest, ActionId),
     Opening(Loading),
     Parsing(Loading),
     #[cfg(feature = "external-pdf-page")]
@@ -409,6 +425,16 @@ impl Flow {
 
     pub(super) fn failure(&self) -> Option<&OpenFailure> { self.0.as_ref().err() }
 
+    pub(super) fn home_action(&self) -> ActionId {
+        match self.0.as_ref().map(|live| &live.phase) {
+            Ok(Phase::Picking(_, _, home)) => *home,
+            Ok(Phase::Opening(visit) | Phase::Parsing(visit)) => visit.home,
+            #[cfg(feature = "external-pdf-page")]
+            Ok(Phase::Pdf(..)) => crate::BACK_TO_HOME,
+            Err(_) => crate::BACK_TO_HOME,
+        }
+    }
+
     pub(super) fn back_owner(&self) -> Option<std::num::NonZeroU32> {
         match &self.0 {
             Err(failure) => failure.back,
@@ -597,6 +623,7 @@ impl Live {
         let slot = Slot::claim()?;
         #[cfg(feature = "external-pdf-zoom")]
         let (slot, interest) = Slot::claim(wake).ok_or(BUSY)?;
+        let home = pending_home_action()?;
         // Same original bounded worker; no picker is issued by its prologue.
         let (stop, work, replies) = start_worker(slot, wake,
             #[cfg(feature = "external-pdf-reader")] pdf,
@@ -614,12 +641,12 @@ impl Live {
             zoom: zoom_route::ZoomRoute::with_interest(interest),
             #[cfg(feature = "managed-document-editor")]
             incoming: None,
-            recent: Recent::Selecting(expected_recent_uri), owner, phase: Phase::Picking(ticket, request), stop, work, replies })
+            recent: Recent::Selecting(expected_recent_uri), owner, phase: Phase::Picking(ticket, request, home), stop, work, replies })
     }
 
     fn accept(&mut self, reply: Reply) -> Result<Progress, &'static str> {
         match (&mut self.phase, reply) {
-            (Phase::Picking(expected, request), Reply::Pick(ticket, completion)) if *expected == ticket => {
+            (Phase::Picking(expected, request, _), Reply::Pick(ticket, completion)) if *expected == ticket => {
                 let selected = match request.receive(completion) {
                     Ok(selected) => selected,
                     Err(error) => {
@@ -646,7 +673,7 @@ impl Live {
                 }
                 let effect = self.owner.request(Command::OpenRead(uri)).map_err(|_| UNAVAILABLE)?;
                 let Some((ticket, Command::OpenRead(uri))) = self.owner.dispatch(effect) else { return Err(UNAVAILABLE) };
-                self.phase = Phase::Opening(Loading::internal(ticket));
+                self.phase = Phase::Opening(Loading::internal(ticket)?);
                 self.work.try_send(Work::Open(ticket, uri, selected)).map_err(|_| UNAVAILABLE)?;
                 Ok(Progress::Changed)
             }
@@ -757,7 +784,7 @@ mod tests {
             zoom: Default::default(),
             #[cfg(feature = "managed-document-editor")]
             incoming: None,
-            recent: Recent::Done, owner, phase: Phase::Parsing(Loading { ticket: current, back: None }), work, replies: Arc::downgrade(&mailbox),
+            recent: Recent::Done, owner, phase: Phase::Parsing(Loading::new(current, None).unwrap()), work, replies: Arc::downgrade(&mailbox),
             stop: stop.clone(),
         }));
         let publishing = mailbox.lock().unwrap();
@@ -790,7 +817,7 @@ mod tests {
             zoom: Default::default(),
             #[cfg(feature = "managed-document-editor")]
             incoming: None,
-            recent: Recent::Done, owner, phase: Phase::Parsing(Loading { ticket: current, back: None }), work,
+            recent: Recent::Done, owner, phase: Phase::Parsing(Loading::new(current, None).unwrap()), work,
             replies: Arc::downgrade(&mailbox), stop: Arc::new(Stop::default()) }));
 
         assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
@@ -881,7 +908,7 @@ mod tests {
             zoom: Default::default(),
             #[cfg(feature = "managed-document-editor")]
             incoming: None,
-            recent: Recent::Done, owner, phase: Phase::Parsing(Loading { ticket: current, back: None }), work,
+            recent: Recent::Done, owner, phase: Phase::Parsing(Loading::new(current, None).unwrap()), work,
             replies: Arc::downgrade(&mailbox), stop: Arc::default(),
         }));
         let saved_dark = DocumentAppearance { mode: ReadingMode::Dark, ..Default::default() };
@@ -1031,7 +1058,7 @@ mod tests {
             zoom: Default::default(),
             #[cfg(feature = "managed-document-editor")]
             incoming: None,
-            recent: Recent::Done, phase: Phase::Opening(Loading::internal(ticket)), owner, work, replies: Weak::new(),
+            recent: Recent::Done, phase: Phase::Opening(Loading::internal(ticket).unwrap()), owner, work, replies: Weak::new(),
             stop: Arc::new(Stop::default()),
         };
         let opened = |t| {

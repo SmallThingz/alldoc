@@ -130,7 +130,7 @@ impl Flow {
             let effect = owner.request(Command::OpenIndexedRow).map_err(|_| UNAVAILABLE)?;
             let Some((ticket, Command::OpenIndexedRow)) = owner.dispatch(effect) else { return Err(UNAVAILABLE); };
             let row = Arc::new(row);
-            Live::launch_reserved(reservation, wake, resources, owner, Loading::internal(ticket), None,
+            Live::launch_reserved(reservation, wake, resources, owner, Loading::internal(ticket)?, None,
                 Recent::Indexed { ticket, row: row.clone() },
                 Work::Indexed(ticket, row))
         };
@@ -149,7 +149,7 @@ impl Live {
         let effect = owner.request(Command::OpenRead(uri)).map_err(|_| UNAVAILABLE)?;
         let Some((ticket, Command::OpenRead(uri))) = owner.dispatch(effect) else { return Err(UNAVAILABLE); };
         let ResumedDocumentFlowJob { permit, work: input, ready, resources } = job;
-        Self::launch_reserved(reservation, &ready, resources, owner, Loading { ticket, back: None }, Some(scope), Recent::Done,
+        Self::launch_reserved(reservation, &ready, resources, owner, Loading::new(ticket, None)?, Some(scope), Recent::Done,
             Work::Resumed(ticket, uri, permit, input))
     }
 

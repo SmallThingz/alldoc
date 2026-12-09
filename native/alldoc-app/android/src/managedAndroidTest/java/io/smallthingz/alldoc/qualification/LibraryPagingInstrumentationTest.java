@@ -303,7 +303,15 @@ public final class LibraryPagingInstrumentationTest {
     // Only the visible fixture row, not the entire window or other Library titles.
     private static final String STOCK_ROW_RGBA = "dd910f753e23afbedde4ba686f1a0e452c67215db71e9b5c974d14297d14acf9";
 
-    private static Rect reportBounds(Activity activity, View row) {
+    private static boolean selectedLibraryTab(View view) {
+        if (!view.isShown() || !view.isEnabled() || !view.isClickable() || !view.isFocusable()) return false;
+        CharSequence label = view.getContentDescription();
+        if (TextUtils.isEmpty(label) && view instanceof TextView) label = ((TextView) view).getText();
+        return TextUtils.equals("Library (selected)", label) || (TextUtils.equals("Library", label)
+                && (view.isSelected() || (Build.VERSION.SDK_INT >= 30 && TextUtils.equals("Selected", view.getStateDescription()))));
+    }
+
+    private static Rect fixtureBounds(Activity activity, View row, View selectedTab) {
         View root = activity.findViewById(android.R.id.content);
         assertTrue(root.hasWindowFocus() && root.isHardwareAccelerated());
         assertSame(row, root.findFocus());
@@ -320,6 +328,19 @@ public final class LibraryPagingInstrumentationTest {
         int[] xy = new int[2], origin = new int[2];
         row.getLocationInWindow(xy);
         root.getLocationInWindow(origin);
+        if (selectedTab != null) {
+            assertTrue(selectedLibraryTab(selectedTab));
+            Rect cell = rowRelativeToHome(root, selectedTab);
+            assertEquals("Library tab left", 332, cell.left);
+            assertEquals("Library tab right", 616, cell.right);
+            Rect visible = new Rect();
+            assertTrue(selectedTab.getLocalVisibleRect(visible));
+            visible.offset(cell.left - selectedTab.getScrollX(), cell.top - selectedTab.getScrollY());
+            Rect crop = new Rect(332, 450, 616, 610);
+            assertTrue("stock icon, label and indicator area must be inside the visible tab", visible.contains(crop));
+            crop.offset(origin[0], origin[1]);
+            return crop;
+        }
         int x = xy[0] - origin[0], y = xy[1] - origin[1];
         assertEquals("full row relative to Home", new Rect(42, 216, 905, 469),
                 new Rect(x, y, x + row.getWidth(), y + row.getHeight()));
@@ -335,19 +356,34 @@ public final class LibraryPagingInstrumentationTest {
     @Test public void focusedReportMatchesStockRowPixels() throws Exception {
         Assume.assumeTrue("requires the owned, light, 18-report landscape fixture at its final focus",
                 "report18-light".equals(InstrumentationRegistry.getArguments().getString("alldocLibrary.stockRowPixels")));
+        compareFocusedFixturePixels(false);
+    }
+
+    @Test public void selectedLibraryTabMatchesStockIconLabelAndIndicatorPixels() throws Exception {
+        Assume.assumeTrue("requires the owned, light, focused report fixture",
+                "report18-light".equals(InstrumentationRegistry.getArguments().getString("alldocLibrary.stockTabPixels")));
+        compareFocusedFixturePixels(true);
+    }
+
+    private static void compareFocusedFixturePixels(boolean tabPixels) throws Exception {
         Assume.assumeTrue(Build.VERSION.SDK_INT >= 29);
         CompletableFuture<Void> committed = new CompletableFuture<>();
         CompletableFuture<Bitmap> copy = new CompletableFuture<>();
         Runnable frame = () -> committed.complete(null);
         ViewTreeObserver[] observer = new ViewTreeObserver[1];
-        View[] focus = new View[1];
+        View[] focus = new View[1], tab = new View[1];
         Rect[] region = new Rect[1];
         Object[] token = new Object[1];
         try {
             DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
                 focus[0] = activity.getCurrentFocus();
                 assertNotNull("an already-focused fixture row is required", focus[0]);
-                region[0] = reportBounds(activity, focus[0]);
+                if (tabPixels) {
+                    View root = activity.findViewById(android.R.id.content);
+                    tab[0] = unique(root, View.class, LibraryPagingInstrumentationTest::selectedLibraryTab);
+                    assertNotNull("selected Library tab not mounted", tab[0]);
+                }
+                region[0] = fixtureBounds(activity, focus[0], tab[0]);
                 token[0] = focus[0].getWindowToken();
                 assertNotNull(token[0]);
                 View decor = activity.getWindow().getDecorView();
@@ -358,21 +394,21 @@ public final class LibraryPagingInstrumentationTest {
             committed.get(5, TimeUnit.SECONDS);
             DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
                 assertSame(token[0], focus[0].getWindowToken());
-                assertEquals(region[0], reportBounds(activity, focus[0]));
+                assertEquals(region[0], fixtureBounds(activity, focus[0], tab[0]));
                 Bitmap pixels = Bitmap.createBitmap(region[0].width(), region[0].height(), Bitmap.Config.ARGB_8888);
                 try {
                     PixelCopy.request(activity.getWindow(), new Rect(region[0]), pixels, status -> {
                         if (status == PixelCopy.SUCCESS && copy.complete(pixels)) return;
                         pixels.recycle();
                         if (status != PixelCopy.SUCCESS)
-                            copy.completeExceptionally(new AssertionError("fixture row PixelCopy status " + status));
+                            copy.completeExceptionally(new AssertionError("fixture PixelCopy status " + status));
                     }, new Handler(Looper.getMainLooper()));
                 } catch (RuntimeException failure) { pixels.recycle(); throw failure; }
             });
             Bitmap pixels = copy.get(5, TimeUnit.SECONDS);
             DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
                 assertSame(token[0], focus[0].getWindowToken());
-                assertEquals(region[0], reportBounds(activity, focus[0]));
+                assertEquals(region[0], fixtureBounds(activity, focus[0], tab[0]));
             });
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
             int[] argb = new int[pixels.getWidth()];
@@ -381,7 +417,8 @@ public final class LibraryPagingInstrumentationTest {
                 pixels.getPixels(argb, 0, argb.length, 0, y, argb.length, 1);
                 hashRow(hash, argb, rgba);
             }
-            assertEquals("visible focused Library row RGBA differs from stock", STOCK_ROW_RGBA,
+            assertEquals(tabPixels ? "selected Library tab RGBA differs from stock" : "visible focused Library row RGBA differs from stock",
+                    tabPixels ? "f018c17d588181012af6e9e480823f9dcdfb591d630ebeec660ae9d0addf461d" : STOCK_ROW_RGBA,
                     String.format(java.util.Locale.ROOT, "%064x", new java.math.BigInteger(1, hash.digest())));
         } finally {
             copy.whenComplete((image, error) -> { if (image != null) image.recycle(); });

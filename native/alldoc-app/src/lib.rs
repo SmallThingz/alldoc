@@ -1828,7 +1828,7 @@ mod tests {
         shell.update(AppEvent::WindowConfiguration(config));
         assert_eq!(shell.host_direction, None);
         let (left, old) = find(&shell, "Recents (selected)");
-        assert_eq!((left.left, left.right), (14, 164));
+        assert_eq!((left.left, left.right), (14, 162));
         let next = find(&shell, "Next results").0;
         assert_eq!((next.left, next.right), (239, 467));
         assert!(home_target(&shell, "Previous results").is_none());
@@ -1837,7 +1837,7 @@ mod tests {
         assert_eq!(shell.metrics, viewport);
         assert_eq!(shell.configuration, config);
         let right = find(&shell, "Recents (selected)");
-        assert_eq!((right.0.left, right.0.right), (315, 465));
+        assert_eq!((right.0.left, right.0.right), (317, 465));
         assert_ne!(old, right.1);
         assert!(shell.update(AppEvent::Action(old)).is_empty());
         let rtl_next = find(&shell, "Next results").0;

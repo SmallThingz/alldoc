@@ -1407,10 +1407,21 @@ impl Home {
         let right = width - horizontal;
         let bounds = |top: i32| IRect::new(horizontal, top, right, (top + row).min(content_end));
         let tabs = dock.map_or(bounds(0), |(r, _)| IRect::new(0, 0, r.right - r.left, row));
-        scene.buttons(tabs, Tab::ALL.map(|tab| {
+        let tab_width = tabs.right - tabs.left;
+        let min_target = (48.0 * home_density(density)).round() as i32;
+        let gap = if dock.is_some() {
+            // Stock Home uses 4dp between choices. Preserve the targets when a
+            // narrow fixed host cannot scroll to the tab bar's natural width.
+            ((4.0 * home_density(density)).round() as i32).min((tab_width - 3 * min_target).max(0) / 2)
+        } else { 0 };
+        let usable = tab_width - 2 * gap;
+        let mut cells = FixedRow::new(tabs, gap, direction);
+        for (index, tab) in Tab::ALL.into_iter().enumerate() {
+            let cell = cells.place(usable / 3 + i32::from((index as i32) < usable % 3));
+            let bounds = IRect::new(tabs.left + cell.left, tabs.top, tabs.left + cell.right, tabs.bottom);
             let label = if self.tab == tab { format!("{} (selected)", tab.title()) } else { tab.title().into() };
-            (label, HomeAction::SelectTab(tab))
-        }));
+            scene.button(bounds, label, HomeAction::SelectTab(tab));
+        }
         let mut top = if dock.is_some() { 0 } else { row };
         if self.open_menu.is_none() {
             if self.picker_available {
@@ -3365,12 +3376,36 @@ mod tests {
     }
 
     #[test]
+    fn compact_home_tab_hit_bounds_follow_stock_gaps_and_logical_remainders() {
+        use LayoutDirection::{LeftToRight, RightToLeft};
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        // Stock NativeTabBar: 14dp side margins and 4dp gaps at 421dpi;
+        // NativeChoices gives spare pixels to logical-start cells, including in RTL.
+        for (width, slots) in [(947, [(37,321), (332,616), (627,910)]),
+                               (948, [(37,321), (332,616), (627,911)])] {
+            for direction in [LeftToRight, RightToLeft] {
+                let scene = home.window_scene(width, 632, 421.0 / 160.0, 2.0, direction, &[]);
+                scene.with_node(|root| {
+                    for ((left, right), label) in slots.into_iter().zip(["Recents", "Library (selected)", "Folders"]) {
+                        let (r, _) = test_home_button(root, label).expect("visible tab");
+                        let expected = if direction == RightToLeft {
+                            (width as i32 - right, width as i32 - left)
+                        } else { (left, right) };
+                        assert_eq!((r.left, r.right), expected);
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
     fn bottom_tabs_keep_three_named_slots_below_empty_or_compact_content() {
         let mut home = Home::session(true);
-        for (width, height, filters, rect, end) in [
-            (480, 960, false, IRect::new(14, 904, 466, 952), 900),
-            (160, 280, false, IRect::new(8, 240, 152, 280), 240),
-            (480, 240, true, IRect::new(14, 200, 466, 240), 200),
+        for (width, height, filters, rect, end, gap) in [
+            (480, 960, false, IRect::new(14, 904, 466, 952), 900, 4),
+            (160, 280, false, IRect::new(8, 240, 152, 280), 240, 0),
+            (480, 240, true, IRect::new(14, 200, 466, 240), 200, 4),
         ] {
             home.reduce(HomeAction::SelectTab(if filters { Tab::Library } else { Tab::Recents }));
             if filters { home.reduce(HomeAction::ShowFilters); }
@@ -3389,7 +3424,7 @@ mod tests {
                 let mut right = 0;
                 for (node, dest) in tabs.iter().zip(Tab::ALL) {
                     assert_eq!((node.bounds.left, node.bounds.top, node.bounds.bottom),
-                        (right, 0, rect.bottom - rect.top));
+                        (right + if dest == Tab::Recents { 0 } else { gap }, 0, rect.bottom - rect.top));
                     right = node.bounds.right;
                     assert!(right > node.bounds.left);
                     let Content::Button { label, action, enabled: true, .. } = node.content else { panic!("tab") };
@@ -3447,7 +3482,7 @@ mod tests {
             let Content::Frame { children: [_, dock] } = root.content else { panic!("Home groups") };
             let Content::Frame { children: tabs } = dock.content else { panic!("dock") };
             for ((node, role), (label, left, right)) in tabs.iter().zip(Tab::ALL).zip([
-                ("Recents", 301, 451), ("Library (selected)", 151, 301), ("Folders", 0, 151),
+                ("Recents", 303, 451), ("Library (selected)", 151, 299), ("Folders", 0, 147),
             ]) {
                 assert_eq!(node.bounds, IRect::new(left, 0, right, 48));
                 let Content::Button { label: name, action, enabled: true, .. } = node.content

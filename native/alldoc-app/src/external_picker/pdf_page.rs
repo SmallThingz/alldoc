@@ -474,6 +474,7 @@ impl<I> PdfPage<I> {
         } else { format!("PDF · Page {} of {}", shown.unwrap_or(self.target) + 1, self.count) };
         let status = match self.load {
             Load::Ready => String::new(),
+            Load::Failed(reason, _) if shown == Some(self.target) => format!("Page {page}: Detail unavailable. {reason}"),
             Load::Failed(reason, _) => format!("Could not load page {page}: {reason}"),
             Load::Pending(r) if self.wanted(r) => format!("Loading page {page}…"),
             _ => format!("Waiting for page {page}."),
@@ -501,7 +502,7 @@ impl<I> PdfPage<I> {
                             && (self.destination(next_id).is_none() || size.fits_action(next.bounds))
                     });
             if !stock_fits {
-                return self.with_compact_error(bounds, size, &status, back, retry.map(|id| (id, name)), submit);
+                return self.with_compact_error(bounds, size, &status, retry.map(|id| (id, name)), image_node, submit);
             }
         }
         let leaf = placed.map(|(fit, image)| image_node(fit, image));
@@ -520,13 +521,14 @@ impl<I> PdfPage<I> {
             |bounds, _| ui!(frame(bounds, None, children)), submit)
     }
 
-    fn with_compact_error<R>(&self, bounds: IRect, size: ErrorSizing, status: &str,
-        back: ActionId, retry: Option<(ActionId, &str)>, submit: impl FnOnce(&Node<'_>) -> R,
+    fn with_compact_error<'a, R>(&'a self, bounds: IRect, size: ErrorSizing, status: &str,
+        retry: Option<(ActionId, &str)>, image_node: impl FnOnce(IRect, &'a I) -> Node<'a>,
+        submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
         let layout = ErrorLayout::new(bounds, size, status, retry.is_some());
         let button = |slot: IRect, label, action, enabled| ui!(button(slot, None, label, action, enabled));
         let mut primary = [
-            layout.back.map(|slot| button(slot, "Back", back, true)),
+            layout.back.map(|slot| button(slot, "Back", self.home, true)),
             layout.notice.map(|(slot, label)| ui!(text(slot, None, label))),
             retry.zip(layout.retry).map(|((action, name), slot)| button(slot, name, action, true)),
         ];
@@ -539,9 +541,21 @@ impl<I> PdfPage<I> {
             button(next, "Next", next_id, self.destination(next_id).is_some()),
         ]);
         const EMPTY: IRect = IRect::new(0, 0, 0, 0);
-        let mut nodes: [Node<'_>; 5] = std::array::from_fn(|_| ui!(frame(EMPTY, None) {}));
+        // Spend only space left by the notice and recovery/navigation targets.
+        // A previous page's bitmap cannot illustrate the failed page.
+        let preview = self.visible().filter(|base| base.candidate.request().page == self.target)
+            .and_then(|base| {
+                let mut top = layout.notice?.0.bottom;
+                for slot in [layout.back, layout.retry].into_iter().flatten() { top = top.max(slot.bottom); }
+                let bottom = layout.pager.map_or(bounds.bottom, |[a, b]| a.top.min(b.top));
+                let extent = (bounds.right.checked_sub(bounds.left)?, bottom.checked_sub(top)?);
+                let fit = aspect_fit(base.candidate.plan.metrics, extent)?;
+                Some(image_node(IRect::new(bounds.left + fit.left, top + fit.top,
+                    bounds.left + fit.right, top + fit.bottom), &base.image))
+            });
+        let mut nodes: [Node<'_>; 6] = std::array::from_fn(|_| ui!(frame(EMPTY, None) {}));
         let mut len = 0;
-        for node in primary.into_iter().flatten().chain(pager.into_iter().flatten()) {
+        for node in primary.into_iter().flatten().chain(pager.into_iter().flatten()).chain(preview) {
             nodes[len] = node;
             len += 1;
         }
@@ -1298,6 +1312,51 @@ mod tests {
     }
 
     #[test]
+    fn compact_refit_failure_keeps_the_admitted_bitmap_between_recovery_controls() {
+        let mut page = reader();
+        let first = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Ok(office_base(first, 11))), Completion::Installed);
+        page.set_viewport(360, 320, 1.0);
+        let failed = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
+        let retry = page.retry_action().unwrap();
+        let bounds = IRect::new(0, 0, 360, 320);
+        page.with_preview(bounds, 1.0, 1.0, |rect, image| {
+            assert_eq!(*image, 11);
+            ui!(frame(rect, None) {})
+        }, |root| {
+            let Content::Frame { children } = root.content else { panic!("compact reader"); };
+            let button = |label| children.iter().find(|n| matches!(n.content,
+                Content::Button { label: actual, .. } if actual == label)).unwrap();
+            let back = button("Back");
+            let recovery = button("Retry page 1");
+            let previous = button("Previous");
+            let next = button("Next");
+            assert!(matches!(recovery.content, Content::Button { action, enabled: true, .. } if action == retry));
+            assert!(matches!(previous.content, Content::Button { enabled: false, .. }));
+            assert!(matches!(next.content, Content::Button { enabled: true, .. }));
+            let notice = children.iter().find(|n| matches!(n.content, Content::Text { .. })).unwrap();
+            let top = back.bounds.bottom.max(notice.bounds.bottom).max(recovery.bounds.bottom);
+            let end = previous.bounds.top.min(next.bounds.top);
+            let size = aspect_fit(PageMetrics::new(600, 800).unwrap(), (360, end - top)).unwrap();
+            let expected = IRect::new(size.left, top + size.top, size.right, top + size.bottom);
+            assert!(children.iter().any(|n| matches!(n.content, Content::Frame { .. }) && n.bounds == expected),
+                "compact recovery dropped the already displayed page");
+            assert!(matches!(notice.content, Content::Text { text: "Page 1: Detail unavailable. Render failed." }));
+        });
+        // With no remaining vertical space the actions take precedence.
+        page.set_viewport(176, 48, 1.0);
+        page.with_preview(IRect::new(0, 0, 176, 48), 1.0, 1.0, |_, _| panic!("no image space"), |root| {
+            let Content::Frame { children } = root.content else { panic!("compact reader"); };
+            assert!(children.iter().any(|n| matches!(n.content, Content::Button { label: "Back", .. })));
+            assert!(children.iter().any(|n| matches!(n.content, Content::Button { action, enabled: true, .. } if action == retry)));
+        });
+        assert!(page.take_request().is_none());
+        assert!(page.navigate(retry));
+        assert!(!page.navigate(retry));
+    }
+
+    #[test]
     fn failed_preview_names_the_actual_old_page_only_when_submitted() {
         fn has_text(root: &Node<'_>, label: &str) -> bool {
             match root.content {
@@ -1358,7 +1417,7 @@ mod tests {
             |root| {
                 assert!(has_text(root, "PDF"));
                 assert!(!has_text(root, "PDF · Page 1 of 3"));
-                assert!(has_text(root, "Could not load page 1: Render failed."));
+                assert!(has_text(root, "Page 1: Detail unavailable. Render failed."));
             });
         assert_displayed(&page, shown, 11);
     }

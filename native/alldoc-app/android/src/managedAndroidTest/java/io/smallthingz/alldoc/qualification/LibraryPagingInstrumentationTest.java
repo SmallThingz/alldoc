@@ -46,7 +46,7 @@ public final class LibraryPagingInstrumentationTest {
         DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
             View root = activity.findViewById(android.R.id.content);
             Button retry = uniqueButton(root, b -> TextUtils.equals(name, b.getContentDescription()));
-            Button row = uniqueButton(root, b -> rowLabel.contentEquals(b.getText()));
+            View row = documentRow(root, rowLabel, null);
             assertNotNull("retry action must be visible", retry);
             assertNotNull("fixture row must still be visible", row);
             assertNotSame(row, retry);
@@ -77,13 +77,14 @@ public final class LibraryPagingInstrumentationTest {
                 !TextUtils.isEmpty(caption) && !TextUtils.isEmpty(name) && !TextUtils.equals(caption, name));
         DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
             View root = activity.findViewById(android.R.id.content);
-            Button row = uniqueButton(root, b -> caption.contentEquals(b.getText())
-                    && TextUtils.equals(name, b.getContentDescription()));
+            View row = documentRow(root, caption, name);
             assertNotNull("expected this document and format in the current Library", row);
             assertTrue(row.getGlobalVisibleRect(new Rect()));
             AccessibilityNodeInfo node = row.createAccessibilityNodeInfo();
             try {
-                assertTrue(TextUtils.equals(caption, node.getText()));
+                // A grouped stock row labels its actionable parent; its filename is a child.
+                if (row instanceof Button || node.getText() != null)
+                    assertTrue(TextUtils.equals(caption, node.getText()));
                 assertTrue(TextUtils.equals(name, node.getContentDescription()));
                 assertTrue(node.isVisibleToUser() && node.isEnabled() && node.isClickable() && node.isFocusable());
                 assertTrue(node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
@@ -107,15 +108,16 @@ public final class LibraryPagingInstrumentationTest {
             View root = activity.findViewById(android.R.id.content);
             assertTrue("fixture window must own focus", root.hasWindowFocus());
             // Match the focused view, never another copy of a same-title document.
-            View focus = root.findFocus();
-            assertSame(activity.getCurrentFocus(), focus);
-            assertTrue("the focused control is not a document button", focus instanceof Button);
-            Button row = (Button) focus;
-            assertEquals(caption, row.getText().toString());
+            View row = root.findFocus();
+            assertNotNull("no keyboard focus in the fixture", row);
+            assertSame(activity.getCurrentFocus(), row);
+            TextView title = documentTitle(row);
+            assertNotNull("the focused row does not own a visible document title", title);
+            assertEquals(caption, title.getText().toString());
             assertTrue(TextUtils.equals(name, row.getContentDescription()));
-            for (View v = row; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null)
+            for (View v = title; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null)
                 assertFalse("fixture layout pending", v.isLayoutRequested());
-            Layout layout = row.getLayout();
+            Layout layout = title.getLayout();
             assertNotNull(layout);
             // Compare the rendered text, not just the backing string (e.g. all-caps transformation).
             assertTrue("displayed caption differs from the filename", TextUtils.equals(caption, layout.getText()));
@@ -123,17 +125,16 @@ public final class LibraryPagingInstrumentationTest {
             assertTrue(lines > 0);
             assertEquals("truncated caption", caption.length(), layout.getLineVisibleEnd(lines - 1));
             Rect clip = new Rect();
-            assertTrue(row.getLocalVisibleRect(clip));
-            Rect visibleRow = new Rect(clip);
-            // Both rectangles use the widget's scrolled local coordinates.
-            assertTrue(clip.intersect(row.getScrollX() + row.getCompoundPaddingLeft(),
-                    row.getScrollY() + row.getCompoundPaddingTop(),
-                    row.getScrollX() + row.getWidth() - row.getCompoundPaddingRight(),
-                    row.getScrollY() + row.getHeight() - row.getCompoundPaddingBottom()));
-            int x = row.getCompoundPaddingLeft();
-            int y = row.getBaseline() - layout.getLineBaseline(0);
+            assertTrue(title.getLocalVisibleRect(clip));
+            // Both rectangles use the title's scrolled local coordinates.
+            assertTrue(clip.intersect(title.getScrollX() + title.getCompoundPaddingLeft(),
+                    title.getScrollY() + title.getCompoundPaddingTop(),
+                    title.getScrollX() + title.getWidth() - title.getCompoundPaddingRight(),
+                    title.getScrollY() + title.getHeight() - title.getCompoundPaddingBottom()));
+            int x = title.getCompoundPaddingLeft();
+            int y = title.getBaseline() - layout.getLineBaseline(0);
             int[] window = new int[2];
-            row.getLocationInWindow(window);
+            title.getLocationInWindow(window);
             Rect captionBox = new Rect();
             for (int i = 0; i < lines; i++) {
                 assertEquals("ellipsized caption", 0, layout.getEllipsisCount(i));
@@ -142,7 +143,10 @@ public final class LibraryPagingInstrumentationTest {
                 assertTrue("caption line outside visible text area: " + line + " / " + clip, clip.contains(line));
                 captionBox.union(line);
             }
-            captionBox.offset(window[0] - row.getScrollX(), window[1] - row.getScrollY());
+            captionBox.offset(window[0] - title.getScrollX(), window[1] - title.getScrollY());
+            Rect visibleRow = new Rect();
+            assertTrue(row.getLocalVisibleRect(visibleRow));
+            row.getLocationInWindow(window);
             visibleRow.offset(window[0] - row.getScrollX(), window[1] - row.getScrollY());
             sample.putParcelable("alldoc.library.rowVisibleInWindow", visibleRow);
             sample.putParcelable("alldoc.library.rowInWindow", new Rect(window[0], window[1],
@@ -152,7 +156,9 @@ public final class LibraryPagingInstrumentationTest {
             sample.putInt("alldoc.library.layoutDirection", root.getLayoutDirection());
             AccessibilityNodeInfo node = row.createAccessibilityNodeInfo();
             try {
-                assertTrue(node.isFocused() && node.isVisibleToUser() && node.isClickable() && node.isEnabled());
+                assertTrue(node.isFocused() && node.isFocusable() && node.isVisibleToUser()
+                        && node.isClickable() && node.isEnabled());
+                assertTrue(node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
                 assertTrue(TextUtils.equals(name, node.getContentDescription()));
                 // Accessibility focus is independent of keyboard focus; neither proves spoken output.
                 sample.putBoolean("alldoc.library.accessibilityFocused", node.isAccessibilityFocused());
@@ -303,6 +309,28 @@ public final class LibraryPagingInstrumentationTest {
             rgba[i++] = (byte) (pixel >>> 24);
         }
         hash.update(rgba, 0, i);
+    }
+
+    private static TextView documentTitle(View row) {
+        if (!row.isShown() || !row.isEnabled() || !row.isClickable() || !row.isFocusable()) return null;
+        if (row instanceof Button) return (Button) row;
+        if (!(row instanceof ViewGroup) || ((ViewGroup) row).getDescendantFocusability() != ViewGroup.FOCUS_BLOCK_DESCENDANTS)
+            return null;
+        return unique(row, TextView.class, text -> {
+            if (!"document-title".equals(text.getTag())) return false;
+            // Do not borrow a matching title from a nested actionable row.
+            for (View v = text; v != row; v = (View) v.getParent())
+                if (v.isClickable() || v.isFocusable()) return false;
+            return true;
+        });
+    }
+
+    private static View documentRow(View root, String caption, String name) {
+        return unique(root, View.class, view -> {
+            if (name != null && !TextUtils.equals(name, view.getContentDescription())) return false;
+            TextView title = documentTitle(view);
+            return title != null && TextUtils.equals(caption, title.getText());
+        });
     }
 
     private static Button uniqueButton(View view, Predicate<Button> match) {

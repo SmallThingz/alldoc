@@ -540,6 +540,23 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** Existing original-color mixed-reference.pdf row on the retained stock renderer/configuration. */
+    @Test public void fittedMixedPdfMatchesRetainedStockPixels() throws Exception {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.stockMixedPdfRow");
+        org.junit.Assume.assumeTrue("requires the indexed retained mixed-reference.pdf fixture", row != null);
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+            awaitPdfFrame(window, "PDF · Page 1 of 1", v -> v.getWidth() == v.getHeight()
+                    && (v.getWidth() == 128 || v.getWidth() == 256), bitmap -> {
+                OfficeGuidePixels.assertStockMixedFit(bitmap.getWidth(), bitmap.getHeight(), rows(bitmap));
+                return true;
+            });
+            activateReaderButtonFromKeyboard(window, "Back");
+            documentRow(window, row, b -> assertTrue(b.isShown() && b.hasWindowFocus()));
+        }
+    }
+
     /** Owner's indexed original-color guide and existing read grant; no picker or grant changes. */
     @Test public void keyboardPanAcrossBothAxesMatchesTheStockPdfPage() throws Exception {
         checkGuidePan("alldocLibrary.twoAxisGuideRow", false);
@@ -566,16 +583,15 @@ public final class LibrarySearchInstrumentationTest {
                 return OfficeGuidePixels.fingerprint(fit[0], fit[1], blue, rows(bitmap));
             });
             if (splitHeader) assertSplitFitHeader(window);
-            Bitmap stock = renderWholeGuide(reference, 2 * fit[0], 2 * fit[1]);
-            try {
+            try (StockGuide stock = StockGuide.open(reference, 2 * fit[0], 2 * fit[1])) {
                 activateReaderButtonFromKeyboard(window, "Zoom in");
                 int[] tile = awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit), bitmap -> {
                     int w = bitmap.getWidth(), h = bitmap.getHeight();
-                    assertStockCrop(stock, (stock.getWidth() - w) / 2, (stock.getHeight() - h) / 2, bitmap);
+                    stock.assertRegion((stock.width - w) / 2, (stock.height - h) / 2, bitmap);
                     return new int[]{w, h};
                 });
                 int dx = tile[0] / 2, dy = tile[1] / 2;
-                int right = stock.getWidth() - tile[0], bottom = stock.getHeight() - tile[1];
+                int right = stock.width - tile[0], bottom = stock.height - tile[1];
                 assertTrue("fixture must pan on both axes", right >= 8 && bottom >= 8 && dx > 0 && dy > 0);
                 int x = right / 2, y = bottom / 2;
                 while (x > 0) {
@@ -595,7 +611,7 @@ public final class LibrarySearchInstrumentationTest {
                     panAndCompare(window, fit, stock, tile, "Pan left", x, y);
                 }
                 panAndCompare(window, fit, stock, tile, "Pan down", 0, Math.min(bottom, dy));
-            } finally { stock.recycle(); }
+            }
             activateReaderButtonFromKeyboard(window, "Fit page");
             assertArrayEquals(original, awaitOfficeGuidePage(window, 1, blue));
             activateReaderButtonFromKeyboard(window, "Back");
@@ -636,54 +652,85 @@ public final class LibrarySearchInstrumentationTest {
         });
     }
 
-    // Independent stock Android renderer: rasterize the original page once, not with the
-    // port's region transform. Check the fixture identity before rendering any pixels.
-    private static Bitmap renderWholeGuide(String reference, int w, int h) throws Exception {
-        android.net.Uri uri = android.net.Uri.parse(reference);
-        assertEquals("content", uri.getScheme());
-        android.content.Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED, context.checkUriPermission(uri,
-                android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        assertTrue("use the bounded two-axis fixture", (long) w * h <= 4_000_000);
-        try (android.os.ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r")) {
+    // Stock PdfDocument.renderRegion draws into the tile, not a clipped copy of
+    // a whole-page bitmap. Edge glyph pixels can differ between the two paths.
+    // The expected origin is derived from the key sequence, never the port's receipt.
+    private static final class StockGuide implements AutoCloseable {
+        final int width, height;
+        final android.graphics.pdf.PdfRenderer doc;
+        final android.graphics.pdf.PdfRenderer.Page page;
+        private Bitmap expected;
+        private int lastX = -1, lastY = -1;
+
+        private StockGuide(android.graphics.pdf.PdfRenderer doc, int width, int height) {
+            this.doc = doc;
+            this.width = width;
+            this.height = height;
+            assertEquals(3, doc.getPageCount());
+            page = doc.openPage(0);
+        }
+
+        static StockGuide open(String reference, int w, int h) throws Exception {
+            android.net.Uri uri = android.net.Uri.parse(reference);
+            assertEquals("content", uri.getScheme());
+            android.content.Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+            assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED, context.checkUriPermission(uri,
+                    android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            assertTrue("use the bounded two-axis fixture", w > 0 && h > 0 && (long) w * h <= 4_000_000);
+            android.os.ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r");
             assertNotNull(fd);
-            try (java.io.FileInputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
-                    android.os.ParcelFileDescriptor.dup(fd.getFileDescriptor()))) {
-                byte[] data = new byte[2146]; // Exact authored guide, not user document data.
-                new java.io.DataInputStream(in).readFully(data);
-                assertEquals(-1, in.read());
-                assertEquals("931a3bf2bbae2ff72fdc96f33b37897992e4bfd4317e25d8d6861264235d7c4f",
-                        String.format(java.util.Locale.ROOT, "%064x", new java.math.BigInteger(1,
-                                java.security.MessageDigest.getInstance("SHA-256").digest(data))));
-                in.getChannel().position(0);
+            android.graphics.pdf.PdfRenderer renderer;
+            try {
+                try (java.io.FileInputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                        android.os.ParcelFileDescriptor.dup(fd.getFileDescriptor()))) {
+                    byte[] data = new byte[2146]; // Exact authored guide, not user document data.
+                    new java.io.DataInputStream(in).readFully(data);
+                    assertEquals(-1, in.read());
+                    assertEquals("931a3bf2bbae2ff72fdc96f33b37897992e4bfd4317e25d8d6861264235d7c4f",
+                            String.format(java.util.Locale.ROOT, "%064x", new java.math.BigInteger(1,
+                                    java.security.MessageDigest.getInstance("SHA-256").digest(data))));
+                    in.getChannel().position(0);
+                }
+                renderer = new android.graphics.pdf.PdfRenderer(fd); // takes ownership
+            } catch (Exception | Error e) { fd.close(); throw e; }
+            try { return new StockGuide(renderer, w, h); }
+            catch (RuntimeException | Error e) { renderer.close(); throw e; }
+        }
+
+        void assertRegion(int x, int y, Bitmap tile) {
+            int w = tile.getWidth(), h = tile.getHeight();
+            assertEquals(600, page.getWidth());
+            assertEquals(800, page.getHeight());
+            assertTrue("crop outside stock page", x >= 0 && y >= 0 && x <= width - w && y <= height - h);
+            if (expected == null || x != lastX || y != lastY || w != expected.getWidth() || h != expected.getHeight()) {
+                if (expected != null) expected.recycle();
+                expected = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                expected.eraseColor(Color.WHITE);
+                android.graphics.Matrix m = new android.graphics.Matrix();
+                m.setValues(OfficeGuidePixels.stockRegionMatrix(width, height, page.getWidth(), page.getHeight(), x, y, w, h));
+                page.render(expected, null, m, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                lastX = x;
+                lastY = y;
             }
-            try (android.graphics.pdf.PdfRenderer doc = new android.graphics.pdf.PdfRenderer(fd);
-                 android.graphics.pdf.PdfRenderer.Page page = doc.openPage(0)) {
-                assertEquals(3, doc.getPageCount());
-                assertEquals(600, page.getWidth());
-                assertEquals(800, page.getHeight());
-                Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                try {
-                    bitmap.eraseColor(Color.WHITE);
-                    android.graphics.Matrix m = new android.graphics.Matrix();
-                    m.setScale((float) w / page.getWidth(), (float) h / page.getHeight());
-                    page.render(bitmap, null, m, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-                    return bitmap;
-                } catch (RuntimeException | Error e) { bitmap.recycle(); throw e; }
-            }
+            OfficeGuidePixels.compareCrop(w, h, x, y, rows(expected), rows(tile));
+        }
+
+        @Override public void close() {
+            if (expected != null) expected.recycle();
+            try { page.close(); } finally { doc.close(); }
         }
     }
 
-    private static void panAndCompare(ActivityScenario<Activity> window, int[] fit, Bitmap stock,
+    private static void panAndCompare(ActivityScenario<Activity> window, int[] fit, StockGuide stock,
             int[] tile, String label, int x, int y) throws Exception {
         activateReaderButtonFromKeyboard(window, label);
         awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit)
                 && v.getWidth() == tile[0] && v.getHeight() == tile[1], bitmap -> {
-            assertStockCrop(stock, x, y, bitmap);
+            stock.assertRegion(x, y, bitmap);
             return true;
         });
         String[] labels = {"Pan left", "Pan right", "Pan up", "Pan down"};
-        boolean[] available = {x > 0, x < stock.getWidth() - tile[0], y > 0, y < stock.getHeight() - tile[1]};
+        boolean[] available = {x > 0, x < stock.width - tile[0], y > 0, y < stock.height - tile[1]};
         for (int i = 0; i < labels.length; i++) {
             String direction = labels[i];
             boolean enabled = available[i];
@@ -696,12 +743,6 @@ public final class LibrarySearchInstrumentationTest {
                 } finally { node.recycle(); }
             });
         }
-    }
-
-    private static void assertStockCrop(Bitmap stock, int x, int y, Bitmap tile) {
-        int w = tile.getWidth(), h = tile.getHeight();
-        OfficeGuidePixels.compareCrop(w, h, x, y,
-                (i, row) -> stock.getPixels(row, 0, w, x, y + i, w, 1), rows(tile));
     }
 
     private static void assertZoomedGuideStatus(ActivityScenario<Activity> window) {
@@ -1694,10 +1735,35 @@ public final class LibrarySearchInstrumentationTest {
     }
 }
 
-// Original-color 600 × 800 pt office-guide.pdf only. These landmarks distinguish the authored
-// text lines from a correctly colored but empty page; the digest compares revisits, not engines.
+// Pixel checks for the authored office guide and the retained stock mixed-page reference.
 final class OfficeGuidePixels {
     interface Scanline { void read(int y, int[] argb); }
+
+    // source46 physical base-128 and base-256: semantic mixed.pdf and authored
+    // mixed-reference.pdf (359074be…) yielded identical pixels at both sizes.
+    // Dimensions then top-down ARGB words, big endian. Not PNG-file digests.
+    static void assertStockMixedFit(int w, int h, Scanline source) throws Exception {
+        if (w != h || (w != 128 && w != 256)) throw new AssertionError("expected 128 or 256 stock fit");
+        RowDigest digest = new RowDigest(w, h);
+        int[] row = new int[w];
+        for (int y = 0; y < h; y++) {
+            source.read(y, row);
+            digest.add(row);
+        }
+        String actual = String.format(java.util.Locale.ROOT, "%064x", new java.math.BigInteger(1, digest.sha.digest()));
+        String expected = w == 128 ? "fc96676b48539102765ef32702fdf353f22a2b48a2b1ec387f1b66524e84b94c"
+                : "c09353b3456554cbb45517290af6fcd82264387cba6625015011ddac962204b9";
+        if (!expected.equals(actual)) throw new AssertionError(w + "px stock mixed PDF: expected " + expected + ", got " + actual);
+    }
+
+    static float[] stockRegionMatrix(int fullW, int fullH, int pageW, int pageH,
+            int x, int y, int w, int h) {
+        // Match the retained PageRegion's float endpoints and PdfDocument's double division.
+        float left = (float) x / fullW, top = (float) y / fullH;
+        float dx = (float) (x + w) / fullW - left, dy = (float) (y + h) / fullH - top;
+        return new float[]{(float) ((double) w / pageW / dx), 0, (float) (-(double) left * w / dx),
+                0, (float) ((double) h / pageH / dy), (float) (-(double) top * h / dy), 0, 0, 1};
+    }
 
     static void compareCrop(int w, int h, int x, int y, Scanline expected, Scanline actual) {
         int[] want = new int[w], got = new int[w];

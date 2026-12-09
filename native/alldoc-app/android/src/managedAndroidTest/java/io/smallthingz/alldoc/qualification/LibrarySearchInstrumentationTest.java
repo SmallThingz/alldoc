@@ -834,12 +834,17 @@ public final class LibrarySearchInstrumentationTest {
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", tab -> assertTrue(tab.performClick()));
             documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
-            whenVisible(window, android.widget.TextView.class, v -> reason.contentEquals(v.getText()), v -> {});
+            AtomicReference<android.widget.TextView> notice = new AtomicReference<>();
+            AtomicReference<Button> focused = new AtomicReference<>();
+            whenVisible(window, android.widget.TextView.class, v -> reason.contentEquals(v.getText()), notice::set);
+            tabToReaderButton(window, label);
             int[] prior = new int[2], singleRow = new int[2];
             window.onActivity(a -> {
                 View root = a.findViewById(android.R.id.content);
                 Button retry = find(root, Button.class, b -> label.contentEquals(b.getText()));
                 assertNotNull(retry);
+                assertSame(retry, root.findFocus());
+                focused.set(retry);
                 ViewGroup panel = (ViewGroup) retry.getParent();
                 Button back = find(panel, Button.class, b -> "Back".contentEquals(b.getText()));
                 assertNotNull("requires the narrow compact error fixture", back);
@@ -857,7 +862,14 @@ public final class LibrarySearchInstrumentationTest {
                 window.onActivity(a -> a.getWindow().setLayout(singleRow[0], singleRow[1]));
                 whenVisible(window, Button.class, b -> label.contentEquals(b.getText())
                         && android.text.TextUtils.equals(label + ". " + reason, b.getContentDescription()), retry -> {
+                    assertSame("collapsing the notice replaced Retry", focused.get(), retry);
+                    assertSame(retry, retry.getRootView().findFocus());
                     assertPdfActionName(retry, label, label + ". " + reason);
+                    android.widget.TextView hidden = notice.get();
+                    assertTrue(hidden.isAttachedToWindow());
+                    assertFalse(hidden.isShown());
+                    AccessibilityNodeInfo node = hidden.createAccessibilityNodeInfo();
+                    try { assertFalse(node.isVisibleToUser()); } finally { node.recycle(); }
                     ViewGroup panel = (ViewGroup) retry.getParent();
                     assertNull(find(panel, android.widget.TextView.class, v -> reason.contentEquals(v.getText())));
                     Button back = find(panel, Button.class, b -> "Back".contentEquals(b.getText()));
@@ -868,7 +880,9 @@ public final class LibrarySearchInstrumentationTest {
             } finally { window.onActivity(a -> a.getWindow().setLayout(prior[0], prior[1])); }
             whenVisible(window, android.widget.TextView.class, v -> reason.contentEquals(v.getText()), v -> {
                 Button retry = find(v.getRootView(), Button.class, b -> label.contentEquals(b.getText()));
-                assertNotNull(retry);
+                assertSame(notice.get(), v);
+                assertSame("restoring the notice replaced Retry", focused.get(), retry);
+                assertSame(retry, v.getRootView().findFocus());
                 assertPdfActionName(retry, label, label);
             });
         }
@@ -916,7 +930,10 @@ public final class LibrarySearchInstrumentationTest {
                 Button back = find(panel, Button.class, v -> "Back".contentEquals(v.getText()));
                 assertNotNull(reason);
                 assertNotNull(back);
-                int end = Math.max(b.getBottom(), Math.max(reason.getBottom(), back.getBottom()));
+                Rect notice = new Rect();
+                reason.getDrawingRect(notice);
+                panel.offsetDescendantRectToMyCoords(reason, notice);
+                int end = Math.max(b.getBottom(), Math.max(notice.bottom, back.getBottom()));
                 android.view.Window host = a.getWindow();
                 prior[0] = host.getAttributes().width;
                 prior[1] = host.getAttributes().height;

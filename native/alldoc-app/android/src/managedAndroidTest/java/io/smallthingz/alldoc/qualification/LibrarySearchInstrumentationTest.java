@@ -540,6 +540,117 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** Owner's indexed original-color guide and existing read grant; no picker or grant changes. */
+    @Test public void keyboardPanAcrossBothAxesMatchesTheStockPdfPage() throws Exception {
+        android.os.Bundle args = InstrumentationRegistry.getArguments();
+        String row = args.getString("alldocLibrary.twoAxisGuideRow");
+        org.junit.Assume.assumeTrue("requires the two-axis guide window", row != null);
+        String reference = args.getString("alldocLibrary.twoAxisGuideUri");
+        assertNotNull("supply the existing guide read grant", reference);
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+            int blue = Color.rgb(31, 92, 117);
+            int[] fit = new int[2];
+            byte[] original = awaitPdfFrame(window, "PDF · Page 1 of 3", LibrarySearchInstrumentationTest::guideFit, bitmap -> {
+                fit[0] = bitmap.getWidth();
+                fit[1] = bitmap.getHeight();
+                return OfficeGuidePixels.fingerprint(fit[0], fit[1], blue, rows(bitmap));
+            });
+            Bitmap stock = renderWholeGuide(reference, 2 * fit[0], 2 * fit[1]);
+            try {
+                activateReaderButtonFromKeyboard(window, "Zoom in");
+                int[] tile = awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit), bitmap -> {
+                    int w = bitmap.getWidth(), h = bitmap.getHeight();
+                    assertStockCrop(stock, (stock.getWidth() - w) / 2, (stock.getHeight() - h) / 2, bitmap);
+                    return new int[]{w, h};
+                });
+                int dx = tile[0] / 2, dy = tile[1] / 2;
+                int right = stock.getWidth() - tile[0], bottom = stock.getHeight() - tile[1];
+                assertTrue("fixture must have distinct, reachable left, top and right edges",
+                        right >= 8 && right <= dx && bottom >= 8 && bottom / 2 <= dy);
+                int midY = bottom / 2;
+                panAndCompare(window, fit, stock, tile, "Pan left", 0, midY);
+                panAndCompare(window, fit, stock, tile, "Pan up", 0, 0);
+                panAndCompare(window, fit, stock, tile, "Pan right", right, 0);
+                panAndCompare(window, fit, stock, tile, "Pan left", 0, 0);
+                panAndCompare(window, fit, stock, tile, "Pan down", 0, Math.min(bottom, dy));
+            } finally { stock.recycle(); }
+            activateReaderButtonFromKeyboard(window, "Fit page");
+            assertArrayEquals(original, awaitOfficeGuidePage(window, 1, blue));
+            activateReaderButtonFromKeyboard(window, "Back");
+            documentRow(window, row, b -> assertTrue(b.isShown() && b.hasWindowFocus()));
+        }
+    }
+
+    // Independent stock Android renderer: rasterize the original page once, not with the
+    // port's region transform. Check the fixture identity before rendering any pixels.
+    private static Bitmap renderWholeGuide(String reference, int w, int h) throws Exception {
+        android.net.Uri uri = android.net.Uri.parse(reference);
+        assertEquals("content", uri.getScheme());
+        android.content.Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED, context.checkUriPermission(uri,
+                android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        assertTrue("use the bounded two-axis fixture", (long) w * h <= 4_000_000);
+        try (android.os.ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r")) {
+            assertNotNull(fd);
+            try (java.io.FileInputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                    android.os.ParcelFileDescriptor.dup(fd.getFileDescriptor()))) {
+                byte[] data = new byte[2146]; // Exact authored guide, not user document data.
+                new java.io.DataInputStream(in).readFully(data);
+                assertEquals(-1, in.read());
+                assertEquals("931a3bf2bbae2ff72fdc96f33b37897992e4bfd4317e25d8d6861264235d7c4f",
+                        String.format(java.util.Locale.ROOT, "%064x", new java.math.BigInteger(1,
+                                java.security.MessageDigest.getInstance("SHA-256").digest(data))));
+                in.getChannel().position(0);
+            }
+            try (android.graphics.pdf.PdfRenderer doc = new android.graphics.pdf.PdfRenderer(fd);
+                 android.graphics.pdf.PdfRenderer.Page page = doc.openPage(0)) {
+                assertEquals(3, doc.getPageCount());
+                assertEquals(600, page.getWidth());
+                assertEquals(800, page.getHeight());
+                Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                try {
+                    bitmap.eraseColor(Color.WHITE);
+                    android.graphics.Matrix m = new android.graphics.Matrix();
+                    m.setScale((float) w / page.getWidth(), (float) h / page.getHeight());
+                    page.render(bitmap, null, m, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    return bitmap;
+                } catch (RuntimeException | Error e) { bitmap.recycle(); throw e; }
+            }
+        }
+    }
+
+    private static void panAndCompare(ActivityScenario<Activity> window, int[] fit, Bitmap stock,
+            int[] tile, String label, int x, int y) throws Exception {
+        activateReaderButtonFromKeyboard(window, label);
+        awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit)
+                && v.getWidth() == tile[0] && v.getHeight() == tile[1], bitmap -> {
+            assertStockCrop(stock, x, y, bitmap);
+            return true;
+        });
+        String[] labels = {"Pan left", "Pan right", "Pan up", "Pan down"};
+        boolean[] available = {x > 0, x < stock.getWidth() - tile[0], y > 0, y < stock.getHeight() - tile[1]};
+        for (int i = 0; i < labels.length; i++) {
+            String direction = labels[i];
+            boolean enabled = available[i];
+            button(window, direction, b -> {
+                assertEquals(direction, enabled, b.isEnabled());
+                AccessibilityNodeInfo node = b.createAccessibilityNodeInfo();
+                try {
+                    assertTrue(node.isVisibleToUser());
+                    assertEquals(direction, enabled, node.isEnabled());
+                } finally { node.recycle(); }
+            });
+        }
+    }
+
+    private static void assertStockCrop(Bitmap stock, int x, int y, Bitmap tile) {
+        int w = tile.getWidth(), h = tile.getHeight();
+        OfficeGuidePixels.compareCrop(w, h, x, y,
+                (i, row) -> stock.getPixels(row, 0, w, x, y + i, w, 1), rows(tile));
+    }
+
     private static void assertZoomedGuideStatus(ActivityScenario<Activity> window) {
         whenVisible(window, android.widget.TextView.class, v -> "Page 1 · 2×".contentEquals(v.getText()), status -> {
             AccessibilityNodeInfo node = status.createAccessibilityNodeInfo();
@@ -1534,6 +1645,17 @@ public final class LibrarySearchInstrumentationTest {
 // text lines from a correctly colored but empty page; the digest compares revisits, not engines.
 final class OfficeGuidePixels {
     interface Scanline { void read(int y, int[] argb); }
+
+    static void compareCrop(int w, int h, int x, int y, Scanline expected, Scanline actual) {
+        int[] want = new int[w], got = new int[w];
+        for (int i = 0; i < h; i++) {
+            expected.read(i, want);
+            actual.read(i, got);
+            for (int j = 0; j < w; j++) if (want[j] != got[j])
+                throw new AssertionError("stock page (" + (x + j) + "," + (y + i) + "): expected "
+                        + Integer.toHexString(want[j]) + ", got " + Integer.toHexString(got[j]));
+        }
+    }
 
     // Top-down page points: each authored line starts at x=42.
     private static final int[] BASELINE = {80, 270, 312, 354, 396};

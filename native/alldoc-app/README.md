@@ -293,8 +293,14 @@ the receipts used for that build. Put the Android SDK build-tools on PATH.
 
 ```sh
 python3 native/alldoc-app/android/tests/check_managed_package.py path/to/app.apk \
-  --app-link path/to/app-link.json --renderer-receipt build/native/render/receipt-arm64-v8a.json
+  --app-link path/to/app-link.json --renderer-receipt build/native/render/receipt-arm64-v8a.json \
+  --app-revision "$SELECTED_APP_REVISION"
 ```
+
+Use the same full commit SHA selected independently for the build with
+`-PalldocAppRevision`; do not derive it from the receipt under test. Without
+`--app-revision`, the check compares payloads to receipts only and cannot rule
+out an older native library paired with its own receipt.
 
 The check also reads the APK's compiled theme, launcher, native extraction setting
 and JNI members across its DEX files. Mounted editor behavior requires execution

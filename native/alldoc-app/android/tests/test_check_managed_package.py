@@ -26,7 +26,19 @@ class ManagedPackageTests(unittest.TestCase):
         app = dict(schema=1, abi='arm64-v8a', features=['managed-document-editor'], binary=ids[names[0]])
         renderer = dict(schema_version=4, producer='normal', abi='arm64-v8a', diagnostic_enabled=False,
                         requested_features=[], binaries={name: ids[name] for name in names[1:]})
+        revision = 'a' * 40
+        app['inputs'] = {'app': revision}
         with archive(entries) as package:
+            native_payload(package, app, renderer, app_revision=revision)
+            for recorded in ('b' * 40, revision[:8], None):
+                with self.subTest(recorded=recorded), self.assertRaisesRegex(ValueError, 'app revision'):
+                    native_payload(package, dict(app, inputs={'app': recorded}), renderer, app_revision=revision)
+            for missing in ({}, None, []):
+                with self.subTest(inputs=missing), self.assertRaisesRegex(ValueError, 'app revision'):
+                    native_payload(package, dict(app, inputs=missing), renderer, app_revision=revision)
+            with self.assertRaisesRegex(ValueError, 'full lowercase Git'):
+                native_payload(package, app, renderer, app_revision=revision[:8])
+
             native_payload(package, app, renderer)
             with self.assertRaisesRegex(ValueError, 'managed arm64'):
                 native_payload(package, dict(app, features=[]), renderer)

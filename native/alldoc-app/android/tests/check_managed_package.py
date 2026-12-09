@@ -15,7 +15,7 @@ ABI = 'arm64-v8a'
 WORKERS = ('liballrender.so', 'liballrun.so')
 
 
-def native_payload(package, app_link, renderer):
+def native_payload(package, app_link, renderer, *, app_revision=None):
     if not isinstance(app_link, dict) or not isinstance(renderer, dict):
         raise ValueError('expected JSON build receipts')
     if (app_link.get('abi') != ABI or app_link.get('schema') != 1
@@ -25,6 +25,12 @@ def native_payload(package, app_link, renderer):
             or renderer.get('producer') != 'normal' or renderer.get('diagnostic_enabled') is not False
             or renderer.get('requested_features') != []):
         raise ValueError('expected the normal arm64 renderer receipt')
+    if app_revision is not None:
+        if not re.fullmatch('[0-9a-f]{40}', app_revision):
+            raise ValueError('expected the full lowercase Git SHA for the selected app revision')
+        inputs = app_link.get('inputs')
+        if not isinstance(inputs, dict) or inputs.get('app') != app_revision:
+            raise ValueError(f'native link receipt does not match selected app revision {app_revision}')
     identities = {'liballdoc_app.so': app_link['binary']}
     identities.update({name: renderer['binaries'][name] for name in WORKERS})
     expected = {f'lib/{ABI}/{name}': identity for name, identity in identities.items()}
@@ -60,6 +66,7 @@ def main():
     parser.add_argument('apk', type=Path)
     parser.add_argument('--app-link', type=Path, required=True)
     parser.add_argument('--renderer-receipt', type=Path, required=True)
+    parser.add_argument('--app-revision', help='full Git SHA selected for the native app (alldocAppRevision)')
     parser.add_argument('--aapt2', default='aapt2')
     parser.add_argument('--dexdump', default='dexdump')
     args = parser.parse_args()
@@ -67,7 +74,8 @@ def main():
         before = args.apk.stat()
         with zipfile.ZipFile(args.apk) as package:
             check_dex_entries(package)
-            native_payload(package, json.loads(args.app_link.read_bytes()), json.loads(args.renderer_receipt.read_bytes()))
+            native_payload(package, json.loads(args.app_link.read_bytes()),
+                           json.loads(args.renderer_receipt.read_bytes()), app_revision=args.app_revision)
         verify_resources(args.apk, args.aapt2)
         count = check_receiver_dex.verify([args.apk], args.dexdump, editor=True, reader_back=True)
         after = args.apk.stat()
@@ -76,6 +84,10 @@ def main():
             raise ValueError('APK changed during verification')
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         parser.exit(1, f'managed package check failed: {error}\n')
+    if args.app_revision is None:
+        print('Receipt comparison only: no selected app revision was checked.')
+    else:
+        print(f'Native link receipt matches selected app revision {args.app_revision}.')
     print(f'Matched three native payloads, the managed launcher and editor resources, and {count} JNI members.')
 
 

@@ -1,0 +1,93 @@
+//! Window-local slots for document status and recovery controls.
+use native_ui::{layout::LayoutDirection, IRect};
+
+#[derive(Clone, Copy)]
+pub(crate) struct StatusLayout {
+    pub(crate) reason: IRect,
+    pub(crate) choose: Option<IRect>,
+    pub(crate) home: Option<IRect>,
+}
+
+impl StatusLayout {
+    pub(crate) fn new(bounds: IRect, density: f32, font_scale: f32, choose: bool) -> Self {
+        let scale = |s: f32| if s > 0.0 && s.is_finite() { f64::from(s) } else { 1.0 };
+        let (d, font) = (scale(density), scale(font_scale).max(1.0));
+        let px = |dp: f64| (dp * d).ceil().clamp(1.0, f64::from(i32::MAX)) as i64;
+        let (w, h) = (i64::from(bounds.right).max(0), i64::from(bounds.bottom).max(0));
+        let rect = |l, t, r, b| IRect::new(l as i32, t as i32, r as i32, b as i32);
+        let gap = px(8.0);
+        let touch = px(48.0);
+        let button = touch.max(px(24.0 * font + 16.0));
+        let line = px(24.0 * font);
+        let reason_cap = px(80.0 * font);
+        // Responsive room budgets, not intrinsic widths for any particular
+        // label. The stock host still owns padding, shaping, wrap and clipping.
+        let pick_width = 5 * button;
+        let back_width = 3 * button;
+
+        if choose && w >= pick_width && h >= line + 2 * (gap + button) {
+            let row = (h / 3).min(px(80.0)).min((h - line - 2 * gap) / 2).max(button);
+            let end = (h - 2 * (gap + row)).min(reason_cap);
+            let first = end + gap;
+            let second = first + row + gap;
+            return Self { reason: rect(0, 0, w, end), choose: Some(rect(0, first, w, first + row)),
+                home: Some(rect(0, second, w, second + row)) };
+        }
+        if choose && w >= pick_width + gap + back_width && h >= line + gap + button {
+            let end = (h - gap - button).min(reason_cap);
+            let y = end + gap;
+            let split = ((w - gap) / 2).clamp(pick_width, w - gap - back_width);
+            return Self { reason: rect(0, 0, w, end), choose: Some(rect(0, y, split, y + button)),
+                home: Some(rect(split + gap, y, w, y + button)) };
+        }
+        // Back is the escape, not a second long-label admission test. Prefer
+        // a full-width target when height permits; on a short wide pane put
+        // it beside the reason. Below 48dp, a visible Back is best effort,
+        // never certified touch or glyph fit; Choose is not armed here.
+        let visible = px(24.0);
+        if w >= visible && h >= line + gap + button {
+            let row = (h / 2).min(px(80.0)).min(h - line - gap).max(button);
+            let end = (h - gap - row).min(reason_cap);
+            return Self { reason: rect(0, 0, w, end), choose: None,
+                home: Some(rect(0, end + gap, w, end + gap + row)) };
+        }
+        let horizontal = w >= 2 * visible + gap && h >= visible;
+        let horizontal_target = w >= touch + visible + gap && h >= touch;
+        let vertical_target = w >= touch && h >= touch + visible;
+        if horizontal && (horizontal_target || !vertical_target) {
+            let reason_width = if w >= 2 * touch + gap { touch } else { visible };
+            let home_width = back_width.min(w - gap - reason_width);
+            let left = w - home_width;
+            return Self { reason: rect(0, 0, left - gap, h), choose: None,
+                home: Some(rect(left, 0, w, h)) };
+        }
+        if w >= visible && h >= 2 * visible {
+            let row = if h >= visible + touch { (h - visible).min(button) } else { h / 2 };
+            return Self { reason: rect(0, 0, w, h - row), choose: None,
+                home: Some(rect(0, h - row, w, h)) };
+        }
+        // Keep the exact reason even if the view cannot fit it; there's no
+        // room for an on-screen escape; system Back does not require a button slot.
+        Self { reason: rect(0, 0, w, h), choose: None, home: None }
+    }
+
+    /// A pending read can belong to an external caller and have no system Back
+    /// action. Keep the visible escape even where neither label can fit.
+    pub(crate) fn notice(bounds: IRect, density: f32, font: f32, direction: LayoutDirection) -> (IRect, IRect) {
+        let layout = Self::new(bounds, density, font, false);
+        let (w, h) = (bounds.right.max(0), bounds.bottom.max(0));
+        let (text, back) = if let Some(back) = layout.home {
+            (layout.reason, back)
+        } else if w > h {
+            (IRect::new(0, 0, w / 2, h), IRect::new(w / 2, 0, w, h))
+        } else {
+            (IRect::new(0, 0, w, h / 2), IRect::new(0, h / 2, w, h))
+        };
+        if direction == LayoutDirection::RightToLeft {
+            let mirror = |r: IRect| IRect::new(w - r.right, r.top, w - r.left, r.bottom);
+            (mirror(text), mirror(back))
+        } else {
+            (text, back)
+        }
+    }
+}

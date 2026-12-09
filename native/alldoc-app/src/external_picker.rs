@@ -425,6 +425,15 @@ impl Flow {
 
     pub(super) fn failure(&self) -> Option<&OpenFailure> { self.0.as_ref().err() }
 
+    pub(super) fn shows_status(&self) -> bool {
+        let Ok(live) = &self.0 else { return false };
+        match live.phase {
+            Phase::Picking(..) | Phase::Opening(_) | Phase::Parsing(_) => true,
+            #[cfg(feature = "external-pdf-page")]
+            Phase::Pdf(..) => live.replies.strong_count() == 0,
+        }
+    }
+
     pub(super) fn home_action(&self) -> ActionId {
         match self.0.as_ref().map(|live| &live.phase) {
             Ok(Phase::Picking(_, _, home)) => *home,

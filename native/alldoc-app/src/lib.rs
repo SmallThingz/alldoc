@@ -27,6 +27,7 @@ pub mod platform_contract;
 pub mod reader;
 pub mod reading_scene;
 pub mod selection;
+mod status_layout;
 pub mod worksheet;
 
 #[path = "../../render/core/src/reader_limits.rs"]
@@ -511,6 +512,7 @@ impl Shell {
                 if matches!(self.route, Route::Unmounted) { return AppChanges::NONE; }
                 let previous = self.home_direction();
                 self.host_direction = next;
+                if previous != self.home_direction() && self.shows_status() { return AppChanges::ALL; }
                 if previous == self.home_direction() || !matches!(self.route, Route::Home(_)) {
                     return AppChanges::NONE;
                 }
@@ -522,6 +524,9 @@ impl Shell {
                 self.configuration = next;
                 let resized = density(previous) != density(next);
                 let font_changed = font_scale(previous) != font_scale(next);
+                if self.shows_status() {
+                    return if resized || font_changed { AppChanges::ALL } else { AppChanges::NONE };
+                }
                 // Terminal failures are not a reader viewport, with or without
                 // the zoom feature. Retire hidden offers before the next draw.
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
@@ -789,6 +794,17 @@ impl Shell {
         self.home.record_session_open(uri, display_name, fallback);
     }
 
+    fn shows_status(&self) -> bool {
+        match &self.route {
+            Route::NeedsHost { .. } => true,
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            Route::ManagedEditor(scene) => !scene.is_ready(),
+            #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+            Route::External(flow) => flow.shows_status(),
+            _ => false,
+        }
+    }
+
     fn with_node<R>(
         &self,
         reader_palette: ReaderPalette<'_>,
@@ -833,11 +849,11 @@ impl Shell {
                 _ => "This action is unavailable in this reader.",
             }, BACK_TO_HOME, submit),
         };
-        let split = (bounds.bottom / 2).min((80.0 * density(self.configuration)) as i32);
+        let (reason, back) = status_layout::StatusLayout::notice(bounds, density(self.configuration),
+            font_scale(self.configuration), self.home_direction());
         let controls = [
-            ui!(text(IRect::new(0, 0, bounds.right, split), None, message)),
-            ui!(button(IRect::new(0, split, bounds.right, 2 * split), None,
-                "Back to Home", home, true)),
+            ui!(text(reason, None, message)),
+            ui!(button(back, None, "Back to Home", home, true)),
         ];
         Some(submit(&ui!(frame(bounds, None, &controls))))
     }
@@ -1164,11 +1180,12 @@ pub mod terminal_app {
         pub fn with_node<R>(&self, submit: impl FnOnce(&Node<'_>) -> R) -> Option<R> {
             if let Some(failure) = &self.3.failure {
                 let bounds = self.0.metrics.bounds();
-                let split = (bounds.bottom / 2).min((80.0 * density(self.0.configuration)) as i32);
+                let (reason, back) = status_layout::StatusLayout::notice(bounds, density(self.0.configuration),
+                    font_scale(self.0.configuration), self.0.home_direction());
                 let label = if self.3.previous.is_some() { "Back to document" } else { "Back to Home" };
                 let controls = [
-                    ui!(text(IRect::new(0, 0, bounds.right, split), None, failure.message)),
-                    ui!(button(IRect::new(0, split, bounds.right, 2 * split), None, label, failure.back, true)),
+                    ui!(text(reason, None, failure.message)),
+                    ui!(button(back, None, label, failure.back, true)),
                 ];
                 return Some(submit(&ui!(frame(bounds, None, &controls))));
             }

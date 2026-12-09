@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import androidx.test.core.app.ActivityScenario;
@@ -20,6 +21,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
 import androidx.test.runner.lifecycle.Stage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -144,6 +146,78 @@ public final class LibrarySearchInstrumentationTest {
                 assertSame(field.get(), current);
                 assertEquals("edited", current.getText().toString());
             });
+        }
+    }
+
+    /** Clear requests focus after layout. A newer IME Search must cancel that request too. */
+    @Test public void submittingBeforeClearLayoutDoesNotReopenTheDockedIme() {
+        org.junit.Assume.assumeTrue("requires the docked-IME fixture", "true".equals(
+                InstrumentationRegistry.getArguments().getString("alldocLibrary.requireDockedIme")));
+        assertTrue("requires observable IME insets", android.os.Build.VERSION.SDK_INT >= 30);
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            AtomicReference<EditText> field = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
+            AtomicReference<ViewGroup> held = new AtomicReference<>();
+            AtomicBoolean laidOut = new AtomicBoolean();
+            View.OnLayoutChangeListener observed = (v, l, t, r, b, ol, ot, or, ob) -> laidOut.set(true);
+            whenVisible(window, EditText.class, e -> e.hasFocus() && imeSettled(e, true)
+                    && "Find documents".equals(e.getContentDescription()), e -> {
+                field.set(e);
+                buffer.set(e.getText());
+                assertTrue(e.onCreateInputConnection(new EditorInfo()).commitText("before", 1));
+            });
+            EditText editor = field.get();
+            try {
+                button(window, "Clear search", clear -> {
+                    // Hold only this editor's layout, not the Activity, result pump or IME insets.
+                    ViewGroup parent = (ViewGroup) editor.getParent();
+                    assertFalse(parent.isLayoutSuppressed());
+                    held.set(parent);
+                    parent.suppressLayout(true);
+                    editor.addOnLayoutChangeListener(observed);
+                    editor.requestLayout();
+                    assertTrue(clear.performClick());
+                });
+                whenVisible(window, EditText.class, e -> e == editor && e.length() == 0, e -> {
+                    assertTrue(e.hasFocus() && e.isLayoutRequested() && !laidOut.get());
+                    InputMethodManager ime = e.getContext().getSystemService(InputMethodManager.class);
+                    assertTrue(ime.isActive(e) && imeSettled(e, true));
+                    assertTrue(e.onCreateInputConnection(new EditorInfo()).commitText("report", 1));
+                    e.setSelection(5, 2);
+                    e.onEditorAction(EditorInfo.IME_ACTION_SEARCH);
+                });
+                whenVisible(window, EditText.class, e -> e == editor && imeSettled(e, false), e -> {
+                    assertFalse("deferred focus must still be waiting", laidOut.get());
+                    held.get().suppressLayout(false);
+                    held.set(null);
+                    e.requestLayout();
+                });
+                whenVisible(window, EditText.class, e -> e == editor && laidOut.get(), e -> assertTrue(e.hasFocus()));
+                // Sample past the posted show and ensuing platform animation, not just at layout return.
+                long until = SystemClock.uptimeMillis() + 1000;
+                do {
+                    window.onActivity(activity -> {
+                        assertTrue(editor.isAttachedToWindow() && editor.hasFocus() && imeSettled(editor, false));
+                        assertSame(buffer.get(), editor.getText());
+                        assertEquals("report", editor.getText().toString());
+                        assertEquals(5, editor.getSelectionStart());
+                        assertEquals(2, editor.getSelectionEnd());
+                    });
+                    SystemClock.sleep(16);
+                } while (SystemClock.uptimeMillis() < until);
+            } finally {
+                window.onActivity(activity -> {
+                    editor.removeOnLayoutChangeListener(observed);
+                    ViewGroup parent = held.getAndSet(null);
+                    if (parent != null) parent.suppressLayout(false);
+                });
+            }
+            // A subsequent genuine Clear must still be able to show the IME.
+            button(window, "Clear search", clear -> assertTrue(clear.performClick()));
+            whenVisible(window, EditText.class, e -> e == editor && e.length() == 0 && imeSettled(e, true),
+                    e -> assertSame(buffer.get(), e.getText()));
         }
     }
 

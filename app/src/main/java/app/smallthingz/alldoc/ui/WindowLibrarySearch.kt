@@ -72,7 +72,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
             else {
                 if (escapeQuery == null) {
                     escapeQuery = input.text.toString()
-                    input.removeCallbacks(keyboard)
+                    cancelKeyboardRequest()
                     if (!ready.test(2)) retired = true
                 }
                 true
@@ -83,7 +83,11 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         input.restoreLibraryQuery(query, visit.selection)
         input.setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_SEARCH || !ownsField()) false
-            else { input.removeCallbacks(keyboard); ime.hideSoftInputFromWindow(input.windowToken, 0); true }
+            else {
+                cancelKeyboardRequest()
+                ime.hideSoftInputFromWindow(input.windowToken, 0)
+                true
+            }
         }
     }
 
@@ -144,7 +148,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         stopWatchingAppearance()
         if (!closed && !retired) {
             retired = true
-            input.removeCallbacks(keyboard)
+            cancelKeyboardRequest()
             ready.test(0)
         }
         return false
@@ -190,8 +194,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     fun dismissForMenu() {
         if (closed || retired || !visit.isCurrent() || !current()) return
         editing = false
-        val request = ++focusRequest // An already scheduled layout must not reopen the keyboard.
-        input.removeCallbacks(keyboard)
+        val request = cancelKeyboardRequest()
         if (!ownsField()) return
         input.preservingLibrarySelection({ inputRevision }, ::ownsField) {
             field.releaseLibraryEditorFocus()
@@ -204,9 +207,15 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         }
     }
 
-    private fun focus() {
-        val request = ++focusRequest
+    /** Invalidate both stages: the next-layout focus request and the already posted IME show. */
+    private fun cancelKeyboardRequest(): Long {
         input.removeCallbacks(keyboard)
+        return ++focusRequest
+    }
+
+    private fun focus() {
+        val request = cancelKeyboardRequest()
+        if (escapeQuery != null) return
         if (!ownsField()) return
         val previous = host.findFocus()
         input.doOnLayout {
@@ -223,7 +232,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         visit.finish(selection)
         closed = true
         stopWatchingAppearance()
-        input.removeCallbacks(keyboard)
+        cancelKeyboardRequest()
         input.removeTextChangedListener(watcher)
         input.setOnEditorActionListener(null)
         input.onFocusChangeListener = fieldFocus

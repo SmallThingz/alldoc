@@ -5,6 +5,7 @@ use std::{cell::Cell, sync::atomic::{AtomicU32, Ordering}};
 
 const PICK: &str = "Choose another document";
 const HOME: &str = "Back to Home";
+const TITLE: &str = "Couldn’t open document";
 
 #[derive(Debug)]
 pub(crate) struct OpenFailure {
@@ -37,7 +38,7 @@ impl OpenFailure {
     pub(crate) fn remeasure(&self, bounds: IRect, density: f32, font: f32) {
         // Withdraw before the next frame, including a shrink/grow with no
         // intermediate successful presentation. Continuing offers keep their ID.
-        let layout = Layout::new(bounds, density, font, true);
+        let layout = Layout::new(bounds, density, font, true, Some(self.message));
         if layout.choose.is_none() { self.offered.set(None); }
         if layout.home.is_none() { self.home.set(None); }
     }
@@ -49,10 +50,10 @@ impl OpenFailure {
         // An omitted/failed/skipped offer cannot be revived by a later render.
         static NEXT: AtomicU32 = AtomicU32::new(0x0100_0000);
         let previous = self.offered.take();
-        let mut layout = Layout::new(bounds, density, font, true);
+        let mut layout = Layout::new(bounds, density, font, true, Some(self.message));
         let offer = layout.choose.and_then(|_| previous.or_else(|| reserve_choose(&NEXT)));
         if layout.choose.is_some() && offer.is_none() {
-            layout = Layout::new(bounds, density, font, false);
+            layout = Layout::new(bounds, density, font, false, Some(self.message));
         }
         let previous_home = self.home.take();
         let home = layout.home.and_then(|_| previous_home.or_else(|| super::document_home_action().ok()));
@@ -69,7 +70,7 @@ impl OpenFailure {
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
         let offer = self.offered.get();
-        let layout = Layout::new(bounds, density, font, offer.is_some()).in_direction(bounds.right.max(0), direction);
+        let layout = Layout::new(bounds, density, font, offer.is_some(), Some(self.message)).in_direction(bounds.right.max(0), direction);
         self.scene(bounds, layout, offer, self.home.get(), submit)
     }
 
@@ -80,11 +81,20 @@ impl OpenFailure {
         let home = layout.home.zip(back).map(|(slot, action)| ui!(button(slot, None, HOME, action, true)));
         let pick = layout.choose.zip(offer)
             .map(|(slot, action)| ui!(button(slot, None, PICK, action, true)));
+        macro_rules! present {
+            ($($button:ident),*) => {
+                if let Some(slot) = layout.title {
+                    submit(&ui!(frame(bounds, None, &[ui!(text(slot, None, TITLE)), reason $(, $button)*])))
+                } else {
+                    submit(&ui!(frame(bounds, None, &[reason $(, $button)*])))
+                }
+            };
+        }
         match (pick, home) {
-            (Some(pick), Some(home)) => submit(&ui!(frame(bounds, None, &[reason, pick, home]))),
-            (Some(pick), None) => submit(&ui!(frame(bounds, None, &[reason, pick]))),
-            (None, Some(home)) => submit(&ui!(frame(bounds, None, &[reason, home]))),
-            (None, None) => submit(&ui!(frame(bounds, None, &[reason]))),
+            (Some(pick), Some(home)) => present!(pick, home),
+            (Some(pick), None) => present!(pick),
+            (None, Some(home)) => present!(home),
+            (None, None) => present!(),
         }
     }
 }
@@ -467,7 +477,7 @@ mod tests {
         let slots = |root: &Node<'_>| {
             let Content::Frame { children } = &root.content else { panic!("expected failure frame") };
             children.iter().map(|n| (n.bounds, match n.content {
-                Content::Text { text: UNAVAILABLE } => None,
+                Content::Text { text: UNAVAILABLE | super::TITLE } => None,
                 Content::Button { label: PICK | HOME, action, enabled: true, .. } => Some(action),
                 _ => panic!("unexpected failure control"),
             })).collect()
@@ -520,6 +530,39 @@ mod tests {
             assert!(!shell.update(AppEvent::HostLayoutDirection(None)).is_empty());
             assert_eq!(failure_controls(&shell, true), ltr);
         }
+    }
+
+    #[test]
+    fn roomy_failed_open_keeps_title_reason_and_actions_in_the_stock_lower_bands() {
+        use native_ui::{app::WindowConfiguration, dsl::Content};
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(1080, 2400)));
+        shell.update(AppEvent::WindowConfiguration(WindowConfiguration::new(2.625, 1.0, None)));
+        shell.route = Route::External(Flow(Err(OpenFailure::returning_home("Could not open the PDF."))));
+        assert_eq!(shell.present_open_failure(|root| {
+            let Content::Frame { children } = root.content else { panic!("failure frame"); };
+            let [title, reason, choose, home] = children else { panic!("missing stock open-error title"); };
+            assert!(matches!(title.content, Content::Text { text: "Couldn’t open document" }));
+            assert!(matches!(reason.content, Content::Text { text: "Could not open the PDF." }));
+            assert!(matches!(choose.content, Content::Button { label: PICK, enabled: true, .. }));
+            assert!(matches!(home.content, Content::Button { label: HOME, enabled: true, .. }));
+            // Retained 1080x2400 stock frame: these are ink bands, not widget bounds.
+            let contains_y = |r: IRect, top, bottom| r.top <= top && bottom <= r.bottom;
+            assert_eq!((title.bounds.left, reason.bounds.left), (63, 63));
+            assert!(contains_y(title.bounds, 2011, 2067));
+            assert!(contains_y(reason.bounds, 2137, 2169));
+            assert!(contains_y(home.bounds, 2258, 2294));
+            assert!(title.bounds.bottom < reason.bounds.top && reason.bounds.bottom < choose.bounds.top);
+            assert!(choose.bounds.right < home.bounds.left);
+            Some(Ok::<(), ()>(()))
+        }), Some(Ok(())));
+        let back = action(&shell, HOME).unwrap();
+        shell.update(AppEvent::Resized(WindowMetrics::new(1080, 320)));
+        assert!(item(&shell, "Couldn’t open document").is_none());
+        assert_eq!(action(&shell, HOME), Some(back));
+        assert!(item(&shell, "Could not open the PDF.").is_some());
+        assert!(!shell.update(AppEvent::Action(back)).is_empty());
+        assert!(matches!(shell.route, Route::Home(_)));
     }
 
     #[test]

@@ -896,6 +896,36 @@ public final class LibrarySearchInstrumentationTest {
         });
     }
 
+    /** Verify the arranged tall window without changing font scale, size, locale or provider state. */
+    @Test public void roomyOpenFailureShowsTitleReasonAndKeyboardBack() {
+        org.junit.Assume.assumeTrue("requires the arranged tall open-failure window",
+                "true".equals(InstrumentationRegistry.getArguments().getString("alldocLibrary.roomyFailure")));
+        checkReturnFromOpenFailure(window -> {
+            String heading = "Couldn’t open document";
+            whenVisible(window, android.widget.TextView.class, v -> v.hasWindowFocus() && heading.contentEquals(v.getText()), title -> {
+                View root = title.getRootView();
+                android.widget.TextView reason = find(root, android.widget.TextView.class,
+                        v -> "Missing ZIP end record".contentEquals(v.getText()));
+                assertNotNull(reason);
+                AccessibilityNodeInfo node = title.createAccessibilityNodeInfo();
+                try {
+                    assertEquals(heading, String.valueOf(node.getText()));
+                    assertTrue(node.isVisibleToUser() && node.isEnabled());
+                } finally { node.recycle(); }
+                Rect area = new Rect(), top = new Rect(), body = new Rect();
+                assertTrue(root.getGlobalVisibleRect(area) && title.getGlobalVisibleRect(top) && reason.getGlobalVisibleRect(body));
+                assertTrue("title and reason in lower content area", top.top >= area.centerY() && top.bottom <= body.top);
+                for (String label : new String[]{"Choose another document", "Back to Home"}) {
+                    Button b = find(root, Button.class, v -> label.contentEquals(v.getText()));
+                    Rect hit = new Rect();
+                    assertNotNull(b);
+                    assertTrue(label, b.isEnabled() && b.getGlobalVisibleRect(hit) && body.bottom <= hit.top && area.contains(hit));
+                }
+            });
+            activateReaderButtonFromKeyboard(window, "Back to Home");
+        });
+    }
+
     private static void checkReturnFromOpenFailure(java.util.function.Consumer<ActivityScenario<Activity>> leaveFailure) {
         String label = InstrumentationRegistry.getArguments().getString("alldocLibrary.malformedRowCaption");
         org.junit.Assume.assumeTrue("requires the uniquely named, already-indexed malformed fixture", label != null);

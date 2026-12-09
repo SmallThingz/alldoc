@@ -303,6 +303,52 @@ public final class LibraryPagingInstrumentationTest {
     // Only the visible fixture row, not the entire window or other Library titles.
     private static final String STOCK_ROW_RGBA = "dd910f753e23afbedde4ba686f1a0e452c67215db71e9b5c974d14297d14acf9";
 
+    /** Stock NativeReaderHomeTest.assertTabs on an already visible, enabled dock.
+     * Reads the accessibility nodes without performing an action or moving focus.
+     * This tests the platform contract, not the speech produced by TalkBack.
+     */
+    @Test public void homeTabsExposeSelectionSeparatelyFromTheirNames() throws Exception {
+        String expected = InstrumentationRegistry.getArguments().getString("alldocHome.selectedTab");
+        Assume.assumeNotNull(expected);
+        assertTrue("expected a visible Home destination",
+                "Recents".equals(expected) || "Library".equals(expected) || "Folders".equals(expected));
+        DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
+            View root = activity.findViewById(android.R.id.content);
+            assertTrue(root.isAttachedToWindow() && root.hasWindowFocus());
+            View focus = activity.getCurrentFocus();
+            float minimum = 48f * root.getResources().getDisplayMetrics().density;
+            for (String label : new String[]{"Recents", "Library", "Folders"}) {
+                boolean selected = label.equals(expected);
+                View tab = unique(root, View.class, view -> {
+                    if (!view.isClickable()) return false;
+                    CharSequence name = view.getContentDescription();
+                    if (TextUtils.isEmpty(name) && view instanceof TextView) name = ((TextView) view).getText();
+                    // Locate legacy controls too, so a caption suffix can't pass as a state.
+                    return TextUtils.equals(label, name) || TextUtils.equals(label + " (selected)", name);
+                });
+                assertNotNull("missing Home tab: " + label, tab);
+                assertTrue(label + " must be reachable", tab.isEnabled() && tab.isFocusable()
+                        && tab.getGlobalVisibleRect(new Rect()));
+                assertTrue(label + " touch target", tab.getWidth() + 1f >= minimum && tab.getHeight() + 1f >= minimum);
+                assertEquals(label + " view selection", selected, tab.isSelected());
+                AccessibilityNodeInfo node = tab.createAccessibilityNodeInfo();
+                try {
+                    assertEquals(label, String.valueOf(node.getContentDescription()));
+                    assertEquals("android.app.ActionBar$Tab", String.valueOf(node.getClassName()));
+                    assertFalse("a tab is not a checkbox", node.isCheckable());
+                    assertEquals(label + " accessible selection", selected, node.isSelected());
+                    assertTrue(node.isEnabled() && node.isClickable() && node.isFocusable() && node.isVisibleToUser());
+                    assertTrue(node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
+                    if (Build.VERSION.SDK_INT >= 30)
+                        assertEquals(selected ? "Selected" : "Not selected", String.valueOf(node.getStateDescription()));
+                } finally {
+                    node.recycle();
+                }
+            }
+            assertSame("reading tab semantics must not move keyboard focus", focus, activity.getCurrentFocus());
+        });
+    }
+
     private static boolean selectedLibraryTab(View view) {
         if (!view.isShown() || !view.isEnabled() || !view.isClickable() || !view.isFocusable()) return false;
         CharSequence label = view.getContentDescription();

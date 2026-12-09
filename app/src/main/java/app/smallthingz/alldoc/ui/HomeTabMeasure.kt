@@ -28,17 +28,19 @@ internal class HomeTabMeasure {
         if (height > 0 && this.width == width && this.selected == selected &&
             this.direction == direction && configuration == config) return height
         val choices = homeTabChoices(context)
-        val tabs = AllDocHomeNavigation.create(context, nativeSystemControlPalette(context))
-        tabs.bind(choices, choices[selected].id)
-        val viewport = AllDocHomeNavigation.scrollHost(context, tabs)
-        viewport.layoutDirection = direction
-        viewport.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val measured = AllDocHomeNavigation.create(context, nativeSystemControlPalette(context)).use { tabs ->
+            tabs.bind(choices, choices[selected].id)
+            val viewport = AllDocHomeNavigation.scrollHost(context, tabs)
+            viewport.layoutDirection = direction
+            viewport.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            viewport.measuredHeight
+        }
         configuration = Configuration(config)
         this.width = width
         this.selected = selected
         this.direction = direction
-        height = viewport.measuredHeight
+        height = measured
         return height
     }
 }

@@ -1,6 +1,7 @@
 """Controls for the managed APK verifier, using in-memory ZIP members."""
 import hashlib
 import io
+import json
 import unittest
 import warnings
 from zipfile import ZipFile
@@ -29,6 +30,16 @@ class ManagedPackageTests(unittest.TestCase):
         revision = 'a' * 40
         app['inputs'] = {'app': revision}
         with archive(entries) as package:
+            sources = {'native/render/patches/wordcraft.patch': '1' * 64, 'native/runner/allrun.c': '2' * 64}
+            pin = hashlib.sha256(json.dumps(sources, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            selected = dict(renderer, sources_sha256=dict(reversed(sources.items())))
+            native_payload(package, app, selected, app_revision=revision, renderer_sources_sha256=pin)
+            for source_map in (None, {}, [], {**sources, 'native/render/patches/wordcraft.patch': '3' * 64},
+                               {**sources, 'unexpected': '4' * 64}, {'native/runner/allrun.c': '2' * 64}):
+                with self.subTest(source_map=source_map), self.assertRaisesRegex(ValueError, 'renderer sources'):
+                    native_payload(package, app, dict(renderer, sources_sha256=source_map), renderer_sources_sha256=pin)
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                native_payload(package, app, selected, renderer_sources_sha256=pin[:12])
             native_payload(package, app, renderer, app_revision=revision)
             for recorded in ('b' * 40, revision[:8], None):
                 with self.subTest(recorded=recorded), self.assertRaisesRegex(ValueError, 'app revision'):

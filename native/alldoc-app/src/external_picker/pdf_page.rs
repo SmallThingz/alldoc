@@ -597,6 +597,12 @@ impl<I> PdfPage<I> {
         // Keep its native child position. Reordering it replaces even a focused
         // Retry that still fits. An empty pass-through hides the text from Android.
         let (notice, label) = layout.notice.unwrap_or((EMPTY, ""));
+        // Keep one live TextView as the notice shortens, disappears, or returns.
+        // When hidden, the slot is invisible and only the action names the reason.
+        #[cfg(feature = "managed-document-editor")]
+        let text = Node { bounds: local(notice), background: None,
+            content: Content::AndroidPoliteStatus { text: label } };
+        #[cfg(not(feature = "managed-document-editor"))]
         let text = ui!(text(local(notice), None, label));
         let primary = [back, Some(slot(notice, std::slice::from_ref(&text))), again];
         let [previous, next] = layout.pager.map(|r| r.unwrap_or(EMPTY));
@@ -1380,6 +1386,9 @@ mod tests {
 
     fn visible_notice<'a>(slot: &Node<'a>) -> Option<(IRect, &'a str)> {
         let Content::PassThroughFrame { children: [node] } = slot.content else { return None };
+        #[cfg(feature = "managed-document-editor")]
+        let Content::AndroidPoliteStatus { text } = node.content else { return None };
+        #[cfg(not(feature = "managed-document-editor"))]
         let Content::Text { text } = node.content else { return None };
         let r = slot.bounds;
         assert_eq!(node.bounds, IRect::new(0, 0, r.right - r.left, r.bottom - r.top));
@@ -1423,6 +1432,10 @@ mod tests {
             page.set_viewport(w, h, 1.0);
             page.with_preview(IRect::new(0, 0, w, h), 1.0, 1.0, |_, _| panic!("no bitmap"), |root| {
                 let Content::Frame { children } = root.content else { panic!("compact error panel") };
+                let Content::PassThroughFrame { children: [label] } = children[1].content
+                    else { panic!("retained notice slot") };
+                assert!(matches!(label.content, Content::AndroidPoliteStatus { text } if text == notice.unwrap_or("")),
+                    "the notice must remain a polite status even when its slot is hidden");
                 assert_eq!(children.iter().find_map(visible_notice).map(|(_, text)| text), notice);
                 let mut captions = Vec::new();
                 for node in children {
@@ -1679,6 +1692,8 @@ mod tests {
         fn has_text(root: &Node<'_>, label: &str) -> bool {
             match root.content {
                 Content::Text { text } => text == label,
+                #[cfg(feature = "managed-document-editor")]
+                Content::AndroidPoliteStatus { text } => text == label,
                 Content::Frame { children } | Content::PassThroughFrame { children } => children.iter().any(|n| has_text(n, label)),
                 _ => false,
             }

@@ -848,6 +848,7 @@ public final class LibrarySearchInstrumentationTest {
             AtomicReference<android.widget.TextView> notice = new AtomicReference<>();
             AtomicReference<Button> focused = new AtomicReference<>();
             whenVisible(window, android.widget.TextView.class, v -> reason.contentEquals(v.getText()), notice::set);
+            awaitServiceVisibleFailure(window, reason);
             tabToReaderButton(window, label);
             int[] prior = new int[2], singleRow = new int[2];
             window.onActivity(a -> {
@@ -879,6 +880,7 @@ public final class LibrarySearchInstrumentationTest {
                     android.widget.TextView hidden = notice.get();
                     assertTrue(hidden.isAttachedToWindow());
                     assertFalse(hidden.isShown());
+                    assertEquals(View.ACCESSIBILITY_LIVE_REGION_NONE, retry.getAccessibilityLiveRegion());
                     AccessibilityNodeInfo node = hidden.createAccessibilityNodeInfo();
                     try { assertFalse(node.isVisibleToUser()); } finally { node.recycle(); }
                     ViewGroup panel = (ViewGroup) retry.getParent();
@@ -896,6 +898,7 @@ public final class LibrarySearchInstrumentationTest {
                 assertSame(retry, v.getRootView().findFocus());
                 assertPdfActionName(retry, label, label);
             });
+            awaitServiceVisibleFailure(window, reason);
         }
     }
 
@@ -1178,14 +1181,14 @@ public final class LibrarySearchInstrumentationTest {
 
     // Query the service-visible tree, not a node synthesized directly by a View. Never
     // request accessibility focus or act on a node; the fixture owner checks speech separately.
-    private static boolean hasPoliteFailure(AccessibilityNodeInfo root, String pkg, int windowId) {
+    private static boolean hasPoliteFailure(AccessibilityNodeInfo root, String pkg, int windowId, String reason) {
         if (root == null || root.getWindowId() != windowId ||
                 !android.text.TextUtils.equals(pkg, root.getPackageName())) return false;
-        List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(MALFORMED_REASON);
+        List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(reason);
         try {
             int visible = 0;
             for (AccessibilityNodeInfo node : matches) {
-                if (!node.isVisibleToUser() || !android.text.TextUtils.equals(MALFORMED_REASON, node.getText())) continue;
+                if (!node.isVisibleToUser() || !android.text.TextUtils.equals(reason, node.getText())) continue;
                 if (node.getWindowId() != windowId || !android.text.TextUtils.equals(pkg, node.getPackageName())
                         || !node.isImportantForAccessibility() || node.isClickable()
                         || node.getLiveRegion() != View.ACCESSIBILITY_LIVE_REGION_POLITE) return false;
@@ -1197,7 +1200,7 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
-    private static void awaitServiceVisibleFailure(ActivityScenario<Activity> window) {
+    private static void awaitServiceVisibleFailure(ActivityScenario<Activity> window, String reason) {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         String pkg = runner.getTargetContext().getPackageName();
         UiAutomation observer = observingAutomation(runner);
@@ -1212,13 +1215,13 @@ public final class LibrarySearchInstrumentationTest {
             });
             AccessibilityNodeInfo root = observer.getRootInActiveWindow();
             try {
-                if (windowId.get() >= 0 && hasPoliteFailure(root, pkg, windowId.get())) return;
+                if (windowId.get() >= 0 && hasPoliteFailure(root, pkg, windowId.get(), reason)) return;
             } finally {
                 if (root != null) root.recycle();
             }
             SystemClock.sleep(16);
         } while (SystemClock.uptimeMillis() < deadline);
-        fail("expected one visible polite failure reason in the app's accessibility window");
+        fail("expected one visible polite failure reason in the app's accessibility window: " + reason);
     }
 
     /** Verify the arranged tall window without changing font scale, size, locale or provider state. */
@@ -1247,7 +1250,7 @@ public final class LibrarySearchInstrumentationTest {
                     assertTrue(label, b.isEnabled() && b.getGlobalVisibleRect(hit) && body.bottom <= hit.top && area.contains(hit));
                 }
             });
-            awaitServiceVisibleFailure(window);
+            awaitServiceVisibleFailure(window, MALFORMED_REASON);
             activateReaderButtonFromKeyboard(window, "Back to Home");
         });
     }

@@ -16,6 +16,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -31,6 +32,36 @@ import static org.junit.Assert.*;
 /** Observe the already arranged Library fixture on its original managed window. */
 @RunWith(AndroidJUnit4.class)
 public final class LibraryPagingInstrumentationTest {
+    /** Observe the four already-arranged filter choices; never change filters or focus. */
+    @Test public void filterChoicesExposeStockNamesAndCheckedStates() throws Exception {
+        String value = InstrumentationRegistry.getArguments().getString("alldocLibrary.filterHiddenMask");
+        Assume.assumeTrue("requires the open filter menu and its known mask", value != null);
+        int mask = Integer.parseInt(value);
+        assertTrue("expected a four-category mask", mask >= 0 && mask <= 15);
+        DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
+            View root = activity.findViewById(android.R.id.content);
+            String[] labels = {"Documents", "Presentations", "Spreadsheets", "Books"};
+            for (int i = 0; i < labels.length; i++) {
+                String label = labels[i], name = "Library: " + label;
+                CheckBox box = unique(root, CheckBox.class, v -> TextUtils.equals(name, v.getContentDescription()));
+                assertNotNull("missing visible " + name, box);
+                boolean included = (mask & (1 << i)) == 0;
+                assertEquals(label, box.getText().toString());
+                assertEquals(included, box.isChecked());
+                AccessibilityNodeInfo node = box.createAccessibilityNodeInfo();
+                try {
+                    assertTrue(TextUtils.equals(name, node.getContentDescription()));
+                    assertTrue(node.isVisibleToUser() && node.isEnabled() && node.isFocusable());
+                    assertTrue(node.isCheckable() && node.isClickable());
+                    assertEquals(included, node.isChecked());
+                    assertTrue(node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
+                } finally {
+                    node.recycle();
+                }
+            }
+        });
+    }
+
     @Test public void retainedDocumentAndRetryExposeTheStockOrderAndAction() throws Exception {
         Bundle args = InstrumentationRegistry.getArguments();
         Assume.assumeTrue("requires a previously arranged fixture paging failure",

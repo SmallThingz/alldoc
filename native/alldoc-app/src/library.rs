@@ -5,6 +5,8 @@ use native_ui::{
     dsl::{ActionId, ButtonLabelLayout, Content, FixedRow, Node, TextField, TextFieldChange, TextFieldDeclaration},
     layout::LayoutDirection,
 };
+#[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+use native_ui::dsl::{CheckboxChip, CheckboxChange};
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{CaseMatching, Normalization, Pattern},
@@ -41,6 +43,15 @@ impl Category {
             Self::Presentations => "Presentations",
             Self::Spreadsheets => "Spreadsheets",
             Self::Books => "Books",
+        }
+    }
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    const fn filter_name(self) -> &'static str {
+        match self {
+            Self::Documents => "Library: Documents",
+            Self::Presentations => "Library: Presentations",
+            Self::Spreadsheets => "Library: Spreadsheets",
+            Self::Books => "Library: Books",
         }
     }
     const fn bit(self) -> u8 { 1 << self as u8 }
@@ -1094,6 +1105,8 @@ impl Home {
         query: Option<(ActionId, String)>) -> Option<HomeEffect> {
         if !self.owns(scene) { return None; }
         let offered = id.0.checked_sub(scene.first_action.0).and_then(|i| scene.actions.get(i as usize));
+        #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+        if matches!(offered, Some(HomeAction::ToggleCategory(_))) { return None; }
         if let Some((editor, text)) = query {
             let field = scene.search.as_ref().filter(|s| s.action == editor && self.editor == editor)?;
             let same_term = search_term(&field.value) == search_term(&text);
@@ -1106,6 +1119,29 @@ impl Home {
             }
         }
         self.reduce(offered?.clone())
+    }
+
+    // Only the current filter declaration may commit the native checkbox's absolute value.
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    pub(crate) fn filter_change_mask(&self, scene: &Scene, change: CheckboxChange) -> Option<u8> {
+        if !self.owns(scene) || !scene.type_controls_ready { return None; }
+        let index = change.action.0.checked_sub(scene.first_action.0)? as usize;
+        let HomeAction::ToggleCategory(category) = scene.actions.get(index)? else { return None; };
+        let bit = category.bit();
+        let mask = if change.checked { self.hidden & !bit } else { self.hidden | bit };
+        (mask != self.hidden).then_some(mask)
+    }
+
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    pub(crate) fn commit_filter_change(&mut self, scene: &Scene, change: CheckboxChange,
+        query: Option<(ActionId, String)>) -> Option<u8> {
+        let mask = self.filter_change_mask(scene, change)?;
+        if let Some((editor, text)) = query {
+            if self.editor != editor || scene.search.as_ref()?.action != editor { return None; }
+            self.commit_search(editor, text);
+        }
+        self.set_hidden_types(mask);
+        Some(mask)
     }
 
     pub fn edit(&mut self, scene: &Scene, change: TextFieldChange<'_>) -> bool {
@@ -1333,6 +1369,8 @@ impl Home {
             #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
             row_names: Vec::new(),
             #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+            filter_chips: Vec::new(),
+            #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
             polite_status: None,
             first_action: ActionId(self.next_action.get()), revision: self.revision,
             actions: Vec::new(), parts: Vec::new(), search: None,
@@ -1421,8 +1459,14 @@ impl Home {
                 }
             } else if self.menu_is(LibraryMenu::Filter) {
                 for category in Category::ALL {
-                    let verb = if self.hidden & category.bit() == 0 { "Hide" } else { "Show" };
-                    scene.button(bounds(top), format!("{verb} {}", category.title()), HomeAction::ToggleCategory(category));
+                    let included = self.hidden & category.bit() == 0;
+                    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+                    scene.filter_chip(bounds(top), category, included);
+                    #[cfg(not(all(feature = "managed-document-editor", any(target_os = "android", test))))]
+                    {
+                        let verb = if included { "Hide" } else { "Show" };
+                        scene.button(bounds(top), format!("{verb} {}", category.title()), HomeAction::ToggleCategory(category));
+                    }
                     top += row;
                 }
             }
@@ -1744,6 +1788,8 @@ pub struct Scene {
     polite_status: Option<usize>,
     #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
     row_names: Vec<(usize, String)>,
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    filter_chips: Vec<(usize, CheckboxChip<'static>)>,
     pager: Option<(IRect, bool, bool)>, // row and occupied Previous/Next slots
     first_action: ActionId,
     revision: u64,
@@ -1836,6 +1882,16 @@ impl Scene {
         index
     }
 
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    fn filter_chip(&mut self, bounds: IRect, category: Category, checked: bool) {
+        let slot = self.button(bounds, category.title().into(), HomeAction::ToggleCategory(category));
+        let action = self.parts[slot].action.expect("filter control has an action");
+        self.filter_chips.push((slot, CheckboxChip {
+            label: category.title(), accessible_name: Some(category.filter_name()),
+            checked, enabled: self.type_controls_ready, action,
+        }));
+    }
+
     fn row<const N: usize>(&self, bounds: IRect, widths: [i32; N]) -> [IRect; N] {
         let mut row = FixedRow::new(bounds, 0, self.direction);
         widths.map(|width| {
@@ -1922,6 +1978,8 @@ impl Scene {
         }
         #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
         for (slot, button) in &row_buttons { children[*slot].content = Content::Presented(button); }
+        #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+        for (slot, chip) in &self.filter_chips { children[*slot].content = Content::CheckboxChip { chip }; }
         // A native Button may be rebound by position. Never put a file and
         // a pager action in the same leaf slot, nor rebind Previous to Next.
         let zero = IRect::new(0, 0, 0, 0);
@@ -2544,6 +2602,35 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "managed-document-editor")]
+    fn managed_filter_projects_stock_checkbox_roles_names_and_state() {
+        fn collect(node: &Node<'_>, out: &mut Vec<(String, String, bool, bool, ActionId)>) {
+            match &node.content {
+                Content::Frame { children } => { for child in *children { collect(child, out); } }
+                Content::CheckboxChip { chip } => out.push((chip.label.into(),
+                    chip.accessible_name.unwrap_or_default().into(), chip.checked, chip.enabled, chip.action)),
+                _ => {}
+            }
+        }
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.set_hidden_types(0b1010);
+        home.reduce(HomeAction::ShowFilters);
+        let scene = draw(&home);
+        let mut chips = Vec::new();
+        scene.with_node(|root| collect(root, &mut chips));
+        assert_eq!(chips.len(), 4, "expected four native filter checkboxes");
+        for (index, (label, name, checked, enabled, action)) in chips.iter().enumerate() {
+            let category = Category::ALL[index];
+            assert_eq!(label, category.title());
+            assert_eq!(name, &format!("Library: {label}"));
+            assert_eq!(*checked, 0b1010 & category.bit() == 0);
+            assert!(*enabled);
+            assert_eq!(*action, control(&scene, label));
+        }
+    }
+
+    #[test]
     fn pending_search_keeps_current_filter_and_sort_commands() {
         for tab in [Tab::Library, Tab::Folders] {
             let mut home = Home::session(true);
@@ -2555,11 +2642,36 @@ mod tests {
             home.activate_with_query(&before, control(&before, "Filter documents"), Some((editor, "a".into())));
             assert!(home.menu_is(LibraryMenu::Filter));
             let filters = draw(&home);
-            let toggle = control(&filters, "Hide Books");
             let edit = || Some((editor, "ab".to_owned()));
-            assert_eq!(home.activate_with_query(&filters, toggle, edit()),
-                Some(HomeEffect::StoreHiddenTypes(Category::Books.bit())));
-            assert_eq!(home.activate_with_query(&filters, toggle, edit()), None);
+            #[cfg(feature = "managed-document-editor")]
+            {
+                let action = control(&filters, "Books");
+                let change = CheckboxChange { action, checked: false };
+                assert_eq!(home.activate(&filters, action), None);
+                assert_eq!(home.hidden, 0);
+                assert_eq!(home.commit_filter_change(&filters, CheckboxChange { checked: true, ..change }, None), None);
+                assert_eq!(home.commit_filter_change(&filters,
+                    CheckboxChange { action: control(&filters, "Recents"), checked: false }, edit()), None);
+                assert_eq!(home.commit_filter_change(&filters, change, Some((action, "wrong".into()))), None);
+                assert_eq!(home.commit_filter_change(&filters, change, edit()), Some(Category::Books.bit()));
+                assert_eq!(home.commit_filter_change(&filters, change, edit()), None);
+                assert!(home.menu_is(LibraryMenu::Filter));
+                let current = draw(&home);
+                assert_eq!(home.commit_filter_change(&current, CheckboxChange { checked: true, ..change }, None), None);
+                assert_eq!(home.commit_filter_change(&current,
+                    CheckboxChange { action: control(&current, "Books"), checked: true }, None), Some(0));
+                let current = draw(&home);
+                assert_eq!(home.commit_filter_change(&current,
+                    CheckboxChange { action: control(&current, "Books"), checked: false }, None), Some(Category::Books.bit()));
+            }
+            #[cfg(not(feature = "managed-document-editor"))]
+            {
+                let toggle = control(&filters, "Hide Books");
+                assert_eq!(home.activate_with_query(&filters, toggle, edit()),
+                    Some(HomeEffect::StoreHiddenTypes(Category::Books.bit())));
+                assert_eq!(home.activate_with_query(&filters, toggle, edit()), None);
+            }
+            assert_eq!(if tab == Tab::Library { &home.library.text } else { &home.folder.text }, "ab");
             assert_eq!(home.hidden, Category::Books.bit());
 
             let updated = draw(&home);

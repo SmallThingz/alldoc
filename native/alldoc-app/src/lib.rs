@@ -355,10 +355,28 @@ impl Shell {
         }
     }
 
+    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+    fn store_library_mask(&mut self, mask: u8, previous_mask: u8) {
+        if let Some(Ok(filters)) = &self.library_filters && !filters.store(mask).unwrap_or(false) {
+            self.home.set_hidden_types(filters.take().flatten().unwrap_or(previous_mask));
+            self.home.filter_status(library::FilterStatus::Unavailable);
+            self.library_filters = Some(Err(()));
+        }
+    }
+
     fn reduce(&mut self, event: AppEvent, open_picker: impl FnOnce(OpenRequest) -> Option<Route>) -> AppChanges {
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
-        let query = if let AppEvent::Action(action) = event {
-            if self.search_control(action) { return AppChanges::ALL; }
+        let poll_search = match event {
+            AppEvent::Action(action) => {
+                if self.search_control(action) { return AppChanges::ALL; }
+                true
+            }
+            AppEvent::Checkbox(change) => matches!(&self.route, Route::Home(scene)
+                if self.home.filter_change_mask(scene, change).is_some()),
+            _ => false,
+        };
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        let query = if poll_search {
             match self.poll_search() {
                 Some((editor, Ok(managed_editor::SearchChange::Query(value)))) => Some((editor, value)),
                 Some((editor, change)) => {
@@ -491,6 +509,13 @@ impl Shell {
                 if !handled { return AppChanges::NONE; }
                 self.show_home();
             }
+            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+            AppEvent::Checkbox(change) => {
+                let Route::Home(scene) = &self.route else { return AppChanges::NONE; };
+                let Some(mask) = self.home.commit_filter_change(scene, change, query) else { return AppChanges::NONE; };
+                self.store_library_mask(mask, previous_mask);
+                self.show_home();
+            }
             AppEvent::Action(action) => match &mut self.route {
                 Route::Home(scene) => match self.home.activate_with_query(scene, action, query) {
                     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
@@ -559,13 +584,7 @@ impl Shell {
                     }
                     Some(HomeEffect::StoreHiddenTypes(mask)) => {
                         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
-                        if let Some(Ok(filters)) = &self.library_filters {
-                            if !filters.store(mask).unwrap_or(false) {
-                                self.home.set_hidden_types(filters.take().flatten().unwrap_or(previous_mask));
-                                self.home.filter_status(library::FilterStatus::Unavailable);
-                                self.library_filters = Some(Err(()));
-                            }
-                        }
+                        self.store_library_mask(mask, previous_mask);
                         let _ = mask;
                         self.show_home();
                     }

@@ -966,20 +966,84 @@ public final class LibrarySearchInstrumentationTest {
                 assertSame("restoring Next moved focus off Retry", retry.get(), b.getRootView().findFocus());
             });
             activateReaderButtonFromKeyboard(window, "Next");
-            awaitPdfFrame(window, "PDF · Page 2 of 2", v -> v.getWidth() == v.getHeight(), bitmap -> {
-                int w = bitmap.getWidth(), h = bitmap.getHeight();
-                int[] scanline = new int[w];
-                for (int y = 1; y < h - 1; y++) {
-                    if (Math.abs(2 * y - h) <= 3) continue; // page boundary may be filtered
-                    bitmap.getPixels(scanline, 0, w, 0, y, w, 1);
-                    int color = y < h / 2 ? Color.BLUE : Color.GREEN;
-                    for (int x = 1; x < w - 1; x++) assertEquals(color, scanline[x]);
-                }
-                return true;
-            });
+            int[] side = new int[1];
+            whenVisible(window, ImageView.class, LibrarySearchInstrumentationTest::dividerFitsBody,
+                    image -> side[0] = image.getWidth());
+            Bitmap expected = renderStockDivider(side[0]);
+            try {
+                assertDividerFrame(window, expected);
+                activateReaderButtonFromKeyboard(window, "Previous");
+                whenVisible(window, android.widget.TextView.class,
+                        v -> "Could not load page 1: Invalid PDF page.".contentEquals(v.getText()), reason -> {
+                            Button again = find(reason.getRootView(), Button.class, v -> label.contentEquals(v.getText()));
+                            assertNotNull(again);
+                            assertPdfActionName(again, label, label);
+                            assertNull("compact page 1 failure still displays page 2", find((View) again.getParent(),
+                                    ImageView.class, v -> v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable));
+                        });
+                activateReaderButtonFromKeyboard(window, "Next");
+                assertDividerFrame(window, expected);
+            } finally { expected.recycle(); }
             activateReaderButtonFromKeyboard(window, "Back");
             documentRow(window, row, v -> assertTrue(v.hasWindowFocus()));
         }
+    }
+
+    private static void assertDividerFrame(ActivityScenario<Activity> window, Bitmap expected) throws Exception {
+        int side = expected.getWidth();
+        awaitPdfFrame(window, "PDF · Page 2 of 2", v -> dividerFitsBody(v) && v.getWidth() == side,
+                bitmap -> {
+                    OfficeGuidePixels.compareCrop(side, side, 0, 0, rows(expected), rows(bitmap));
+                    return true;
+                });
+    }
+
+    private static boolean dividerFitsBody(ImageView v) {
+        if (!(v.getParent() instanceof ViewGroup) || !(v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)) {
+            return false;
+        }
+        ViewGroup body = (ViewGroup) v.getParent();
+        return OfficeGuidePixels.isCenteredSquareFit(body.getWidth(), body.getHeight(),
+                v.getLeft(), v.getTop(), v.getWidth(), v.getHeight());
+    }
+
+    // Use the authored test asset, not the app's bitmap or a second provider grant.
+    // PdfRenderer needs a seekable descriptor; an asset inside the test APK may be compressed.
+    private static Bitmap renderStockDivider(int side) throws Exception {
+        assertTrue("expected the compact divider fixture", side >= 64 && side <= 2048);
+        Instrumentation test = InstrumentationRegistry.getInstrumentation();
+        java.io.File copy = java.io.File.createTempFile("divider-reference-", ".pdf",
+                test.getTargetContext().getCacheDir());
+        try {
+            try (java.io.DataInputStream in = new java.io.DataInputStream(test.getContext().getAssets()
+                        .open("pdf-reader/quarter-point-divider.pdf"));
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(copy)) {
+                byte[] bytes = new byte[695];
+                in.readFully(bytes);
+                assertEquals(-1, in.read());
+                assertEquals("2bb0aee7669e499a7a9c47ef342043e7fd5e64ef162b4009eec73831814785ea",
+                        String.format(java.util.Locale.ROOT, "%064x", new java.math.BigInteger(1,
+                                java.security.MessageDigest.getInstance("SHA-256").digest(bytes))));
+                out.write(bytes);
+            }
+            try (android.os.ParcelFileDescriptor fd = android.os.ParcelFileDescriptor.open(copy,
+                        android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+                    android.graphics.pdf.PdfRenderer doc = new android.graphics.pdf.PdfRenderer(fd)) {
+                assertEquals(2, doc.getPageCount());
+                try (android.graphics.pdf.PdfRenderer.Page page = doc.openPage(1)) {
+                    assertEquals(120, page.getWidth());
+                    assertEquals(120, page.getHeight());
+                    Bitmap expected = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888);
+                    try {
+                        expected.eraseColor(Color.WHITE);
+                        android.graphics.Matrix fit = new android.graphics.Matrix();
+                        fit.setScale((float) side / page.getWidth(), (float) side / page.getHeight());
+                        page.render(expected, null, fit, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                        return expected;
+                    } catch (RuntimeException | Error e) { expected.recycle(); throw e; }
+                }
+            }
+        } finally { if (!copy.delete()) throw new java.io.IOException("could not retire divider reference"); }
     }
 
     private interface PixelCheck<T> { T check(Bitmap bitmap) throws Exception; }
@@ -2048,6 +2112,12 @@ final class OfficeGuidePixels {
         String expected = w == 128 ? "fc96676b48539102765ef32702fdf353f22a2b48a2b1ec387f1b66524e84b94c"
                 : "c09353b3456554cbb45517290af6fcd82264387cba6625015011ddac962204b9";
         if (!expected.equals(actual)) throw new AssertionError(w + "px stock mixed PDF: expected " + expected + ", got " + actual);
+    }
+
+    static boolean isCenteredSquareFit(int bodyWidth, int bodyHeight, int left, int top, int width, int height) {
+        int side = Math.min(bodyWidth, bodyHeight);
+        return side >= 64 && width == side && height == side
+                && left == (bodyWidth - side) / 2 && top == (bodyHeight - side) / 2;
     }
 
     static float[] stockRegionMatrix(int fullW, int fullH, int pageW, int pageH,

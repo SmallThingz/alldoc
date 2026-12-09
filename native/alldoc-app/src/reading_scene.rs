@@ -13,6 +13,7 @@ mod terminal_reader;
 #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
 #[path = "qt_reader.rs"]
 mod qt_reader;
+use std::sync::atomic::{AtomicU32, Ordering};
 use unicode_segmentation::UnicodeSegmentation;
 use native_ui::{app::WindowConfiguration, dsl::{ActionId, Node}};
 use smallthingz_native_ui::alldoc::{
@@ -22,11 +23,30 @@ use smallthingz_native_ui::alldoc::{
 const OFFICE_GUIDE: &[u8] =
     include_bytes!("../../../app/src/main/assets/examples/office/office-guide.rtf");
 const FILE_NAME: &str = "office-guide.rtf";
-const PREVIOUS: ActionId = ActionId(0x2500);
-const NEXT: ActionId = ActionId(0x2501);
-// 0x2502–0x2503 remain reserved for disabled PDF paging controls.
-const PREVIOUS_SHEET: ActionId = ActionId(0x2504);
-const NEXT_SHEET: ActionId = ActionId(0x2505);
+// After prose text-field owners, before Home actions. Never recycle an ID to
+// refer to a different reader, sheet, cell, or selected value.
+static ACTIONS: AtomicU32 = AtomicU32::new(0x3000_0000);
+fn reader_actions<const N: usize>() -> Option<[ActionId; N]> {
+    let count = u32::try_from(N).ok()?;
+    let start = ACTIONS.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+        // Home reserves 0x3fff_ffff for its initial editor.
+        |n| n.checked_add(count).filter(|&end| end <= 0x3fff_ffff)).ok()?;
+    Some(std::array::from_fn(|i| ActionId(start + i as u32)))
+}
+
+#[derive(Clone, Copy)]
+struct Pager {
+    text: [ActionId; 2],
+    sheets: [ActionId; 2],
+}
+
+impl Pager {
+    fn new() -> Option<Self> {
+        let [previous, next, previous_sheet, next_sheet] = reader_actions()?;
+        Some(Self { text: [previous, next], sheets: [previous_sheet, next_sheet] })
+    }
+}
+
 const SCOPE: &str = "Office guide (bundled RTF)\nText only; not original layout.";
 const EMPTY: &str = "This example has no readable text.";
 const EXTERNAL_EMPTY: &str = "No readable text blocks in this preview.";
@@ -472,6 +492,7 @@ impl PageCursor {
 }
 
 pub struct Reader {
+    pager: Option<Pager>,
     #[cfg(target_os = "android")]
     pub(super) home_back: Option<native_ui::app::SystemBackScope>,
     content: Result<TextPreview, &'static str>,
@@ -492,6 +513,10 @@ impl Reader {
         self
     }
 
+    /// Restoring a parked terminal reader keeps its source and cursor, not its old buttons.
+    #[cfg(feature = "terminal")]
+    pub(super) fn renew_pager(&mut self) { self.pager = Pager::new(); }
+
     pub fn open_example() -> Self {
         Self::decode(OFFICE_GUIDE)
     }
@@ -500,7 +525,7 @@ impl Reader {
         let content = document::load(bytes, FILE_NAME, &mut || false)
             .map(|doc| TextPreview::new(doc, ExternalTextKind::Document)).map_err(|error| error.message);
         Self {
-            content, external_scope: None, grid: None, at: 0, cursor: PageCursor::default(),
+            pager: Pager::new(), content, external_scope: None, grid: None, at: 0, cursor: PageCursor::default(),
             #[cfg(target_os = "android")]
             displayed: Cell::new(None),
             #[cfg(target_os = "android")]
@@ -536,7 +561,7 @@ impl Reader {
         };
         let content = family.map(|kind| TextPreview::new(doc, kind)).ok_or("No supported text alternative.");
         Self {
-            content, external_scope: Some(scope), grid: None, at: 0, cursor: PageCursor::default(),
+            pager: Pager::new(), content, external_scope: Some(scope), grid: None, at: 0, cursor: PageCursor::default(),
             #[cfg(target_os = "android")]
             displayed: Cell::new(None),
             #[cfg(target_os = "android")]
@@ -566,9 +591,9 @@ impl Reader {
 
     #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
     pub(crate) fn activate_local(&mut self, action: ActionId, controls: LocalReaderActions) -> bool {
-        let action = if action == controls.previous { PREVIOUS }
-            else if action == controls.next { NEXT } else { return false; };
-        self.activate(action)
+        if action == controls.previous { self.turn_text(false) }
+        else if action == controls.next { self.turn_text(true) }
+        else { false }
     }
 
     #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
@@ -579,7 +604,7 @@ impl Reader {
         // The local prose admission cannot create a sheet/grid. Reuse the
         // original layout, text slicing and cursor; only the caller IDs differ.
         self.with_text_node(width, height, configuration, controls.back,
-            [controls.previous, controls.next], palette, submit)
+            Some([controls.previous, controls.next]), palette, submit)
     }
 
     #[cfg(all(feature = "desktop-qt", target_os = "linux"))]
@@ -604,7 +629,7 @@ impl Reader {
         }
         #[cfg(feature = "terminal")]
         let _ = self.cursor.terminal.borrow_mut().take();
-        self.with_text_body(&layout, back, paging.unwrap_or([PREVIOUS, NEXT]), palette, |root| crate::desktop_app::present_frame(frame, root, focus))
+        self.with_text_body(&layout, back, paging.or_else(|| self.pager.map(|p| p.text)), palette, |root| crate::desktop_app::present_frame(frame, root, focus))
     }
 
     /// Keep the picker on text preview by default. Only XLSX and packaged ODS
@@ -660,27 +685,24 @@ impl Reader {
         (page, previous, next)
     }
 
-    fn sheet_destination(&self, action: ActionId) -> Option<usize> {
+    fn sheet_destination(&self, forward: bool) -> Option<usize> {
         let preview = self.content.as_ref().ok()?;
         let section = preview.blocks.get(self.at)?.section;
-        let neighbor = match action {
-            PREVIOUS_SHEET => section.checked_sub(1)?,
-            NEXT_SHEET => section.checked_add(1)?,
-            _ => return None,
-        };
+        let neighbor = if forward { section.checked_add(1)? } else { section.checked_sub(1)? };
         preview.sheet_starts.get(neighbor).copied()
     }
 
     fn sheet_paging(&self) -> Option<ReaderPaging<'static>> {
         if self.content.as_ref().ok()?.sheet_starts.len() < 2 { return None; }
+        let [previous, next] = self.pager?.sheets;
         Some(ReaderPaging {
             previous: ReaderAction {
-                label: "Previous sheet", action: PREVIOUS_SHEET.0,
-                enabled: self.sheet_destination(PREVIOUS_SHEET).is_some(),
+                label: "Previous sheet", action: previous.0,
+                enabled: self.sheet_destination(false).is_some(),
             },
             next: ReaderAction {
-                label: "Next sheet", action: NEXT_SHEET.0,
-                enabled: self.sheet_destination(NEXT_SHEET).is_some(),
+                label: "Next sheet", action: next.0,
+                enabled: self.sheet_destination(true).is_some(),
             },
         })
     }
@@ -714,8 +736,9 @@ impl Reader {
             }
             if grid.showing() { return grid.activate(action); }
         }
-        if matches!(action, PREVIOUS_SHEET | NEXT_SHEET) {
-            let Some(target) = self.sheet_destination(action) else { return false; };
+        let Some(pager) = self.pager else { return false; };
+        if pager.sheets.contains(&action) {
+            let Some(target) = self.sheet_destination(action == pager.sheets[1]) else { return false; };
             self.at = target;
             self.cursor.seek(0);
             // A round trip before the destination is painted must not restore
@@ -724,17 +747,19 @@ impl Reader {
             self.displayed.set(None);
             return true;
         }
-        if !matches!(action, PREVIOUS | NEXT) { return false; }
+        pager.text.contains(&action) && self.turn_text(action == pager.text[1])
+    }
+
+    fn turn_text(&mut self, forward: bool) -> bool {
         let Ok(preview) = &self.content else { return false };
         let Some(block) = preview.blocks.get(self.at) else { return false };
-        match action {
-            NEXT if self.cursor.step(&block.text, self.at, true) => {}
-            PREVIOUS if self.cursor.step(&block.text, self.at, false) => {}
-            NEXT if self.at + 1 < preview.blocks.len() => {
+        match forward {
+            _ if self.cursor.step(&block.text, self.at, forward) => {}
+            true if self.at + 1 < preview.blocks.len() => {
                 self.at += 1;
                 self.cursor.seek(0);
             }
-            PREVIOUS if self.at > 0 => {
+            false if self.at > 0 => {
                 self.at -= 1;
                 let byte = self.cursor.last_anchor(preview.blocks[self.at].text.len());
                 self.cursor.seek(byte);
@@ -758,7 +783,7 @@ impl Reader {
     ) -> R {
         use native_ui::{IRect, dsl::Content, ui};
         let (Some(grid), Ok(preview)) = (&self.grid, &self.content) else {
-            return self.with_text_node(width_px, height_px, configuration, back, [PREVIOUS, NEXT], palette, submit);
+            return self.with_text_node(width_px, height_px, configuration, back, self.pager.map(|p| p.text), palette, submit);
         };
         let (w, h) = (width_px.max(0), height_px.max(0));
         let density = crate::density(configuration);
@@ -781,7 +806,7 @@ impl Reader {
         if grid.showing() {
             grid.with_node(w, h - top, density, font, preview, back, palette, present)
         } else {
-            self.with_text_node(w, h - top, configuration, back, [PREVIOUS, NEXT], palette, present)
+            self.with_text_node(w, h - top, configuration, back, self.pager.map(|p| p.text), palette, present)
         }
     }
 
@@ -820,7 +845,7 @@ impl Reader {
         if let PageLayout::NextStart(size) = self.cursor.layout.get() {
             self.cursor.layout.set(PageLayout::Seek(size));
         }
-        self.with_text_body(&layout, back, [PREVIOUS, NEXT], palette, submit)
+        self.with_text_body(&layout, back, self.pager.map(|p| p.text), palette, submit)
     }
 
     fn with_text_node<R>(
@@ -829,7 +854,7 @@ impl Reader {
         height_px: i32,
         configuration: Option<WindowConfiguration>,
         back: ActionId,
-        paging: [ActionId; 2],
+        paging: Option<[ActionId; 2]>,
         palette: ReaderPalette<'_>,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
@@ -848,7 +873,7 @@ impl Reader {
         &self,
         layout: &ReaderSectionLayout<'_>,
         back: ActionId,
-        paging: [ActionId; 2],
+        paging: Option<[ActionId; 2]>,
         palette: ReaderPalette<'_>,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
@@ -920,9 +945,9 @@ impl Reader {
             // A measured blocked line must not hide its preceding valid page.
             if self.cursor.qt.borrow().as_ref().is_some_and(|f| f.unavailable()) { has_prev = false; }
         }
-        let paging = (has_prev || has_next).then_some(ReaderPaging {
-            previous: ReaderAction { label: "Previous text", action: paging[0].0, enabled: has_prev },
-            next: ReaderAction { label: "Next text", action: paging[1].0, enabled: has_next },
+        let paging = paging.filter(|_| has_prev || has_next).map(|[previous, next]| ReaderPaging {
+            previous: ReaderAction { label: "Previous text", action: previous.0, enabled: has_prev },
+            next: ReaderAction { label: "Next text", action: next.0, enabled: has_next },
         });
         let text = ReaderText { scope, status, body: text };
         let actions = ReaderActions {
@@ -1067,6 +1092,14 @@ mod line_tests {
 }
 
 #[cfg(test)]
+impl Reader {
+    fn press_previous_text(&mut self) -> bool { self.activate(self.pager.unwrap().text[0]) }
+    fn press_next_text(&mut self) -> bool { self.activate(self.pager.unwrap().text[1]) }
+    fn press_previous_sheet(&mut self) -> bool { self.activate(self.pager.unwrap().sheets[0]) }
+    fn press_next_sheet(&mut self) -> bool { self.activate(self.pager.unwrap().sheets[1]) }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use native_ui::dsl::Content;
@@ -1149,12 +1182,12 @@ mod tests {
             r.content.as_ref().unwrap().blocks[index].text.index_progress()
         };
         assert_eq!(starts(&reader, 1), None);
-        assert!(reader.activate(NEXT)); // last page of first block
+        assert!(reader.press_next_text()); // last page of first block
         let first_index = starts(&reader, 0).unwrap();
         assert_eq!(first_index, (1, PageSize::WINDOW));
-        assert!(reader.activate(NEXT)); // enter second block
+        assert!(reader.press_next_text()); // enter second block
         assert_eq!(reader.at, 1);
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_previous_text());
         assert_eq!(reader.at, 0);
         let first = &reader.content.as_ref().unwrap().blocks[0].text;
         assert_eq!(reader.page(first), PageSize::WINDOW..unit.len());
@@ -1184,11 +1217,11 @@ mod tests {
                 Content::Text { text } if text == expected_position));
             assert_eq!(test_body_value(&children[3], true), body);
             assert!(matches!(children[4].content,
-                Content::Button { label: "Previous text", action: PREVIOUS, enabled, .. }
-                    if enabled == prev));
+                Content::Button { label: "Previous text", action, enabled, .. }
+                    if enabled == prev && action == reader.pager.unwrap().text[0]));
             assert!(matches!(children[5].content,
-                Content::Button { label: "Next text", action: NEXT, enabled, .. }
-                    if enabled == next));
+                Content::Button { label: "Next text", action, enabled, .. }
+                    if enabled == next && action == reader.pager.unwrap().text[1]));
             let body = children[3].bounds;
             assert!(body.top < body.bottom && body.bottom <= children[4].bounds.top);
             assert!(children[4].bounds.right <= children[5].bounds.left);
@@ -1196,9 +1229,22 @@ mod tests {
     }
 
     #[test]
+    fn absent_pager_preserves_body_and_back_without_reusing_retired_controls() {
+        let mut reader = Reader::open_example();
+        let retired = reader.pager.take().unwrap().text;
+        reader.with_node(360, 640, None, BACK, ReaderPalette::Inherit, |node| {
+            let Content::Frame { children } = node.content else { panic!("reader frame") };
+            assert_eq!(children.len(), 4);
+            assert_eq!(test_body_value(&children[3], true), GUIDE_TITLE);
+            assert!(matches!(children[0].content, Content::Button { action: BACK, enabled: true, .. }));
+        });
+        assert!(!reader.activate(retired[1]));
+    }
+
+    #[test]
     fn real_example_navigates_every_exact_decoded_paragraph_in_both_directions() {
         let mut reader = Reader::open_example();
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_previous_text());
         assert!(!reader.activate(BACK));
         let pages = [
             ("Document · Block 1 of 5: Paragraph", GUIDE_TITLE),
@@ -1208,13 +1254,13 @@ mod tests {
         ];
         for (i, &(position, body)) in pages.iter().enumerate() {
             scene_at(&reader, position, body, i > 0, i + 1 < pages.len());
-            assert_eq!(reader.activate(NEXT), i + 1 < pages.len());
+            assert_eq!(reader.press_next_text(), i + 1 < pages.len());
         }
         for i in (0..pages.len() - 1).rev() {
-            assert!(reader.activate(PREVIOUS));
+            assert!(reader.press_previous_text());
             scene_at(&reader, pages[i].0, pages[i].1, i > 0, true);
         }
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_previous_text());
     }
 
     fn external(bytes: &[u8]) -> Reader {
@@ -1235,11 +1281,11 @@ mod tests {
     fn selected_epub_shows_its_own_headings_and_prose_in_order() {
         let mut reader = external(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.epub"));
         let scope = "Selected document (EPUB)\nText preview; not original layout.";
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_previous_text());
         expect_external(&reader, scope, "Chapter 1 · Block 1 of 6: Heading", "AllDoc field guide");
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         expect_external(&reader, scope, "Chapter 1 · Block 2 of 6: Paragraph", "A short book for a quiet afternoon.");
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         expect_external(&reader, scope, "Chapter 1 · Block 3 of 6: Heading", "Find a page");
     }
 
@@ -1257,19 +1303,19 @@ mod tests {
             ("Block 12 of 13: Table cell", "Nine feet"),
             ("Block 13 of 13: Paragraph", "Back ashore."),
         ];
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_previous_text());
         let check = |r: &Reader, (status, body)| {
             expect_external(r, scope, &format!("Harbour log · {status}"), body);
         };
         for (i, &page) in pages.iter().enumerate() {
             check(&reader, page);
-            assert_eq!(reader.activate(NEXT), i + 1 < pages.len());
+            assert_eq!(reader.press_next_text(), i + 1 < pages.len());
         }
         for &page in pages[..pages.len() - 1].iter().rev() {
-            assert!(reader.activate(PREVIOUS));
+            assert!(reader.press_previous_text());
             check(&reader, page);
         }
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_previous_text());
     }
 
     #[test]
@@ -1287,17 +1333,17 @@ mod tests {
             "Harbour\n \t \n\n\u{a0}\r\n");
         let heading = |r: &Reader| expect_external(r, scope, "Chapter 3 · Block 4 of 5: Heading", "Landfall");
         first(&reader);
-        assert!(!reader.activate(PREVIOUS));
-        assert!(reader.activate(NEXT));
+        assert!(!reader.press_previous_text());
+        assert!(reader.press_next_text());
         heading(&reader);
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         expect_external(&reader, scope, "Chapter 3 · Block 5 of 5: Paragraph", "  Far shore.\u{a0}");
-        assert!(!reader.activate(NEXT));
-        assert!(reader.activate(PREVIOUS));
+        assert!(!reader.press_next_text());
+        assert!(reader.press_previous_text());
         heading(&reader);
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_previous_text());
         first(&reader);
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_previous_text());
     }
 
     #[test]
@@ -1324,7 +1370,7 @@ mod tests {
             ("Blocks 8–9 of 9: Paragraphs", "E\nF", false),
         ] {
             expect_external(&reader, scope, &format!("Tide · {status} (partial text)"), body);
-            assert_eq!(reader.activate(NEXT), next);
+            assert_eq!(reader.press_next_text(), next);
         }
     }
 
@@ -1336,27 +1382,27 @@ mod tests {
         let mut reader = Reader::from_external(doc);
         let scope = "Selected document (EPUB)\nText preview; not original layout.";
         expect_external(&reader, scope, "Chapter · Blocks 1–3 of 4: Paragraphs", "e\u{301}\r\n\n\u{301}🇺🇸\nx\r");
-        assert!(reader.activate(NEXT)); // avoid joining the final authored CR to a synthetic LF
+        assert!(reader.press_next_text()); // avoid joining the final authored CR to a synthetic LF
         expect_external(&reader, scope, "Chapter · Block 4 of 4: Paragraph", "y");
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_previous_text());
         let slice = |r: &Reader, columns, rows| {
             r.cursor.resize(PageSize { columns, rows });
             let text = &r.content.as_ref().unwrap().blocks[r.at].text;
             text[r.page(text)].to_owned()
         };
         assert_eq!(slice(&reader, 8, 2), "\u{301}🇺🇸\nx\r");
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_previous_text());
         assert_eq!(slice(&reader, 8, 2), "e\u{301}\r\n");
-        assert!(!reader.activate(PREVIOUS));
-        assert!(reader.activate(NEXT));
+        assert!(!reader.press_previous_text());
+        assert!(reader.press_next_text());
         assert_eq!(slice(&reader, 1, 1), "\u{301}");
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         assert_eq!(slice(&reader, 1, 1), "🇺🇸");
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_previous_text());
         assert_eq!(slice(&reader, 1, 1), "\u{301}");
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_previous_text());
         assert_eq!(slice(&reader, 1, 1), "e\u{301}\r\n");
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_previous_text());
     }
 
     #[test]
@@ -1395,13 +1441,13 @@ mod tests {
             (2, 0..PageSize::WINDOW), (2, PageSize::WINDOW..long.len()), (3, 0..3)];
         for (i, page) in pages.iter().enumerate() {
             assert_eq!(&shown(&reader), page);
-            assert_eq!(reader.activate(NEXT), i + 1 < pages.len());
+            assert_eq!(reader.press_next_text(), i + 1 < pages.len());
         }
         for page in pages[..pages.len() - 1].iter().rev() {
-            assert!(reader.activate(PREVIOUS));
+            assert!(reader.press_previous_text());
             assert_eq!(&shown(&reader), page);
         }
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_previous_text());
     }
 
     #[cfg(target_os = "android")]
@@ -1428,7 +1474,7 @@ mod tests {
         let initial = frame(&reader, 360, 640, 1.0).unwrap();
         assert_eq!(initial.1, "ink\nink");
         assert_eq!(initial.2, native_ui::IRect::new(16, 170, 344, 564));
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_previous_text());
         assert_eq!(frame(&reader, 360, 640, 1.0).unwrap(), initial);
         let narrow = frame(&reader, 32, 160, 2.0).unwrap();
         assert_eq!(narrow.1, "i");
@@ -1437,8 +1483,8 @@ mod tests {
         assert_eq!(wide.1, initial.1);
         assert_ne!(wide.0, narrow.0);
         assert_eq!(frame(&reader, 360, 640, 1.0).unwrap().0, wide.0);
-        assert!(reader.activate(NEXT));
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_next_text());
+        assert!(reader.press_previous_text());
         let revisit = frame(&reader, 360, 640, 1.0).unwrap();
         assert_eq!(revisit.1, initial.1);
         assert_ne!(revisit.0, wide.0);
@@ -1516,21 +1562,21 @@ mod tests {
         ] {
             let mut r = external(include_bytes!("../../../app/src/main/assets/examples/office/office-guide.docx"));
             frame(&r, height, 0..18); // separate heading
-            assert!(!r.activate(PREVIOUS));
+            assert!(!r.press_previous_text());
             for range in pages {
-                assert!(r.activate(NEXT));
+                assert!(r.press_next_text());
                 frame(&r, height, range.clone());
                 if height == 380 && range.start == 147 {
-                    assert!(r.activate(PREVIOUS));
+                    assert!(r.press_previous_text());
                     assert_eq!(r.cursor.byte, 145); // authored LF before inserted separator
                     frame(&r, 380, 130..146);
-                    assert!(r.activate(NEXT));
+                    assert!(r.press_next_text());
                     assert_eq!(r.cursor.byte, 147);
                     frame(&r, 640, 107..201); // same anchor, no longer a page start
                     frame(&r, 380, 147..180);
                 }
             }
-            assert!(!r.activate(NEXT));
+            assert!(!r.press_next_text());
         }
     }
 
@@ -1540,7 +1586,7 @@ mod tests {
         let scope = "Selected document (DOCX)\nText preview; not original layout.";
         let title = "Document · Block 1 of 6: Heading";
         expect_external(&reader, scope, title, "AllDoc field guide");
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         let block = &reader.content.as_ref().unwrap().blocks[reader.at];
         assert!(matches!(block.kind, Label::Paragraph(2)));
         let passage = concat!("Five minutes outside. A notebook, a map, and a good place to read.\n",
@@ -1552,7 +1598,7 @@ mod tests {
             let visible = test_body_value(&children[3], true);
             assert!(visible.starts_with("Five minutes outside.") && passage.starts_with(visible));
         });
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_previous_text());
         expect_external(&reader, scope, title, "AllDoc field guide");
     }
 
@@ -1562,9 +1608,9 @@ mod tests {
         let scope = "Selected document (DOCX)\nText preview; not original layout.";
         expect_external(&reader, scope, "Document · Blocks 1–2 of 8: Paragraphs",
             "AllDoc reader\nUnicode text: café — document preview.");
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         expect_external(&reader, scope, "Document · Block 3 of 8: Table cell", "Table cell");
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         expect_external(&reader, scope, "Document · Block 8 of 8: Heading", "Second page");
     }
 
@@ -1573,7 +1619,7 @@ mod tests {
         let scope = "Selected document (RTF)\nText preview; not original layout.";
         let mut reader = external(br"{\rtf1}");
         expect_external(&reader, scope, "", EXTERNAL_EMPTY);
-        assert!(!reader.activate(NEXT));
+        assert!(!reader.press_next_text());
 
         // Actual RTF paragraphs crossing the semantic decoder's block limit.
         let mut bytes = br"{\rtf1 ".to_vec();
@@ -1602,10 +1648,11 @@ mod tests {
             r.with_node(w, h, None, BACK, ReaderPalette::Inherit, |node| {
                 let Content::Frame { children } = node.content else { panic!("reader frame") };
                 let text = test_body_value(&children[3], true);
-                let Content::Button { action: PREVIOUS, enabled: prev, .. } = children[4].content
+                let Content::Button { action: prev_id, enabled: prev, .. } = children[4].content
                     else { panic!("missing previous") };
-                let Content::Button { action: NEXT, enabled: next, .. } = children[5].content
+                let Content::Button { action: next_id, enabled: next, .. } = children[5].content
                     else { panic!("missing next") };
+                assert_eq!([prev_id, next_id], r.pager.unwrap().text);
                 let start = text.as_ptr() as usize - block.as_ptr() as usize;
                 assert!(!text.is_empty());
                 let end = start + text.len();
@@ -1616,8 +1663,8 @@ mod tests {
         };
         let first = shown(&reader, 360, 640);
         assert_eq!(first.start, 0);
-        assert!(!reader.activate(PREVIOUS));
-        assert!(reader.activate(NEXT));
+        assert!(!reader.press_previous_text());
+        assert!(reader.press_next_text());
         let second = shown(&reader, 360, 640);
         assert_eq!(second.start, first.end);
 
@@ -1628,15 +1675,15 @@ mod tests {
         assert!(narrow.len() < second.len());
         assert_eq!(shown(&reader, 360, 640), second);
         assert_eq!(shown(&reader, 160, 320), narrow);
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         assert_eq!(shown(&reader, 160, 320).start, narrow.end);
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_previous_text());
         assert_eq!(shown(&reader, 160, 320), narrow);
 
         // Start at the front in the resized viewport and cover every byte
         // exactly once, including the final tail; Back retraces the same cuts.
         let mut start = narrow.start;
-        while reader.activate(PREVIOUS) {
+        while reader.press_previous_text() {
             let earlier = shown(&reader, 160, 320);
             assert_eq!(earlier.end, start);
             start = earlier.start;
@@ -1649,14 +1696,14 @@ mod tests {
             assert_eq!(page.start, end);
             end = page.end;
             pages.push(page);
-            if !reader.activate(NEXT) { break; }
+            if !reader.press_next_text() { break; }
         }
         assert_eq!(end, expected.len());
         for page in pages.into_iter().rev().skip(1) {
-            assert!(reader.activate(PREVIOUS));
+            assert!(reader.press_previous_text());
             assert_eq!(shown(&reader, 160, 320), page);
         }
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_previous_text());
     }
 
     #[cfg(target_os = "android")]
@@ -1678,7 +1725,7 @@ mod tests {
         assert!(wider.1 > first.1 && wider.0 != first.0);
         let larger_font = owner(&reader, 320, 2.0);
         assert!(larger_font.1 < wider.1 && larger_font.0 != wider.0);
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         let equal_text_page = owner(&reader, 320, 2.0);
         assert_eq!(equal_text_page.1, larger_font.1);
         assert_ne!(equal_text_page.0, larger_font.0);
@@ -1689,8 +1736,8 @@ mod tests {
     fn truncated_existing_asset_keeps_back_but_does_not_offer_paging() {
         let bytes = OFFICE_GUIDE.trim_ascii_end();
         let mut reader = Reader::decode(&bytes[..bytes.len() - 1]);
-        assert!(!reader.activate(NEXT));
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_next_text());
+        assert!(!reader.press_previous_text());
         reader.with_node(360, 640, None, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert_eq!(children.len(), 4);
@@ -1708,8 +1755,8 @@ mod tests {
         let mut header_only = OFFICE_GUIDE[..header_end].to_vec();
         header_only.push(b'}');
         let mut reader = Reader::decode(&header_only);
-        assert!(!reader.activate(NEXT));
-        assert!(!reader.activate(PREVIOUS));
+        assert!(!reader.press_next_text());
+        assert!(!reader.press_previous_text());
         reader.with_node(360, 640, None, BACK, ReaderPalette::Inherit, |node| {
             let Content::Frame { children } = node.content else { panic!("reader frame"); };
             assert_eq!(children.len(), 4);
@@ -1758,8 +1805,8 @@ mod sheet_slide_scene_tests {
             assert_eq!(text, scope);
             let Content::Text { text: status } = status.content else { panic!("missing status") };
             let body = test_body_value(body, authored);
-            let prev = control(root, PREVIOUS, "Previous text").expect("missing previous text");
-            let next = control(root, NEXT, "Next text").expect("missing next text");
+            let prev = control(root, r.pager.unwrap().text[0], "Previous text").expect("missing previous text");
+            let next = control(root, r.pager.unwrap().text[1], "Next text").expect("missing next text");
             (status.to_owned(), body.to_owned(), prev, next)
         })
     }
@@ -1773,15 +1820,15 @@ mod sheet_slide_scene_tests {
             assert_eq!(body, value, "{status}");
             assert_eq!((prev, next), (i > 0, i + 1 < count), "{status}");
         };
-        assert!(!r.activate(PREVIOUS));
+        assert!(!r.press_previous_text());
         for i in 0..count {
             assert!(!r.activate(HOME)); // Back belongs to the shell.
             check(&r, i);
-            assert_eq!(r.activate(NEXT), i + 1 < count);
+            assert_eq!(r.press_next_text(), i + 1 < count);
         }
         for i in (0..count).rev() {
             check(&r, i);
-            assert_eq!(r.activate(PREVIOUS), i > 0);
+            assert_eq!(r.press_previous_text(), i > 0);
         }
         check(&r, 0);
     }
@@ -1846,8 +1893,8 @@ mod sheet_slide_scene_tests {
             let scope = format!("{format} · Drawing page text\nText alternative; not original page layout.");
             let reader = selected_package(bytes);
             reader.with_node(360, 640, None, HOME, ReaderPalette::Inherit, |root| {
-                assert_eq!(control(root, PREVIOUS_SHEET, "Previous sheet"), None);
-                assert_eq!(control(root, NEXT_SHEET, "Next sheet"), None);
+                assert_eq!(control(root, reader.pager.unwrap().sheets[0], "Previous sheet"), None);
+                assert_eq!(control(root, reader.pager.unwrap().sheets[1], "Next sheet"), None);
             });
             round_trip(reader, &scope, &[
                 ("Page 1", "Paragraph", "AllDoc field guide"),
@@ -1945,8 +1992,8 @@ mod sheet_slide_scene_tests {
         }
         let show = |r: &Reader, value: &str, prev| {
             r.with_node(360, 640, None, HOME, ReaderPalette::Inherit, |root| {
-                assert_eq!(control(root, PREVIOUS, "Previous text"), Some(prev));
-                assert_eq!(control(root, NEXT, "Next text"), Some(true));
+                assert_eq!(control(root, r.pager.unwrap().text[0], "Previous text"), Some(prev));
+                assert_eq!(control(root, r.pager.unwrap().text[1], "Next text"), Some(true));
                 owner(root, value).expect("authored selectable body")
             })
         };
@@ -1960,12 +2007,13 @@ mod sheet_slide_scene_tests {
         for &(bytes, first, middle) in files {
             let mut r = Reader::from_picked(document::read_external(bytes, &mut || false).unwrap());
             let initial = show(&r, first, false);
-            assert!(!r.activate(PREVIOUS));
+            assert!(!r.press_previous_text());
             assert_eq!(show(&r, first, false), initial);
 
-            assert!(r.activate(NEXT));
+            assert!(r.press_next_text());
             let mut visit = show(&r, middle, true);
-            for (away, back) in [(NEXT, PREVIOUS), (PREVIOUS, NEXT)] {
+            let [previous, next] = r.pager.unwrap().text;
+            for (away, back) in [(next, previous), (previous, next)] {
                 assert!(r.activate(away));
                 assert!(r.displayed.get().is_none());
                 assert!(r.activate(back)); // no declaration of the intervening body
@@ -2000,16 +2048,16 @@ mod sheet_slide_scene_tests {
             })
         };
         assert_eq!(check(&reader, "", false), None);
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         let first = check(&reader, NOTICE, true).unwrap();
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         assert_eq!(check(&reader, NOTICE, false), None);
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_previous_text());
         let second = check(&reader, NOTICE, true).unwrap();
         assert_ne!(first, second);
-        assert!(reader.activate(PREVIOUS));
+        assert!(reader.press_previous_text());
         assert_eq!(check(&reader, "", false), None);
-        assert!(reader.activate(NEXT));
+        assert!(reader.press_next_text());
         assert_ne!(check(&reader, NOTICE, true).unwrap(), second);
     }
 
@@ -2028,13 +2076,13 @@ mod sheet_slide_scene_tests {
             </table:table-row></table:table></office:spreadsheet></office:body></office:document>"#;
         let scope = "ODS · May include hidden sheets\nCell text; formulas are not recalculated.";
         let mut r = parsed_flat_odf(ods);
-        assert!(r.activate(NEXT_SHEET));
+        assert!(r.press_next_sheet());
         assert_eq!(frame(&r, scope, 360, 640, false).1, "No decoded cell text on this sheet.");
-        assert!(r.activate(NEXT_SHEET));
+        assert!(r.press_next_sheet());
         let target = frame(&r, scope, 360, 640, true);
         assert_eq!((&*target.0, &*target.1), ("Sheet 3: Alpha · Item 4 of 4: Cell A1", "first"));
-        assert!(r.activate(PREVIOUS_SHEET));
-        assert!(r.activate(PREVIOUS_SHEET));
+        assert!(r.press_previous_sheet());
+        assert!(r.press_previous_sheet());
         round_trip(r, scope, &[
             ("Sheet 1: Zulu", "Cell AA7", "  late\tfee "), ("Sheet 1: Zulu", "Cell AB7", "   "),
             ("Sheet 2: Blank", "Sheet", "No decoded cell text on this sheet."),
@@ -2079,16 +2127,16 @@ mod sheet_slide_scene_tests {
     fn truncated_sheet_does_not_claim_the_next_source_sheet_was_blank() {
         let mut r = selected_package(include_bytes!("../../documents/fixtures/repeated-cells.ods"));
         let scope = PICKER_ODS_SCOPE;
-        for _ in 1..4096 { assert!(r.activate(NEXT)); }
+        for _ in 1..4096 { assert!(r.press_next_text()); }
         let last = frame(&r, scope, 360, 640, true);
         assert_eq!(last.0, "Sheet 1: Repeated values · Item 4096 of 4097: Cell FAN1 (partial text)");
         assert_eq!(last.1, "Value");
-        assert!(r.activate(NEXT));
+        assert!(r.press_next_text());
         let (status, body, prev, next) = frame(&r, scope, 360, 640, false);
         assert_eq!(status, "Sheet 2: After preview capacity · Item 4097 of 4097: Sheet (partial text)");
         assert_eq!(body, "No decoded cell text on this sheet.");
         assert!(prev && !next);
-        assert!(r.activate(PREVIOUS));
+        assert!(r.press_previous_text());
         assert_eq!(frame(&r, scope, 360, 640, true), last);
     }
 
@@ -2101,17 +2149,17 @@ mod sheet_slide_scene_tests {
             ("Sheet 1: Repeated values · Item 1 of 4097: Cell A1 (partial text)", "Value"));
         let section_controls = |r: &Reader, config| {
             r.with_node(240, 640, config, HOME, ReaderPalette::Inherit, |root| (
-                control(root, PREVIOUS_SHEET, "Previous sheet").expect("expected previous sheet button"),
-                control(root, NEXT_SHEET, "Next sheet").expect("expected next sheet button"),
+                control(root, r.pager.unwrap().sheets[0], "Previous sheet").expect("expected previous sheet button"),
+                control(root, r.pager.unwrap().sheets[1], "Next sheet").expect("expected next sheet button"),
             ))
         };
         assert_eq!(section_controls(&r, WindowConfiguration::new(1.0, 2.0, None)), (false, true));
         #[cfg(target_os = "android")]
         let first_owner = r.displayed.get().unwrap().3;
-        assert!(!r.activate(PREVIOUS_SHEET));
+        assert!(!r.press_previous_sheet());
         #[cfg(target_os = "android")]
         assert_eq!(r.displayed.get().unwrap().3, first_owner);
-        assert!(r.activate(NEXT_SHEET));
+        assert!(r.press_next_sheet());
         #[cfg(target_os = "android")]
         assert!(r.displayed.get().is_none());
         let last = frame(&r, scope, 360, 640, false);
@@ -2119,12 +2167,12 @@ mod sheet_slide_scene_tests {
             ("Sheet 2: After preview capacity · Item 4097 of 4097: Sheet (partial text)",
              "No decoded cell text on this sheet."));
         assert_eq!(section_controls(&r, None), (true, false));
-        assert!(!r.activate(NEXT_SHEET));
-        assert!(r.activate(PREVIOUS_SHEET));
+        assert!(!r.press_next_sheet());
+        assert!(r.press_previous_sheet());
         assert_eq!(frame(&r, scope, 360, 640, true), before);
         #[cfg(target_os = "android")]
         assert_ne!(r.displayed.get().unwrap().3, first_owner);
-        assert!(r.activate(NEXT)); // still the next cell, not the next sheet
+        assert!(r.press_next_text()); // still the next cell, not the next sheet
         let cell = frame(&r, scope, 360, 640, true);
         assert_eq!((&*cell.0, &*cell.1),
             ("Sheet 1: Repeated values · Item 2 of 4097: Cell B1 (partial text)", "Value"));
@@ -2134,13 +2182,13 @@ mod sheet_slide_scene_tests {
     fn prose_slides_and_single_sheet_have_no_section_actions() {
         for mut r in [Reader::open_example(), selected_package(PPTX), selected_package(XLSX)] {
             r.with_node(360, 640, None, HOME, ReaderPalette::Inherit, |root| {
-                assert_eq!(control(root, PREVIOUS_SHEET, "Previous sheet"), None);
-                assert_eq!(control(root, NEXT_SHEET, "Next sheet"), None);
+                assert_eq!(control(root, r.pager.unwrap().sheets[0], "Previous sheet"), None);
+                assert_eq!(control(root, r.pager.unwrap().sheets[1], "Next sheet"), None);
                 let Content::Frame { children } = root.content else { panic!("missing reader frame") };
                 assert_eq!(children.len(), 6);
             });
-            assert!(!r.activate(PREVIOUS_SHEET));
-            assert!(!r.activate(NEXT_SHEET));
+            assert!(!r.press_previous_sheet());
+            assert!(!r.press_next_sheet());
         }
     }
 
@@ -2158,17 +2206,17 @@ mod sheet_slide_scene_tests {
             assert_eq!(status, &format!("Slide 1 · Item 1 of 4: Paragraph{suffix}"));
             assert_eq!((*prev, *next), (!pages.is_empty(), true));
             pages.push(page);
-            assert!(r.activate(NEXT));
+            assert!(r.press_next_text());
         }
         assert!(pages.len() > 1);
         let (status, body, _, _) = frame(&r, PPTX_SCOPE, 96, 160, true);
         assert_eq!(status, "Slide 1 · Item 2 of 4: Paragraph · more");
         assert!(!body.is_empty() && "Editable content, static reading preview".starts_with(body.as_str()));
         for page in pages.into_iter().rev() {
-            assert!(r.activate(PREVIOUS));
+            assert!(r.press_previous_text());
             assert_eq!(frame(&r, PPTX_SCOPE, 96, 160, true), page);
         }
-        assert!(!r.activate(PREVIOUS));
+        assert!(!r.press_previous_text());
     }
 }
 

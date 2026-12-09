@@ -80,6 +80,17 @@ fn original_guide_cells_forward_reverse_return_and_stale_launch_at_both_heights(
         assert!(!app.update(AppEvent::Action(back)).is_empty());
         assert!(app.with_node(|n|button(n,OPEN)).flatten().is_some());
         assert!(app.update(AppEvent::Action(launch)).is_empty(),"retired Home launch replayed");
+        let reopen = app.with_node(|n| button(n, OPEN)).flatten().unwrap();
+        assert!(!app.update(AppEvent::Action(reopen)).is_empty());
+        let first = paint(&app, &mut surface, metrics);
+        assert_eq!(first.painted, pages[0].painted);
+        assert!(app.update(AppEvent::Action(pages[0].next.unwrap())).is_empty());
+        assert_eq!(paint(&app, &mut surface, metrics), first);
+        assert!(!app.update(AppEvent::Action(first.next.unwrap())).is_empty());
+        let second = paint(&app, &mut surface, metrics);
+        assert_eq!(second.painted, pages[1].painted);
+        assert!(app.update(AppEvent::Action(pages[1].previous.unwrap())).is_empty());
+        assert_eq!(paint(&app, &mut surface, metrics), second);
         app.update(AppEvent::Closed);
         assert!(app.with_node(|_|()).is_none());
         assert!(app.update(AppEvent::Action(back)).is_empty());

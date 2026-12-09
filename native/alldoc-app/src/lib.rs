@@ -43,7 +43,7 @@ use native_ui::{
 };
 use smallthingz_native_ui::alldoc::ReaderPalette;
 
-// Home allocates in 0x4000_0000..0x8000_0000. Reader owns 0x2500 and 0x2501.
+// Outside the Home and Reader action ranges.
 const BACK_TO_HOME: ActionId = ActionId(0xff00_0001);
 
 enum Route {
@@ -623,10 +623,11 @@ impl Shell {
                             None => Route::needs_host(HomeEffect::OpenDrafts),
                         };
                     }
-                    // The Home model has applied the new visibility to this session.
-                    #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
-                    Some(HomeEffect::DismissSearchKeyboard(editor)) => {
-                        if let Some(field) = self.library_search.as_mut().filter(|f| f.action == editor)
+                    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+                    Some(HomeEffect::DismissSearchKeyboard(_editor)) => {
+                        // The menu is already open. A host with no managed field needs only a redraw.
+                        #[cfg(target_os = "android")]
+                        if let Some(field) = self.library_search.as_mut().filter(|f| f.action == _editor)
                             && field.dismiss_editing(managed_editor::DismissSearch::Menu).is_err() {
                             self.library_search = None;
                         }
@@ -1107,8 +1108,10 @@ pub mod terminal_app {
                 return match event {
                     AppEvent::Action(action) if action == failure.back => {
                         self.3.failure = None;
-                        if let Some(reader) = self.3.previous.take() { self.0.route = Route::Reader(reader); }
-                        else { self.0.show_home(); }
+                        if let Some(mut reader) = self.3.previous.take() {
+                            reader.renew_pager();
+                            self.0.route = Route::Reader(reader);
+                        } else { self.0.show_home(); }
                         AppChanges::ALL
                     }
                     // Hidden Home, Reader and retired error actions cannot dismiss
@@ -1605,13 +1608,57 @@ mod tests {
         let scene = |palette| shell.with_node(palette, |root| {
             assert!(contains(root, "AllDoc field guide"));
             assert_eq!(button(root, "Back to Home"), Some(BACK_TO_HOME));
-            assert_eq!(button(root, "Next text"), Some(ActionId(0x2501)));
-            (root.bounds, root.background)
+            let next = button(root, "Next text").expect("enabled text pager");
+            (root.bounds, root.background, next)
         }).expect("reader scene");
-        let (bounds, inherited) = scene(ReaderPalette::Inherit);
+        let (bounds, inherited, next) = scene(ReaderPalette::Inherit);
         assert_eq!(inherited, None);
-        assert_eq!(scene(ReaderPalette::HostMatched(&day.theme)), (bounds, Some(day.theme.background)));
-        assert_eq!(scene(ReaderPalette::HostMatched(&night.theme)), (bounds, Some(night.theme.background)));
+        assert_eq!(scene(ReaderPalette::HostMatched(&day.theme)), (bounds, Some(day.theme.background), next));
+        assert_eq!(scene(ReaderPalette::HostMatched(&night.theme)), (bounds, Some(night.theme.background), next));
+    }
+
+    fn visible_action(shell: &Shell, label: &str) -> ActionId {
+        shell.with_node(ReaderPalette::Inherit, |node| button(node, label)).flatten().expect(label)
+    }
+
+    #[test]
+    fn retired_text_pager_cannot_turn_the_reopened_example() {
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
+        click(&mut shell, "Open Office guide example");
+        let old_next = visible_action(&shell, "Next text");
+        click(&mut shell, "Next text");
+        let old_previous = visible_action(&shell, "Previous text");
+        click(&mut shell, "Back to Home");
+        click(&mut shell, "Open Office guide example");
+        let next = visible_action(&shell, "Next text");
+        shell.update(AppEvent::Resized(WindowMetrics::new(380, 680)));
+        assert_eq!(visible_action(&shell, "Next text"), next);
+        assert!(shell.update(AppEvent::Action(old_next)).is_empty(), "retired Next moved the replacement");
+        assert!(shell.with_node(ReaderPalette::Inherit, |root| contains(root, "AllDoc field guide")).unwrap());
+        click(&mut shell, "Next text");
+        assert!(shell.update(AppEvent::Action(old_previous)).is_empty());
+        click(&mut shell, "Previous text");
+        assert!(shell.with_node(ReaderPalette::Inherit, |root| contains(root, "AllDoc field guide")).unwrap());
+    }
+
+    #[test]
+    fn retired_sheet_pager_cannot_switch_the_reopened_worksheet() {
+        let reader = || reading_scene::Reader::from_picked(document::read_external(
+            include_bytes!("../../documents/fixtures/repeated-cells.ods").as_slice(), &mut || false).unwrap());
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(360, 640)));
+        shell.route = Route::Reader(reader());
+        let old_next = visible_action(&shell, "Next sheet");
+        click(&mut shell, "Next sheet");
+        let old_previous = visible_action(&shell, "Previous sheet");
+        click(&mut shell, "Back to Home");
+        shell.route = Route::Reader(reader());
+        assert!(shell.update(AppEvent::Action(old_next)).is_empty(), "retired Next sheet moved the replacement");
+        click(&mut shell, "Next sheet");
+        assert!(shell.update(AppEvent::Action(old_previous)).is_empty());
+        click(&mut shell, "Previous sheet");
+        assert!(shell.with_node(ReaderPalette::Inherit, |root| contains(root, "Value")).unwrap());
     }
 
     #[test]

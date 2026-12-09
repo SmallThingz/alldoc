@@ -1,23 +1,13 @@
 //! Native, viewport-scoped view of picker-decoded values, not worksheet layout.
-use super::{Label, TextPreview};
+use super::{Label, TextPreview, reader_actions};
 use crate::worksheet::{Geometry, Pose, SheetId, SheetToken, Viewport, Worksheet};
 use native_ui::{IRect, dsl::{ActionId, Content, Node}, ui};
 use smallthingz_native_ui::alldoc::{
     ReaderAction, ReaderActions, ReaderPaging, ReaderPalette, ReaderSectionLayout, ReaderText,
 };
-use std::{ops::Range, sync::atomic::{AtomicU32, Ordering}};
+use std::ops::Range;
 
 const SCOPE: &str = "Decoded cell values · not workbook layout\nRow/column visibility and formatting are not applied.";
-// After prose text-field owners, before Home actions. Never recycle an ID to
-// refer to a different document, sheet, cell, or selected value.
-static ACTIONS: AtomicU32 = AtomicU32::new(0x3000_0000);
-fn actions<const N: usize>() -> Option<[ActionId; N]> {
-    let start = ACTIONS.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
-        // Home reserves 0x3fff_ffff for its initial editor.
-        |n| n.checked_add(N as u32).filter(|&end| end <= 0x3fff_ffff)).ok()?;
-    Some(std::array::from_fn(|i| ActionId(start + i as u32)))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Address(u32, u32);
 
@@ -97,7 +87,7 @@ pub(super) struct Grid {
 
 impl Grid {
     pub(super) fn new(preview: &TextPreview) -> Option<Self> {
-        let controls = actions::<9>()?;
+        let controls = reader_actions::<9>()?;
         let mut worksheet =
             Worksheet::for_text_sections(u64::from(controls[MODE].0), preview.sheet_starts.len())?;
         let mut entries = Vec::new();
@@ -151,7 +141,7 @@ impl Grid {
     pub(super) fn sheet(&self) -> usize { usize::from(self.worksheet.token().sheet) }
 
     pub(super) fn toggle(&mut self, text_sheet: usize, text_cell: Option<(u32, u32)>) -> bool {
-        let Some([mode]) = actions::<1>() else { return false; };
+        let Some([mode]) = reader_actions::<1>() else { return false; };
         if !self.showing {
             if text_sheet != self.sheet() && !self.open_sheet(text_sheet) { return false; }
             // The caller's cell came from this immutable preview and Grid::new
@@ -230,7 +220,7 @@ impl Grid {
         let id = next as SheetId;
         let token = self.worksheet.token();
         if id == token.sheet { return false; }
-        let Some([previous, next_action]) = actions::<2>() else { return false; };
+        let Some([previous, next_action]) = reader_actions::<2>() else { return false; };
         if !self.worksheet.activate_tab(token.document, id) { return false; }
         let token = self.worksheet.token();
         self.worksheet.install_geometry(token, Geometry::text_cells(id, data.rows, data.columns));
@@ -244,7 +234,7 @@ impl Grid {
     }
 
     fn selected_field(&mut self) {
-        self.showing_field = self.selected_block().and_then(|_| actions::<1>().map(|[id]| id));
+        self.showing_field = self.selected_block().and_then(|_| reader_actions::<1>().map(|[id]| id));
     }
 
     pub(super) fn activate(&mut self, action: ActionId) -> bool {
@@ -336,7 +326,7 @@ impl Grid {
                             let mut cell = old.next().unwrap();
                             cell.bounds = bounds;
                             next.push(cell);
-                        } else if let Some([action]) = actions::<1>() {
+                        } else if let Some([action]) = reader_actions::<1>() {
                             let mut label = address.label();
                             if let Some(value) = self.value(preview, address) {
                                 label.push_str(": ");

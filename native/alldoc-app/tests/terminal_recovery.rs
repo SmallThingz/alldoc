@@ -43,9 +43,9 @@ fn missing_then_invalid_open_restore_same_reader_and_reject_retired_errors() {
     let anchored = paint(&app);
     assert!(anchored.join("\n").contains("Selected document (DOCX)"));
     assert!(anchored.join("\n").contains("continued"));
-    let previous = action(&app, "Previous text");
     let mut stale_back = None;
     for expected in ["Document not found.", "Invalid or unsupported document."] {
+        let previous = action(&app, "Previous text");
         press(&mut app, "Back to Home");
         if app.with_node(|n| button(n, "Library")).flatten().is_some() { press(&mut app, "Library"); }
         assert!(app.with_node(|n| button(n, "Library (selected)")).flatten().is_some());
@@ -62,6 +62,9 @@ fn missing_then_invalid_open_restore_same_reader_and_reject_retired_errors() {
         let back = press(&mut app, "Back to document");
         assert_eq!(paint(&app), anchored, "selected format, block or scroll anchor changed");
         assert!(app.update(AppEvent::Action(back)).is_empty()); assert_eq!(paint(&app), anchored);
+        assert!(app.update(AppEvent::Action(previous)).is_empty(),
+            "the prior presentation must not page the restored document");
+        assert_eq!(paint(&app), anchored);
         stale_back = Some(back);
     }
     // Reader paging remains live after both failures, not a frozen screenshot.

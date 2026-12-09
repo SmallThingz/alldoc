@@ -117,6 +117,46 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** No provider or external fixture: this is the guide packaged with the app. */
+    @Test public void reopenedBundledGuideSupportsKeyboardPagingAndExposesTheCurrentText() {
+        try (ActivityScenario<Activity> window = launchHome()) {
+            for (int visit = 0; visit < 2; visit++) {
+                button(window, "Open Office guide example", b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+                guideText(window, "AllDoc field guide");
+                activateGuideButtonFromKeyboard(window, "Next text");
+                guideText(window, "Normal view scrolls");
+                activateGuideButtonFromKeyboard(window, "Previous text");
+                guideText(window, "AllDoc field guide");
+                button(window, "Back to Home", b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+            }
+            button(window, "Open Office guide example", b -> assertTrue(b.hasWindowFocus()));
+        }
+    }
+
+    private static void guideText(ActivityScenario<Activity> window, String prefix) {
+        whenVisible(window, android.widget.TextView.class,
+                v -> v.hasWindowFocus() && v.getText().toString().startsWith(prefix), body -> {
+            AccessibilityNodeInfo node = body.createAccessibilityNodeInfo();
+            try {
+                assertTrue(node.isVisibleToUser());
+                assertNotNull(node.getText());
+                assertTrue(node.getText().toString().startsWith(prefix));
+            } finally { node.recycle(); }
+        });
+    }
+
+    private static void activateGuideButtonFromKeyboard(ActivityScenario<Activity> window, String name) {
+        button(window, name, b -> {
+            assertTrue(b.isEnabled() && b.hasWindowFocus() && b.requestFocusFromTouch() && b.isFocused());
+            AccessibilityNodeInfo node = b.createAccessibilityNodeInfo();
+            try {
+                assertTrue(node.isEnabled() && node.isFocused());
+                assertTrue(node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
+            } finally { node.recycle(); }
+        });
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
+    }
+
     /** Original-colors office-guide.pdf, already indexed under a unique caption on the owner's target. */
     @Test public void systemBackFromTheSecondRenderedPdfPageRestoresLibrary() throws Exception {
         org.junit.Assume.assumeTrue("requires the system Back bridge", android.os.Build.VERSION.SDK_INT >= 33);

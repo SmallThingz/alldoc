@@ -85,6 +85,33 @@ class ManagedPackageTests(unittest.TestCase):
                 else:
                     native_payload(z, link, renderer, require_pdf_page=True)
 
+    def test_zoom_fixture_needs_the_native_region_profile_not_only_fit(self):
+        from check_managed_package import ABI, PAGE_MARKER, WORKERS, ZOOM_MARKER
+        def identity(data):
+            return dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        workers = {name: name.encode() for name in WORKERS}
+        renderer = dict(abi=ABI, schema_version=4, producer='normal', diagnostic_enabled=False,
+                        requested_features=[], binaries={k: identity(v) for k, v in workers.items()})
+        fit = ['managed-document-editor', 'external-document-picker', 'external-pdf-reader', 'external-pdf-page']
+        zoom = fit + ['external-pdf-zoom']
+        def verify(features, page, region, require):
+            app = page.ljust(65529, b'x') + region  # split the zoom marker over the boundary
+            link = dict(schema=1, abi=ABI, features=features, binary=identity(app))
+            libs = {**workers, 'liballdoc_app.so': app}
+            with archive((f'lib/{ABI}/{k}', v) for k, v in libs.items()) as package:
+                native_payload(package, link, renderer, require_pdf_zoom=require)
+        verify(zoom, PAGE_MARKER, ZOOM_MARKER, True)
+        verify(fit, PAGE_MARKER, b'', False)
+        for features, page, region, require, reason in [
+                (fit, PAGE_MARKER, b'', True, 'native link'),
+                (fit, PAGE_MARKER, ZOOM_MARKER, False, 'zoom marker'),
+                (zoom, PAGE_MARKER, b'', False, 'zoom marker'),
+                (zoom, PAGE_MARKER, ZOOM_MARKER[:-1], True, 'zoom marker'),
+                (zoom, b'', ZOOM_MARKER, True, 'page capability'),
+                (zoom[:-2] + ['external-pdf-zoom'], PAGE_MARKER, ZOOM_MARKER, True, 'page rendering')]:
+            with self.subTest(features=features, reason=reason), self.assertRaisesRegex(ValueError, reason):
+                verify(features, page, region, require)
+
     def test_owned_input_needs_the_fourth_verified_worker_and_paired_native_marker(self):
         from check_managed_package import ABI, OWNED_MARKER, PAGE_MARKER
         def ident(data):

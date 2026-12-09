@@ -146,10 +146,15 @@ try {
     link.text = JsonOutput.toJson(data)
     pass('picker/PDF feature and marker profile') { verify(link, ['saf', 'pdf'] as Set) }
     refuse('metadata receipt with raster marker') { verify(link, ['saf', 'pdf', 'pdfPage'] as Set) }
-    data.features += ['external-pdf-page', 'external-pdf-zoom']; data.features.sort()
+    data.features += 'external-pdf-page'; data.features.sort()
+    link.text = JsonOutput.toJson(data)
+    pass('Fit-only feature profile') { verify(link, ['saf', 'pdf', 'pdfPage'] as Set) }
+    refuse('Fit-only receipt with zoom marker') { verify(link, ['saf', 'pdf', 'pdfPage', 'pdfZoom'] as Set) }
+    data.features += 'external-pdf-zoom'; data.features.sort()
     link.text = JsonOutput.toJson(data)
     refuse('raster receipt with metadata-only markers') { verify(link, ['saf', 'pdf'] as Set) }
-    pass('page/zoom transitive feature profile') { verify(link, ['saf', 'pdf', 'pdfPage'] as Set) }
+    refuse('zoom receipt with Fit-only markers') { verify(link, ['saf', 'pdf', 'pdfPage'] as Set) }
+    pass('page/zoom transitive feature profile') { verify(link, ['saf', 'pdf', 'pdfPage', 'pdfZoom'] as Set) }
     data = new JsonSlurper().parseText(new String(originalLink, 'UTF-8'))
     data.scope = 'same link facts but different file'
     link.text = JsonOutput.toJson(data)
@@ -218,7 +223,7 @@ try {
         assert link.bytes == originalLink && prepared.bytes == originalPrepared && upstream.bytes == originalUpstream
     }
 } finally { org.gradle.testfixtures.internal.ProjectBuilderImpl.stop(project) }
-assert count == args.size() - 2 + 22
+assert count == args.size() - 2 + 25
 println("PASS ${count} host app-link/staging-method controls; synthetic artifacts and stubbed bridge gate, no Android acceptance")
 ''')
         gradle = Path(os.environ['GRADLE_HOME'])

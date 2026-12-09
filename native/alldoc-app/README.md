@@ -297,6 +297,13 @@ python3 native/alldoc-app/android/tests/check_managed_package.py path/to/app.apk
   --app-revision "$SELECTED_APP_REVISION" --renderer-sources-sha256 "$SELECTED_RENDERER_SOURCES_SHA256"
 ```
 
+For the rendered-page fixture, add `--require-pdf-page`. For
+`keyboardPdfZoomAndPanShowTheRequestedCropAndRestoreFit`, use `--require-pdf-zoom`
+instead: Fit and zoom share a Java drawing method, but only the zoom-enabled native
+library has regional controls. A zoom receipt paired with a library lacking the zoom
+marker (including older unmarked zoom builds) cannot qualify. This checks the
+package before the device run; it does not compare pixels or exercise input.
+
 For a native link with `external-pdf-owned-input`, prepare with both
 `--managed-editor --owned-pdf` and use the managed Gradle profile. It stages
 the owned-input bridge, keep rules, PDF notice, and a fourth native payload:

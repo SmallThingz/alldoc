@@ -17,10 +17,11 @@ WORKERS = ('liballrender.so', 'liballrun.so')
 
 OWNED_MARKER = b'\0alldoc.require.owned-pdf-input.v1\0'
 PAGE_MARKER = b'\0alldoc.capability.pdf-page.v1\0'
+ZOOM_MARKER = b'\0alldoc.capability.pdf-zoom.v1\0'
 
 
 def native_payload(package, app_link, renderer, *, app_revision=None, renderer_sources_sha256=None,
-                   require_pdf_page=False, pdf_binary=None):
+                   require_pdf_page=False, require_pdf_zoom=False, pdf_binary=None):
     if not isinstance(app_link, dict) or not isinstance(renderer, dict):
         raise ValueError('expected JSON build receipts')
     if (app_link.get('abi') != ABI or app_link.get('schema') != 1
@@ -30,7 +31,10 @@ def native_payload(package, app_link, renderer, *, app_revision=None, renderer_s
     owned = 'external-pdf-owned-input' in features
     if owned != (pdf_binary is not None):
         raise ValueError('owned PDF feature requires its verified normal worker, and only that feature can package it')
-    if (owned or require_pdf_page) and not {'external-document-picker', 'external-pdf-reader', 'external-pdf-page'}.issubset(features):
+    zoom = 'external-pdf-zoom' in features
+    if require_pdf_zoom and not zoom:
+        raise ValueError('selected native link does not include PDF zoom')
+    if (owned or zoom or require_pdf_page) and not {'external-document-picker', 'external-pdf-reader', 'external-pdf-page'}.issubset(features):
         raise ValueError('selected native link does not include PDF page rendering')
     if (renderer.get('abi') != ABI or renderer.get('schema_version') not in (3, 4)
             or renderer.get('producer') != 'normal' or renderer.get('diagnostic_enabled') is not False
@@ -67,15 +71,17 @@ def native_payload(package, app_link, renderer, *, app_revision=None, renderer_s
         with package.open(item) as stream:
             if item.filename == f'lib/{ABI}/liballdoc_app.so':
                 digest_state, carry, found = hashlib.sha256(), b'', set()
-                markers = (PAGE_MARKER, OWNED_MARKER)
+                markers = (PAGE_MARKER, ZOOM_MARKER, OWNED_MARKER)
                 overlap = max(map(len, markers)) - 1
                 while chunk := stream.read(65536):
                     digest_state.update(chunk)
                     window = carry + chunk
                     found.update(m for m in markers if m not in found and m in window)
                     carry = window[-overlap:]
-                if (owned or require_pdf_page) and PAGE_MARKER not in found:
+                if (owned or zoom or require_pdf_page) and PAGE_MARKER not in found:
                     raise ValueError('packaged app lacks its PDF page capability marker')
+                if (ZOOM_MARKER in found) != zoom:
+                    raise ValueError('packaged app PDF zoom marker differs from its feature profile')
                 if (OWNED_MARKER in found) != owned:
                     raise ValueError('packaged app owned PDF marker differs from its feature profile')
                 digest = digest_state.hexdigest()
@@ -106,6 +112,7 @@ def main():
     parser.add_argument('--app-revision', help='full Git SHA selected for the native app (alldocAppRevision)')
     parser.add_argument('--renderer-sources-sha256', help='digest of the independently prepared renderer source map')
     parser.add_argument('--require-pdf-page', action='store_true', help='require native raster pages for the rendered-page fixture (not just PDF metadata)')
+    parser.add_argument('--require-pdf-zoom', action='store_true', help='require regional zoom and pan in addition to whole-page rendering')
     parser.add_argument('--pdf-receipt', type=Path, help='normal PDF worker receipt, required for the owned-input profile')
     parser.add_argument('--pdf-worker', type=Path, help='original worker to compare with the APK (default: checkout arm64 worker)')
     parser.add_argument('--aapt2', default='aapt2')
@@ -133,7 +140,8 @@ def main():
                     raise ValueError('packaged PDF notice differs from the checkout')
             native_payload(package, app_link,
                            json.loads(args.renderer_receipt.read_bytes()), app_revision=args.app_revision,
-                           renderer_sources_sha256=args.renderer_sources_sha256, require_pdf_page=args.require_pdf_page, pdf_binary=pdf_binary)
+                           renderer_sources_sha256=args.renderer_sources_sha256, require_pdf_page=args.require_pdf_page,
+                           require_pdf_zoom=args.require_pdf_zoom, pdf_binary=pdf_binary)
         verify_resources(args.apk, args.aapt2)
         features = app_link['features']
         count = check_receiver_dex.verify([args.apk], args.dexdump, editor=True, reader_back=True,

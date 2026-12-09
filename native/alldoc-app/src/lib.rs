@@ -949,6 +949,13 @@ pub static ALLDOC_PDF_READER_CAPABILITY: [u8; b"\0alldoc.capability.pdf-reader.v
 pub static ALLDOC_PDF_PAGE_CAPABILITY: [u8; b"\0alldoc.capability.pdf-page.v1\0".len()] =
     *b"\0alldoc.capability.pdf-page.v1\0";
 
+// A Fit-only build uses the same PDF adapter, but has no regional zoom controls.
+#[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
+#[used]
+#[unsafe(no_mangle)]
+pub static ALLDOC_PDF_ZOOM_CAPABILITY: [u8; b"\0alldoc.capability.pdf-zoom.v1\0".len()] =
+    *b"\0alldoc.capability.pdf-zoom.v1\0";
+
 // Packaging must never silently activate the owned bridge without its Kotlin/producer inputs.
 #[cfg(all(target_os = "android", feature = "external-pdf-owned-input"))]
 #[used]

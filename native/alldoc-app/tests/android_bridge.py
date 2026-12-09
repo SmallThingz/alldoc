@@ -69,6 +69,7 @@ def main(args):
         owned_page = (saf_marker + pdf_marker + resumed_marker + marker(b"capability.pdf-page")
                       + marker(b"require.owned-pdf-input"))
         (work / "managed-owned-page.so").write_bytes(owned_page)
+        (work / "managed-owned-zoom.so").write_bytes(owned_page.ljust(65530, b"x") + marker(b"capability.pdf-zoom"))
         (work / "managed-owned-metadata.so").write_bytes(owned_page.replace(marker(b"capability.pdf-page"), b""))
         # The task-level controls below extract classes. Compile the full companion
         # script as well so errors in its Android packaging DSL are not missed.
@@ -131,9 +132,13 @@ pass('managed page and owned input markers require the paired adapters') {
     assert StockAdapterInputs.verifyLibrary(new File(dir, 'managed-owned-page.so'), saf, pdf, true) ==
         ['ownedPdf', 'pdf', 'pdfPage', 'saf', 'resumedDocument'] as Set
 }
+pass('zoom capability split across scanner reads') {
+    assert StockAdapterInputs.verifyLibrary(new File(dir, 'managed-owned-zoom.so'), saf, pdf, true) ==
+        ['ownedPdf', 'pdf', 'pdfPage', 'pdfZoom', 'saf', 'resumedDocument'] as Set
+}
 refuse('owned input without raster pages') { StockAdapterInputs.verifyLibrary(new File(dir, 'managed-owned-metadata.so'), saf, pdf, true) }
 refuse('owned input without the managed PDF adapter') { StockAdapterInputs.verifyLibrary(new File(dir, 'managed-owned-page.so'), saf, null, true) }
-assert controls == (args.size() == 6 ? 29 : 28)
+assert controls == (args.size() == 6 ? 30 : 29)
 println("PASS ${controls} actual Gradle validator controls; scanner fixtures are not ELF/link or Android runtime evidence")
 '''
         script = work / "controls.groovy"

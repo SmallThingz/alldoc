@@ -273,6 +273,7 @@ final class AppLinkInput {
             if ('external-document-picker' in features) expectedMarkers.add('saf')
             if ('external-pdf-reader' in features) expectedMarkers.add('pdf')
             if ('external-pdf-page' in features) expectedMarkers.add('pdfPage')
+            if ('external-pdf-zoom' in features) expectedMarkers.add('pdfZoom')
             if (managed) expectedMarkers.add('resumedDocument')
             if ('external-pdf-owned-input' in features) expectedMarkers.add('ownedPdf')
             require(markers == expectedMarkers, 'library capability markers do not match profile')
@@ -381,6 +382,7 @@ final class StockAdapterInputs {
             saf: '\u0000alldoc.require.saf-document.v1\u0000',
             pdf: '\u0000alldoc.capability.pdf-reader.v1\u0000',
             pdfPage: '\u0000alldoc.capability.pdf-page.v1\u0000',
+            pdfZoom: '\u0000alldoc.capability.pdf-zoom.v1\u0000',
             resumedDocument: '\u0000alldoc.require.document-activity.resumed.v1\u0000',
             ownedPdf: '\u0000alldoc.require.owned-pdf-input.v1\u0000'
         ]

@@ -409,6 +409,9 @@ public final class LibrarySearchInstrumentationTest {
                 fit[1] = h;
                 return digest;
             });
+            whenVisible(window, ImageView.class, v -> v.getWidth() >= 64 && guideFit(v)
+                    && v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable,
+                    image -> assertDormantPdfRetry((ViewGroup) image.getParent()));
             activateReaderButtonFromKeyboard(window, "Zoom in");
             for (boolean up : new boolean[]{false, true}) {
                 if (up) activateReaderButtonFromKeyboard(window, "Pan up");
@@ -418,29 +421,7 @@ public final class LibrarySearchInstrumentationTest {
                         assertTrue(node.isVisibleToUser());
                         assertEquals("Page 1 · 2×", String.valueOf(node.getText()));
                     } finally { node.recycle(); }
-                    // Ready detail keeps the Retry button mounted but out of native input and AX.
-                    ViewGroup panel = (ViewGroup) status.getParent();
-                    Button retry = null;
-                    for (int i = 0; i < panel.getChildCount(); i++) {
-                        View child = panel.getChildAt(i);
-                        if (!(child instanceof ViewGroup)) continue;
-                        ViewGroup slot = (ViewGroup) child;
-                        if (slot.getChildCount() == 1 && slot.getChildAt(0) instanceof Button) {
-                            Button candidate = (Button) slot.getChildAt(0);
-                            if ("Retry page".contentEquals(candidate.getText())) {
-                                assertNull("one retained Retry slot", retry);
-                                retry = candidate;
-                                assertEquals(View.INVISIBLE, slot.getVisibility());
-                            }
-                        }
-                    }
-                    assertNotNull("retained Retry button", retry);
-                    assertFalse(retry.isShown());
-                    assertFalse(retry.isEnabled());
-                    assertFalse(panel.getFocusables(View.FOCUS_FORWARD).contains(retry));
-                    AccessibilityNodeInfo dormant = retry.createAccessibilityNodeInfo();
-                    try { assertFalse(dormant.isVisibleToUser()); }
-                    finally { dormant.recycle(); }
+                    assertDormantPdfRetry((ViewGroup) status.getParent());
                 });
                 awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit), bitmap -> {
                     OfficeGuidePixels.checkDetail(fit[0], fit[1], bitmap.getWidth(), bitmap.getHeight(),
@@ -450,9 +431,36 @@ public final class LibrarySearchInstrumentationTest {
             }
             activateReaderButtonFromKeyboard(window, "Fit page");
             assertArrayEquals("Fit after regional rendering", before, awaitOfficeGuidePage(window, 1, blue));
+            whenVisible(window, ImageView.class, v -> v.getWidth() >= 64 && guideFit(v)
+                    && v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable,
+                    image -> assertDormantPdfRetry((ViewGroup) image.getParent()));
             activateReaderButtonFromKeyboard(window, "Back");
             documentRow(window, row, b -> assertTrue(b.isShown() && b.hasWindowFocus()));
         }
+    }
+
+    private static void assertDormantPdfRetry(ViewGroup panel) {
+        Button retry = null;
+        for (int i = 0; i < panel.getChildCount(); i++) {
+            View child = panel.getChildAt(i);
+            if (!(child instanceof ViewGroup)) continue;
+            ViewGroup slot = (ViewGroup) child;
+            if (slot.getChildCount() == 1 && slot.getChildAt(0) instanceof Button) {
+                Button candidate = (Button) slot.getChildAt(0);
+                if ("Retry page".contentEquals(candidate.getText())) {
+                    assertNull("one retained Retry slot", retry);
+                    retry = candidate;
+                    assertEquals(View.INVISIBLE, slot.getVisibility());
+                }
+            }
+        }
+        assertNotNull("retained Retry button", retry);
+        assertFalse(retry.isShown());
+        assertFalse(retry.isEnabled());
+        assertFalse(panel.getFocusables(View.FOCUS_FORWARD).contains(retry));
+        AccessibilityNodeInfo dormant = retry.createAccessibilityNodeInfo();
+        try { assertFalse(dormant.isVisibleToUser()); }
+        finally { dormant.recycle(); }
     }
 
     private static OfficeGuidePixels.Scanline rows(Bitmap bitmap) {

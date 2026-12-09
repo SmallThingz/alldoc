@@ -430,19 +430,30 @@ impl<I> PdfPage<I> {
         let back = self.home;
         let (width, height) = self.layout.body_size();
         let retry = self.retry_action();
-        // Preserve the ordinary stock split when it already has room. The
-        // compact branch below never presents the retained image at all.
-        let density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
-        let row = if retry.is_some() {
-            let touch = ((48.0 * density).round() as i32).max(1);
-            touch.min(if self.visible().is_some() { height / 2 + height % 2 } else { height })
-        } else { 0 };
-        let retry_bounds = IRect::new(0, height - row, width, height);
-        let placed = self.visible().and_then(|base| {
-            Some((aspect_fit(base.candidate.plan.metrics, (width, height - row))?, &base.image))
-        });
         let page = self.target + 1;
         let shown = self.shown_page();
+        let size = ErrorSizing::new(density, font_scale, page);
+        let visible = self.visible();
+        let fit = |body_height| visible.and_then(|base| {
+            Some((aspect_fit(base.candidate.plan.metrics, (width, body_height))?, &base.image))
+        });
+        let full = fit(height);
+        // A failed replacement is still the same visible page. Do not shrink
+        // it to make room for Retry. Never pin a different page's action to it.
+        let corner = retry.filter(|_| shown == Some(self.target))
+            .and_then(|_| size.page_corner(full?.0));
+        let (placed, retry_bounds) = match (retry, corner) {
+            (_, Some(corner)) => (full, corner),
+            (Some(_), None) => {
+                let density = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+                let touch = ((48.0 * density).round() as i32).max(1);
+                let row = touch.min(if visible.is_some() { height / 2 + height % 2 } else { height });
+                (fit(height - row), IRect::new(0, height - row, width, height))
+            }
+            (None, _) => (full, IRect::new(0, 0, 0, 0)),
+        };
+        let name = retry.map(|_| format!("Retry page {page}"));
+        let name = name.as_deref().unwrap_or("Retry page");
         let scope = if self.is_failed() && (placed.is_none() || shown == Some(self.target)) {
             "PDF".into()
         } else { format!("PDF · Page {} of {}", shown.unwrap_or(self.target) + 1, self.count) };
@@ -462,10 +473,9 @@ impl<I> PdfPage<I> {
             paging: Some(ReaderPaging { previous: pager("Previous", previous_id), next: pager("Next", next_id) }),
         };
         if self.is_failed() {
-            let size = ErrorSizing::new(density, font_scale);
             // Inspect the actual shared ReaderLayout slots, not reconstructed
             // header/footer math. This probe never calls the image factory.
-            let stock_fits = (retry.is_none() || size.fits_action(retry_bounds))
+            let stock_fits = (retry.is_none() || size.fits_retry(retry_bounds))
                 && self.layout.with_body_node(text, actions, ReaderPalette::Inherit,
                     |bounds, _| ui!(frame(bounds, None) {}), |root| {
                         let Content::Frame { children } = &root.content else { return false; };
@@ -476,29 +486,34 @@ impl<I> PdfPage<I> {
                             && (self.destination(next_id).is_none() || size.fits_action(next.bounds))
                     });
             if !stock_fits {
-                return self.with_compact_error(bounds, size, &status, back, retry, submit);
+                return self.with_compact_error(bounds, size, &status, back, retry.map(|id| (id, name)), submit);
             }
         }
         let leaf = placed.map(|(fit, image)| image_node(fit, image));
-        let retry = retry.map(|action| ui!(button(retry_bounds, None, "Retry page", action, true)));
-        let (both, single);
-        let children = match (leaf, retry) {
-            (Some(image), Some(button)) => { both = [image, button]; &both[..] }
-            (image, button) => { single = image.or(button); single.as_slice() }
-        };
+        // Keep the same declaration shape when this bitmap survives a failed
+        // replacement. The zero-sized pass-through hides the dormant native target.
+        let b = retry_bounds;
+        let button = ui!(button(IRect::new(0, 0, b.right-b.left, b.bottom-b.top), None,
+            name, retry.unwrap_or(ActionId(0)), retry.is_some()));
+        let slot = Node { bounds: b, background: None,
+            content: Content::PassThroughFrame { children: std::slice::from_ref(&button) } };
+        let both;
+        let children = if let Some(image) = leaf {
+            both = [image, slot]; &both[..]
+        } else { std::slice::from_ref(&slot) };
         self.layout.with_body_node(text, actions, ReaderPalette::Inherit,
             |bounds, _| ui!(frame(bounds, None, children)), submit)
     }
 
     fn with_compact_error<R>(&self, bounds: IRect, size: ErrorSizing, status: &str,
-        back: ActionId, retry: Option<ActionId>, submit: impl FnOnce(&Node<'_>) -> R,
+        back: ActionId, retry: Option<(ActionId, &str)>, submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
         let layout = ErrorLayout::new(bounds, size, status, retry.is_some());
         let button = |slot: IRect, label, action, enabled| ui!(button(slot, None, label, action, enabled));
         let mut primary = [
             layout.back.map(|slot| button(slot, "Back", back, true)),
             layout.notice.map(|(slot, label)| ui!(text(slot, None, label))),
-            retry.zip(layout.retry).map(|(action, slot)| button(slot, "Retry page", action, true)),
+            retry.zip(layout.retry).map(|((action, name), slot)| button(slot, name, action, true)),
         ];
         // Keep declared order aligned to top-to-bottom, then left-to-right.
         // Actual native accessibility traversal remains host-owned.
@@ -1069,9 +1084,9 @@ mod tests {
         let r = page.take_request().unwrap();
         fn retry_button(node: &Node<'_>) -> Option<ActionId> {
             match node.content {
-                Content::Button { label: "Retry page", action, enabled: true, .. }
+                Content::Button { label: "Retry page 2", action, enabled: true, .. }
                     if node.bounds.right > node.bounds.left && node.bounds.bottom > node.bounds.top => Some(action),
-                Content::Frame { children } => children.iter().find_map(retry_button),
+                Content::Frame { children } | Content::PassThroughFrame { children } => children.iter().find_map(retry_button),
                 _ => None,
             }
         }
@@ -1092,6 +1107,42 @@ mod tests {
     }
 
     #[test]
+    fn failed_fit_replacement_keeps_the_page_projection_and_owns_only_its_corner() {
+        let mut page = reader();
+        let first = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Ok(office_base(first, 11))), Completion::Installed);
+        page.set_viewport(1144, 942, 2.0);
+        let failed = page.take_request().unwrap();
+        let fit = aspect_fit(PageMetrics::new(600, 800).unwrap(), failed.body).unwrap();
+        let check = |page: &PdfPage<u8>, retry: Option<ActionId>| {
+            page.with_preview(IRect::new(0, 0, 1144, 942), 2.0, 1.0, |rect, image| {
+                assert_eq!(*image, 11);
+                assert_eq!(rect, fit, "Retry must not rescale the displayed page");
+                ui!(frame(rect, None) {})
+            }, |root| {
+                let Content::Frame { children: [_, _, _, body, _, _] } = root.content else { panic!("stock reader"); };
+                let Content::Frame { children: [image, slot] } = body.content else { panic!("stable image and retry slots"); };
+                assert_eq!(image.bounds, fit);
+                let Content::PassThroughFrame { children: [button] } = slot.content else { panic!("retry slot"); };
+                if let Some(id) = retry {
+                    assert_eq!(slot.bounds, IRect::new(fit.right-16-208, fit.top+16, fit.right-16, fit.top+16+96));
+                    assert_eq!(button.bounds, IRect::new(0, 0, 208, 96));
+                    assert!(matches!(button.content, Content::Button { label: "Retry page 1", action, enabled: true, .. } if action == id));
+                } else {
+                    assert_eq!(slot.bounds, IRect::new(0, 0, 0, 0));
+                    assert!(matches!(button.content, Content::Button { enabled: false, .. }));
+                }
+            });
+        };
+        assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
+        let retry = page.retry_action().unwrap();
+        check(&page, Some(retry));
+        assert!(page.navigate(retry));
+        check(&page, None);
+        assert!(!page.navigate(retry));
+    }
+
+    #[test]
     fn failed_preview_names_the_actual_old_page_only_when_submitted() {
         fn has_text(root: &Node<'_>, label: &str) -> bool {
             match root.content {
@@ -1102,8 +1153,8 @@ mod tests {
         }
         fn retry_button(root: &Node<'_>) -> Option<ActionId> {
             match root.content {
-                Content::Button { label: "Retry page", action, enabled: true, .. } => Some(action),
-                Content::Frame { children } => children.iter().find_map(retry_button),
+                Content::Button { label: "Retry page 2", action, enabled: true, .. } => Some(action),
+                Content::Frame { children } | Content::PassThroughFrame { children } => children.iter().find_map(retry_button),
                 _ => None,
             }
         }

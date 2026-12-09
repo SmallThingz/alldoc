@@ -5,12 +5,13 @@ use native_ui::IRect;
 pub(super) struct ErrorSizing {
     density: f64,
     font: f64,
+    extra_digits: u32,
 }
 
 impl ErrorSizing {
-    pub fn new(density: f32, font_scale: f32) -> Self {
+    pub fn new(density: f32, font_scale: f32, page_number: u32) -> Self {
         let valid = |v: f32| if v.is_finite() && v > 0.0 { f64::from(v) } else { 1.0 };
-        Self { density: valid(density), font: valid(font_scale).max(1.0) }
+        Self { density: valid(density), font: valid(font_scale).max(1.0), extra_digits: page_number.max(1).ilog10() }
     }
 
     fn px(self, dp: f64) -> i64 {
@@ -21,10 +22,23 @@ impl ErrorSizing {
     // of native wrapping, theme padding, or accessibility-focus behavior.
     fn button(self) -> i64 { self.px(48.0).max(self.px(24.0 * self.font + 16.0)) }
     fn back(self) -> i64 { self.px(48.0).max(self.px(32.0 * self.font + 32.0)) }
-    fn retry(self) -> i64 { self.px(48.0).max(self.px(72.0 * self.font + 32.0)) }
+    fn action(self) -> i64 { self.px(72.0 * self.font + 32.0) }
+    fn retry(self) -> i64 { self.px((72.0 + 9.0 * f64::from(self.extra_digits)) * self.font + 32.0) }
+
+    // Stock nativePageRetryPosition for an entirely visible fitted page.
+    // A smaller page must use the separate action row, not a clipped button.
+    pub fn page_corner(self, page: IRect) -> Option<IRect> {
+        let (w, h) = (self.retry(), self.button());
+        if !fits(page, w, h) { return None; }
+        let margin = (8.0 * self.density).round() as i64;
+        let right = i64::from(page.right) - margin.min((i64::from(page.right) - i64::from(page.left) - w) / 2);
+        let top = i64::from(page.top) + margin.min((i64::from(page.bottom) - i64::from(page.top) - h) / 2);
+        Some(IRect::new((right - w) as i32, top as i32, right as i32, (top + h) as i32))
+    }
 
     pub fn fits_back(self, bounds: IRect) -> bool { fits(bounds, self.back(), self.button()) }
-    pub fn fits_action(self, bounds: IRect) -> bool { fits(bounds, self.retry(), self.button()) }
+    pub fn fits_action(self, bounds: IRect) -> bool { fits(bounds, self.action(), self.button()) }
+    pub fn fits_retry(self, bounds: IRect) -> bool { fits(bounds, self.retry(), self.button()) }
     pub fn fits_text(self, bounds: IRect, text: &str) -> bool {
         let width = i64::from(bounds.right) - i64::from(bounds.left);
         width > 0 && fits(bounds, 1, self.text_height(width, text.chars().count() as i64))
@@ -85,6 +99,7 @@ impl<'a> ErrorLayout<'a> {
             } else if !retry && w >= back && h >= row + gap && h - row - gap >= reason_h {
                 (rect(0, 0, back, row), rect(0, row + gap, w, reason_h), None, row + gap + reason_h)
             } else { return None };
+        let action = size.action();
         let pager = (w >= 2 * action + gap && h - used >= row + gap).then(|| [
             rect(0, h - row, action, row), rect(w - action, h - row, action, row),
         ]);
@@ -136,6 +151,21 @@ mod tests {
     const REASON: &str = "Could not load page 2: Render failed.";
 
     #[test]
+    fn page_corner_spends_inset_before_clipping_and_budgets_the_page_number() {
+        let size = ErrorSizing::new(1.0, 2.0, i32::MAX as u32);
+        let (w, h) = (size.retry() as i32, size.button() as i32);
+        assert!(w > ErrorSizing::new(1.0, 2.0, 1).retry() as i32);
+        for spare in [0, 1, 3, 15, 16, 99] {
+            let page = IRect::new(7, 13, 7+w+spare, 13+h+spare);
+            let inset = 8.min(spare/2);
+            assert_eq!(size.page_corner(page), Some(IRect::new(page.right-inset-w, 13+inset,
+                page.right-inset, 13+inset+h)));
+        }
+        assert_eq!(size.page_corner(IRect::new(0, 0, w-1, h)), None);
+        assert_eq!(size.page_corner(IRect::new(0, 0, w, h-1)), None);
+    }
+
+    #[test]
     fn real_compact_windows_keep_full_targets_and_reason_without_intersection() {
         for (w, h, density, font, pager) in [
             (640, 160, 1.0, 1.0, false),
@@ -143,10 +173,10 @@ mod tests {
             (720, 216, 2.0, 1.0, false),
             (360, 320, 1.0, 2.0, false),
         ] {
-            let size = ErrorSizing::new(density, font);
+            let size = ErrorSizing::new(density, font, 2);
             let layout = ErrorLayout::new(IRect::new(0, 0, w, h), size, REASON, true);
             let [back, retry] = [layout.back.unwrap(), layout.retry.unwrap()];
-            assert!(size.fits_back(back) && size.fits_action(retry));
+            assert!(size.fits_back(back) && size.fits_retry(retry));
             assert_eq!(layout.pager.is_some(), pager);
             let [prev, next] = layout.pager.map(|[a, b]| [Some(a), Some(b)]).unwrap_or([None, None]);
             let (notice, msg) = layout.notice.unwrap();
@@ -167,7 +197,7 @@ mod tests {
     fn uncapped_retry_layout_keeps_the_production_reason_at_large_font() {
         let status = "Could not load page 2: Could not render the PDF page.";
         assert_eq!(status.len(), 53);
-        let size = ErrorSizing::new(1.0, 2.0);
+        let size = ErrorSizing::new(1.0, 2.0, 2);
         let at_cap = ErrorLayout::new(IRect::new(0, 0, 640, 160), size, status, true);
         assert!(!at_cap.notice.is_some_and(|(_, text)| text == status));
         let wide = ErrorLayout::new(IRect::new(0, 0, 720, 160), size, status, true);
@@ -176,12 +206,12 @@ mod tests {
         assert_eq!(text, status);
         assert_eq!(notice, IRect::new(104, 0, 536, 144));
         assert!(back.right <= notice.left && notice.right <= retry.left);
-        assert!(size.fits_back(back) && size.fits_action(retry));
+        assert!(size.fits_back(back) && size.fits_retry(retry));
     }
 
     #[test]
     fn fallback_keeps_a_short_notice_if_readable_but_never_invents_controls() {
-        let size = ErrorSizing::new(1.0, 1.0);
+        let size = ErrorSizing::new(1.0, 1.0, 2);
         for (w, h, back, retry) in [
             (0, 200, false, false), (500, 0, false, false), (63, 48, false, false),
             (64, 47, false, false), (64, 48, true, false), (175, 48, true, false),

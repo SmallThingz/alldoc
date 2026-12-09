@@ -136,6 +136,26 @@ class PdfSourcePreparation(unittest.TestCase):
             with self.prepare(): self.fail("wrong postimage issued")
         self.no_source()
 
+    def test_separate_work_directory_keeps_pinned_cache_and_cleans_only_its_view(self):
+        work = self.base / "assigned volume"
+        work.mkdir()
+        other = work / "unrelated"
+        other.write_text("keep")
+        self.cache.mkdir()
+        archives = {"pdf-extract-0.12.1.crate": self.archive, "lopdf-0.47.0.crate": self.lopdf_archive}
+        for name, archive in archives.items():
+            shutil.copyfile(archive, self.cache / name)
+        with self.assertRaisesRegex(RuntimeError, "interrupted build"):
+            with prepared_pdf(self.root, self.cache, offline=True, work_dir=work) as source:
+                self.assertTrue(source.is_relative_to(work))
+                self.assertTrue((source / "vendor/lopdf/Cargo.toml").is_file())
+                self.assertFalse(list(self.cache.glob("source-*")))
+                raise RuntimeError("interrupted build")
+        self.assertEqual(list(work.iterdir()), [other])
+        self.assertEqual(other.read_text(), "keep")
+        for name, archive in archives.items():
+            self.assertEqual((self.cache / name).read_bytes(), archive.read_bytes())
+
     def test_build_failure_removes_only_its_temporary_view(self):
         with self.assertRaisesRegex(RuntimeError, "compiler failure"):
             with self.prepare() as source:

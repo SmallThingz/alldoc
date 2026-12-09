@@ -110,20 +110,39 @@ class PdfCargoArtifact(unittest.TestCase):
                 with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                     self.select([], **kwargs)
 
+    def test_unavailable_or_overlapping_work_directory_stops_before_preparation(self):
+        script = Path(receipt.__file__).with_name('build_pdf.py')
+        checkout = script.resolve().parents[1]
+        missing = self.root/'not mounted'
+        for path in (missing, self.manifest, Path('relative'), checkout, checkout/'native', checkout.parent):
+            with self.subTest(path=path), patch.object(sys, 'argv', [str(script), 'host', '--work-dir', str(path)]), \
+                 patch.object(subprocess, 'run') as guard, self.assertRaises(SystemExit) as error:
+                runpy.run_path(str(script), run_name='__main__')
+            self.assertEqual(error.exception.code, 2)
+            guard.assert_not_called()
+        self.assertFalse(missing.exists())
+
     def test_maintained_builder_passes_exact_target_and_features(self):
         script = Path(receipt.__file__).with_name('build_pdf.py')
         @contextmanager
-        def prepared(root, cache, *, offline):
+        def prepared(root, cache, *, offline, work_dir=None):
+            self.assertEqual(work_dir, scratch if "--work-dir" in args else None)
             self.assertEqual(offline, expected_offline)
             yield self.manifest.parent
         def finish(_root, _source, _before, _tools, _artifact, destination, abi, command, env, output, configs):
             path = Path(destination)
+            cache = Path('build/native/pdf')
+            self.assertEqual(Path(output), cache/'receipts'/(abi + '.json'))
+            self.assertEqual(path, cache/'allpdf' if abi == 'host' else Path('app/src/main/jniLibs')/abi/'liballpdf.so')
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'caller fixture only, not linked')
+        scratch = self.root / "assigned volume"
+        scratch.mkdir()
         profiles = [
             (['host'], None, [], 'false', False),
             (['x86_64'], 'x86_64-linux-android', [], 'false', False),
             (['arm64-v8a', '--offline'], 'aarch64-linux-android', [], 'false', True),
+            (['arm64-v8a', '--offline', '--work-dir', str(scratch)], 'aarch64-linux-android', [], 'false', True),
             (['arm64-v8a'], 'aarch64-linux-android', [], 'true', True),
             (['arm64-v8a', '--cold-phase-trace'], 'aarch64-linux-android', ['cold-phase-trace'], 'false', True),
         ]
@@ -141,6 +160,8 @@ class PdfCargoArtifact(unittest.TestCase):
                      patch.object(subprocess, 'run') as command:
                     runpy.run_path(str(script), run_name='__main__')
                     self.assertEqual(selected.call_count, 1)
+                    expected_work = scratch if '--work-dir' in args else self.root/'build/native/pdf'
+                    self.assertEqual(Path(selected.call_args.kwargs['target_dir']), expected_work/'target')
                     argv, env, manifest = selected.call_args.args
                     self.assertEqual(selected.call_args.kwargs, {
                         'target_dir': env['CARGO_TARGET_DIR'], 'target': target, 'features': features})

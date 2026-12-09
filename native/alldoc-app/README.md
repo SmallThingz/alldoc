@@ -315,6 +315,13 @@ the owned-input bridge, keep rules, PDF notice, and a fourth native payload:
 `liballpdf.so`. The normal arm64 PDF producer receipt must be present at
 `build/native/pdf/receipts/arm64-v8a.json`; the staging task checks the copied
 worker against that receipt and the selected revision. It never builds a worker.
+If the PDF build owner has a separate disk-backed build volume, pass
+`--work-dir /absolute/path/to/pdf-work` to `native/build_pdf.py` from the
+checkout root. Use an existing dedicated directory outside the checkout or under its `build/`. The
+builder prepares temporary sources there and reuses its `target/` for Cargo.
+Pinned archives still come from `build/native/pdf`, and neither the staged
+worker nor its receipt changes location. Omit the option for the original layout.
+
 Add `--pdf-receipt build/native/pdf/receipts/arm64-v8a.json` to the APK check
 above. Use `--pdf-worker PATH` if the matching worker is outside the conventional
 checkout location. A normal worker enables solid PDF paper; textured paper

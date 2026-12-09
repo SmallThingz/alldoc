@@ -121,7 +121,7 @@ def materialize_package(root, config, archive_bytes, package):
 
 
 @contextmanager
-def prepared_pdf(root, cache, *, archive=None, lopdf_archive=None, offline=False):
+def prepared_pdf(root, cache, *, archive=None, lopdf_archive=None, offline=False, work_dir=None):
     """Lend the exact two patched upstream packages; no retained fork checkout.
 
     Original app source is shared read-only through paths. The manifest/lock are
@@ -132,7 +132,7 @@ def prepared_pdf(root, cache, *, archive=None, lopdf_archive=None, offline=False
     configs = package_configs(root)
     cache.mkdir(parents=True, exist_ok=True)
     archives = {"pdf-extract": archive, "lopdf": lopdf_archive}
-    with tempfile.TemporaryDirectory(prefix="source-", dir=cache) as temporary:
+    with tempfile.TemporaryDirectory(prefix="source-", dir=work_dir if work_dir is not None else cache) as temporary:
         view = Path(temporary)
         base = view / "native/pdf"
         for name, config in configs.items():

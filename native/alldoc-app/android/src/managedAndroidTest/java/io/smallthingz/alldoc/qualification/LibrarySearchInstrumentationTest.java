@@ -926,6 +926,48 @@ public final class LibrarySearchInstrumentationTest {
         });
     }
 
+    /** Only resize the launched test Activity, in the fixture owner's existing resizable window. */
+    @Test public void keyboardBackStaysFocusedWhenTheOpenErrorTitleCollapses() {
+        org.junit.Assume.assumeTrue("requires a tall, resizable error fixture",
+                "true".equals(InstrumentationRegistry.getArguments().getString("alldocLibrary.resizableFailure")));
+        checkReturnFromOpenFailure(window -> {
+            String heading = "Couldn’t open document", back = "Back to Home";
+            whenVisible(window, android.widget.TextView.class,
+                    v -> v.hasWindowFocus() && heading.contentEquals(v.getText()), v -> assertTrue(v.isShown()));
+            tabToReaderButton(window, back);
+            AtomicReference<Button> focused = new AtomicReference<>();
+            button(window, back, b -> { assertTrue(b.hasFocus()); focused.set(b); });
+            int[] prior = new int[3];
+            window.onActivity(a -> {
+                android.view.Window w = a.getWindow();
+                prior[0] = w.getAttributes().width;
+                prior[1] = w.getAttributes().height;
+                prior[2] = w.getDecorView().getHeight();
+            });
+            try {
+                window.onActivity(a -> a.getWindow().setLayout(prior[0],
+                        Math.round(128 * a.getResources().getDisplayMetrics().density)));
+                whenVisible(window, Button.class, b -> back.contentEquals(b.getText()) && b.hasWindowFocus()
+                        && b.getRootView().getHeight() < prior[2]
+                        && find(b.getRootView(), android.widget.TextView.class, v -> heading.contentEquals(v.getText())) == null, b -> {
+                    assertSame("compact layout replaced the focused Back", focused.get(), b);
+                    assertSame(b, b.getRootView().findFocus());
+                    AccessibilityNodeInfo node = b.createAccessibilityNodeInfo();
+                    try { assertTrue(node.isVisibleToUser() && node.isEnabled() && node.isFocused()); }
+                    finally { node.recycle(); }
+                });
+            } finally { window.onActivity(a -> a.getWindow().setLayout(prior[0], prior[1])); }
+            whenVisible(window, android.widget.TextView.class, v -> v.hasWindowFocus() && heading.contentEquals(v.getText())
+                    && v.getRootView().getHeight() == prior[2], title -> {
+                Button b = find(title.getRootView(), Button.class, v -> back.contentEquals(v.getText()));
+                assertSame("restoring the title replaced the focused Back", focused.get(), b);
+                assertSame(b, title.getRootView().findFocus());
+            });
+            // Do not tab to Back again: Enter must activate uninterrupted focus.
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
+        });
+    }
+
     private static void checkReturnFromOpenFailure(java.util.function.Consumer<ActivityScenario<Activity>> leaveFailure) {
         String label = InstrumentationRegistry.getArguments().getString("alldocLibrary.malformedRowCaption");
         org.junit.Assume.assumeTrue("requires the uniquely named, already-indexed malformed fixture", label != null);

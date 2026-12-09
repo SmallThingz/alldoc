@@ -77,25 +77,28 @@ impl OpenFailure {
     fn scene<R>(&self, bounds: IRect, layout: Layout, offer: Option<ActionId>, back: Option<ActionId>,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
-        let reason = ui!(text(layout.reason, None, self.message));
-        let home = layout.home.zip(back).map(|(slot, action)| ui!(button(slot, None, HOME, action, true)));
-        let pick = layout.choose.zip(offer)
-            .map(|(slot, action)| ui!(button(slot, None, PICK, action, true)));
-        macro_rules! present {
-            ($($button:ident),*) => {
-                if let Some(slot) = layout.title {
-                    submit(&ui!(frame(bounds, None, &[ui!(text(slot, None, TITLE)), reason $(, $button)*])))
-                } else {
-                    submit(&ui!(frame(bounds, None, &[reason $(, $button)*])))
-                }
-            };
+        use native_ui::dsl::Content;
+        const EMPTY: IRect = IRect::new(0, 0, 0, 0);
+        fn slot<'a>(bounds: IRect, child: &'a Node<'a>) -> Node<'a> {
+            Node { bounds, background: None,
+                content: Content::PassThroughFrame { children: std::slice::from_ref(child) } }
         }
-        match (pick, home) {
-            (Some(pick), Some(home)) => present!(pick, home),
-            (Some(pick), None) => present!(pick),
-            (None, Some(home)) => present!(home),
-            (None, None) => present!(),
-        }
+        let local = |r: IRect| IRect::new(0, 0, r.right - r.left, r.bottom - r.top);
+        let button = |bounds, label, action: Option<ActionId>| {
+            ui!(button(local(bounds), None, label, action.unwrap_or(ActionId(0)), action.is_some()))
+        };
+        // Android retains a panel only while its child kinds and counts match.
+        // Keep each recovery action in its own slot; collapse unoffered slots
+        // to INVISIBLE, which excludes their descendants from keys and accessibility.
+        let title = layout.title.unwrap_or(EMPTY);
+        let pick = layout.choose.filter(|_| offer.is_some()).unwrap_or(EMPTY);
+        let home = layout.home.filter(|_| back.is_some()).unwrap_or(EMPTY);
+        let heading = ui!(text(local(title), None, TITLE));
+        let choose_button = button(pick, PICK, offer.filter(|_| layout.choose.is_some()));
+        let home_button = button(home, HOME, back.filter(|_| layout.home.is_some()));
+        let children = [slot(title, &heading), ui!(text(layout.reason, None, self.message)),
+            slot(pick, &choose_button), slot(home, &home_button)];
+        submit(&ui!(frame(bounds, None, &children)))
     }
 }
 
@@ -108,6 +111,24 @@ mod tests {
     use smallthingz_native_ui::alldoc::ReaderPalette;
     use std::{fs::File, io::Write, os::fd::OwnedFd, sync::atomic::AtomicU32};
 
+    /// Visible leaves in window coordinates, including the offset introduced by each slot.
+    fn visible_leaves<'a>(root: &'a native_ui::dsl::Node<'a>) -> Vec<(IRect, &'a native_ui::dsl::Node<'a>)> {
+        use native_ui::dsl::Content;
+        let Content::Frame { children } = root.content else { panic!("failure frame") };
+        children.iter().filter_map(|n| match n.content {
+            Content::PassThroughFrame { children: [leaf] } => {
+                let r = n.bounds;
+                assert_eq!(leaf.bounds, IRect::new(0, 0, r.right - r.left, r.bottom - r.top));
+                if r.right == r.left || r.bottom == r.top {
+                    assert!(!matches!(leaf.content, Content::Button { enabled: true, .. }));
+                    None
+                } else { Some((r, leaf)) }
+            }
+            Content::Text { .. } => Some((n.bounds, n)),
+            _ => panic!("unexpected recovery slot"),
+        }).collect()
+    }
+
     fn item(shell: &Shell, label: &str) -> Option<Option<native_ui::dsl::ActionId>> {
         use native_ui::dsl::{ActionId, Content, Node};
         fn find(root: &Node<'_>, label: &str) -> Option<Option<ActionId>> {
@@ -115,6 +136,8 @@ mod tests {
                 Content::Text { text } if text == label => Some(None),
                 Content::Button { label: title, action, enabled: true, .. } if title == label => Some(Some(action)),
                 Content::Frame { children } => children.iter().find_map(|c| find(c, label)),
+                Content::PassThroughFrame { children } if root.bounds.right > root.bounds.left && root.bounds.bottom > root.bounds.top =>
+                    children.iter().find_map(|c| find(c, label)),
                 _ => None,
             }
         }
@@ -378,10 +401,9 @@ mod tests {
         ] {
             let bounds = IRect::new(0, 0, w, h);
             assert_eq!(failure.with_node(bounds, density, font, LeftToRight, |root| {
-                let Content::Frame { children } = &root.content else { panic!("failure root"); };
-                assert!(matches!(children[0].content, Content::Text { text } if text == reason));
-                for (i, a) in children.iter().enumerate() {
-                    let r = a.bounds;
+                let children = visible_leaves(root);
+                assert!(matches!(children[0].1.content, Content::Text { text } if text == reason));
+                for (i, (r, a)) in children.iter().enumerate() {
                     assert!(0 <= r.left && r.left < r.right && r.right <= w);
                     assert!(0 <= r.top && r.top < r.bottom && r.bottom <= h);
                     if active(a).is_some() {
@@ -392,28 +414,28 @@ mod tests {
                             assert!(r.right - r.left >= min && r.bottom - r.top >= min);
                         }
                     }
-                    assert!(children[..i].iter().all(|b| r.right <= b.bounds.left || b.bounds.right <= r.left
-                        || r.bottom <= b.bounds.top || b.bounds.bottom <= r.top));
+                    assert!(children[..i].iter().all(|(b, _)| r.right <= b.left || b.right <= r.left
+                        || r.bottom <= b.top || b.bottom <= r.top));
                 }
                 match shape {
                     "pair" | "unequal" | "stack" => {
                         assert_eq!(children.len(), 3);
-                        assert_eq!(active(&children[1]), Some(PICK));
-                        assert_eq!(active(&children[2]), Some(HOME));
-                        assert_eq!(children[1].bounds.top == children[2].bounds.top, shape != "stack");
+                        assert_eq!(active(children[1].1), Some(PICK));
+                        assert_eq!(active(children[2].1), Some(HOME));
+                        assert_eq!(children[1].0.top == children[2].0.top, shape != "stack");
                         if shape == "unequal" {
-                            assert_eq!((children[1].bounds.right, children[2].bounds.left), (240, 248));
+                            assert_eq!((children[1].0.right, children[2].0.left), (240, 248));
                         }
                         if shape == "stack" {
-                            for n in children.iter() { assert_eq!((n.bounds.left, n.bounds.right), (0, w)); }
+                            for (r, _) in &children { assert_eq!((r.left, r.right), (0, w)); }
                         }
-                        let Content::Button { action, .. } = children[1].content else { panic!("choose"); };
+                        let Content::Button { action, .. } = children[1].1.content else { panic!("choose"); };
                         if let Some(last) = last { assert_eq!(action, last); }
                         last = Some(action);
                     }
                     "back" | "best" => {
                         assert_eq!(children.len(), 2);
-                        assert_eq!(active(&children[1]), Some(HOME));
+                        assert_eq!(active(children[1].1), Some(HOME));
                     }
                     _ => assert_eq!(children.len(), 1),
                 }
@@ -475,8 +497,7 @@ mod tests {
     fn failure_controls(shell: &Shell, mount: bool) -> Vec<(IRect, Option<ActionId>)> {
         use native_ui::dsl::{Content, Node};
         let slots = |root: &Node<'_>| {
-            let Content::Frame { children } = &root.content else { panic!("expected failure frame") };
-            children.iter().map(|n| (n.bounds, match n.content {
+            visible_leaves(root).into_iter().map(|(r, n)| (r, match n.content {
                 Content::Text { text: UNAVAILABLE | super::TITLE } => None,
                 Content::Button { label: PICK | HOME, action, enabled: true, .. } => Some(action),
                 _ => panic!("unexpected failure control"),
@@ -540,20 +561,20 @@ mod tests {
         shell.update(AppEvent::WindowConfiguration(WindowConfiguration::new(2.625, 1.0, None)));
         shell.route = Route::External(Flow(Err(OpenFailure::returning_home("Could not open the PDF."))));
         assert_eq!(shell.present_open_failure(|root| {
-            let Content::Frame { children } = root.content else { panic!("failure frame"); };
-            let [title, reason, choose, home] = children else { panic!("missing stock open-error title"); };
+            let leaves = visible_leaves(root);
+            let [(title_box, title), (reason_box, reason), (pick_box, choose), (home_box, home)] = leaves.as_slice() else { panic!("missing stock open-error title"); };
             assert!(matches!(title.content, Content::Text { text: "Couldn’t open document" }));
             assert!(matches!(reason.content, Content::Text { text: "Could not open the PDF." }));
             assert!(matches!(choose.content, Content::Button { label: PICK, enabled: true, .. }));
             assert!(matches!(home.content, Content::Button { label: HOME, enabled: true, .. }));
             // Retained 1080x2400 stock frame: these are ink bands, not widget bounds.
-            let contains_y = |r: IRect, top, bottom| r.top <= top && bottom <= r.bottom;
-            assert_eq!((title.bounds.left, reason.bounds.left), (63, 63));
-            assert!(contains_y(title.bounds, 2011, 2067));
-            assert!(contains_y(reason.bounds, 2137, 2169));
-            assert!(contains_y(home.bounds, 2258, 2294));
-            assert!(title.bounds.bottom < reason.bounds.top && reason.bounds.bottom < choose.bounds.top);
-            assert!(choose.bounds.right < home.bounds.left);
+            let contains_y = |r: &IRect, top, bottom| r.top <= top && bottom <= r.bottom;
+            assert_eq!((title_box.left, reason_box.left), (63, 63));
+            assert!(contains_y(title_box, 2011, 2067));
+            assert!(contains_y(reason_box, 2137, 2169));
+            assert!(contains_y(home_box, 2258, 2294));
+            assert!(title_box.bottom < reason_box.top && reason_box.bottom < pick_box.top);
+            assert!(pick_box.right < home_box.left);
             Some(Ok::<(), ()>(()))
         }), Some(Ok(())));
         let back = action(&shell, HOME).unwrap();
@@ -563,6 +584,49 @@ mod tests {
         assert!(item(&shell, "Could not open the PDF.").is_some());
         assert!(!shell.update(AppEvent::Action(back)).is_empty());
         assert!(matches!(shell.route, Route::Home(_)));
+    }
+
+    #[test]
+    fn recovery_reflows_retain_the_native_tree_and_the_continuing_back_action() {
+        use native_ui::dsl::{Content, Node};
+        // Retained Android views match by ordered kind and child count, not by ActionId.
+        fn shape(n: &Node<'_>, out: &mut Vec<(&'static str, usize)>) {
+            let (kind, children): (_, &[Node<'_>]) = match n.content {
+                Content::Frame { children } => ("frame", children),
+                Content::PassThroughFrame { children } => ("pass", children),
+                Content::Button { .. } => ("button", &[]),
+                Content::Text { .. } => ("text", &[]),
+                _ => panic!("unexpected recovery node"),
+            };
+            out.push((kind, children.len()));
+            for c in children { shape(c, out); }
+        }
+        let f = OpenFailure::returning_home(UNAVAILABLE);
+        let mut original = None;
+        let mut back = None;
+        let mut withdrawn = None;
+        let mut pick = None;
+        // Title and both actions -> compact pair -> just Back -> pair -> title.
+        for (w, h, choose_visible) in [(420, 840, true), (420, 128, true),
+                                       (420, 64, false), (420, 128, true), (420, 840, true)] {
+            let mut tree = Vec::new();
+            f.with_node(IRect::new(0, 0, w, h), 1.0, 1.0, LeftToRight, |root| {
+                shape(root, &mut tree);
+                Some(Ok::<(), ()>(()))
+            }).unwrap().unwrap();
+            assert_eq!(&tree, original.get_or_insert_with(|| tree.clone()), "reflow would replace the focused recovery view");
+            let home = f.home_action().unwrap();
+            assert_eq!(home, *back.get_or_insert(home));
+            assert_eq!(f.offered.get().is_some(), choose_visible);
+            if !choose_visible {
+                withdrawn = pick.take();
+                assert!(!f.chooses(withdrawn.unwrap()));
+            }
+            if let Some(id) = f.offered.get() {
+                assert_ne!(Some(id), withdrawn);
+                pick = Some(id);
+            }
+        }
     }
 
     #[test]
@@ -597,8 +661,7 @@ mod tests {
     fn unsubmitted_or_retired_terminal_choice_never_becomes_accepted() {
         use native_ui::dsl::{Content, Node};
         fn choose(root: &Node<'_>) -> Option<ActionId> {
-            let Content::Frame { children } = &root.content else { return None; };
-            children.iter().find_map(|node| match node.content {
+            visible_leaves(root).into_iter().find_map(|(_, node)| match node.content {
                 Content::Button { label: PICK, action, enabled: true, .. } => Some(action),
                 _ => None,
             })

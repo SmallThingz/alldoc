@@ -132,6 +132,14 @@ impl Session {
             plan = Some(measured);
             Ok(width)
         }))?;
+        // keep_source retained only the receipt for req.shown_ticket. Compare the
+        // producer's actual choice (None means authored), not the requested palette.
+        if let Some((_, shown)) = self.sources.iter().flatten().next()
+            && shown.page_index() == req.page && !req.allows_appearance(shown.appearance(), source.appearance())
+        {
+            self.release_receipt(&source)?;
+            return Err("The new render would change the displayed page's appearance.");
+        }
         let candidate = plan.and_then(|plan| plan.candidate(&bitmap));
         let Some(candidate) = candidate else {
             self.release_receipt(&source)?;

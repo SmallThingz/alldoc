@@ -27,12 +27,17 @@ fn reserve_actions(next: &AtomicU32, count: u32) -> Option<ActionId> {
         id.checked_add(count).filter(|end| *end <= PDF_ACTIONS.end)).ok().map(ActionId)
 }
 
+/// Same-page resizes may improve resolution, but must not silently recolor the page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Replacement { Independent, Preserve, Retry }
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct BaseRequest {
     pub(super) document: Ticket,
     pub(super) ticket: BaseTicket,
     pub(super) page: u32,
     pub(super) appearance: Option<PdfPaperInk>,
+    replacement: Replacement,
     shown_bytes: u32,
     /// Exact displayed source to retain while the worker stages this candidate.
     pub(super) shown_ticket: Option<BaseTicket>,
@@ -50,6 +55,11 @@ pub(super) struct BasePlan {
 }
 
 impl BaseRequest {
+    pub(super) fn allows_appearance(self, shown: Option<PdfPaperInk>, incoming: Option<PdfPaperInk>) -> bool {
+        self.replacement == Replacement::Independent || shown == incoming ||
+            (self.replacement == Replacement::Retry && shown.is_none() && incoming == self.appearance)
+    }
+
     fn fits_live(self, incoming: u32) -> bool {
         u64::from(self.shown_bytes) + u64::from(incoming) <= LIVE_BITMAP_BYTES
     }
@@ -111,7 +121,7 @@ impl Promotion {
 pub(super) enum Completion { Installed, Failed, Stale }
 
 #[derive(Clone, Copy)]
-enum Load { Needed, Pending(BaseRequest), Ready, Failed(&'static str, Option<ActionId>) }
+enum Load { Needed, RetryRequested, Pending(BaseRequest), Ready, Failed(&'static str, Option<ActionId>) }
 
 pub(super) struct PdfPage<I = AndroidBitmap> {
     document: Ticket,
@@ -246,14 +256,14 @@ impl<I> PdfPage<I> {
 
     pub(super) fn navigate(&mut self, action: ActionId) -> bool {
         if self.retry_action() == Some(action) {
-            self.load = Load::Needed;
+            self.load = Load::RetryRequested;
             return true;
         }
         let Some(page) = self.destination(action) else { return false };
         match self.load {
             // A -> B -> A must not revive a cancelled page ticket.
             Load::Pending(r) => self.rasters.cancel_base(r.ticket),
-            Load::Failed(..) | Load::Needed if self.rasters.base(self.target).is_none() => self.rasters.evict(self.target),
+            Load::Failed(..) | Load::Needed | Load::RetryRequested if self.rasters.base(self.target).is_none() => self.rasters.evict(self.target),
             _ => {}
         }
         self.target = page;
@@ -295,7 +305,7 @@ impl<I> PdfPage<I> {
 
     pub(super) fn take_request(&mut self) -> Option<BaseRequest> {
         let body = self.layout.body_size();
-        if !matches!(self.load, Load::Needed) || body.0 <= 0 || body.1 <= 0 { return None; }
+        if !matches!(self.load, Load::Needed | Load::RetryRequested) || body.0 <= 0 || body.1 <= 0 { return None; }
         if self.shown.as_ref().is_some_and(|base| self.hit(base)) {
             self.load = Load::Ready;
             return None;
@@ -308,10 +318,15 @@ impl<I> PdfPage<I> {
         // Reserve the entire existing worker bitmap allowance on a miss. Keep the
         // visible lease until installation; never retain a third app-owned raster.
         self.drop_neighbor();
+        // The worker checks the effective source of this exact displayed ticket. An
+        // explicit retry may recover an authored fallback, never downgrade styled pixels.
+        let replacement = if self.shown_page() != Some(self.target) { Replacement::Independent }
+            else if matches!(self.load, Load::RetryRequested) { Replacement::Retry }
+            else { Replacement::Preserve };
         let r = BaseRequest {
             document: self.document, ticket: self.rasters.begin_base(self.target)?,
             page: self.target, body, generation: self.generation, appearance: self.appearance, shown_bytes: self.shown_bytes(),
-            shown_ticket: self.shown_ticket(),
+            shown_ticket: self.shown_ticket(), replacement,
         };
         self.load = Load::Pending(r);
         Some(r)
@@ -817,6 +832,42 @@ mod tests {
         assert_eq!(page.shown.as_ref().unwrap().image, 22);
         assert_eq!(page.rasters.base(0), None);
         assert!(page.take_request().is_none());
+    }
+
+    #[test]
+    fn resize_keeps_the_effective_pdf_source_until_a_matching_explicit_retry() {
+        let mut page = reader();
+        let dark = ink(true);
+        page.set_appearance(dark);
+        let first = install_adjacent(&mut page, 0, 7);
+        page.set_viewport(720, 910, 1.0);
+        let resize = page.take_request().unwrap();
+        assert_eq!(resize.shown_ticket, Some(first.ticket));
+        assert!(!resize.allows_appearance(None, dark));
+        assert!(!resize.allows_appearance(dark, None));
+        assert!(resize.allows_appearance(dark, dark) && resize.allows_appearance(None, None));
+        assert_eq!(page.finish_idle(Err((resize, "Appearance changed."))), Completion::Failed);
+        assert_eq!(page.visible().unwrap().image, 7);
+        assert_eq!(page.rasters.base(0), Some(first.ticket));
+        let retry = page.retry_action().unwrap();
+        assert!(page.navigate(retry));
+        assert!(!page.navigate(retry));
+        let explicit = page.take_request().unwrap();
+        assert_eq!(explicit.shown_ticket, Some(first.ticket));
+        assert!(explicit.allows_appearance(None, dark));
+        assert!(!explicit.allows_appearance(dark, None));
+        assert_eq!(page.finish_idle(Ok(prepared(explicit, 8))), Completion::Installed);
+        page.set_viewport(800, 860, 1.0);
+        let next = page.take_request().unwrap();
+        assert!(!next.allows_appearance(None, dark));
+        assert_eq!(page.finish_idle(Err((next, "Appearance changed."))), Completion::Failed);
+        assert!(page.navigate(page.pager_actions()[1]));
+        let other = page.take_request().unwrap();
+        assert!(other.allows_appearance(dark, None)); // another page's pixels are independent
+        page.set_appearance(ink(false));
+        assert_eq!(page.finish_idle(Err((other, "obsolete"))), Completion::Stale);
+        assert!(page.navigate(page.pager_actions()[0]));
+        assert!(page.take_request().unwrap().allows_appearance(dark, None)); // new palette
     }
 
     #[test]

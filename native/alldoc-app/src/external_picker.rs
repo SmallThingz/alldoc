@@ -991,6 +991,7 @@ mod tests {
     #[cfg(feature = "external-pdf-owned-input")]
     #[test]
     fn same_geometry_shell_night_change_cancels_old_request_before_ready() {
+        use std::sync::mpsc::TryRecvError;
         use crate::{Shell, Route, reader::RenderScope};
         use native_ui::app::{AppEvent, WindowConfiguration, WindowMetrics};
         let mut owner = PlatformOwner::new().unwrap();

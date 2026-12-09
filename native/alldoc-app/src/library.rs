@@ -553,6 +553,14 @@ pub(crate) struct SearchEditing {
 
 #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
 impl SearchEditing {
+    /// A menu can also cancel a not-yet-focused editor. System Back can only
+    /// end the editing visit whose callback was installed on the displayed frame.
+    pub(crate) fn begin_dismissal(&mut self, back: Option<std::num::NonZeroU32>) -> bool {
+        if back.is_some() && self.back != back { return false; }
+        self.set(false);
+        true
+    }
+
     pub(crate) fn set(&mut self, active: bool) -> bool {
         if self.active == active { return false; }
         self.active = active;
@@ -2776,6 +2784,25 @@ mod tests {
         let sort = control(&typed, "Sort documents · Recently modified");
         assert!(!typed.superseded_search_header(editor, sort, true));
         assert!(!typed.superseded_search_header(editor, close, true)); // retired scene action
+    }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn a_back_claim_may_only_dismiss_its_own_search_visit() {
+        let mut editing = SearchEditing::default();
+        // A menu before the editor's posted focus request still cancels that request.
+        assert!(editing.begin_dismissal(None));
+        assert!(editing.set(true));
+        let first = editing.back.unwrap();
+        assert!(editing.begin_dismissal(Some(first)));
+        assert!(!editing.active && editing.back.is_none());
+        assert!(!editing.begin_dismissal(Some(first)));
+        assert!(editing.set(true));
+        let next = editing.back.unwrap();
+        assert_ne!(first, next);
+        assert!(!editing.begin_dismissal(Some(first)));
+        assert!(editing.active && editing.back == Some(next));
+        assert!(editing.begin_dismissal(Some(next)));
     }
 
     #[cfg(feature = "managed-document-editor")]

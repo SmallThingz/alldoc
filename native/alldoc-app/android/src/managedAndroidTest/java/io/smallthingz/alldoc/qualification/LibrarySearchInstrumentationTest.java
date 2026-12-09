@@ -471,6 +471,81 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    @Test public void systemBackKeepsSearchBufferAndSelectionAcrossEditingVisits() {
+        org.junit.Assume.assumeTrue("app Back requires API 33+", android.os.Build.VERSION.SDK_INT >= 33);
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            AtomicReference<EditText> field = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
+            button(window, "Close search", close -> {
+                EditText editor = find(close.getRootView(), EditText.class, EditText::hasFocus);
+                assertNotNull(editor);
+                field.set(editor);
+                buffer.set(editor.getText());
+                InputConnection input = editor.onCreateInputConnection(new EditorInfo());
+                assertTrue(input.commitText("report", 1));
+                assertTrue(input.setSelection(5, 2));
+            });
+            for (int visit = 0; visit < 2; visit++) {
+                boolean refocus = visit != 0;
+                whenVisible(window, Button.class, b -> isTrailingClear(b, field.get()), clear -> {
+                    EditText editor = field.get();
+                    if (refocus) assertTrue(editor.requestFocus());
+                    assertTrue(editor.hasFocus());
+                    editor.onEditorAction(EditorInfo.IME_ACTION_SEARCH);
+                });
+                // Send Activity Back, not the first Back that some IMEs consume.
+                whenVisible(window, Button.class, b -> isTrailingClear(b, field.get()) && imeSettled(b, false),
+                        clear -> assertTrue(field.get().hasFocus()));
+                runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+                whenVisible(window, Button.class, b -> isTrailingClear(b, field.get()) && !field.get().hasFocus(), clear -> {
+                    assertSame(field.get(), find(clear.getRootView(), EditText.class,
+                            e -> "Find documents".equals(e.getContentDescription())));
+                    assertSame(buffer.get(), field.get().getText());
+                    assertEquals("report", buffer.get().toString());
+                    assertEquals(5, field.get().getSelectionStart());
+                    assertEquals(2, field.get().getSelectionEnd());
+                });
+            }
+        }
+    }
+
+    @Test public void keyboardBackFromEmptySearchReturnsFocusToTheInlineFindAction() {
+        org.junit.Assume.assumeTrue("app Back requires API 33+", android.os.Build.VERSION.SDK_INT >= 33);
+        org.junit.Assume.assumeTrue("requires space for Find even before the editing row expands",
+                "inline".equals(InstrumentationRegistry.getArguments().getString("alldocLibrary.editingBackTarget")));
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            AtomicReference<EditText> field = new AtomicReference<>();
+            button(window, "Close search", close -> {
+                EditText editor = find(close.getRootView(), EditText.class, EditText::hasFocus);
+                assertNotNull(editor);
+                field.set(editor);
+                assertTrue(editor.requestFocusFromTouch());
+                assertFalse(editor.isInTouchMode());
+                View slot = (View) editor.getParent();
+                float density = editor.getResources().getDisplayMetrics().density;
+                assertTrue(slot.getWidth() - slot.getPaddingLeft() - slot.getPaddingRight()
+                        >= Math.round(48 * density) + Math.round(128 * density));
+                editor.onEditorAction(EditorInfo.IME_ACTION_SEARCH);
+            });
+            whenVisible(window, Button.class, b -> "Close search".contentEquals(b.getText()) && imeSettled(b, false),
+                    close -> assertSame(field.get(), close.getRootView().findFocus()));
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            whenVisible(window, View.class, v -> !(v instanceof EditText) && v.isFocused() && v.isClickable()
+                    && "Find documents".equals(v.getContentDescription()), find -> {
+                assertTrue(find.hasWindowFocus() && field.get().isAttachedToWindow());
+                assertFalse(field.get().hasFocus());
+            });
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
+            button(window, "Close search", close -> assertSame(field.get(), close.getRootView().findFocus()));
+        }
+    }
+
     @Test public void dormantSearchLetsSystemBackThroughAndRefocusStartsANewVisit() {
         org.junit.Assume.assumeTrue("selected system Back bridge requires API 33+", android.os.Build.VERSION.SDK_INT >= 33);
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();

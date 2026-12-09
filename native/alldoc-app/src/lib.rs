@@ -461,9 +461,12 @@ impl Shell {
             let dismissed = self.home.dismiss_menu_if_current(scene, owner);
             #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
             if !dismissed {
-                // Only the current editing visit can own Home Back below a menu.
+                // Sample the last edit before dismissal. Escape, retirement or a newer
+                // editing visit may have superseded the claim since presentation.
                 self.take_search_text();
-                self.library_search = None;
+                if let Some(field) = &mut self.library_search && field.dismiss_editing(Some(owner)).is_err() {
+                    self.library_search = None;
+                }
             }
             #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
             debug_assert!(dismissed);
@@ -615,7 +618,7 @@ impl Shell {
                     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                     Some(HomeEffect::DismissSearchKeyboard(editor)) => {
                         if let Some(field) = self.library_search.as_mut().filter(|f| f.action == editor)
-                            && field.dismiss_for_menu().is_err() {
+                            && field.dismiss_editing(None).is_err() {
                             self.library_search = None;
                         }
                         self.show_home();

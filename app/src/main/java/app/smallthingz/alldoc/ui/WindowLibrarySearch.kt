@@ -198,12 +198,12 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private fun fitsInline(width: Int, padding: Int) = width - padding >=
         host.context.readerDp(LIBRARY_ACTION_DP) + host.context.readerDp(LIBRARY_EDITOR_DP)
 
-    private fun updateLauncher() {
+    private fun updateLauncher(returningFromEditor: Boolean = false) {
         val slot = field.layoutParams ?: return
         val ctx = host.context
         // This slot is one row high. Stock wraps the action below the field when its
         // 128dp editor cannot fit; that second row would be clipped by the managed host.
-        val show = editing == false && !input.hasFocus() && input.length() == 0 &&
+        val show = editing == false && (!input.hasFocus() || returningFromEditor) && input.length() == 0 &&
             fitsInline(slot.width, field.paddingLeft + field.paddingRight) &&
             measuredWidth == slot.width && naturalHeight in 1..slot.height
         if (show == (launcher?.parent != null)) return
@@ -274,12 +274,23 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         if (clearWithoutFocus()) focus()
     }
 
-    fun dismissForMenu() {
+    fun dismissEditing(fromBack: Boolean) {
         if (closed || retired || !visit.isCurrent() || !current()) return
         editing = false
         val request = cancelKeyboardRequest()
         if (!ownsField()) return
         input.preservingLibrarySelection({ inputRevision }, ::ownsField) {
+            // Like stock, return keyboard focus only from the owned editor, never
+            // from a newer control. Only the actual inline launcher belongs to this
+            // binding; do not guess at an SDK Clear button or post a focus request.
+            if (fromBack && !input.isInTouchMode && input.hasWindowFocus() && host.rootView.findFocus() === input) {
+                updateLauncher(returningFromEditor = true)
+                val target = launcher
+                if (target != null && target.isShown && target.isEnabled && target.isFocusable &&
+                    request == focusRequest && ownsField() && input.hasWindowFocus() && host.rootView.findFocus() === input)
+                    target.requestFocus()
+            }
+            if (!ownsField() || request != focusRequest) return@preservingLibrarySelection
             field.releaseLibraryEditorFocus()
             if (ownsField()) updateLauncher()
             // A focus listener may have transferred input to a different editor/window.

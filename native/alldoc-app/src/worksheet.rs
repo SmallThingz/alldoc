@@ -13,8 +13,8 @@ const WIRE_MAX_COLUMNS: u32 = 512;
 const MAX_MERGES: usize = 4096;
 const MAX_COPY_CELLS: u64 = 65_536;
 const MAX_EXTENT: f64 = 1e9;
-const MIN_ZOOM: f32 = 0.25;
-const MAX_ZOOM: f32 = 32.0;
+pub(crate) const MIN_ZOOM: f32 = 0.25;
+pub(crate) const MAX_ZOOM: f32 = 32.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {

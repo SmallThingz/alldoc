@@ -222,6 +222,57 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    // Read the actual native status after keyboard activation; do not move focus to it.
+    private static String visibleWorksheetLocation(ActivityScenario<Activity> window, int percent, String prior) {
+        AtomicReference<String> result = new AtomicReference<>();
+        whenVisible(window, android.widget.TextView.class, v -> {
+            String text = v.getText().toString();
+            return v.hasWindowFocus() && text.startsWith("Viewport Cell ") && text.endsWith(" · " + percent + "%")
+                    && !text.equals(prior) && v.getLayout() != null;
+        }, status -> {
+            String text = status.getText().toString();
+            android.text.Layout layout = status.getLayout();
+            int last = layout.getLineForOffset(text.length() - 1);
+            assertEquals("final zoom digit clipped", 0, layout.getEllipsisCount(last));
+            Rect visible = new Rect();
+            assertTrue(status.getLocalVisibleRect(visible));
+            assertTrue("location extends below the visible label",
+                    status.getTotalPaddingTop() + layout.getLineBottom(last) - status.getScrollY() <= visible.bottom);
+            AccessibilityNodeInfo node = status.createAccessibilityNodeInfo();
+            try {
+                assertTrue(node.isVisibleToUser());
+                assertEquals(text, String.valueOf(node.getText()));
+            } finally { node.recycle(); }
+            result.set(text);
+        });
+        return result.get();
+    }
+
+    /** Same indexed workbook; a grid-capable window with room for the viewport label. */
+    @Test public void worksheetKeyboardZoomAndPanExposeLocationIndependentlyOfSelection() {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.repeatedOdsRow");
+        org.junit.Assume.assumeTrue("requires the existing repeated-cells ODS", row != null);
+        assertFalse(row.isEmpty());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
+            activateReaderButtonFromKeyboard(window, "Worksheet grid");
+            assertEquals("Viewport Cell A1 · 100%", visibleWorksheetLocation(window, 100, null));
+            activateReaderButtonFromKeyboard(window, "Cell B1: Value");
+            activateReaderButtonFromKeyboard(window, "Zoom in");
+            String zoomed = visibleWorksheetLocation(window, 150, null);
+            activateReaderButtonFromKeyboard(window, "Pan right");
+            String panned = visibleWorksheetLocation(window, 150, zoomed);
+            activateReaderButtonFromKeyboard(window, "Pan left");
+            assertEquals(zoomed, visibleWorksheetLocation(window, 150, panned));
+            activateReaderButtonFromKeyboard(window, "Zoom out");
+            assertEquals("Viewport Cell A1 · 100%", visibleWorksheetLocation(window, 100, null));
+            button(window, "Selected: Cell B1: Value", b -> assertTrue(b.isShown()));
+            activateReaderButtonFromKeyboard(window, "Back to Home");
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus()));
+        }
+    }
+
     /** Same indexed ODS, in an already arranged window with room for a value but not the grid. */
     @Test public void compactWorksheetShowsASelectableValueWithoutGridControls() {
         String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.compactRepeatedOdsRow");

@@ -1,20 +1,20 @@
 //! Native, viewport-scoped view of picker-decoded values, not worksheet layout.
 use super::{Label, TextPreview, reader_actions};
-use crate::worksheet::{Geometry, Pose, SheetId, SheetToken, Viewport, Worksheet};
-use native_ui::{IRect, dsl::{ActionId, Content, Node}, ui};
+use crate::worksheet::{Geometry, MAX_ZOOM, MIN_ZOOM, Pose, SheetId, SheetToken, Viewport, Worksheet};
+use native_ui::{IPoint, IRect, dsl::{ActionId, Content, Node}, ui};
 use smallthingz_native_ui::alldoc::{
     ReaderAction, ReaderActions, ReaderPaging, ReaderPalette, ReaderSectionLayout, ReaderText,
 };
-use std::ops::Range;
+use std::{fmt::{self, Write as _}, ops::Range};
 
 const SCOPE: &str = "Decoded cell values · not workbook layout\nRow/column visibility and formatting are not applied.";
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Address(u32, u32);
 
-impl Address {
-    fn label(self) -> String {
+impl fmt::Display for Address {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The same address formatting as the text reader; no inferred value.
-        Label::SheetCell { row: self.0, column: self.1 as u16 }.to_string()
+        Label::SheetCell { row: self.0, column: self.1 as u16 }.fmt(f)
     }
 }
 
@@ -62,8 +62,16 @@ const PREVIOUS_SHEET: usize = 6;
 const NEXT_SHEET: usize = 7;
 const MODE: usize = 8;
 const CONTROL_LABELS: [&str; 6] = ["Pan up", "Pan down", "Pan left", "Pan right", "Zoom out", "Zoom in"];
-const MIN_ZOOM: f32 = 0.75;
-const MAX_ZOOM: f32 = 4.0;
+// Match the directional scroll and zoom actions of the stock worksheet.
+const PAGE_FRACTION: f64 = 0.8;
+const ZOOM_STEP: f32 = 1.5;
+
+#[derive(PartialEq, Eq)]
+struct StatusKey {
+    sheet: SheetToken,
+    selected: Option<Address>,
+    inline_viewport: Option<(Address, u16)>,
+}
 
 pub(super) struct Grid {
     worksheet: Worksheet,
@@ -75,9 +83,11 @@ pub(super) struct Grid {
     control_mask: u16,
     showing: bool,
     pending_anchor: Option<Address>,
-    status_key: Option<(SheetToken, Option<Address>)>,
+    status_key: Option<StatusKey>,
     status: String,
     selected_label: String,
+    location_key: Option<(Address, u16)>,
+    location: String,
     viewport: Option<IRect>,
     density: f64,
     visible: Vec<Visible>,
@@ -125,6 +135,7 @@ impl Grid {
             controls, control_mask: 0,
             showing: false, pending_anchor: None,
             status_key: None, status: String::new(), selected_label: String::new(),
+            location_key: None, location: String::new(),
             viewport: None, density: 1.0, visible: Vec::new(), projection: None, showing_field: None,
         })
     }
@@ -180,9 +191,24 @@ impl Grid {
         self.entry(address).map(|block| &*preview.blocks[block].text)
     }
 
-    fn update_status(&mut self, preview: &TextPreview, active: Option<Address>) {
-        let key = (self.worksheet.token(), active);
-        if self.status_key == Some(key) { return; }
+    fn update_status(&mut self, preview: &TextPreview, active: Option<Address>, separate_location: bool) {
+        // Selection can stay put while the camera moves. Derive the visible
+        // corner from the clamped projection, not the selection or a pan request.
+        let viewport = self.viewport.and_then(|b| {
+            if self.sheet_data().entries.is_empty() { return None; }
+            let first = self.worksheet.projection()?.cell_at(IPoint::new(b.left, b.top))?;
+            Some((Address(first.first_row, first.first_column), (self.worksheet.pose().zoom * 100.0) as u16))
+        });
+        if self.location_key != viewport {
+            self.location_key = viewport;
+            self.location.clear();
+            if let Some((first, percent)) = viewport {
+                write!(self.location, "Viewport {first} · {percent}%").unwrap();
+            }
+        }
+        let inline_viewport = viewport.filter(|_| !separate_location);
+        let key = StatusKey { sheet: self.worksheet.token(), selected: active, inline_viewport };
+        if self.status_key.as_ref() == Some(&key) { return; }
         self.status_key = Some(key);
         self.status.clear();
         let sheet = self.sheet();
@@ -190,7 +216,7 @@ impl Grid {
         if preview.partial { self.status.push_str(" · partial preview"); }
         self.selected_label.clear();
         if let Some(address) = active {
-            let label = address.label();
+            let label = address.to_string();
             self.status.push_str(" · selected ");
             self.status.push_str(&label);
             let value = self.value(preview, address);
@@ -200,6 +226,10 @@ impl Grid {
                 self.selected_label.push_str(": ");
                 append_caption(&mut self.selected_label, value);
             }
+        }
+        if inline_viewport.is_some() {
+            self.status.push('\n');
+            self.status.push_str(&self.location);
         }
     }
 
@@ -266,14 +296,13 @@ impl Grid {
         let focus = [f64::from(viewport.left) + width * 0.5,
                      f64::from(viewport.top) + height * 0.5];
         let mut pan = [0.0, 0.0];
-        let zoom = self.worksheet.pose().zoom;
         let factor = match control {
-            UP => { pan[1] = height * 0.75; 1.0 }
-            DOWN => { pan[1] = height * -0.75; 1.0 }
-            LEFT => { pan[0] = width * 0.75; 1.0 }
-            RIGHT => { pan[0] = width * -0.75; 1.0 }
-            ZOOM_OUT => (zoom / 1.25).max(MIN_ZOOM) / zoom,
-            ZOOM_IN => (zoom * 1.25).min(MAX_ZOOM) / zoom,
+            UP => { pan[1] = height * PAGE_FRACTION; 1.0 }
+            DOWN => { pan[1] = height * -PAGE_FRACTION; 1.0 }
+            LEFT => { pan[0] = width * PAGE_FRACTION; 1.0 }
+            RIGHT => { pan[0] = width * -PAGE_FRACTION; 1.0 }
+            ZOOM_OUT => 1.0 / ZOOM_STEP,
+            ZOOM_IN => ZOOM_STEP,
             _ => return false,
         };
         let Some(generation) = self.worksheet.viewport_generation() else { return false; };
@@ -330,7 +359,7 @@ impl Grid {
                             cell.bounds = bounds;
                             next.push(cell);
                         } else if let Some([action]) = reader_actions::<1>() {
-                            let mut label = address.label();
+                            let mut label = address.to_string();
                             if let Some(value) = self.value(preview, address) {
                                 label.push_str(": ");
                                 append_caption(&mut label, value);
@@ -382,7 +411,11 @@ impl Grid {
         let dock = dp(64.0).min(h / 4);
         let bottom = (h - dock).min(toolbar.saturating_add(dp(960.0)));
         let usable = w / 3 >= target && w >= dp(192.0) && bottom - toolbar >= dp(36.0);
-        let rect = if usable { IRect::new(0, toolbar, w.min(dp(1536.0)), bottom) }
+        // A separate line keeps the camera readable even with a long sheet
+        // title. On short windows retain the existing controls and cell band.
+        let separate_location = usable && bottom - toolbar >= dp(36.0) + dp(28.0);
+        let grid_top = if separate_location { toolbar + dp(28.0) } else { toolbar };
+        let rect = if usable { IRect::new(0, grid_top, w.min(dp(1536.0)), bottom) }
             else { IRect::new(0, 0, 0, 0) };
         self.project(rect, unit, preview);
 
@@ -397,7 +430,7 @@ impl Grid {
         } else if self.showing_field.is_none() {
             self.showing_field = reader_actions::<1>().map(|[id]| id);
         }
-        self.update_status(preview, active);
+        self.update_status(preview, active, separate_location);
         let section_ids = [self.controls[PREVIOUS_SHEET], self.controls[NEXT_SHEET]];
 
         let text = ReaderText { scope: SCOPE, status: &self.status, body: "" };
@@ -438,7 +471,7 @@ impl Grid {
         let pan = self.worksheet.projection().map_or([false; 4], |view| view.pan_availability());
         let zoom = self.worksheet.pose().zoom;
         let enabled = [pan[0], pan[1], pan[2], pan[3], zoom > MIN_ZOOM, zoom < MAX_ZOOM];
-        let mut children = Vec::with_capacity(self.visible.len() + 8);
+        let mut children = Vec::with_capacity(self.visible.len() + 8 + usize::from(separate_location));
         for (i, label) in CONTROL_LABELS.into_iter().enumerate() {
             let col = (i % 3) as i32;
             let top = (i / 3) as i32 * row;
@@ -446,6 +479,9 @@ impl Grid {
             let right = (i64::from(w) * i64::from(col + 1) / 3) as i32;
             children.push(ui!(button(IRect::new(left, top, right, top + row), None, label,
                 self.controls[i], enabled[i])));
+        }
+        if separate_location {
+            children.push(ui!(text(IRect::new(0, toolbar, w, grid_top), None, &self.location)));
         }
         for cell in &self.visible {
             let label = if Some(cell.address) == active { &*self.selected_label } else { &*cell.label };
@@ -752,6 +788,86 @@ mod tests {
         press(&mut shell, "Text preview");
         assert!(shell.update(AppEvent::Action(prev)).is_empty(), "a prior text view switched sheets");
         press(&mut shell, "Previous sheet");
+    }
+
+    #[test]
+    fn worksheet_camera_uses_stock_page_and_zoom_actions_and_reports_the_visible_corner() {
+        let mut shell = mount(include_bytes!("../../documents/fixtures/repeated-cells.ods"));
+        let pose = |shell: &Shell| {
+            let Route::Reader(reader) = &shell.route else { panic!("lost worksheet") };
+            let grid = reader.grid.as_ref().unwrap().borrow();
+            (grid.worksheet.pose(), grid.viewport.unwrap())
+        };
+        let status = |shell: &Shell| shell.with_node(ReaderPalette::Inherit, |root| {
+            let mut labels = Vec::new();
+            for_nodes(root, &mut |node| {
+                if let Content::Text { text } = node.content {
+                    if text.starts_with("Sheet 1:") || text.starts_with("Viewport ") { labels.push(text.to_owned()); }
+                }
+            });
+            labels.join("\n")
+        }).unwrap();
+        press(&mut shell, "Worksheet grid");
+        let _ = button(&shell, "Zoom in").unwrap(); // submit the initial viewport
+        let (_, body) = pose(&shell);
+        let width = f64::from(body.right - body.left);
+        press(&mut shell, "Zoom in");
+        let (zoomed, _) = pose(&shell);
+        assert_eq!(zoomed.zoom, 1.5, "stock zoom step");
+        assert!((zoomed.x - width / 6.0).abs() < 1e-6, "zoom lost its center");
+        assert!(status(&shell).contains("Viewport Cell A1 · 150%"));
+        press(&mut shell, "Pan right");
+        let (right, _) = pose(&shell);
+        assert!((right.x - zoomed.x - width * 0.8 / 1.5).abs() < 1e-6, "stock page step");
+        let text = status(&shell);
+        assert!(text.contains("Viewport Cell B1 · 150%") && text.contains("selected Cell A1"), "{text}");
+        press(&mut shell, "Pan left");
+        assert!(status(&shell).contains("Viewport Cell A1 · 150%"));
+        shell.update(AppEvent::Resized(WindowMetrics::new(140, 760)));
+        assert!(!status(&shell).contains("Viewport"), "compact value is not a painted grid");
+        selected(&shell, "Value");
+    }
+
+    #[test]
+    fn worksheet_camera_reaches_both_stock_zoom_limits_without_losing_the_selection() {
+        let mut shell = mount(&sparse_ods());
+        press(&mut shell, "Worksheet grid");
+        for (label, limit) in [("Zoom out", 0.25), ("Zoom in", 32.0)] {
+            for _ in 0..16 {
+                if !button(&shell, label).unwrap().2 { break; }
+                press(&mut shell, label);
+            }
+            let (disabled, _, enabled) = button(&shell, label).unwrap();
+            assert!(!enabled && shell.update(AppEvent::Action(disabled)).is_empty());
+            let Route::Reader(reader) = &shell.route else { panic!("lost worksheet") };
+            let grid = reader.grid.as_ref().unwrap().borrow();
+            assert_eq!(grid.worksheet.pose().zoom, limit, "stock zoom endpoint");
+            assert!(grid.selected() == Some(Address(1_000_000, 1)));
+        }
+    }
+
+    #[test]
+    fn minimum_zoom_projects_only_the_viewport_on_a_maximum_extent_sheet() {
+        use crate::reading_scene::{BlockText, ExternalTextKind, TextBlock};
+        let preview = TextPreview {
+            sections: vec!["Wide".into()], sheet_starts: vec![0], source_blocks: 1, partial: false,
+            family: ExternalTextKind::Sheet, blocks: vec![TextBlock { section: 0,
+                kind: Label::SheetCell { row: 1_048_575, column: 16_383 }, text: BlockText::new("End".into()) }],
+        };
+        let mut grid = Grid::new(&preview).unwrap();
+        assert!(grid.toggle(0, None));
+        let draw = |grid: &mut Grid| grid.with_node(4096, 4096, 1.0, 1.0, &preview,
+            ActionId(1), ReaderPalette::Inherit, |_| ());
+        draw(&mut grid);
+        while grid.worksheet.pose().zoom > 0.25 {
+            assert!(grid.activate(grid.controls[ZOOM_OUT]));
+            draw(&mut grid);
+        }
+        // The shared reader body is at most 640dp wide. The projected band
+        // is at most 960dp high. At 25%, a cell is 32 by 12dp, plus a
+        // possible clipped band on each axis.
+        assert!(!grid.visible.is_empty() && grid.visible.len() <= 21 * 81);
+        assert!(grid.selected() == Some(Address(1_048_575, 16_383)));
     }
 
     #[test]

@@ -667,7 +667,7 @@ impl Shell {
                     self.show_home();
                 }
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
-                Route::External(flow) if action == flow.home_action() => self.show_home(),
+                Route::External(flow) if Some(action) == flow.home_action() => self.show_home(),
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
                 Route::External(flow) if flow.failure().is_some_and(|f| f.chooses(action)) => {
                     // A new foreground selection, even if the failed open began from Recents.
@@ -832,10 +832,10 @@ impl Shell {
                 };
                 if let Some(failure) = flow.failure() {
                     return Some(failure.preview(
-                        bounds, density(self.configuration), font_scale(self.configuration), BACK_TO_HOME, submit,
+                        bounds, density(self.configuration), font_scale(self.configuration), submit,
                     ));
                 }
-                (flow.message(), flow.home_action(), submit)
+                (flow.message(), flow.home_action()?, submit)
             }
             #[cfg(all(target_os = "android", feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
             Route::Pdf(page) => {
@@ -869,7 +869,7 @@ impl Shell {
         let Route::External(flow) = &self.route else { return None; };
         let failure = flow.failure()?;
         Some(failure.with_node(self.metrics.bounds(), density(self.configuration), font_scale(self.configuration),
-            BACK_TO_HOME, submit).unwrap_or(Ok(())))
+            submit).unwrap_or(Ok(())))
     }
 
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]

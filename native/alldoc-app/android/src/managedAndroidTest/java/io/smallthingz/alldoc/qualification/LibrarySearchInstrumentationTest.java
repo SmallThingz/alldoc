@@ -863,7 +863,14 @@ public final class LibrarySearchInstrumentationTest {
     /** Use only the owner's already-indexed, nonprivate malformed DOCX; no provider or catalog setup. */
     @Test public void systemBackFromAnOpenFailureRestoresTheSameLibraryWindow() {
         org.junit.Assume.assumeTrue("requires the system Back bridge", android.os.Build.VERSION.SDK_INT >= 33);
-        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        checkReturnFromOpenFailure(window -> InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK));
+    }
+
+    @Test public void visibleBackFromAnOpenFailureIsKeyboardReachableAndRestoresLibrary() {
+        checkReturnFromOpenFailure(window -> activateReaderButtonFromKeyboard(window, "Back to Home"));
+    }
+
+    private static void checkReturnFromOpenFailure(java.util.function.Consumer<ActivityScenario<Activity>> leaveFailure) {
         String label = InstrumentationRegistry.getArguments().getString("alldocLibrary.malformedRowCaption");
         org.junit.Assume.assumeTrue("requires the uniquely named, already-indexed malformed fixture", label != null);
         assertFalse(label.isEmpty());
@@ -875,7 +882,7 @@ public final class LibrarySearchInstrumentationTest {
             whenVisible(window, android.widget.TextView.class, v -> v.hasWindowFocus() &&
                     "Missing ZIP end record".contentEquals(v.getText()), v ->
                     assertNull(find(v.getRootView(), EditText.class, e -> "Find documents".equals(e.getContentDescription()))));
-            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            leaveFailure.accept(window);
             whenVisible(window, EditText.class, e -> e.hasWindowFocus() && "Find documents".equals(e.getContentDescription()),
                     restored -> assertFalse(restored.hasFocus()));
             documentRow(window, label, row -> assertTrue(row.isShown()));

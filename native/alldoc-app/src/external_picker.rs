@@ -434,13 +434,13 @@ impl Flow {
         }
     }
 
-    pub(super) fn home_action(&self) -> ActionId {
+    pub(super) fn home_action(&self) -> Option<ActionId> {
         match self.0.as_ref().map(|live| &live.phase) {
-            Ok(Phase::Picking(_, _, home)) => *home,
-            Ok(Phase::Opening(visit) | Phase::Parsing(visit)) => visit.home,
+            Ok(Phase::Picking(_, _, home)) => Some(*home),
+            Ok(Phase::Opening(visit) | Phase::Parsing(visit)) => Some(visit.home),
             #[cfg(feature = "external-pdf-page")]
-            Ok(Phase::Pdf(_, page)) => page.home,
-            Err(_) => crate::BACK_TO_HOME,
+            Ok(Phase::Pdf(_, page)) => Some(page.home),
+            Err(failure) => failure.home_action(),
         }
     }
 

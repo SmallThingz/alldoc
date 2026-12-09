@@ -35,6 +35,51 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public final class LibrarySearchInstrumentationTest {
+    /** Use only a prearranged read grant for tests/fixtures/report.docx. Do not create a grant or pick a file. */
+    @Test public void incomingReportAndBackPreserveTheLastLibraryEdit() {
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        String fixture = InstrumentationRegistry.getArguments().getString("alldocLibrary.incomingReportUri");
+        org.junit.Assume.assumeTrue("requires the authorized nonprivate report fixture", fixture != null);
+        android.net.Uri uri = android.net.Uri.parse(fixture);
+        assertEquals("content", uri.getScheme());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            activateIdleSearch(window);
+            AtomicReference<EditText> old = new AtomicReference<>();
+            whenVisible(window, EditText.class, e -> e.hasWindowFocus() && e.hasFocus()
+                    && "Find documents".equals(e.getContentDescription()), e -> old.set(e));
+            window.onActivity(activity -> {
+                assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED, activity.checkUriPermission(uri,
+                        android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                EditText e = old.get();
+                assertSame(e, activity.getCurrentFocus());
+                assertEquals(0, e.length());
+                InputConnection input = e.onCreateInputConnection(new EditorInfo());
+                assertNotNull(input);
+                assertTrue(input.commitText("field notes", 1));
+                assertTrue(input.setSelection(9, 2));
+                // Same UI dispatch: the result-wake socket cannot run between the edit and the offer.
+                runner.callActivityOnNewIntent(activity, new Intent(Intent.ACTION_VIEW, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            });
+            // The failure and loading screens can also have Back. Require the real report first.
+            whenVisible(window, android.widget.TextView.class,
+                    v -> "Field notes and measurements".contentEquals(v.getText()), title -> {
+                assertFalse(old.get().isAttachedToWindow());
+                Button back = find(title.getRootView(), Button.class, b -> "Back to Home".contentEquals(b.getText()));
+                assertNotNull(back);
+                assertTrue(back.performClick());
+            });
+            whenVisible(window, EditText.class, e -> e != old.get() && e.hasWindowFocus() && e.isLaidOut()
+                    && "Find documents".equals(e.getContentDescription()), restored -> {
+                assertEquals("field notes", restored.getText().toString());
+                assertEquals(9, restored.getSelectionStart());
+                assertEquals(2, restored.getSelectionEnd());
+                assertFalse("returning to Library must not start a new editing visit", restored.hasFocus());
+            });
+        }
+    }
+
     @Test public void enteringLibraryShowsIdleFieldWithoutOpeningKeyboard() {
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", tab -> assertTrue(tab.performClick()));

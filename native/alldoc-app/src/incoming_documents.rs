@@ -67,6 +67,10 @@ impl Shell {
                     }
                     flow
                 };
+                // A new intent can reach this pump while the Library edit's result wake
+                // is still queued. Commit that visit's text before navigation retires its
+                // field and selection. A stale offer above must not drain Home's inbox.
+                self.take_search_text();
                 self.route = Route::External(flow);
                 // A start failure has no guaranteed future wake. Apply exactly
                 // this result now, with the same proof check as asynchronous ready.

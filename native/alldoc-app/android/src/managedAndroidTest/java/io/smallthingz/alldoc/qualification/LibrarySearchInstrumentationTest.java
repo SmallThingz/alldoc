@@ -392,6 +392,44 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** A prearranged short landscape viewport (e.g. 640 by 160 dp at normal font). */
+    @Test public void compactPdfFitKeepsTheWholePageBelowKeyboardPagingControls() throws Exception {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.compactGuidePdfRow");
+        org.junit.Assume.assumeTrue("requires the compact original-colors office guide fixture", row != null);
+        assertFalse(row.isEmpty());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+            int blue = Color.rgb(31, 92, 117);
+            byte[] first = awaitOfficeGuidePage(window, 1, blue);
+            whenVisible(window, ImageView.class, image -> guideFit(image)
+                    && image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable, image -> {
+                View root = image.getRootView();
+                float density = image.getResources().getDisplayMetrics().density;
+                Rect page = new Rect();
+                assertTrue(image.getGlobalVisibleRect(page));
+                assertEquals(image.getHeight(), page.height());
+                assertEquals(image.getWidth(), page.width());
+                assertTrue("Fit must leave room for the page", page.height() >= 88 * density);
+                for (String caption : new String[]{"Back", "Previous", "Next"}) {
+                    Button control = find(root, Button.class, b -> caption.contentEquals(b.getText()));
+                    assertNotNull(caption, control);
+                    Rect bounds = new Rect();
+                    assertTrue(control.getGlobalVisibleRect(bounds));
+                    assertTrue("compact header sits above the page: " + caption, bounds.bottom <= page.top);
+                    assertTrue("full target: " + caption,
+                            bounds.width() >= 48 * density && bounds.height() >= 48 * density);
+                }
+            });
+            activateReaderButtonFromKeyboard(window, "Next");
+            awaitOfficeGuidePage(window, 2, Color.rgb(143, 59, 41));
+            activateReaderButtonFromKeyboard(window, "Previous");
+            assertArrayEquals(first, awaitOfficeGuidePage(window, 1, blue));
+            activateReaderButtonFromKeyboard(window, "Back");
+            documentRow(window, row, b -> assertTrue(b.hasWindowFocus()));
+        }
+    }
+
     /** Roomy detail-capable window, original colors, the owner's already-indexed office-guide.pdf. */
     @Test public void keyboardPdfZoomAndPanShowTheRequestedCropAndRestoreFit() throws Exception {
         String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.zoomOfficeGuidePdfRow");

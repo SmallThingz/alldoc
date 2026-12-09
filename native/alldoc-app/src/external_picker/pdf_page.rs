@@ -188,9 +188,15 @@ impl<I> PdfPage<I> {
         self.shown.as_ref().filter(|base| base.candidate.request().appearance == self.appearance)
     }
 
+    #[cfg(test)]
     pub(super) fn set_viewport(&mut self, width: i32, height: i32, density: f32) {
-        let layout = ReaderLayout::new(width, height, density);
-        if layout.body_size() != self.layout.body_size() {
+        self.configure_viewport(width, height, density, 1.0);
+    }
+
+    pub(super) fn configure_viewport(&mut self, width: i32, height: i32, density: f32, font: f32) -> bool {
+        let layout = ReaderLayout::for_pdf(width, height, density, font, self.count);
+        let changed = layout.body_size() != self.layout.body_size();
+        if changed {
             self.drop_neighbor();
             self.generation = self.generation.checked_add(1).expect("PDF viewport generation exhausted");
             // Only an undispatched, size-only replacement can disappear here.
@@ -200,6 +206,7 @@ impl<I> PdfPage<I> {
             }
         }
         self.layout = layout;
+        changed
     }
 
     // Only an installed, still-shown whole page can remain Ready. Its immutable
@@ -1356,6 +1363,55 @@ mod tests {
         assert!(page.take_request().is_none());
         assert!(page.navigate(retry));
         assert!(!page.navigate(retry));
+    }
+
+    #[test]
+    fn compact_landscape_fit_uses_its_actual_body_for_demand_and_display() {
+        for (w, h, density, font) in [(640,160,1.0,1.0),(1280,320,2.0,1.0),(1080,192,1.0,2.0)] {
+            let mut page = reader();
+            page.configure_viewport(w, h, density, font);
+            let r = page.take_request().unwrap();
+            let plan = candidate(r).plan;
+            assert_eq!(r.body, page.layout.body_size());
+            assert!(r.body.1 >= (88.0 * density) as i32);
+            assert_eq!(page.finish_idle(Ok(prepared(r, 9))), Completion::Installed);
+            let bounds = IRect::new(0, 0, w, h);
+            let body = page.layout.body_bounds();
+            page.with_preview(bounds, density, font, |rect, image| {
+                assert_eq!(*image, 9);
+                assert_eq!(rect, aspect_fit(portrait(), r.body).unwrap());
+                assert!((rect.bottom - rect.top) as u32 - plan.size.height() <= 2);
+                ui!(text(rect, None, "page"))
+            }, |node| {
+                let Content::Frame { children } = node.content else { panic!("PDF frame") };
+                let [back, scope, status, surface, previous, next] = children else { panic!("PDF controls") };
+                assert_eq!(surface.bounds, body);
+                for n in [back, scope, status, previous, next] {
+                    assert!(n.bounds.bottom <= body.top && n.bounds.right > n.bounds.left);
+                }
+                assert!(matches!(next.content, Content::Button { label: "Next", enabled: true, .. }));
+                assert!(matches!(previous.content, Content::Button { label: "Previous", enabled: false, .. }));
+            });
+        }
+    }
+
+    #[test]
+    fn compact_pdf_font_change_retires_only_a_different_fit() {
+        let mut page = reader();
+        page.configure_viewport(1080, 192, 1.0, 1.0);
+        let old = page.take_request().unwrap();
+        assert!(page.configure_viewport(1080, 192, 1.0, 2.0));
+        assert!(page.take_request().is_none());
+        assert_eq!(page.finish_idle(Ok(prepared(old, 1))), Completion::Stale);
+        let current = page.take_request().unwrap();
+        assert_ne!(old.body, current.body);
+        assert_eq!(page.finish_idle(Ok(prepared(current, 2))), Completion::Installed);
+        assert!(!page.configure_viewport(1080, 192, 1.0, 2.0));
+        assert!(page.take_request().is_none());
+        for (w, h, density, font) in [(360,320,1.0,2.0), (640,160,1.0,2.0), (1144,1092,2.0,1.0), (0,0,1.0,1.0)] {
+            page.configure_viewport(w, h, density, font);
+            assert_eq!(page.layout.body_bounds(), ReaderLayout::new(w, h, density).body_bounds());
+        }
     }
 
     #[test]

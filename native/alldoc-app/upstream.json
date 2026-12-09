@@ -621,6 +621,27 @@
           }
         }
       ]
+    },
+    {
+      "path": "third_party/patches/components-d213-compact-pdf-fit.patch",
+      "sha256": "69b8300fa9c45ef8e14d525d5918f472d79d5252c0b077ca6de9e5b4b1f15cb4",
+      "tree": "bfc567e0a7edd4d3318181057605148bf0121f1c",
+      "files": [
+        {
+          "path": "app/alldoc/common/reader.rs",
+          "mode": "100644",
+          "pre": {
+            "sha256": "1714fbb3045ed47edc7b8eecafd851c9f699acd9b3c316b86706037a96a943c8",
+            "git_blob": "e9a9d9691a5978132af3b722728d05301892c06a",
+            "bytes": 32401
+          },
+          "post": {
+            "sha256": "049df2fe8a1213be1e76dc4ad25126f73a31d9dbc7bf019eb4852474a04486b1",
+            "git_blob": "e23c362fef50f9a8636cbb0eee58b6f308806419",
+            "bytes": 34584
+          }
+        }
+      ]
     }
   ]
 }

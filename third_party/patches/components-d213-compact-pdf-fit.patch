@@ -1,0 +1,48 @@
+diff --git a/app/alldoc/common/reader.rs b/app/alldoc/common/reader.rs
+index e9a9d9691a59..e23c362fef50 100644
+--- a/app/alldoc/common/reader.rs
++++ b/app/alldoc/common/reader.rs
+@@ -180,2 +180,43 @@
+         }
++    }
++
++    /// Fit a PDF page and its pager into an unusually short landscape window.
++    /// Use one header only if its full-size buttons and both text lines fit.
++    /// Count (not the current page) fixes the slots for the whole document.
++    pub fn for_pdf(width: i32, height: i32, density: f32, font_scale: f32, pages: u32) -> Self {
++        let mut layout = Self::new(width, height, density);
++        let density = if density.is_finite() && density > 0.0 { f64::from(density) } else { 1.0 };
++        let font = if font_scale.is_finite() { f64::from(font_scale).max(1.0) } else { 1.0 };
++        let px = |dp: f64| (dp * density).ceil().clamp(1.0, f64::from(i32::MAX)) as i64;
++        let (w, h) = (i64::from(width), i64::from(height));
++        if w <= h || h <= 0 || h > px(192.0) { return layout; }
++
++        let gap = px(8.0);
++        let pad_y = px(4.0);
++        let back = px(32.0 * font + 32.0);
++        let action = px(72.0 * font + 32.0);
++        let digits = f64::from(pages.max(1).ilog10() + 1);
++        // Budget both "PDF · Page N of M" and the ordinary loading status.
++        // Wrap longer failure reasons in the app's existing recovery layout.
++        let caption = px((16.0 + 2.0 * digits).max(18.0 + digits) * 10.0 * font);
++        let line = px(24.0 * font);
++        let row = px(48.0).max(2 * line);
++        let label_left = gap + back + gap;
++        let next = w - gap - action;
++        let previous = next - gap - action;
++        let label_right = previous - gap;
++        let body_top = row + pad_y;
++        let body_bottom = h - pad_y;
++        if label_right - label_left < caption || body_bottom - body_top < px(48.0) {
++            return layout;
++        }
++        let rect = |l, t, r, b| IRect::new(l as i32, t as i32, r as i32, b as i32);
++        layout.back = rect(gap, 0, gap + back, row);
++        layout.scope = rect(label_left, 0, label_right, line);
++        layout.status = rect(label_left, line, label_right, row);
++        layout.previous = rect(previous, 0, previous + action, row);
++        layout.next = rect(next, 0, next + action, row);
++        layout.body.top = body_top as i32;
++        layout.body.bottom = body_bottom as i32;
++        layout
+     }

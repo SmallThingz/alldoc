@@ -580,21 +580,32 @@ impl Flow {
             if page.appearance_changes(system_dark)))
     }
 
-    pub(crate) fn viewport(&mut self, width: i32, height: i32, density: f32,
-        system_dark: Option<bool>,
-    ) {
-        self.demand(|page| { page.apply_system_dark(system_dark); page.set_viewport(width, height, density); true });
+    // Font-only events must update the submitted slots, but never pump a
+    // waiting worker just because the font changed on an otherwise identical Fit.
+    pub(crate) fn reflow_pdf_font(&mut self, width: i32, height: i32, scales: (f32, f32)) -> bool {
+        let mut visible = false;
+        self.demand(|page| {
+            visible = true;
+            page.configure_viewport(width, height, scales.0, scales.1)
+        });
+        visible
     }
 
-    pub(crate) fn ready_at(&mut self, width: i32, height: i32, density: f32,
+    pub(crate) fn viewport(&mut self, width: i32, height: i32, scales: (f32, f32),
+        system_dark: Option<bool>,
+    ) {
+        self.demand(|page| { page.apply_system_dark(system_dark); page.configure_viewport(width, height, scales.0, scales.1); true });
+    }
+
+    pub(crate) fn ready_at(&mut self, width: i32, height: i32, scales: (f32, f32),
         system_dark: Option<bool>,
     ) -> Progress {
         // Invalidate a resized demand before preflight/commit. Dispatch the first
         // or replacement base only after the preceding worker reply has settled.
         let was_live = self.0.is_ok();
-        self.viewport(width, height, density, system_dark);
+        self.viewport(width, height, scales, system_dark);
         let progress = self.ready();
-        self.viewport(width, height, density, system_dark);
+        self.viewport(width, height, scales, system_dark);
         // Either dispatch can lose its worker before a reply. Present the failure
         // once even in a fit-only reader; there may not be another wake.
         let changed = was_live && self.0.is_err();
@@ -888,11 +899,11 @@ mod tests {
             recent: Recent::Done, owner, phase: Phase::Parsing(Loading::new(current, None).unwrap()), work,
             replies: Arc::downgrade(&mailbox), stop: Arc::new(Stop::default()) }));
 
-        assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
+        assert!(matches!(flow.ready_at(1144, 1092, (2.0, 1.0), None), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
         assert!(flow.back_owner().is_none(), "an obsolete PDF reply must not claim Back");
         *mailbox.lock().unwrap() = Some(Reply::PdfOpened(current, Ok(OpenedPdf { count: 3, appearance: None })));
-        assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::Changed));
+        assert!(matches!(flow.ready_at(1144, 1092, (2.0, 1.0), None), Progress::Changed));
         let Work::Render(r) = jobs.try_recv().unwrap() else { panic!("expected first render") };
         assert_eq!((r.document, r.page, r.ticket.page()), (current, 0, 0));
         assert_eq!(r.plan(PageMetrics::new(600, 800).unwrap()).unwrap().width, 450);
@@ -900,7 +911,7 @@ mod tests {
         assert!(flow.navigate(next_page(&flow)));
         assert_eq!(flow.back_owner(), Some(reader), "paging must not replace the reader visit");
 
-        assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
+        assert!(matches!(flow.ready_at(1144, 1092, (2.0, 1.0), None), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
     }
 
@@ -955,7 +966,7 @@ mod tests {
         assert!(!flow.navigate(current));
         assert!(!flow.navigate(old));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
-        flow.viewport(1144, 1092, 2.0, None);
+        flow.viewport(1144, 1092, (2.0, 1.0), None);
         assert!(matches!(jobs.try_recv(), Ok(Work::Render(r)) if r.page == 1 && r.document == ticket));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
     }
@@ -982,17 +993,17 @@ mod tests {
         let saved_light = DocumentAppearance { mode: ReadingMode::Light, ..Default::default() };
         let opened = |appearance| OpenedPdf { count: 3, appearance: Some(appearance) };
         *mailbox.lock().unwrap() = Some(Reply::PdfOpened(stale, Ok(opened(saved_light))));
-        assert!(matches!(flow.ready_at(480, 960, 1.0, Some(false)), Progress::None));
+        assert!(matches!(flow.ready_at(480, 960, (1.0, 1.0), Some(false)), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
         *mailbox.lock().unwrap() = Some(Reply::PdfOpened(current, Ok(opened(saved_dark))));
-        assert!(matches!(flow.ready_at(480, 960, 1.0, Some(false)), Progress::Changed));
+        assert!(matches!(flow.ready_at(480, 960, (1.0, 1.0), Some(false)), Progress::Changed));
         let Work::Render(b) = jobs.try_recv().unwrap() else { panic!("current saved appearance render") };
         assert_eq!(b.appearance, smallthingz_native_ui::alldoc::pdf::PdfPaperInk::new([0; 3], [238; 3], 0));
         assert!(!flow.pdf_appearance_changes(Some(true))); // explicit Dark ignores system toggles
         *mailbox.lock().unwrap() = Some(Reply::PdfOpened(stale, Err("late A open failure")));
-        assert!(matches!(flow.ready_at(480, 960, 1.0, Some(false)), Progress::None));
+        assert!(matches!(flow.ready_at(480, 960, (1.0, 1.0), Some(false)), Progress::None));
         *mailbox.lock().unwrap() = Some(Reply::PdfOpened(current, Ok(opened(saved_light))));
-        assert!(matches!(flow.ready_at(480, 960, 1.0, Some(false)), Progress::None));
+        assert!(matches!(flow.ready_at(480, 960, (1.0, 1.0), Some(false)), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
     }
 
@@ -1061,7 +1072,7 @@ mod tests {
         *mailbox.lock().unwrap() = Some(Reply::PdfRetired(stale, "stale"));
         assert!(matches!(flow.ready(), Progress::None));
         *mailbox.lock().unwrap() = Some(Reply::PdfRetired(current, "close failed"));
-        assert!(matches!(flow.ready_at(480, 960, 1.0, None), Progress::Changed));
+        assert!(matches!(flow.ready_at(480, 960, (1.0, 1.0), None), Progress::Changed));
         assert_eq!(flow.message(), "close failed");
         assert!(stop.is_cancelled());
         assert!(jobs.recv().is_err());
@@ -1087,13 +1098,13 @@ mod tests {
             recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
             stop: stop.clone(), work, replies: Weak::new(),
         }));
-        assert!(matches!(flow.ready_at(480, 960, 1.0, None), Progress::Changed),
+        assert!(matches!(flow.ready_at(480, 960, (1.0, 1.0), None), Progress::Changed),
             "a lost PDF renderer must replace the loading frame");
         assert_eq!(flow.failure().unwrap().message(), UNAVAILABLE);
         let failure_back = flow.back_owner().expect("internal failure returns to Home");
         assert_ne!(failure_back, reader_back);
         assert!(stop.is_cancelled());
-        assert!(matches!(flow.ready_at(480, 960, 1.0, None), Progress::None));
+        assert!(matches!(flow.ready_at(480, 960, (1.0, 1.0), None), Progress::None));
         assert_eq!(flow.back_owner(), Some(failure_back));
     }
 
@@ -1259,7 +1270,7 @@ mod tests {
             phase: Phase::Pdf(document, Box::new(page)), work, replies: Arc::downgrade(&mailbox),
             stop: Arc::default() }));
 
-        flow.viewport(1144, 1092, 2.0, None);
+        flow.viewport(1144, 1092, (2.0, 1.0), None);
         let Work::Render(base) = jobs.try_recv().unwrap() else { panic!("expected base render") };
         assert_eq!((base.document, base.page), (document, 1));
         let bounds = native_ui::IRect::new(0, 0, 1144, 1092);
@@ -1278,10 +1289,10 @@ mod tests {
         // A mutated target can stay hidden while a base request is pending.
         // Settle that request through Ready without inventing bitmap pixels.
         *mailbox.lock().unwrap() = Some(Reply::Rendered(base, Err("Page unavailable.")));
-        assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::Changed));
+        assert!(matches!(flow.ready_at(1144, 1092, (2.0, 1.0), None), Progress::Changed));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
         assert!(!flow.navigate(prev)); // A worker reply is not a stock-frame acknowledgement.
-        assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
+        assert!(matches!(flow.ready_at(1144, 1092, (2.0, 1.0), None), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
 
         // Acknowledging Fit, unlike draining the mailbox, restores the stock pager.

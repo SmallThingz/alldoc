@@ -203,7 +203,7 @@ impl Scene {
             let bounds = metrics.bounds();
             #[cfg(feature = "external-pdf-zoom")]
             flow.zoom_geometry(bounds, crate::zoom_scales(configuration));
-            flow.ready_at(bounds.right, bounds.bottom, crate::density(configuration),
+            flow.ready_at(bounds.right, bounds.bottom, (crate::density(configuration), crate::font_scale(configuration)),
                 crate::pdf_system_dark(configuration))
         };
         #[cfg(not(feature = "external-pdf-page"))]

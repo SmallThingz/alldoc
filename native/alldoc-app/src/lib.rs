@@ -378,7 +378,7 @@ impl Shell {
             let bounds = size.bounds();
             #[cfg(feature = "external-pdf-zoom")]
             flow.zoom_geometry(bounds, zoom_scales(self.configuration));
-            flow.viewport(bounds.right, bounds.bottom, density(self.configuration), pdf_system_dark(self.configuration));
+            flow.viewport(bounds.right, bounds.bottom, (density(self.configuration), font_scale(self.configuration)), pdf_system_dark(self.configuration));
         }
     }
 
@@ -540,10 +540,17 @@ impl Shell {
                     self.pdf_viewport(self.metrics);
                     return AppChanges::ALL;
                 }
-                #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
+                #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
                 if !resized && let Route::External(flow) = &mut self.route {
-                    let bounds = self.metrics.bounds();
-                    return update_zoom_controls(previous, next, |scales| flow.reflow_zoom_controls(bounds, scales));
+                    let b = self.metrics.bounds();
+                    #[cfg(feature = "external-pdf-zoom")]
+                    let zoom = update_zoom_controls(previous, next, |scales| flow.reflow_zoom_controls(b, scales));
+                    #[cfg(not(feature = "external-pdf-zoom"))]
+                    let zoom = AppChanges::NONE;
+                    if font_changed && flow.reflow_pdf_font(b.right, b.bottom, (density(next), font_scale(next))) {
+                        return AppChanges::ALL;
+                    }
+                    return zoom;
                 }
                 let home_row = |sample| self.home.row_height(self.metrics.height, density(sample), font_scale(sample));
                 #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
@@ -552,9 +559,6 @@ impl Shell {
                 let measures_tabs = false;
                 let reflow = font_changed && (matches!(&self.route, Route::Reader(r) if r.uses_text_slices())
                     || (matches!(self.route, Route::Home(_)) && !resized && (measures_tabs || home_row(previous) != home_row(next))));
-                #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
-                let reflow = reflow || (font_changed && matches!(&self.route,
-                    Route::External(flow) if flow.pdf_failure_visible()));
                 if (!resized && !reflow) || matches!(self.route, Route::Unmounted) {
                     return AppChanges::NONE;
                 }
@@ -753,7 +757,7 @@ impl Shell {
                 let bounds = self.metrics.bounds();
                 #[cfg(feature = "external-pdf-zoom")]
                 flow.zoom_geometry(bounds, zoom_scales(self.configuration));
-                flow.ready_at(bounds.right, bounds.bottom, density(self.configuration), pdf_system_dark(self.configuration))
+                flow.ready_at(bounds.right, bounds.bottom, (density(self.configuration), font_scale(self.configuration)), pdf_system_dark(self.configuration))
             };
             #[cfg(not(feature = "external-pdf-page"))]
             let progress = flow.ready();

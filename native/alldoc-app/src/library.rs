@@ -1598,9 +1598,10 @@ impl Home {
                 for (index, label) in result.labels.iter().enumerate() {
                     if index != 0 && index % columns == 0 { top += card + gap; }
                     let (left, right) = if paired {
-                        let start = padding + (index % columns) as i32 * span;
-                        let (l, r) = (start + item_inset, start + span - item_inset);
-                        if scene.direction == LayoutDirection::RightToLeft { (width - r, width - l) } else { (l, r) }
+                        let middle = padding + span;
+                        let left_column = (index % columns == 0) == (scene.direction == LayoutDirection::LeftToRight);
+                        let (start, end) = if left_column { (padding, middle) } else { (middle, width - padding) };
+                        (start + item_inset, end - item_inset)
                     } else { (side, width - side) };
                     let rect = IRect::new(left, top, right, top + card);
                     let row = IndexedRow { generation: result.generation, index, document_id: label.document_id };
@@ -2350,7 +2351,17 @@ mod tests {
                 let (a, b, c) = (rect("First"), rect("Second"), rect("Third"));
                 if two {
                     assert_eq!((a.top, a.bottom), (b.top, b.bottom));
-                    assert_eq!(a.left < b.left, direction == LayoutDirection::LeftToRight);
+                    // The stock vertical grid assigns the spare pixel to the physical right
+                    // column. RTL swaps the items, not the width of that column.
+                    let (left, right) = if direction == LayoutDirection::LeftToRight { (a, b) } else { (b, a) };
+                    let expected = match width {
+                        684 => (16, 336, 348, 668),
+                        685 => (16, 336, 348, 669),
+                        1401 => (16, 694, 706, 1385),
+                        _ => unreachable!(),
+                    };
+                    assert_eq!((left.left, left.right, right.left, right.right), expected,
+                        "stock column edges at {width}px in {direction:?}");
                     assert_eq!((a.left - b.right).max(b.left - a.right), 12);
                     assert_eq!((c.left, c.right), (a.left, a.right));
                     assert_eq!(c.top - a.bottom, 16);

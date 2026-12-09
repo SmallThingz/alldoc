@@ -94,6 +94,67 @@ public final class LibraryPagingInstrumentationTest {
         });
     }
 
+    /** Sample an already arranged first/second compact column pair. Never scroll, focus or open. */
+    @Test public void compactColumnPairUsesBothStockEdges() throws Exception {
+        Bundle args = InstrumentationRegistry.getArguments();
+        String direction = args.getString("alldocLibrary.compactPairDirection");
+        Assume.assumeTrue("requires an arranged odd-width compact pair", direction != null);
+        assertTrue("expected ltr or rtl", "ltr".equals(direction) || "rtl".equals(direction));
+        String first = args.getString("alldocLibrary.firstColumnName");
+        String second = args.getString("alldocLibrary.secondColumnName");
+        assertTrue("two distinct fixture names required",
+                !TextUtils.isEmpty(first) && !TextUtils.isEmpty(second) && !first.equals(second));
+        boolean rtl = "rtl".equals(direction);
+        Bundle sample = new Bundle();
+        DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
+            View root = activity.findViewById(android.R.id.content);
+            assertTrue(root.isAttachedToWindow() && root.hasWindowFocus());
+            assertEquals(rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR, root.getLayoutDirection());
+            int width = root.getWidth();
+            assertEquals("fixture must exercise a spare physical pixel", 1, width % 2);
+            View a = unique(root, View.class, v -> TextUtils.equals(first, v.getContentDescription()) && documentTitle(v) != null);
+            View b = unique(root, View.class, v -> TextUtils.equals(second, v.getContentDescription()) && documentTitle(v) != null);
+            assertNotNull("first document not mounted", a);
+            assertNotNull("second document not mounted", b);
+            Rect left = rowRelativeToHome(root, rtl ? b : a);
+            Rect right = rowRelativeToHome(root, rtl ? a : b);
+            float density = root.getResources().getDisplayMetrics().density;
+            int decoration = Math.round(6 * density);
+            int side = Math.round(10 * density) + decoration;
+            assertTrue("expected two visible columns in one row", left.width() > 0 && left.height() > 0
+                    && left.top == right.top && left.bottom == right.bottom && left.right < right.left);
+            assertEquals(side, left.left);
+            assertEquals(side, width - right.right);
+            assertEquals(2 * decoration, right.left - left.right);
+            assertEquals("GridLayoutManager gives the right column the remainder in either direction",
+                    left.width() + 1, right.width());
+            sample.putParcelable("alldoc.library.leftColumn", left);
+            sample.putParcelable("alldoc.library.rightColumn", right);
+            sample.putInt("alldoc.library.widthPx", width);
+            sample.putInt("alldoc.library.densityDpi", root.getResources().getDisplayMetrics().densityDpi);
+            sample.putString("alldoc.library.direction", direction);
+        });
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, sample);
+    }
+
+    private static Rect rowRelativeToHome(View root, View row) {
+        assertSame(root.getWindowToken(), row.getWindowToken());
+        for (View v = row; ; v = (View) v.getParent()) {
+            assertFalse("row layout pending", v.isLayoutRequested());
+            if (v == root) break;
+            assertTrue("row no longer beneath Home", v.getParent() instanceof View);
+        }
+        Rect visible = new Rect();
+        assertTrue(row.getLocalVisibleRect(visible));
+        assertEquals("row clipped on left", row.getScrollX(), visible.left);
+        assertEquals("row clipped on right", row.getScrollX() + row.getWidth(), visible.right);
+        int[] home = new int[2], point = new int[2];
+        root.getLocationInWindow(home);
+        row.getLocationInWindow(point);
+        int x = point[0] - home[0], y = point[1] - home[1];
+        return new Rect(x, y, x + row.getWidth(), y + row.getHeight());
+    }
+
     /** Compare the arranged keyboard endpoint to the stock Library D-pad case. Never take focus. */
     @Test public void keyboardFocusedDocumentShowsTheWholeCaption() throws Exception {
         Bundle args = InstrumentationRegistry.getArguments();

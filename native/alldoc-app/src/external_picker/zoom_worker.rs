@@ -21,8 +21,27 @@ pub(super) enum ZoomWork {
     Discard(ZoomRequest),
 }
 
+/// Only a failure of the admitted regional raster itself can be retried in place.
+pub(super) enum ZoomRenderFailure {
+    Retryable,
+    Terminal(&'static str),
+}
+
+impl ZoomRenderFailure {
+    pub(super) fn region(error: Error) -> Self {
+        match error {
+            Error::RenderFailed | Error::OutOfMemory => Self::Retryable,
+            _ => Self::Terminal(super::pdf_session::message(error)),
+        }
+    }
+}
+
+impl From<&'static str> for ZoomRenderFailure {
+    fn from(reason: &'static str) -> Self { Self::Terminal(reason) }
+}
+
 pub(super) enum ZoomReply {
-    Rendered(ZoomRequest, Result<ZoomCandidate, &'static str>),
+    Rendered(ZoomRequest, Result<ZoomCandidate, ZoomRenderFailure>),
     Promoted(ZoomRequest, Result<ZoomImage, &'static str>),
     Discarded(ZoomRequest),
 }

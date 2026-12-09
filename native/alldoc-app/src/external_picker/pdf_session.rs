@@ -5,7 +5,7 @@ use std::{fs::File, marker::PhantomData, rc::Rc, sync::Arc};
 use crate::reader::BaseTicket;
 
 #[cfg(feature = "external-pdf-zoom")]
-use super::{zoom_mount::Credit, zoom_worker::{ZoomCandidate, ZoomImage, ZoomRequest}};
+use super::{zoom_mount::Credit, zoom_worker::{ZoomCandidate, ZoomImage, ZoomRenderFailure, ZoomRequest}};
 
 pub(super) struct Session {
     doc: Option<PdfReaderDocument>,
@@ -47,15 +47,15 @@ pub(super) fn message(error: Error) -> &'static str {
     }
 }
 
-fn check(cancel: &Cancellation) -> Result<(), &'static str> {
-    if cancel.is_cancelled() { Err(message(Error::Cancelled)) } else { Ok(()) }
+fn check(cancel: &Cancellation) -> Result<(), Error> {
+    if cancel.is_cancelled() { Err(Error::Cancelled) } else { Ok(()) }
 }
 
 impl Session {
     pub(super) fn open(
         file: File, service: Option<&Arc<PdfService>>, cancel: &Cancellation,
     ) -> Result<Self, &'static str> {
-        check(cancel)?;
+        check(cancel).map_err(message)?;
         let doc = service.ok_or(message(Error::Unavailable))?.open_reader(file, cancel).map_err(message)?;
         // Transfer custody first. A failed post-open retirement must remain in
         // PdfJobs until its original worker exits, not in this local constructor.
@@ -88,27 +88,27 @@ impl Session {
 
     fn page_call<T>(
         &mut self, cancel: &Cancellation, call: impl FnOnce(&mut PdfReaderDocument) -> Result<T, Error>,
-    ) -> Result<T, &'static str> {
+    ) -> Result<T, Error> {
         check(cancel)?;
-        let result = call(self.doc.as_mut().ok_or(message(Error::Unavailable))?);
+        let result = call(self.doc.as_mut().ok_or(Error::Unavailable)?);
         self.after_call(result, cancel)
     }
 
-    fn after_call<T>(&mut self, result: Result<T, Error>, cancel: &Cancellation) -> Result<T, &'static str> {
+    fn after_call<T>(&mut self, result: Result<T, Error>, cancel: &Cancellation) -> Result<T, Error> {
         // Neither a failed Page.close nor loss of the service is a page retry.
         // Close on this worker before observing a concurrent cancellation.
         match result {
             Err(error @ (Error::CloseFailed | Error::Unavailable)) => {
                 let closed = self.retire();
                 if matches!(error, Error::CloseFailed) || closed.is_err() {
-                    Err(message(Error::CloseFailed))
+                    Err(Error::CloseFailed)
                 } else {
-                    Err(message(error))
+                    Err(error)
                 }
             }
             result => {
                 check(cancel)?;
-                result.map_err(message)
+                result
             }
         }
     }
@@ -116,7 +116,7 @@ impl Session {
     pub(super) fn render(
         &mut self, req: BaseRequest, cancel: &Cancellation,
     ) -> Result<Candidate, &'static str> {
-        check(cancel)?;
+        check(cancel).map_err(message)?;
         #[cfg(feature = "external-pdf-zoom")]
         if self.zoom_held.is_some() { return Err("PDF region is awaiting promotion or discard."); }
         if self.held.is_some() { return Err("PDF page is awaiting promotion or discard."); }
@@ -131,7 +131,7 @@ impl Session {
             let width = measured.width;
             plan = Some(measured);
             Ok(width)
-        }))?;
+        })).map_err(message)?;
         // keep_source retained only the receipt for req.shown_ticket. Compare the
         // producer's actual choice (None means authored), not the requested palette.
         if let Some((_, shown)) = self.sources.iter().flatten().next()
@@ -213,21 +213,21 @@ impl Session {
         let ticket = held.0.ticket;
         let page = permit.prepare(held.0, held.1);
         // After transfer, release a late result; never recycle promoted pixels.
-        let result = self.after_call(page, cancel);
+        let result = self.after_call(page, cancel).map_err(message);
         if result.is_err() && !self.is_retired() { self.forget_source(ticket)?; }
         result
     }
 
     #[cfg(feature = "external-pdf-zoom")]
     pub(super) fn render_zoom(&mut self, req: ZoomRequest, credit: Arc<Credit>, cancel: &Cancellation)
-        -> Result<ZoomCandidate, &'static str>
+        -> Result<ZoomCandidate, ZoomRenderFailure>
     {
-        check(cancel)?;
+        check(cancel).map_err(message)?;
         if self.held.is_some() || self.zoom_held.is_some() {
-            return Err("PDF raster is awaiting promotion or discard.");
+            return Err("PDF raster is awaiting promotion or discard.".into());
         }
         if !credit.covers(req.id) || !req.valid() || self.last_zoom.is_some_and(|id| req.id <= id) {
-            return Err(message(Error::InvalidRaster));
+            return Err(message(Error::InvalidRaster).into());
         }
         let source = self.sources.iter().flatten().find(|(ticket, _)| *ticket == req.source.base)
             .map(|(_, receipt)| receipt.clone()).ok_or("PDF base source is no longer available.")?;
@@ -236,7 +236,8 @@ impl Session {
         self.keep_source(Some(req.source.base))?;
         // An admitted render consumes this route-local serial even on failure.
         self.last_zoom = Some(req.id);
-        let bitmap = self.page_call(cancel, |doc| doc.retain_region(&source, req.plan.region, cancel))?
+        let bitmap = self.page_call(cancel, |doc| doc.retain_region(&source, req.plan.region, cancel))
+            .map_err(ZoomRenderFailure::region)?
             .ok_or("PDF base source is no longer available.")?;
         let candidate = req.candidate(&bitmap).map_err(message)?;
         self.zoom_held = Some((req, bitmap, credit));
@@ -261,7 +262,7 @@ impl Session {
             if actual != permit { return Err(Error::InvalidRaster); }
             bitmap.into_image()
         };
-        let image = self.after_call(transfer(), cancel)?;
+        let image = self.after_call(transfer(), cancel).map_err(message)?;
         Ok(ZoomImage { request, image, credit, bytes: permit.bytes })
     }
 

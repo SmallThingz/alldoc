@@ -5,7 +5,7 @@ use super::{
     pdf_zoom::{fit_entry, with_stable_fit_zoom_node, ZoomActions, ZoomControl, ZoomLayout, ZoomPose,
         ZoomSource, ZoomStage, ZoomUpdate},
     zoom_mount::Gate,
-    zoom_worker::{ZoomCandidate, ZoomImage, ZoomReply, ZoomRequest, ZoomWork},
+    zoom_worker::{ZoomCandidate, ZoomImage, ZoomRenderFailure, ZoomReply, ZoomRequest, ZoomWork},
 };
 use native_ui::{android::ServiceWake, dsl::{ActionId, Content, Node}, ui, IRect};
 use std::{cell::Cell, sync::{Arc, atomic::{AtomicU32, Ordering}, mpsc::SyncSender}};
@@ -15,7 +15,7 @@ const END: u32 = 0x0900_0000;
 static IDS: AtomicU32 = AtomicU32::new(FIRST);
 const PAN: [ZoomControl; 4] = [ZoomControl::Left, ZoomControl::Right, ZoomControl::Up, ZoomControl::Down];
 
-// Enter, Fit, Left, Right, Up, Down. A block identifies one offered view;
+// Enter (or Retry in a failed detail visit), Fit, Left, Right, Up, Down. A block identifies one offered view;
 // do not reuse the last block on exhaustion, even in another Activity.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Block(u32);
@@ -51,7 +51,7 @@ impl Offer {
     }
 }
 
-enum Stage { Blank, Working, Image(Arc<ZoomImage>), Failed }
+enum Stage { Blank, Working, Image(Arc<ZoomImage>), Retryable, Failed }
 struct Visit { req: ZoomRequest, layout: ZoomLayout, block: Block, stage: Stage }
 #[derive(Clone, Copy, PartialEq)]
 enum Flight { Rendering(ZoomRequest), Promoting(ZoomCandidate), Discarding(ZoomRequest) }
@@ -119,6 +119,9 @@ impl ZoomRoute {
     fn apply_offer(&mut self, offer: Offer, offset: usize) -> Option<bool> {
         let pose = match (&self.visit, offset) {
             (None, 0) if self.flight.is_none() && !self.blocks_base() => ZoomPose::CENTER,
+            (Some(v), 0) if v.block == offer.block && matches!(v.stage, Stage::Retryable)
+                && self.flight.is_none() && self.host_failed.get() != Some(v.req.id)
+                && !self.host.as_ref().is_some_and(|(gate, _)| gate.uncertain()) => v.req.pose,
             (Some(v), 1) if v.block == offer.block => {
                 self.offered.set(None); self.visit = None; return Some(true);
             }
@@ -176,9 +179,14 @@ impl ZoomRoute {
                         self.flight = Some(Flight::Promoting(c)); ZoomWork::Promote(c)
                     }
                     Ok(_) => { self.flight = Some(Flight::Discarding(r)); ZoomWork::Discard(r) }
-                    Err(_) => {
+                    Err(error) => {
                         self.flight = None;
-                        if current { self.visit.as_mut().unwrap().stage = Stage::Failed; }
+                        if current {
+                            self.visit.as_mut().unwrap().stage = match error {
+                                ZoomRenderFailure::Retryable => Stage::Retryable,
+                                ZoomRenderFailure::Terminal(_) => Stage::Failed,
+                            };
+                        }
                         return Ok(true);
                     }
                 };
@@ -217,7 +225,11 @@ impl ZoomRoute {
                 _ if gate.uncertain() || self.host_failed.get() == Some(v.req.id) => (ZoomStage::Failed, None, None),
                 Stage::Blank => (ZoomStage::Loading, None, Some((v.req.id,wake))),
                 Stage::Working => (ZoomStage::Loading, None, None),
-                Stage::Failed => (ZoomStage::Failed, None, None),
+                Stage::Retryable if self.interest.as_ref().is_some_and(|i| i.solo_or_arm()) => {
+                    mask |= 1;
+                    (ZoomStage::Retry(v.block.id(0)), None, None)
+                }
+                Stage::Retryable | Stage::Failed => (ZoomStage::Failed, None, None),
                 Stage::Image(im) => {
                     for (i,&direction) in PAN.iter().enumerate() {
                         if v.layout.pan(v.req.source, v.req.pose, direction).is_some() {
@@ -373,6 +385,43 @@ mod tests {
             assert!(z.complete(Some(r.source),reply,&tx).unwrap());
             assert!(matches!(z.visit.unwrap().stage,Stage::Failed));
             assert!(matches!(rx.try_recv(),Err(TryRecvError::Empty)));
+        }
+    }
+
+    #[test]
+    fn explicit_region_retry_preserves_the_panned_crop_without_reusing_its_request() {
+        use smallthingz_native_ui::alldoc::pdf::Error;
+        use std::sync::mpsc::{sync_channel, TryRecvError};
+        let block = Block::take(&IDS).unwrap();
+        let (layout, mut r) = request(block);
+        r.pose = layout.pan(r.source, r.pose, ZoomControl::Up).unwrap();
+        r.plan = layout.measure(r.source, r.pose).unwrap();
+        let visit = Visit { layout, req: r, block, stage: Stage::Working };
+        let mut z = ZoomRoute { layout: Some(layout), visit: Some(visit),
+            flight: Some(Flight::Rendering(r)), ..Default::default() };
+        let retry = Offer { source: r.source, layout, block, mask: 3 };
+        let (tx, rx) = sync_channel(1);
+        assert!(z.apply_offer(retry, 0).is_none()); // An in-flight render cannot be retried.
+        assert!(z.complete(Some(r.source), ZoomReply::Rendered(r,
+            Err(ZoomRenderFailure::region(Error::RenderFailed))), &tx).unwrap());
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(z.apply_offer(retry, 0), Some(true));
+        let next = z.visit.as_ref().unwrap().req;
+        assert!(next.id > r.id);
+        assert_eq!((next.source, next.pose, next.plan), (r.source, r.pose, r.plan));
+        assert!(matches!(z.visit.as_ref().unwrap().stage, Stage::Blank));
+        assert!(z.apply_offer(retry, 0).is_none());
+        assert!(!z.complete(Some(r.source), ZoomReply::Discarded(r), &tx).unwrap());
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty))); // New blank still needs mount credit.
+    }
+
+    #[test]
+    fn detail_retry_is_not_a_recovery_for_denial_cancellation_or_broken_receipts() {
+        use smallthingz_native_ui::alldoc::pdf::Error;
+        for (error, retry) in [(Error::RenderFailed, true), (Error::OutOfMemory, true),
+            (Error::Cancelled, false), (Error::Unavailable, false), (Error::ProtectedOrDenied, false),
+            (Error::CloseFailed, false), (Error::InvalidRaster, false), (Error::PageOutOfRange, false)] {
+            assert_eq!(matches!(ZoomRenderFailure::region(error), ZoomRenderFailure::Retryable), retry);
         }
     }
 

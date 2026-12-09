@@ -99,7 +99,7 @@ impl PdfJobs {
 
     #[cfg(feature = "external-pdf-zoom")]
     pub(super) fn zoom(&mut self, work: super::zoom_worker::ZoomWork, cancel: &Stop) -> Reply {
-        use super::zoom_worker::{ZoomReply, ZoomWork};
+        use super::zoom_worker::{ZoomRenderFailure, ZoomReply, ZoomWork};
         let req = match &work {
             ZoomWork::Render(req, _) | ZoomWork::Discard(req) => *req,
             ZoomWork::Promote(candidate) => candidate.request,
@@ -108,7 +108,7 @@ impl PdfJobs {
         let session = match self.session(document) {
             Ok(session) => session,
             Err(reason) => return Reply::Zoom(match work {
-                ZoomWork::Render(..) => ZoomReply::Rendered(req, Err(reason)),
+                ZoomWork::Render(..) => ZoomReply::Rendered(req, Err(reason.into())),
                 ZoomWork::Promote(_) => ZoomReply::Promoted(req, Err(reason)),
                 ZoomWork::Discard(_) => ZoomReply::Discarded(req),
             }),
@@ -121,7 +121,7 @@ impl PdfJobs {
                 ZoomReply::Discarded(req)
             }
         };
-        if let ZoomReply::Rendered(_, Err(reason)) | ZoomReply::Promoted(_, Err(reason)) = &result
+        if let ZoomReply::Rendered(_, Err(ZoomRenderFailure::Terminal(reason))) | ZoomReply::Promoted(_, Err(reason)) = &result
             && session.is_retired()
         {
             return Reply::PdfRetired(document, *reason);

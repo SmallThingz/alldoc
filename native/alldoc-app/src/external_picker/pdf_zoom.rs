@@ -149,10 +149,11 @@ impl ZoomLayout {
         self, back: ActionId, actions: ZoomActions, stage: ZoomStage<'a, I>,
         image_node: impl FnOnce(IRect, &'a I) -> Node<'a>, submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
+        let retry = if let ZoomStage::Retry(action) = stage { Some(action) } else { None };
         let page_label;
         let (detail, status, can_pan) = match stage {
             ZoomStage::Loading => (None, "Rendering detail…", false),
-            ZoomStage::Failed => (None, "Detail unavailable", false),
+            ZoomStage::Failed | ZoomStage::Retry(_) => (None, "Detail unavailable", false),
             ZoomStage::Displayed { page, plan, image, update: ZoomUpdate::Idle } if plan.fits(self) => {
                 page_label = format!("Page {} · 2×", u64::from(page) + 1);
                 (Some(image_node(plan.destination, image)), page_label.as_str(), true)
@@ -171,9 +172,14 @@ impl ZoomLayout {
             ui!(button(self.fit, None, "Fit page", actions.fit, true)),
             ui!(text(self.status, None, status)),
             ui!(frame(self.clip, None, detail.as_slice())),
-            pan(0, "Pan left"), pan(1, "Pan right"), pan(2, "Pan up"), pan(3, "Pan down"),
+            match retry {
+                Some(action) => ui!(button(self.pan[0], None, "Retry", action, true)),
+                None => pan(0, "Pan left"),
+            },
+            pan(1, "Pan right"), pan(2, "Pan up"), pan(3, "Pan down"),
         ];
-        submit(&ui!(frame(self.root, None, &children)))
+        let visible = if retry.is_some() { &children[..5] } else { &children[..] };
+        submit(&ui!(frame(self.root, None, visible)))
     }
 }
 
@@ -217,6 +223,7 @@ pub(super) enum ZoomUpdate { Idle, Loading, Failed }
 /// receipt, active source/layout/pose and actual output size before it is passed.
 pub(super) enum ZoomStage<'a, I> {
     Loading,
+    Retry(ActionId),
     Failed,
     Displayed { page: u32, plan: ZoomPlan, image: &'a I, update: ZoomUpdate },
 }
@@ -612,6 +619,23 @@ mod tests {
             assert_eq!(stock[2].bounds.bottom - stock[2].bounds.top, 40);
             assert!(fit_entry(root, large).is_none()); // Need 56px, but only 40px is empty.
         });
+    }
+
+    #[test]
+    fn failed_crop_retry_is_an_enabled_button_outside_the_empty_clip() {
+        let layout = ZoomLayout::new(IRect::new(0, 0, 1144, 1092), 2.0, 1.0).unwrap();
+        let actions = ZoomActions { fit: ActionId(1), pan: [None; 4] };
+        layout.with_node(ActionId(9), actions, ZoomStage::<u8>::Retry(ActionId(7)),
+            |_, _| panic!("a failed crop cannot display pixels"), |root| {
+                let Content::Frame { children } = &root.content else { panic!("zoom root") };
+                assert_eq!(children.len(), 5);
+                assert!(matches!(children[2].content, Content::Text { text: "Detail unavailable" }));
+                assert!(matches!(children[3].content, Content::Frame { children: [] }));
+                let retry = &children[4];
+                assert!(inside(root.bounds, retry.bounds) && !overlap(layout.clip(), retry.bounds));
+                assert!(matches!(retry.content, Content::Button {
+                    label: "Retry", action: ActionId(7), enabled: true, .. }));
+            });
     }
 
     #[test]

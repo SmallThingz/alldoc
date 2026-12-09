@@ -15,6 +15,11 @@ apply from: new File(checkout, 'scripts/native-ui-notices.gradle')
 apply from: new File(checkout, 'scripts/render-worker-pair.gradle')
 apply from: new File(checkout, 'scripts/app-notices.gradle')
 def renderer = alldocRenderWorkerPair
+// Same explicit worker pin as stock. Packaging a normal worker is not grain qualification.
+def paperWorker = providers.gradleProperty('alldocQualifiedPdfPaperWorkerSha256').getOrElse('')
+if (!paperWorker.isEmpty() && (!selection.ownedPdf || !(paperWorker ==~ /[a-f0-9]{64}/))) {
+    throw new GradleException('A qualified PDF paper worker digest requires the owned PDF profile and a full SHA-256')
+}
 def workerFiles = renderer.map { pair ->
     pair.binaries.collectEntries { name, id ->
         def relative = "app/src/main/jniLibs/arm64-v8a/${name}".toString()
@@ -29,6 +34,7 @@ project(':androidsvg') {
 }
 
 android {
+    defaultConfig.buildConfigField 'boolean', 'PDF_PAPER_GRAIN_QUALIFIED', (!paperWorker.isEmpty()).toString()
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -37,6 +43,7 @@ android {
         // DocRenderCore launches these two producer-stripped executables from nativeLibraryDir.
         useLegacyPackaging = true
         keepDebugSymbols += ['**/liballrender.so', '**/liballrun.so', '**/liballdoc_app.so']
+        if (selection.ownedPdf) keepDebugSymbols += ['**/liballpdf.so']
     }
     sourceSets.main.manifest.srcFile(selection.manifest)
     selection.rules.each { rule -> buildTypes.release.proguardFile(new File(prepared, rule)) }
@@ -105,6 +112,35 @@ abstract class EditorFiles extends DefaultTask {
     }
 }
 
+// Verify the worker actually staged for AGP, never start a PDF or renderer build here.
+// A stale or diagnostic worker must not satisfy a release (or a debug editor).
+abstract class OwnedPdfWorker extends DefaultTask {
+    @Internal abstract DirectoryProperty getCheckout()
+    @Input abstract Property<String> getRevision()
+    @Input abstract Property<String> getQualifiedPaperWorker()
+    @InputFile abstract RegularFileProperty getWorker()
+    @InputFile abstract RegularFileProperty getReceipt()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+    @Inject abstract FileSystemOperations getFileSystem()
+    @Inject abstract ExecOperations getExecution()
+
+    @TaskAction
+    void stage() {
+        def root = checkout.get().asFile
+        def dest = outputDirectory.get().asFile
+        fileSystem.sync { spec ->
+            spec.from(worker.get().asFile) { entry -> entry.into 'arm64-v8a' }
+            spec.into(dest)
+        }
+        execution.exec { spec ->
+            spec.commandLine 'python3', '-B', new File(root, 'native/check_pdf_receipt.py'),
+                '--root', root, '--revision', revision.get(), '--abi', 'arm64-v8a',
+                '--worker', new File(dest, 'arm64-v8a/liballpdf.so'), '--receipt', receipt.get().asFile
+            if (!qualifiedPaperWorker.get().isEmpty()) spec.args '--expected-sha256', qualifiedPaperWorker.get()
+        }
+    }
+}
+
 def groups = [java: [:], kotlin: [:], res: [:], assets: [:]]
 selection.sources.each { path, digest ->
     def match = path =~ /^app\/src\/main\/(java|res|assets)\/(.+)$/
@@ -137,6 +173,17 @@ androidComponents.onVariants { variant ->
         outputs.upToDateWhen { false }
     }
     variant.sources.jniLibs.addGeneratedSourceDirectory(workers, { it.outputDirectory })
+    if (selection.ownedPdf) {
+        def pdfWorker = tasks.register("stage${variant.name.capitalize()}OwnedPdfWorker", OwnedPdfWorker) {
+            getCheckout().fileValue(checkout)
+            qualifiedPaperWorker.set(paperWorker)
+            revision.set(providers.gradleProperty('alldocAppRevision'))
+            worker.fileValue(new File(checkout, 'app/src/main/jniLibs/arm64-v8a/liballpdf.so'))
+            receipt.fileValue(new File(checkout, 'build/native/pdf/receipts/arm64-v8a.json'))
+            outputs.upToDateWhen { false }
+        }
+        variant.sources.jniLibs.addGeneratedSourceDirectory(pdfWorker, { it.outputDirectory })
+    }
     groups.each { kind, members ->
         def stage = tasks.register("stage${variant.name.capitalize()}Editor${kind.capitalize()}", EditorFiles) {
             if (kind == 'assets') dependsOn('verifyNativeUiNotices')

@@ -37,7 +37,10 @@ class ReaderAppearancePreferencesTest {
                 "paperRoughness" to 65, "paper" to true, "tint" to false)
             val normalizedMode = if (mode == ReadingMode.SEPIA) ReadingMode.ADAPTIVE_LIGHT else mode
             assertArrayEquals(intArrayOf(1, normalizedMode.ordinal, 65, 1, 0, image.code),
-                ReaderAppearancePreferences.encode(stored))
+                ReaderAppearancePreferences.encode(stored, paperGrainQualified = true))
+            val solid = ReaderAppearancePreferences.encode(stored, paperGrainQualified = false)
+            assertEquals(0, solid[2])
+            assertArrayEquals(ReaderAppearancePreferences.encode(stored, true).also { it[2] = 0 }, solid)
         }
     }
 

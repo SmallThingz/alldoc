@@ -82,12 +82,12 @@ PDF_READER = 'Lorg/smallthingz/ui/alldoc/PdfReader;'
 PDF_PAGE = 'Landroid/graphics/pdf/PdfRenderer$Page;'
 
 
-def verify(files, dexdump, editor=False, *, reader_back=False, pdf=False, pdf_page=False):
+def verify(files, dexdump, editor=False, *, reader_back=False, pdf=False, pdf_page=False, pdf_owned=False):
     needed = {(RECEIVER + c, n, d): NATIVE if c == ';' and n in NATIVES else 0
               for c, members in MEMBERS.items() for n, d in members.items()}
     if editor:
         needed.update(editor_lookups())
-    if pdf or pdf_page:
+    if pdf or pdf_page or pdf_owned:
         needed.update({
             (PDF_READER, 'open', '(I[I)' + PDF_READER): STATIC,
             (PDF_READER, 'pageCount', '()I'): 0,
@@ -95,8 +95,19 @@ def verify(files, dexdump, editor=False, *, reader_back=False, pdf=False, pdf_pa
             (PDF_READER, 'closePage', '()V'): 0,
             (PDF_READER, 'close', '()V'): 0,
         })
-    if pdf_page:
+    if pdf_page or pdf_owned:
         needed[PDF_READER, 'draw', '(' + PDF_PAGE + 'IIFFFF)Landroid/graphics/Bitmap;'] = 0
+    if pdf_owned:
+        holder = APP + 'engine/ManagedPdfInput;'
+        needed.update({
+            (PDF_READER, 'createOwned', '()' + PDF_READER): STATIC,
+            (PDF_READER, 'openOwned', '(I)I'): 0,
+            (holder, 'newEmpty', '(Landroid/content/Context;)' + holder): STATIC,
+            (holder, 'appearance', '(J)[I'): 0, (holder, 'admit', '(IJ)V'): 0,
+            (holder, 'openOriginal', '(J)I'): 0, (holder, 'preparePage', '(IIIIIJ)I'): 0,
+            (holder, 'finishCall', '()V'): 0, (holder, 'close', '()V'): 0,
+            (APP + 'engine/ManagedPdfInputKt;', 'pdfCallCurrent', '(J)Z'): STATIC | NATIVE,
+        })
     interfaces = set()
     if reader_back:
         for owner in BACK_INTERFACES:
@@ -149,11 +160,11 @@ if __name__ == '__main__':
     parser.add_argument('--dexdump', default='dexdump')
     parser.add_argument('--editor', action='store_true', help='include editor creation, observation, mount, leave, Back and descriptor JNI lookups')
     parser.add_argument('--reader-back', action='store_true', help='include API 33 and 34+ native Reader Back callbacks')
-    parser.add_argument('--pdf', choices=('metadata', 'page'), help='check the selected SDK reader JNI, including draw for page mode')
+    parser.add_argument('--pdf', choices=('metadata', 'page', 'owned'), help='check SDK reader JNI and, for owned mode, the app input lifecycle')
     args = parser.parse_args()
     try:
         count = verify(args.dex, args.dexdump, args.editor, reader_back=args.reader_back,
-                       pdf=bool(args.pdf), pdf_page=args.pdf == 'page')
+                       pdf=bool(args.pdf), pdf_page=args.pdf == 'page', pdf_owned=args.pdf == 'owned')
         print(f'{count} JNI members resolved (DEX only).')
     except (OSError, ValueError) as error:
         parser.exit(1, f'receiver ABI check failed: {error}\n')

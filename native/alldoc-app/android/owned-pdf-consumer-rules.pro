@@ -1,4 +1,4 @@
-# Used only by the future matched app-owned PDF producer package.
+# JNI lookups for the managed app-owned PDF profile; the stock launcher does not install it.
 -keep class app.smallthingz.alldoc.engine.ManagedPdfInput {
     public static app.smallthingz.alldoc.engine.ManagedPdfInput newEmpty(android.content.Context);
     public int[] appearance(long);

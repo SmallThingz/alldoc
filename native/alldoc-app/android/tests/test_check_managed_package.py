@@ -85,6 +85,32 @@ class ManagedPackageTests(unittest.TestCase):
                 else:
                     native_payload(z, link, renderer, require_pdf_page=True)
 
+    def test_owned_input_needs_the_fourth_verified_worker_and_paired_native_marker(self):
+        from check_managed_package import ABI, OWNED_MARKER, PAGE_MARKER
+        def ident(data):
+            return dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+        workers = {'liballrun.so': b'run', 'liballrender.so': b'render'}
+        renderer = dict(abi=ABI, schema_version=4, producer='normal', diagnostic_enabled=False,
+                        requested_features=[], binaries={k: ident(v) for k, v in workers.items()})
+        features = ['managed-document-editor', 'external-document-picker', 'external-pdf-reader', 'external-pdf-page']
+        pdf = b'normal PDF worker'
+        def verify(owned=True, worker=pdf, selected=pdf, marker=OWNED_MARKER, page=PAGE_MARKER):
+            binary = page + bytes(65532-len(page)) + marker
+            link = dict(schema=1, abi=ABI, features=features + (['external-pdf-owned-input'] if owned else []),
+                        binary=ident(binary))
+            files = dict(workers, **{'liballdoc_app.so': binary})
+            if worker is not None:
+                files['liballpdf.so'] = worker
+            with archive(('lib/' + ABI + '/' + k, v) for k, v in files.items()) as z:
+                native_payload(z, link, renderer, pdf_binary=ident(selected) if selected is not None else None)
+        verify()
+        for opts, reason in [({'marker': b''}, 'owned PDF marker'), ({'page': b''}, 'page capability'),
+                             ({'selected': None}, 'verified normal worker'), ({'worker': None}, 'entries'),
+                             ({'worker': pdf[::-1]}, 'packaged bytes'), ({'owned': False}, 'verified normal worker'),
+                             ({'owned': False, 'selected': None, 'worker': None}, 'owned PDF marker')]:
+            with self.subTest(opts=opts), self.assertRaisesRegex(ValueError, reason):
+                verify(**opts)
+
     def test_dex_sequence(self):
         for names, valid in [(['classes.dex', 'assets/lesson.dex'], True),
                              (['classes2.dex', 'classes.dex'], True), ([], False),

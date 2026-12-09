@@ -102,6 +102,36 @@ class PdfPackageReceipt(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.verify()
 
+    def test_selected_app_revision_binds_current_sources_not_checkout_head(self):
+        from check_pdf_receipt import verify_revision
+        root = self.f.root
+        def git(*args):
+            return subprocess.check_output(['git', '-C', root, *args]).decode().strip()
+        notice = root/'app/src/main/assets/pdf-notices.txt'
+        notice.parent.mkdir(parents=True)
+        notice.write_text('PDF notice')
+        git('init', '-q')
+        git('add', '.')
+        git('-c', 'user.name=Fixture', '-c', 'user.email=test@invalid', 'commit', '-qm', 'PDF fixture')
+        rev = git('rev-parse', 'HEAD')
+        verify_revision(root, rev)
+        extra = root/'native/pdf/src/extra.rs'
+        extra.write_text('// not in selected source')
+        with self.assertRaisesRegex(ValueError, 'selected app revision'):
+            verify_revision(root, rev)
+        extra.unlink()
+        main = root/'native/pdf/src/main.rs'
+        main.unlink()
+        with self.assertRaisesRegex(ValueError, 'selected app revision'):
+            verify_revision(root, rev)
+        git('restore', 'native/pdf/src/main.rs')
+        notice.write_text('unmatched notice')
+        with self.assertRaisesRegex(ValueError, 'selected app revision'):
+            verify_revision(root, rev)
+        git('restore', 'app/src/main/assets/pdf-notices.txt')
+        (root/'unrelated').write_text('application working copy')
+        verify_revision(root, rev)
+
     def test_normal_diagnostic_profile_target_and_job_count(self):
         diagnostic = copy.deepcopy(self.observed)
         diagnostic['command'][9:9] = ['--offline', '--features', 'cold-phase-trace']
@@ -149,6 +179,12 @@ class PdfPackageReceipt(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('not Android runtime acceptance', result.stdout)
         self.assertEqual(self.snapshot(), before)
+        for expected, rc in [(self.observed['binary']['sha256'], 0), ('a' * 64, 1)]:
+            pinned = subprocess.run(command + ['--expected-sha256', expected],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(pinned.returncode, rc, pinned.stderr)
+            if rc:
+                self.assertIn('qualified paper-grain worker', pinned.stderr)
         self.f.staged.write_bytes(b'wrong worker')
         before = self.snapshot()
         result = subprocess.run(command, capture_output=True, text=True, timeout=10)
@@ -184,7 +220,10 @@ class PdfPackageReceipt(unittest.TestCase):
         self.assertIn("pdfDebugTiming ? ['--allow-diagnostics'] : []", block)
         self.assertIn("build/native/pdf/receipts/arm64-v8a.json", block)
         self.assertIn("['python3', '-B',", block)
-        self.assertIn("receipt.sources_sha256?.get(path) != digest(file)", data)
+        self.assertIn("apply from: rootProject.file('scripts/render-worker-pair.gradle')", data)
+        self.assertIn('def pair = rendererPair.get().binaries', data)
+        renderer = (current.parents[1]/'scripts/render-worker-pair.gradle').read_text()
+        self.assertIn('digest.digest().encodeHex().toString() != receipt.sources_sha256[path]', renderer)
         self.assertIn("Packaged PDF worker differs from the qualified paper-grain worker.", data)
         self.assertIn("buildConfigField 'boolean', 'READER_TIMING', 'false'", data)
         # This source control is not Gradle task execution or APK qualification.

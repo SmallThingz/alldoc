@@ -66,6 +66,13 @@ def main(args):
         # that crosses the second boundary. These files are scanner fixtures, not ELFs.
         (work / "resumed.so").write_bytes((saf_marker + pdf_marker).ljust(2 * 65536 - 7, b"x") + resumed_marker)
         (work / "owned-pdf.so").write_bytes((saf_marker + pdf_marker).ljust(2 * 65536 - 7, b"x") + marker(b"require.owned-pdf-input"))
+        owned_page = (saf_marker + pdf_marker + resumed_marker + marker(b"capability.pdf-page")
+                      + marker(b"require.owned-pdf-input"))
+        (work / "managed-owned-page.so").write_bytes(owned_page)
+        (work / "managed-owned-metadata.so").write_bytes(owned_page.replace(marker(b"capability.pdf-page"), b""))
+        # The task-level controls below extract classes. Compile the full companion
+        # script as well so errors in its Android packaging DSL are not missed.
+        (work / "managed-editor.gradle").write_bytes((root / "android/managed-editor.gradle").read_bytes())
         program = '''import org.gradle.api.GradleException
 ''' + classes + r'''
 int controls = 0
@@ -78,6 +85,12 @@ def refuse = { String name, Closure run ->
 }
 def dir = new File(args[0]); def bridge = new File(args[1]); def rules = new File(args[2])
 def saf = new File(args[3]); def pdf = new File(args[4])
+pass('complete managed packaging script compiles with Gradle imports') {
+    def imports = getClass().classLoader.getResource('default-imports.txt').getText('UTF-8')
+    new GroovyClassLoader(getClass().classLoader).withCloseable { loader ->
+        loader.parseClass(imports + '\n' + new File(dir, 'managed-editor.gradle').getText('UTF-8'), 'ManagedPackaging.groovy')
+    }
+}
 pass('matching core') { NativeUiBridgeInput.verify(bridge, rules) }
 pass('ZIP order is not class identity') { NativeUiBridgeInput.verify(new File(dir, 'reordered.jar'), rules) }
 ['modified.jar', 'missing-class.jar', 'extra.jar', 'duplicate.jar', 'bad-manifest.jar', 'absent.jar'].each { name ->
@@ -114,7 +127,13 @@ refuse('late owned-PDF marker cannot omit producer package') {
         throw expected
     }
 }
-assert controls == (args.size() == 6 ? 25 : 24)
+pass('managed page and owned input markers require the paired adapters') {
+    assert StockAdapterInputs.verifyLibrary(new File(dir, 'managed-owned-page.so'), saf, pdf, true) ==
+        ['ownedPdf', 'pdf', 'pdfPage', 'saf', 'resumedDocument'] as Set
+}
+refuse('owned input without raster pages') { StockAdapterInputs.verifyLibrary(new File(dir, 'managed-owned-metadata.so'), saf, pdf, true) }
+refuse('owned input without the managed PDF adapter') { StockAdapterInputs.verifyLibrary(new File(dir, 'managed-owned-page.so'), saf, null, true) }
+assert controls == (args.size() == 6 ? 29 : 28)
 println("PASS ${controls} actual Gradle validator controls; scanner fixtures are not ELF/link or Android runtime evidence")
 '''
         script = work / "controls.groovy"

@@ -146,6 +146,7 @@ final class AppLinkInput {
             value.sha256 instanceof String && value.sha256 ==~ /[0-9a-f]{64}/
     }
 
+    private static final String OWNED_RULES = 'native/alldoc-app/android/owned-pdf-consumer-rules.pro'
     private static final String DOCUMENT = 'third_party/native-ui-rust/crates/native-ui/android/document/'
     private static final String UI_NOTICE = 'third_party/native-ui/assets/native-ui-notices.txt'
     private static final String EDITOR_RULES = 'native/alldoc-app/android/managed-editor-consumer-rules.pro'
@@ -191,9 +192,27 @@ final class AppLinkInput {
         def appSources = sources.findAll { path, ignored -> path != EDITOR_RULES && !(path in moduleFiles) }
         require(sources.containsKey('app/src/main/assets/androidsvg-notices.txt'), 'missing AndroidSVG notice')
         require(sources.containsKey('app/src/main/assets/render-notices.txt'), 'missing renderer notice')
-        return [sources: appSources, uiNotice: UI_NOTICE, uiNoticeHash: sources[UI_NOTICE], document: DOCUMENT + 'DocumentActivity.java',
+        def rules = [DOCUMENT + 'consumer-rules.pro', EDITOR_RULES]
+        boolean owned = 'external-pdf-owned-input' in link.features
+        if (owned) {
+            def pdf = prepared.owned_pdf_sources
+            require(pdf instanceof Map && pdf[OWNED_RULES] && pdf['app/src/main/assets/pdf-notices.txt'] &&
+                pdf['app/src/main/java/app/smallthingz/alldoc/engine/ManagedPdfInput.kt'], 'missing owned PDF preparation')
+            pdf.each { path, digest ->
+                require(path instanceof String && digest instanceof String && digest ==~ /[0-9a-f]{64}/, 'invalid owned PDF source')
+                if (path == OWNED_RULES) {
+                    def rule = new File(preparation.parentFile, path)
+                    checkFile(rule, [bytes: rule.length(), sha256: digest])
+                } else {
+                    require(!appSources.containsKey(path) || appSources[path] == digest, 'conflicting shared PDF/editor source')
+                    appSources[path] = digest
+                }
+            }
+            rules.add(OWNED_RULES)
+        }
+        return [sources: appSources, ownedPdf: owned, uiNotice: UI_NOTICE, uiNoticeHash: sources[UI_NOTICE], document: DOCUMENT + 'DocumentActivity.java',
                 documentHash: pair.inputs[DOCUMENT + 'DocumentActivity.java'].sha256,
-                rules: [DOCUMENT + 'consumer-rules.pro', EDITOR_RULES], manifest: manifest]
+                rules: rules, manifest: manifest]
     }
 
     static Map verify(File receipt, File preparation, File upstream, String revision, Map binary, Set markers,
@@ -240,11 +259,11 @@ final class AppLinkInput {
             }
             def features = link.features
             def supported = ['external-document-picker', 'external-pdf-reader', 'external-pdf-page', 'external-pdf-zoom']
-            if (managed) supported += ['managed-document-editor']
+            if (managed) supported += ['managed-document-editor', 'external-pdf-owned-input']
             require(features instanceof List && features.every { it instanceof String && it in supported } &&
                 features == features.toSet().sort(), 'unsupported or duplicate feature profile')
             [['external-pdf-reader', 'external-document-picker'], ['external-pdf-page', 'external-pdf-reader'],
-             ['external-pdf-zoom', 'external-pdf-page']].each { edge ->
+             ['external-pdf-zoom', 'external-pdf-page'], ['external-pdf-owned-input', 'external-pdf-page']].each { edge ->
                 require(!(edge[0] in features) || edge[1] in features, 'incomplete feature profile')
             }
             require(('managed-document-editor' in features) == managed && link.containsKey('managed_activity') == managed,
@@ -255,6 +274,7 @@ final class AppLinkInput {
             if ('external-pdf-reader' in features) expectedMarkers.add('pdf')
             if ('external-pdf-page' in features) expectedMarkers.add('pdfPage')
             if (managed) expectedMarkers.add('resumedDocument')
+            if ('external-pdf-owned-input' in features) expectedMarkers.add('ownedPdf')
             require(markers == expectedMarkers, 'library capability markers do not match profile')
             def selection = managed ? managedInputs(link, prepared, config, receipt, preparation, upstream) : [:]
             def result = [receipt: r.identity, preparation: p.identity, upstream: u.identity,
@@ -385,8 +405,11 @@ final class StockAdapterInputs {
 
     static Set<String> verifyLibrary(File library, File saf, File pdf, boolean managed = false) {
         def markers = adapterMarkers(library)
-        if (markers.contains('ownedPdf')) {
+        if (!managed && markers.contains('ownedPdf')) {
             throw new GradleException("The supplied .so requires the app-owned PDF producer. This stock package lacks its matching Kotlin input bridge, keep rules and liballpdf/liballrun inputs.")
+        }
+        if (managed && markers.contains('ownedPdf') && (!markers.contains('pdfPage') || pdf == null)) {
+            throw new GradleException('The owned PDF editor requires the matching page reader')
         }
         if (!managed && markers.contains('resumedDocument')) {
             throw new GradleException("The supplied .so requires the resumed DocumentActivity. This stock NativeActivity package lacks its matching document JAR, keep rules and launcher manifest.")

@@ -28,8 +28,8 @@ internal object ReaderAppearancePreferences {
     }.getOrDefault(ThemeSettings(ReadingMode.SYSTEM, paperRoughness = 0))
 
     // Versioned, fixed-width JNI value; stable persisted mode ordinals, not menu order.
-    fun encode(value: ThemeSettings): IntArray = value.normalized().let {
-        intArrayOf(1, it.mode.ordinal, it.paperRoughness, if (it.paper) 1 else 0,
+    fun encode(value: ThemeSettings, paperGrainQualified: Boolean): IntArray = value.normalized().let {
+        intArrayOf(1, it.mode.ordinal, if (paperGrainQualified) it.paperRoughness else 0, if (it.paper) 1 else 0,
             if (it.tint) 1 else 0, it.imageTreatment.code)
     }
 }

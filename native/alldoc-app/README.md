@@ -202,7 +202,7 @@ by the pinned SDK patch. Build this prepared source view, including for tests.
 notices from the same committed app revision. Missing units or owned consumer
 rules refuse preparation; no whole stock editor/parser source tree is imported.
 This only prepares sources. It does not activate the feature, approve native
-producer binaries, or lift the migration package's owned-PDF rejection.
+producer binaries, or enable owned input in the stock launcher.
 
 Format parsers should supply semantic content to the shared native-ui layout and
 theme path. Platform text shaping, selection, accessibility and image codecs
@@ -296,6 +296,18 @@ python3 native/alldoc-app/android/tests/check_managed_package.py path/to/app.apk
   --app-link path/to/app-link.json --renderer-receipt build/native/render/receipt-arm64-v8a.json \
   --app-revision "$SELECTED_APP_REVISION" --renderer-sources-sha256 "$SELECTED_RENDERER_SOURCES_SHA256"
 ```
+
+For a native link with `external-pdf-owned-input`, prepare with both
+`--managed-editor --owned-pdf` and use the managed Gradle profile. It stages
+the owned-input bridge, keep rules, PDF notice, and a fourth native payload:
+`liballpdf.so`. The normal arm64 PDF producer receipt must be present at
+`build/native/pdf/receipts/arm64-v8a.json`; the staging task checks the copied
+worker against that receipt and the selected revision. It never builds a worker.
+Add `--pdf-receipt build/native/pdf/receipts/arm64-v8a.json` to the APK check
+above. Use `--pdf-worker PATH` if the matching worker is outside the conventional
+checkout location. A normal worker enables solid PDF paper; textured paper
+also needs the stock `-PalldocQualifiedPdfPaperWorkerSha256` pin for separately
+qualified worker bytes.
 
 Use the same full commit SHA selected independently for the build with
 `-PalldocAppRevision`; do not derive it from the receipt under test. Select the renderer independently too: from the root of the intended prepared

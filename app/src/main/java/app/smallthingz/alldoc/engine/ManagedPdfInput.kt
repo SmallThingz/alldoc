@@ -54,7 +54,8 @@ internal class ManagedPdfInput private constructor(private val context: Context)
             context.getSharedPreferences("reader", Context.MODE_PRIVATE)
         }
         current(nonce) // A blocked preference read cannot carry approval into a successor.
-        return app.smallthingz.alldoc.state.ReaderAppearancePreferences.encode(saved)
+        return app.smallthingz.alldoc.state.ReaderAppearancePreferences.encode(saved,
+            app.smallthingz.alldoc.BuildConfig.PDF_PAPER_GRAIN_QUALIFIED)
     }
 
     fun admit(borrowedFd: Int, nonce: Long) {

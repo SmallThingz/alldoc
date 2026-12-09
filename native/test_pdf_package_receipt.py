@@ -132,6 +132,15 @@ class PdfPackageReceipt(unittest.TestCase):
         (root/'unrelated').write_text('application working copy')
         verify_revision(root, rev)
 
+    def test_offline_normal_worker_is_not_a_timing_build(self):
+        for jobs in [[], ['-j', '1']]:
+            with self.subTest(jobs=jobs):
+                normal = copy.deepcopy(self.observed)
+                normal['command'][9:9] = ['--offline', *jobs]
+                self.save(normal)
+                self.assertEqual(self.verify(), {'abi': 'arm64-v8a', 'diagnostic': False,
+                                                 'binary': normal['binary']})
+
     def test_normal_diagnostic_profile_target_and_job_count(self):
         diagnostic = copy.deepcopy(self.observed)
         diagnostic['command'][9:9] = ['--offline', '--features', 'cold-phase-trace']
@@ -146,7 +155,8 @@ class PdfPackageReceipt(unittest.TestCase):
             value = copy.deepcopy(self.observed)
             value['command'][i] = token
             invalid.append(value)
-        for flags in [['--features', 'cold-phase-trace'], ['--offline'], ['-j', '0'],
+        for flags in [['--features', 'cold-phase-trace'], ['--offline', '--offline'],
+                      ['--offline', '--features', 'unexpected'], ['-j', '0'],
                       ['-j', '-1'], ['-j', '1', '-j', '2'], ['--profile', 'release'], ['--target', 'other']]:
             value = copy.deepcopy(self.observed)
             value['command'][9:9] = flags

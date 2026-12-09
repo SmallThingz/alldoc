@@ -8,6 +8,8 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('abis', nargs='*', choices=['arm64-v8a','x86_64','host'])
 p.add_argument('--ndk', default=str(Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or Path.home()/'.android/sdk')/'ndk/30.0.16248370'))
 p.add_argument('--jobs',type=int,default=None)
+p.add_argument('--offline', action='store_true',
+               help='Require cached pinned source archives and Cargo dependencies; do not download')
 p.add_argument('--cold-phase-trace', action='store_true',
                help='Build the private offline arm64 PDF timing worker')
 a=p.parse_args()
@@ -19,7 +21,8 @@ configuration(root, os.environ)
 subprocess.run(['python3', str(Path(__file__).resolve().parents[1] / 'scripts/workspace-storage.py')], check=True)
 cache=Path('build/native/pdf');cache.mkdir(parents=True,exist_ok=True)
 tools=Path(a.ndk)/'toolchains/llvm/prebuilt/linux-x86_64/bin'
-with prepared_pdf(root, cache, offline=a.cold_phase_trace) as source:
+offline = a.offline or a.cold_phase_trace or os.environ.get('CARGO_NET_OFFLINE') == 'true'
+with prepared_pdf(root, cache, offline=offline) as source:
  for abi in a.abis or ['arm64-v8a','x86_64']:
   env=os.environ.copy();env.pop('CARGO_ENCODED_RUSTFLAGS', None);env.pop('RUSTFLAGS', None)
   env['CARGO_TARGET_DIR']=str((cache/'target').resolve())
@@ -27,7 +30,8 @@ with prepared_pdf(root, cache, offline=a.cold_phase_trace) as source:
            '--manifest-path',str(source/'Cargo.toml')]
   features=['cold-phase-trace'] if a.cold_phase_trace else []
   target=None
-  if a.cold_phase_trace: command+=['--offline','--features','cold-phase-trace']
+  if offline: command+=['--offline']
+  if a.cold_phase_trace: command+=['--features','cold-phase-trace']
   if a.jobs is not None: command+=['-j',str(a.jobs)]
   linker=None
   if abi=='host':

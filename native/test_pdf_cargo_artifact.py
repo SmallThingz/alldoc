@@ -113,19 +113,25 @@ class PdfCargoArtifact(unittest.TestCase):
     def test_maintained_builder_passes_exact_target_and_features(self):
         script = Path(receipt.__file__).with_name('build_pdf.py')
         @contextmanager
-        def prepared(*args, **kwargs):
+        def prepared(root, cache, *, offline):
+            self.assertEqual(offline, expected_offline)
             yield self.manifest.parent
         def finish(_root, _source, _before, _tools, _artifact, destination, abi, command, env, output, configs):
             path = Path(destination)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'caller fixture only, not linked')
-        for args, target, features in [(['host'], None, []),
-                                      (['x86_64'], 'x86_64-linux-android', []),
-                                      (['arm64-v8a', '--cold-phase-trace'], 'aarch64-linux-android', ['cold-phase-trace'])]:
+        profiles = [
+            (['host'], None, [], 'false', False),
+            (['x86_64'], 'x86_64-linux-android', [], 'false', False),
+            (['arm64-v8a', '--offline'], 'aarch64-linux-android', [], 'false', True),
+            (['arm64-v8a'], 'aarch64-linux-android', [], 'true', True),
+            (['arm64-v8a', '--cold-phase-trace'], 'aarch64-linux-android', ['cold-phase-trace'], 'false', True),
+        ]
+        for args, target, features, net_offline, expected_offline in profiles:
             previous = Path.cwd()
             try:
                 os.chdir(self.root)
-                with patch.object(sys, 'argv', [str(script), *args]), \
+                with patch.dict(os.environ, {'CARGO_NET_OFFLINE': net_offline}), patch.object(sys, 'argv', [str(script), *args]), \
                      patch.object(prepare_pdf_source, 'prepared_pdf', prepared), \
                      patch.object(receipt, 'producer_configuration', return_value={}), \
                      patch.object(receipt, 'inputs', return_value={}), \
@@ -143,7 +149,8 @@ class PdfCargoArtifact(unittest.TestCase):
                     self.assertEqual(manifest, self.manifest)
                     if target: self.assertEqual(argv[argv.index('--target')+1], target)
                     else: self.assertNotIn('--target', argv)
-                    self.assertEqual('--offline' in argv, bool(features))
+                    self.assertEqual(argv.count('--offline'), int(expected_offline))
+                    self.assertEqual('--features' in argv, bool(features))
                     self.assertEqual(command.call_count, 1) # mocked existing storage check, not a build
             finally:
                 os.chdir(previous)

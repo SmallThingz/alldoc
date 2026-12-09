@@ -9,8 +9,12 @@ The build verifies the pinned `pdf-extract` crate and applies the two-file patch
 in `third_party/pdf-extract.json` before Cargo runs. Only the patch is maintained;
 upstream sources live in a temporary build view and are removed afterward. The
 crate cache is `build/native/pdf/pdf-extract-0.12.1.crate`. Missing cache entries
-are downloaded by normal builds; offline diagnostics and notice collection
-refuse a missing or mismatched cache. No package or lockfile is updated.
+are downloaded by default. For an ordinary arm64 worker using cached inputs only,
+run `python native/build_pdf.py arm64-v8a --offline` from the project root.
+Both pinned upstream crate archives must be in `build/native/pdf/`, and Cargo's locked
+dependencies must be cached. `CARGO_NET_OFFLINE=true` also applies to the
+archive preparation. Neither setting enables timing instrumentation. Offline
+builds and notice collection refuse a missing or mismatched cache. No package or lockfile is updated.
 Direct Cargo users must first prepare the same view with
 `native.prepare_pdf_source.prepared_pdf`; the deleted vendor tree is not an
 alternate build input.

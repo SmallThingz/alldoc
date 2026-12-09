@@ -279,11 +279,15 @@ def verify_package(root, worker, output, abi, *, allow_diagnostics=False):
                 or not Path(command[8]).is_absolute() or Path(command[8]).name != "Cargo.toml"):
             raise RuntimeError("PDF producer command does not select the maintained worker")
         tail = command[9:]
-        diagnostic = tail[:3] == ["--offline", "--features", "cold-phase-trace"]
+        # Offline selects the dependency source, not the timing feature.
+        offline = tail[:1] == ["--offline"]
+        if offline:
+            tail = tail[1:]
+        diagnostic = tail[:2] == ["--features", "cold-phase-trace"]
         if diagnostic:
-            if not allow_diagnostics or abi != "arm64-v8a":
+            if not offline or not allow_diagnostics or abi != "arm64-v8a":
                 raise RuntimeError("diagnostic PDF worker is not allowed in this package")
-            tail = tail[3:]
+            tail = tail[2:]
         if tail[:1] == ["-j"] and len(tail) >= 2:
             if not tail[1].isascii() or not tail[1].isdecimal() or int(tail[1]) < 1:
                 raise RuntimeError("invalid PDF producer job count")

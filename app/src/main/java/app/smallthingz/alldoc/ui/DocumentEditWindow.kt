@@ -92,11 +92,11 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
             !activity.isDestroyed && activity.findViewById<View>(android.R.id.content) === host }, ready)
     }
 
-    fun selectLibraryRow(page: LibraryPageRead, generation: Long, index: Int): IndexedLibraryInput? {
+    fun selectLibraryRow(page: LibraryPageRead, generation: Long, index: Int, documentId: Long): IndexedLibraryInput? {
         main()
         if (page.owner !== lifecycleScope || dead || closing || activity.isFinishing || activity.isDestroyed ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return null
-        val row = page.selected(generation, index) ?: return null
+        val row = page.selected(generation, index, documentId) ?: return null
         return IndexedLibraryInput(activity.application, row)
     }
 

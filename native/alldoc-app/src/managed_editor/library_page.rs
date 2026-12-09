@@ -1,6 +1,6 @@
 //! The Java result and callback belong to one database request in this window.
 use super::{Editor, callbacks, close_owned, mailbox};
-use crate::library::{Page, PageLabel, PageQuery, Sort};
+use crate::library::{IndexedRow, Page, PageLabel, PageQuery, Sort};
 use jni::{Env, JValue, errors::Error, jni_sig, jni_str,
     objects::{JClass, JClassLoader, JObject, JString}, refs::{Global, IntoAuto, LoaderContext, Reference}, vm::JavaVM};
 
@@ -9,11 +9,12 @@ pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClas
         jni_sig!("(Ljava/lang/String;Ljava/lang/String;IIILjava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/LibraryPageRead;"))?;
     let class = LoaderContext::Loader(loader).load_class(env, jni_str!("app.smallthingz.alldoc.ui.LibraryPageRead"), true)?;
     env.get_method_id(&class, jni_str!("generation"), jni_sig!("()J"))?;
+    env.get_method_id(&class, jni_str!("documentId"), jni_sig!("(I)J"))?;
     env.get_method_id(&class, jni_str!("label"), jni_sig!("(I)Ljava/lang/String;"))?;
     env.get_method_id(&class, jni_str!("accessibilityName"), jni_sig!("(I)Ljava/lang/String;"))?;
     env.get_method_id(&class, jni_str!("close"), jni_sig!("()V"))?;
     env.get_method_id(window, jni_str!("selectLibraryRow"),
-        jni_sig!("(Lapp/smallthingz/alldoc/ui/LibraryPageRead;JI)Lapp/smallthingz/alldoc/ui/IndexedLibraryInput;"))?;
+        jni_sig!("(Lapp/smallthingz/alldoc/ui/LibraryPageRead;JIJ)Lapp/smallthingz/alldoc/ui/IndexedLibraryInput;"))?;
     let input = LoaderContext::Loader(loader).load_class(env, jni_str!("app.smallthingz.alldoc.ui.IndexedLibraryInput"), true)?;
     env.get_method_id(&input, jni_str!("uri"), jni_sig!("()Ljava/lang/String;"))?;
     env.get_method_id(&input, jni_str!("displayName"), jni_sig!("()Ljava/lang/String;"))?;
@@ -69,13 +70,15 @@ impl PageRead {
             let generation = env.call_method(&self.binding, jni_str!("generation"), jni_sig!("()J"), &[])?.j()?;
             let mut labels = Vec::with_capacity(count.min(self.limit));
             for index in 0..count.min(self.limit) {
+                let document_id = env.call_method(&self.binding, jni_str!("documentId"), jni_sig!("(I)J"),
+                    &[JValue::Int(index as i32)])?.j()?;
                 let value = env.call_method(&self.binding, jni_str!("label"), jni_sig!("(I)Ljava/lang/String;"),
                     &[JValue::Int(index as i32)])?.l()?;
                 let label = JString::cast_local(env, value)?.auto();
                 let name = env.call_method(&self.binding, jni_str!("accessibilityName"), jni_sig!("(I)Ljava/lang/String;"),
                     &[JValue::Int(index as i32)])?.l()?;
                 let name = JString::cast_local(env, name)?.auto();
-                labels.push(PageLabel { caption: label.try_to_string(env)?, name: name.try_to_string(env)? });
+                labels.push(PageLabel { document_id, caption: label.try_to_string(env)?, name: name.try_to_string(env)? });
             }
             Ok(Page { generation, labels, more: count > self.limit })
         }).map_err(|_| ()))
@@ -100,14 +103,15 @@ pub(crate) struct IndexedInput {
 }
 
 impl Editor {
-    pub(crate) fn select_indexed(&self, page: &PageRead, generation: i64, index: usize)
+    pub(crate) fn select_indexed(&self, page: &PageRead, row: IndexedRow)
         -> Result<Option<IndexedInput>, Error> {
-        if index >= page.limit { return Ok(None); }
+        if row.index >= page.limit { return Ok(None); }
         let Some(window) = self.0.upgrade() else { return Ok(None); };
         window.vm.with_local_frame(8, |env| {
             let object = env.call_method(window.object.as_obj(), jni_str!("selectLibraryRow"),
-                jni_sig!("(Lapp/smallthingz/alldoc/ui/LibraryPageRead;JI)Lapp/smallthingz/alldoc/ui/IndexedLibraryInput;"),
-                &[JValue::Object(&page.binding), JValue::Long(generation), JValue::Int(index as i32)])?.l()?;
+                jni_sig!("(Lapp/smallthingz/alldoc/ui/LibraryPageRead;JIJ)Lapp/smallthingz/alldoc/ui/IndexedLibraryInput;"),
+                &[JValue::Object(&page.binding), JValue::Long(row.generation),
+                    JValue::Int(row.index as i32), JValue::Long(row.document_id)])?.l()?;
             if object.is_null() { return Ok(None); }
             let uri = env.call_method(&object, jni_str!("uri"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
             let name = env.call_method(&object, jni_str!("displayName"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;

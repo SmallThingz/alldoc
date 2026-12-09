@@ -516,11 +516,11 @@ impl Shell {
                         self.show_home();
                     }
                     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
-                    Some(effect @ HomeEffect::OpenIndexed { generation, index }) => {
+                    Some(effect @ HomeEffect::OpenIndexed(row)) => {
                         let input = scene.page_query.as_ref().and_then(|request| {
                             let (_, page) = self.home.indexed.as_ref()?.rows_for(request)?;
-                            if page.generation != generation || index >= page.labels.len() { return None; }
-                            self.editor.as_ref()?.0.select_indexed(self.displayed_library_read.as_ref()?, generation, index)
+                            if !page.contains(row) { return None; }
+                            self.editor.as_ref()?.0.select_indexed(self.displayed_library_read.as_ref()?, row)
                                 .ok().flatten()
                         });
                         if let Some(row) = input {

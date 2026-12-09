@@ -10,15 +10,24 @@ pub(crate) struct PageQuery {
     pub limit: usize,
 }
 
+/// A row in the displayed catalog read, not authority to open a document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndexedRow {
+    pub(crate) generation: i64,
+    pub(crate) index: usize,
+    pub(crate) document_id: i64,
+}
+
 #[derive(Debug)]
 pub(crate) struct PageLabel {
+    pub document_id: i64,
     pub caption: String,
     pub name: String,
 }
 
 #[cfg(test)]
 impl From<&str> for PageLabel {
-    fn from(s: &str) -> Self { Self { caption: s.into(), name: s.into() } }
+    fn from(s: &str) -> Self { Self { document_id: 0, caption: s.into(), name: s.into() } }
 }
 
 #[derive(Debug)]
@@ -26,6 +35,13 @@ pub(crate) struct Page {
     pub generation: i64,
     pub labels: Vec<PageLabel>,
     pub more: bool,
+}
+
+impl Page {
+    pub fn contains(&self, row: IndexedRow) -> bool {
+        self.generation == row.generation &&
+            self.labels.get(row.index).is_some_and(|label| label.document_id == row.document_id)
+    }
 }
 
 #[derive(Debug, Default)]

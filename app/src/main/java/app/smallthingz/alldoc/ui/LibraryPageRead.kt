@@ -31,8 +31,10 @@ internal class LibraryPageRead(internal val owner: CoroutineScope, ready: IntPre
 
     fun generation(): Long = checkNotNull(page).generation
 
-    fun selected(generation: Long, index: Int) =
-        page?.takeIf { !closed && it.generation == generation }?.rows?.getOrNull(index)
+    fun documentId(index: Int): Long = checkNotNull(page).rows[index].id
+
+    fun selected(generation: Long, index: Int, documentId: Long) =
+        page?.takeIf { !closed && it.generation == generation }?.rows?.getOrNull(index)?.takeIf { it.id == documentId }
 
     fun label(index: Int): String {
         val row = checkNotNull(page).rows[index]

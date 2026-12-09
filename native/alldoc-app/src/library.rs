@@ -20,6 +20,8 @@ use std::{
 #[path = "library/indexed_pages.rs"]
 mod indexed_pages;
 #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
+pub use indexed_pages::IndexedRow;
+#[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
 pub(crate) use indexed_pages::{IndexedPages, Page, PageLabel, PageQuery};
 
 #[repr(u8)]
@@ -456,7 +458,7 @@ pub enum HomeAction {
     UndoRecent(RecentUndo),
     OpenDocument(OpenLocation),
     #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
-    OpenIndexed { generation: i64, index: usize },
+    OpenIndexed(IndexedRow),
     EnterRoot(String),
     EnterChild { root: String, generation: u64, parent: String, child: String },
     FolderUp,
@@ -499,7 +501,7 @@ pub enum HomeEffect {
     UndoRecent(RecentUndo),
     OpenDocument(OpenLocation),
     #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
-    OpenIndexed { generation: i64, index: usize },
+    OpenIndexed(IndexedRow),
     Refresh(RefreshRequest),
     StoreHiddenTypes(u8),
     EditSearch { tab: Tab, editor: ActionId, value: String },
@@ -967,13 +969,13 @@ impl Home {
                 Some(HomeEffect::UndoRecent(receipt))
             }
             #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
-            HomeAction::OpenIndexed { generation, index } if self.tab == Tab::Library &&
+            HomeAction::OpenIndexed(row) if self.tab == Tab::Library &&
                 self.open_menu.is_none() && self.filter_status == FilterStatus::Ready => {
                 let (shown, page) = self.indexed.as_ref()?.rows.as_ref()?;
-                if page.generation != generation || index >= page.labels.len() { return None; }
+                if !page.contains(row) { return None; }
                 // Back from the reader returns to the row the user actually opened.
-                self.page[Tab::Library as usize].set(ResultCursor::Item(shown.offset.checked_add(index)?));
-                Some(HomeEffect::OpenIndexed { generation, index })
+                self.page[Tab::Library as usize].set(ResultCursor::Item(shown.offset.checked_add(row.index)?));
+                Some(HomeEffect::OpenIndexed(row))
             }
             HomeAction::OpenDocument(source) if self.filter_status != FilterStatus::Loading => {
                 let scope = match self.tab {
@@ -1601,7 +1603,8 @@ impl Home {
                         if scene.direction == LayoutDirection::RightToLeft { (width - r, width - l) } else { (l, r) }
                     } else { (side, width - side) };
                     let rect = IRect::new(left, top, right, top + card);
-                    let slot = scene.button(rect, label.caption.clone(), HomeAction::OpenIndexed { generation: result.generation, index });
+                    let row = IndexedRow { generation: result.generation, index, document_id: label.document_id };
+                    let slot = scene.button(rect, label.caption.clone(), HomeAction::OpenIndexed(row));
                     #[cfg(feature = "managed-document-editor")]
                     scene.row_names.push((slot, label.name.clone()));
                     #[cfg(not(feature = "managed-document-editor"))]
@@ -2323,7 +2326,7 @@ mod tests {
                 }
                 for pair in docs.windows(2) { assert_eq!(pair[1].bounds.top - pair[0].bounds.bottom, gap); }
                 assert_eq!(home.activate(&ready, docs.last().unwrap().action.unwrap()),
-                    Some(HomeEffect::OpenIndexed { generation: 5, index: limit - 1 }));
+                    Some(HomeEffect::OpenIndexed(IndexedRow { generation: 5, index: limit - 1, document_id: 0 })));
             }
         }
     }
@@ -2356,7 +2359,7 @@ mod tests {
                     assert_eq!(b.top - a.bottom, 16);
                 }
                 assert_eq!(home.activate(&ready, control(&ready, "Second")),
-                    Some(HomeEffect::OpenIndexed { generation: 3, index: 1 }));
+                    Some(HomeEffect::OpenIndexed(IndexedRow { generation: 3, index: 1, document_id: 0 })));
             }
         }
     }
@@ -2442,7 +2445,7 @@ mod tests {
             if fail { home.finish_indexed_page(attempted, Err(())); }
             let visible = draw(&home);
             assert_eq!(home.activate(&visible, control(&visible, "Selected.rtf")),
-                Some(HomeEffect::OpenIndexed { generation: 4, index: 0 }));
+                Some(HomeEffect::OpenIndexed(IndexedRow { generation: 4, index: 0, document_id: 0 })));
             assert_eq!(draw(&home).page_query.as_ref(), Some(&first));
         }
     }
@@ -2462,7 +2465,7 @@ mod tests {
         let rows = draw(&home);
         let label = format!("Document {rank}");
         assert_eq!(home.activate(&rows, control(&rows, &label)),
-            Some(HomeEffect::OpenIndexed { generation: 11, index: rank }));
+            Some(HomeEffect::OpenIndexed(IndexedRow { generation: 11, index: rank, document_id: 0 })));
         // A same-size Home frame on Back must not erase the selected item's rank.
         assert_eq!(draw(&home).page_query.unwrap(), wide);
         let (w, h, d) = (280, 480, 1.0);
@@ -2572,7 +2575,7 @@ mod tests {
         let editor = scene.search.as_ref().unwrap().action;
         let row = control(&scene, "Report.docx");
         assert_eq!(home.activate_with_query(&scene, row, Some((editor, "report ".into()))),
-            Some(HomeEffect::OpenIndexed { generation: 17, index: 0 }));
+            Some(HomeEffect::OpenIndexed(IndexedRow { generation: 17, index: 0, document_id: 0 })));
         assert_eq!(draw(&home).search.unwrap().value, "report ");
     }
 
@@ -2594,7 +2597,7 @@ mod tests {
             assert_eq!(scene.page_query.as_ref(), Some(&key));
             let row = control(&scene, "Report.docx");
             assert_eq!(home.activate(&scene, row),
-                Some(HomeEffect::OpenIndexed { generation: 23, index: 0 }));
+                Some(HomeEffect::OpenIndexed(IndexedRow { generation: 23, index: 0, document_id: 0 })));
         }
         home.reduce(HomeAction::SetQuery("report\u{85}".into()));
         let changed = draw(&home);
@@ -2642,7 +2645,7 @@ mod tests {
         home.reduce(HomeAction::SelectTab(Tab::Library));
         let first = draw(&home).page_query.unwrap();
         home.finish_indexed_page(first.clone(), Ok(Page {
-            generation: 11, labels: (0..2).map(|_| PageLabel { caption: "Report".into(), name: "Report, Spreadsheet".into() }).collect(), more: false,
+            generation: 11, labels: [71, 82].into_iter().map(|document_id| PageLabel { document_id, caption: "Report".into(), name: "Report, Spreadsheet".into() }).collect(), more: false,
         }));
         let current = draw(&home);
         let rows: Vec<_> = current.parts.iter().filter(|p| p.label == "Report").map(|p| p.action.unwrap()).collect();
@@ -2662,12 +2665,36 @@ mod tests {
             assert_eq!(seen, rows);
         });
 
-        assert_eq!(home.activate(&current, rows[1]), Some(HomeEffect::OpenIndexed { generation: 11, index: 1 }));
+        assert_eq!(home.activate(&current, rows[1]), Some(HomeEffect::OpenIndexed(IndexedRow { generation: 11, index: 1, document_id: 82 })));
         assert!(home.activate(&current, rows[0]).is_none());
         home.finish_indexed_page(first, Err(()));
         let failed = draw(&home);
         assert!(home.activate(&failed, rows[1]).is_none());
-        assert!(home.reduce(HomeAction::OpenIndexed { generation: 11, index: 1 }).is_none());
+        assert!(home.reduce(HomeAction::OpenIndexed(IndexedRow { generation: 11, index: 1, document_id: 82 })).is_none());
+    }
+
+    #[test]
+    fn a_captured_row_cannot_select_the_same_slot_in_another_settled_page() {
+        let mut home = Home::session(true);
+        home.indexed = Some(IndexedPages::default());
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let first = draw(&home).page_query.unwrap();
+        let page = |document_id, more| Page { generation: 27, labels: vec![PageLabel { document_id, .."Minutes".into() }], more };
+        home.finish_indexed_page(first.clone(), Ok(page(71_i64, true)));
+        let original = draw(&home);
+        let selected = original.actions.iter().find(|a| matches!(a, HomeAction::OpenIndexed(_))).unwrap().clone();
+        home.reduce(HomeAction::Page(1));
+        let next = draw(&home).page_query.unwrap();
+        assert_eq!(next.offset, first.limit);
+        home.finish_indexed_page(next, Ok(page(92, false)));
+        let current = draw(&home);
+        let replacement = control(&current, "Minutes");
+        // A saved adapter action is not a new scene's input. Reject it without rotating that scene.
+        assert!(home.reduce(selected).is_none());
+        assert!(home.owns(&current));
+        assert_eq!(home.activate(&current, replacement), Some(HomeEffect::OpenIndexed(IndexedRow {
+            generation: 27, index: 0, document_id: 92,
+        })));
     }
 
     #[test]
@@ -2684,7 +2711,7 @@ mod tests {
         home.finish_indexed_page(key.clone(), Ok(page));
         let ready = draw(&home);
         assert!(labels(&ready).contains(&"Report 0"));
-        assert_eq!(ready.actions.iter().filter(|a| matches!(a, HomeAction::OpenIndexed { .. })).count(), key.limit);
+        assert_eq!(ready.actions.iter().filter(|a| matches!(a, HomeAction::OpenIndexed(_))).count(), key.limit);
         let next = control(&ready, "Next results");
         home.activate(&ready, next);
         let second = draw(&home);

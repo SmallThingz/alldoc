@@ -90,7 +90,7 @@ class LibraryPageReadTest {
                 assertEquals("Notes.rtf · Matched: Alias.rtf", read.label(0))
                 assertEquals("Notes.rtf, Word processing document, Matched: Alias.rtf", read.accessibilityName(0))
                 assertEquals(read.accessibilityName(0), read.accessibilityName(1))
-                assertSame(alternate, read.selected(17, 1))
+                assertSame(alternate, read.selected(17, 1, alternate.id))
                 assertEquals("Budget.xlsx", read.label(2))
                 assertEquals("Budget.xlsx, Spreadsheet", read.accessibilityName(2))
                 assertEquals("Budget.xlsx, Plain text document", read.accessibilityName(3))
@@ -114,7 +114,7 @@ class LibraryPageReadTest {
                 assertEquals("Board", read.label(3))
                 assertEquals("Board.pptx", read.label(4))
                 assertEquals("Board, Presentation, Matched: Board.pptx", read.accessibilityName(1))
-                assertSame(alias, read.selected(5, 1))
+                assertSame(alias, read.selected(5, 1, alias.id))
             }
         } finally { scope.coroutineContext[Job]?.cancel() }
     }
@@ -125,13 +125,13 @@ class LibraryPageReadTest {
         try {
             val other = note.copy(id = 27, uri = "content://fixture/second", revision = 15)
             val read = LibraryPageRead(scope, { true }) { LibraryPage(9, listOf(note, other)) }
-            assertSame(note, read.selected(9, 0))
-            assertSame(other, read.selected(9, 1))
-            assertNull(read.selected(8, 1))
-            assertNull(read.selected(9, -1))
-            assertNull(read.selected(9, 2))
+            assertSame(note, read.selected(9, 0, note.id))
+            assertSame(other, read.selected(9, 1, other.id))
+            assertNull(read.selected(8, 1, other.id))
+            assertNull(read.selected(9, -1, note.id))
+            assertNull(read.selected(9, 2, other.id))
             read.close()
-            assertNull(read.selected(9, 0))
+            assertNull(read.selected(9, 0, note.id))
         } finally { parent.cancel() }
     }
 
@@ -143,8 +143,8 @@ class LibraryPageReadTest {
             val notices = mutableListOf<Int>()
             val first = LibraryPageRead(scope, { notices.add(it); true }) { LibraryPage(9, listOf(note)) }
             val failed = LibraryPageRead(scope, { notices.add(it); true }) { error("failed append") }
-            assertSame(note, first.selected(9, 0))
-            assertNull(failed.selected(9, 0))
+            assertSame(note, first.selected(9, 0, note.id))
+            assertNull(failed.selected(9, 0, note.id))
             failed.close()
 
             val gate = CompletableDeferred<Unit>()
@@ -152,14 +152,21 @@ class LibraryPageReadTest {
                 gate.await()
                 LibraryPage(9, listOf(next))
             }
-            assertNull(retry.selected(9, 0))
-            assertSame(note, first.selected(9, 0))
+            assertNull(retry.selected(9, 0, next.id))
+            assertSame(note, first.selected(9, 0, note.id))
             gate.complete(Unit)
             assertEquals(first.label(0), retry.label(0))
-            assertSame(next, retry.selected(9, 0))
+            val oldId = first.documentId(0)
+            val newId = retry.documentId(0)
+            assertEquals(note.id, oldId)
+            assertEquals(next.id, newId)
+            // Both reads have the same generation, slot, title and format, but different source documents.
+            assertNull(retry.selected(9, 0, oldId))
+            assertNull(first.selected(9, 0, newId))
+            assertSame(next, retry.selected(9, 0, newId))
             first.close()
-            assertNull(first.selected(9, 0))
-            assertSame(next, retry.selected(9, 0))
+            assertNull(first.selected(9, 0, note.id))
+            assertSame(next, retry.selected(9, 0, next.id))
             assertEquals(listOf(1, -1, 1), notices)
             retry.close()
         } finally { parent.cancel() }

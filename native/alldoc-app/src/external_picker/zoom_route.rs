@@ -3,7 +3,7 @@
 use super::{
     PdfPage, Work, pdf_page::ReflowBase,
     pdf_zoom::{fit_entry, with_stable_fit_zoom_node, ZoomActions, ZoomControl, ZoomLayout, ZoomPose,
-        ZoomSource, ZoomStage, ZoomUpdate},
+        ZoomAnchor, ZoomSource, ZoomStage, ZoomUpdate},
     zoom_mount::Gate,
     zoom_worker::{ZoomCandidate, ZoomImage, ZoomRenderFailure, ZoomReply, ZoomRequest, ZoomWork},
 };
@@ -52,9 +52,14 @@ impl Offer {
 }
 
 enum Stage { Blank, Working, Image(Arc<ZoomImage>), Retryable, Failed }
-struct Visit { req: ZoomRequest, layout: ZoomLayout, block: Block, stage: Stage }
+struct Visit {
+    req: ZoomRequest, layout: ZoomLayout, block: Block, stage: Stage,
+    // Only a restore has an already displayed reading point. Enter, Pan and
+    // Retry must not turn their requested, not-yet-mounted pose into evidence.
+    restored_from: Option<ZoomAnchor>,
+}
 #[derive(Clone, Copy)]
-struct Checkpoint { source: ZoomSource, anchor: super::pdf_zoom::ZoomAnchor, controls: Block }
+struct Checkpoint { source: ZoomSource, anchor: ZoomAnchor, controls: Block }
 
 impl Checkpoint {
     fn capture(layout: ZoomLayout, req: ZoomRequest) -> Option<Self> {
@@ -66,7 +71,14 @@ impl Checkpoint {
         let plan = layout.measure(admitted, pose)?;
         let block = Block::take(&IDS)?;
         let req = ZoomRequest { id: u64::from(block.0), source: admitted, pose, plan };
-        req.valid().then_some(Visit { req, layout, block, stage: Stage::Blank })
+        req.valid().then_some(Visit { req, layout, block, stage: Stage::Blank, restored_from: Some(self.anchor) })
+    }
+}
+
+impl Visit {
+    fn interrupted_restore(&self) -> Option<Checkpoint> {
+        if matches!(self.stage, Stage::Failed | Stage::Retryable) { return None; }
+        Some(Checkpoint { source: self.req.source, anchor: self.restored_from?, controls: Block::take(&IDS)? })
     }
 }
 
@@ -110,12 +122,17 @@ impl ZoomRoute {
                 });
             }
             if let Some(mut v) = self.visit.take()
-                && (next.is_some() || unmeasured) && self.flight.is_none()
-                && let Stage::Image(image) = &v.stage
-                && self.host.as_ref().is_some_and(|(g, _)| g.showing(image))
+                && (next.is_some() || unmeasured)
+                && let Some((gate, _)) = &self.host
+                && !gate.uncertain()
                 && self.host_failed.get() != Some(v.req.id)
             {
-                if next == Some(v.layout) {
+                let mounted = self.flight.is_none() && matches!(&v.stage, Stage::Image(im) if gate.showing(im));
+                if !mounted {
+                    if !matches!(self.flight, Some(Flight::Discarding(_))) {
+                        self.checkpoint = v.interrupted_restore();
+                    }
+                } else if next == Some(v.layout) {
                     // The pixel geometry is identical. Keep the exact admitted
                     // image, but a callback from the old layout must not act.
                     if let Some(block) = Block::take(&IDS) {
@@ -154,12 +171,19 @@ impl ZoomRoute {
         if !(FIRST..END).contains(&action.0) { return (self.fit_not_restored.get() || self.blocks_base()).then_some(false); }
         Some(self.accept_action(page, action).unwrap_or(false))
     }
+    fn waiting_for_restore<I>(&self, page: &PdfPage<I>, c: Checkpoint) -> bool {
+        match page.reflow_base(c.source) {
+            ReflowBase::Waiting => true,
+            ReflowBase::Ready(_) => self.flight.is_some(),
+            ReflowBase::Lost => false,
+        }
+    }
     fn accept_action<I>(&mut self, page: &PdfPage<I>, id: ActionId) -> Option<bool> {
         let offer = self.offered.get()?;
         let offset = offer.offset(id)?;
         if let Some(c) = self.checkpoint {
             if offset != 1 || c.controls != offer.block || self.layout != Some(offer.layout)
-                || !matches!(page.reflow_base(c.source), ReflowBase::Waiting) { return None; }
+                || !self.waiting_for_restore(page, c) { return None; }
             self.checkpoint = None;
             self.retire_offer();
             return Some(true);
@@ -189,7 +213,7 @@ impl ZoomRoute {
         if !req.valid() { return None; }
         self.await_fit_submit();
         self.offered.set(None);
-        self.visit = Some(Visit { req, layout: offer.layout, block, stage: Stage::Blank });
+        self.visit = Some(Visit { req, layout: offer.layout, block, stage: Stage::Blank, restored_from: None });
         Some(true)
     }
 
@@ -206,11 +230,11 @@ impl ZoomRoute {
             || self.host.as_ref().is_none_or(|(gate, _)| gate.uncertain())
             || self.host_failed.get() == Some(u64::from(c.controls.0)) { return; }
         match (self.layout, page.reflow_base(c.source)) {
-            (Some(layout), ReflowBase::Ready(admitted)) => {
+            (Some(layout), ReflowBase::Ready(admitted)) if self.flight.is_none() => {
                 self.visit = c.restore(layout, admitted);
                 self.offered.set(None);
             }
-            (None, ReflowBase::Ready(_)) | (_, ReflowBase::Waiting) => self.checkpoint = Some(c),
+            (_, ReflowBase::Ready(_) | ReflowBase::Waiting) => self.checkpoint = Some(c),
             (_, ReflowBase::Lost) => {}
         }
     }
@@ -246,6 +270,11 @@ impl ZoomRoute {
         match reply {
             ZoomReply::Rendered(r, result) if self.flight == Some(Flight::Rendering(r)) => {
                 let current = self.current(source, r) && self.host_failed.get() != Some(r.id);
+                // Only an interrupted restore can have a checkpoint while this
+                // flight is outstanding. A failure is not permission to render again.
+                if self.checkpoint.is_some() && !matches!(&result, Ok(c) if c.request == r && c.admitted()) {
+                    self.checkpoint = None;
+                }
                 let cmd = match result {
                     Ok(c) if current && c.request == r && c.admitted() => {
                         self.flight = Some(Flight::Promoting(c)); ZoomWork::Promote(c)
@@ -266,6 +295,9 @@ impl ZoomRoute {
             }
             ZoomReply::Promoted(r, result) if matches!(self.flight, Some(Flight::Promoting(c)) if c.request == r) => {
                 let Some(Flight::Promoting(candidate)) = self.flight.take() else { unreachable!() };
+                if self.checkpoint.is_some() && !matches!(&result, Ok(im) if im.request == r && im.bytes == candidate.bytes) {
+                    self.checkpoint = None;
+                }
                 if self.current(source,r) && self.host_failed.get() != Some(r.id) {
                     self.visit.as_mut().unwrap().stage = match result {
                         Ok(image) if image.request == r && image.bytes == candidate.bytes =>
@@ -323,7 +355,7 @@ impl ZoomRoute {
                 }));
         }
         if let (Some(c), Some(layout)) = (self.checkpoint, layout)
-            && matches!(page.reflow_base(c.source), ReflowBase::Waiting)
+            && self.waiting_for_restore(page, c)
         {
             // Leave base dispatch unblocked after the old crop detaches. Back
             // and an explicitly cancellable Fit stay visible; no region credit
@@ -476,6 +508,28 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_restore_keeps_the_displayed_point_not_the_intermediate_projection() {
+        let block = Block::take(&IDS).unwrap();
+        let (old, mut req) = request(block);
+        req.pose = old.pan(req.source, req.pose, ZoomControl::Down).unwrap();
+        req.plan = old.measure(req.source, req.pose).unwrap();
+        let saved = Checkpoint::capture(old, req).unwrap();
+        // This tall projection would show the whole page. It has not been submitted.
+        let tall = ZoomLayout::new(IRect::new(0,0,1144,2400),2.,1.).unwrap();
+        let mut v = saved.restore(tall, req.source).unwrap();
+        let recentered = Checkpoint::capture(tall, v.req).unwrap().restore(old, req.source).unwrap();
+        assert_ne!(recentered.req.plan, req.plan);
+        let interrupted = v.interrupted_restore().unwrap();
+        assert_eq!(interrupted.restore(old, req.source).unwrap().req.plan, req.plan);
+        assert!(interrupted.controls != v.block && interrupted.controls != saved.controls);
+        v.stage = Stage::Retryable;
+        assert!(v.interrupted_restore().is_none());
+        v.stage = Stage::Working;
+        v.restored_from = None;
+        assert!(v.interrupted_restore().is_none()); // New Pan/Enter has not displayed anything.
+    }
+
+    #[test]
     fn waiting_fit_can_cancel_only_its_own_replacement() {
         let (mut page, _, _) = super::super::pdf_page::adjacent_office_pair();
         let source = page.zoom_source().unwrap();
@@ -504,7 +558,7 @@ mod tests {
         let (_,foreign)=request(Block(FIRST+6));
         let c=ZoomCandidate{request:r,bytes:(r.plan.size.pixel_count()*4) as u32};
         let (tx,rx)=sync_channel(1);
-        let mut z=ZoomRoute{layout:Some(layout),visit:Some(Visit{layout,req:r,block:b,stage:Stage::Working}),
+        let mut z=ZoomRoute{layout:Some(layout),visit:Some(Visit{layout,req:r,block:b,stage:Stage::Working,restored_from:None}),
             flight:Some(Flight::Rendering(r)),..Default::default()};
         assert!(!z.complete(Some(r.source),ZoomReply::Discarded(foreign),&tx).unwrap());
         assert!(matches!(rx.try_recv(),Err(TryRecvError::Empty)));
@@ -526,7 +580,7 @@ mod tests {
         for valid in [false,true] {
             let c=ZoomCandidate{request:r,bytes:if valid {(r.plan.size.pixel_count()*4) as u32} else {u32::MAX}};
             let (tx,rx)=sync_channel(1);
-            let mut z=ZoomRoute{layout:Some(layout),visit:Some(Visit{layout,req:r,block:b,stage:Stage::Working}),
+            let mut z=ZoomRoute{layout:Some(layout),visit:Some(Visit{layout,req:r,block:b,stage:Stage::Working,restored_from:None}),
                 flight:Some(Flight::Rendering(r)),..Default::default()};
             assert!(z.complete(Some(r.source),ZoomReply::Rendered(r,Ok(c)),&tx).unwrap());
             match rx.try_recv().unwrap() {
@@ -550,7 +604,7 @@ mod tests {
         let (layout, mut r) = request(block);
         r.pose = layout.pan(r.source, r.pose, ZoomControl::Up).unwrap();
         r.plan = layout.measure(r.source, r.pose).unwrap();
-        let visit = Visit { layout, req: r, block, stage: Stage::Working };
+        let visit = Visit { layout, req: r, block, stage: Stage::Working, restored_from: None };
         let mut z = ZoomRoute { layout: Some(layout), visit: Some(visit),
             flight: Some(Flight::Rendering(r)), ..Default::default() };
         let retry = Offer { source: r.source, layout, block, mask: 3 };

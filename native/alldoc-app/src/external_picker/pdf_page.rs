@@ -303,6 +303,7 @@ impl<I> PdfPage<I> {
         if Some(action) == self.retry_action() { 1 }
         else if action == previous { 2 }
         else if action == next { 4 }
+        else if action == self.home { 8 }
         else { 0 }
     }
 
@@ -320,9 +321,12 @@ impl<I> PdfPage<I> {
         self.mounted_recovery.set(visible(self, root));
     }
 
+    pub(super) fn recovery_allows(&self, action: ActionId) -> bool {
+        !self.is_failed() || self.mounted_recovery.get() & self.recovery_bit(action) != 0
+    }
+
     pub(super) fn navigate_from_host(&mut self, action: ActionId) -> bool {
-        if self.is_failed() && self.mounted_recovery.get() & self.recovery_bit(action) == 0 { return false; }
-        self.navigate(action)
+        self.recovery_allows(action) && self.navigate(action)
     }
 
     pub(super) fn navigate(&mut self, action: ActionId) -> bool {

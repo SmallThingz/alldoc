@@ -666,7 +666,7 @@ impl Shell {
                     self.show_home();
                 }
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
-                Route::External(flow) if Some(action) == flow.home_action() => self.show_home(),
+                Route::External(flow) if flow.accepts_home(action) => self.show_home(),
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
                 Route::External(flow) if flow.failure().is_some_and(|f| f.chooses(action)) => {
                     // A new foreground selection, even if the failed open began from Recents.

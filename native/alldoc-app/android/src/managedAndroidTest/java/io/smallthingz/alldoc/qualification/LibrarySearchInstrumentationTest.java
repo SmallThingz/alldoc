@@ -903,6 +903,40 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    @Test public void systemBackFromPdfErrorWorksWhenTheButtonNoLongerFits() {
+        org.junit.Assume.assumeTrue("requires the system Back bridge", android.os.Build.VERSION.SDK_INT >= 33);
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.resizableDividerPdfRow");
+        org.junit.Assume.assumeTrue("requires the prearranged resizable divider fixture", row != null);
+        assertFalse(row.isEmpty());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
+            int[] prior = new int[2], tiny = new int[2];
+            whenVisible(window, Button.class, b -> "Retry page 1".contentEquals(b.getText()), retry -> {
+                ViewGroup panel = (ViewGroup) retry.getParent();
+                Button back = find(panel, Button.class, b -> "Back".contentEquals(b.getText()));
+                assertNotNull(back);
+                View decor = panel.getRootView();
+                tiny[0] = decor.getWidth() - panel.getWidth() + retry.getWidth();
+                tiny[1] = decor.getHeight() - panel.getHeight() + back.getHeight() - 1;
+            });
+            tabToReaderButton(window, "Back");
+            window.onActivity(a -> {
+                prior[0] = a.getWindow().getAttributes().width;
+                prior[1] = a.getWindow().getAttributes().height;
+            });
+            try {
+                window.onActivity(a -> a.getWindow().setLayout(tiny[0], tiny[1]));
+                whenVisible(window, android.widget.TextView.class, v -> "PDF error".contentEquals(v.getText())
+                        && v.getGlobalVisibleRect(new Rect())
+                        && find(v.getRootView(), Button.class, b -> "Back".contentEquals(b.getText())
+                                && b.getGlobalVisibleRect(new Rect())) == null, v -> assertTrue(v.hasWindowFocus()));
+                InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            } finally { window.onActivity(a -> a.getWindow().setLayout(prior[0], prior[1])); }
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.isShown()));
+        }
+    }
+
     /** Same preindexed divider and resizable Activity as the pager-focus case. */
     @Test public void collapsedPdfErrorKeepsReasonOnOneAccessibleAction() throws Exception {
         String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.resizableDividerPdfRow");

@@ -444,6 +444,14 @@ impl Flow {
         }
     }
 
+    pub(super) fn accepts_home(&self, action: ActionId) -> bool {
+        #[cfg(feature = "external-pdf-page")]
+        if let Ok(Live { phase: Phase::Pdf(_, page), .. }) = &self.0 {
+            return action == page.home && page.recovery_allows(action);
+        }
+        self.home_action() == Some(action)
+    }
+
     pub(super) fn back_owner(&self) -> Option<std::num::NonZeroU32> {
         match &self.0 {
             Err(failure) => failure.back,
@@ -549,7 +557,7 @@ impl Flow {
         let Phase::Pdf(_, page) = &live.phase else { return None };
         if !page.is_failed() { return None; }
         page.clear_recovery_actions();
-        if live.replies.strong_count() == 0 { return None; }
+        // A disconnected worker can present a status screen with its own visible Back button.
         Some(move |root: &native_ui::dsl::Node<'_>| page.confirm_recovery_frame(root))
     }
 
@@ -924,6 +932,58 @@ mod tests {
 
         assert!(matches!(flow.ready_at(1144, 1092, (2.0, 1.0), None), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[cfg(feature = "external-pdf-page")]
+    #[test]
+    fn failed_page_requires_visible_back_but_keeps_system_back_and_worker_loss_fallback() {
+        use crate::{AppEvent, ReaderPalette, Route, Shell, WindowMetrics, reader::RenderScope};
+
+        fn confirm_frame(shell: &Shell) {
+            let Route::External(flow) = &shell.route else { panic!("expected PDF") };
+            let confirm = flow.begin_pdf_frame().unwrap();
+            shell.with_node(ReaderPalette::Inherit, confirm).unwrap();
+        }
+        enum Exit { Button, System, WorkerLost }
+        for exit in [Exit::Button, Exit::System, Exit::WorkerLost] {
+            let mut owner = PlatformOwner::new().unwrap();
+            let ticket = dispatched(&mut owner);
+            let mut page = PdfPage::new(ticket, RenderScope { document: 1, lease: 1, generation: 0 }, 2).unwrap();
+            page.home_back = crate::platform_contract::new_back_owner();
+            let (button, system) = (page.home, page.home_back.unwrap());
+            let roomy = WindowMetrics::new(480, 720);
+            page.set_viewport(480, 720, 1.0);
+            let request = page.take_request().unwrap();
+            page.finish_idle(Err((request, "Invalid PDF page.")));
+            let mailbox = Arc::new(Mutex::new(None));
+            let (work, _jobs) = sync_channel(1);
+            let mut shell = Shell { metrics: roomy, route: Route::External(Flow(Ok(Live {
+                #[cfg(feature = "external-pdf-zoom")]
+                zoom: Default::default(),
+                #[cfg(feature = "managed-document-editor")]
+                incoming: None,
+                recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
+                work, replies: Arc::downgrade(&mailbox), stop: Arc::default(),
+            }))), ..Shell::default() };
+            let press = |shell: &mut Shell| shell.reduce(AppEvent::Action(button), |_| unreachable!());
+            assert!(press(&mut shell).is_empty(), "an unsubmitted error must not offer Back");
+            confirm_frame(&shell);
+            shell.reduce(AppEvent::Resized(WindowMetrics::new(60, 46)), |_| unreachable!());
+            confirm_frame(&shell);
+            assert!(press(&mut shell).is_empty(), "a delayed press on the hidden button must not leave the PDF");
+            assert_eq!(shell.back_owner(), Some(system));
+            match exit {
+                Exit::System => assert!(!shell.commit_back(system).is_empty()),
+                Exit::Button | Exit::WorkerLost => {
+                    shell.reduce(AppEvent::Resized(roomy), |_| unreachable!());
+                    if matches!(exit, Exit::WorkerLost) { drop(mailbox); }
+                    assert!(press(&mut shell).is_empty(), "a resize alone is not a presentation");
+                    confirm_frame(&shell);
+                    assert!(!press(&mut shell).is_empty());
+                }
+            }
+            assert!(matches!(shell.route, Route::Home(_)));
+        }
     }
 
     #[cfg(feature = "external-pdf-page")]

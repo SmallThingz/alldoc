@@ -124,7 +124,7 @@ pub(super) enum Completion { Installed, Failed, Stale }
 pub(super) enum ReflowBase { Waiting, Ready(super::pdf_zoom::ZoomSource), Lost }
 
 #[derive(Clone, Copy)]
-enum Load { Needed, RetryRequested, Pending(BaseRequest), Ready, Failed(&'static str, Option<ActionId>) }
+enum Load { Needed, Refit, RetryRequested, Pending(BaseRequest), Ready, Failed(&'static str, Option<ActionId>) }
 
 pub(super) struct PdfPage<I = AndroidBitmap> {
     document: Ticket,
@@ -193,8 +193,10 @@ impl<I> PdfPage<I> {
         if layout.body_size() != self.layout.body_size() {
             self.drop_neighbor();
             self.generation = self.generation.checked_add(1).expect("PDF viewport generation exhausted");
-            if matches!(self.load, Load::Ready) && !self.shown_fits(layout.body_size()) {
-                self.load = Load::Needed;
+            // Only an undispatched, size-only replacement can disappear here.
+            // Keep pending work, explicit Retry and page/palette changes independent.
+            if matches!(self.load, Load::Ready | Load::Refit) {
+                self.load = if self.shown_fits(layout.body_size()) { Load::Ready } else { Load::Refit };
             }
         }
         self.layout = layout;
@@ -257,7 +259,7 @@ impl<I> PdfPage<I> {
             || r.ticket != old.base || plan.size != old.base_size
             || shown.candidate.bytes != old.base_bytes { return Lost; }
         match self.load {
-            Load::Needed => Waiting,
+            Load::Needed | Load::Refit => Waiting,
             Load::Pending(next) if next.replacement == Replacement::Preserve
                 && next.document == old.document && next.page == old.page
                 && next.shown_ticket == Some(old.base) && next.appearance == self.appearance => Waiting,
@@ -296,7 +298,7 @@ impl<I> PdfPage<I> {
         match self.load {
             // A -> B -> A must not revive a cancelled page ticket.
             Load::Pending(r) => self.rasters.cancel_base(r.ticket),
-            Load::Failed(..) | Load::Needed | Load::RetryRequested if self.rasters.base(self.target).is_none() => self.rasters.evict(self.target),
+            Load::Failed(..) | Load::Needed | Load::Refit | Load::RetryRequested if self.rasters.base(self.target).is_none() => self.rasters.evict(self.target),
             _ => {}
         }
         self.target = page;
@@ -338,7 +340,7 @@ impl<I> PdfPage<I> {
 
     pub(super) fn take_request(&mut self) -> Option<BaseRequest> {
         let body = self.layout.body_size();
-        if !matches!(self.load, Load::Needed | Load::RetryRequested) || body.0 <= 0 || body.1 <= 0 { return None; }
+        if !matches!(self.load, Load::Needed | Load::Refit | Load::RetryRequested) || body.0 <= 0 || body.1 <= 0 { return None; }
         if self.shown.as_ref().is_some_and(|base| self.hit(base)) {
             self.load = Load::Ready;
             return None;
@@ -842,14 +844,13 @@ mod tests {
         assert!(page.preflight(original).is_none());
         assert_eq!(page.finish_idle(Ok(office_base(r, 99))), Completion::Stale);
 
-        // Changed fit -> Needed; returning before dispatch cannot revive r.
+        // A genuinely different fit still needs a fresh worker ticket.
         page.set_viewport(1208, 942, 2.0);
-        page.set_viewport(1144, 1092, 2.0);
         let pending = page.take_request().unwrap();
         assert_ne!(pending.ticket, r.ticket);
         let work = office_base(pending, 33);
         assert!(page.preflight(work.candidate).is_some());
-        page.set_viewport(1240, 1092, 2.0); // Translation only, but work is outstanding.
+        page.set_viewport(1240, 942, 2.0); // Translation only, but work is outstanding.
         assert!(page.take_request().is_none());
         assert!(page.preflight(work.candidate).is_none());
         assert_eq!(page.finish_idle(Ok(work)), Completion::Stale);
@@ -862,6 +863,47 @@ mod tests {
         assert!(page.take_request().is_none());
         assert!(page.navigate(retry));
         assert!(page.take_request().is_some());
+    }
+
+    #[test]
+    fn undispatched_resize_returns_to_the_visible_page_without_another_render() {
+        for (width, height) in [(1144, 1292), (1144, 1093), (0, 0)] {
+            let mut page = reader();
+            let first = page.take_request().unwrap();
+            let base = office_base(first, 11);
+            let original = base.candidate;
+            assert_eq!(page.finish_idle(Ok(base)), Completion::Installed);
+            page.set_viewport(width, height, 2.0);
+            assert!(!page.shown_fits(page.layout.body_size()));
+            page.set_viewport(1208, 1092, 2.0); // Same fit as first; new letterbox and epoch.
+            assert!(page.take_request().is_none(), "queued a render for pixels still on screen");
+            assert!(matches!(page.load, Load::Ready));
+            assert_displayed(&page, first, 11);
+            assert!(page.generation > first.generation);
+            assert!(page.preflight(original).is_none());
+            assert_eq!(page.finish_idle(Ok(office_base(first, 99))), Completion::Stale);
+        }
+    }
+
+    #[test]
+    fn returning_to_the_same_size_does_not_cancel_page_or_palette_demand() {
+        for navigate in [true, false] {
+            let mut page = reader();
+            let first = page.take_request().unwrap();
+            assert_eq!(page.finish_idle(Ok(office_base(first, 11))), Completion::Installed);
+            page.set_viewport(1144, 1292, 2.0);
+            if navigate {
+                assert!(page.navigate(page.pager_actions()[1]));
+                assert!(page.navigate(page.pager_actions()[0]));
+            } else {
+                page.set_appearance(ink(true));
+                page.set_appearance(None);
+            }
+            page.set_viewport(1144, 1092, 2.0);
+            let fresh = page.take_request().expect("lost independent render demand");
+            assert_eq!(fresh.page, first.page);
+            assert_ne!(fresh.ticket, first.ticket);
+        }
     }
 
     #[test]

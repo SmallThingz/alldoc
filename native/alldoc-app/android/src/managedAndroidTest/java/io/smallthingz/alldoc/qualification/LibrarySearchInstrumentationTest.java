@@ -825,6 +825,64 @@ public final class LibrarySearchInstrumentationTest {
         return (y, row) -> bitmap.getPixels(row, 0, w, 0, y, w, 1);
     }
 
+    /** Same preindexed divider and resizable Activity as the pager-focus case. */
+    @Test public void collapsedPdfErrorKeepsReasonOnOneAccessibleAction() throws Exception {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.resizableDividerPdfRow");
+        org.junit.Assume.assumeTrue("requires the prearranged two-page divider PDF", row != null);
+        assertFalse(row.isEmpty());
+        final String label = "Retry page 1", reason = "Could not load page 1: Invalid PDF page.";
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
+            whenVisible(window, android.widget.TextView.class, v -> reason.contentEquals(v.getText()), v -> {});
+            int[] prior = new int[2], singleRow = new int[2];
+            window.onActivity(a -> {
+                View root = a.findViewById(android.R.id.content);
+                Button retry = find(root, Button.class, b -> label.contentEquals(b.getText()));
+                assertNotNull(retry);
+                ViewGroup panel = (ViewGroup) retry.getParent();
+                Button back = find(panel, Button.class, b -> "Back".contentEquals(b.getText()));
+                assertNotNull("requires the narrow compact error fixture", back);
+                assertPdfActionName(retry, label, label);
+                android.view.Window host = a.getWindow();
+                prior[0] = host.getAttributes().width;
+                prior[1] = host.getAttributes().height;
+                int gap = (int) Math.ceil(8 * a.getResources().getDisplayMetrics().density);
+                singleRow[0] = host.getDecorView().getWidth() - panel.getWidth()
+                        + back.getWidth() + gap + retry.getWidth();
+                singleRow[1] = host.getDecorView().getHeight() - panel.getHeight()
+                        + Math.max(back.getHeight(), retry.getHeight());
+            });
+            try {
+                window.onActivity(a -> a.getWindow().setLayout(singleRow[0], singleRow[1]));
+                whenVisible(window, Button.class, b -> label.contentEquals(b.getText())
+                        && android.text.TextUtils.equals(label + ". " + reason, b.getContentDescription()), retry -> {
+                    assertPdfActionName(retry, label, label + ". " + reason);
+                    ViewGroup panel = (ViewGroup) retry.getParent();
+                    assertNull(find(panel, android.widget.TextView.class, v -> reason.contentEquals(v.getText())));
+                    Button back = find(panel, Button.class, b -> "Back".contentEquals(b.getText()));
+                    assertNotNull(back);
+                    assertEquals(back.getTop(), retry.getTop());
+                    assertPdfActionName(back, "Back", "Back");
+                });
+            } finally { window.onActivity(a -> a.getWindow().setLayout(prior[0], prior[1])); }
+            whenVisible(window, android.widget.TextView.class, v -> reason.contentEquals(v.getText()), v -> {
+                Button retry = find(v.getRootView(), Button.class, b -> label.contentEquals(b.getText()));
+                assertNotNull(retry);
+                assertPdfActionName(retry, label, label);
+            });
+        }
+    }
+
+    private static void assertPdfActionName(Button button, String caption, String name) {
+        AccessibilityNodeInfo node = button.createAccessibilityNodeInfo();
+        try {
+            assertTrue(node.isVisibleToUser() && node.isEnabled() && node.isClickable() && node.isFocusable());
+            assertEquals(caption, node.getText().toString());
+            assertTrue("expected accessibility name: " + name, android.text.TextUtils.equals(name, node.getContentDescription()));
+        } finally { node.recycle(); }
+    }
+
     /** Owner-preindexed pdf-reader/quarter-point-divider.pdf in a narrow, resizable, original-colors window.
      * The first page is 0.25pt wide (zero at integral Android point precision); page 2 is blue over green.
      * This only resizes the launched Activity. It does not index files or change global settings. */

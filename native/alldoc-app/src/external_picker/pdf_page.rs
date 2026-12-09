@@ -537,11 +537,30 @@ impl<I> PdfPage<I> {
         let next_enabled = self.destination(next_id).is_some();
         let layout = ErrorLayout::new(bounds, size, status, retry.is_some(), [previous_enabled, next_enabled]);
         let button = |slot: IRect, label, action, enabled| ui!(button(slot, None, label, action, enabled));
-        let mut primary = [
-            layout.back.map(|slot| button(slot, "Back", self.home, true)),
-            layout.notice.map(|(slot, label)| ui!(text(slot, None, label))),
-            retry.zip(layout.retry).map(|((action, name), slot)| button(slot, name, action, true)),
-        ];
+        let retry = retry.zip(layout.retry);
+        #[cfg(feature = "managed-document-editor")]
+        let (description, back_presentation, retry_presentation);
+        #[cfg(feature = "managed-document-editor")]
+        let (back, again) = {
+            use native_ui::dsl::ControlPresentation;
+            // If the notice is absent or only says "PDF error", expose the full
+            // reason on one existing action. Keep both captions and action IDs.
+            let retry_label = retry.map(|((_, label), _)| label);
+            description = (layout.notice.map(|(_, text)| text) != Some(status) && layout.back.is_some())
+                .then(|| format!("{}. {status}", retry_label.unwrap_or("Back")));
+            let named = |caption, name, id| ControlPresentation::named_button(caption, name, id, true)
+                .expect("app-owned recovery caption and reason");
+            let back_name = description.as_deref().filter(|_| retry.is_none()).unwrap_or("Back");
+            back_presentation = named("Back", back_name, self.home);
+            retry_presentation = retry.map(|((id, caption), _)|
+                named(caption, description.as_deref().unwrap_or(caption), id));
+            (layout.back.map(|r| Node::presented(r, None, &back_presentation)),
+             layout.retry.zip(retry_presentation.as_ref()).map(|(r, p)| Node::presented(r, None, p)))
+        };
+        #[cfg(not(feature = "managed-document-editor"))]
+        let (back, again) = (layout.back.map(|r| button(r, "Back", self.home, true)),
+            retry.map(|((id, caption), r)| button(r, caption, id, true)));
+        let mut primary = [back, layout.notice.map(|(r, label)| ui!(text(r, None, label))), again];
         // Keep declared order aligned to top-to-bottom, then left-to-right.
         // Actual native accessibility traversal remains host-owned.
         primary.sort_unstable_by_key(|node| node.as_ref().map(|node| (node.bounds.top, node.bounds.left)));
@@ -1341,11 +1360,46 @@ mod tests {
                 }
                 _ => n,
             };
-            match leaf.content {
-                Content::Button { label, action, enabled, .. } if label == name => Some((r, action, enabled)),
-                _ => None,
-            }
+            if leaf.content.button_caption()? != name { return None; }
+            let (id, enabled) = leaf.content.button_action()?;
+            Some((r, id, enabled))
         })
+    }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn compact_error_exposes_reason_once_without_changing_actions() {
+        const STATUS: &str = "Could not load page 1: Invalid PDF page.";
+        let mut page = reader();
+        let request = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Err((request, "Invalid PDF page."))), Completion::Failed);
+        let retry = page.retry_action().unwrap();
+        for (w, h, notice, detail_owner) in [
+            (160, 336, Some(STATUS), None),
+            (176, 80, Some("PDF error"), Some("Retry page 1")),
+            (176, 48, None, Some("Retry page 1")),
+            (64, 48, None, Some("Back")),
+            (160, 336, Some(STATUS), None),
+        ] {
+            page.set_viewport(w, h, 1.0);
+            page.with_preview(IRect::new(0, 0, w, h), 1.0, 1.0, |_, _| panic!("no bitmap"), |root| {
+                let Content::Frame { children } = root.content else { panic!("compact error panel") };
+                assert_eq!(children.iter().find_map(|n| match n.content {
+                    Content::Text { text } => Some(text), _ => None,
+                }), notice);
+                let mut captions = Vec::new();
+                for node in children {
+                    if let Some(caption) = node.content.button_caption() {
+                        assert_eq!(node.content.button_action(), Some((if caption == "Back" { page.home } else { retry }, true)));
+                        if Some(caption) == detail_owner {
+                            assert_eq!(node.content.button_name().unwrap(), format!("{caption}. {STATUS}"));
+                        } else { assert_eq!(node.content.button_name(), Some(caption)); }
+                        captions.push(caption);
+                    }
+                }
+                assert_eq!(captions, if w == 64 { &["Back"][..] } else { &["Back", "Retry page 1"][..] });
+            });
+        }
     }
 
     #[test]
@@ -1382,8 +1436,8 @@ mod tests {
         page.set_viewport(176, 48, 1.0);
         page.with_preview(IRect::new(0, 0, 176, 48), 1.0, 1.0, |_, _| panic!("no image space"), |root| {
             let Content::Frame { children } = root.content else { panic!("compact reader"); };
-            assert!(children.iter().any(|n| matches!(n.content, Content::Button { label: "Back", .. })));
-            assert!(children.iter().any(|n| matches!(n.content, Content::Button { action, enabled: true, .. } if action == retry)));
+            assert_eq!(compact_button(children, "Back").map(|(_, id, on)| (id, on)), Some((page.home, true)));
+            assert_eq!(compact_button(children, "Retry page 1").map(|(_, id, on)| (id, on)), Some((retry, true)));
         });
         assert!(page.take_request().is_none());
         assert!(page.navigate(retry));
@@ -1542,9 +1596,9 @@ mod tests {
             page.with_preview(IRect::new(0, 0, 160, height), 1.0, 1.0, |_, _| panic!("no bitmap"), |root| {
                 let Content::Frame { children: [back, notice, again, prev, next] } = root.content
                     else { panic!("Back, notice and Retry must keep their native child positions"); };
-                assert!(matches!(back.content, Content::Button { label: "Back", enabled: true, .. }));
+                assert_eq!(compact_button(std::slice::from_ref(back), "Back"), Some((back.bounds, page.home, true)));
                 assert!(matches!(notice.content, Content::Text { text: "Could not load page 1: Could not render the PDF page." }));
-                assert!(matches!(again.content, Content::Button { label: "Retry page 1", enabled: true, action, .. } if action == retry));
+                assert_eq!(compact_button(std::slice::from_ref(again), "Retry page 1"), Some((again.bounds, retry, true)));
                 for (slot, available, name, id) in [(prev, false, "Previous", page.pager_actions()[0]),
                     (next, height == 336, "Next", page.pager_actions()[1])] {
                     let Content::PassThroughFrame { children: [b] } = slot.content else { panic!("stable pager slot"); };
@@ -1573,7 +1627,7 @@ mod tests {
         assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
         page.with_preview(IRect::new(0, 0, 360, 320), 1.0, 1.0, |_, _| panic!("no bitmap"), |root| {
             let Content::Frame { children } = root.content else { panic!("compact frame"); };
-            assert!(children.iter().any(|n| matches!(n.content, Content::Button { label: "Retry page 1", enabled: true, .. })));
+            assert!(compact_button(children, "Retry page 1").is_some_and(|(_, _, enabled)| enabled));
             assert_eq!(children.len(), 3, "single-page error has no pager slots");
         });
     }
@@ -1588,8 +1642,10 @@ mod tests {
             }
         }
         fn retry_button(root: &Node<'_>) -> Option<ActionId> {
+            if root.content.button_caption() == Some("Retry page 2") {
+                return root.content.button_action().and_then(|(id, enabled)| enabled.then_some(id));
+            }
             match root.content {
-                Content::Button { label: "Retry page 2", action, enabled: true, .. } => Some(action),
                 Content::Frame { children } | Content::PassThroughFrame { children } => children.iter().find_map(retry_button),
                 _ => None,
             }

@@ -545,12 +545,20 @@ impl<I> PdfPage<I> {
         // Keep declared order aligned to top-to-bottom, then left-to-right.
         // Actual native accessibility traversal remains host-owned.
         primary.sort_unstable_by_key(|node| node.as_ref().map(|node| (node.bounds.top, node.bounds.left)));
-        let [previous, next] = layout.pager;
-        let pager = [
-            previous.map(|slot| button(slot, "Previous", previous_id, previous_enabled)),
-            next.map(|slot| button(slot, "Next", next_id, next_enabled)),
-        ];
         const EMPTY: IRect = IRect::new(0, 0, 0, 0);
+        // Keep these two positions stable across compact resizes. A collapsed
+        // pass-through frame is INVISIBLE on Android and cannot receive focus.
+        let [previous, next] = layout.pager.map(|r| r.unwrap_or(EMPTY));
+        let pager_button = |r: IRect, name, id, enabled| {
+            let local = IRect::new(0, 0, r.right - r.left, r.bottom - r.top);
+            button(local, name, if enabled { id } else { ActionId(0) }, enabled)
+        };
+        let prev_button = pager_button(previous, "Previous", previous_id, layout.pager[0].is_some() && previous_enabled);
+        let next_button = pager_button(next, "Next", next_id, layout.pager[1].is_some() && next_enabled);
+        let slot = |r, children| Node { bounds: r, background: None, content: Content::PassThroughFrame { children } };
+        let pager = (previous_enabled || next_enabled).then(|| [
+            slot(previous, std::slice::from_ref(&prev_button)), slot(next, std::slice::from_ref(&next_button)),
+        ]);
         // Spend only space left by the notice and recovery/navigation targets.
         // A previous page's bitmap cannot illustrate the failed page.
         let preview = self.visible().filter(|base| base.candidate.request().page == self.target)
@@ -1321,6 +1329,25 @@ mod tests {
         assert!(!page.navigate(retry));
     }
 
+    // Read a visible action in root coordinates, including a retained pager slot.
+    fn compact_button(children: &[Node<'_>], name: &str) -> Option<(IRect, ActionId, bool)> {
+        children.iter().find_map(|n| {
+            let r = n.bounds;
+            if r.left >= r.right || r.top >= r.bottom { return None; }
+            let leaf = match &n.content {
+                Content::PassThroughFrame { children: [child] } => {
+                    assert_eq!(child.bounds, IRect::new(0, 0, r.right - r.left, r.bottom - r.top));
+                    child
+                }
+                _ => n,
+            };
+            match leaf.content {
+                Content::Button { label, action, enabled, .. } if label == name => Some((r, action, enabled)),
+                _ => None,
+            }
+        })
+    }
+
     #[test]
     fn compact_refit_failure_keeps_the_admitted_bitmap_between_recovery_controls() {
         let mut page = reader();
@@ -1336,18 +1363,15 @@ mod tests {
             ui!(frame(rect, None) {})
         }, |root| {
             let Content::Frame { children } = root.content else { panic!("compact reader"); };
-            let button = |label| children.iter().find(|n| matches!(n.content,
-                Content::Button { label: actual, .. } if actual == label)).unwrap();
-            let back = button("Back");
-            let recovery = button("Retry page 1");
-            let previous = button("Previous");
-            let next = button("Next");
-            assert!(matches!(recovery.content, Content::Button { action, enabled: true, .. } if action == retry));
-            assert!(matches!(previous.content, Content::Button { enabled: false, .. }));
-            assert!(matches!(next.content, Content::Button { enabled: true, .. }));
+            let (back, _, _) = compact_button(children, "Back").unwrap();
+            let (recovery, id, enabled) = compact_button(children, "Retry page 1").unwrap();
+            assert!(enabled && id == retry);
+            let (previous, _, prev_enabled) = compact_button(children, "Previous").unwrap();
+            let (next, _, next_enabled) = compact_button(children, "Next").unwrap();
+            assert!(!prev_enabled && next_enabled);
             let notice = children.iter().find(|n| matches!(n.content, Content::Text { .. })).unwrap();
-            let top = back.bounds.bottom.max(notice.bounds.bottom).max(recovery.bounds.bottom);
-            let end = previous.bounds.top.min(next.bounds.top);
+            let top = back.bottom.max(notice.bounds.bottom).max(recovery.bottom);
+            let end = previous.top.min(next.top);
             let size = aspect_fit(PageMetrics::new(600, 800).unwrap(), (360, end - top)).unwrap();
             let expected = IRect::new(size.left, top + size.top, size.right, top + size.bottom);
             assert!(children.iter().any(|n| matches!(n.content, Content::Frame { .. }) && n.bounds == expected),
@@ -1435,10 +1459,8 @@ mod tests {
             let size = ErrorSizing::new(1.0, 1.0, number);
             let handle = page.with_preview(bounds, 1.0, 1.0, |_, _| panic!("another page's pixels"), |root| {
                 let Content::Frame { children } = root.content else { panic!("expected recovery controls") };
-                let button = |name: &str| children.iter().find_map(|n| match n.content {
-                    Content::Button { label, enabled: true, action, .. } if name == label => Some((n.bounds, action)),
-                    _ => None,
-                });
+                let button = |name: &str| compact_button(children, name)
+                    .and_then(|(r, id, enabled)| enabled.then_some((r, id)));
                 let (back_bounds, back) = button("Back").unwrap();
                 assert_eq!(back, page.home);
                 assert!(size.fits_back(back_bounds));
@@ -1489,10 +1511,8 @@ mod tests {
                 let action = page.with_preview(IRect::new(0, 0, w, h), 1.0, font,
                     |_, _| panic!("must not show a different page"), |root| {
                         let Content::Frame { children } = root.content else { panic!("compact frame"); };
-                        let action = |name| children.iter().find_map(|n| match n.content {
-                            Content::Button { label, action, enabled: true, .. } if label == name => Some(action),
-                            _ => None,
-                        });
+                        let action = |name| compact_button(children, name)
+                            .and_then(|(_, id, enabled)| enabled.then_some(id));
                         assert_eq!(action("Back"), Some(page.home));
                         assert_eq!(action("Retry page 2"), Some(retry));
                         assert_eq!([action("Previous"), action("Next")], page.pager_actions().map(Some),
@@ -1511,6 +1531,41 @@ mod tests {
     }
 
     #[test]
+    fn compact_error_resize_rebinds_pager_slots_without_replacing_retry() {
+        let mut page = reader();
+        page.set_viewport(160, 336, 1.0);
+        let failed = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Err((failed, "Could not render the PDF page."))), Completion::Failed);
+        let retry = page.retry_action().unwrap();
+        for height in [336, 224, 336] {
+            page.set_viewport(160, height, 1.0);
+            page.with_preview(IRect::new(0, 0, 160, height), 1.0, 1.0, |_, _| panic!("no bitmap"), |root| {
+                let Content::Frame { children: [back, notice, again, prev, next] } = root.content
+                    else { panic!("Back, notice and Retry must keep their native child positions"); };
+                assert!(matches!(back.content, Content::Button { label: "Back", enabled: true, .. }));
+                assert!(matches!(notice.content, Content::Text { text: "Could not load page 1: Could not render the PDF page." }));
+                assert!(matches!(again.content, Content::Button { label: "Retry page 1", enabled: true, action, .. } if action == retry));
+                for (slot, available, name, id) in [(prev, false, "Previous", page.pager_actions()[0]),
+                    (next, height == 336, "Next", page.pager_actions()[1])] {
+                    let Content::PassThroughFrame { children: [b] } = slot.content else { panic!("stable pager slot"); };
+                    let Content::Button { label, action, enabled, .. } = b.content else { panic!("pager button"); };
+                    assert_eq!((label, enabled), (name, available));
+                    assert_eq!(action, if available { id } else { ActionId(0) });
+                    if available {
+                        assert!(ErrorSizing::new(1.0, 1.0, 1).fits_action(slot.bounds));
+                    } else {
+                        assert_eq!(slot.bounds, IRect::new(0, 0, 0, 0));
+                        assert_eq!(b.bounds, slot.bounds);
+                    }
+                }
+            });
+            assert!(page.take_request().is_none());
+        }
+        assert!(page.navigate(retry));
+        assert_eq!(page.take_request().unwrap().page, 0);
+    }
+
+    #[test]
     fn compact_error_pager_does_not_reserve_disabled_controls_for_a_single_page() {
         let mut page = reader_with_count::<u8>(1);
         page.set_viewport(360, 320, 1.0);
@@ -1519,8 +1574,7 @@ mod tests {
         page.with_preview(IRect::new(0, 0, 360, 320), 1.0, 1.0, |_, _| panic!("no bitmap"), |root| {
             let Content::Frame { children } = root.content else { panic!("compact frame"); };
             assert!(children.iter().any(|n| matches!(n.content, Content::Button { label: "Retry page 1", enabled: true, .. })));
-            assert!(!children.iter().any(|n| matches!(n.content,
-                Content::Button { label: "Next" | "Previous", .. })), "no other page to reach");
+            assert_eq!(children.len(), 3, "single-page error has no pager slots");
         });
     }
 

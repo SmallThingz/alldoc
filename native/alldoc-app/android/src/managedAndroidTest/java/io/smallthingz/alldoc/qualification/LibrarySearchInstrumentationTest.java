@@ -825,6 +825,88 @@ public final class LibrarySearchInstrumentationTest {
         return (y, row) -> bitmap.getPixels(row, 0, w, 0, y, w, 1);
     }
 
+    /** Owner-preindexed pdf-reader/quarter-point-divider.pdf in a narrow, resizable, original-colors window.
+     * The first page is 0.25pt wide (zero at integral Android point precision); page 2 is blue over green.
+     * This only resizes the launched Activity. It does not index files or change global settings. */
+    @Test public void focusedRetrySurvivesPageNavigationCollapsingAndRestoring() throws Exception {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.resizableDividerPdfRow");
+        org.junit.Assume.assumeTrue("requires the prearranged two-page divider PDF", row != null);
+        assertFalse(row.isEmpty());
+        final String label = "Retry page 1";
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
+            whenVisible(window, android.widget.TextView.class,
+                    v -> "Could not load page 1: Invalid PDF page.".contentEquals(v.getText()), v -> assertTrue(v.isShown()));
+            tabToReaderButton(window, label);
+            AtomicReference<Button> retry = new AtomicReference<>(), next = new AtomicReference<>();
+            int[] prior = new int[2], shrinkTo = new int[1];
+            window.onActivity(a -> {
+                View content = a.findViewById(android.R.id.content);
+                Button b = find(content, Button.class, v -> label.contentEquals(v.getText()));
+                assertNotNull(b);
+                assertSame(b, content.findFocus());
+                retry.set(b);
+                ViewGroup panel = (ViewGroup) b.getParent();
+                Button n = find(panel, Button.class, v -> "Next".contentEquals(v.getText()));
+                assertNotNull("requires the compact error screen with Next initially visible", n);
+                assertTrue(n.isEnabled());
+                next.set(n);
+                // Leave exactly enough content height for the primary controls and full notice.
+                android.widget.TextView reason = find(panel, android.widget.TextView.class,
+                        v -> "Could not load page 1: Invalid PDF page.".contentEquals(v.getText()));
+                Button back = find(panel, Button.class, v -> "Back".contentEquals(v.getText()));
+                assertNotNull(reason);
+                assertNotNull(back);
+                int end = Math.max(b.getBottom(), Math.max(reason.getBottom(), back.getBottom()));
+                android.view.Window host = a.getWindow();
+                prior[0] = host.getAttributes().width;
+                prior[1] = host.getAttributes().height;
+                int trim = panel.getHeight() - end;
+                assertTrue("expected spare height containing the pager", trim >= n.getHeight());
+                shrinkTo[0] = host.getDecorView().getHeight() - trim;
+                assertTrue(shrinkTo[0] > 0);
+            });
+            try {
+                window.onActivity(a -> a.getWindow().setLayout(prior[0], shrinkTo[0]));
+                whenVisible(window, Button.class, b -> label.contentEquals(b.getText()) && b.hasWindowFocus()
+                        && find(b.getRootView(), Button.class, v -> "Next".contentEquals(v.getText())) == null, b -> {
+                    assertSame("Retry replaced when pager collapsed", retry.get(), b);
+                    assertSame(b, b.getRootView().findFocus());
+                    Button hidden = next.get();
+                    assertTrue(hidden.isAttachedToWindow());
+                    assertFalse(hidden.isShown() || hidden.isEnabled());
+                    assertFalse(b.getRootView().getFocusables(View.FOCUS_FORWARD).contains(hidden));
+                    AccessibilityNodeInfo focused = b.createAccessibilityNodeInfo();
+                    AccessibilityNodeInfo dormant = hidden.createAccessibilityNodeInfo();
+                    try {
+                        assertTrue(focused.isFocused() && focused.isEnabled() && focused.isVisibleToUser());
+                        assertEquals(label, focused.getText().toString());
+                        assertFalse(dormant.isVisibleToUser());
+                    } finally { dormant.recycle(); focused.recycle(); }
+                });
+            } finally { window.onActivity(a -> a.getWindow().setLayout(prior[0], prior[1])); }
+            whenVisible(window, Button.class, b -> "Next".contentEquals(b.getText()) && b.isEnabled(), b -> {
+                assertSame(next.get(), b);
+                assertSame("restoring Next moved focus off Retry", retry.get(), b.getRootView().findFocus());
+            });
+            activateReaderButtonFromKeyboard(window, "Next");
+            awaitPdfFrame(window, "PDF · Page 2 of 2", v -> v.getWidth() == v.getHeight(), bitmap -> {
+                int w = bitmap.getWidth(), h = bitmap.getHeight();
+                int[] scanline = new int[w];
+                for (int y = 1; y < h - 1; y++) {
+                    if (Math.abs(2 * y - h) <= 3) continue; // page boundary may be filtered
+                    bitmap.getPixels(scanline, 0, w, 0, y, w, 1);
+                    int color = y < h / 2 ? Color.BLUE : Color.GREEN;
+                    for (int x = 1; x < w - 1; x++) assertEquals(color, scanline[x]);
+                }
+                return true;
+            });
+            activateReaderButtonFromKeyboard(window, "Back");
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus()));
+        }
+    }
+
     private interface PixelCheck<T> { T check(Bitmap bitmap) throws Exception; }
 
     private static byte[] awaitOfficeGuidePage(ActivityScenario<Activity> window, int page, int banner) throws Exception {

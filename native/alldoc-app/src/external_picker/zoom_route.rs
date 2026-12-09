@@ -53,6 +53,21 @@ impl Offer {
 
 enum Stage { Blank, Working, Image(Arc<ZoomImage>), Retryable, Failed }
 struct Visit { req: ZoomRequest, layout: ZoomLayout, block: Block, stage: Stage }
+impl Visit {
+    fn restore(old: ZoomLayout, req: ZoomRequest, layout: ZoomLayout, source: ZoomSource) -> Option<Self> {
+        // A same-fit translation may advance the viewport epoch without changing
+        // the installed receipt. Never carry a crop across a different base.
+        if source.epoch < req.source.epoch || source != (ZoomSource { epoch: source.epoch, ..req.source }) {
+            return None;
+        }
+        let pose = old.reframe(layout, source, req.pose)?;
+        let plan = layout.measure(source, pose)?;
+        let block = Block::take(&IDS)?;
+        let req = ZoomRequest { id: u64::from(block.0), source, pose, plan };
+        req.valid().then_some(Self { req, layout, block, stage: Stage::Blank })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Flight { Rendering(ZoomRequest), Promoting(ZoomCandidate), Discarding(ZoomRequest) }
 
@@ -66,6 +81,8 @@ pub(super) struct ZoomRoute {
     offered: Cell<Option<Offer>>,
     host_failed: Cell<Option<u64>>,
     visit: Option<Visit>,
+    // Only camera coordinates survive a resize, never a worker reservation.
+    checkpoint: Option<(ZoomLayout, ZoomRequest)>,
     flight: Option<Flight>,
 }
 
@@ -78,8 +95,26 @@ impl ZoomRoute {
         let key = scales.map(|(density, font)| (bounds, density.to_bits(), font.to_bits()));
         if self.config != key {
             self.retire_offer();
-            self.visit = None;
-            self.layout = scales.and_then(|(density, font)| ZoomLayout::new(bounds, density, font));
+            let next = scales.and_then(|(density, font)| ZoomLayout::new(bounds, density, font));
+            self.checkpoint = None;
+            if let Some(mut v) = self.visit.take()
+                && next.is_some() && self.flight.is_none()
+                && let Stage::Image(image) = &v.stage
+                && self.host.as_ref().is_some_and(|(g, _)| g.showing(image))
+                && self.host_failed.get() != Some(v.req.id)
+            {
+                if next == Some(v.layout) {
+                    // The pixel geometry is identical. Keep the exact admitted
+                    // image, but a callback from the old layout must not act.
+                    if let Some(block) = Block::take(&IDS) {
+                        v.block = block;
+                        self.visit = Some(v);
+                    }
+                } else {
+                    self.checkpoint = Some((v.layout, v.req));
+                }
+            }
+            self.layout = next;
             self.config = key;
             // Do not release the worker's flight. The original reply alone settles it.
         }
@@ -144,7 +179,19 @@ impl ZoomRoute {
             && source == Some(req.source))
     }
 
+    // Resolve after the base viewport/appearance is current, or synchronously
+    // during a font-only reflow. This never pumps a worker or spends mount credit.
+    pub(super) fn restore_checkpoint<I>(&mut self, page: &PdfPage<I>) {
+        if let Some((old, req)) = self.checkpoint.take()
+            && let (Some(layout), Some(source)) = (self.layout, page.zoom_source())
+            && self.interest.as_ref().is_some_and(|i| i.solo())
+        {
+            self.visit = Visit::restore(old, req, layout, source);
+        }
+    }
+
     pub(super) fn pump<I>(&mut self, page: &mut PdfPage<I>, send: &SyncSender<Work>) -> Result<(), &'static str> {
+        self.restore_checkpoint(page);
         if self.visit.as_ref().is_some_and(|v| !self.current(page.zoom_source(), v.req)) {
             self.visit = None; self.offered.set(None);
         }
@@ -341,6 +388,28 @@ mod tests {
         let shown = page.zoom_source().unwrap();
         assert_eq!((shown.document, shown.page, shown.base, shown.epoch),
             (a.document, a.page, a.ticket, source.epoch));
+    }
+
+    #[test]
+    fn camera_checkpoint_requires_the_same_installed_base_after_translation() {
+        let (mut page, _, _) = super::super::pdf_page::adjacent_office_pair();
+        let source = page.zoom_source().unwrap();
+        let (old, mut req) = request(Block::take(&IDS).unwrap());
+        req.source = source;
+        req.pose = old.pan(source, ZoomPose::CENTER, ZoomControl::Up).unwrap();
+        req.plan = old.measure(source, req.pose).unwrap();
+        page.set_viewport(1208, 1092, 2.0);
+        let current = page.zoom_source().unwrap();
+        assert!(current.epoch > source.epoch);
+        let next = ZoomLayout::new(IRect::new(0, 0, 1208, 1092), 2.0, 1.0).unwrap();
+        let visit = Visit::restore(old, req, next, current).unwrap();
+        assert!(visit.req.id > req.id && matches!(visit.stage, Stage::Blank));
+        assert_eq!((visit.req.source, visit.req.plan.region), (current, req.plan.region));
+        assert!(Visit::restore(next, visit.req, old, source).is_none());
+        let (_, foreign) = request(Block::take(&IDS).unwrap());
+        assert!(Visit::restore(old, req, next, foreign.source).is_none());
+        page.set_viewport(1208, 942, 2.0);
+        assert!(page.zoom_source().is_none()); // Replacement fit still needs the original worker.
     }
 
     #[test]

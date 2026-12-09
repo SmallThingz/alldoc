@@ -147,6 +147,11 @@ impl<T> Ledger<T> {
 pub(crate) struct Gate { mount: Ledger<ZoomImage>, pool: Arc<Pool> }
 
 impl Gate {
+    pub(super) fn showing(&self, image: &Arc<ZoomImage>) -> bool {
+        self.mount.phase.get() == Phase::Known
+            && self.mount.pin.borrow().as_ref().is_some_and(|pin| Arc::ptr_eq(pin, image))
+    }
+
     pub(crate) fn blocked(&self) -> bool {
         self.needs_empty() || self.pool.occupied.load(Ordering::Acquire)
     }

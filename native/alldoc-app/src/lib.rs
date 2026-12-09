@@ -543,7 +543,7 @@ impl Shell {
                 #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]
                 if !resized && let Route::External(flow) = &mut self.route {
                     let bounds = self.metrics.bounds();
-                    return update_zoom_controls(previous, next, |scales| flow.zoom_geometry(bounds, scales));
+                    return update_zoom_controls(previous, next, |scales| flow.reflow_zoom_controls(bounds, scales));
                 }
                 let home_row = |sample| self.home.row_height(self.metrics.height, density(sample), font_scale(sample));
                 #[cfg(all(target_os = "android", feature = "managed-document-editor"))]

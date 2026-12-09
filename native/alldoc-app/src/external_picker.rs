@@ -505,6 +505,14 @@ impl Flow {
     }
 
     #[cfg(feature = "external-pdf-zoom")]
+    pub(crate) fn reflow_zoom_controls(&mut self, bounds: native_ui::IRect, scales: Option<(f32, f32)>) {
+        self.zoom_geometry(bounds, scales);
+        if let Ok(live) = &mut self.0 && let Phase::Pdf(_, page) = &live.phase {
+            live.zoom.restore_checkpoint(page);
+        }
+    }
+
+    #[cfg(feature = "external-pdf-zoom")]
     pub(crate) fn zoom_view<E>(&self, bounds: native_ui::IRect, density:f32, font:f32,
         draw:impl FnOnce(&native_ui::dsl::Node<'_>)->Result<(),E>,
     ) -> Option<Result<(),E>> {

@@ -134,6 +134,26 @@ impl ZoomLayout {
         Some(next)
     }
 
+    /// Stock's vertical reader checkpoints the visible page at half the reading
+    /// width and one third of the reading height, clamped to the page itself.
+    /// Both layouts must refer to the same fitted source at the same 2× scale.
+    pub(super) fn reframe(self, next: Self, source: ZoomSource, pose: ZoomPose) -> Option<ZoomPose> {
+        let old = self.window(source, pose)?;
+        let new = next.window(source, ZoomPose::CENTER)?;
+        let anchor = |i: usize, before: i32, after: i32, divisor: f64| {
+            let (a, b) = (old[i], new[i]);
+            let at = (f64::from(before) / divisor)
+                .clamp(f64::from(a.margin), f64::from(a.margin + a.len));
+            let source_px = f64::from(a.start) + at - f64::from(a.margin);
+            let target_px = at / f64::from(before) * f64::from(after) - f64::from(b.margin);
+            (source_px - target_px).round().clamp(0.0, f64::from(b.full - b.len)) as u32
+        };
+        Some(ZoomPose { origin: Some([
+            anchor(0, self.clip.right - self.clip.left, next.clip.right - next.clip.left, 2.0),
+            anchor(1, self.clip.bottom - self.clip.top, next.clip.bottom - next.clip.top, 3.0),
+        ]) })
+    }
+
     fn window(self, source: ZoomSource, pose: ZoomPose) -> Option<[Axis; 2]> {
         let dimensions = [
             (source.fit.0, self.clip.right - self.clip.left),
@@ -419,6 +439,38 @@ mod tests {
         let base_size = RasterPlan::whole(metrics, base_width).unwrap().size();
         ZoomSource { document, base, page: 0, epoch: 3, metrics, base_size,
             base_bytes: (base_size.pixel_count() * 4) as u32, fit }
+    }
+
+    #[test]
+    fn resized_detail_follows_the_visible_reading_point_not_the_old_crop_origin() {
+        let bounds = IRect::new(0, 0, 1144, 1092);
+        let before = ZoomLayout::new(bounds, 2.0, 1.0).unwrap();
+        let after = ZoomLayout::new(bounds, 2.0, 1.5).unwrap();
+        let source = source((450, 600), 450);
+        for pose in [ZoomPose::CENTER,
+            before.pan(source, ZoomPose::CENTER, ZoomControl::Up).unwrap(),
+            before.pan(source, ZoomPose::CENTER, ZoomControl::Down).unwrap()] {
+            let p = after.measure(source, before.reframe(after, source, pose).unwrap()).unwrap();
+            let old = before.measure(source, pose).unwrap();
+            // On this page the vertical reading area is entirely on the 2× raster.
+            let anchor = |p: ZoomPlan| p.region.top * 1200.0 + p.region.height as f32 / 3.0;
+            assert!((anchor(p) - anchor(old)).abs() <= 0.51);
+            assert!(p.region.height < old.region.height);
+            assert_eq!((p.region.left, p.region.right), (0.0, 1.0));
+        }
+    }
+
+    #[test]
+    fn growing_the_reading_area_clamps_to_the_document_edges() {
+        let bounds = IRect::new(0, 0, 1144, 1092);
+        let wide = ZoomLayout::new(bounds, 2.0, 1.0).unwrap();
+        let short = ZoomLayout::new(bounds, 2.0, 1.5).unwrap();
+        let source = source((450, 600), 450);
+        for (origin, first) in [([0,0], true), ([0,u32::MAX], false)] {
+            let pose = short.reframe(wide, source, ZoomPose { origin: Some(origin) }).unwrap();
+            let p = wide.measure(source, pose).unwrap();
+            if first { assert_eq!(p.region.top, 0.0); } else { assert_eq!(p.region.bottom, 1.0); }
+        }
     }
 
     #[test]

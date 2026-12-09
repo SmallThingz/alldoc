@@ -525,7 +525,10 @@ impl<I> PdfPage<I> {
         retry: Option<(ActionId, &str)>, image_node: impl FnOnce(IRect, &'a I) -> Node<'a>,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
-        let layout = ErrorLayout::new(bounds, size, status, retry.is_some());
+        let [previous_id, next_id] = self.pager_actions();
+        let previous_enabled = self.destination(previous_id).is_some();
+        let next_enabled = self.destination(next_id).is_some();
+        let layout = ErrorLayout::new(bounds, size, status, retry.is_some(), previous_enabled || next_enabled);
         let button = |slot: IRect, label, action, enabled| ui!(button(slot, None, label, action, enabled));
         let mut primary = [
             layout.back.map(|slot| button(slot, "Back", self.home, true)),
@@ -535,10 +538,9 @@ impl<I> PdfPage<I> {
         // Keep declared order aligned to top-to-bottom, then left-to-right.
         // Actual native accessibility traversal remains host-owned.
         primary.sort_unstable_by_key(|node| node.as_ref().map(|node| (node.bounds.top, node.bounds.left)));
-        let [previous_id, next_id] = self.pager_actions();
         let pager = layout.pager.map(|[previous, next]| [
-            button(previous, "Previous", previous_id, self.destination(previous_id).is_some()),
-            button(next, "Next", next_id, self.destination(next_id).is_some()),
+            button(previous, "Previous", previous_id, previous_enabled),
+            button(next, "Next", next_id, next_enabled),
         ]);
         const EMPTY: IRect = IRect::new(0, 0, 0, 0);
         // Spend only space left by the notice and recovery/navigation targets.
@@ -1354,6 +1356,55 @@ mod tests {
         assert!(page.take_request().is_none());
         assert!(page.navigate(retry));
         assert!(!page.navigate(retry));
+    }
+
+    #[test]
+    fn compact_error_pager_can_leave_a_failed_middle_page_in_either_direction() {
+        for (w, h, font) in [(640, 160, 1.0), (360, 320, 2.0)] {
+            for forward in [false, true] {
+                let mut page = reader();
+                page.set_viewport(w, h, 1.0);
+                install_adjacent(&mut page, 0, 7);
+                assert!(page.navigate(page.pager_actions()[1]));
+                let failed = page.take_request().unwrap();
+                assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
+                let retry = page.retry_action().unwrap();
+                let action = page.with_preview(IRect::new(0, 0, w, h), 1.0, font,
+                    |_, _| panic!("must not show a different page"), |root| {
+                        let Content::Frame { children } = root.content else { panic!("compact frame"); };
+                        let action = |name| children.iter().find_map(|n| match n.content {
+                            Content::Button { label, action, enabled: true, .. } if label == name => Some(action),
+                            _ => None,
+                        });
+                        assert_eq!(action("Back"), Some(page.home));
+                        assert_eq!(action("Retry page 2"), Some(retry));
+                        assert_eq!([action("Previous"), action("Next")], page.pager_actions().map(Some),
+                            "navigation fits without dropping the error or Retry");
+                        assert!(children.iter().any(|n| matches!(n.content,
+                            Content::Text { text: "Could not load page 2: Render failed." })));
+                        action(if forward { "Next" } else { "Previous" }).unwrap()
+                    });
+                assert!(page.navigate(action));
+                assert!(!page.navigate(retry));
+                let next = page.take_request();
+                if forward { assert_eq!(next.unwrap().page, 2); }
+                else { assert!(next.is_none()); assert_eq!(page.shown_page(), Some(0)); }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_error_pager_does_not_reserve_disabled_controls_for_a_single_page() {
+        let mut page = reader_with_count::<u8>(1);
+        page.set_viewport(360, 320, 1.0);
+        let failed = page.take_request().unwrap();
+        assert_eq!(page.finish_idle(Err((failed, "Render failed."))), Completion::Failed);
+        page.with_preview(IRect::new(0, 0, 360, 320), 1.0, 1.0, |_, _| panic!("no bitmap"), |root| {
+            let Content::Frame { children } = root.content else { panic!("compact frame"); };
+            assert!(children.iter().any(|n| matches!(n.content, Content::Button { label: "Retry page 1", enabled: true, .. })));
+            assert!(!children.iter().any(|n| matches!(n.content,
+                Content::Button { label: "Next" | "Previous", .. })), "no other page to reach");
+        });
     }
 
     #[test]

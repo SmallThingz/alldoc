@@ -63,46 +63,57 @@ pub(super) struct ErrorLayout<'a> {
 }
 
 impl<'a> ErrorLayout<'a> {
-    pub(super) fn new(content: IRect, size: ErrorSizing, reason: &'a str, retry: bool) -> Self {
+    pub(super) fn new(content: IRect, size: ErrorSizing, reason: &'a str, retry: bool, can_page: bool) -> Self {
         let w = (i64::from(content.right) - i64::from(content.left)).max(0);
         let h = (i64::from(content.bottom) - i64::from(content.top)).max(0);
         let cap = w.min(size.px(640.0_f64.max(320.0 * size.font)));
         let chars = reason.chars().count() as i64;
-        Self::fit(content, (cap, h), size, (reason, chars), retry)
-            .or_else(|| if w == cap { None } else { Self::fit(content, (w, h), size, (reason, chars), retry) })
-            .unwrap_or_else(|| Self::tiny(content, (w, h), size, (reason, chars), retry))
+        // Reserve navigation first, so Back and Retry can share a row when a
+        // vertical stack would strand the reader on this page. Never truncate
+        // the full notice or shrink a target just to offer the pager.
+        for paging in [true, false] {
+            if paging && !can_page { continue; }
+            let fit = |width| Self::fit(content, (width, h), size, (reason, chars), retry, paging);
+            if let Some(layout) = fit(cap).or_else(|| if w > cap { fit(w) } else { None }) {
+                return layout;
+            }
+        }
+        Self::tiny(content, (w, h), size, (reason, chars), retry)
     }
 
     fn fit(content: IRect, extent: (i64, i64), size: ErrorSizing, (reason, chars): (&'a str, i64),
-        retry: bool,
+        retry: bool, paging: bool,
     ) -> Option<Self> {
-        let (w, h) = extent;
+        let (w, mut h) = extent;
         let rect = place(content, w);
         let (back, action, row, gap) = (size.back(), size.retry(), size.button(), size.px(8.0));
+        let pager = if paging {
+            let width = size.action();
+            if w < 2 * width + gap || h < row + gap { return None; }
+            let y = h - row;
+            h = y - gap;
+            Some([rect(0, y, width, row), rect(w - width, y, width, row)])
+        } else { None };
         let reason_h = size.text_height(w, chars);
         let pair = back + gap + action;
-        let (back_slot, reason_slot, retry_slot, used) =
+        let (back_slot, reason_slot, retry_slot) =
             if retry && w >= back.max(action) && h >= 2 * row + 2 * gap && h - 2 * row - 2 * gap >= reason_h {
                 (rect(0, 0, back, row), rect(0, row + gap, w, reason_h),
-                 Some(rect(0, row + 2 * gap + reason_h, action, row)), 2 * row + 2 * gap + reason_h)
+                 Some(rect(0, row + 2 * gap + reason_h, action, row)))
             } else if retry && w >= pair && h >= row + gap && h - row - gap >= reason_h {
                 // On a short wide window both actions can share one row.
                 let y = reason_h + gap;
                 (rect(0, y, back, row), rect(0, 0, w, reason_h),
-                 Some(rect(w - action, y, action, row)), y + row)
+                 Some(rect(w - action, y, action, row)))
             } else if retry && w >= pair + gap + size.px(96.0 * size.font) && h >= row {
                 let middle = w - pair - gap;
                 let middle_h = size.text_height(middle, chars);
                 if h < middle_h { return None; }
                 (rect(0, 0, back, row), rect(back + gap, 0, middle, middle_h),
-                 Some(rect(w - action, 0, action, row)), row.max(middle_h))
+                 Some(rect(w - action, 0, action, row)))
             } else if !retry && w >= back && h >= row + gap && h - row - gap >= reason_h {
-                (rect(0, 0, back, row), rect(0, row + gap, w, reason_h), None, row + gap + reason_h)
+                (rect(0, 0, back, row), rect(0, row + gap, w, reason_h), None)
             } else { return None };
-        let action = size.action();
-        let pager = (w >= 2 * action + gap && h - used >= row + gap).then(|| [
-            rect(0, h - row, action, row), rect(w - action, h - row, action, row),
-        ]);
         Some(Self { back: Some(back_slot), notice: Some((reason_slot, reason)), retry: retry_slot, pager })
     }
 
@@ -168,13 +179,13 @@ mod tests {
     #[test]
     fn real_compact_windows_keep_full_targets_and_reason_without_intersection() {
         for (w, h, density, font, pager) in [
-            (640, 160, 1.0, 1.0, false),
+            (640, 160, 1.0, 1.0, true),
             (360, 320, 1.0, 1.0, true),
             (720, 216, 2.0, 1.0, false),
-            (360, 320, 1.0, 2.0, false),
+            (360, 320, 1.0, 2.0, true),
         ] {
             let size = ErrorSizing::new(density, font, 2);
-            let layout = ErrorLayout::new(IRect::new(0, 0, w, h), size, REASON, true);
+            let layout = ErrorLayout::new(IRect::new(0, 0, w, h), size, REASON, true, true);
             let [back, retry] = [layout.back.unwrap(), layout.retry.unwrap()];
             assert!(size.fits_back(back) && size.fits_retry(retry));
             assert_eq!(layout.pager.is_some(), pager);
@@ -198,9 +209,9 @@ mod tests {
         let status = "Could not load page 2: Could not render the PDF page.";
         assert_eq!(status.len(), 53);
         let size = ErrorSizing::new(1.0, 2.0, 2);
-        let at_cap = ErrorLayout::new(IRect::new(0, 0, 640, 160), size, status, true);
+        let at_cap = ErrorLayout::new(IRect::new(0, 0, 640, 160), size, status, true, true);
         assert!(!at_cap.notice.is_some_and(|(_, text)| text == status));
-        let wide = ErrorLayout::new(IRect::new(0, 0, 720, 160), size, status, true);
+        let wide = ErrorLayout::new(IRect::new(0, 0, 720, 160), size, status, true, true);
         let (notice, text) = wide.notice.unwrap();
         let [back, retry] = [wide.back.unwrap(), wide.retry.unwrap()];
         assert_eq!(text, status);
@@ -217,14 +228,14 @@ mod tests {
             (64, 47, false, false), (64, 48, true, false), (175, 48, true, false),
             (176, 48, true, true), (104, 103, true, false), (104, 104, true, true),
         ] {
-            let layout = ErrorLayout::new(IRect::new(0, 0, w, h), size, REASON, true);
+            let layout = ErrorLayout::new(IRect::new(0, 0, w, h), size, REASON, true, true);
             assert_eq!((layout.back.is_some(), layout.retry.is_some()), (back, retry));
             assert!(layout.pager.is_none());
         }
-        let text_only = ErrorLayout::new(IRect::new(0, 0, 160, 20), size, REASON, true);
+        let text_only = ErrorLayout::new(IRect::new(0, 0, 160, 20), size, REASON, true, true);
         assert_eq!(text_only.notice, Some((IRect::new(0, 0, 160, 20), "PDF error")));
         assert!(text_only.back.is_none() && text_only.retry.is_none());
-        let exhausted = ErrorLayout::new(IRect::new(0, 0, 640, 160), size, REASON, false);
+        let exhausted = ErrorLayout::new(IRect::new(0, 0, 640, 160), size, REASON, false, true);
         assert!(exhausted.back.is_some() && exhausted.notice.is_some() && exhausted.retry.is_none());
     }
 }

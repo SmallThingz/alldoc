@@ -23,7 +23,8 @@ public final class LibraryPagingInstrumentationTest {
     @Test public void retainedDocumentAndRetryExposeTheStockOrderAndAction() throws Exception {
         Bundle args = InstrumentationRegistry.getArguments();
         Assume.assumeTrue("requires a previously arranged fixture paging failure",
-                args.containsKey("alldocLibrary.edge") || args.containsKey("alldocLibrary.fixtureLabel"));
+                args.containsKey("alldocLibrary.edge") || (args.containsKey("alldocLibrary.fixtureLabel")
+                        && !args.containsKey("alldocLibrary.fixtureAccessibleName")));
         String edge = args.getString("alldocLibrary.edge");
         Assume.assumeFalse("initial failure uses the live-region check", "initial".equals(edge));
         assertTrue("expected earlier or later edge", "earlier".equals(edge) || "later".equals(edge));
@@ -48,6 +49,32 @@ public final class LibraryPagingInstrumentationTest {
             try {
                 assertEquals(name, String.valueOf(node.getContentDescription()));
                 assertTrue(node.isEnabled() && node.isClickable() && node.isFocusable() && node.isVisibleToUser());
+                assertTrue(node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
+            } finally {
+                node.recycle();
+            }
+        });
+    }
+
+    @Test public void documentButtonSeparatesItsCaptionAndSpokenFormat() throws Exception {
+        Bundle args = InstrumentationRegistry.getArguments();
+        Assume.assumeTrue("requires a previously arranged document fixture",
+                args.containsKey("alldocLibrary.fixtureAccessibleName"));
+        String name = args.getString("alldocLibrary.fixtureAccessibleName");
+        String caption = args.getString("alldocLibrary.fixtureLabel");
+        assertTrue("explicit fixture caption and accessible name required",
+                !TextUtils.isEmpty(caption) && !TextUtils.isEmpty(name) && !TextUtils.equals(caption, name));
+        DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
+            View root = activity.findViewById(android.R.id.content);
+            Button row = uniqueButton(root, b -> caption.contentEquals(b.getText())
+                    && TextUtils.equals(name, b.getContentDescription()));
+            assertNotNull("expected this document and format in the current Library", row);
+            assertTrue(row.getGlobalVisibleRect(new Rect()));
+            AccessibilityNodeInfo node = row.createAccessibilityNodeInfo();
+            try {
+                assertTrue(TextUtils.equals(caption, node.getText()));
+                assertTrue(TextUtils.equals(name, node.getContentDescription()));
+                assertTrue(node.isVisibleToUser() && node.isEnabled() && node.isClickable() && node.isFocusable());
                 assertTrue(node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
             } finally {
                 node.recycle();

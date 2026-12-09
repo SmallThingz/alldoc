@@ -20,7 +20,7 @@ use std::{
 #[path = "library/indexed_pages.rs"]
 mod indexed_pages;
 #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
-pub(crate) use indexed_pages::{IndexedPages, Page, PageQuery};
+pub(crate) use indexed_pages::{IndexedPages, Page, PageLabel, PageQuery};
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -1329,6 +1329,8 @@ impl Home {
             #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
             paging_retry: None,
             #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+            row_names: Vec::new(),
+            #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
             polite_status: None,
             first_action: ActionId(self.next_action.get()), revision: self.revision,
             actions: Vec::new(), parts: Vec::new(), search: None,
@@ -1571,7 +1573,11 @@ impl Home {
                 let first_row = top;
                 if leading_retry { top += row; }
                 for (index, label) in result.labels.iter().enumerate() {
-                    scene.button(bounds(top), label.clone(), HomeAction::OpenIndexed { generation: result.generation, index });
+                    let slot = scene.button(bounds(top), label.caption.clone(), HomeAction::OpenIndexed { generation: result.generation, index });
+                    #[cfg(feature = "managed-document-editor")]
+                    scene.row_names.push((slot, label.name.clone()));
+                    #[cfg(not(feature = "managed-document-editor"))]
+                    let _ = slot;
                     top += row;
                 }
                 if shown != &key {
@@ -1701,6 +1707,8 @@ pub struct Scene {
     paging_retry: Option<(usize, native_ui::dsl::ControlPresentation<'static>)>,
     #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
     polite_status: Option<usize>,
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    row_names: Vec<(usize, String)>,
     pager: Option<(IRect, bool, bool)>, // row and occupied Previous/Next slots
     first_action: ActionId,
     revision: u64,
@@ -1839,6 +1847,12 @@ impl Scene {
         let field = search.map(|search| TextFieldDeclaration {
             action: search.action, field: TextField::new(&search.value, "Find documents"),
         });
+        #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+        let row_buttons: Vec<_> = self.row_names.iter().filter_map(|(slot, name)| {
+            let part = &self.parts[*slot];
+            native_ui::dsl::ControlPresentation::named_button(&part.label, name, part.action?, true)
+                .map(|button| (*slot, button))
+        }).collect();
         let pager_slots;
         let mut children = Vec::with_capacity(self.parts.len() + usize::from(self.pager.is_none()));
         for (index, part) in self.parts.iter().enumerate() {
@@ -1871,6 +1885,8 @@ impl Scene {
         if let Some((slot, button)) = &self.paging_retry {
             children[*slot].content = Content::Presented(button);
         }
+        #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+        for (slot, button) in &row_buttons { children[*slot].content = Content::Presented(button); }
         // A native Button may be rebound by position. Never put a file and
         // a pager action in the same leaf slot, nor rebind Previous to Next.
         let zero = IRect::new(0, 0, 0, 0);
@@ -2107,7 +2123,7 @@ mod tests {
         home.set_load(Refresh::Library, Load::Ready);
         home.reduce(HomeAction::SelectTab(Tab::Library));
         let first = draw(&home).page_query.unwrap();
-        let rows = |label: &str, more| Ok(Page { generation: 7, labels: vec![label.to_owned()], more });
+        let rows = |label: &str, more| Ok(Page { generation: 7, labels: vec![label.into()], more });
         home.finish_indexed_page(first.clone(), rows("First.rtf", true));
         let displayed = draw(&home);
         home.activate(&displayed, control(&displayed, "Next results"));
@@ -2526,11 +2542,26 @@ mod tests {
         home.reduce(HomeAction::SelectTab(Tab::Library));
         let first = draw(&home).page_query.unwrap();
         home.finish_indexed_page(first.clone(), Ok(Page {
-            generation: 11, labels: vec!["Report".into(), "Report".into()], more: false,
+            generation: 11, labels: (0..2).map(|_| PageLabel { caption: "Report".into(), name: "Report, Spreadsheet".into() }).collect(), more: false,
         }));
         let current = draw(&home);
         let rows: Vec<_> = current.parts.iter().filter(|p| p.label == "Report").map(|p| p.action.unwrap()).collect();
         assert_eq!(rows.len(), 2);
+        #[cfg(feature = "managed-document-editor")]
+        current.with_node(|root| {
+            let Content::Frame { children } = root.content else { panic!("missing home frame") };
+            let Content::Frame { children } = children[0].content else { panic!("missing content group") };
+            let mut seen = Vec::new();
+            for child in children {
+                if let Content::Presented(native_ui::dsl::ControlPresentation::NamedButton(b)) = child.content
+                    && b.caption() == "Report" {
+                    assert_eq!(b.name(), "Report, Spreadsheet");
+                    seen.push(b.action());
+                }
+            }
+            assert_eq!(seen, rows);
+        });
+
         assert_eq!(home.activate(&current, rows[1]), Some(HomeEffect::OpenIndexed { generation: 11, index: 1 }));
         assert!(home.activate(&current, rows[0]).is_none());
         home.finish_indexed_page(first, Err(()));
@@ -2548,7 +2579,7 @@ mod tests {
         let key = first.page_query.clone().unwrap();
         assert_eq!(key.offset, 0);
         assert!((1..=48).contains(&key.limit));
-        let page = Page { labels: (0..key.limit).map(|n| format!("Report {n}")).collect(),
+        let page = Page { labels: (0..key.limit).map(|n| PageLabel::from(format!("Report {n}").as_str())).collect(),
             generation: 8, more: true };
         home.finish_indexed_page(key.clone(), Ok(page));
         let ready = draw(&home);

@@ -238,6 +238,7 @@ class PreparationTests(unittest.TestCase):
             self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name, managed)
         for name in ("NativeTextSelection.kt", "NativeReaderPageSelection.kt"):
             self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name, managed)
+        self.assertIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeHomeFormat.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/ui/NativeHomeCollections.kt"), managed)
         self.assertNotIn(Path("app/src/main/java/app/smallthingz/alldoc/engine/DocumentEngine.kt"), managed)
         self.assertFalse(set(p.MANAGED_EDITOR_SOURCES) & ordinary.keys())

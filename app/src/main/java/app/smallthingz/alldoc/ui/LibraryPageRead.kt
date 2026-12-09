@@ -37,8 +37,18 @@ internal class LibraryPageRead(internal val owner: CoroutineScope, ready: IntPre
     fun label(index: Int): String {
         val row = checkNotNull(page).rows[index]
         return buildString {
-            append(row.displayTitle).append(" · ").append(row.category.label)
+            append(row.displayTitle)
             if (row.title != row.displayTitle) append(" · Matched: ").append(row.title)
+        }
+    }
+
+    fun accessibilityName(index: Int): String {
+        val row = checkNotNull(page).rows[index]
+        val format = resolveHomeDocumentFormat(row.displayTitle, row.mimeType, row.hash)
+        return buildString {
+            append(row.displayTitle).append(", ").append(format.spoken)
+            // The compact button has one accessible name; keep the matched location audible.
+            if (row.title != row.displayTitle) append(", Matched: ").append(row.title)
         }
     }
 

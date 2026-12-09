@@ -1,6 +1,6 @@
 //! The Java result and callback belong to one database request in this window.
 use super::{Editor, callbacks, close_owned, mailbox};
-use crate::library::{Page, PageQuery, Sort};
+use crate::library::{Page, PageLabel, PageQuery, Sort};
 use jni::{Env, JValue, errors::Error, jni_sig, jni_str,
     objects::{JClass, JClassLoader, JObject, JString}, refs::{Global, IntoAuto, LoaderContext, Reference}, vm::JavaVM};
 
@@ -10,6 +10,7 @@ pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClas
     let class = LoaderContext::Loader(loader).load_class(env, jni_str!("app.smallthingz.alldoc.ui.LibraryPageRead"), true)?;
     env.get_method_id(&class, jni_str!("generation"), jni_sig!("()J"))?;
     env.get_method_id(&class, jni_str!("label"), jni_sig!("(I)Ljava/lang/String;"))?;
+    env.get_method_id(&class, jni_str!("accessibilityName"), jni_sig!("(I)Ljava/lang/String;"))?;
     env.get_method_id(&class, jni_str!("close"), jni_sig!("()V"))?;
     env.get_method_id(window, jni_str!("selectLibraryRow"),
         jni_sig!("(Lapp/smallthingz/alldoc/ui/LibraryPageRead;JI)Lapp/smallthingz/alldoc/ui/IndexedLibraryInput;"))?;
@@ -71,7 +72,10 @@ impl PageRead {
                 let value = env.call_method(&self.binding, jni_str!("label"), jni_sig!("(I)Ljava/lang/String;"),
                     &[JValue::Int(index as i32)])?.l()?;
                 let label = JString::cast_local(env, value)?.auto();
-                labels.push(label.try_to_string(env)?);
+                let name = env.call_method(&self.binding, jni_str!("accessibilityName"), jni_sig!("(I)Ljava/lang/String;"),
+                    &[JValue::Int(index as i32)])?.l()?;
+                let name = JString::cast_local(env, name)?.auto();
+                labels.push(PageLabel { caption: label.try_to_string(env)?, name: name.try_to_string(env)? });
             }
             Ok(Page { generation, labels, more: count > self.limit })
         }).map_err(|_| ()))

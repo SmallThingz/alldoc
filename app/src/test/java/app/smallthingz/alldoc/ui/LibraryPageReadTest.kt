@@ -36,7 +36,7 @@ class LibraryPageReadTest {
             finish.complete(Unit)
             assertEquals(listOf(1), values)
             assertEquals(2L, b.generation())
-            assertEquals("Notes.rtf · Documents · Matched: Alias.rtf", b.label(0))
+            assertEquals("Notes.rtf · Matched: Alias.rtf", b.label(0))
             b.close()
         }
     }
@@ -78,6 +78,24 @@ class LibraryPageReadTest {
         finish.complete(Unit)
         assertEquals(1, reads)
         assertTrue(results.isEmpty())
+    }
+
+    @Test fun compactRowsExposeTheirFileFormatAndKeepTheMatchedLocation() {
+        val actual = note.copy(title = "Budget.xlsx", mimeType = null, representative = null)
+        val raw = actual.copy(hash = "verified", mimeType = "text/plain")
+        val alternate = note.copy(id = 29, uri = "content://fixture/alternate")
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            LibraryPageRead(scope, { true }) { LibraryPage(17, listOf(note, alternate, actual, raw)) }.use { read ->
+                assertEquals("Notes.rtf · Matched: Alias.rtf", read.label(0))
+                assertEquals("Notes.rtf, Word processing document, Matched: Alias.rtf", read.accessibilityName(0))
+                assertEquals(read.accessibilityName(0), read.accessibilityName(1))
+                assertSame(alternate, read.selected(17, 1))
+                assertEquals("Budget.xlsx", read.label(2))
+                assertEquals("Budget.xlsx, Spreadsheet", read.accessibilityName(2))
+                assertEquals("Budget.xlsx, Plain text document", read.accessibilityName(3))
+            }
+        } finally { scope.coroutineContext[Job]?.cancel() }
     }
 
     @Test fun selectionKeepsTheExactMatchingLocationOnlyWhileItsPageIsCurrent() {

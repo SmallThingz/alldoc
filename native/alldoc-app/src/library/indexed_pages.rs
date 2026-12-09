@@ -11,9 +11,20 @@ pub(crate) struct PageQuery {
 }
 
 #[derive(Debug)]
+pub(crate) struct PageLabel {
+    pub caption: String,
+    pub name: String,
+}
+
+#[cfg(test)]
+impl From<&str> for PageLabel {
+    fn from(s: &str) -> Self { Self { caption: s.into(), name: s.into() } }
+}
+
+#[derive(Debug)]
 pub(crate) struct Page {
     pub generation: i64,
-    pub labels: Vec<String>,
+    pub labels: Vec<PageLabel>,
     pub more: bool,
 }
 

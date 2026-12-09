@@ -52,12 +52,17 @@ fn finish(
     Ok(Page::new(count, metrics))
 }
 
-pub(crate) struct Page(Box<str>);
+pub(crate) struct Page {
+    status: Box<str>,
+    pub(crate) home_back: Option<std::num::NonZeroU32>,
+}
 
 impl Page {
     fn new(count: u32, metrics: PageMetrics) -> Self {
-        Self(format!("Page 1/{count}: {} × {} points", metrics.width_points(), metrics.height_points())
-            .into_boxed_str())
+        Self {
+            status: format!("Page 1/{count}: {} × {} points", metrics.width_points(), metrics.height_points()).into_boxed_str(),
+            home_back: None, // the UI accepts the worker's ticket before assigning a return destination
+        }
     }
 
     pub(crate) fn with_node<R>(
@@ -67,7 +72,7 @@ impl Page {
         ReaderLayout::new(width, height, density).with_node(
             ReaderText {
                 scope: "PDF document",
-                status: &self.0,
+                status: &self.status,
                 body: "PDF page image unavailable",
             },
             ReaderActions {

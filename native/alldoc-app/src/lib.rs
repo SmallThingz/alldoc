@@ -456,12 +456,9 @@ impl Shell {
             #[cfg(target_os = "android")]
             Route::Reader(reader) => reader.home_back.map(|scope| scope.0),
             #[cfg(all(target_os = "android", feature = "external-document-picker"))]
-            Route::External(flow) => {
-                let owner = flow.failure().and_then(|failure| failure.back);
-                #[cfg(feature = "managed-document-editor")]
-                let owner = owner.or_else(|| flow.indexed_loading_back());
-                owner
-            }
+            Route::External(flow) => flow.back_owner(),
+            #[cfg(all(target_os = "android", feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
+            Route::Pdf(page) => page.home_back,
             _ => None,
         }
     }
@@ -896,7 +893,7 @@ impl Shell {
             let mut frame = Some(frame);
             if let Route::External(flow) = &self.route && let Some(result) = flow.zoom_view(
                 self.metrics.bounds(), density(self.configuration), font_scale(self.configuration), BACK_TO_HOME,
-                |root| frame.take().unwrap().present(root),
+                |root| self.present_scene(frame.take().unwrap(), root),
             ) { return result; }
             // A replacement route also crosses the actual host boundary. None
             // from with_node is NOT an image-free presentation.

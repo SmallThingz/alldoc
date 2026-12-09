@@ -4,10 +4,13 @@ package io.smallthingz.alldoc.qualification;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.view.KeyEvent;
+import android.view.PixelCopy;
 import android.view.MotionEvent;
 import android.view.InputDevice;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -20,11 +23,14 @@ import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
 import androidx.test.runner.lifecycle.Stage;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -78,6 +84,72 @@ public final class LibrarySearchInstrumentationTest {
                 assertFalse("returning to Library must not start a new editing visit", restored.hasFocus());
             });
         }
+    }
+
+    /** Original-colors office-guide.pdf, already indexed under a unique caption on the owner's target. */
+    @Test public void systemBackFromTheSecondRenderedPdfPageRestoresLibrary() throws Exception {
+        org.junit.Assume.assumeTrue("requires the system Back bridge", android.os.Build.VERSION.SDK_INT >= 33);
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.officeGuidePdfRow");
+        org.junit.Assume.assumeTrue("requires the prearranged three-page office guide", row != null);
+        assertFalse(row.isEmpty());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            AtomicReference<Activity> original = new AtomicReference<>();
+            window.onActivity(original::set);
+            button(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+            awaitOfficeGuidePage(window, 1, Color.rgb(31, 92, 117));
+            button(window, "Next", b -> assertTrue(b.isEnabled() && b.performClick()));
+            awaitOfficeGuidePage(window, 2, Color.rgb(143, 59, 41));
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            whenVisible(window, EditText.class, e -> e.hasWindowFocus()
+                    && "Find documents".equals(e.getContentDescription()), e -> assertFalse(e.hasFocus()));
+            button(window, row, b -> assertTrue(b.isShown()));
+            window.onActivity(a -> assertSame(original.get(), a));
+        }
+    }
+
+    private static void awaitOfficeGuidePage(ActivityScenario<Activity> window, int page, int expected) throws Exception {
+        String heading = "PDF · Page " + page + " of 3";
+        long deadline = SystemClock.uptimeMillis() + 5000;
+        int last = Color.TRANSPARENT;
+        do {
+            CompletableFuture<Integer> sample = new CompletableFuture<>();
+            window.onActivity(a -> {
+                View root = a.findViewById(android.R.id.content);
+                ImageView image = find(root, ImageView.class, v -> v.isAttachedToWindow() && v.hasWindowFocus()
+                        && v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable && v.getWidth() >= 64
+                        && Math.abs(4L * v.getWidth() - 3L * v.getHeight()) <= 4);
+                if (image == null || find(root, android.widget.TextView.class, v -> heading.contentEquals(v.getText())) == null) {
+                    sample.complete(Color.TRANSPARENT);
+                    return;
+                }
+                // Both authored pages have a solid banner at this point. Read the actual window, not the drawable.
+                int x = image.getWidth() * 3 / 4, y = image.getHeight() / 8;
+                Rect clip = new Rect();
+                if (!image.getLocalVisibleRect(clip) || !clip.contains(x, y)) {
+                    sample.complete(Color.TRANSPARENT);
+                    return;
+                }
+                int[] origin = new int[2];
+                image.getLocationInWindow(origin);
+                Rect pixel = new Rect(x, y, x + 1, y + 1);
+                pixel.offset(origin[0], origin[1]);
+                Bitmap bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+                PixelCopy.request(a.getWindow(), pixel, bitmap, status -> {
+                    try {
+                        if (status == PixelCopy.SUCCESS) sample.complete(bitmap.getPixel(0, 0));
+                        else if (status == PixelCopy.ERROR_SOURCE_NO_DATA) sample.complete(Color.TRANSPARENT);
+                        else sample.completeExceptionally(new AssertionError("PDF window PixelCopy status " + status));
+                    } finally { bitmap.recycle(); }
+                }, new android.os.Handler(a.getMainLooper()));
+            });
+            last = sample.get(2, TimeUnit.SECONDS);
+            if (Color.alpha(last) == 255 && Math.abs(Color.red(last) - Color.red(expected)) <= 1
+                    && Math.abs(Color.green(last) - Color.green(expected)) <= 1
+                    && Math.abs(Color.blue(last) - Color.blue(expected)) <= 1) return;
+            SystemClock.sleep(16);
+        } while (SystemClock.uptimeMillis() < deadline);
+        fail(heading + ": expected banner " + Integer.toHexString(expected) + ", last sample " + Integer.toHexString(last));
     }
 
     /** Use only the owner's already-indexed, nonprivate malformed DOCX; no provider or catalog setup. */

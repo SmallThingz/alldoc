@@ -116,6 +116,7 @@ enum Load { Needed, Pending(BaseRequest), Ready, Failed(&'static str, Option<Act
 
 pub(super) struct PdfPage<I = AndroidBitmap> {
     document: Ticket,
+    pub(super) home_back: Option<std::num::NonZeroU32>,
     count: u32,
     target: u32,
     generation: u64,
@@ -132,7 +133,7 @@ pub(super) struct PdfPage<I = AndroidBitmap> {
 impl<I> PdfPage<I> {
     pub(super) fn new(document: Ticket, scope: RenderScope, page_count: u32) -> Option<Self> {
         (1..=i32::MAX as u32).contains(&page_count).then(|| Self {
-            document, count: page_count, target: 0, generation: 0, appearance: None, document_appearance: None,
+            document, home_back: None, count: page_count, target: 0, generation: 0, appearance: None, document_appearance: None,
             layout: ReaderLayout::new(0, 0, 1.0),
             rasters: ReaderRasters::open(scope, 0), load: Load::Needed, shown: None, neighbor: None,
         })

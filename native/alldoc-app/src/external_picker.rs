@@ -217,10 +217,19 @@ struct Live {
     replies: Weak<Mutex<Option<Reply>>>,
 }
 impl Live {
-    fn open_failure(&self, reason: &'static str) -> OpenFailure {
+    fn returns_home(&self) -> bool {
         #[cfg(feature = "managed-document-editor")]
-        if self.incoming.is_some() { return OpenFailure::new(reason); }
-        OpenFailure::returning_home(reason)
+        if self.incoming.is_some() { return false; }
+        true
+    }
+
+    fn open_failure(&self, reason: &'static str) -> OpenFailure {
+        if self.returns_home() { OpenFailure::returning_home(reason) } else { OpenFailure::new(reason) }
+    }
+
+    #[cfg(feature = "external-pdf-reader")]
+    fn new_pdf_back(&self) -> Option<std::num::NonZeroU32> {
+        if self.returns_home() { crate::platform_contract::new_back_owner() } else { None }
     }
 }
 
@@ -384,6 +393,18 @@ impl Flow {
     }
 
     pub(super) fn failure(&self) -> Option<&OpenFailure> { self.0.as_ref().err() }
+
+    pub(super) fn back_owner(&self) -> Option<std::num::NonZeroU32> {
+        match &self.0 {
+            Err(failure) => failure.back,
+            #[cfg(feature = "external-pdf-page")]
+            Ok(Live { phase: Phase::Pdf(_, page), .. }) => page.home_back,
+            #[cfg(feature = "managed-document-editor")]
+            Ok(_) => self.indexed_loading_back(),
+            #[cfg(not(feature = "managed-document-editor"))]
+            Ok(_) => None,
+        }
+    }
 
     pub(crate) fn message(&self) -> &'static str {
         match &self.0 {
@@ -633,6 +654,8 @@ impl Live {
                     .map_err(|_| UNAVAILABLE)?;
                 let scope = RenderScope { document, lease: 1, generation: 0 };
                 let mut page = PdfPage::new(ticket, scope, opened.count).ok_or("The PDF has no readable page.")?;
+                // A newly admitted PDF is a new visit, not the indexed row's loading claim.
+                page.home_back = self.new_pdf_back();
                 page.set_document_appearance(opened.appearance);
                 self.phase = Phase::Pdf(ticket, Box::new(page));
                 Ok(Progress::Changed)
@@ -669,15 +692,14 @@ impl Live {
             }
             #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
             (Phase::Parsing(expected), Reply::Pdf(ticket, result)) if *expected == ticket =>
-                result.map(Progress::Pdf),
+                result.map(|mut page| {
+                    page.home_back = self.new_pdf_back();
+                    Progress::Pdf(page)
+                }),
             (Phase::Parsing(expected), Reply::Parse(ticket, result)) if *expected == ticket => {
                 let reader = result?;
                 self.recent.complete(ticket, RecentKind::SemanticReader);
-                #[cfg(feature = "managed-document-editor")]
-                if self.incoming.is_some() {
-                    return Ok(Progress::Open(reader));
-                }
-                Ok(Progress::Open(reader.returning_home()))
+                Ok(Progress::Open(if self.returns_home() { reader.returning_home() } else { reader }))
             }
             // Includes any stale reader/error/file. Drop it without disturbing a
             // newer operation or guessing which route is currently visible.
@@ -748,11 +770,15 @@ mod tests {
 
         assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));
+        assert!(flow.back_owner().is_none(), "an obsolete PDF reply must not claim Back");
         *mailbox.lock().unwrap() = Some(Reply::PdfOpened(current, Ok(OpenedPdf { count: 3, appearance: None })));
         assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::Changed));
         let Work::Render(r) = jobs.try_recv().unwrap() else { panic!("expected first render") };
         assert_eq!((r.document, r.page, r.ticket.page()), (current, 0, 0));
         assert_eq!(r.plan(PageMetrics::new(600, 800).unwrap()).unwrap().width, 450);
+        let reader = flow.back_owner().expect("the internal PDF now owns Back");
+        assert!(flow.navigate(native_ui::dsl::ActionId(0x2503)));
+        assert_eq!(flow.back_owner(), Some(reader), "paging must not replace the reader visit");
 
         assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
         assert!(matches!(jobs.try_recv(), Err(TryRecvError::Empty)));

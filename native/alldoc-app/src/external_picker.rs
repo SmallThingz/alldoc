@@ -216,6 +216,14 @@ struct Live {
     // in a live UI mailbox. No lock is held across dispatch, I/O, or wake.
     replies: Weak<Mutex<Option<Reply>>>,
 }
+impl Live {
+    fn open_failure(&self, reason: &'static str) -> OpenFailure {
+        #[cfg(feature = "managed-document-editor")]
+        if self.incoming.is_some() { return OpenFailure::new(reason); }
+        OpenFailure::returning_home(reason)
+    }
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
         self.stop.cancel();
@@ -368,7 +376,7 @@ impl Flow {
         #[cfg(feature = "external-pdf-owned-input")] producer: Option<Arc<pdf_owned_input::Producer>>,
         expected_recent_uri: Option<ContentUri>,
     ) -> Self {
-        Self(Live::start(picker, wake, #[cfg(feature = "external-pdf-reader")] pdf, #[cfg(feature = "external-pdf-owned-input")] producer, expected_recent_uri).map_err(OpenFailure::new))
+        Self(Live::start(picker, wake, #[cfg(feature = "external-pdf-reader")] pdf, #[cfg(feature = "external-pdf-owned-input")] producer, expected_recent_uri).map_err(OpenFailure::returning_home))
     }
 
     pub(crate) fn take_recent_success(&mut self) -> Option<RecentSuccess> {
@@ -396,7 +404,7 @@ impl Flow {
         #[cfg(feature = "managed-document-editor")]
         if live.incoming.as_ref().is_some_and(|scope| !scope.fence.current()) { return Progress::None; }
         let Some(slot) = live.replies.upgrade() else {
-            self.0 = Err(OpenFailure::new(UNAVAILABLE));
+            self.0 = Err(live.open_failure(UNAVAILABLE));
             return Progress::Changed;
         };
         // A wake from an earlier route can race this worker's publication.
@@ -411,7 +419,7 @@ impl Flow {
         if live.incoming.as_ref().is_some_and(|scope| !scope.fence.current()) { return Progress::None; }
         match live.accept(reply) {
             Ok(progress) => progress,
-            Err(error) => { self.0 = Err(OpenFailure::new(error)); Progress::Changed }
+            Err(error) => { self.0 = Err(live.open_failure(error)); Progress::Changed }
         }
     }
 }
@@ -470,12 +478,12 @@ impl Flow {
         #[cfg(feature = "external-pdf-zoom")]
         {
             if let Err(reason) = live.zoom.pump(page, &live.work) {
-                self.0 = Err(OpenFailure::new(reason)); return true;
+                self.0 = Err(live.open_failure(reason)); return true;
             }
             if live.zoom.blocks_base() { return true; }
         }
         if let Some(request) = page.take_request() {
-            if live.work.try_send(Work::Render(request)).is_err() { self.0 = Err(OpenFailure::new(UNAVAILABLE)); }
+            if live.work.try_send(Work::Render(request)).is_err() { self.0 = Err(live.open_failure(UNAVAILABLE)); }
         }
         true
     }

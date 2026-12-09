@@ -455,8 +455,13 @@ impl Shell {
             Route::NeedsHost { back, .. } => *back,
             #[cfg(target_os = "android")]
             Route::Reader(reader) => reader.home_back.map(|scope| scope.0),
-            #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
-            Route::External(flow) => flow.indexed_loading_back(),
+            #[cfg(all(target_os = "android", feature = "external-document-picker"))]
+            Route::External(flow) => {
+                let owner = flow.failure().and_then(|failure| failure.back);
+                #[cfg(feature = "managed-document-editor")]
+                let owner = owner.or_else(|| flow.indexed_loading_back());
+                owner
+            }
             _ => None,
         }
     }
@@ -881,9 +886,9 @@ impl Shell {
         if matches!(&self.route, Route::External(flow) if flow.failure().is_some()) {
             return self.present_open_failure(|root| {
                 #[cfg(feature = "external-pdf-zoom")]
-                { self.zoom_gate.present_stock(root, || frame.present(root)) }
+                { self.zoom_gate.present_stock(root, || self.present_scene(frame, root)) }
                 #[cfg(not(feature = "external-pdf-zoom"))]
-                { Some(frame.present(root)) }
+                { Some(self.present_scene(frame, root)) }
             }).unwrap_or(Ok(()));
         }
         #[cfg(all(target_os = "android", feature = "external-pdf-zoom"))]

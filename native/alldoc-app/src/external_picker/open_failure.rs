@@ -8,6 +8,8 @@ const HOME: &str = "Back to Home";
 #[derive(Debug)]
 pub(crate) struct OpenFailure {
     message: &'static str,
+    /// The displayed terminal error may leave for Home, never replay the failed open.
+    pub(crate) back: Option<std::num::NonZeroU32>,
     /// Only the current successfully presented Choose, not a remembered selection.
     offered: Cell<Option<ActionId>>,
 }
@@ -78,7 +80,7 @@ impl Layout {
                 home: Some(rect(0, h - row, w, h)) };
         }
         // Keep the exact reason even if the view cannot fit it; there's no
-        // usable escape slot here, and no assumed native system Back binding.
+        // room for an on-screen escape; system Back does not require a button slot.
         Self { reason: rect(0, 0, w, h), choose: None, home: None }
     }
 }
@@ -90,7 +92,11 @@ fn reserve_choose(next: &AtomicU32) -> Option<ActionId> {
 
 impl OpenFailure {
     pub(super) fn new(message: &'static str) -> Self {
-        Self { message, offered: Cell::new(None) }
+        Self { message, back: None, offered: Cell::new(None) }
+    }
+
+    pub(super) fn returning_home(message: &'static str) -> Self {
+        Self { back: crate::platform_contract::new_back_owner(), ..Self::new(message) }
     }
 
     pub(super) fn message(&self) -> &'static str { self.message }
@@ -238,6 +244,29 @@ mod tests {
     }
 
     #[test]
+    fn system_back_from_a_failed_open_only_leaves_its_own_visit() {
+        let mut shell = Shell { home: Home::session(true), ..Shell::default() };
+        shell.update(AppEvent::Opened(WindowMetrics::new(480, 920)));
+        shell.route = Route::External(Flow(Err(OpenFailure::returning_home(UNAVAILABLE))));
+        let first = shell.route_back_scope().expect("the failed open must offer system Back");
+        shell.update(AppEvent::Resized(WindowMetrics::new(16, 16)));
+        assert!(action(&shell, HOME).is_none()); // no room for a physical button
+        assert_eq!(shell.route_back_scope(), Some(first));
+        shell.route = Route::External(Flow(Err(OpenFailure::returning_home(UNAVAILABLE))));
+        let second = shell.route_back_scope().unwrap();
+        assert_ne!(first, second);
+        assert!(shell.reduce(AppEvent::SystemBackCommitted(first), |_| panic!("stale Back opened a picker")).is_empty());
+        assert_eq!(shell.route_back_scope(), Some(second));
+        assert!(!shell.reduce(AppEvent::SystemBackCommitted(second), |_| panic!("Back opened a picker")).is_empty());
+        assert!(matches!(shell.route, Route::Home(_)));
+        assert!(shell.route_back_scope().is_none());
+        // An incoming VIEW/SEND belongs to its external caller, even with the same error text.
+        shell.route = Route::External(Flow(Err(OpenFailure::new(UNAVAILABLE))));
+        assert!(shell.route_back_scope().is_none());
+        assert!(shell.reduce(AppEvent::SystemBackCommitted(second), |_| panic!("Back replayed")).is_empty());
+    }
+
+    #[test]
     fn failed_repick_can_choose_a_different_document_without_replaying_the_row() {
         const CHOOSE: &str = "Choose another document";
         let mut shell = Shell { home: Home::session(true), ..Shell::default() };
@@ -254,6 +283,7 @@ mod tests {
         assert!(bad.stop.is_cancelled());
         assert!(matches!(bad.work.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
         assert_eq!(item(&shell, "Missing ZIP end record"), Some(None));
+        assert!(shell.route_back_scope().is_some(), "a failed internal parse must return to Home");
         assert_eq!(action(&shell, "Back to Home"), Some(BACK_TO_HOME));
         let old = action(&shell, CHOOSE).unwrap();
 

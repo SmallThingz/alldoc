@@ -145,7 +145,7 @@ impl Flow {
                 Recent::Indexed { ticket, row: row.clone(), back: crate::platform_contract::new_back_owner() },
                 Work::Indexed(ticket, row))
         };
-        Self(open().map_err(OpenFailure::new))
+        Self(open().map_err(OpenFailure::returning_home))
     }
 }
 

@@ -80,6 +80,29 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** Use only the owner's already-indexed, nonprivate malformed DOCX; no provider or catalog setup. */
+    @Test public void systemBackFromAnOpenFailureRestoresTheSameLibraryWindow() {
+        org.junit.Assume.assumeTrue("requires the system Back bridge", android.os.Build.VERSION.SDK_INT >= 33);
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        String label = InstrumentationRegistry.getArguments().getString("alldocLibrary.malformedRowCaption");
+        org.junit.Assume.assumeTrue("requires the uniquely named, already-indexed malformed fixture", label != null);
+        assertFalse(label.isEmpty());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            AtomicReference<Activity> original = new AtomicReference<>();
+            window.onActivity(original::set);
+            button(window, label, row -> assertTrue(row.hasWindowFocus() && row.performClick()));
+            whenVisible(window, android.widget.TextView.class, v -> v.hasWindowFocus() &&
+                    "Missing ZIP end record".contentEquals(v.getText()), v ->
+                    assertNull(find(v.getRootView(), EditText.class, e -> "Find documents".equals(e.getContentDescription()))));
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            whenVisible(window, EditText.class, e -> e.hasWindowFocus() && "Find documents".equals(e.getContentDescription()),
+                    restored -> assertFalse(restored.hasFocus()));
+            button(window, label, row -> assertTrue(row.isShown()));
+            window.onActivity(activity -> assertSame(original.get(), activity));
+        }
+    }
+
     @Test public void enteringLibraryShowsIdleFieldWithoutOpeningKeyboard() {
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", tab -> assertTrue(tab.performClick()));

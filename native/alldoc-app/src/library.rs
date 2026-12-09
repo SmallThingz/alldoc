@@ -1378,12 +1378,12 @@ impl Home {
 
     pub(crate) fn window_scene_with_search(&self, width_px: u32, height_px: u32, density: f32, font: f32,
         direction: LayoutDirection, catalogs: &[&str], active_search: Option<ActionId>) -> Scene {
-        self.measured_window_scene(width_px, height_px, density, font, direction, catalogs, active_search, |_, _| None)
+        self.measured_window_scene(width_px, height_px, density, font, direction, catalogs, active_search, |_, _| None, |_, _| None)
     }
 
     pub(crate) fn measured_window_scene(&self, width_px: u32, height_px: u32, density: f32, font: f32,
         direction: LayoutDirection, catalogs: &[&str], active_search: Option<ActionId>,
-        measure_tabs: impl FnOnce(i32, Tab) -> Option<i32>) -> Scene {
+        measure_tabs: impl FnOnce(i32, Tab) -> Option<i32>, measure_search: impl FnOnce(ActionId, i32) -> Option<i32>) -> Scene {
         let width = width_px.min(i32::MAX as u32) as i32;
         let height = height_px.min(i32::MAX as u32) as i32;
         let row = self.row_height(height_px, density, font);
@@ -1482,7 +1482,7 @@ impl Home {
             Tab::Folders if self.scope().is_some() => Some(&self.folder),
             _ => None,
         } {
-            let area = bounds(top);
+            let mut area = bounds(top);
             let width = area.right - area.left;
             let has_query = !query.text.is_empty();
             let editing = active_search == Some(self.editor);
@@ -1490,6 +1490,15 @@ impl Home {
             let action_width = width / if has_trailing { 4 } else { 3 };
             let clear_width = if has_trailing { action_width } else { 0 };
             let search_width = width - clear_width - 2 * action_width;
+            // Use the actual field height only for its own mounted visit. Never consume
+            // space reserved for the dock, remaining menu choices or navigable results.
+            if dock.is_some() && search_width > 0 && let Some(natural) = measure_search(self.editor, search_width) {
+                let spare = (content_end - (slots - 1) * row).max(0);
+                let below = if self.menu_is(LibraryMenu::Filter) { Category::ALL.len() as i32 }
+                    else if self.menu_is(LibraryMenu::Sort) { Sort::ALL.len() as i32 } else { 2 };
+                let limit = (content_end - top - below.saturating_mul(row)).max(row).min(row + spare);
+                area.bottom = top + natural.clamp(row, limit);
+            }
             let [search_bounds, clear_bounds, filter_bounds, sort_bounds] =
                 scene.row(area, [search_width, clear_width, action_width, action_width]);
             let button = scene.button(search_bounds,
@@ -1515,7 +1524,7 @@ impl Home {
             } else {
                 format!("Sort documents · {}", query.sort.title())
             }, HomeAction::ShowSort);
-            top += row;
+            top = area.bottom;
             if self.menu_is(LibraryMenu::Sort) {
                 for sort in Sort::ALL {
                     let label = if sort == query.sort { format!("{} (selected)", sort.title()) } else { sort.title().into() };
@@ -3514,7 +3523,7 @@ mod tests {
             let scene = home.measured_window_scene(w, 632, 421.0 / 160.0, 2.0,
                 LayoutDirection::LeftToRight, &[], None, |inner, tab| {
                     assert_eq!((inner, tab), (w as i32 - 74, Tab::Library)); Some(measure)
-                });
+                }, |_, _| None);
             let (dock, content_end) = scene.dock.unwrap();
             assert_eq!((dock.top, dock.bottom, content_end), (top, bottom, end));
             scene.with_node(|root| {
@@ -3527,17 +3536,44 @@ mod tests {
     }
 
     #[test]
+    fn search_measures_its_own_slot_without_displacing_menu_choices() {
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let editor = home.editor;
+        for rtl in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+            let scene = home.measured_window_scene(960, 720, 1.0, 1.0, rtl, &[], Some(editor),
+                |_, _| Some(48), |id, width| { assert_eq!((id, width), (editor, 234)); Some(76) });
+            let field = scene.search_bounds(editor).unwrap();
+            assert_eq!(field.bottom - field.top, 76);
+            scene.with_node(|root| {
+                let (filter, _) = test_home_button(root, "Filter documents").unwrap();
+                assert_eq!((field.top, field.bottom), (filter.top, filter.bottom));
+            });
+        }
+        home.reduce(HomeAction::ShowSort);
+        let scene = home.measured_window_scene(960, 720, 1.0, 1.0, LayoutDirection::LeftToRight,
+            &[], None, |_, _| Some(48), |_, _| Some(i32::MAX));
+        let end = scene.dock.unwrap().1;
+        let field = scene.search_bounds(editor).unwrap();
+        assert!(field.bottom + (Sort::ALL.len() as i32) * 48 <= end);
+        scene.with_node(|root| {
+            let (first, _) = test_home_button(root, Sort::Type.title()).unwrap();
+            assert_eq!(first.top, field.bottom);
+        });
+    }
+
+    #[test]
     fn unsupported_and_oversize_tab_measurements_preserve_reachable_controls() {
         let h = Home::session(true);
         let draw = |w, ht, sample| h.measured_window_scene(w, ht, 1.0, 1.0,
-            LayoutDirection::LeftToRight, &[], None, |_, _| sample);
+            LayoutDirection::LeftToRight, &[], None, |_, _| sample, |_, _| None);
         assert_eq!(draw(479, 720, Some(0)).dock, draw(479, 720, None).dock);
         for height in [7, 8, 80, 720] {
             let (dock, end) = draw(320, height, Some(i32::MAX)).dock.unwrap();
             assert!(end >= 6 && end <= dock.top && dock.bottom <= height as i32 && dock.bottom > dock.top);
         }
         let tiny = h.measured_window_scene(2, 6, 1.0, 1.0, LayoutDirection::LeftToRight,
-            &[], None, |_, _| panic!("no measurable dock"));
+            &[], None, |_, _| panic!("no measurable dock"), |_, _| None);
         assert!(tiny.dock.is_none());
     }
 

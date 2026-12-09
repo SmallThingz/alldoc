@@ -31,7 +31,6 @@ import smallthingz.ui.components.NativeChoiceSemantics
 import smallthingz.ui.components.NativeDividerLayout
 import smallthingz.ui.components.NativeGroupEdges
 import smallthingz.ui.components.NativeGroupLayout
-import smallthingz.ui.components.NativeMaterialButtonStyle
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativeMenuChoices
 import smallthingz.ui.components.NativeModalWindowRuntime
@@ -115,10 +114,10 @@ internal class NativeLibraryControls(context: Context) : LinearLayout(context) {
             (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
         }
     }
-    internal val launcher: NativeMaterialButtonView = iconAction("Find documents", R.drawable.ic_reader_search) {
+    internal val launcher: NativeMaterialButtonView = librarySearchLauncher(context, initialPalette) {
         if (inputEnabled && isEnabled && isShown) focusSearch()
     }
-    internal val clear: NativeMaterialButtonView = iconAction("Clear search", R.drawable.ic_reader_close) {
+    internal val clear: NativeMaterialButtonView = libraryIconAction(context, initialPalette, "Clear search", R.drawable.ic_reader_close) {
         if (inputEnabled && isEnabled && isShown) {
             if (input.text.isNotEmpty()) {
                 input.setText("")
@@ -126,10 +125,10 @@ internal class NativeLibraryControls(context: Context) : LinearLayout(context) {
             } else handleBack()
         }
     }.apply { visibility = GONE }
-    private val filter: NativeMaterialButtonView = iconAction("Filter documents", R.drawable.ic_reader_filter_alt, 24) {
+    private val filter: NativeMaterialButtonView = libraryIconAction(context, initialPalette, "Filter documents", R.drawable.ic_reader_filter_alt) {
         if (actionsAllowed()) showFilter()
     }
-    private val sorting: NativeMaterialButtonView = iconAction("Sort documents", R.drawable.ic_reader_sort, 24) {
+    private val sorting: NativeMaterialButtonView = libraryIconAction(context, initialPalette, "Sort documents", R.drawable.ic_reader_sort) {
         if (actionsAllowed()) showSort()
     }
     private val typeActions = NativeDividerLayout(context).apply {
@@ -144,15 +143,6 @@ internal class NativeLibraryControls(context: Context) : LinearLayout(context) {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         visibility = GONE
     }
-
-    private fun iconAction(name: String, icon: Int, iconSizeDp: Int = 24, action: () -> Unit) =
-        readerAction(context, name, initialPalette, style = NativeMaterialButtonStyle(
-            horizontalPaddingDp = 4, minimumWidthDp = 48, minimumHeightDp = 48, iconSizeDp = iconSizeDp,
-            iconGapDp = 0, radiusDp = 12f, showLabel = false), onClick = action).apply {
-            contentDescription = name
-            tooltipText = name
-            setLeadingIcon(requireNotNull(context.getDrawable(icon)).mutate())
-        }
 
     init {
         orientation = VERTICAL

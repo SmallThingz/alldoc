@@ -386,6 +386,91 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    // Run on the existing compact and wide Library fixtures. Never count an offscreen
+    // or clipped second row as an inline search action.
+    @Test public void idleFindActionFitsTheFieldAndReopensTheSameEditor() {
+        String fixture = InstrumentationRegistry.getArguments().getString("alldocLibrary.searchSlot");
+        org.junit.Assume.assumeTrue("requires a specified wide or compact search slot",
+                "wide".equals(fixture) || "compact".equals(fixture));
+        boolean wide = "wide".equals(fixture);
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        boolean verifyIme = "true".equals(InstrumentationRegistry.getArguments().getString("alldocLibrary.requireDockedIme"));
+        if (verifyIme) assertTrue("docked IME qualification requires API 30+", android.os.Build.VERSION.SDK_INT >= 30);
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            AtomicReference<EditText> field = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
+            button(window, "Close search", close -> {
+                EditText editor = find(close.getRootView(), EditText.class, EditText::hasFocus);
+                assertNotNull(editor);
+                field.set(editor);
+                buffer.set(editor.getText());
+            });
+            whenVisible(window, Button.class, b -> b.getText().toString().startsWith("Sort documents · "),
+                    sort -> assertTrue(sort.performClick()));
+            button(window, "Done sorting", done -> assertTrue(done.performClick()));
+            whenVisible(window, Button.class, b -> b.getText().toString().startsWith("Sort documents · ")
+                    && !field.get().isLayoutRequested() && (!verifyIme || imeSettled(b, false)), sort -> {
+                EditText editor = field.get();
+                View root = sort.getRootView();
+                assertSame(editor, find(root, EditText.class, e -> "Find documents".equals(e.getContentDescription())));
+                assertSame(buffer.get(), editor.getText());
+                assertFalse(editor.hasFocus());
+                assertNull(find(root, Button.class, b -> "Close search".contentEquals(b.getText())));
+                View action = find(root, View.class, v -> v.isClickable() && !(v instanceof EditText)
+                        && "Find documents".equals(v.getContentDescription()));
+                View slot = (View) editor.getParent();
+                float density = editor.getResources().getDisplayMetrics().density;
+                int target = Math.round(48 * density);
+                assertEquals("unexpected measured Find slot width " + slot.getWidth(), wide,
+                        slot.getWidth() - slot.getPaddingLeft() - slot.getPaddingRight() >= target + Math.round(128 * density));
+                if (wide) {
+                    assertNotNull("missing inline Find action", action);
+                    android.graphics.Rect hit = new android.graphics.Rect(), edit = new android.graphics.Rect();
+                    assertTrue(action.getGlobalVisibleRect(hit));
+                    assertTrue(editor.getGlobalVisibleRect(edit));
+                    assertTrue("clipped touch target", hit.width() >= target && hit.height() >= target);
+                    assertTrue("not inline at the leading edge", hit.top < edit.bottom && hit.bottom > edit.top
+                            && (editor.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                                    ? edit.right <= hit.left : hit.right <= edit.left));
+                    assertTrue(action.isFocusable());
+                    android.view.accessibility.AccessibilityNodeInfo node = action.createAccessibilityNodeInfo();
+                    try {
+                        assertTrue("missing accessible Find name", "Find documents".contentEquals(
+                                node.getContentDescription() != null ? node.getContentDescription() : String.valueOf(node.getText())));
+                        assertTrue(node.isEnabled() && node.isClickable());
+                        assertTrue(node.getActionList().contains(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
+                    } finally {
+                        node.recycle();
+                    }
+                    assertTrue(action.requestFocusFromTouch());
+                    assertSame(action, sort.getRootView().findFocus());
+                    // Retiring a keyboard-focused action on a text change must not
+                    // start editing. Its replacement still requires explicit activation.
+                    editor.getText().append("x");
+                    assertFalse(action.isShown());
+                    assertFalse(editor.hasFocus());
+                    editor.getText().clear();
+                    assertTrue(action.isShown());
+                    assertTrue(action.requestFocusFromTouch());
+                    assertSame(action, sort.getRootView().findFocus());
+                } else {
+                    assertNull("a wrapped Find action would clip the editor", action);
+                    assertTrue(editor.requestFocus());
+                }
+            });
+            if (wide) runner.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
+            whenVisible(window, Button.class, b -> "Close search".contentEquals(b.getText())
+                    && (!wide || !verifyIme || imeSettled(b, true)), close -> {
+                assertTrue(field.get().hasFocus());
+                assertSame(buffer.get(), field.get().getText());
+                assertNull(find(close.getRootView(), View.class, v -> v.isClickable() && !(v instanceof EditText)
+                        && "Find documents".equals(v.getContentDescription())));
+            });
+        }
+    }
+
     @Test public void dormantSearchLetsSystemBackThroughAndRefocusStartsANewVisit() {
         org.junit.Assume.assumeTrue("selected system Back bridge requires API 33+", android.os.Build.VERSION.SDK_INT >= 33);
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();

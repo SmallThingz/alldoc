@@ -258,6 +258,7 @@ class PreparationTests(unittest.TestCase):
             "drawable/ic_reader_back.xml",
             "drawable/ic_reader_chevron_right.xml",
             "drawable/ic_reader_close.xml",
+            "drawable/ic_reader_search.xml",
             "drawable/ic_reader_undo.xml",
             "drawable/ic_reader_redo.xml",
             "drawable/ic_reader_history.xml",

@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import smallthingz.ui.components.NativeMaterialButtonView
 import java.io.Closeable
 import java.util.function.IntPredicate
 
@@ -45,7 +46,9 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private var sampledRevision = 0L
     // Stock keeps editing across ordinary focus traversal, but not across menu dismissal.
     private val fieldFocus = input.onFocusChangeListener
-    private var editing = false
+    // null before the first focus request: attachment alone must not create another focus target.
+    private var editing: Boolean? = null
+    private var launcher: NativeMaterialButtonView? = null
     private var focusRequest = 0L
     private val ime = host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private val keyboard = Runnable {
@@ -93,8 +96,12 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     }
 
     private fun observeEditingFocus() {
-        if (editing || escapeQuery != null || !input.hasFocus() || !ownsField()) return
+        if (editing == true || escapeQuery != null || !input.hasFocus() || !ownsField()) return
         editing = true
+        if (launcher?.parent != null) {
+            // Like stock, let TextView finish its first touch using the original layout.
+            if (input.isInTouchMode) input.post { if (ownsField()) updateLauncher() } else updateLauncher()
+        }
         // Use the existing dirty notification: take() samples both live values.
         if (!ready.test(1)) retired = true
     }
@@ -102,6 +109,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private fun ownsField() = !closed && !retired && visit.isCurrent() && current() && field.parent === host && field.isAttachedToWindow
     private val watcher = input.doAfterTextChanged {
         inputRevision++
+        if (ownsField()) updateLauncher()
         if (escapeQuery == null && ownsField() && !ready.test(1)) retired = true
     }
     private val detached = object : View.OnAttachStateChangeListener {
@@ -116,6 +124,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         val next = NativeControlStyle(NativeReaderTheme.palette(host.context, appearance))
         if (next == colors) return
         colors = next
+        launcher?.bindReaderAction(next.palette)
         field.applyPalette(next.palette)
         field.applyStyle(librarySearchStyle(next.palette).copy(containerColor = next.field))
     }
@@ -155,6 +164,64 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         return false
     }
 
+    private var measuredWidth = 0
+    private var measuredRtl = false
+    private var measuredConfig: Configuration? = null
+    private var naturalHeight = 0
+
+    // Measure a detached field only on a geometry change. Never measure or resize the
+    // focused Editable out of band, and never install a second interactive control.
+    fun preferredHeight(width: Int, rtl: Boolean): Int {
+        if (closed || retired || !visit.isCurrent() || !current() || width !in 1..View.MEASURED_SIZE_MASK) return 0
+        val ctx = host.context
+        val config = ctx.resources.configuration
+        if (width == measuredWidth && rtl == measuredRtl && config == measuredConfig) return naturalHeight
+        val probe = librarySearchField(ctx, colors.palette, librarySearchStyle(colors.palette))
+        probe.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        val button = if (fitsInline(width, probe.paddingLeft + probe.paddingRight))
+            librarySearchLauncher(ctx, colors.palette) {} else null
+        try {
+            probe.setLeadingContent(button)
+            probe.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            naturalHeight = probe.measuredHeight
+        } finally {
+            probe.setLeadingContent(null)
+            button?.close()
+        }
+        measuredWidth = width
+        measuredRtl = rtl
+        measuredConfig = Configuration(config)
+        return naturalHeight
+    }
+
+    private fun fitsInline(width: Int, padding: Int) = width - padding >=
+        host.context.readerDp(LIBRARY_ACTION_DP) + host.context.readerDp(LIBRARY_EDITOR_DP)
+
+    private fun updateLauncher() {
+        val slot = field.layoutParams ?: return
+        val ctx = host.context
+        // This slot is one row high. Stock wraps the action below the field when its
+        // 128dp editor cannot fit; that second row would be clipped by the managed host.
+        val show = editing == false && !input.hasFocus() && input.length() == 0 &&
+            fitsInline(slot.width, field.paddingLeft + field.paddingRight) &&
+            measuredWidth == slot.width && naturalHeight in 1..slot.height
+        if (show == (launcher?.parent != null)) return
+        input.preservingLibrarySelection({ inputRevision }, ::ownsField) {
+            if (show) {
+                val button = launcher ?: librarySearchLauncher(ctx, colors.palette) {
+                    if (ownsField() && editing == false && input.length() == 0 && launcher?.isShown == true &&
+                        input.isEnabled && input.hasWindowFocus()) focus()
+                }.also { launcher = it }
+                field.setLeadingContent(button)
+            } else {
+                launcher?.cancelInput()
+                if (launcher?.hasFocus() == true) field.withoutLibraryFocusFallback { field.setLeadingContent(null) }
+                else field.setLeadingContent(null)
+            }
+        }
+    }
+
     /** Called after successful ordinary Home presentation. Reflow leaves the Editable in place. */
     fun place(left: Int, top: Int, right: Int, bottom: Int): Boolean {
         if (closed || retired || !current() || right <= left || bottom <= top || !host.isAttachedToWindow) return retire()
@@ -174,6 +241,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
             } else field.layoutParams = params
         }
         if (!ownsField()) return retire()
+        updateLauncher()
         if (host.getChildAt(host.childCount - 1) !== field) field.bringToFront()
         return true
     }
@@ -182,7 +250,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     // equal final text does not mean a held Clear belongs to this edit anymore.
     fun takeEditingState(): Int {
         if (!ownsField()) return -1
-        val focus = if (editing || input.hasFocus()) 1 else 0
+        val focus = if (editing == true || input.hasFocus()) 1 else 0
         val changed = inputRevision != sampledRevision
         sampledRevision = inputRevision
         return focus or (if (changed) 2 else 0)
@@ -213,6 +281,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         if (!ownsField()) return
         input.preservingLibrarySelection({ inputRevision }, ::ownsField) {
             field.releaseLibraryEditorFocus()
+            if (ownsField()) updateLauncher()
             // A focus listener may have transferred input to a different editor/window.
             val focused = host.rootView.findFocus()
             if (request == focusRequest && ownsField() && input.hasWindowFocus() &&
@@ -256,6 +325,10 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         if (field.parent === host) {
             if (input.hasFocus()) ime.hideSoftInputFromWindow(input.windowToken, 0)
             host.removeView(field)
+        }
+        launcher?.let {
+            field.setLeadingContent(null)
+            it.close()
         }
     }
 }

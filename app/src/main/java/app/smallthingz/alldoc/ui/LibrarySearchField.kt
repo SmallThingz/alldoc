@@ -8,6 +8,7 @@ import smallthingz.ui.alldoc.AllDocEditableFields
 import smallthingz.ui.alldoc.AllDocFieldLabels
 import smallthingz.ui.alldoc.AllDocFieldOutlines
 import smallthingz.ui.components.NativeLabeledTextField
+import smallthingz.ui.components.NativeMaterialButtonStyle
 import smallthingz.ui.components.NativeLabeledTextFieldStyle
 import smallthingz.ui.components.NativeTextFieldStyle
 import smallthingz.ui.components.NativeTextStyle
@@ -15,8 +16,23 @@ import smallthingz.ui.controls.ControlPalette
 
 internal const val LIBRARY_QUERY_LIMIT = 128
 
+internal const val LIBRARY_ACTION_DP = 48
+internal const val LIBRARY_EDITOR_DP = 128
+
+internal fun libraryIconAction(context: Context, palette: ControlPalette, name: String, icon: Int,
+    action: () -> Unit) = readerAction(context, name, palette, style = NativeMaterialButtonStyle(
+        horizontalPaddingDp = 4, minimumWidthDp = LIBRARY_ACTION_DP, minimumHeightDp = LIBRARY_ACTION_DP,
+        iconSizeDp = 24, iconGapDp = 0, radiusDp = 12f, showLabel = false), onClick = action).apply {
+        contentDescription = name
+        tooltipText = name
+        setLeadingIcon(requireNotNull(context.getDrawable(icon)).mutate())
+    }
+
+internal fun librarySearchLauncher(context: Context, palette: ControlPalette, action: () -> Unit) =
+    libraryIconAction(context, palette, "Find documents", app.smallthingz.alldoc.R.drawable.ic_reader_search, action)
+
 internal fun librarySearchStyle(palette: ControlPalette) = NativeLabeledTextFieldStyle(
-    containerColor = palette.raised, errorColor = palette.accent, minimumEditorWidthDp = 128f,
+    containerColor = palette.raised, errorColor = palette.accent, minimumEditorWidthDp = LIBRARY_EDITOR_DP.toFloat(),
     minimumWidthDp = 0f, editorStyle = NativeTextFieldStyle(radiusDp = 16f, horizontalPaddingDp = 8f,
         verticalPaddingDp = 8f, textStyle = NativeTextStyle(16f, 24f)))
 
@@ -32,10 +48,13 @@ internal fun librarySearchField(context: Context, palette: ControlPalette, style
     }
 
 /** Don't let synchronous focus fallback reselect the editor we are leaving. */
-internal fun NativeLabeledTextField.releaseLibraryEditorFocus() {
-    if (!editor.hasFocus()) return
+internal inline fun NativeLabeledTextField.withoutLibraryFocusFallback(change: () -> Unit) {
     val previous = descendantFocusability
     descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-    try { editor.clearFocus() }
+    try { change() }
     finally { descendantFocusability = previous }
+}
+
+internal fun NativeLabeledTextField.releaseLibraryEditorFocus() {
+    if (editor.hasFocus()) withoutLibraryFocusFallback { editor.clearFocus() }
 }

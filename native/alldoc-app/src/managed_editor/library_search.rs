@@ -9,6 +9,7 @@ pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClas
     env.get_method_id(window, jni_str!("openLibrarySearch"),
         jni_sig!("(Ljava/lang/String;ZLjava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/WindowLibrarySearch;"))?;
     let class = LoaderContext::Loader(loader).load_class(env, jni_str!("app.smallthingz.alldoc.ui.WindowLibrarySearch"), true)?;
+    env.get_method_id(&class, jni_str!("preferredHeight"), jni_sig!("(IZ)I"))?;
     env.get_method_id(&class, jni_str!("place"), jni_sig!("(IIII)Z"))?;
     env.get_method_id(&class, jni_str!("takeEditingState"), jni_sig!("()I"))?;
     env.get_method_id(&class, jni_str!("query"), jni_sig!("()Ljava/lang/String;"))?;
@@ -54,6 +55,12 @@ impl Editor {
 }
 
 impl LibrarySearch {
+    pub(crate) fn preferred_height(&self, width: i32, rtl: bool) -> Option<i32> {
+        self.vm.with_local_frame(4, |env| env.call_method(&self.binding,
+            jni_str!("preferredHeight"), jni_sig!("(IZ)I"),
+            &[JValue::Int(width), JValue::Bool(rtl.into())])?.i()).ok().filter(|&h| h > 0)
+    }
+
     pub(crate) fn place(&self, r: IRect) -> Result<bool, Error> {
         self.vm.with_local_frame(4, |env| env.call_method(&self.binding, jni_str!("place"), jni_sig!("(IIII)Z"),
             &[JValue::Int(r.left), JValue::Int(r.top), JValue::Int(r.right), JValue::Int(r.bottom)])?.z())

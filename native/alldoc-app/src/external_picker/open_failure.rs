@@ -1,6 +1,6 @@
 //! Terminal open failures carry display text and presentation-scoped actions, not an openable target.
 use crate::status_layout::StatusLayout as Layout;
-use native_ui::{IRect, dsl::{ActionId, Node}, ui};
+use native_ui::{IRect, dsl::{ActionId, Node}, layout::LayoutDirection, ui};
 use std::{cell::Cell, sync::atomic::{AtomicU32, Ordering}};
 
 const PICK: &str = "Choose another document";
@@ -42,7 +42,7 @@ impl OpenFailure {
         if layout.home.is_none() { self.home.set(None); }
     }
 
-    pub(crate) fn with_node<E>(&self, bounds: IRect, density: f32, font: f32,
+    pub(crate) fn with_node<E>(&self, bounds: IRect, density: f32, font: f32, direction: LayoutDirection,
         submit: impl FnOnce(&Node<'_>) -> Option<Result<(), E>>,
     ) -> Option<Result<(), E>> {
         // Separate from Home's selections and the PDF-page Retry range.
@@ -56,7 +56,7 @@ impl OpenFailure {
         }
         let previous_home = self.home.take();
         let home = layout.home.and_then(|_| previous_home.or_else(|| super::document_home_action().ok()));
-        let result = self.scene(bounds, layout, offer, home, submit);
+        let result = self.scene(bounds, layout.in_direction(bounds.right.max(0), direction), offer, home, submit);
         if matches!(result, Some(Ok(()))) {
             self.offered.set(offer);
             self.home.set(home);
@@ -65,11 +65,12 @@ impl OpenFailure {
     }
 
     /// A read-only projection cannot mint, confirm or withdraw an action.
-    pub(crate) fn preview<R>(&self, bounds: IRect, density: f32, font: f32,
+    pub(crate) fn preview<R>(&self, bounds: IRect, density: f32, font: f32, direction: LayoutDirection,
         submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
         let offer = self.offered.get();
-        self.scene(bounds, Layout::new(bounds, density, font, offer.is_some()), offer, self.home.get(), submit)
+        let layout = Layout::new(bounds, density, font, offer.is_some()).in_direction(bounds.right.max(0), direction);
+        self.scene(bounds, layout, offer, self.home.get(), submit)
     }
 
     fn scene<R>(&self, bounds: IRect, layout: Layout, offer: Option<ActionId>, back: Option<ActionId>,
@@ -93,7 +94,7 @@ mod tests {
     use super::super::*;
     use super::{HOME, PICK, reserve_choose};
     use crate::{BACK_TO_HOME, Home, HomeEffect, Route, Shell};
-    use native_ui::{IRect, app::{AppEvent, WindowMetrics}, dsl::ActionId};
+    use native_ui::{IRect, app::{AppEvent, WindowMetrics}, dsl::ActionId, layout::LayoutDirection::LeftToRight};
     use smallthingz_native_ui::alldoc::ReaderPalette;
     use std::{fs::File, io::Write, os::fd::OwnedFd, sync::atomic::AtomicU32};
 
@@ -366,7 +367,7 @@ mod tests {
             (360, 12, 1.0, 1.0, "reason"),
         ] {
             let bounds = IRect::new(0, 0, w, h);
-            assert_eq!(failure.with_node(bounds, density, font, |root| {
+            assert_eq!(failure.with_node(bounds, density, font, LeftToRight, |root| {
                 let Content::Frame { children } = &root.content else { panic!("failure root"); };
                 assert!(matches!(children[0].content, Content::Text { text } if text == reason));
                 for (i, a) in children.iter().enumerate() {
@@ -461,6 +462,66 @@ mod tests {
         assert!(matches!(shell.route, Route::Home(_)));
     }
 
+    fn failure_controls(shell: &Shell, mount: bool) -> Vec<(IRect, Option<ActionId>)> {
+        use native_ui::dsl::{Content, Node};
+        let slots = |root: &Node<'_>| {
+            let Content::Frame { children } = &root.content else { panic!("expected failure frame") };
+            children.iter().map(|n| (n.bounds, match n.content {
+                Content::Text { text: UNAVAILABLE } => None,
+                Content::Button { label: PICK | HOME, action, enabled: true, .. } => Some(action),
+                _ => panic!("unexpected failure control"),
+            })).collect()
+        };
+        if !mount { return shell.with_node(ReaderPalette::Inherit, slots).unwrap(); }
+        let mut rendered = None;
+        assert_eq!(shell.present_open_failure(|n| {
+            rendered = Some(slots(n));
+            Some(Ok::<(), ()>(()))
+        }), Some(Ok(())));
+        rendered.unwrap()
+    }
+
+    #[test]
+    fn failed_open_mirrors_the_whole_row_when_the_window_starts_rtl() {
+        use native_ui::layout::LayoutDirection::RightToLeft;
+        let mut shell = Shell::default();
+        shell.update(AppEvent::Opened(WindowMetrics::new(421, 128)));
+        shell.update(AppEvent::HostLayoutDirection(Some(RightToLeft)));
+        shell.route = Route::External(Flow(Err(OpenFailure::returning_home(UNAVAILABLE))));
+        let slots = failure_controls(&shell, true);
+        assert_eq!(slots.len(), 3);
+        // 240px first action, 8px gap; physical Back takes the remaining 173px.
+        assert_eq!((slots[1].0.left, slots[1].0.right, slots[2].0.left, slots[2].0.right),
+            (181, 421, 0, 173), "recovery actions did not honor the current window direction");
+        assert_eq!(failure_controls(&shell, false), slots); // preview uses identical window coordinates
+        let back = slots[2].1.unwrap();
+        assert!(!shell.update(AppEvent::Action(back)).is_empty());
+        assert!(matches!(shell.route, Route::Home(_)));
+    }
+
+    #[test]
+    fn failure_direction_change_redraws_without_replacing_actions_or_opening_a_picker() {
+        use native_ui::layout::LayoutDirection::RightToLeft;
+        // Paired controls, side-by-side reason/Back, stacked controls, and reason-only.
+        for (w, h) in [(701, 128), (401, 63), (320, 640), (360, 12)] {
+            let mut shell = Shell::default();
+            shell.update(AppEvent::Opened(WindowMetrics::new(w, h)));
+            shell.route = Route::External(Flow(Err(OpenFailure::new(UNAVAILABLE))));
+            let ltr = failure_controls(&shell, true);
+            let rtl = AppEvent::HostLayoutDirection(Some(RightToLeft));
+            assert!(!shell.update(rtl).is_empty(), "no redraw when a failed open switched to RTL");
+            assert!(shell.update(rtl).is_empty());
+            let expected: Vec<_> = ltr.iter().map(|(r, action)| (
+                IRect::new(w as i32 - r.right, r.top, w as i32 - r.left, r.bottom), *action
+            )).collect();
+            assert_eq!(failure_controls(&shell, false), expected);
+            assert_eq!(failure_controls(&shell, true), expected);
+            assert!(shell.route_back_scope().is_none(), "incoming caller still owns system Back");
+            assert!(!shell.update(AppEvent::HostLayoutDirection(None)).is_empty());
+            assert_eq!(failure_controls(&shell, true), ltr);
+        }
+    }
+
     #[test]
     fn failure_back_requires_a_current_presentation() {
         let mut shell = Shell::default();
@@ -502,15 +563,15 @@ mod tests {
         let failure = OpenFailure::new("Missing ZIP end record");
         let roomy = IRect::new(0, 0, 700, 128);
         let tiny = IRect::new(0, 0, 700, 64);
-        assert_eq!(failure.preview(roomy, 1.0, 1.0, choose), None);
+        assert_eq!(failure.preview(roomy, 1.0, 1.0, LeftToRight, choose), None);
         let mut proposed = None;
-        assert_eq!(failure.with_node(roomy, 1.0, 1.0, |root| {
+        assert_eq!(failure.with_node(roomy, 1.0, 1.0, LeftToRight, |root| {
             proposed = choose(root);
             None::<Result<(), ()>>
         }), None);
         let skipped = proposed.take().unwrap();
         assert!(!failure.chooses(skipped));
-        assert_eq!(failure.with_node(roomy, 1.0, 1.0, |root| {
+        assert_eq!(failure.with_node(roomy, 1.0, 1.0, LeftToRight, |root| {
             proposed = choose(root);
             Some(Err("failed bind"))
         }), Some(Err("failed bind")));
@@ -519,7 +580,7 @@ mod tests {
         assert!(!failure.chooses(rejected));
 
         let accepted = |proposed: &mut Option<ActionId>| {
-            assert_eq!(failure.with_node(roomy, 1.0, 1.0, |root| {
+            assert_eq!(failure.with_node(roomy, 1.0, 1.0, LeftToRight, |root| {
                 *proposed = choose(root);
                 assert!(!failure.chooses((*proposed).unwrap())); // not yet acknowledged
                 Some(Ok::<(), ()>(()))

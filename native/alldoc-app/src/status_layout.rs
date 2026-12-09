@@ -71,6 +71,11 @@ impl StatusLayout {
         Self { reason: rect(0, 0, w, h), choose: None, home: None }
     }
 
+    pub(crate) fn in_direction(self, width: i32, direction: LayoutDirection) -> Self {
+        let place = |r| physical(r, width, direction);
+        Self { reason: place(self.reason), choose: self.choose.map(place), home: self.home.map(place) }
+    }
+
     /// A pending read can belong to an external caller and have no system Back
     /// action. Keep the visible escape even where neither label can fit.
     pub(crate) fn notice(bounds: IRect, density: f32, font: f32, direction: LayoutDirection) -> (IRect, IRect) {
@@ -83,11 +88,14 @@ impl StatusLayout {
         } else {
             (IRect::new(0, 0, w, h / 2), IRect::new(0, h / 2, w, h))
         };
-        if direction == LayoutDirection::RightToLeft {
-            let mirror = |r: IRect| IRect::new(w - r.right, r.top, w - r.left, r.bottom);
-            (mirror(text), mirror(back))
-        } else {
-            (text, back)
-        }
+        (physical(text, w, direction), physical(back, w, direction))
+    }
+}
+
+fn physical(r: IRect, width: i32, direction: LayoutDirection) -> IRect {
+    if direction == LayoutDirection::RightToLeft {
+        IRect::new(width - r.right, r.top, width - r.left, r.bottom)
+    } else {
+        r
     }
 }

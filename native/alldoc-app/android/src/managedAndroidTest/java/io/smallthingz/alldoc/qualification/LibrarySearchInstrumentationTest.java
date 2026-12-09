@@ -870,6 +870,32 @@ public final class LibrarySearchInstrumentationTest {
         checkReturnFromOpenFailure(window -> activateReaderButtonFromKeyboard(window, "Back to Home"));
     }
 
+    /** Use the owner's existing RTL, short-wide window; never change device locale or window settings. */
+    @Test public void leftArrowReachesBackOnTheRtlOpenFailureRow() {
+        org.junit.Assume.assumeTrue("requires the arranged RTL paired-action window",
+                "true".equals(InstrumentationRegistry.getArguments().getString("alldocLibrary.rtlFailurePair")));
+        checkReturnFromOpenFailure(window -> {
+            String choose = "Choose another document";
+            String back = "Back to Home";
+            tabToReaderButton(window, choose);
+            button(window, choose, pick -> {
+                assertTrue(pick.hasWindowFocus() && pick.hasFocus());
+                assertEquals(View.LAYOUT_DIRECTION_RTL, pick.getRootView().getLayoutDirection());
+                Button home = find(pick.getRootView(), Button.class, v -> back.contentEquals(v.getText()));
+                assertNotNull(home);
+                Rect start = new Rect(), end = new Rect();
+                assertTrue(pick.getGlobalVisibleRect(start) && home.getGlobalVisibleRect(end));
+                assertEquals(start.top, end.top);
+                assertEquals(start.bottom, end.bottom);
+                assertTrue("Back must be strictly to the left of Choose", end.right < start.left);
+            });
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT);
+            whenVisible(window, Button.class, b -> back.contentEquals(b.getText()) && b.hasFocus(),
+                    focused -> assertTrue(focused.isEnabled() && focused.hasWindowFocus()));
+            activateReaderButtonFromKeyboard(window, back);
+        });
+    }
+
     private static void checkReturnFromOpenFailure(java.util.function.Consumer<ActivityScenario<Activity>> leaveFailure) {
         String label = InstrumentationRegistry.getArguments().getString("alldocLibrary.malformedRowCaption");
         org.junit.Assume.assumeTrue("requires the uniquely named, already-indexed malformed fixture", label != null);

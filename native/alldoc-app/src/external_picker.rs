@@ -426,7 +426,7 @@ impl Flow {
     pub(super) fn failure(&self) -> Option<&OpenFailure> { self.0.as_ref().err() }
 
     pub(super) fn shows_status(&self) -> bool {
-        let Ok(live) = &self.0 else { return false };
+        let Ok(live) = &self.0 else { return true };
         match live.phase {
             Phase::Picking(..) | Phase::Opening(_) | Phase::Parsing(_) => true,
             #[cfg(feature = "external-pdf-page")]

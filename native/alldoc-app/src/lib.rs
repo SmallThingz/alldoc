@@ -524,14 +524,13 @@ impl Shell {
                 self.configuration = next;
                 let resized = density(previous) != density(next);
                 let font_changed = font_scale(previous) != font_scale(next);
-                if self.shows_status() {
-                    return if resized || font_changed { AppChanges::ALL } else { AppChanges::NONE };
-                }
                 // Terminal failures are not a reader viewport, with or without
                 // the zoom feature. Retire hidden offers before the next draw.
                 #[cfg(all(target_os = "android", feature = "external-document-picker"))]
                 if let Route::External(flow) = &self.route && let Some(failure) = flow.failure() {
                     failure.remeasure(self.metrics.bounds(), density(next), font_scale(next));
+                }
+                if self.shows_status() {
                     return if resized || font_changed { AppChanges::ALL } else { AppChanges::NONE };
                 }
                 #[cfg(all(target_os = "android", feature = "external-pdf-owned-input"))]
@@ -832,7 +831,7 @@ impl Shell {
                 };
                 if let Some(failure) = flow.failure() {
                     return Some(failure.preview(
-                        bounds, density(self.configuration), font_scale(self.configuration), submit,
+                        bounds, density(self.configuration), font_scale(self.configuration), self.home_direction(), submit,
                     ));
                 }
                 (flow.message(), flow.home_action()?, submit)
@@ -869,7 +868,7 @@ impl Shell {
         let Route::External(flow) = &self.route else { return None; };
         let failure = flow.failure()?;
         Some(failure.with_node(self.metrics.bounds(), density(self.configuration), font_scale(self.configuration),
-            submit).unwrap_or(Ok(())))
+            self.home_direction(), submit).unwrap_or(Ok(())))
     }
 
     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]

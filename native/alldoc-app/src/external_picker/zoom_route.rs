@@ -1,7 +1,7 @@
 //! UI-side single-slot regional raster protocol. A successful blank presentation
 //! wakes the reducer; presenting or repeatedly measuring a tree never submits work.
 use super::{
-    PdfPage, Work,
+    PdfPage, Work, pdf_page::ReflowBase,
     pdf_zoom::{fit_entry, with_stable_fit_zoom_node, ZoomActions, ZoomControl, ZoomLayout, ZoomPose,
         ZoomSource, ZoomStage, ZoomUpdate},
     zoom_mount::Gate,
@@ -53,18 +53,20 @@ impl Offer {
 
 enum Stage { Blank, Working, Image(Arc<ZoomImage>), Retryable, Failed }
 struct Visit { req: ZoomRequest, layout: ZoomLayout, block: Block, stage: Stage }
-impl Visit {
-    fn restore(old: ZoomLayout, req: ZoomRequest, layout: ZoomLayout, source: ZoomSource) -> Option<Self> {
-        // A same-fit translation may advance the viewport epoch without changing
-        // the installed receipt. Never carry a crop across a different base.
-        if source.epoch < req.source.epoch || source != (ZoomSource { epoch: source.epoch, ..req.source }) {
-            return None;
-        }
-        let pose = old.reframe(layout, source, req.pose)?;
-        let plan = layout.measure(source, pose)?;
+#[derive(Clone, Copy)]
+struct Checkpoint { source: ZoomSource, anchor: super::pdf_zoom::ZoomAnchor, controls: Block }
+
+impl Checkpoint {
+    fn capture(layout: ZoomLayout, req: ZoomRequest) -> Option<Self> {
+        Some(Self { source: req.source, anchor: layout.anchor(req.source, req.pose)?, controls: Block::take(&IDS)? })
+    }
+
+    fn restore(self, layout: ZoomLayout, admitted: ZoomSource) -> Option<Visit> {
+        let pose = layout.restore(admitted, self.anchor)?;
+        let plan = layout.measure(admitted, pose)?;
         let block = Block::take(&IDS)?;
-        let req = ZoomRequest { id: u64::from(block.0), source, pose, plan };
-        req.valid().then_some(Self { req, layout, block, stage: Stage::Blank })
+        let req = ZoomRequest { id: u64::from(block.0), source: admitted, pose, plan };
+        req.valid().then_some(Visit { req, layout, block, stage: Stage::Blank })
     }
 }
 
@@ -82,7 +84,7 @@ pub(super) struct ZoomRoute {
     host_failed: Cell<Option<u64>>,
     visit: Option<Visit>,
     // Only camera coordinates survive a resize, never a worker reservation.
-    checkpoint: Option<(ZoomLayout, ZoomRequest)>,
+    checkpoint: Option<Checkpoint>,
     flight: Option<Flight>,
 }
 
@@ -96,7 +98,12 @@ impl ZoomRoute {
         if self.config != key {
             self.retire_offer();
             let next = scales.and_then(|(density, font)| ZoomLayout::new(bounds, density, font));
-            self.checkpoint = None;
+            // A second usable size may arrive while the first whole-page request
+            // settles. Keep the original normalized point but retire the old Fit action.
+            self.checkpoint = self.checkpoint.take().and_then(|c| {
+                next?;
+                Some(Checkpoint { controls: Block::take(&IDS)?, ..c })
+            });
             if let Some(mut v) = self.visit.take()
                 && next.is_some() && self.flight.is_none()
                 && let Stage::Image(image) = &v.stage
@@ -111,7 +118,7 @@ impl ZoomRoute {
                         self.visit = Some(v);
                     }
                 } else {
-                    self.checkpoint = Some((v.layout, v.req));
+                    self.checkpoint = Checkpoint::capture(v.layout, v.req);
                 }
             }
             self.layout = next;
@@ -145,6 +152,13 @@ impl ZoomRoute {
     fn accept_action<I>(&mut self, page: &PdfPage<I>, id: ActionId) -> Option<bool> {
         let offer = self.offered.get()?;
         let offset = offer.offset(id)?;
+        if let Some(c) = self.checkpoint {
+            if offset != 1 || c.controls != offer.block || self.layout != Some(offer.layout)
+                || !matches!(page.reflow_base(c.source), ReflowBase::Waiting) { return None; }
+            self.checkpoint = None;
+            self.retire_offer();
+            return Some(true);
+        }
         if self.layout != Some(offer.layout) || page.zoom_source() != Some(offer.source) { return None; }
         if offset == 0 && !self.interest.as_ref()?.solo() { return None; }
         self.apply_offer(offer, offset)
@@ -182,11 +196,18 @@ impl ZoomRoute {
     // Resolve after the base viewport/appearance is current, or synchronously
     // during a font-only reflow. This never pumps a worker or spends mount credit.
     pub(super) fn restore_checkpoint<I>(&mut self, page: &PdfPage<I>) {
-        if let Some((old, req)) = self.checkpoint.take()
-            && let (Some(layout), Some(source)) = (self.layout, page.zoom_source())
-            && self.interest.as_ref().is_some_and(|i| i.solo())
-        {
-            self.visit = Visit::restore(old, req, layout, source);
+        let Some(c) = self.checkpoint.take() else { return };
+        let Some(layout) = self.layout else { return };
+        if !self.interest.as_ref().is_some_and(|i| i.solo())
+            || self.host.as_ref().is_none_or(|(gate, _)| gate.uncertain())
+            || self.host_failed.get() == Some(u64::from(c.controls.0)) { return; }
+        match page.reflow_base(c.source) {
+            ReflowBase::Ready(admitted) => {
+                self.visit = c.restore(layout, admitted);
+                self.offered.set(None);
+            }
+            ReflowBase::Waiting => self.checkpoint = Some(c),
+            ReflowBase::Lost => {}
         }
     }
 
@@ -297,6 +318,21 @@ impl ZoomRoute {
                     submitted.unwrap_or(Ok(()))
                 }));
         }
+        if let (Some(c), Some(layout)) = (self.checkpoint, layout)
+            && matches!(page.reflow_base(c.source), ReflowBase::Waiting)
+        {
+            // Leave base dispatch unblocked after the old crop detaches. Back
+            // and an explicitly cancellable Fit stay visible; no region credit
+            // is requested until the replacement whole-page receipt is installed.
+            let offer = Offer { source: c.source, layout, block: c.controls, mask: 2 };
+            return Some(layout.with_node(page.home, ZoomActions { fit: c.controls.id(1), pan: [None;4] },
+                ZoomStage::Loading, Node::android_bitmap, |root| {
+                    let submitted = gate.present(root, None, None, Some(wake), || draw(root));
+                    if matches!(submitted, Some(Ok(()))) { self.offered.set(Some(offer.declared(root))); }
+                    if matches!(submitted, Some(Err(_))) { self.host_failed.set(Some(u64::from(c.controls.0))); }
+                    submitted.unwrap_or(Ok(()))
+                }));
+        }
         if gate.blocked() {
             self.await_fit_submit();
             // The model may already be back on Fit while the native root still
@@ -402,14 +438,37 @@ mod tests {
         let current = page.zoom_source().unwrap();
         assert!(current.epoch > source.epoch);
         let next = ZoomLayout::new(IRect::new(0, 0, 1208, 1092), 2.0, 1.0).unwrap();
-        let visit = Visit::restore(old, req, next, current).unwrap();
+        let ReflowBase::Ready(admitted) = page.reflow_base(source) else { panic!("missing retained base") };
+        let visit = Checkpoint::capture(old, req).unwrap().restore(next, admitted).unwrap();
         assert!(visit.req.id > req.id && matches!(visit.stage, Stage::Blank));
         assert_eq!((visit.req.source, visit.req.plan.region), (current, req.plan.region));
-        assert!(Visit::restore(next, visit.req, old, source).is_none());
+        assert!(matches!(page.reflow_base(ZoomSource { epoch: current.epoch + 1, ..current }), ReflowBase::Lost));
         let (_, foreign) = request(Block::take(&IDS).unwrap());
-        assert!(Visit::restore(old, req, next, foreign.source).is_none());
+        assert!(matches!(page.reflow_base(foreign.source), ReflowBase::Lost));
         page.set_viewport(1208, 942, 2.0);
         assert!(page.zoom_source().is_none()); // Replacement fit still needs the original worker.
+    }
+
+    #[test]
+    fn waiting_fit_can_cancel_only_its_own_replacement() {
+        let (mut page, _, _) = super::super::pdf_page::adjacent_office_pair();
+        let source = page.zoom_source().unwrap();
+        let (old, mut req) = request(Block::take(&IDS).unwrap());
+        req.source = source;
+        req.plan = old.measure(source, req.pose).unwrap();
+        let c = Checkpoint::capture(old, req).unwrap();
+        let layout = ZoomLayout::new(IRect::new(0,0,1144,1292), 2.0, 1.0).unwrap();
+        page.set_viewport(1144,1292,2.0);
+        let offer = Offer { source, layout, block: c.controls, mask: 2 };
+        let mut z = ZoomRoute { checkpoint: Some(c), layout: Some(layout), ..Default::default() };
+        z.offered.set(Some(offer)); // Reducer boundary; native submission is checked separately.
+        let (foreign, _, _) = super::super::pdf_page::adjacent_office_pair();
+        let fit = c.controls.id(1);
+        assert_eq!(z.activate(&foreign, fit), Some(false));
+        assert!(z.checkpoint.is_some() && !z.blocks_base());
+        assert_eq!(z.activate(&page, fit), Some(true));
+        assert!(z.checkpoint.is_none());
+        assert_eq!(z.activate(&page, fit), Some(false));
     }
 
     #[test]

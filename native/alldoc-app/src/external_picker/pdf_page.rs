@@ -120,6 +120,9 @@ impl Promotion {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Completion { Installed, Failed, Stale }
 
+#[cfg(feature = "external-pdf-zoom")]
+pub(super) enum ReflowBase { Waiting, Ready(super::pdf_zoom::ZoomSource), Lost }
+
 #[derive(Clone, Copy)]
 enum Load { Needed, RetryRequested, Pending(BaseRequest), Ready, Failed(&'static str, Option<ActionId>) }
 
@@ -230,6 +233,36 @@ impl<I> PdfPage<I> {
             metrics: plan.metrics, base_size: plan.size, base_bytes: base.candidate.bytes,
             fit: (fit.right - fit.left, fit.bottom - fit.top),
         })
+    }
+
+    /// Is this the original fit, its direct size-only successor, or the wait
+    /// between the two? Never follow page navigation, an explicit Retry, an
+    /// appearance change, or a same-title document through a camera checkpoint.
+    #[cfg(feature = "external-pdf-zoom")]
+    pub(super) fn reflow_base(&self, old: super::pdf_zoom::ZoomSource) -> ReflowBase {
+        use ReflowBase::*;
+        let Some(shown) = self.visible() else { return Lost };
+        let plan = shown.candidate.plan;
+        let r = plan.request;
+        if self.document != old.document || self.target != old.page || r.page != old.page
+            || self.generation < old.epoch || plan.metrics != old.metrics { return Lost; }
+        if let Some(current) = self.zoom_source() {
+            let same = current == (super::pdf_zoom::ZoomSource { epoch: current.epoch, ..old });
+            let successor = current.epoch > old.epoch && r.replacement == Replacement::Preserve
+                && r.shown_ticket == Some(old.base) && r.shown_bytes == old.base_bytes;
+            return if same || successor { Ready(current) } else { Lost };
+        }
+        let (width, height) = self.layout.body_size();
+        if width <= 0 || height <= 0 || self.generation <= old.epoch
+            || r.ticket != old.base || plan.size != old.base_size
+            || shown.candidate.bytes != old.base_bytes { return Lost; }
+        match self.load {
+            Load::Needed => Waiting,
+            Load::Pending(next) if next.replacement == Replacement::Preserve
+                && next.document == old.document && next.page == old.page
+                && next.shown_ticket == Some(old.base) && next.appearance == self.appearance => Waiting,
+            _ => Lost,
+        }
     }
 
     /// Release only the optional adjacent cache lease before detail demand.
@@ -647,6 +680,51 @@ mod tests {
         assert_eq!(page.finish_idle(Ok(office_base(b, 2))), Completion::Installed);
         assert!(page.neighbor.is_some());
         (page, a, b)
+    }
+
+    #[cfg(feature = "external-pdf-zoom")]
+    #[test]
+    fn reflow_waits_for_the_last_same_page_replacement_not_a_superseded_raster() {
+        let (mut page, _, _) = adjacent_office_pair();
+        let old = page.zoom_source().unwrap();
+        page.set_viewport(1144, 1192, 2.0);
+        assert!(matches!(page.reflow_base(old), ReflowBase::Waiting));
+        let stale = page.take_request().unwrap();
+        page.set_viewport(1144, 1292, 2.0);
+        assert!(matches!(page.reflow_base(old), ReflowBase::Waiting));
+        let first = office_base(stale, 3);
+        assert!(page.preflight(first.candidate).is_none());
+        assert_eq!(page.finish_idle(Err((stale, "superseded"))), Completion::Stale);
+        let next = page.take_request().unwrap();
+        let prepared = office_base(next, 4);
+        assert!(page.preflight(prepared.candidate).is_some());
+        assert_eq!(page.finish_idle(Ok(prepared)), Completion::Installed);
+        let ReflowBase::Ready(now) = page.reflow_base(old) else { panic!("replacement not admitted") };
+        assert_eq!((now.base, now.page, now.fit), (next.ticket, old.page, (600,800)));
+        assert_ne!(old.base, now.base);
+    }
+
+    #[cfg(feature = "external-pdf-zoom")]
+    #[test]
+    fn page_change_palette_and_explicit_retry_invalidate_the_saved_zoom() {
+        for change in ["page", "palette", "retry"] {
+            let (mut page, _, _) = adjacent_office_pair();
+            let old = page.zoom_source().unwrap();
+            page.set_viewport(1144, 1292, 2.0);
+            let req = page.take_request().unwrap();
+            match change {
+                "page" => assert!(page.navigate(page.pager_actions()[0])),
+                "palette" => page.set_appearance(ink(true)),
+                _ => {
+                    assert_eq!(page.finish_idle(Err((req, "page unavailable"))), Completion::Failed);
+                    assert!(matches!(page.reflow_base(old), ReflowBase::Lost));
+                    assert!(page.navigate(page.retry_action().unwrap()));
+                    let retry = page.take_request().unwrap();
+                    assert_eq!(page.finish_idle(Ok(office_base(retry, 3))), Completion::Installed);
+                }
+            }
+            assert!(matches!(page.reflow_base(old), ReflowBase::Lost), "{change}");
+        }
     }
 
     #[cfg(feature = "external-pdf-zoom")]

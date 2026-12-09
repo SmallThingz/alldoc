@@ -761,6 +761,10 @@ impl Shell {
         match progress {
             Progress::None => AppChanges::NONE,
             Progress::Changed => AppChanges::ALL,
+            Progress::PickerCancelled => {
+                self.show_home();
+                AppChanges::ALL
+            }
             #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
             Progress::Pdf(page) => {
                 self.route = Route::Pdf(page);

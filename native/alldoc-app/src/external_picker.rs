@@ -133,15 +133,30 @@ enum Reply {
     Pdf(Ticket, Result<Page, &'static str>),
     Parse(Ticket, Result<Reader, &'static str>),
 }
+// After the picker returns, Opening and Parsing are one cancellable visit.
+#[derive(Clone, Copy)]
+struct Loading { ticket: Ticket, back: Option<std::num::NonZeroU32> }
+impl Loading {
+    fn internal(ticket: Ticket) -> Self { Self { ticket, back: crate::platform_contract::new_back_owner() } }
+}
+
 enum Phase {
     Picking(Ticket, PickRequest),
-    Opening(Ticket),
-    Parsing(Ticket),
+    Opening(Loading),
+    Parsing(Loading),
     #[cfg(feature = "external-pdf-page")]
     Pdf(Ticket, Box<PdfPage>),
 }
+impl Phase {
+    fn loading_back(&self) -> Option<std::num::NonZeroU32> {
+        match self {
+            Self::Opening(visit) | Self::Parsing(visit) => visit.back,
+            _ => None,
+        }
+    }
+}
 pub(crate) enum Progress {
-    None, Changed, Open(Reader),
+    None, Changed, PickerCancelled, Open(Reader),
     #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
     Pdf(Page),
 }
@@ -162,7 +177,7 @@ enum Recent {
     Selecting(Option<ContentUri>),
     Accepted { ticket: Ticket, uri: ContentUri },
     #[cfg(feature = "managed-document-editor")]
-    Indexed { ticket: Ticket, row: Arc<crate::managed_editor::IndexedInput>, back: Option<std::num::NonZeroU32> },
+    Indexed { ticket: Ticket, row: Arc<crate::managed_editor::IndexedInput> },
     Ready(RecentSuccess),
     Done,
 }
@@ -399,10 +414,7 @@ impl Flow {
             Err(failure) => failure.back,
             #[cfg(feature = "external-pdf-page")]
             Ok(Live { phase: Phase::Pdf(_, page), .. }) => page.home_back,
-            #[cfg(feature = "managed-document-editor")]
-            Ok(_) => self.indexed_loading_back(),
-            #[cfg(not(feature = "managed-document-editor"))]
-            Ok(_) => None,
+            Ok(live) => live.phase.loading_back(),
         }
     }
 
@@ -610,7 +622,12 @@ impl Live {
                     Ok(selected) => selected,
                     Err(error) => {
                         let failure = host_error(error);
-                        let _ = self.owner.receive(HostReply { ticket, result: Err(failure) });
+                        // Only the originating picker's no-selection result is a normal return.
+                        // A permission failure or a cancelled read after selection is still an error.
+                        let settled = self.owner.receive(HostReply { ticket, result: Err(failure) });
+                        if matches!(settled, Ok(Err(HostError::Cancelled))) {
+                            return Ok(Progress::PickerCancelled);
+                        }
                         return Err(if error == saf::Error::Busy { BUSY } else { message(failure) });
                     }
                 };
@@ -627,11 +644,11 @@ impl Live {
                 }
                 let effect = self.owner.request(Command::OpenRead(uri)).map_err(|_| UNAVAILABLE)?;
                 let Some((ticket, Command::OpenRead(uri))) = self.owner.dispatch(effect) else { return Err(UNAVAILABLE) };
-                self.phase = Phase::Opening(ticket);
+                self.phase = Phase::Opening(Loading::internal(ticket));
                 self.work.try_send(Work::Open(ticket, uri, selected)).map_err(|_| UNAVAILABLE)?;
                 Ok(Progress::Changed)
             }
-            (Phase::Opening(expected), Reply::Open(reply)) if *expected == reply.ticket => {
+            (Phase::Opening(visit), Reply::Open(reply)) if visit.ticket == reply.ticket => {
                 let ticket = reply.ticket;
                 let file = match self.owner.receive(reply).map_err(|_| UNAVAILABLE)?.map_err(message)? {
                     Receipt::Opened(uri, file) => { self.recent = Recent::Accepted { ticket, uri }; file }
@@ -640,12 +657,12 @@ impl Live {
                         Recent::Indexed { ticket: current, .. } if *current == ticket) => file,
                     _ => return Err(UNAVAILABLE),
                 };
-                self.phase = Phase::Parsing(ticket);
+                self.phase = Phase::Parsing(*visit);
                 self.work.try_send(Work::Parse(ticket, file)).map_err(|_| UNAVAILABLE)?;
                 Ok(Progress::Changed)
             }
             #[cfg(feature = "external-pdf-page")]
-            (Phase::Parsing(expected), Reply::PdfOpened(ticket, result)) if *expected == ticket => {
+            (Phase::Parsing(visit), Reply::PdfOpened(ticket, result)) if visit.ticket == ticket => {
                 use crate::reader::RenderScope;
                 use std::sync::atomic::AtomicU64;
                 static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
@@ -691,12 +708,12 @@ impl Live {
                 Ok(Progress::Changed)
             }
             #[cfg(all(feature = "external-pdf-reader", not(feature = "external-pdf-page")))]
-            (Phase::Parsing(expected), Reply::Pdf(ticket, result)) if *expected == ticket =>
+            (Phase::Parsing(visit), Reply::Pdf(ticket, result)) if visit.ticket == ticket =>
                 result.map(|mut page| {
                     page.home_back = self.new_pdf_back();
                     Progress::Pdf(page)
                 }),
-            (Phase::Parsing(expected), Reply::Parse(ticket, result)) if *expected == ticket => {
+            (Phase::Parsing(visit), Reply::Parse(ticket, result)) if visit.ticket == ticket => {
                 let reader = result?;
                 self.recent.complete(ticket, RecentKind::SemanticReader);
                 Ok(Progress::Open(if self.returns_home() { reader.returning_home() } else { reader }))
@@ -738,7 +755,7 @@ mod tests {
             zoom: Default::default(),
             #[cfg(feature = "managed-document-editor")]
             incoming: None,
-            recent: Recent::Done, owner, phase: Phase::Parsing(current), work, replies: Arc::downgrade(&mailbox),
+            recent: Recent::Done, owner, phase: Phase::Parsing(Loading { ticket: current, back: None }), work, replies: Arc::downgrade(&mailbox),
             stop: stop.clone(),
         }));
         let publishing = mailbox.lock().unwrap();
@@ -746,7 +763,7 @@ mod tests {
         drop(publishing);
         *mailbox.lock().unwrap() = Some(Reply::Parse(old, Err("old error")));
         assert!(matches!(flow.ready(), Progress::None));
-        assert!(matches!(flow.0, Ok(Live { phase: Phase::Parsing(t), .. }) if t == current));
+        assert!(matches!(flow.0, Ok(Live { phase: Phase::Parsing(t), .. }) if t.ticket == current));
         *mailbox.lock().unwrap() = Some(Reply::Parse(current, Err("current error")));
         assert!(matches!(flow.ready(), Progress::Changed));
         assert_eq!(flow.message(), "current error");
@@ -771,7 +788,7 @@ mod tests {
             zoom: Default::default(),
             #[cfg(feature = "managed-document-editor")]
             incoming: None,
-            recent: Recent::Done, owner, phase: Phase::Parsing(current), work,
+            recent: Recent::Done, owner, phase: Phase::Parsing(Loading { ticket: current, back: None }), work,
             replies: Arc::downgrade(&mailbox), stop: Arc::new(Stop::default()) }));
 
         assert!(matches!(flow.ready_at(1144, 1092, 2.0, None), Progress::None));
@@ -862,7 +879,7 @@ mod tests {
             zoom: Default::default(),
             #[cfg(feature = "managed-document-editor")]
             incoming: None,
-            recent: Recent::Done, owner, phase: Phase::Parsing(current), work,
+            recent: Recent::Done, owner, phase: Phase::Parsing(Loading { ticket: current, back: None }), work,
             replies: Arc::downgrade(&mailbox), stop: Arc::default(),
         }));
         let saved_dark = DocumentAppearance { mode: ReadingMode::Dark, ..Default::default() };
@@ -982,7 +999,7 @@ mod tests {
             zoom: Default::default(),
             #[cfg(feature = "managed-document-editor")]
             incoming: None,
-            recent: Recent::Done, phase: Phase::Opening(ticket), owner, work, replies: Weak::new(),
+            recent: Recent::Done, phase: Phase::Opening(Loading::internal(ticket)), owner, work, replies: Weak::new(),
             stop: Arc::new(Stop::default()),
         };
         let opened = |t| {
@@ -993,10 +1010,12 @@ mod tests {
             let file = ReadResource::from_read_only_file(File::from(OwnedFd::from(r)));
             (fd, Reply::Open(HostReply { ticket: t, result: Ok(Receipt::Opened(uri.clone(), file)) }))
         };
+        let loading = live.phase.loading_back().expect("Back cancels the internal open");
         assert!(matches!(live.accept(opened(stale).1), Ok(Progress::None)));
         assert!(jobs.try_recv().is_err());
         let (fd, reply) = opened(ticket);
         assert!(matches!(live.accept(reply), Ok(Progress::Changed)));
+        assert_eq!(live.phase.loading_back(), Some(loading), "a provider reply is not a new visit");
         let Work::Parse(t, resource) = jobs.try_recv().unwrap() else { panic!("expected parse") };
         assert_eq!(t, ticket);
         let file = resource.into_file();
@@ -1007,7 +1026,8 @@ mod tests {
         let Ok(Progress::Open(reader)) = live.accept(Reply::Parse(t, parsed)) else {
             panic!("the selected document should open");
         };
-        assert!(reader.home_back.is_some());
+        let reading = reader.home_back.expect("internal reader owns Back");
+        assert_ne!(reading.0, loading, "a queued loading Back cannot leave the new reader");
         let success = live.recent.take().unwrap();
         assert_eq!(success.ticket, ticket);
         assert_eq!(success.uri.as_str(), uri.as_str());

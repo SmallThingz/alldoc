@@ -86,6 +86,37 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** The fixture owner names the installed system document picker. Never select or grant a document. */
+    @Test public void cancelSystemPickerReturnsToTheSameLibraryWithoutAnError() {
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        String picker = InstrumentationRegistry.getArguments().getString("alldocLibrary.systemPickerPackage");
+        org.junit.Assume.assumeTrue("requires the arranged system picker", picker != null && !picker.isEmpty());
+        assertNotEquals(runner.getTargetContext().getPackageName(), picker);
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            whenVisible(window, EditText.class, e -> e.hasWindowFocus()
+                    && "Find documents".equals(e.getContentDescription()), e -> assertFalse(e.hasFocus()));
+            AtomicReference<Activity> original = new AtomicReference<>();
+            window.onActivity(original::set);
+            button(window, "Open a document", b -> assertTrue(b.performClick()));
+            long deadline = SystemClock.uptimeMillis() + 5000;
+            boolean inPicker = false;
+            do {
+                AccessibilityNodeInfo root = runner.getUiAutomation().getRootInActiveWindow();
+                if (root != null) {
+                    try { inPicker = android.text.TextUtils.equals(picker, root.getPackageName()); }
+                    finally { root.recycle(); }
+                }
+                if (!inPicker) SystemClock.sleep(16);
+            } while (!inPicker && SystemClock.uptimeMillis() < deadline);
+            assertTrue("did not reach the expected picker; no Back sent", inPicker);
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            whenVisible(window, EditText.class, e -> e.hasWindowFocus()
+                    && "Find documents".equals(e.getContentDescription()), e -> assertFalse(e.hasFocus()));
+            window.onActivity(a -> assertSame(original.get(), a));
+        }
+    }
+
     /** Original-colors office-guide.pdf, already indexed under a unique caption on the owner's target. */
     @Test public void systemBackFromTheSecondRenderedPdfPageRestoresLibrary() throws Exception {
         org.junit.Assume.assumeTrue("requires the system Back bridge", android.os.Build.VERSION.SDK_INT >= 33);

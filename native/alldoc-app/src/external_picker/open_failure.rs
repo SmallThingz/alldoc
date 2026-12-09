@@ -217,7 +217,7 @@ mod tests {
                     incoming: None,
                     #[cfg(feature = "external-pdf-zoom")]
                     zoom: Default::default(),
-                    owner, phase: Phase::Opening(ticket), stop: stop.clone(),
+                    owner, phase: Phase::Opening(Loading::internal(ticket)), stop: stop.clone(),
                     recent, work: tx, replies: Arc::downgrade(&mailbox) };
                 attempt = Some(Self { uri, ticket, work, mailbox, stop });
                 Some(Route::External(Flow(Ok(live))))

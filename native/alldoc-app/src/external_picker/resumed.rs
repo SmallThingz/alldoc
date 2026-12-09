@@ -122,17 +122,6 @@ mod admission_failure_tests {
 }
 
 impl Flow {
-    /// Stock cancels this internal open when Back leaves the loading reader. Retire its
-    /// Back owner as soon as this ticket stops opening/parsing, including on failure.
-    pub(crate) fn indexed_loading_back(&self) -> Option<std::num::NonZeroU32> {
-        let live = self.0.as_ref().ok()?;
-        let Recent::Indexed { ticket, back, .. } = &live.recent else { return None; };
-        match &live.phase {
-            Phase::Opening(current) | Phase::Parsing(current) if current == ticket => *back,
-            _ => None,
-        }
-    }
-
     /// Called only from a real Library row activation in the original registration.
     pub(crate) fn indexed(row: crate::managed_editor::IndexedInput, resources: Resources, wake: &ServiceWake) -> Self {
         let open = || {
@@ -141,8 +130,8 @@ impl Flow {
             let effect = owner.request(Command::OpenIndexedRow).map_err(|_| UNAVAILABLE)?;
             let Some((ticket, Command::OpenIndexedRow)) = owner.dispatch(effect) else { return Err(UNAVAILABLE); };
             let row = Arc::new(row);
-            Live::launch_reserved(reservation, wake, resources, owner, ticket, None,
-                Recent::Indexed { ticket, row: row.clone(), back: crate::platform_contract::new_back_owner() },
+            Live::launch_reserved(reservation, wake, resources, owner, Loading::internal(ticket), None,
+                Recent::Indexed { ticket, row: row.clone() },
                 Work::Indexed(ticket, row))
         };
         Self(open().map_err(OpenFailure::returning_home))
@@ -160,12 +149,12 @@ impl Live {
         let effect = owner.request(Command::OpenRead(uri)).map_err(|_| UNAVAILABLE)?;
         let Some((ticket, Command::OpenRead(uri))) = owner.dispatch(effect) else { return Err(UNAVAILABLE); };
         let ResumedDocumentFlowJob { permit, work: input, ready, resources } = job;
-        Self::launch_reserved(reservation, &ready, resources, owner, ticket, Some(scope), Recent::Done,
+        Self::launch_reserved(reservation, &ready, resources, owner, Loading { ticket, back: None }, Some(scope), Recent::Done,
             Work::Resumed(ticket, uri, permit, input))
     }
 
     fn launch_reserved(reservation: Reservation, wake: &ServiceWake, resources: Resources, owner: PlatformOwner,
-        ticket: Ticket, incoming: Option<Scope>, recent: Recent, first: Work) -> Result<Self, &'static str> {
+        loading: Loading, incoming: Option<Scope>, recent: Recent, first: Work) -> Result<Self, &'static str> {
         let Reservation { slot, #[cfg(feature = "external-pdf-zoom")] interest } = reservation;
         let (stop, work, replies) = start_worker(slot, wake,
             #[cfg(feature = "external-pdf-reader")] resources.pdf,
@@ -176,7 +165,7 @@ impl Live {
         let live = Self {
             #[cfg(feature = "external-pdf-zoom")]
             zoom: zoom_route::ZoomRoute::with_interest(interest),
-            incoming, recent, owner, phase: Phase::Opening(ticket), stop, work, replies,
+            incoming, recent, owner, phase: Phase::Opening(loading), stop, work, replies,
         };
         if live.incoming.as_ref().is_some_and(|scope| !scope.fence.current()) { return Err(UNAVAILABLE); }
         live.work.try_send(first).map_err(|_| UNAVAILABLE)?;

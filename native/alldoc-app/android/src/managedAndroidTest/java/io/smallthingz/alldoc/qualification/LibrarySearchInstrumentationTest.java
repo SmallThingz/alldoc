@@ -392,8 +392,72 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** Roomy detail-capable window, original colors, the owner's already-indexed office-guide.pdf. */
+    @Test public void keyboardPdfZoomAndPanShowTheRequestedCropAndRestoreFit() throws Exception {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.zoomOfficeGuidePdfRow");
+        org.junit.Assume.assumeTrue("requires the prearranged zoom fixture", row != null);
+        assertFalse(row.isEmpty());
+        int blue = Color.rgb(31, 92, 117);
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+            int[] fit = new int[2];
+            byte[] before = awaitPdfFrame(window, "PDF · Page 1 of 3", LibrarySearchInstrumentationTest::guideFit, bitmap -> {
+                int w = bitmap.getWidth(), h = bitmap.getHeight();
+                byte[] digest = OfficeGuidePixels.fingerprint(w, h, blue, rows(bitmap));
+                fit[0] = w;
+                fit[1] = h;
+                return digest;
+            });
+            activateReaderButtonFromKeyboard(window, "Zoom in");
+            for (boolean up : new boolean[]{false, true}) {
+                if (up) activateReaderButtonFromKeyboard(window, "Pan up");
+                whenVisible(window, android.widget.TextView.class, v -> "Page 1 · 2×".contentEquals(v.getText()), status -> {
+                    AccessibilityNodeInfo node = status.createAccessibilityNodeInfo();
+                    try {
+                        assertTrue(node.isVisibleToUser());
+                        assertEquals("Page 1 · 2×", String.valueOf(node.getText()));
+                    } finally { node.recycle(); }
+                });
+                awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit), bitmap -> {
+                    OfficeGuidePixels.checkDetail(fit[0], fit[1], bitmap.getWidth(), bitmap.getHeight(),
+                            up, blue, rows(bitmap));
+                    return true;
+                });
+            }
+            activateReaderButtonFromKeyboard(window, "Fit page");
+            assertArrayEquals("Fit after regional rendering", before, awaitOfficeGuidePage(window, 1, blue));
+            activateReaderButtonFromKeyboard(window, "Back");
+            documentRow(window, row, b -> assertTrue(b.isShown() && b.hasWindowFocus()));
+        }
+    }
+
+    private static OfficeGuidePixels.Scanline rows(Bitmap bitmap) {
+        int w = bitmap.getWidth();
+        return (y, row) -> bitmap.getPixels(row, 0, w, 0, y, w, 1);
+    }
+
+    private interface PixelCheck<T> { T check(Bitmap bitmap) throws Exception; }
+
     private static byte[] awaitOfficeGuidePage(ActivityScenario<Activity> window, int page, int banner) throws Exception {
-        String heading = "PDF · Page " + page + " of 3";
+        return awaitPdfFrame(window, "PDF · Page " + page + " of 3", LibrarySearchInstrumentationTest::guideFit, bitmap ->
+                OfficeGuidePixels.fingerprint(bitmap.getWidth(), bitmap.getHeight(), banner, rows(bitmap)));
+    }
+
+    private static boolean guideFit(ImageView v) {
+        return Math.abs(4L * v.getWidth() - 3L * v.getHeight()) <= 4;
+    }
+
+    private static boolean guideDetailFitsClip(ImageView image, int[] fit) {
+        if (!(image.getParent() instanceof ViewGroup)) return false;
+        ViewGroup clip = (ViewGroup) image.getParent();
+        int w = Math.min(2 * fit[0], clip.getWidth()), h = Math.min(2 * fit[1], clip.getHeight());
+        return image.getWidth() == w && image.getHeight() == h
+                && image.getLeft() == (clip.getWidth() - w) / 2 && image.getTop() == (clip.getHeight() - h) / 2;
+    }
+
+    private static <T> T awaitPdfFrame(ActivityScenario<Activity> window, String heading, Predicate<ImageView> shape,
+            PixelCheck<T> check) throws Exception {
         long deadline = SystemClock.uptimeMillis() + 5000;
         String last = "no complete page in the window";
         do {
@@ -402,7 +466,7 @@ public final class LibrarySearchInstrumentationTest {
                 View root = a.findViewById(android.R.id.content);
                 ImageView image = find(root, ImageView.class, v -> v.isAttachedToWindow() && v.hasWindowFocus()
                         && v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable && v.getWidth() >= 64
-                        && Math.abs(4L * v.getWidth() - 3L * v.getHeight()) <= 4);
+                        && shape.test(v));
                 Rect clip = new Rect();
                 if (image == null || find(root, android.widget.TextView.class, v -> heading.contentEquals(v.getText())) == null
                         || !image.getLocalVisibleRect(clip) || !clip.contains(0, 0, image.getWidth(), image.getHeight())) {
@@ -430,9 +494,7 @@ public final class LibrarySearchInstrumentationTest {
             }
             if (bitmap != null) {
                 try {
-                    int width = bitmap.getWidth();
-                    return OfficeGuidePixels.fingerprint(width, bitmap.getHeight(), banner,
-                            (y, row) -> bitmap.getPixels(row, 0, width, 0, y, width, 1));
+                    return check.check(bitmap);
                 } catch (AssertionError staleFrame) {
                     last = staleFrame.getMessage();
                 } finally { bitmap.recycle(); }
@@ -1322,9 +1384,11 @@ public final class LibrarySearchInstrumentationTest {
 final class OfficeGuidePixels {
     interface Scanline { void read(int y, int[] argb); }
 
+    // Top-down page points: each authored line starts at x=42.
+    private static final int[] BASELINE = {80, 270, 312, 354, 396};
+    private static final int[] RIGHT = {257, 182, 259, 329, 374};
+
     static byte[] fingerprint(int w, int h, int banner, Scanline source) throws Exception {
-        final int[] baseline = {80, 270, 312, 354, 396};
-        final int[] right = {257, 182, 259, 329, 374};
         int[] leftInk = {w, w, w, w, w}, rightInk = {-1, -1, -1, -1, -1};
         int[] row = new int[w];
         java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
@@ -1343,8 +1407,8 @@ final class OfficeGuidePixels {
                     if (!near(row[x], fill)) throw new AssertionError("unexpected page fill at " + x + "," + y);
                 }
             }
-            for (int i = 0; i < baseline.length; i++) {
-                if (py < baseline[i] - (i == 0 ? 26 : 18) || py > baseline[i] + 5) continue;
+            for (int i = 0; i < BASELINE.length; i++) {
+                if (py < BASELINE[i] - (i == 0 ? 26 : 18) || py > BASELINE[i] + 5) continue;
                 for (int x = 0; x < w; x++) {
                     int c = row[x], r = c >>> 16 & 255, g = c >>> 8 & 255, b = c & 255;
                     boolean ink = i == 0 ? r > (banner >>> 16 & 255) + 30 && g > (banner >>> 8 & 255) + 30
@@ -1359,12 +1423,64 @@ final class OfficeGuidePixels {
             words.put(row);
             digest.update(packed.array());
         }
-        for (int i = 0; i < baseline.length; i++) {
+        for (int i = 0; i < BASELINE.length; i++) {
             if (rightInk[i] < 0 || Math.abs(600L * leftInk[i] / w - 42) > 10
-                    || Math.abs(600L * rightInk[i] / w - right[i]) > 14)
-                throw new AssertionError("missing or misplaced office guide text at baseline " + baseline[i]);
+                    || Math.abs(600L * rightInk[i] / w - RIGHT[i]) > 14)
+                throw new AssertionError("missing or misplaced office guide text at baseline " + BASELINE[i]);
         }
         return digest.digest();
+    }
+
+    // Measure the displayed tile against the PDF drawing commands, not the worker's
+    // reported source rectangle. The 2× page is centered initially; Up moves by half
+    // the visible height and clamps at the top. A full-page thumbnail is not a crop.
+    static void checkDetail(int fitW, int fitH, int w, int h, boolean up, int banner, Scanline source) {
+        int fullW = Math.multiplyExact(fitW, 2), fullH = Math.multiplyExact(fitH, 2);
+        if (w < 64 || h < 64 || w > fullW || h >= fullH)
+            throw new AssertionError("expected a vertically pannable detail image");
+        int x0 = (fullW - w) / 2, centerY = (fullH - h) / 2;
+        int y0 = up ? Math.max(0, centerY - h / 2) : centerY;
+        int edge = Math.round(fullH * (220f / 800));
+        if (up && (edge - y0 < 8 || y0 + h - edge < 8 || centerY - y0 < 8))
+            throw new AssertionError("fixture window must expose the banner edge after Pan up");
+        int[] row = new int[w], leftInk = new int[BASELINE.length], rightInk = new int[BASELINE.length];
+        java.util.Arrays.fill(leftInk, Integer.MAX_VALUE);
+        java.util.Arrays.fill(rightInk, -1);
+        for (int y = 0; y < h; y++) {
+            source.read(y, row);
+            int py = (int) (800L * (y0 + y) / fullH);
+            if (Math.abs(y0 + y - edge) <= 3) continue;
+            int line = -1;
+            for (int i = 0; i < BASELINE.length; i++)
+                if (py >= BASELINE[i] - (i == 0 ? 26 : 18) && py <= BASELINE[i] + (i == 0 ? 9 : 6)) line = i;
+            int fill = py < 220 ? banner : 0xffffffff;
+            for (int x = 1; x < w - 1; x++) {
+                if (near(row[x], fill)) continue;
+                int px = (int) (600L * (x0 + x) / fullW);
+                if (line < 0 || px < 40 || px > RIGHT[line] + 4)
+                    throw new AssertionError("unexpected detail pixels at page point " + px + "," + py);
+                int c = row[x], r = c >>> 16 & 255, g = c >>> 8 & 255, b = c & 255;
+                boolean ink = line == 0 ? Math.min(r, Math.min(g, b)) > 170
+                                        : Math.max(r, Math.max(g, b)) < 222;
+                if (ink) {
+                    leftInk[line] = Math.min(leftInk[line], px);
+                    rightInk[line] = Math.max(rightInk[line], px);
+                }
+            }
+        }
+        int checks = 0;
+        for (int i = 0; i < BASELINE.length; i++) {
+            // Validate only fully visible vertical bands. Horizontal edges may be clipped.
+            if (800L * y0 > (long) (BASELINE[i] - 27) * fullH
+                    || 800L * (y0 + h) < (long) (BASELINE[i] + (i == 0 ? 10 : 7)) * fullH) continue;
+            int left = Math.max(42, (int) (600L * x0 / fullW));
+            int right = Math.min(RIGHT[i], (int) (600L * (x0 + w) / fullW));
+            if (right - left < 36) continue;
+            if (rightInk[i] < 0 || Math.abs(leftInk[i] - left) > 14 || Math.abs(rightInk[i] - right) > 14)
+                throw new AssertionError("missing or misplaced detail text at page baseline " + BASELINE[i]);
+            checks++;
+        }
+        if (checks == 0) throw new AssertionError("fixture crop must contain an identifiable text line");
     }
 
     private static boolean near(int a, int b) {

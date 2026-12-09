@@ -149,11 +149,13 @@ impl ZoomLayout {
         self, back: ActionId, actions: ZoomActions, stage: ZoomStage<'a, I>,
         image_node: impl FnOnce(IRect, &'a I) -> Node<'a>, submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
+        let page_label;
         let (detail, status, can_pan) = match stage {
             ZoomStage::Loading => (None, "Rendering detail…", false),
             ZoomStage::Failed => (None, "Detail unavailable", false),
-            ZoomStage::Displayed { plan, image, update: ZoomUpdate::Idle } if plan.fits(self) => {
-                (Some(image_node(plan.destination, image)), "Zoomed detail", true)
+            ZoomStage::Displayed { page, plan, image, update: ZoomUpdate::Idle } if plan.fits(self) => {
+                page_label = format!("Page {} · 2×", u64::from(page) + 1);
+                (Some(image_node(plan.destination, image)), page_label.as_str(), true)
             }
             // The sole worker may hold a new candidate only after the old crop
             // was withdrawn. Even a supplied old crop is not mounted here.
@@ -216,7 +218,7 @@ pub(super) enum ZoomUpdate { Idle, Loading, Failed }
 pub(super) enum ZoomStage<'a, I> {
     Loading,
     Failed,
-    Displayed { plan: ZoomPlan, image: &'a I, update: ZoomUpdate },
+    Displayed { page: u32, plan: ZoomPlan, image: &'a I, update: ZoomUpdate },
 }
 
 fn inside(outer: IRect, inner: IRect) -> bool {
@@ -623,10 +625,10 @@ mod tests {
         for (layout, stage, ready, status) in [
             (layout, ZoomStage::Loading, false, "Rendering detail…"),
             (layout, ZoomStage::Failed, false, "Detail unavailable"),
-            (layout, ZoomStage::Displayed { plan, image: &image, update: ZoomUpdate::Loading }, false, "Rendering detail…"),
-            (layout, ZoomStage::Displayed { plan, image: &image, update: ZoomUpdate::Failed }, false, "Detail unavailable"),
-            (stale_layout, ZoomStage::Displayed { plan, image: &image, update: ZoomUpdate::Idle }, false, "Detail unavailable"),
-            (layout, ZoomStage::Displayed { plan, image: &image, update: ZoomUpdate::Idle }, true, "Zoomed detail"),
+            (layout, ZoomStage::Displayed { page: 4, plan, image: &image, update: ZoomUpdate::Loading }, false, "Rendering detail…"),
+            (layout, ZoomStage::Displayed { page: 4, plan, image: &image, update: ZoomUpdate::Failed }, false, "Detail unavailable"),
+            (stale_layout, ZoomStage::Displayed { page: 4, plan, image: &image, update: ZoomUpdate::Idle }, false, "Detail unavailable"),
+            (layout, ZoomStage::Displayed { page: 4, plan, image: &image, update: ZoomUpdate::Idle }, true, "Page 5 · 2×"),
         ] {
             let mut called = false;
             layout.with_node(ActionId(9), actions, stage, |dest, held| {

@@ -225,7 +225,7 @@ impl ZoomRoute {
                             pan[i] = Some(v.block.id(2+i as u32));
                         }
                     }
-                    (ZoomStage::Displayed {plan:v.req.plan,image:&im.image,update:ZoomUpdate::Idle}, Some(im), None)
+                    (ZoomStage::Displayed {page:v.req.source.page,plan:v.req.plan,image:&im.image,update:ZoomUpdate::Idle}, Some(im), None)
                 }
             };
             let offered = Offer {source:v.req.source, layout:v.layout, block:v.block, mask};

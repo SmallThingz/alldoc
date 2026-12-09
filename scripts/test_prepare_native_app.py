@@ -434,6 +434,26 @@ jni-macros = {{ git = "{p.URL}", rev = "{self.pin}" }}
             p.verify_lock(before,after.replace(b'1.0.0',b'2.0.0',1),self.config)
         with self.assertRaisesRegex(ValueError,"more than"):
             p.verify_lock(before,after+rows[0].encode(),self.config)
+    def test_caption_lock_preserves_the_pinned_shaping_graph(self):
+        source = f'git+{p.URL}?rev={self.pin}#{self.pin}'
+        def row(name, *extra):
+            return '\n'.join(['[[package]]', f'name="{name}"', 'version="1.0.0"', f'source="{source}"', *extra, ''])
+        core = ['jni-macros', 'native-ui-panel-layout', 'native-ui-qt-sys', 'skia-rs-core', 'skia-rs-ui']
+        caption = [row('skia-rs-text', 'dependencies=["rustybuzz","skia-rs-path"]'),
+                   row('rustybuzz', 'dependencies=["ttf-parser"]'), row('ttf-parser'), row('skia-rs-path')]
+        before = ('version=4\n' + row('native-ui', 'dependencies=["skia-rs-text"]')
+                  + ''.join(map(row, core)) + ''.join(caption)).encode()
+        after = before.replace(f'source="{source}"\n'.encode(), b'')
+        p.verify_lock(before, after, self.config)
+        # Do not treat the shaped-text graph as a wildcard for path crates or changed edges.
+        for missing in caption:
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "closure"):
+                p.verify_lock(before.replace(missing.encode(), b''), after, self.config)
+        with self.assertRaisesRegex(ValueError, "more than"):
+            p.verify_lock(before, after.replace(b'dependencies=["ttf-parser"]', b'dependencies=[]'), self.config)
+        with self.assertRaisesRegex(ValueError, "unexpected upstream package"):
+            p.verify_lock(before + row('unselected').encode(), after, self.config)
+
     def test_duplicate_package_or_mixed_revision_refused(self):
         names=["jni-macros","native-ui","native-ui-panel-layout","native-ui-qt-sys","skia-rs-core","skia-rs-ui"]
         source=f'git+{p.URL}?rev={self.pin}#{self.pin}'

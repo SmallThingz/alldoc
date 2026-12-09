@@ -218,8 +218,13 @@ def verify_lock(before, after, config):
             if row.get("source") == source:
                 require(row["name"] in expected, "unexpected upstream package")
                 del row["source"]
-    replace_source(URL, config["core"]["revision"],
-                   {"jni-macros", "native-ui", "native-ui-panel-layout", "native-ui-qt-sys", "skia-rs-core", "skia-rs-ui"})
+    core = {"jni-macros", "native-ui", "native-ui-panel-layout", "native-ui-qt-sys", "skia-rs-core", "skia-rs-ui"}
+    # Named/localized captions add a weak shaping feature to the resolved lock.
+    # Earlier app revisions lack that edge and must retain their smaller closure.
+    if any(row["name"] == "native-ui" and "skia-rs-text" in row.get("dependencies", ())
+           for row in before["package"]):
+        core.update({"skia-rs-path", "skia-rs-text", "rustybuzz", "ttf-parser"})
+    replace_source(URL, config["core"]["revision"], core)
     if config.get("components_patches"):
         replace_source(SDK_URL, config["components"]["revision"],
                        {"smallthingz-native-ui", "smallthingz-saf-document"})

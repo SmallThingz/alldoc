@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 package io.smallthingz.alldoc.qualification;
 
+import android.app.Activity;
+import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.PixelCopy;
+import android.view.ViewTreeObserver;
 import android.os.Bundle;
 import android.text.Layout;
 import android.text.TextUtils;
@@ -12,6 +19,9 @@ import android.widget.Button;
 import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import java.security.MessageDigest;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import org.junit.Assume;
 import org.junit.Test;
@@ -188,6 +198,111 @@ public final class LibraryPagingInstrumentationTest {
             }
         });
         if (!sample.isEmpty()) InstrumentationRegistry.getInstrumentation().sendStatus(0, sample);
+    }
+
+    // RGBA8, row-major, stock HOME-DPAD-LANDSCAPE-01 final-caption-before-assert.png
+    // (SHA-256 8807f95ff6399a9da5ddd24ef48e40cdb3ff29abb5de49aea2861e299a54a94d).
+    // Only the visible fixture row, not the entire window or other Library titles.
+    private static final String STOCK_ROW_RGBA = "dd910f753e23afbedde4ba686f1a0e452c67215db71e9b5c974d14297d14acf9";
+
+    private static Rect reportBounds(Activity activity, View row) {
+        View root = activity.findViewById(android.R.id.content);
+        assertTrue(root.hasWindowFocus() && root.isHardwareAccelerated());
+        assertSame(row, root.findFocus());
+        assertSame(row, activity.getCurrentFocus());
+        assertTrue(row.isShown() && row.isAttachedToWindow() && row.isEnabled() && row.isClickable());
+        assertTrue(TextUtils.equals("Report 18.pptx, Presentation", row.getContentDescription()));
+        assertEquals(View.LAYOUT_DIRECTION_LTR, root.getLayoutDirection());
+        assertEquals(421, root.getResources().getDisplayMetrics().densityDpi);
+        assertEquals(2f, root.getResources().getConfiguration().fontScale, 0f);
+        assertEquals(947, root.getWidth());
+        assertEquals(632, root.getHeight());
+        for (View v = row; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null)
+            assertFalse("layout pending during stock comparison", v.isLayoutRequested());
+        int[] xy = new int[2], origin = new int[2];
+        row.getLocationInWindow(xy);
+        root.getLocationInWindow(origin);
+        int x = xy[0] - origin[0], y = xy[1] - origin[1];
+        assertEquals("full row relative to Home", new Rect(42, 216, 905, 469),
+                new Rect(x, y, x + row.getWidth(), y + row.getHeight()));
+        Rect visible = new Rect();
+        assertTrue(row.getLocalVisibleRect(visible));
+        visible.offset(x - row.getScrollX(), y - row.getScrollY());
+        assertEquals("clipped row relative to Home", new Rect(42, 216, 905, 415), visible);
+        visible.offset(origin[0], origin[1]);
+        return visible;
+    }
+
+    /** Compare the prearranged light-palette stock fixture; do not open, scroll, or acquire focus. */
+    @Test public void focusedReportMatchesStockRowPixels() throws Exception {
+        Assume.assumeTrue("requires the owned, light, 18-report landscape fixture at its final focus",
+                "report18-light".equals(InstrumentationRegistry.getArguments().getString("alldocLibrary.stockRowPixels")));
+        Assume.assumeTrue(Build.VERSION.SDK_INT >= 29);
+        CompletableFuture<Void> committed = new CompletableFuture<>();
+        CompletableFuture<Bitmap> copy = new CompletableFuture<>();
+        Runnable frame = () -> committed.complete(null);
+        ViewTreeObserver[] observer = new ViewTreeObserver[1];
+        View[] focus = new View[1];
+        Rect[] region = new Rect[1];
+        Object[] token = new Object[1];
+        try {
+            DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
+                focus[0] = activity.getCurrentFocus();
+                assertNotNull("an already-focused fixture row is required", focus[0]);
+                region[0] = reportBounds(activity, focus[0]);
+                token[0] = focus[0].getWindowToken();
+                assertNotNull(token[0]);
+                View decor = activity.getWindow().getDecorView();
+                observer[0] = decor.getViewTreeObserver();
+                observer[0].registerFrameCommitCallback(frame);
+                decor.postInvalidateOnAnimation();
+            });
+            committed.get(5, TimeUnit.SECONDS);
+            DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
+                assertSame(token[0], focus[0].getWindowToken());
+                assertEquals(region[0], reportBounds(activity, focus[0]));
+                Bitmap pixels = Bitmap.createBitmap(region[0].width(), region[0].height(), Bitmap.Config.ARGB_8888);
+                try {
+                    PixelCopy.request(activity.getWindow(), new Rect(region[0]), pixels, status -> {
+                        if (status == PixelCopy.SUCCESS && copy.complete(pixels)) return;
+                        pixels.recycle();
+                        if (status != PixelCopy.SUCCESS)
+                            copy.completeExceptionally(new AssertionError("fixture row PixelCopy status " + status));
+                    }, new Handler(Looper.getMainLooper()));
+                } catch (RuntimeException failure) { pixels.recycle(); throw failure; }
+            });
+            Bitmap pixels = copy.get(5, TimeUnit.SECONDS);
+            DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
+                assertSame(token[0], focus[0].getWindowToken());
+                assertEquals(region[0], reportBounds(activity, focus[0]));
+            });
+            MessageDigest hash = MessageDigest.getInstance("SHA-256");
+            int[] argb = new int[pixels.getWidth()];
+            byte[] rgba = new byte[argb.length * 4];
+            for (int y = 0; y < pixels.getHeight(); y++) {
+                pixels.getPixels(argb, 0, argb.length, 0, y, argb.length, 1);
+                hashRow(hash, argb, rgba);
+            }
+            assertEquals("visible focused Library row RGBA differs from stock", STOCK_ROW_RGBA,
+                    String.format(java.util.Locale.ROOT, "%064x", new java.math.BigInteger(1, hash.digest())));
+        } finally {
+            copy.whenComplete((image, error) -> { if (image != null) image.recycle(); });
+            copy.cancel(false);
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                if (observer[0] != null && observer[0].isAlive()) observer[0].unregisterFrameCommitCallback(frame);
+            });
+        }
+    }
+
+    static void hashRow(MessageDigest hash, int[] argb, byte[] rgba) {
+        int i = 0;
+        for (int pixel : argb) {
+            rgba[i++] = (byte) (pixel >>> 16);
+            rgba[i++] = (byte) (pixel >>> 8);
+            rgba[i++] = (byte) pixel;
+            rgba[i++] = (byte) (pixel >>> 24);
+        }
+        hash.update(rgba, 0, i);
     }
 
     private static Button uniqueButton(View view, Predicate<Button> match) {

@@ -36,10 +36,10 @@ internal class LibraryPageRead(internal val owner: CoroutineScope, ready: IntPre
 
     fun label(index: Int): String {
         val row = checkNotNull(page).rows[index]
-        return buildString {
-            append(row.displayTitle)
-            if (row.title != row.displayTitle) append(" · Matched: ").append(row.title)
-        }
+        val title = row.displayTitle
+        val alias = if (row.title == title) "" else "Matched: ${row.title}"
+        val subtitle = resolveHomeDocumentFormat(title, row.mimeType, row.hash).compactSubtitle(title, alias)
+        return if (subtitle.isEmpty()) title else "$title · $subtitle"
     }
 
     fun accessibilityName(index: Int): String {

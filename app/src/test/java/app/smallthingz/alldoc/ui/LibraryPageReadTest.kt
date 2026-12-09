@@ -98,6 +98,27 @@ class LibraryPageReadTest {
         } finally { scope.coroutineContext[Job]?.cancel() }
     }
 
+    @Test fun compactCaptionIncludesOnlyTheDetectedTypeNotAlreadyExplainedByItsName() {
+        val deck = note.copy(title = "Board", representative = null,
+            mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+        val alias = deck.copy(id = 13, title = "Board.pptx", representative = LibraryRepresentative("Board", 15))
+        val raw = deck.copy(id = 14, title = "Board.pptx", mimeType = "text/plain", hash = "verified")
+        val unknown = deck.copy(id = 15, mimeType = null)
+        val conventional = deck.copy(id = 16, title = "Board.pptx")
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            LibraryPageRead(scope, { true }) { LibraryPage(5, listOf(deck, alias, raw, unknown, conventional)) }.use { read ->
+                assertEquals("Board · PPT", read.label(0))
+                assertEquals("Board · Matched: Board.pptx · PPT", read.label(1))
+                assertEquals("Board.pptx · TXT", read.label(2))
+                assertEquals("Board", read.label(3))
+                assertEquals("Board.pptx", read.label(4))
+                assertEquals("Board, Presentation, Matched: Board.pptx", read.accessibilityName(1))
+                assertSame(alias, read.selected(5, 1))
+            }
+        } finally { scope.coroutineContext[Job]?.cancel() }
+    }
+
     @Test fun selectionKeepsTheExactMatchingLocationOnlyWhileItsPageIsCurrent() {
         val parent = Job()
         val scope = CoroutineScope(parent + Dispatchers.Unconfined)

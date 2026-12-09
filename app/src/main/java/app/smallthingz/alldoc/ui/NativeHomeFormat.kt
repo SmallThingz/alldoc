@@ -20,6 +20,12 @@ internal enum class NativeHomeFormat(val glyph: String, val spoken: String, val 
     fun tint(surface: Int): Int = if (Color.luminance(surface) < .45f) darkTint else lightTint
 }
 
+/** The compact Library and Recent rows expose a detected format visually only if the filename does not. */
+internal fun NativeHomeFormat.compactSubtitle(title: String, subtitle: String): String =
+    if (this == NativeHomeFormat.OTHER ||
+        (DocumentFormats.extension(title).isNotEmpty() && resolveHomeDocumentFormat(title, null, null) == this)) subtitle
+    else if (subtitle.isEmpty()) glyph else "$subtitle · $glyph"
+
 /** Cheap metadata-only fallback; a verified explicit raw view is a text document. */
 internal fun resolveHomeDocumentFormat(title: String, mimeType: String?, sourceHash: String?): NativeHomeFormat {
     if (DocumentFormats.excludedName(title) || DocumentFormats.excludedMime(mimeType)) return NativeHomeFormat.OTHER

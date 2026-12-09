@@ -1191,10 +1191,8 @@ private class NativeHomeRow(
             trail.visibility = if (path == null || inlineHeading) GONE else VISIBLE
             if (path != null) title.visibility = GONE
         }
-        val showDetectedType = !item.folder && kind == NativeHomeKind.RECENT && format != NativeHomeFormat.OTHER &&
-            (DocumentFormats.extension(item.title).isEmpty() || nativeHomeFormat(item.title, null, null) != format)
-        val shownSubtitle = if (showDetectedType) listOf(item.subtitle, format.glyph).filter { it.isNotEmpty() }.joinToString(" · ")
-            else item.subtitle
+        val shownSubtitle = if (!item.folder && kind == NativeHomeKind.RECENT)
+            format.compactSubtitle(item.title, item.subtitle) else item.subtitle
         if (subtitle?.text?.toString() != shownSubtitle) subtitle?.text = shownSubtitle
         subtitle?.visibility = if (shownSubtitle.isEmpty()) GONE else VISIBLE
         if (progressLabel?.text?.toString() != item.progressLabel.orEmpty()) progressLabel?.text = item.progressLabel.orEmpty()

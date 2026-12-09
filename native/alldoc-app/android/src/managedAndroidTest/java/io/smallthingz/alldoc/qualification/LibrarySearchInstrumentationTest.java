@@ -542,8 +542,16 @@ public final class LibrarySearchInstrumentationTest {
 
     /** Owner's indexed original-color guide and existing read grant; no picker or grant changes. */
     @Test public void keyboardPanAcrossBothAxesMatchesTheStockPdfPage() throws Exception {
+        checkGuidePan("alldocLibrary.twoAxisGuideRow", false);
+    }
+
+    @Test public void narrowPdfReaderSharesThePagerColumnsForKeyboardZoom() throws Exception {
+        checkGuidePan("alldocLibrary.narrowTwoAxisGuideRow", true);
+    }
+
+    private static void checkGuidePan(String rowArg, boolean splitHeader) throws Exception {
         android.os.Bundle args = InstrumentationRegistry.getArguments();
-        String row = args.getString("alldocLibrary.twoAxisGuideRow");
+        String row = args.getString(rowArg);
         org.junit.Assume.assumeTrue("requires the two-axis guide window", row != null);
         String reference = args.getString("alldocLibrary.twoAxisGuideUri");
         assertNotNull("supply the existing guide read grant", reference);
@@ -557,6 +565,7 @@ public final class LibrarySearchInstrumentationTest {
                 fit[1] = bitmap.getHeight();
                 return OfficeGuidePixels.fingerprint(fit[0], fit[1], blue, rows(bitmap));
             });
+            if (splitHeader) assertSplitFitHeader(window);
             Bitmap stock = renderWholeGuide(reference, 2 * fit[0], 2 * fit[1]);
             try {
                 activateReaderButtonFromKeyboard(window, "Zoom in");
@@ -567,13 +576,24 @@ public final class LibrarySearchInstrumentationTest {
                 });
                 int dx = tile[0] / 2, dy = tile[1] / 2;
                 int right = stock.getWidth() - tile[0], bottom = stock.getHeight() - tile[1];
-                assertTrue("fixture must have distinct, reachable left, top and right edges",
-                        right >= 8 && right <= dx && bottom >= 8 && bottom / 2 <= dy);
-                int midY = bottom / 2;
-                panAndCompare(window, fit, stock, tile, "Pan left", 0, midY);
-                panAndCompare(window, fit, stock, tile, "Pan up", 0, 0);
-                panAndCompare(window, fit, stock, tile, "Pan right", right, 0);
-                panAndCompare(window, fit, stock, tile, "Pan left", 0, 0);
+                assertTrue("fixture must pan on both axes", right >= 8 && bottom >= 8 && dx > 0 && dy > 0);
+                int x = right / 2, y = bottom / 2;
+                while (x > 0) {
+                    x = Math.max(0, x - dx);
+                    panAndCompare(window, fit, stock, tile, "Pan left", x, y);
+                }
+                while (y > 0) {
+                    y = Math.max(0, y - dy);
+                    panAndCompare(window, fit, stock, tile, "Pan up", x, y);
+                }
+                while (x < right) {
+                    x = Math.min(right, x + dx);
+                    panAndCompare(window, fit, stock, tile, "Pan right", x, y);
+                }
+                while (x > 0) {
+                    x = Math.max(0, x - dx);
+                    panAndCompare(window, fit, stock, tile, "Pan left", x, y);
+                }
                 panAndCompare(window, fit, stock, tile, "Pan down", 0, Math.min(bottom, dy));
             } finally { stock.recycle(); }
             activateReaderButtonFromKeyboard(window, "Fit page");
@@ -581,6 +601,39 @@ public final class LibrarySearchInstrumentationTest {
             activateReaderButtonFromKeyboard(window, "Back");
             documentRow(window, row, b -> assertTrue(b.isShown() && b.hasWindowFocus()));
         }
+    }
+
+    private static void assertSplitFitHeader(ActivityScenario<Activity> window) {
+        button(window, "Zoom in", zoom -> {
+            Rect[] rects = new Rect[4];
+            String[] labels = {"Back", "Zoom in", "Previous", "Next"};
+            for (int i = 0; i < labels.length; i++) {
+                String label = labels[i];
+                Button target = find(zoom.getRootView(), Button.class, b -> label.contentEquals(b.getText()));
+                assertNotNull(label, target);
+                Rect rect = new Rect();
+                assertTrue(label, target.getGlobalVisibleRect(rect));
+                assertEquals(label, target.getWidth(), rect.width());
+                assertEquals(label, target.getHeight(), rect.height());
+                if (i < 2) {
+                    assertTrue(label, target.isEnabled() && target.isFocusable());
+                    float min = 48 * target.getResources().getDisplayMetrics().density;
+                    assertTrue(label, rect.width() >= min && rect.height() >= min);
+                    android.text.Layout text = target.getLayout();
+                    assertNotNull(label, text);
+                    assertEquals(label, 1, text.getLineCount());
+                    assertEquals(label, 0, text.getEllipsisCount(0));
+                }
+                rects[i] = rect;
+            }
+            assertTrue(rects[0].right < rects[1].left);
+            assertEquals(rects[0].top, rects[1].top);
+            assertTrue(rects[1].bottom <= rects[2].top);
+            for (int i = 0; i < 2; i++) {
+                assertEquals(labels[i], rects[i + 2].left, rects[i].left);
+                assertEquals(labels[i], rects[i + 2].right, rects[i].right);
+            }
+        });
     }
 
     // Independent stock Android renderer: rasterize the original page once, not with the

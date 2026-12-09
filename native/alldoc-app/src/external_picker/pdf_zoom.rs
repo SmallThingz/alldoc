@@ -338,6 +338,7 @@ pub(super) struct FitEntry {
     slot: IRect,
     header: [IRect; 3],
     compact_text_px: i32,
+    back_right: i32,
     caption_right: i32,
     extra: i32,
 }
@@ -349,6 +350,7 @@ impl FitEntry {
             scope.right = self.caption_right;
             status.right = self.caption_right;
         }
+        back.right = self.back_right;
         back.bottom += self.extra;
         scope.top += self.extra;
         scope.bottom += self.extra;
@@ -377,10 +379,22 @@ fn measure_fit_entry(root: &Node<'_>, minimum: (i32, i32), compact_text_px: i32)
     let extra = bottom.checked_sub(back.bounds.bottom)?.max(0);
     let right = if extra > 0 { right.min(scope.bounds.right) } else { right };
     let slot = IRect::new(right.checked_sub(w)?, back.bounds.top, right, bottom);
-    if slot.left < back.bounds.right || !inside(root.bounds, slot) { return None; }
-    let entry = FitEntry { root: root.bounds, minimum, slot, header, compact_text_px,
-        caption_right: scope.bounds.right, extra };
-    if extra == 0 {
+    if !inside(root.bounds, slot) { return None; }
+    let mut entry = FitEntry { root: root.bounds, minimum, slot, header, compact_text_px,
+        back_right: back.bounds.right, caption_right: scope.bounds.right, extra };
+    if slot.left < back.bounds.right {
+        // Split-screen: the ordinary Back button reserves up to 176dp even when
+        // both labels fit in the stock pager columns. Mirror those columns in
+        // the header; leave the caption, fitted page and paging actions in place.
+        let (p, n) = (previous.bounds, next.bounds);
+        if !inside(root.bounds, p) || !inside(root.bounds, n)
+            || (p.left, n.right) != (back.bounds.left, right)
+            || (p.top, p.bottom) != (n.top, n.bottom) || p.right >= n.left
+            || p.right - p.left < w || n.right - n.left < w
+        { return None; }
+        entry.back_right = p.right;
+        entry.slot.left = n.left;
+    } else if extra == 0 {
         if entry_free(root, slot) { return Some(entry); }
         // The compact header puts the pager where the roomy zoom entry used to
         // be. Borrow only surplus caption width, never the bitmap or a control.
@@ -409,7 +423,7 @@ fn measure_fit_entry(root: &Node<'_>, minimum: (i32, i32), compact_text_px: i32)
     let untouched = [body.bounds, previous.bounds, next.bounds];
     if !untouched.into_iter().all(|r| inside(root.bounds, r)) { return None; }
     let [back, scope, status] = entry.adjusted();
-    let changed = [back, scope, status, slot];
+    let changed = [back, scope, status, entry.slot];
     if changed.iter().enumerate().any(|(i, &r)|
         changed[..i].iter().any(|&other| overlap(r, other))
             || untouched.iter().any(|&other| overlap(r, other)))
@@ -687,16 +701,16 @@ mod tests {
                 next: ReaderAction { label: "Next", action: 11, enabled: true },
             }),
         };
-        // Actual PDF stock body slots have 279/280px widths and 354px height;
-        // the 600x800pt physical fit is unchanged at 265x354 on this edge.
-        let metrics = PageMetrics::new(600, 800).unwrap();
-        let painted_fit = [ui!(frame(IRect::new(7, 0, 272, 354), None) {})];
-        for (w, offered) in [(311, false), (312, true), (311, false)] {
-            let fit = ReaderLayout::new(w, 600, 1.0);
-            let body = fit.body_size();
-            assert_eq!(body, (w - 32, 354));
-            assert_eq!(i64::from(body.1) * i64::from(metrics.width_points()) / i64::from(metrics.height_points()), 265);
-            let zoom = ZoomLayout::new(IRect::new(0, 0, w, 600), 1.0, 1.0).unwrap();
+        // The fitted page stays 210x280 as the stock pager columns cross the
+        // two-target threshold. Also cross the width where Back needs no change.
+        for (w, offered, shared) in [(247, false, false), (248, true, true),
+            (311, true, true), (312, true, false), (247, false, false)] {
+            let fit = ReaderLayout::new(w, 526, 1.0);
+            assert_eq!(fit.body_size(), (w - 32, 280));
+            let page = smallthingz_native_ui::alldoc::aspect_fit((600, 800), fit.body_size()).unwrap();
+            assert_eq!((page.right - page.left, page.bottom - page.top), (210, 280));
+            let painted_fit = [ui!(frame(page, None) {})];
+            let zoom = ZoomLayout::new(IRect::new(0, 0, w, 526), 1.0, 1.0).unwrap();
             fit.with_body_node(ReaderText { scope: "PDF", status: "", body: "" }, actions,
                 ReaderPalette::Inherit, |bounds, _| ui!(frame(bounds, None, &painted_fit)), |root| {
                     let stock = stock_fit_children(root).unwrap();
@@ -706,8 +720,11 @@ mod tests {
                         let Content::Frame { children } = &node.content else { panic!("canonical root"); };
                         assert_eq!(children.len(), 7);
                         assert_eq!((node.bounds, node.background), (root.bounds, root.background));
-                        for (current, original) in [0, 2, 3, 4, 5, 6].into_iter().map(|i| &children[i]).zip(stock) {
-                            assert_eq!((current.bounds, current.background), (original.bounds, original.background));
+                        for (index, original) in [0, 2, 3, 4, 5, 6].into_iter().zip(stock) {
+                            let current = &children[index];
+                            let mut expected = original.bounds;
+                            if shared && index == 0 { expected.right = stock[4].bounds.right; }
+                            assert_eq!((current.bounds, current.background), (expected, original.background));
                             match (&current.content, &original.content) {
                                 (Content::Frame { children: a }, Content::Frame { children: b }) => assert!(std::ptr::eq(*a, *b)),
                                 (Content::Text { text: a }, Content::Text { text: b }) => assert_eq!(a, b),
@@ -720,6 +737,10 @@ mod tests {
                         let slot = &children[1];
                         let Content::PassThroughFrame { children: child } = &slot.content else { panic!("same slot kind"); };
                         assert_eq!(child.len(), 1);
+                        if shared {
+                            assert_eq!((slot.bounds.left, slot.bounds.right), (stock[5].bounds.left, stock[5].bounds.right));
+                            assert!(children[0].bounds.right < slot.bounds.left);
+                        }
                         let expected = offer.map(|(entry, _)| entry.slot).unwrap_or(IRect::new(0, 0, 0, 0));
                         assert_eq!(slot.bounds, expected);
                         assert_eq!(child[0].bounds,
@@ -746,6 +767,28 @@ mod tests {
                     next: ReaderAction { label: "Next", action: 11, enabled: true },
                 }),
             }, ReaderPalette::Inherit, |bounds, _| ui!(frame(bounds, None, &body)), inspect)
+    }
+
+    #[test]
+    fn stale_split_header_offer_cannot_displace_the_pager_or_arm_zoom() {
+        let zoom = ZoomLayout::new(IRect::new(0, 0, 256, 502), 1.0, 1.0).unwrap();
+        stock_root(256, 502, "", |root| {
+            let entry = fit_entry(root, zoom).unwrap();
+            let stock = stock_fit_children(root).unwrap();
+            for i in [0, 1] {
+                let mut nodes = stock.each_ref().map(borrow_stock_fit);
+                if i == 0 { nodes[5].bounds.left = nodes[4].bounds.right; } // no gap
+                else { nodes[5].bounds.left = nodes[5].bounds.right - 103; } // too narrow
+                let changed = ui!(frame(root.bounds, root.background, &nodes));
+                assert!(fit_entry(&changed, zoom).is_none());
+                with_stable_fit_zoom_node(&changed, Some((entry, ActionId(71))), |current| {
+                    let Content::Frame { children } = current.content else { panic!() };
+                    assert_eq!(children[0].bounds, stock[0].bounds); // full Back restored
+                    assert_eq!(children[1].bounds, IRect::new(0, 0, 0, 0));
+                    assert_eq!(children[6].bounds, nodes[5].bounds);
+                });
+            }
+        });
     }
 
     #[test]

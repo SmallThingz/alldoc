@@ -145,15 +145,36 @@ impl ZoomLayout {
         ])
     }
 
+    // Stock places Retry at the upper right of the visible page and spends margin
+    // before clipping the target. A very thin tile cannot contain a usable button;
+    // in that case use the vacated pan row, never the neighboring page or header.
+    fn retry_bounds(self, plan: ZoomPlan) -> IRect {
+        let tile = plan.destination;
+        let (w, h) = (self.min_button.0.saturating_mul(2), self.min_button.1);
+        let spare_x = tile.right - tile.left - w;
+        let spare_y = tile.bottom - tile.top - h;
+        if spare_x < 0 || spare_y < 0 {
+            return IRect::new(self.clip.right - w, self.pan[0].top, self.clip.right, self.pan[0].bottom);
+        }
+        let margin = self.clip.left; // Same 8dp content inset as the stock page.
+        let right = self.clip.left + tile.right - margin.min(spare_x / 2);
+        let top = self.clip.top + tile.top + margin.min(spare_y / 2);
+        IRect::new(right - w, top, right, top + h)
+    }
+
     pub(super) fn with_node<'a, I: 'a, R>(
         self, back: ActionId, actions: ZoomActions, stage: ZoomStage<'a, I>,
         image_node: impl FnOnce(IRect, &'a I) -> Node<'a>, submit: impl FnOnce(&Node<'_>) -> R,
     ) -> R {
-        let retry = if let ZoomStage::Retry(action) = stage { Some(action) } else { None };
+        let retry = match &stage {
+            ZoomStage::Retry { page, plan, action } if plan.fits(self) =>
+                Some((self.retry_bounds(*plan), format!("Retry page {}", u64::from(*page) + 1), *action)),
+            _ => None,
+        };
         let page_label;
         let (detail, status, can_pan) = match stage {
             ZoomStage::Loading => (None, "Rendering detail…", false),
-            ZoomStage::Failed | ZoomStage::Retry(_) => (None, "Detail unavailable", false),
+            ZoomStage::Failed | ZoomStage::Retry { .. } => (None, "Detail unavailable", false),
             ZoomStage::Displayed { page, plan, image, update: ZoomUpdate::Idle } if plan.fits(self) => {
                 page_label = format!("Page {} · 2×", u64::from(page) + 1);
                 (Some(image_node(plan.destination, image)), page_label.as_str(), true)
@@ -167,19 +188,26 @@ impl ZoomLayout {
             let id = actions.pan[i].filter(|_| can_pan);
             ui!(button(self.pan[i], None, label, id.unwrap_or(ActionId(0)), id.is_some()))
         };
+        // A changed child count makes Android remount the entire panel, including
+        // an unrelated focused Back or Fit button. Retain two distinct native slots:
+        // Retry never reuses a Pan listener, and a dormant subtree is invisible.
+        const EMPTY: IRect = IRect::new(0, 0, 0, 0);
+        let pans = [pan(0, "Pan left"), pan(1, "Pan right"), pan(2, "Pan up"), pan(3, "Pan down")];
+        let (slot, name, action) = retry.as_ref().map_or((EMPTY, "Retry page", ActionId(0)),
+            |(slot, name, action)| (*slot, name.as_str(), *action));
+        let button = ui!(button(IRect::new(0, 0, slot.right-slot.left, slot.bottom-slot.top),
+            None, name, action, retry.is_some()));
         let children = [
             ui!(button(self.back, None, "Back", back, true)),
             ui!(button(self.fit, None, "Fit page", actions.fit, true)),
             ui!(text(self.status, None, status)),
             ui!(frame(self.clip, None, detail.as_slice())),
-            match retry {
-                Some(action) => ui!(button(self.pan[0], None, "Retry", action, true)),
-                None => pan(0, "Pan left"),
-            },
-            pan(1, "Pan right"), pan(2, "Pan up"), pan(3, "Pan down"),
+            Node { bounds: slot, background: None,
+                content: Content::PassThroughFrame { children: std::slice::from_ref(&button) } },
+            Node { bounds: if retry.is_some() { EMPTY } else { self.root }, background: None,
+                content: Content::PassThroughFrame { children: &pans } },
         ];
-        let visible = if retry.is_some() { &children[..5] } else { &children[..] };
-        submit(&ui!(frame(self.root, None, visible)))
+        submit(&ui!(frame(self.root, None, &children)))
     }
 }
 
@@ -223,7 +251,7 @@ pub(super) enum ZoomUpdate { Idle, Loading, Failed }
 /// receipt, active source/layout/pose and actual output size before it is passed.
 pub(super) enum ZoomStage<'a, I> {
     Loading,
-    Retry(ActionId),
+    Retry { page: u32, plan: ZoomPlan, action: ActionId },
     Failed,
     Displayed { page: u32, plan: ZoomPlan, image: &'a I, update: ZoomUpdate },
 }
@@ -622,20 +650,51 @@ mod tests {
     }
 
     #[test]
-    fn failed_crop_retry_is_an_enabled_button_outside_the_empty_clip() {
+    fn retry_keeps_distinct_mounted_controls_and_names_the_failed_page() {
         let layout = ZoomLayout::new(IRect::new(0, 0, 1144, 1092), 2.0, 1.0).unwrap();
+        let source = source((450, 600), 450);
+        let plan = layout.measure(source, ZoomPose::CENTER).unwrap();
         let actions = ZoomActions { fit: ActionId(1), pan: [None; 4] };
-        layout.with_node(ActionId(9), actions, ZoomStage::<u8>::Retry(ActionId(7)),
-            |_, _| panic!("a failed crop cannot display pixels"), |root| {
+        let stale = ZoomLayout::new(IRect::new(0, 0, 1180, 1092), 2.0, 1.0).unwrap();
+        for (layout, stage, offered) in [
+            (layout, ZoomStage::Loading, false),
+            (layout, ZoomStage::Retry { page: u32::MAX, plan, action: ActionId(7) }, true),
+            (stale, ZoomStage::Retry { page: 2, plan, action: ActionId(7) }, false),
+            (layout, ZoomStage::Failed, false),
+        ] {
+            layout.with_node(ActionId(9), actions, stage, |_, _: &u8| panic!("no detail pixels"), |root| {
                 let Content::Frame { children } = &root.content else { panic!("zoom root") };
-                assert_eq!(children.len(), 5);
-                assert!(matches!(children[2].content, Content::Text { text: "Detail unavailable" }));
-                assert!(matches!(children[3].content, Content::Frame { children: [] }));
-                let retry = &children[4];
-                assert!(inside(root.bounds, retry.bounds) && !overlap(layout.clip(), retry.bounds));
-                assert!(matches!(retry.content, Content::Button {
-                    label: "Retry", action: ActionId(7), enabled: true, .. }));
+                let [back, fit, _, clip, slot, bank] = *children else { panic!("changed window shape") };
+                assert!(matches!(back.content, Content::Button { label: "Back", enabled: true, .. }));
+                assert!(matches!(fit.content, Content::Button { label: "Fit page", enabled: true, .. }));
+                assert!(matches!(clip.content, Content::Frame { children: [] }));
+                let Content::PassThroughFrame { children: [retry] } = slot.content else { panic!("retry slot") };
+                let Content::PassThroughFrame { children: pans } = bank.content else { panic!("pan bank") };
+                assert_eq!(pans.len(), 4);
+                assert!(pans.iter().all(|p| matches!(p.content, Content::Button { enabled: false, .. })));
+                assert_eq!(inside(root.bounds, bank.bounds), !offered);
+                if offered {
+                    assert!(inside(clip.bounds, slot.bounds));
+                    let tile = plan.destination;
+                    assert_eq!(slot.bounds.right, clip.bounds.left + tile.right - 16);
+                    assert_eq!(slot.bounds.top, clip.bounds.top + tile.top + 16);
+                    assert!(matches!(retry.content, Content::Button {
+                        label: "Retry page 4294967296", action: ActionId(7), enabled: true, .. }));
+                } else {
+                    assert_eq!(slot.bounds, IRect::new(0, 0, 0, 0));
+                    assert!(matches!(retry.content, Content::Button { action: ActionId(0), enabled: false, .. }));
+                }
             });
+        }
+    }
+
+    #[test]
+    fn a_thin_page_keeps_a_full_retry_target_outside_the_unusable_tile() {
+        let layout = ZoomLayout::new(IRect::new(0, 0, 720, 990), 2.0, 1.25).unwrap();
+        let plan = layout.measure(source((62, 600), 62), ZoomPose::CENTER).unwrap();
+        let retry = layout.retry_bounds(plan);
+        assert!(inside(layout.root, retry) && !overlap(layout.clip(), retry));
+        assert!(retry.right - retry.left >= layout.min_button.0 && retry.bottom - retry.top >= layout.min_button.1);
     }
 
     #[test]
@@ -666,11 +725,12 @@ mod tests {
                 assert_eq!(pixels.len(), usize::from(ready));
                 assert!(matches!(children[1].content, Content::Button { label: "Fit page", action: ActionId(1), enabled: true, .. }));
                 assert!(matches!(children[2].content, Content::Text { text } if text == status));
-                for (node, name, id) in [(4, "Pan left", None), (5, "Pan right", None),
-                    (6, "Pan up", Some(ActionId(2))), (7, "Pan down", Some(ActionId(3)))] {
+                let Content::PassThroughFrame { children: pans } = children[5].content else { panic!("pan bank") };
+                for (node, name, id) in [(0, "Pan left", None), (1, "Pan right", None),
+                    (2, "Pan up", Some(ActionId(2))), (3, "Pan down", Some(ActionId(3)))] {
                     let want = id.filter(|_| ready);
-                    assert!(!overlap(layout.clip(), children[node].bounds));
-                    assert!(matches!(children[node].content, Content::Button { label, action, enabled, .. }
+                    assert!(!overlap(layout.clip(), pans[node].bounds));
+                    assert!(matches!(pans[node].content, Content::Button { label, action, enabled, .. }
                         if label == name && enabled == want.is_some() && action == want.unwrap_or(ActionId(0))));
                 }
             });

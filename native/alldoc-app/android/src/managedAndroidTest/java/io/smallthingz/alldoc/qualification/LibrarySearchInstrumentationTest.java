@@ -418,6 +418,29 @@ public final class LibrarySearchInstrumentationTest {
                         assertTrue(node.isVisibleToUser());
                         assertEquals("Page 1 · 2×", String.valueOf(node.getText()));
                     } finally { node.recycle(); }
+                    // Ready detail keeps the Retry button mounted but out of native input and AX.
+                    ViewGroup panel = (ViewGroup) status.getParent();
+                    Button retry = null;
+                    for (int i = 0; i < panel.getChildCount(); i++) {
+                        View child = panel.getChildAt(i);
+                        if (!(child instanceof ViewGroup)) continue;
+                        ViewGroup slot = (ViewGroup) child;
+                        if (slot.getChildCount() == 1 && slot.getChildAt(0) instanceof Button) {
+                            Button candidate = (Button) slot.getChildAt(0);
+                            if ("Retry page".contentEquals(candidate.getText())) {
+                                assertNull("one retained Retry slot", retry);
+                                retry = candidate;
+                                assertEquals(View.INVISIBLE, slot.getVisibility());
+                            }
+                        }
+                    }
+                    assertNotNull("retained Retry button", retry);
+                    assertFalse(retry.isShown());
+                    assertFalse(retry.isEnabled());
+                    assertFalse(panel.getFocusables(View.FOCUS_FORWARD).contains(retry));
+                    AccessibilityNodeInfo dormant = retry.createAccessibilityNodeInfo();
+                    try { assertFalse(dormant.isVisibleToUser()); }
+                    finally { dormant.recycle(); }
                 });
                 awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit), bitmap -> {
                     OfficeGuidePixels.checkDetail(fit[0], fit[1], bitmap.getWidth(), bitmap.getHeight(),

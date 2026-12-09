@@ -350,15 +350,15 @@ public final class LibraryPagingInstrumentationTest {
     }
 
     private static boolean selectedLibraryTab(View view) {
-        return libraryTab(view, true);
+        return homeTab(view, "Library", true);
     }
 
-    static boolean libraryTab(View view, boolean selected) {
+    static boolean homeTab(View view, String title, boolean selected) {
         if (!view.isShown() || !view.isEnabled() || !view.isClickable() || !view.isFocusable()) return false;
         CharSequence label = view.getContentDescription();
         if (TextUtils.isEmpty(label) && view instanceof TextView) label = ((TextView) view).getText();
-        if (TextUtils.equals("Library (selected)", label)) return selected;
-        return TextUtils.equals("Library", label) && selected == (view.isSelected()
+        if (TextUtils.equals(title + " (selected)", label)) return selected;
+        return TextUtils.equals(title, label) && selected == (view.isSelected()
                 || (Build.VERSION.SDK_INT >= 30 && TextUtils.equals("Selected", view.getStateDescription())));
     }
 

@@ -110,17 +110,46 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    @Test public void endKeyMovesDockFocusWithoutSelectingFolders() {
+        try (ActivityScenario<Activity> window = launchHome()) {
+            whenVisible(window, View.class, v -> LibraryPagingInstrumentationTest.homeTab(v, "Library", false),
+                    tab -> assertTrue(tab.performClick()));
+            whenVisible(window, View.class, v -> v.hasWindowFocus()
+                    && LibraryPagingInstrumentationTest.homeTab(v, "Library", true),
+                    tab -> assertTrue(tab.requestFocusFromTouch()));
+            window.onActivity(activity -> {
+                View focused = activity.getCurrentFocus();
+                assertNotNull(focused);
+                assertTrue(focused.hasWindowFocus() && LibraryPagingInstrumentationTest.homeTab(focused, "Library", true));
+                // Dispatch through this Activity's window, not directly to a choice's key listener.
+                long down = SystemClock.uptimeMillis();
+                assertTrue(activity.dispatchKeyEvent(new KeyEvent(down, down, KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_MOVE_END, 0)));
+                assertTrue(activity.dispatchKeyEvent(new KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP,
+                        KeyEvent.KEYCODE_MOVE_END, 0)));
+            });
+            whenVisible(window, View.class, v -> v.hasWindowFocus() && v.isFocused()
+                    && LibraryPagingInstrumentationTest.homeTab(v, "Folders", false), folders -> {
+                View root = folders.getRootView();
+                assertNotNull("Library must still be selected", find(root, View.class,
+                        v -> LibraryPagingInstrumentationTest.homeTab(v, "Library", true)));
+                assertNotNull("Library content must stay mounted", find(root, Button.class,
+                        b -> "Find documents".contentEquals(b.getText())));
+            });
+        }
+    }
+
     @Test public void reselectingLibraryKeepsTheQueryButReleasesEditorFocus() {
         boolean verifyIme = "true".equals(InstrumentationRegistry.getArguments()
                 .getString("alldocLibrary.requireDockedIme"));
         if (verifyIme) assertTrue("docked IME qualification requires API 30+", android.os.Build.VERSION.SDK_INT >= 30);
         try (ActivityScenario<Activity> window = launchHome()) {
-            whenVisible(window, View.class, v -> LibraryPagingInstrumentationTest.libraryTab(v, false),
+            whenVisible(window, View.class, v -> LibraryPagingInstrumentationTest.homeTab(v, "Library", false),
                     tab -> assertTrue(tab.performClick()));
             button(window, "Find documents", b -> assertTrue(b.performClick()));
             AtomicReference<EditText> field = new AtomicReference<>();
             AtomicReference<Editable> buffer = new AtomicReference<>();
-            whenVisible(window, View.class, tab -> LibraryPagingInstrumentationTest.libraryTab(tab, true)
+            whenVisible(window, View.class, tab -> LibraryPagingInstrumentationTest.homeTab(tab, "Library", true)
                     && (!verifyIme || imeSettled(tab, true))
                     && find(tab.getRootView(), EditText.class, EditText::hasFocus) != null, tab -> {
                 EditText editor = find(tab.getRootView(), EditText.class, EditText::hasFocus);

@@ -548,14 +548,16 @@ impl Flow {
     ) -> Progress {
         // Invalidate a resized demand before preflight/commit. Dispatch the first
         // or replacement base only after the preceding worker reply has settled.
-        #[cfg(feature = "external-pdf-zoom")]
         let was_live = self.0.is_ok();
         self.viewport(width, height, density, system_dark);
         let progress = self.ready();
         self.viewport(width, height, density, system_dark);
+        // Either dispatch can lose its worker before a reply. Present the failure
+        // once even in a fit-only reader; there may not be another wake.
+        let changed = was_live && self.0.is_err();
         #[cfg(feature = "external-pdf-zoom")]
-        if (was_live && self.0.is_err() || self.0.as_ref().is_ok_and(|live| live.zoom.redraw()))
-            && matches!(progress, Progress::None) {
+        let changed = changed || self.0.as_ref().is_ok_and(|live| live.zoom.redraw());
+        if changed && matches!(progress, Progress::None) {
             return Progress::Changed;
         }
         progress
@@ -968,6 +970,36 @@ mod tests {
         assert_eq!(flow.message(), "close failed");
         assert!(stop.is_cancelled());
         assert!(jobs.recv().is_err());
+    }
+
+    #[cfg(feature = "external-pdf-page")]
+    #[test]
+    fn worker_loss_on_fit_dispatch_presents_the_failure_once() {
+        use crate::reader::RenderScope;
+        let mut owner = PlatformOwner::new().unwrap();
+        let ticket = dispatched(&mut owner);
+        let mut page = PdfPage::new(ticket, RenderScope { document: 1, lease: 1, generation: 0 }, 2).unwrap();
+        page.home_back = crate::platform_contract::new_back_owner();
+        let reader_back = page.home_back.unwrap();
+        let stop = Arc::new(Stop::default());
+        let (work, jobs) = sync_channel(1);
+        drop(jobs); // worker exited before the first nonempty fit viewport
+        let mut flow = Flow(Ok(Live {
+            #[cfg(feature = "external-pdf-zoom")]
+            zoom: Default::default(),
+            #[cfg(feature = "managed-document-editor")]
+            incoming: None,
+            recent: Recent::Done, owner, phase: Phase::Pdf(ticket, Box::new(page)),
+            stop: stop.clone(), work, replies: Weak::new(),
+        }));
+        assert!(matches!(flow.ready_at(480, 960, 1.0, None), Progress::Changed),
+            "a lost PDF renderer must replace the loading frame");
+        assert_eq!(flow.failure().unwrap().message(), UNAVAILABLE);
+        let failure_back = flow.back_owner().expect("internal failure returns to Home");
+        assert_ne!(failure_back, reader_back);
+        assert!(stop.is_cancelled());
+        assert!(matches!(flow.ready_at(480, 960, 1.0, None), Progress::None));
+        assert_eq!(flow.back_owner(), Some(failure_back));
     }
 
     #[cfg(feature = "external-pdf-reader")]

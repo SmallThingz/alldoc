@@ -128,9 +128,14 @@ public final class LibrarySearchInstrumentationTest {
             AtomicReference<Activity> original = new AtomicReference<>();
             window.onActivity(original::set);
             documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
-            awaitOfficeGuidePage(window, 1, Color.rgb(31, 92, 117));
+            int blue = Color.rgb(31, 92, 117), rust = Color.rgb(143, 59, 41);
+            byte[] first = awaitOfficeGuidePage(window, 1, blue);
             button(window, "Next", b -> assertTrue(b.isEnabled() && b.performClick()));
-            awaitOfficeGuidePage(window, 2, Color.rgb(143, 59, 41));
+            byte[] second = awaitOfficeGuidePage(window, 2, rust);
+            button(window, "Previous", b -> assertTrue(b.isEnabled() && b.performClick()));
+            assertArrayEquals("first page pixels after Previous", first, awaitOfficeGuidePage(window, 1, blue));
+            button(window, "Next", b -> assertTrue(b.isEnabled() && b.performClick()));
+            assertArrayEquals("second page pixels after Next", second, awaitOfficeGuidePage(window, 2, rust));
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
             whenVisible(window, EditText.class, e -> e.hasWindowFocus()
                     && "Find documents".equals(e.getContentDescription()), e -> assertFalse(e.hasFocus()));
@@ -139,48 +144,54 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
-    private static void awaitOfficeGuidePage(ActivityScenario<Activity> window, int page, int expected) throws Exception {
+    private static byte[] awaitOfficeGuidePage(ActivityScenario<Activity> window, int page, int banner) throws Exception {
         String heading = "PDF · Page " + page + " of 3";
         long deadline = SystemClock.uptimeMillis() + 5000;
-        int last = Color.TRANSPARENT;
+        String last = "no complete page in the window";
         do {
-            CompletableFuture<Integer> sample = new CompletableFuture<>();
+            CompletableFuture<Bitmap> frame = new CompletableFuture<>();
             window.onActivity(a -> {
                 View root = a.findViewById(android.R.id.content);
                 ImageView image = find(root, ImageView.class, v -> v.isAttachedToWindow() && v.hasWindowFocus()
                         && v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable && v.getWidth() >= 64
                         && Math.abs(4L * v.getWidth() - 3L * v.getHeight()) <= 4);
-                if (image == null || find(root, android.widget.TextView.class, v -> heading.contentEquals(v.getText())) == null) {
-                    sample.complete(Color.TRANSPARENT);
-                    return;
-                }
-                // Both authored pages have a solid banner at this point. Read the actual window, not the drawable.
-                int x = image.getWidth() * 3 / 4, y = image.getHeight() / 8;
                 Rect clip = new Rect();
-                if (!image.getLocalVisibleRect(clip) || !clip.contains(x, y)) {
-                    sample.complete(Color.TRANSPARENT);
+                if (image == null || find(root, android.widget.TextView.class, v -> heading.contentEquals(v.getText())) == null
+                        || !image.getLocalVisibleRect(clip) || !clip.contains(0, 0, image.getWidth(), image.getHeight())) {
+                    frame.complete(null);
                     return;
                 }
                 int[] origin = new int[2];
                 image.getLocationInWindow(origin);
-                Rect pixel = new Rect(x, y, x + 1, y + 1);
-                pixel.offset(origin[0], origin[1]);
-                Bitmap bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
-                PixelCopy.request(a.getWindow(), pixel, bitmap, status -> {
-                    try {
-                        if (status == PixelCopy.SUCCESS) sample.complete(bitmap.getPixel(0, 0));
-                        else if (status == PixelCopy.ERROR_SOURCE_NO_DATA) sample.complete(Color.TRANSPARENT);
-                        else sample.completeExceptionally(new AssertionError("PDF window PixelCopy status " + status));
-                    } finally { bitmap.recycle(); }
+                clip.set(origin[0], origin[1], origin[0] + image.getWidth(), origin[1] + image.getHeight());
+                Bitmap bitmap = Bitmap.createBitmap(clip.width(), clip.height(), Bitmap.Config.ARGB_8888);
+                PixelCopy.request(a.getWindow(), clip, bitmap, status -> {
+                    if (status == PixelCopy.SUCCESS && frame.complete(bitmap)) return;
+                    bitmap.recycle();
+                    if (status == PixelCopy.ERROR_SOURCE_NO_DATA) frame.complete(null);
+                    else if (status != PixelCopy.SUCCESS)
+                        frame.completeExceptionally(new AssertionError("PDF window PixelCopy status " + status));
                 }, new android.os.Handler(a.getMainLooper()));
             });
-            last = sample.get(2, TimeUnit.SECONDS);
-            if (Color.alpha(last) == 255 && Math.abs(Color.red(last) - Color.red(expected)) <= 1
-                    && Math.abs(Color.green(last) - Color.green(expected)) <= 1
-                    && Math.abs(Color.blue(last) - Color.blue(expected)) <= 1) return;
+            Bitmap bitmap;
+            try { bitmap = frame.get(2, TimeUnit.SECONDS); }
+            catch (java.util.concurrent.TimeoutException timeout) {
+                // The UI callback may still be using the destination.
+                frame.thenAccept(late -> { if (late != null) late.recycle(); });
+                throw timeout;
+            }
+            if (bitmap != null) {
+                try {
+                    int width = bitmap.getWidth();
+                    return OfficeGuidePixels.fingerprint(width, bitmap.getHeight(), banner,
+                            (y, row) -> bitmap.getPixels(row, 0, width, 0, y, width, 1));
+                } catch (AssertionError staleFrame) {
+                    last = staleFrame.getMessage();
+                } finally { bitmap.recycle(); }
+            }
             SystemClock.sleep(16);
         } while (SystemClock.uptimeMillis() < deadline);
-        fail(heading + ": expected banner " + Integer.toHexString(expected) + ", last sample " + Integer.toHexString(last));
+        throw new AssertionError(heading + ": " + last);
     }
 
     /** Use only the owner's already-indexed, nonprivate malformed DOCX; no provider or catalog setup. */
@@ -1055,5 +1066,61 @@ public final class LibrarySearchInstrumentationTest {
             }
         }
         return null;
+    }
+}
+
+// Original-color 600 × 800 pt office-guide.pdf only. These landmarks distinguish the authored
+// text lines from a correctly colored but empty page; the digest compares revisits, not engines.
+final class OfficeGuidePixels {
+    interface Scanline { void read(int y, int[] argb); }
+
+    static byte[] fingerprint(int w, int h, int banner, Scanline source) throws Exception {
+        final int[] baseline = {80, 270, 312, 354, 396};
+        final int[] right = {257, 182, 259, 329, 374};
+        int[] leftInk = {w, w, w, w, w}, rightInk = {-1, -1, -1, -1, -1};
+        int[] row = new int[w];
+        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+        digest.update(java.nio.ByteBuffer.allocate(8).putInt(w).putInt(h).array());
+        java.nio.ByteBuffer packed = java.nio.ByteBuffer.allocate(w * 4);
+        java.nio.IntBuffer words = packed.asIntBuffer();
+        for (int y = 0; y < h; y++) {
+            source.read(y, row);
+            int py = (int) (800L * y / h);
+            // Flat areas between the banner, title and body lines. Leave a few device pixels
+            // around the color edge for resampling at small sizes.
+            if ((py < 40 || py > 100 && py < 240 || py > 412)
+                    && Math.abs(800L * y - 220L * h) > 4L * 800 + 2L * h) {
+                int fill = py < 220 ? banner : 0xffffffff;
+                for (int x = w / 16; x < w - w / 16; x++) {
+                    if (!near(row[x], fill)) throw new AssertionError("unexpected page fill at " + x + "," + y);
+                }
+            }
+            for (int i = 0; i < baseline.length; i++) {
+                if (py < baseline[i] - (i == 0 ? 26 : 18) || py > baseline[i] + 5) continue;
+                for (int x = 0; x < w; x++) {
+                    int c = row[x], r = c >>> 16 & 255, g = c >>> 8 & 255, b = c & 255;
+                    boolean ink = i == 0 ? r > (banner >>> 16 & 255) + 30 && g > (banner >>> 8 & 255) + 30
+                            && b > (banner & 255) + 30 : Math.max(r, Math.max(g, b)) < 222;
+                    if (ink && c >>> 24 == 255) {
+                        leftInk[i] = Math.min(leftInk[i], x);
+                        rightInk[i] = Math.max(rightInk[i], x);
+                    }
+                }
+            }
+            words.rewind();
+            words.put(row);
+            digest.update(packed.array());
+        }
+        for (int i = 0; i < baseline.length; i++) {
+            if (rightInk[i] < 0 || Math.abs(600L * leftInk[i] / w - 42) > 10
+                    || Math.abs(600L * rightInk[i] / w - right[i]) > 14)
+                throw new AssertionError("missing or misplaced office guide text at baseline " + baseline[i]);
+        }
+        return digest.digest();
+    }
+
+    private static boolean near(int a, int b) {
+        return a >>> 24 == 255 && Math.abs((a >>> 16 & 255) - (b >>> 16 & 255)) <= 1
+                && Math.abs((a >>> 8 & 255) - (b >>> 8 & 255)) <= 1 && Math.abs((a & 255) - (b & 255)) <= 1;
     }
 }

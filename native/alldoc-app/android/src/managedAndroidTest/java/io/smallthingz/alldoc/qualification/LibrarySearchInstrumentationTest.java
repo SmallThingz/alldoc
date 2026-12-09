@@ -110,6 +110,35 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** Requires distinct accessible row names on the first two pages of a stable, preloaded fixture. */
+    @Test public void confirmingCurrentSortStaysOnTheSecondLibraryPage() {
+        String first = InstrumentationRegistry.getArguments().getString("alldocLibrary.sortFirstRow");
+        String second = InstrumentationRegistry.getArguments().getString("alldocLibrary.sortSecondRow");
+        org.junit.Assume.assumeTrue("requires the two-page Library fixture", first != null && second != null);
+        assertFalse(first.isEmpty() || second.isEmpty() || first.equals(second));
+        try (ActivityScenario<Activity> window = launchHome()) {
+            whenVisible(window, View.class, v -> LibraryPagingInstrumentationTest.homeTab(v, "Library", false),
+                    tab -> assertTrue(tab.performClick()));
+            awaitSortPage(window, first, second, false);
+            button(window, "Next results", next -> assertTrue(next.performClick()));
+            awaitSortPage(window, second, first, true);
+            button(window, "Sort documents · Recently modified", sort -> assertTrue(sort.performClick()));
+            button(window, "Recently modified (selected)", choice -> assertTrue(choice.performClick()));
+            awaitSortPage(window, second, first, true);
+        }
+    }
+
+    private static void awaitSortPage(ActivityScenario<Activity> window, String present, String absent, boolean later) {
+        whenVisible(window, View.class, row -> row.isEnabled() && row.isClickable()
+                && android.text.TextUtils.equals(present, row.getContentDescription()), row -> {
+            View root = row.getRootView();
+            assertNull(find(root, View.class, other -> other.isClickable()
+                    && android.text.TextUtils.equals(absent, other.getContentDescription())));
+            assertEquals(later, find(root, Button.class, b -> "Previous results".contentEquals(b.getText())) != null);
+            assertNotNull(find(root, Button.class, b -> "Sort documents · Recently modified".contentEquals(b.getText())));
+        });
+    }
+
     @Test public void endKeyMovesDockFocusWithoutSelectingFolders() {
         try (ActivityScenario<Activity> window = launchHome()) {
             whenVisible(window, View.class, v -> LibraryPagingInstrumentationTest.homeTab(v, "Library", false),

@@ -336,6 +336,83 @@ public final class LibrarySearchInstrumentationTest {
                 && editor.getGlobalVisibleRect(b) && a.top < b.bottom && b.top < a.bottom;
     }
 
+    /** A Find tap waiting for layout must not open the editor after a trip to another window. */
+    @Test public void returningFromDialogDoesNotReplayPendingFind() {
+        String slot = InstrumentationRegistry.getArguments().getString("alldocLibrary.searchSlot");
+        org.junit.Assume.assumeTrue("requires a visible inline or wrapped Find action",
+                "wide".equals(slot) || "compact".equals(slot));
+        org.junit.Assume.assumeTrue("requires observable docked IME and suppressLayout",
+                android.os.Build.VERSION.SDK_INT >= 30 && "true".equals(InstrumentationRegistry.getArguments()
+                        .getString("alldocLibrary.requireDockedIme")));
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            AtomicReference<EditText> field = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
+            AtomicReference<View> launcher = new AtomicReference<>();
+            whenVisible(window, EditText.class, e -> e.isLaidOut() && imeSettled(e, false)
+                    && "Find documents".equals(e.getContentDescription()), e -> {
+                field.set(e);
+                buffer.set(e.getText());
+                View find = find((View) e.getParent(), View.class, v -> v != e && v.isEnabled()
+                        && v.isClickable() && "Find documents".equals(v.getContentDescription()));
+                assertNotNull("fixture must expose Find", find);
+                assertTrue(find.requestFocusFromTouch());
+                launcher.set(find);
+            });
+            EditText editor = field.get();
+            AtomicReference<android.app.Dialog> dialog = new AtomicReference<>();
+            AtomicReference<ViewGroup> held = new AtomicReference<>();
+            AtomicBoolean laidOut = new AtomicBoolean();
+            View.OnLayoutChangeListener layout = (v, l, t, r, b, ol, ot, or, ob) -> laidOut.set(true);
+            try {
+                window.onActivity(activity -> {
+                    ViewGroup parent = (ViewGroup) editor.getParent();
+                    assertFalse(parent.isLayoutSuppressed());
+                    parent.suppressLayout(true);
+                    held.set(parent);
+                    editor.addOnLayoutChangeListener(layout);
+                    editor.requestLayout();
+                    assertSame(launcher.get(), activity.getCurrentFocus());
+                    assertTrue(launcher.get().performClick());
+                    assertTrue(editor.isLayoutRequested() && !editor.hasFocus());
+                    android.app.Dialog other = new android.app.Dialog(activity);
+                    dialog.set(other);
+                    Button content = new Button(activity);
+                    content.setText("Dismiss");
+                    other.setContentView(content);
+                    other.show();
+                });
+                whenVisible(window, EditText.class, e -> e == editor && !e.hasWindowFocus()
+                        && dialog.get().getWindow().getDecorView().hasWindowFocus(), e -> {
+                    assertFalse(laidOut.get());
+                    dialog.get().dismiss();
+                });
+                whenVisible(window, EditText.class, e -> e == editor && e.hasWindowFocus(), e -> {
+                    assertSame("must return to the pre-click target", launcher.get(), e.getRootView().findFocus());
+                    assertFalse(laidOut.get());
+                    held.get().suppressLayout(false);
+                    held.set(null);
+                    e.requestLayout();
+                });
+                whenVisible(window, EditText.class, e -> e == editor && laidOut.get(), e -> {
+                    assertSame(buffer.get(), e.getText());
+                    assertSame("stale tap stole focus", launcher.get(), e.getRootView().findFocus());
+                    assertTrue(imeSettled(e, false));
+                    assertNull(find(e.getRootView(), Button.class, b -> "Close search".contentEquals(b.getText())));
+                    assertTrue("a fresh Find must still work", launcher.get().performClick());
+                });
+                whenVisible(window, EditText.class, e -> e == editor && e.hasFocus() && imeSettled(e, true),
+                        e -> assertSame(buffer.get(), e.getText()));
+            } finally {
+                window.onActivity(activity -> {
+                    if (dialog.get() != null && dialog.get().isShowing()) dialog.get().dismiss();
+                    editor.removeOnLayoutChangeListener(layout);
+                    if (held.get() != null) held.get().suppressLayout(false);
+                });
+            }
+        }
+    }
+
     /** Clear requests focus after layout. A newer IME Search must cancel that request too. */
     @Test public void submittingBeforeClearLayoutDoesNotReopenTheDockedIme() {
         org.junit.Assume.assumeTrue("requires the docked-IME fixture", "true".equals(

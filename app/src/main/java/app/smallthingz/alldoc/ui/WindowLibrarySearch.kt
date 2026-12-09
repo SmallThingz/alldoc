@@ -9,6 +9,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
@@ -52,7 +53,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private var focusRequest = 0L
     private val ime = host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private val keyboard = Runnable {
-        if (ownsField() && input.isShown && input.hasFocus() && input.hasWindowFocus())
+        if (canRequestKeyboard() && input.hasFocus())
             ime.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
     }
 
@@ -112,8 +113,22 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         if (ownsField()) updateLauncher()
         if (escapeQuery == null && ownsField() && !ready.test(1)) retired = true
     }
+    // A later return to this same window is not a new Find activation.
+    private val windowFocus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+        if (!focused) cancelKeyboardRequest()
+    }
+    private var focusTree: ViewTreeObserver? = null
+    private fun unwatchWindowFocus() {
+        focusTree?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(windowFocus)
+        focusTree = null
+    }
+
     private val detached = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewAttachedToWindow(v: View) {
+            if (!closed && !retired && focusTree == null) {
+                focusTree = v.viewTreeObserver.also { it.addOnWindowFocusChangeListener(windowFocus) }
+            }
+        }
         override fun onViewDetachedFromWindow(v: View) {
             retire()
         }
@@ -155,6 +170,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     }
 
     private fun retire(): Boolean {
+        unwatchWindowFocus()
         stopWatchingAppearance()
         if (!closed && !retired) {
             retired = true
@@ -322,15 +338,16 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         return ++focusRequest
     }
 
+    private fun canRequestKeyboard() = ownsField() && input.hasWindowFocus() && input.isShown && input.isEnabled
+
     private fun focus() {
         val request = cancelKeyboardRequest()
-        if (escapeQuery != null) return
-        if (!ownsField()) return
+        if (escapeQuery != null || !canRequestKeyboard()) return
         val previous = host.findFocus()
         input.doOnLayout {
-            if (request != focusRequest || !ownsField() || (host.findFocus() !== previous && !input.hasFocus())) return@doOnLayout
+            if (request != focusRequest || !canRequestKeyboard() || (host.findFocus() !== previous && !input.hasFocus())) return@doOnLayout
             input.preservingLibrarySelection({ inputRevision }, ::ownsField) {
-                if (input.requestFocus() && request == focusRequest && ownsField() && input.hasFocus()) input.post(keyboard)
+                if (input.requestFocus() && request == focusRequest && canRequestKeyboard() && input.hasFocus()) input.post(keyboard)
             }
         }
     }
@@ -340,6 +357,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         val selection = if (ownsField()) input.libraryQuerySnapshot() else null
         visit.finish(selection)
         closed = true
+        unwatchWindowFocus()
         stopWatchingAppearance()
         cancelKeyboardRequest()
         input.removeTextChangedListener(watcher)

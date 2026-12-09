@@ -331,8 +331,10 @@ public final class LibraryPagingInstrumentationTest {
         if (selectedTab != null) {
             assertTrue(selectedLibraryTab(selectedTab));
             Rect cell = rowRelativeToHome(root, selectedTab);
-            assertEquals("Library tab left", 332, cell.left);
-            assertEquals("Library tab right", 616, cell.right);
+            // The stock weighted collection ends at y=415. Navigation follows its
+            // 4dp gap and leaves an 8dp bottom margin at this fixture's 421dpi.
+            assertEquals("full Library tab hit bounds relative to Home",
+                    new Rect(332, 426, 616, 611), cell);
             Rect visible = new Rect();
             assertTrue(selectedTab.getLocalVisibleRect(visible));
             visible.offset(cell.left - selectedTab.getScrollX(), cell.top - selectedTab.getScrollY());

@@ -42,7 +42,7 @@ OWNED_PDF_FILES = (*OWNED_PDF_SOURCES, Path("app/src/main/assets/pdf-notices.txt
 # All dependencies/resources still belong to their original app/shared modules.
 MANAGED_EDITOR_SOURCES = tuple(Path("app/src/main/java/app/smallthingz/alldoc/ui") / name for name in (
     "ReaderStateQueue.kt", "LibrarySearchField.kt", "WindowLibrarySearch.kt", "NativeLibraryQuerySnapshot.kt", "LibraryTypeSettings.kt", "LibraryFilterBinding.kt", "LibraryPageRead.kt", "NativeHomeFormat.kt", "IndexedLibraryInput.kt",
-    "DocumentEditWindow.kt", "DocumentEditorStore.kt", "DocumentDraftPreparation.kt",
+    "DocumentEditWindow.kt", "HomeTabMeasure.kt", "DocumentEditorStore.kt", "DocumentDraftPreparation.kt",
     "DocumentDraftCallbacks.kt", "DocumentLeaveCallbacks.java", "DocumentBackCallbacks.java",
     "MarkdownDraftObservation.kt", "MarkdownCopyPicker.kt", "MarkdownEditModel.kt",
     "MarkdownEditHistory.kt", "MarkdownHistoryTextField.kt", "NativeReaderEditRoute.kt",
@@ -87,6 +87,9 @@ MANAGED_EDITOR_RESOURCES = tuple(Path("app/src/main/res") / name for name in (
     "drawable/ic_reader_close.xml",
     "drawable/ic_reader_undo.xml",
     "drawable/ic_reader_redo.xml",
+    "drawable/ic_reader_history.xml",
+    "drawable/ic_reader_description.xml",
+    "drawable/ic_reader_folder_open.xml",
 ))
 MANAGED_EDITOR_FILES = (*MANAGED_EDITOR_SOURCES, *MANAGED_EDITOR_RESOURCES,
                        APP / "android/managed-editor-consumer-rules.pro",

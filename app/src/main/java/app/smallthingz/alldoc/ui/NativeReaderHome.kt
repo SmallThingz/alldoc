@@ -52,7 +52,6 @@ import smallthingz.ui.alldoc.AllDocHomeTopBar
 import smallthingz.ui.reverb.ReverbDesign
 import smallthingz.ui.alldoc.AllDocHomeNavigation
 import smallthingz.ui.components.NativeDeterminateLinearProgress
-import smallthingz.ui.components.NativeChoice
 import smallthingz.ui.components.NativeSurface
 import smallthingz.ui.components.NativeSurfaceStyle
 import smallthingz.ui.components.NativeText
@@ -333,11 +332,7 @@ internal class NativeReaderHome(context: Context) : LinearLayout(context) {
             ?.takeIf { it.key == "markdown-drafts" && it.actionLabel != null }
             ?.let { recentAction(it, NativeHomeCollectionView.OPEN) }
     }.apply { tag = "inline-recent-drafts"; visibility = View.GONE }
-    private val tabChoices = listOf(
-        NativeChoice("recents", "Recents", context.getDrawable(R.drawable.ic_reader_history)?.mutate(), contentDescription = "Recents"),
-        NativeChoice("library", "Library", context.getDrawable(R.drawable.ic_reader_description)?.mutate(), contentDescription = "Library"),
-        NativeChoice("folders", "Folders", context.getDrawable(R.drawable.ic_reader_folder_open)?.mutate(), contentDescription = "Folders"),
-    )
+    private val tabChoices = homeTabChoices(context)
     private val navigation = AllDocHomeNavigation.create(context, initialPalette).apply {
         bind(tabChoices, "recents")
         onSelectionRequest = { id ->

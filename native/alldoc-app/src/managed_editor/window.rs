@@ -35,6 +35,16 @@ pub(super) struct Window {
 /// Weak UI-local access to this registration's existing Window; never rebind it.
 pub(crate) struct Editor(Weak<Window>);
 impl Editor {
+    pub(crate) fn home_tab_height(&self, width: i32, tab: crate::library::Tab, rtl: bool) -> Option<i32> {
+        use crate::library::Tab;
+        let window = self.0.upgrade()?;
+        let selected = match tab { Tab::Recents => 0, Tab::Library => 1, Tab::Folders => 2 };
+        window.vm.with_local_frame(4, |env| {
+            env.call_method(window.object.as_obj(), jni_str!("homeTabHeight"), jni_sig!("(IIZ)I"),
+                &[JValue::Int(width), JValue::Int(selected), JValue::Bool(rtl.into())])?.i()
+        }).ok().filter(|&height| height > 0)
+    }
+
     /// Genuine Home action only. Binding does not start this one-shot preparation.
     pub(crate) fn prepare_drafts(&self, notify: impl Fn() -> bool + Send + Sync + 'static)
         -> Result<Option<PreparedDrafts>, Error> {
@@ -89,6 +99,7 @@ impl Window {
             jni_str!("app.smallthingz.alldoc.ui.DocumentEditWindow$DraftWatch"), true)?;
         env.get_method_id(&watch, jni_str!("close"), jni_sig!("()V"))?;
         env.get_method_id(&watch, jni_str!("isOpen"), jni_sig!("()Z"))?;
+        env.get_method_id(&class, jni_str!("homeTabHeight"), jni_sig!("(IIZ)I"))?;
         library_filters::check(env, &loader, &class)?;
         library_search::check(env, &loader, &class)?;
         library_page::check(env, &loader, &class)?;

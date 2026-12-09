@@ -260,6 +260,9 @@ class PreparationTests(unittest.TestCase):
             "drawable/ic_reader_close.xml",
             "drawable/ic_reader_undo.xml",
             "drawable/ic_reader_redo.xml",
+            "drawable/ic_reader_history.xml",
+            "drawable/ic_reader_description.xml",
+            "drawable/ic_reader_folder_open.xml",
 )}
         self.assertEqual(set(p.MANAGED_EDITOR_RESOURCES), expected)
         managed = p.app_inputs(self.repo, rev, managed_editor=True)

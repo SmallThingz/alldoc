@@ -1367,6 +1367,12 @@ impl Home {
 
     pub(crate) fn window_scene_with_search(&self, width_px: u32, height_px: u32, density: f32, font: f32,
         direction: LayoutDirection, catalogs: &[&str], active_search: Option<ActionId>) -> Scene {
+        self.measured_window_scene(width_px, height_px, density, font, direction, catalogs, active_search, |_, _| None)
+    }
+
+    pub(crate) fn measured_window_scene(&self, width_px: u32, height_px: u32, density: f32, font: f32,
+        direction: LayoutDirection, catalogs: &[&str], active_search: Option<ActionId>,
+        measure_tabs: impl FnOnce(i32, Tab) -> Option<i32>) -> Scene {
         let width = width_px.min(i32::MAX as u32) as i32;
         let height = height_px.min(i32::MAX as u32) as i32;
         let row = self.row_height(height_px, density, font);
@@ -1375,14 +1381,27 @@ impl Home {
         // even one pixel. Never infer IME, direction or bar insets from size.
         let dock = (width >= 3 && height >= slots).then(|| {
             let px = |n: f32| (n * home_density(density)).round() as i32;
-            let spare = height - slots * row;
-            let bottom = px(8.0).min(spare);
-            let gap = px(4.0).min(spare - bottom);
             let side = px(14.0).min((width - 3 * px(48.0)).max(0) / 2);
-            let y = height - bottom - row;
+            let measured = measure_tabs(width - 2 * side, self.tab).filter(|&v| v > 0);
+            // Stock reserves the measured navigation plus margins before upper chrome.
+            // On a tiny host protect one pixel for every fixed control and one
+            // reachable content target when possible. Keep legacy geometry without a sample.
+            let (bottom, gap, tab_height) = if let Some(natural) = measured {
+                let keep = (slots - 1).max(px(48.0).min(height / 2));
+                let tab = natural.min(height - keep);
+                let spare = height - keep - tab;
+                let bottom = px(8.0).min(spare);
+                (bottom, px(4.0).min(spare - bottom), tab)
+            } else {
+                let spare = height - slots * row;
+                let bottom = px(8.0).min(spare);
+                (bottom, px(4.0).min(spare - bottom), row)
+            };
+            let y = height - bottom - tab_height;
             (IRect::new(side, y, width - side, height - bottom), y - gap)
         });
         let content_end = dock.map_or(height, |(_, end)| end);
+        let row = if dock.is_some() { row.min(content_end / (slots - 1)) } else { row };
         let mut scene = Scene {
             #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
             page_query: None,
@@ -1406,7 +1425,7 @@ impl Home {
         let horizontal = horizontal.min(width / 12);
         let right = width - horizontal;
         let bounds = |top: i32| IRect::new(horizontal, top, right, (top + row).min(content_end));
-        let tabs = dock.map_or(bounds(0), |(r, _)| IRect::new(0, 0, r.right - r.left, row));
+        let tabs = dock.map_or(bounds(0), |(r, _)| IRect::new(0, 0, r.right - r.left, r.bottom - r.top));
         let tab_width = tabs.right - tabs.left;
         let min_target = (48.0 * home_density(density)).round() as i32;
         let gap = if dock.is_some() {
@@ -3373,6 +3392,41 @@ mod tests {
         assert_ne!(home.menu_back_owner(&reopened).unwrap(), second);
         home.reduce(HomeAction::SelectTab(Tab::Recents));
         assert!(home.menu_back_owner(&reopened).is_none());
+    }
+
+    #[test]
+    fn platform_tab_measurement_reserves_dock_and_reflows_the_same_home() {
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        for (w, measure, top, bottom, end) in [(947, 173, 438, 611, 427), (948, 196, 415, 611, 404)] {
+            let scene = home.measured_window_scene(w, 632, 421.0 / 160.0, 2.0,
+                LayoutDirection::LeftToRight, &[], None, |inner, tab| {
+                    assert_eq!((inner, tab), (w as i32 - 74, Tab::Library)); Some(measure)
+                });
+            let (dock, content_end) = scene.dock.unwrap();
+            assert_eq!((dock.top, dock.bottom, content_end), (top, bottom, end));
+            scene.with_node(|root| {
+                let (tab, _) = test_home_button(root, "Library (selected)").unwrap();
+                assert_eq!((tab.top, tab.bottom), (top, bottom));
+                let (settings, _) = test_home_button(root, "Settings").unwrap();
+                assert_eq!(settings.bottom - settings.top, end / 6);
+            });
+        }
+    }
+
+    #[test]
+    fn unsupported_and_oversize_tab_measurements_preserve_reachable_controls() {
+        let h = Home::session(true);
+        let draw = |w, ht, sample| h.measured_window_scene(w, ht, 1.0, 1.0,
+            LayoutDirection::LeftToRight, &[], None, |_, _| sample);
+        assert_eq!(draw(479, 720, Some(0)).dock, draw(479, 720, None).dock);
+        for height in [7, 8, 80, 720] {
+            let (dock, end) = draw(320, height, Some(i32::MAX)).dock.unwrap();
+            assert!(end >= 6 && end <= dock.top && dock.bottom <= height as i32 && dock.bottom > dock.top);
+        }
+        let tiny = h.measured_window_scene(2, 6, 1.0, 1.0, LayoutDirection::LeftToRight,
+            &[], None, |_, _| panic!("no measurable dock"));
+        assert!(tiny.dock.is_none());
     }
 
     #[test]

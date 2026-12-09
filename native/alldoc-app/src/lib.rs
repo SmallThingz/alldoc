@@ -325,8 +325,13 @@ impl Shell {
         let editing = self.library_search.as_ref().filter(|f| f.editing.active).map(|f| f.action);
         #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
         let editing = None;
-        self.home.window_scene_with_search(size.width, size.height, density(self.configuration),
-            font_scale(self.configuration), self.home_direction(), &[], editing)
+        let direction = self.home_direction();
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        let measure = |width, tab| self.editor.as_ref()?.0.home_tab_height(width, tab, direction == LayoutDirection::RightToLeft);
+        #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
+        let measure = |_, _| None;
+        self.home.measured_window_scene(size.width, size.height, density(self.configuration),
+            font_scale(self.configuration), direction, &[], editing, measure)
     }
 
     fn show_home(&mut self) {
@@ -519,8 +524,12 @@ impl Shell {
                     return update_zoom_controls(previous, next, |scales| flow.zoom_geometry(bounds, scales));
                 }
                 let home_row = |sample| self.home.row_height(self.metrics.height, density(sample), font_scale(sample));
+                #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+                let measures_tabs = self.editor.is_some();
+                #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
+                let measures_tabs = false;
                 let reflow = font_changed && (matches!(&self.route, Route::Reader(r) if r.uses_text_slices())
-                    || (matches!(self.route, Route::Home(_)) && !resized && home_row(previous) != home_row(next)));
+                    || (matches!(self.route, Route::Home(_)) && !resized && (measures_tabs || home_row(previous) != home_row(next))));
                 #[cfg(all(target_os = "android", feature = "external-pdf-page"))]
                 let reflow = reflow || (font_changed && matches!(&self.route,
                     Route::External(flow) if flow.pdf_failure_visible()));

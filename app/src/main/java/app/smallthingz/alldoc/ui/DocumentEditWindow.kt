@@ -77,6 +77,14 @@ internal class DocumentEditWindow private constructor(private val activity: Nati
         return modelOwner.editor(activity, this)
     }
 
+    private val homeTabs = HomeTabMeasure()
+
+    fun homeTabHeight(width: Int, selected: Int, rtl: Boolean): Int {
+        main()
+        if (dead || closing || activity.isFinishing || activity.isDestroyed) return 0
+        return homeTabs.height(activity, width, selected, rtl)
+    }
+
     fun observeLibraryFilters(publish: java.util.function.IntPredicate): LibraryFilterBinding? {
         main()
         if (dead || closing || activity.isFinishing || activity.isDestroyed) return null

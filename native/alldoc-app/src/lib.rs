@@ -331,10 +331,10 @@ impl Shell {
         #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
         let measure = |_, _| None;
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
-        let search = |action, width| self.library_search.as_ref().filter(|f| f.action == action)?
-            .preferred_height(width, direction == LayoutDirection::RightToLeft);
+        let search = |action, width, limit| self.library_search.as_ref().filter(|f| f.action == action)?
+            .preferred_height(width, limit, direction == LayoutDirection::RightToLeft);
         #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
-        let search = |_, _| None;
+        let search = |_, _, _| None;
         self.home.measured_window_scene(size.width, size.height, density(self.configuration),
             font_scale(self.configuration), direction, &[], editing, measure, search)
     }

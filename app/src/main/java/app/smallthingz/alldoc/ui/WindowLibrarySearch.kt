@@ -42,6 +42,9 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private var retired = false
     private var escapeQuery: String? = null
     private var inputRevision = 0L
+    // Stock keeps editing across ordinary focus traversal, but not across menu dismissal.
+    private val fieldFocus = input.onFocusChangeListener
+    private var editing = false
     private var focusRequest = 0L
     private val ime = host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private val keyboard = Runnable {
@@ -59,6 +62,10 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
             else SpannableStringBuilder(source, start, end).apply {
                 for (i in lastIndex downTo 0) if (this[i] == '\n' || this[i] == '\r') delete(i, i + 1)
             }
+        }
+        input.setOnFocusChangeListener { view, focused ->
+            fieldFocus?.onFocusChange(view, focused)
+            if (focused) observeEditingFocus()
         }
         input.setOnKeyListener { _, code, event ->
             if (code != KeyEvent.KEYCODE_ESCAPE || event.action != KeyEvent.ACTION_DOWN || !ownsField()) false
@@ -78,6 +85,13 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
             if (action != EditorInfo.IME_ACTION_SEARCH || !ownsField()) false
             else { input.removeCallbacks(keyboard); ime.hideSoftInputFromWindow(input.windowToken, 0); true }
         }
+    }
+
+    private fun observeEditingFocus() {
+        if (editing || escapeQuery != null || !input.hasFocus() || !ownsField()) return
+        editing = true
+        // Use the existing dirty notification: take() samples both live values.
+        if (!ready.test(1)) retired = true
     }
 
     private fun ownsField() = !closed && !retired && visit.isCurrent() && current() && field.parent === host && field.isAttachedToWindow
@@ -150,6 +164,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
                 host.addView(field, params)
                 mounted = true
                 watchAppearance()
+                observeEditingFocus() // The host may have focused this editor during attachment.
                 if (focusRequest == 0L) focus()
             } else field.layoutParams = params
         }
@@ -157,6 +172,8 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         if (host.getChildAt(host.childCount - 1) !== field) field.bringToFront()
         return true
     }
+
+    fun isEditing(): Boolean = ownsField() && (editing || input.hasFocus())
 
     fun query(): String? = if (ownsField()) escapeQuery ?: input.text.toString() else null
 
@@ -172,6 +189,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
 
     fun dismissForMenu() {
         if (closed || retired || !visit.isCurrent() || !current()) return
+        editing = false
         val request = ++focusRequest // An already scheduled layout must not reopen the keyboard.
         input.removeCallbacks(keyboard)
         if (!ownsField()) return
@@ -208,6 +226,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         input.removeCallbacks(keyboard)
         input.removeTextChangedListener(watcher)
         input.setOnEditorActionListener(null)
+        input.onFocusChangeListener = fieldFocus
         input.setOnKeyListener(null)
         field.removeOnAttachStateChangeListener(detached)
         if (field.parent === host) {

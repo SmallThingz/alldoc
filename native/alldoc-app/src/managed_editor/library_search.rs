@@ -3,13 +3,14 @@ use super::{Editor, callbacks, close_owned, mailbox};
 use jni::{Env, JValue, errors::Error, jni_sig, jni_str, objects::{JClass, JClassLoader, JObject, JString},
     refs::{Global, LoaderContext, Reference}, vm::JavaVM};
 use native_ui::{IRect, dsl::ActionId};
-use std::num::NonZeroU32;
+use crate::library::SearchEditing;
 
 pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClass<'_>) -> Result<(), Error> {
     env.get_method_id(window, jni_str!("openLibrarySearch"),
         jni_sig!("(Ljava/lang/String;ZLjava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/WindowLibrarySearch;"))?;
     let class = LoaderContext::Loader(loader).load_class(env, jni_str!("app.smallthingz.alldoc.ui.WindowLibrarySearch"), true)?;
     env.get_method_id(&class, jni_str!("place"), jni_sig!("(IIII)Z"))?;
+    env.get_method_id(&class, jni_str!("isEditing"), jni_sig!("()Z"))?;
     env.get_method_id(&class, jni_str!("query"), jni_sig!("()Ljava/lang/String;"))?;
     env.get_method_id(&class, jni_str!("clearAndFocus"), jni_sig!("()V"))?;
     env.get_method_id(&class, jni_str!("dismissForMenu"), jni_sig!("()V"))?;
@@ -18,11 +19,11 @@ pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClas
     Ok(())
 }
 
-pub(crate) enum SearchChange { Query(String), Dismiss(String), Retired }
+pub(crate) enum SearchChange { Query { text: String, editing: bool }, Dismiss(String), Retired }
 
 pub(crate) struct LibrarySearch {
     pub(crate) action: ActionId,
-    pub(crate) back: NonZeroU32,
+    pub(crate) editing: SearchEditing,
     inbox: mailbox::Inbox<i32>,
     callbacks: callbacks::Callbacks,
     vm: JavaVM,
@@ -30,7 +31,7 @@ pub(crate) struct LibrarySearch {
 }
 
 impl Editor {
-    pub(crate) fn open_search(&self, action: ActionId, value: &str, folder: bool, back: NonZeroU32,
+    pub(crate) fn open_search(&self, action: ActionId, value: &str, folder: bool,
         notify: impl Fn() -> bool + Send + Sync + 'static) -> Result<Option<LibrarySearch>, Error> {
         let Some(window) = self.0.upgrade() else { return Ok(None); };
         let (inbox, publisher) = mailbox::Inbox::new();
@@ -47,7 +48,7 @@ impl Editor {
                 Ok(binding) => binding,
                 Err(error) => { callbacks.retire(); let _ = close_owned(env, &local); return Err(error); }
             };
-            Ok(Some(LibrarySearch { action, back, inbox, callbacks, binding, vm: window.vm.clone() }))
+            Ok(Some(LibrarySearch { action, editing: SearchEditing::default(), inbox, callbacks, binding, vm: window.vm.clone() }))
         })
     }
 }
@@ -58,9 +59,11 @@ impl LibrarySearch {
             &[JValue::Int(r.left), JValue::Int(r.top), JValue::Int(r.right), JValue::Int(r.bottom)])?.z())
     }
 
-    pub(crate) fn dismiss_for_menu(&self) -> Result<(), Error> {
+    pub(crate) fn dismiss_for_menu(&mut self) -> Result<(), Error> {
         self.vm.with_local_frame(4, |env| env.call_method(&self.binding,
-            jni_str!("dismissForMenu"), jni_sig!("()V"), &[])?.v())
+            jni_str!("dismissForMenu"), jni_sig!("()V"), &[])?.v())?;
+        self.editing.set(false);
+        Ok(())
     }
 
     pub(crate) fn clear_without_focus(&self) -> Result<bool, Error> {
@@ -81,7 +84,9 @@ impl LibrarySearch {
             let text = env.call_method(&self.binding, jni_str!("query"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
             if text.is_null() { return Ok(SearchChange::Retired); }
             let value = JString::cast_local(env, text)?.try_to_string(env)?;
-            Ok(if notice == 2 { SearchChange::Dismiss(value) } else { SearchChange::Query(value) })
+            if notice == 2 { return Ok(SearchChange::Dismiss(value)); }
+            let editing = env.call_method(&self.binding, jni_str!("isEditing"), jni_sig!("()Z"), &[])?.z()?;
+            Ok(SearchChange::Query { text: value, editing })
         }))
     }
 }

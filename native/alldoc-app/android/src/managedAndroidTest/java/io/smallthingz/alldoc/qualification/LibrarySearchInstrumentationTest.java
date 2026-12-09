@@ -18,6 +18,8 @@ import android.widget.EditText;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
+import androidx.test.runner.lifecycle.Stage;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -142,6 +144,68 @@ public final class LibrarySearchInstrumentationTest {
                 assertSame(field.get(), current);
                 assertEquals("edited", current.getText().toString());
             });
+        }
+    }
+
+    @Test public void dormantSearchLetsSystemBackThroughAndRefocusStartsANewVisit() {
+        org.junit.Assume.assumeTrue("selected system Back bridge requires API 33+", android.os.Build.VERSION.SDK_INT >= 33);
+        Instrumentation runner = InstrumentationRegistry.getInstrumentation();
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", b -> assertTrue(b.performClick()));
+            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            AtomicReference<EditText> field = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
+            button(window, "Close search", b -> {
+                EditText editor = find(b.getRootView(), EditText.class, EditText::hasFocus);
+                assertNotNull(editor);
+                assertEquals("Find documents", editor.getContentDescription());
+                field.set(editor);
+                buffer.set(editor.getText());
+            });
+            whenVisible(window, Button.class, b -> b.isEnabled() && b.getText().toString().startsWith("Sort documents · "),
+                    sort -> assertTrue(sort.performClick()));
+            button(window, "Done sorting", done -> {
+                assertFalse(field.get().hasFocus());
+                assertNull(find(done.getRootView(), Button.class, b -> "Close search".contentEquals(b.getText())));
+                assertTrue(done.performClick());
+            });
+            whenVisible(window, Button.class, b -> b.getText().toString().startsWith("Sort documents · "), sort -> {
+                EditText editor = find(sort.getRootView(), EditText.class, e -> "Find documents".equals(e.getContentDescription()));
+                assertSame(field.get(), editor);
+                assertSame(buffer.get(), editor.getText());
+                assertFalse(editor.hasFocus());
+                assertNull(find(sort.getRootView(), Button.class, b -> "Close search".contentEquals(b.getText())));
+                assertTrue(editor.requestFocus());
+            });
+            button(window, "Close search", close -> {
+                assertTrue(field.get().hasFocus());
+                assertSame(buffer.get(), field.get().getText());
+            });
+            whenVisible(window, Button.class, b -> b.isEnabled() && b.getText().toString().startsWith("Sort documents · "),
+                    sort -> assertTrue(sort.performClick()));
+            whenVisible(window, Button.class, b -> "Done sorting".contentEquals(b.getText()) && imeSettled(b, false),
+                    done -> assertFalse(field.get().hasFocus()));
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            whenVisible(window, Button.class, b -> b.getText().toString().startsWith("Sort documents · ") && imeSettled(b, false),
+                    sort -> {
+                        assertSame(buffer.get(), field.get().getText());
+                        assertTrue(field.get().isAttachedToWindow());
+                        assertFalse(field.get().hasFocus());
+                        assertNull(find(sort.getRootView(), Button.class, b -> "Close search".contentEquals(b.getText())));
+                    });
+            AtomicReference<Activity> activity = new AtomicReference<>();
+            window.onActivity(activity::set);
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            // A root Back can finish the Activity or move its task to the background.
+            AtomicReference<Stage> stage = new AtomicReference<>();
+            long end = SystemClock.uptimeMillis() + 5000;
+            do {
+                runner.runOnMainSync(() -> stage.set(ActivityLifecycleMonitorRegistry.getInstance()
+                        .getLifecycleStageOf(activity.get())));
+                if (stage.get() == Stage.STOPPED || stage.get() == Stage.DESTROYED) return;
+                SystemClock.sleep(16);
+            } while (SystemClock.uptimeMillis() < end);
+            fail("The dormant field consumed Back; Library Activity remained " + stage.get());
         }
     }
 

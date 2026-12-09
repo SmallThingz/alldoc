@@ -1,4 +1,4 @@
-use crate::{Route, Shell, library::{HomeAction, HomeEffect, Tab}, managed_editor::{LibrarySearch, SearchChange}, platform_contract};
+use crate::{Route, Shell, library::{HomeAction, HomeEffect, Tab}, managed_editor::{LibrarySearch, SearchChange}};
 use native_ui::dsl::ActionId;
 
 impl Shell {
@@ -10,9 +10,8 @@ impl Shell {
 
     pub(super) fn start_search(&mut self, tab: Tab, action: ActionId, value: String) {
         self.library_search = self.editor.as_ref().and_then(|(owner, wake)| {
-            let back = platform_contract::new_back_owner()?;
             let wake = wake.clone();
-            owner.open_search(action, &value, tab == Tab::Folders, back, move || wake.wake().is_ok()).ok().flatten()
+            owner.open_search(action, &value, tab == Tab::Folders, move || wake.wake().is_ok()).ok().flatten()
         });
         if self.library_search.is_some() { self.show_home(); }
         else { self.route = Route::NeedsHost(HomeEffect::EditSearch { tab, editor: action, value }); }
@@ -56,9 +55,16 @@ impl Shell {
         self.apply_search_change(editor, change)
     }
 
+    pub(super) fn observe_search_editing(&mut self, editor: ActionId, editing: bool) -> bool {
+        self.library_search.as_mut().filter(|f| f.action == editor).is_some_and(|f| f.editing.set(editing))
+    }
+
     pub(super) fn apply_search_change(&mut self, editor: ActionId, change: Result<SearchChange, jni::errors::Error>) -> bool {
         match change {
-            Ok(SearchChange::Query(text)) => self.home.commit_search(editor, text),
+            Ok(SearchChange::Query { text, editing }) => {
+                let changed = self.observe_search_editing(editor, editing);
+                self.home.commit_search(editor, text) || changed
+            }
             Ok(SearchChange::Dismiss(text)) => {
                 self.home.commit_search(editor, text);
                 self.library_search = None;

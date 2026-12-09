@@ -543,6 +543,24 @@ struct OpenMenu {
     back_owner: Option<std::num::NonZeroU32>,
 }
 
+/// A retained EditText may outlive its editing visit. Only a visit owns Back.
+#[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+#[derive(Default)]
+pub(crate) struct SearchEditing {
+    pub(crate) active: bool,
+    pub(crate) back: Option<std::num::NonZeroU32>,
+}
+
+#[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+impl SearchEditing {
+    pub(crate) fn set(&mut self, active: bool) -> bool {
+        if self.active == active { return false; }
+        self.active = active;
+        self.back = if active { crate::platform_contract::new_back_owner() } else { None };
+        true
+    }
+}
+
 #[derive(Debug)]
 pub struct Home {
     #[cfg(any(test, all(target_os = "android", feature = "managed-document-editor")))]
@@ -2674,6 +2692,40 @@ mod tests {
         assert_eq!(home.commit_filter_change(&reopened, CheckboxChange { checked: true, ..slides }, None), None);
         assert_eq!(home.hidden, paired);
         assert_eq!(reopened.search.as_ref().unwrap().action, editor);
+    }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn retained_search_releases_back_and_close_until_a_new_editing_visit() {
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.filter_status(FilterStatus::Ready);
+        let editor = home.editor;
+        let mut visit = SearchEditing::default();
+        let render = |home: &Home, visit: &SearchEditing| home.window_scene_with_search(
+            360, 720, 1.0, 1.0, LayoutDirection::LeftToRight, &[], visit.active.then_some(editor));
+        assert!(visit.back.is_none());
+        assert!(visit.set(true));
+        let first = visit.back.unwrap();
+        let editing = render(&home, &visit);
+        assert!(labels(&editing).contains(&"Close search"));
+        assert!(!visit.set(true)); // another query or a traversal within this editing visit
+        assert_eq!(visit.back, Some(first));
+        assert_eq!(home.activate(&editing, control(&editing, "Filter documents")),
+            Some(HomeEffect::DismissSearchKeyboard(editor)));
+        assert!(visit.set(false));
+        let filter = render(&home, &visit);
+        let menu = home.menu_back_owner(&filter).unwrap();
+        assert_ne!(menu, first);
+        assert!(filter.search_bounds(editor).is_some());
+        assert!(!labels(&filter).contains(&"Close search"));
+        assert!(home.dismiss_menu_if_current(&filter, menu));
+        assert!(home.menu_back_owner(&render(&home, &visit)).is_none());
+        assert!(visit.back.is_none());
+        assert!(!visit.set(false)); // pending dirty text from before the menu
+        assert!(visit.set(true));
+        assert_ne!(visit.back.unwrap(), first);
+        assert!(labels(&render(&home, &visit)).contains(&"Close search"));
     }
 
     #[cfg(feature = "managed-document-editor")]

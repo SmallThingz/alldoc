@@ -308,7 +308,7 @@ impl Shell {
     fn home_scene(&self) -> Scene {
         let size = self.metrics;
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
-        let editing = self.library_search.as_ref().map(|field| field.action);
+        let editing = self.library_search.as_ref().filter(|f| f.editing.active).map(|f| f.action);
         #[cfg(not(all(target_os = "android", feature = "managed-document-editor")))]
         let editing = None;
         self.home.window_scene_with_search(size.width, size.height, density(self.configuration),
@@ -378,7 +378,10 @@ impl Shell {
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         let query = if poll_search {
             match self.poll_search() {
-                Some((editor, Ok(managed_editor::SearchChange::Query(value)))) => Some((editor, value)),
+                Some((editor, Ok(managed_editor::SearchChange::Query { text, editing }))) => {
+                    self.observe_search_editing(editor, editing);
+                    Some((editor, text))
+                }
                 Some((editor, change)) => {
                     self.apply_search_change(editor, change);
                     self.show_home();
@@ -405,7 +408,7 @@ impl Shell {
             Route::Home(scene) => {
                 let owner = self.home.menu_back_owner(scene);
                 #[cfg(feature = "managed-document-editor")]
-                let owner = owner.or_else(|| self.current_search().map(|f| f.back));
+                let owner = owner.or_else(|| self.current_search().and_then(|f| f.editing.back));
                 owner.map(native_ui::app::SystemBackScope)
             }
             Route::Reader(reader) => reader.home_back,
@@ -492,7 +495,8 @@ impl Shell {
                         if self.home.dismiss_menu_if_current(scene, scope.0) { true }
                         else {
                             #[cfg(feature = "managed-document-editor")]
-                            if self.current_search().is_some_and(|f| f.back == scope.0) {
+                            if self.home.menu_back_owner(scene).is_none() &&
+                                self.current_search().is_some_and(|f| f.editing.back == Some(scope.0)) {
                                 self.take_search_text();
                                 self.library_search = None;
                                 self.show_home();
@@ -575,7 +579,7 @@ impl Shell {
                     // The Home model has applied the new visibility to this session.
                     #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
                     Some(HomeEffect::DismissSearchKeyboard(editor)) => {
-                        if let Some(field) = self.library_search.as_ref().filter(|f| f.action == editor)
+                        if let Some(field) = self.library_search.as_mut().filter(|f| f.action == editor)
                             && field.dismiss_for_menu().is_err() {
                             self.library_search = None;
                         }

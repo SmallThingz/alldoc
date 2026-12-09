@@ -34,6 +34,19 @@ fn append_caption(label: &mut String, value: &str) {
     if chars.next().is_some() { label.push('…'); }
 }
 
+// Bind a command to the address it described when presented, not just its caption.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CellCommand { Clear(Address), First(Address) }
+
+impl CellCommand {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Clear(_) => "Clear cell selection",
+            Self::First(_) => "Select first visible cell",
+        }
+    }
+}
+
 struct Entry {
     address: Address,
     block: u32,
@@ -93,6 +106,7 @@ pub(super) struct Grid {
     visible: Vec<Visible>,
     projection: Option<(SheetToken, Pose)>,
     showing_field: Option<ActionId>,
+    selection_action: Option<(CellCommand, ActionId)>,
 }
 
 impl Grid {
@@ -136,11 +150,12 @@ impl Grid {
             showing: false, pending_anchor: None,
             status_key: None, status: String::new(), selected_label: String::new(),
             location_key: None, location: String::new(),
-            viewport: None, density: 1.0, visible: Vec::new(), projection: None, showing_field: None,
+            viewport: None, density: 1.0, visible: Vec::new(), projection: None, showing_field: None, selection_action: None,
         })
     }
 
     pub(super) fn invalidate_layout(&mut self) {
+        self.selection_action = None;
         self.control_mask = 0;
         self.viewport = None;
         self.projection = None;
@@ -161,6 +176,7 @@ impl Grid {
                 .or(self.selected()).or_else(|| self.first_address());
         } else {
             if !self.renew_text_mode() { return false; }
+            self.selection_action = None;
             // Retire widget-local selection when leaving the mounted grid.
             self.showing_field = None;
             self.visible.clear();
@@ -261,6 +277,7 @@ impl Grid {
             self.worksheet.install_geometry(self.worksheet.token(), Geometry::text_cells(id, data.rows, data.columns));
             self.pending_anchor = self.first_address();
         }
+        self.selection_action = None;
         self.controls = controls;
         self.control_mask = 0;
         self.visible.clear();
@@ -269,7 +286,32 @@ impl Grid {
         true
     }
 
+    fn bind_selection_action(&mut self, command: Option<CellCommand>) -> Option<(CellCommand, ActionId)> {
+        if self.selection_action.map(|(c, _)| c) != command {
+            self.selection_action = command.and_then(|c| reader_actions::<1>().map(|[id]| (c, id)));
+        }
+        self.selection_action
+    }
+
     pub(super) fn activate(&mut self, action: ActionId) -> bool {
+        if let Some((command, _)) = self.selection_action.filter(|&(_, id)| id == action) {
+            let token = self.worksheet.token();
+            let active = self.pending_anchor.or_else(|| self.selected());
+            let applied = match command {
+                CellCommand::Clear(address) if active == Some(address) => {
+                    let pending = self.pending_anchor.take().is_some();
+                    self.worksheet.clear_selection(token) || pending
+                }
+                CellCommand::First(address) if active.is_none()
+                    && self.projection == Some((token, self.worksheet.pose()))
+                    && self.visible.first().is_some_and(|cell| cell.address == address) =>
+                    self.worksheet.viewport_generation().is_some_and(|generation|
+                        self.worksheet.select_cell(token, generation, address.0, address.1)),
+                _ => false,
+            };
+            if applied { self.selection_action = None; self.showing_field = None; }
+            return applied;
+        }
         if let Some(control) = self.controls.iter().position(|&id| id == action) {
             if self.control_mask & (1 << control) == 0 { return false; }
             return match control {
@@ -285,7 +327,7 @@ impl Grid {
         let Address(row, column) = cell.address;
         let prior = self.selected();
         if !self.worksheet.select_cell(self.worksheet.token(), generation, row, column) { return false; }
-        if self.selected() != prior { self.showing_field = None; }
+        if self.selected() != prior { self.selection_action = None; self.showing_field = None; }
         true
     }
 
@@ -411,6 +453,17 @@ impl Grid {
         let dock = dp(64.0).min(h / 4);
         let bottom = (h - dock).min(toolbar.saturating_add(dp(960.0)));
         let usable = w / 3 >= target && w >= dp(192.0) && bottom - toolbar >= dp(36.0);
+        let has_entries = !self.sheet_data().entries.is_empty();
+        // Do not crowd out existing controls or the readable value on short windows.
+        let space = if usable {
+            h - dock - toolbar >= row.saturating_add(dp(36.0))
+        } else {
+            (self.pending_anchor.is_some() || self.selected().is_some())
+                && h >= row.saturating_add(target.max(dp(24.0)))
+        };
+        let command_height = if has_entries && w >= target && space { row } else { 0 };
+        let content_h = h - command_height;
+        let bottom = (content_h - dock).min(toolbar.saturating_add(dp(960.0)));
         // A separate line keeps the camera readable even with a long sheet
         // title. On short windows retain the existing controls and cell band.
         let separate_location = usable && bottom - toolbar >= dp(36.0) + dp(28.0);
@@ -423,8 +476,12 @@ impl Grid {
         // the window cannot project the grid. Reading it must not move the camera.
         let active = self.pending_anchor.or_else(|| self.selected());
         let selected_value = active.and_then(|address| self.value(preview, address));
-        let has_entries = !self.sheet_data().entries.is_empty();
-        let fits_value = w >= target && h >= target.max(dp(24.0));
+        let command = if command_height > 0 {
+            active.map(CellCommand::Clear).or_else(|| self.visible.first().map(|c| CellCommand::First(c.address)))
+        } else { None };
+        let command_node = self.bind_selection_action(command).map(|(c, id)|
+            ui!(button(IRect::new(0, content_h, w, h), None, c.label(), id, true)));
+        let fits_value = w >= target && content_h >= target.max(dp(24.0));
         if !(usable || fits_value) || !selected_value.is_some_and(|value| !value.is_empty()) {
             self.showing_field = None;
         } else if self.showing_field.is_none() {
@@ -452,6 +509,17 @@ impl Grid {
         };
         if !usable || !has_entries {
             let live = &mut self.control_mask;
+            if let Some(button) = command_node {
+                let field = IRect::new(0, 0, w, content_h);
+                let value = if selected_value.is_some_and(|s| !s.is_empty()) { value_node(field) }
+                    else { ui!(text(field, None, "No decoded value at this address.")) };
+                let children = [value, button];
+                return layout.with_body_node(text, reader_actions, palette,
+                    |bounds, _| ui!(frame(bounds, None, &children)), |root| {
+                        *live = Self::sheet_mask(root, section_ids);
+                        submit(root)
+                    });
+            }
             if fits_value && selected_value.is_some_and(|value| !value.is_empty()) {
                 return layout.with_body_node(text, reader_actions, palette,
                     |bounds, _| value_node(bounds), |root| {
@@ -471,7 +539,7 @@ impl Grid {
         let pan = self.worksheet.projection().map_or([false; 4], |view| view.pan_availability());
         let zoom = self.worksheet.pose().zoom;
         let enabled = [pan[0], pan[1], pan[2], pan[3], zoom > MIN_ZOOM, zoom < MAX_ZOOM];
-        let mut children = Vec::with_capacity(self.visible.len() + 8 + usize::from(separate_location));
+        let mut children = Vec::with_capacity(self.visible.len() + 8 + usize::from(separate_location) + usize::from(command_node.is_some()));
         for (i, label) in CONTROL_LABELS.into_iter().enumerate() {
             let col = (i % 3) as i32;
             let top = (i / 3) as i32 * row;
@@ -487,8 +555,8 @@ impl Grid {
             let label = if Some(cell.address) == active { &*self.selected_label } else { &*cell.label };
             children.push(ui!(button(cell.bounds, None, label, cell.action, true)));
         }
-        let field = IRect::new(0, h - dock + dock / 3, w, h);
-        let hint = IRect::new(0, h - dock, w, field.top);
+        let field = IRect::new(0, content_h - dock + dock / 3, w, content_h);
+        let hint = IRect::new(0, content_h - dock, w, field.top);
         let message = match (active, selected_value) {
             (None, _) => "Choose a cell to read its value.",
             (Some(_), None | Some("")) => "No decoded value at this address.",
@@ -499,6 +567,7 @@ impl Grid {
         children.push(ui!(text(hint, None, message)));
         if selected_value.is_some() { children.push(value_node(field)); }
         let live = &mut self.control_mask;
+        children.extend(command_node);
         let body_mask = enabled.into_iter().enumerate().fold(0, |bits, (i, on)| bits | ((on as u16) << i));
         layout.with_body_node(text, reader_actions, palette,
             |bounds, _| ui!(frame(bounds, None, &children)), |root| {
@@ -868,6 +937,61 @@ mod tests {
         // possible clipped band on each axis.
         assert!(!grid.visible.is_empty() && grid.visible.len() <= 21 * 81);
         assert!(grid.selected() == Some(Address(1_048_575, 16_383)));
+    }
+
+    #[test]
+    fn selection_commands_follow_the_displayed_cells_not_a_previous_control() {
+        let mut shell = mount(include_bytes!("../../documents/fixtures/repeated-cells.ods"));
+        press(&mut shell, "Worksheet grid");
+        let clear_a = button(&shell, "Clear cell selection").expect("no worksheet Clear action").0;
+        press(&mut shell, "Cell B1: Value");
+        let clear_b = button(&shell, "Clear cell selection").unwrap().0;
+        assert_ne!(clear_a, clear_b, "same text is not the same selection");
+        assert!(shell.update(AppEvent::Action(clear_a)).is_empty());
+        selected(&shell, "Value");
+        press(&mut shell, "Clear cell selection");
+        let first = button(&shell, "Select first visible cell").unwrap().0;
+        assert!(shell.update(AppEvent::Action(clear_b)).is_empty());
+        press(&mut shell, "Pan right");
+        let new_first = button(&shell, "Select first visible cell").unwrap().0;
+        assert_ne!(first, new_first);
+        assert!(shell.update(AppEvent::Action(first)).is_empty());
+        let (corner, pose) = {
+            let Route::Reader(reader) = &shell.route else { panic!("lost reader") };
+            let grid = reader.grid.as_ref().unwrap().borrow();
+            assert!(grid.selected().is_none() && grid.showing_field.is_none());
+            (grid.visible[0].address, grid.worksheet.pose())
+        };
+        assert!(corner.1 > 0);
+        press(&mut shell, "Select first visible cell");
+        assert!(button(&shell, &format!("Selected: {corner}: Value")).is_some());
+        let Route::Reader(reader) = &shell.route else { panic!("lost reader") };
+        assert_eq!(reader.grid.as_ref().unwrap().borrow().worksheet.pose(), pose);
+        selected(&shell, "Value");
+        press(&mut shell, "Next sheet");
+        assert!(button(&shell, "Select first visible cell").is_none());
+        assert!(button(&shell, "Clear cell selection").is_none());
+        assert!(shell.update(AppEvent::Action(new_first)).is_empty());
+    }
+
+    #[test]
+    fn selection_commands_clear_a_pending_compact_anchor_without_selecting_an_invisible_cell() {
+        let mut shell = mount(&sparse_ods());
+        shell.update(AppEvent::Resized(WindowMetrics::new(140, 760)));
+        press(&mut shell, "Worksheet grid");
+        let old = button(&shell, "Clear cell selection").expect("no compact Clear action").0;
+        press(&mut shell, "Clear cell selection");
+        assert!(!button(&shell, "Select first visible cell").is_some_and(|(_, _, enabled)| enabled));
+        shell.update(AppEvent::Resized(WindowMetrics::new(360, 760)));
+        let first = button(&shell, "Select first visible cell").unwrap();
+        assert!(first.2 && shell.update(AppEvent::Action(old)).is_empty());
+        press(&mut shell, "Select first visible cell");
+        // The deferred, distant authored cell must not become selected on resize.
+        assert!(button(&shell, "Selected: Cell A1").is_some());
+        let clear = button(&shell, "Clear cell selection").unwrap().0;
+        press(&mut shell, "Text preview");
+        press(&mut shell, "Worksheet grid");
+        assert!(shell.update(AppEvent::Action(clear)).is_empty());
     }
 
     #[test]

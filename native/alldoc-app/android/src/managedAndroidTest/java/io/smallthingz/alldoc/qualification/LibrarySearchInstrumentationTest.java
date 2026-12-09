@@ -273,6 +273,53 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** Same indexed ODS and roomy grid. Use painted cell bounds, not the first decoded entry. */
+    @Test public void worksheetKeyboardClearsSelectionAndSelectsTheFirstVisibleCell() {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.repeatedOdsRow");
+        org.junit.Assume.assumeTrue("requires the existing repeated-cells ODS", row != null);
+        assertFalse(row.isEmpty());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
+            activateReaderButtonFromKeyboard(window, "Worksheet grid");
+            activateReaderButtonFromKeyboard(window, "Cell B1: Value");
+            button(window, "Selected: Cell B1: Value", b -> assertTrue(b.isShown()));
+            activateReaderButtonFromKeyboard(window, "Clear cell selection");
+            button(window, "Select first visible cell", b -> assertNull(find(b.getRootView(),
+                    android.widget.TextView.class, v -> "Selected cell value".equals(v.getHint()))));
+            String origin = visibleWorksheetLocation(window, 100, null);
+            activateReaderButtonFromKeyboard(window, "Pan right");
+            String panned = visibleWorksheetLocation(window, 100, origin);
+            AtomicReference<String> first = new AtomicReference<>();
+            button(window, "Select first visible cell", b -> {
+                Rect best = null;
+                for (View v : b.getRootView().getTouchables()) {
+                    if (!(v instanceof Button) || !v.isShown()) continue;
+                    String caption = ((Button) v).getText().toString();
+                    if (!caption.startsWith("Cell ")) continue;
+                    Rect rect = new Rect();
+                    if (!v.getGlobalVisibleRect(rect) || rect.isEmpty()) continue;
+                    if (best == null || rect.top < best.top || (rect.top == best.top && rect.left < best.left)) {
+                        best = rect;
+                        first.set(caption);
+                    }
+                }
+                assertNotNull("no visible worksheet cells after pan", first.get());
+                assertNotEquals("Cell A1: Value", first.get());
+            });
+            activateReaderButtonFromKeyboard(window, "Select first visible cell");
+            button(window, "Selected: " + first.get(), b -> assertTrue(b.isShown()));
+            assertEquals(panned, visibleWorksheetLocation(window, 100, null));
+            whenVisible(window, android.widget.TextView.class,
+                    v -> "Selected cell value".equals(v.getHint()), value -> {
+                assertTrue(value.isTextSelectable());
+                assertEquals("Value", value.getText().toString());
+            });
+            activateReaderButtonFromKeyboard(window, "Back to Home");
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus()));
+        }
+    }
+
     /** Same indexed ODS, in an already arranged window with room for a value but not the grid. */
     @Test public void compactWorksheetShowsASelectableValueWithoutGridControls() {
         String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.compactRepeatedOdsRow");

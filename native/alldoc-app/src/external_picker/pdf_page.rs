@@ -535,7 +535,7 @@ impl<I> PdfPage<I> {
         let [previous_id, next_id] = self.pager_actions();
         let previous_enabled = self.destination(previous_id).is_some();
         let next_enabled = self.destination(next_id).is_some();
-        let layout = ErrorLayout::new(bounds, size, status, retry.is_some(), previous_enabled || next_enabled);
+        let layout = ErrorLayout::new(bounds, size, status, retry.is_some(), [previous_enabled, next_enabled]);
         let button = |slot: IRect, label, action, enabled| ui!(button(slot, None, label, action, enabled));
         let mut primary = [
             layout.back.map(|slot| button(slot, "Back", self.home, true)),
@@ -545,10 +545,11 @@ impl<I> PdfPage<I> {
         // Keep declared order aligned to top-to-bottom, then left-to-right.
         // Actual native accessibility traversal remains host-owned.
         primary.sort_unstable_by_key(|node| node.as_ref().map(|node| (node.bounds.top, node.bounds.left)));
-        let pager = layout.pager.map(|[previous, next]| [
-            button(previous, "Previous", previous_id, previous_enabled),
-            button(next, "Next", next_id, next_enabled),
-        ]);
+        let [previous, next] = layout.pager;
+        let pager = [
+            previous.map(|slot| button(slot, "Previous", previous_id, previous_enabled)),
+            next.map(|slot| button(slot, "Next", next_id, next_enabled)),
+        ];
         const EMPTY: IRect = IRect::new(0, 0, 0, 0);
         // Spend only space left by the notice and recovery/navigation targets.
         // A previous page's bitmap cannot illustrate the failed page.
@@ -556,7 +557,7 @@ impl<I> PdfPage<I> {
             .and_then(|base| {
                 let mut top = layout.notice?.0.bottom;
                 for slot in [layout.back, layout.retry].into_iter().flatten() { top = top.max(slot.bottom); }
-                let bottom = layout.pager.map_or(bounds.bottom, |[a, b]| a.top.min(b.top));
+                let bottom = layout.pager.iter().flatten().map(|slot| slot.top).min().unwrap_or(bounds.bottom);
                 let extent = (bounds.right.checked_sub(bounds.left)?, bottom.checked_sub(top)?);
                 let fit = aspect_fit(base.candidate.plan.metrics, extent)?;
                 Some(image_node(IRect::new(bounds.left + fit.left, top + fit.top,
@@ -1411,6 +1412,66 @@ mod tests {
         for (w, h, density, font) in [(360,320,1.0,2.0), (640,160,1.0,2.0), (1144,1092,2.0,1.0), (0,0,1.0,1.0)] {
             page.configure_viewport(w, h, density, font);
             assert_eq!(page.layout.body_bounds(), ReaderLayout::new(w, h, density).body_bounds());
+        }
+    }
+
+    #[test]
+    fn narrow_failed_pdf_pages_keep_every_available_direction() {
+        let reason = "Could not render the PDF page.";
+        let width = 160;
+        for (failed_page, go_forward, height) in [(0, true, 272), (2, false, 272), (1, false, 336), (1, true, 336)] {
+            let mut page = reader();
+            page.set_viewport(width, height, 1.0);
+            for n in 0..failed_page {
+                install_adjacent(&mut page, n, n as u8);
+                assert!(page.navigate(page.pager_actions()[1]));
+            }
+            let request = page.take_request().unwrap();
+            assert_eq!(request.page, failed_page);
+            assert_eq!(page.finish_idle(Err((request, reason))), Completion::Failed);
+            let retry = page.retry_action().unwrap();
+            let number = failed_page + 1;
+            let bounds = IRect::new(0, 0, width, height);
+            let size = ErrorSizing::new(1.0, 1.0, number);
+            let handle = page.with_preview(bounds, 1.0, 1.0, |_, _| panic!("another page's pixels"), |root| {
+                let Content::Frame { children } = root.content else { panic!("expected recovery controls") };
+                let button = |name: &str| children.iter().find_map(|n| match n.content {
+                    Content::Button { label, enabled: true, action, .. } if name == label => Some((n.bounds, action)),
+                    _ => None,
+                });
+                let (back_bounds, back) = button("Back").unwrap();
+                assert_eq!(back, page.home);
+                assert!(size.fits_back(back_bounds));
+                let (retry_bounds, retry_id) = button(&format!("Retry page {number}")).unwrap();
+                assert_eq!(retry_id, retry);
+                assert!(size.fits_retry(retry_bounds));
+                let message = format!("Could not load page {number}: {reason}");
+                assert!(children.iter().any(|n| matches!(n.content, Content::Text { text } if text == message && size.fits_text(n.bounds, text))));
+                let pager = [button("Previous"), button("Next")];
+                assert_eq!(pager.map(|b| b.map(|(_, a)| a)), [
+                    (failed_page > 0).then_some(page.pager_actions()[0]),
+                    (failed_page < 2).then_some(page.pager_actions()[1]),
+                ], "available page navigation at {width}x{height} after page {number} failed");
+                for (r, _) in pager.into_iter().flatten() { assert!(size.fits_action(r)); }
+                for (i, node) in children.iter().enumerate() {
+                    let a = node.bounds;
+                    assert!(a.left >= 0 && a.right <= width && a.top >= 0 && a.bottom <= height);
+                    for b in &children[..i] {
+                        let b = b.bounds;
+                        assert!(a.left >= b.right || a.right <= b.left || a.top >= b.bottom || a.bottom <= b.top);
+                    }
+                }
+                pager[usize::from(go_forward)].unwrap().1
+            });
+            assert!(page.take_request().is_none(), "drawing the error must not retry it");
+            assert!(page.navigate(handle));
+            assert!(!page.navigate(retry), "Retry belongs to the old page");
+            if go_forward {
+                assert_eq!(page.take_request().unwrap().page, failed_page + 1);
+            } else {
+                assert!(page.take_request().is_none(), "return to the retained page");
+                assert_eq!(page.shown_page(), Some(failed_page - 1));
+            }
         }
     }
 

@@ -239,10 +239,6 @@ impl Grid {
         true
     }
 
-    fn selected_field(&mut self) {
-        self.showing_field = self.selected_block().and_then(|_| reader_actions::<1>().map(|[id]| id));
-    }
-
     pub(super) fn activate(&mut self, action: ActionId) -> bool {
         if let Some(control) = self.controls.iter().position(|&id| id == action) {
             if self.control_mask & (1 << control) == 0 { return false; }
@@ -257,8 +253,9 @@ impl Grid {
         let Some(cell) = self.visible.iter().find(|cell| cell.action == action) else { return false; };
         let Some(generation) = self.worksheet.viewport_generation() else { return false; };
         let Address(row, column) = cell.address;
+        let prior = self.selected();
         if !self.worksheet.select_cell(self.worksheet.token(), generation, row, column) { return false; }
-        self.selected_field();
+        if self.selected() != prior { self.showing_field = None; }
         true
     }
 
@@ -300,11 +297,11 @@ impl Grid {
         if let Some(Address(row, column)) = self.pending_anchor {
             if self.worksheet.projection().is_some() {
                 self.pending_anchor = None;
-                let prior = self.selected();
                 if let Some(generation) = self.worksheet.viewport_generation() {
                     self.worksheet.reveal_cell(self.worksheet.token(), generation, row, column);
                 }
-                if prior != self.selected() { self.showing_field = None; }
+                // The compact body may already be displaying this anchor.
+                if self.selected() != Some(Address(row, column)) { self.showing_field = None; }
             }
         }
 
@@ -389,13 +386,16 @@ impl Grid {
             else { IRect::new(0, 0, 0, 0) };
         self.project(rect, unit, preview);
 
-        let active = self.selected();
+        // A pending text-to-grid reveal identifies a decoded cell even when
+        // the window cannot project the grid. Reading it must not move the camera.
+        let active = self.pending_anchor.or_else(|| self.selected());
         let selected_value = active.and_then(|address| self.value(preview, address));
         let has_entries = !self.sheet_data().entries.is_empty();
-        if !usable || !has_entries {
+        let fits_value = w >= target && h >= target.max(dp(24.0));
+        if !(usable || fits_value) || !selected_value.is_some_and(|value| !value.is_empty()) {
             self.showing_field = None;
-        } else if self.showing_field.is_none() && selected_value.is_some_and(|value| !value.is_empty()) {
-            self.selected_field();
+        } else if self.showing_field.is_none() {
+            self.showing_field = reader_actions::<1>().map(|[id]| id);
         }
         self.update_status(preview, active);
         let section_ids = [self.controls[PREVIOUS_SHEET], self.controls[NEXT_SHEET]];
@@ -405,10 +405,30 @@ impl Grid {
             back: ReaderAction { label: "Back to Home", action: back.0, enabled: true },
             paging: None,
         };
+        #[cfg(target_os = "android")]
+        let declaration = self.showing_field.zip(selected_value.filter(|s| !s.is_empty())).map(|(action, value)| {
+            use native_ui::dsl::{TextField, TextFieldDeclaration};
+            TextFieldDeclaration { action, field: TextField { read_only: true, ..TextField::new(value, "Selected cell value") } }
+        });
+        let value_node = |bounds| {
+            #[cfg(target_os = "android")]
+            if let Some(declaration) = declaration.as_ref() {
+                return Node::selectable_text(bounds, None, declaration);
+            }
+            ui!(text(bounds, None, selected_value.unwrap_or("")))
+        };
         if !usable || !has_entries {
-            let message = if usable { "No decoded cell values on this sheet." }
-                else { "Not enough room for the grid. Open Text preview." };
             let live = &mut self.control_mask;
+            if fits_value && selected_value.is_some_and(|value| !value.is_empty()) {
+                return layout.with_body_node(text, reader_actions, palette,
+                    |bounds, _| value_node(bounds), |root| {
+                        *live = Self::sheet_mask(root, section_ids);
+                        submit(root)
+                    });
+            }
+            let message = if !has_entries { "No decoded cell values on this sheet." }
+                else if fits_value && active.is_some() { "No decoded value at this address." }
+                else { "Not enough room for the grid. Open Text preview." };
             return layout.with_node(ReaderText { body: message, ..text }, reader_actions, palette, |root| {
                 *live = Self::sheet_mask(root, section_ids);
                 submit(root)
@@ -441,21 +461,7 @@ impl Grid {
             _ => "Selected value",
         };
         children.push(ui!(text(hint, None, message)));
-        #[cfg(target_os = "android")]
-        let declaration = self.showing_field.zip(selected_value.filter(|s| !s.is_empty())).map(|(action, value)| {
-            use native_ui::dsl::{TextField, TextFieldDeclaration};
-            TextFieldDeclaration { action, field: TextField { read_only: true, ..TextField::new(value, "Selected cell value") } }
-        });
-        if let Some(value) = selected_value {
-            #[cfg(target_os = "android")]
-            if let Some(declaration) = declaration.as_ref() {
-                children.push(Node::selectable_text(field, None, declaration));
-            } else {
-                children.push(ui!(text(field, None, value)));
-            }
-            #[cfg(not(target_os = "android"))]
-            children.push(ui!(text(field, None, value)));
-        }
+        if selected_value.is_some() { children.push(value_node(field)); }
         let live = &mut self.control_mask;
         let body_mask = enabled.into_iter().enumerate().fold(0, |bits, (i, on)| bits | ((on as u16) << i));
         layout.with_body_node(text, reader_actions, palette,
@@ -642,7 +648,7 @@ mod tests {
         press(&mut shell, "Next text");
         let before = body(&shell, "reading plan", true);
         press(&mut shell, "Worksheet grid");
-        let _ = body(&shell, "Not enough room for the grid. Open Text preview.", false);
+        selected(&shell, "AllDoc reading plan"); // compact body, not the paginated text fragment
         press(&mut shell, "Text preview");
         let after = body(&shell, "reading plan", true);
         assert_eq!(before != after, cfg!(target_os = "android"));
@@ -746,6 +752,40 @@ mod tests {
         press(&mut shell, "Text preview");
         assert!(shell.update(AppEvent::Action(prev)).is_empty(), "a prior text view switched sheets");
         press(&mut shell, "Previous sheet");
+    }
+
+    #[test]
+    fn compact_worksheet_keeps_the_pending_value_without_fabricating_a_grid() {
+        const RTL: &str = "תא\u{202e}א\u{202c}\u{2028}مرحبا\u{2067}\u{2069}\u{2029}סוף";
+        let mut shell = mount(&sparse_ods());
+        shell.update(AppEvent::Resized(WindowMetrics::new(140, 760)));
+        press(&mut shell, "Worksheet grid");
+        selected(&shell, RTL); // full value, not the sanitized button caption
+        assert!(button(&shell, "Pan up").is_none());
+        assert!(button(&shell, "Cell A1").is_none());
+        press(&mut shell, "Next sheet");
+        selected(&shell, "Second sheet far cell");
+        shell.update(AppEvent::Resized(WindowMetrics::new(360, 760)));
+        assert!(button(&shell, "Selected: Cell E900001: Second sheet far cell").is_some());
+        // A blank cell has no authored value. Do not retain the previous one
+        // or substitute the first decoded cell when the viewport narrows.
+        press(&mut shell, "Cell D900001");
+        shell.update(AppEvent::Resized(WindowMetrics::new(140, 760)));
+        shell.with_node(ReaderPalette::Inherit, |root| {
+            let mut gap = false;
+            for_nodes(root, &mut |node| match node.content {
+                Content::Text { text } => {
+                    assert_ne!(text, "Second sheet far cell");
+                    gap |= text == "No decoded value at this address.";
+                }
+                #[cfg(target_os = "android")]
+                Content::SelectableText { .. } => panic!("a grid gap mounted a value field"),
+                _ => {}
+            });
+            assert!(gap);
+        }).unwrap();
+        press(&mut shell, "Text preview");
+        assert!(button(&shell, "Worksheet grid").is_some());
     }
 
     #[test]

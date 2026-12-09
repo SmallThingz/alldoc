@@ -222,6 +222,44 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** Same indexed ODS, in an already arranged window with room for a value but not the grid. */
+    @Test public void compactWorksheetShowsASelectableValueWithoutGridControls() {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.compactRepeatedOdsRow");
+        org.junit.Assume.assumeTrue("requires compact viewport and indexed repeated-cells ODS", row != null);
+        assertFalse(row.isEmpty());
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
+            activateReaderButtonFromKeyboard(window, "Worksheet grid");
+            accessibleTextStartsWith(window, "Sheet 1: Repeated values");
+            whenVisible(window, android.widget.TextView.class,
+                    v -> "Selected cell value".equals(v.getHint()) && "Value".contentEquals(v.getText()), value -> {
+                assertNull("fixture must exercise the compact body", find(value.getRootView(), Button.class,
+                        b -> "Zoom in".contentEquals(b.getText())));
+                assertTrue(value.isTextSelectable());
+                android.os.Bundle range = new android.os.Bundle();
+                range.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 1);
+                range.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 4);
+                assertTrue(value.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, range));
+                AccessibilityNodeInfo node = value.createAccessibilityNodeInfo();
+                try {
+                    assertTrue(node.isVisibleToUser());
+                    assertEquals("Value", String.valueOf(node.getText()));
+                    assertEquals(1, node.getTextSelectionStart());
+                    assertEquals(4, node.getTextSelectionEnd());
+                } finally { node.recycle(); }
+            });
+            activateReaderButtonFromKeyboard(window, "Next sheet");
+            whenVisible(window, android.widget.TextView.class,
+                    v -> "No decoded cell values on this sheet.".contentEquals(v.getText()), message ->
+                            assertNull(find(message.getRootView(), android.widget.TextView.class,
+                                    v -> "Selected cell value".equals(v.getHint()))));
+            activateReaderButtonFromKeyboard(window, "Text preview");
+            activateReaderButtonFromKeyboard(window, "Back to Home");
+            documentRow(window, row, v -> assertTrue(v.hasWindowFocus()));
+        }
+    }
+
     /** Original-colors office-guide.pdf, already indexed under a unique caption on the owner's target. */
     @Test public void systemBackFromTheSecondRenderedPdfPageRestoresLibrary() throws Exception {
         org.junit.Assume.assumeTrue("requires the system Back bridge", android.os.Build.VERSION.SDK_INT >= 33);

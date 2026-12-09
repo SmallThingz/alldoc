@@ -370,6 +370,15 @@ impl<I> PdfPage<I> {
             && r.shown_ticket == self.shown_ticket() && self.rasters.base_completion_current(r.ticket)
     }
 
+    // B was dispatched for a different fit. If the window has returned to A,
+    // only the already installed A can be ready, never B's late pixels. A page
+    // or palette change cancels the pending ticket even on a round trip.
+    fn returned_to_shown_fit(&self, r: BaseRequest) -> bool {
+        r.replacement == Replacement::Preserve && r.generation < self.generation
+            && r.shown_ticket == self.shown_ticket() && self.rasters.base_completion_current(r.ticket)
+            && self.shown_fits(self.layout.body_size()) && !self.shown_fits(r.body)
+    }
+
     /// On rejection, discard on the originating worker and await its idle acknowledgment.
     pub(super) fn preflight(&self, candidate: Candidate) -> Option<Promotion> {
         let r = candidate.request();
@@ -383,9 +392,10 @@ impl<I> PdfPage<I> {
         let r = match &result { Ok(base) => base.candidate.request(), Err((r, _)) => *r };
         if !matches!(self.load, Load::Pending(held) if held == r) { return Completion::Stale; }
         if !self.admissible(r) || !self.rasters.finish_base(r.ticket, result.is_ok()) {
+            let ready = self.returned_to_shown_fit(r);
             self.rasters.cancel_base(r.ticket);
             if self.rasters.base(r.page).is_none() { self.rasters.evict(r.page); }
-            self.load = Load::Needed;
+            self.load = if ready { Load::Ready } else { Load::Needed };
             return Completion::Stale;
         }
         let prepared = match result {
@@ -852,6 +862,66 @@ mod tests {
         assert!(page.take_request().is_none());
         assert!(page.navigate(retry));
         assert!(page.take_request().is_some());
+    }
+
+    #[test]
+    fn resize_round_trip_restores_only_the_installed_fit_after_its_worker_is_idle() {
+        for promoted in [false, true] {
+            let mut page = reader();
+            let first = page.take_request().unwrap();
+            assert_eq!(page.finish_idle(Ok(office_base(first, 11))), Completion::Installed);
+            page.set_viewport(1144, 942, 2.0);
+            let changed = page.take_request().unwrap();
+            let other = office_base(changed, 22);
+            assert!(page.preflight(other.candidate).is_some());
+            page.set_viewport(1208, 1092, 2.0); // Same fit as A, different letterbox.
+            assert!(page.preflight(other.candidate).is_none());
+            assert_eq!(page.finish_idle(Err((first, "duplicate"))), Completion::Stale);
+            assert!(matches!(page.load, Load::Pending(held) if held == changed));
+            assert!(page.take_request().is_none());
+            let late = if promoted { Ok(other) } else { Err((changed, "obsolete render")) };
+            assert_eq!(page.finish_idle(late), Completion::Stale);
+            assert!(matches!(page.load, Load::Ready), "returning to the installed fit left the Reader waiting");
+            assert!(page.take_request().is_none() && page.retry_action().is_none());
+            assert_displayed(&page, first, 11);
+            assert!(!page.rasters.base_completion_current(changed.ticket));
+            assert_eq!(page.finish_idle(Ok(office_base(changed, 33))), Completion::Stale);
+            assert_displayed(&page, first, 11);
+            #[cfg(feature = "external-pdf-zoom")]
+            {
+                let source = page.zoom_source().unwrap();
+                assert_eq!(source.base, first.ticket);
+                assert!(source.epoch > first.generation);
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_size_request_cannot_restore_a_cancelled_or_different_fit() {
+        for change in ["page", "appearance", "different fit", "hidden"] {
+            let mut page = reader();
+            let first = page.take_request().unwrap();
+            assert_eq!(page.finish_idle(Ok(office_base(first, 11))), Completion::Installed);
+            page.set_viewport(1144, 942, 2.0);
+            let changed = page.take_request().unwrap();
+            if change == "page" {
+                assert!(page.navigate(page.pager_actions()[1]));
+                assert!(page.navigate(page.pager_actions()[0]));
+            } else if change == "appearance" {
+                page.set_appearance(ink(true));
+                page.set_appearance(None);
+            }
+            let height = match change { "different fit" => 993, "hidden" => 0, _ => 1092 };
+            page.set_viewport(1144, height, 2.0);
+            assert_eq!(page.finish_idle(Err((changed, "obsolete"))), Completion::Stale);
+            assert!(matches!(page.load, Load::Needed));
+            if change == "hidden" { assert!(page.take_request().is_none()); }
+            else {
+                let fresh = page.take_request().unwrap();
+                assert_ne!(fresh.ticket, changed.ticket);
+                assert_ne!(fresh.ticket, first.ticket);
+            }
+        }
     }
 
     #[test]

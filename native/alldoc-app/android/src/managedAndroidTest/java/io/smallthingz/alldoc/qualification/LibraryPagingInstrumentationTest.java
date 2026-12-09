@@ -3,6 +3,7 @@ package io.smallthingz.alldoc.qualification;
 
 import android.graphics.Rect;
 import android.os.Bundle;
+import android.text.Layout;
 import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,7 +18,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.*;
 
-/** Observe a previously arranged fixture failure on the original managed window. */
+/** Observe the already arranged Library fixture on its original managed window. */
 @RunWith(AndroidJUnit4.class)
 public final class LibraryPagingInstrumentationTest {
     @Test public void retainedDocumentAndRetryExposeTheStockOrderAndAction() throws Exception {
@@ -80,6 +81,72 @@ public final class LibraryPagingInstrumentationTest {
                 node.recycle();
             }
         });
+    }
+
+    /** Compare the arranged keyboard endpoint to the stock Library D-pad case. Never take focus. */
+    @Test public void keyboardFocusedDocumentShowsTheWholeCaption() throws Exception {
+        Bundle args = InstrumentationRegistry.getArguments();
+        Assume.assumeTrue("requires a fixture row already focused by keyboard",
+                "true".equals(args.getString("alldocLibrary.focusedCaption")));
+        String caption = args.getString("alldocLibrary.fixtureLabel");
+        String name = args.getString("alldocLibrary.fixtureAccessibleName");
+        assertFalse("fixture caption required", TextUtils.isEmpty(caption));
+        assertFalse("fixture accessible name required", TextUtils.isEmpty(name));
+        Bundle sample = new Bundle();
+        DocumentEditorOwnerInstrumentationTest.onCurrent(activity -> {
+            View root = activity.findViewById(android.R.id.content);
+            assertTrue("fixture window must own focus", root.hasWindowFocus());
+            // Match the focused view, never another copy of a same-title document.
+            View focus = root.findFocus();
+            assertSame(activity.getCurrentFocus(), focus);
+            assertTrue("the focused control is not a document button", focus instanceof Button);
+            Button row = (Button) focus;
+            assertEquals(caption, row.getText().toString());
+            assertTrue(TextUtils.equals(name, row.getContentDescription()));
+            for (View v = row; v != null; v = v.getParent() instanceof View ? (View) v.getParent() : null)
+                assertFalse("fixture layout pending", v.isLayoutRequested());
+            Layout layout = row.getLayout();
+            assertNotNull(layout);
+            // Compare the rendered text, not just the backing string (e.g. all-caps transformation).
+            assertTrue("displayed caption differs from the filename", TextUtils.equals(caption, layout.getText()));
+            int lines = layout.getLineCount();
+            assertTrue(lines > 0);
+            assertEquals("truncated caption", caption.length(), layout.getLineVisibleEnd(lines - 1));
+            Rect clip = new Rect();
+            assertTrue(row.getLocalVisibleRect(clip));
+            // Both rectangles use the widget's scrolled local coordinates.
+            assertTrue(clip.intersect(row.getScrollX() + row.getCompoundPaddingLeft(),
+                    row.getScrollY() + row.getCompoundPaddingTop(),
+                    row.getScrollX() + row.getWidth() - row.getCompoundPaddingRight(),
+                    row.getScrollY() + row.getHeight() - row.getCompoundPaddingBottom()));
+            int x = row.getCompoundPaddingLeft();
+            int y = row.getBaseline() - layout.getLineBaseline(0);
+            int[] window = new int[2];
+            row.getLocationInWindow(window);
+            Rect captionBox = new Rect();
+            for (int i = 0; i < lines; i++) {
+                assertEquals("ellipsized caption", 0, layout.getEllipsisCount(i));
+                Rect line = new Rect(x + (int) Math.floor(layout.getLineLeft(i)), y + layout.getLineTop(i),
+                        x + (int) Math.ceil(layout.getLineRight(i)), y + layout.getLineBottom(i));
+                assertTrue("caption line outside visible text area: " + line + " / " + clip, clip.contains(line));
+                captionBox.union(line);
+            }
+            captionBox.offset(window[0] - row.getScrollX(), window[1] - row.getScrollY());
+            AccessibilityNodeInfo node = row.createAccessibilityNodeInfo();
+            try {
+                assertTrue(node.isFocused() && node.isVisibleToUser() && node.isClickable() && node.isEnabled());
+                assertTrue(TextUtils.equals(name, node.getContentDescription()));
+                // Accessibility focus is independent of keyboard focus; neither proves spoken output.
+                sample.putBoolean("alldoc.library.accessibilityFocused", node.isAccessibilityFocused());
+            } finally { node.recycle(); }
+            sample.putParcelable("alldoc.library.captionLinesInWindow", captionBox);
+            sample.putInt("alldoc.library.captionLineCount", lines);
+            sample.putInt("alldoc.library.displayId", row.getDisplay().getDisplayId());
+            sample.putInt("alldoc.library.densityDpi", row.getResources().getDisplayMetrics().densityDpi);
+            sample.putFloat("alldoc.library.fontScale", row.getResources().getConfiguration().fontScale);
+            sample.putIntArray("alldoc.library.contentSizePx", new int[] {root.getWidth(), root.getHeight()});
+        });
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, sample);
     }
 
     @Test public void initialLibraryFailureExposesOnePoliteStatusAndASeparateRetry() throws Exception {

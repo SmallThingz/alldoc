@@ -302,7 +302,12 @@ For the rendered-page fixture, add `--require-pdf-page`. For
 instead: Fit and zoom share a Java drawing method, but only the zoom-enabled native
 library has regional controls. A zoom receipt paired with a library lacking the zoom
 marker (including older unmarked zoom builds) cannot qualify. This checks the
-package before the device run; it does not compare pixels or exercise input.
+package before the device run; it does not compare pixels or exercise input. The
+device test uses the already-indexed, original-color Office guide in a window
+where Pan Up reveals the blue banner and the bottom crop still contains a line
+of text. It uses Tab and keyboard activation to reach the bottom, checks that
+Pan Down is disabled there, and compares the entire lower crop after leaving
+and returning to it. Accessibility-node checks are not a TalkBack speech test.
 
 For a native link with `external-pdf-owned-input`, prepare with both
 `--managed-editor --owned-pdf` and use the managed Gradle profile. It stages

@@ -413,22 +413,40 @@ public final class LibrarySearchInstrumentationTest {
                     && v.getDrawable() instanceof android.graphics.drawable.BitmapDrawable,
                     image -> assertDormantPdfRetry((ViewGroup) image.getParent()));
             activateReaderButtonFromKeyboard(window, "Zoom in");
-            for (boolean up : new boolean[]{false, true}) {
-                if (up) activateReaderButtonFromKeyboard(window, "Pan up");
-                whenVisible(window, android.widget.TextView.class, v -> "Page 1 · 2×".contentEquals(v.getText()), status -> {
-                    AccessibilityNodeInfo node = status.createAccessibilityNodeInfo();
-                    try {
-                        assertTrue(node.isVisibleToUser());
-                        assertEquals("Page 1 · 2×", String.valueOf(node.getText()));
-                    } finally { node.recycle(); }
-                    assertDormantPdfRetry((ViewGroup) status.getParent());
-                });
-                awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit), bitmap -> {
-                    OfficeGuidePixels.checkDetail(fit[0], fit[1], bitmap.getWidth(), bitmap.getHeight(),
-                            up, blue, rows(bitmap));
-                    return true;
-                });
-            }
+            int[] tile = new int[2];
+            awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit), bitmap -> {
+                int w = bitmap.getWidth(), h = bitmap.getHeight();
+                OfficeGuidePixels.checkDetail(fit[0], fit[1], w, h, (2 * fit[1] - h) / 2, blue, rows(bitmap));
+                tile[0] = w;
+                tile[1] = h;
+                return true;
+            });
+            assertZoomedGuideStatus(window);
+            int limit = 2 * fit[1] - tile[1], step = tile[1] / 2;
+            int top = Math.max(0, limit / 2 - step);
+            int edge = Math.round(2 * fit[1] * (220f / 800));
+            assertTrue("fixture must expose the banner edge after Pan up",
+                    limit / 2 - top >= 8 && edge - top >= 8 && top + tile[1] - edge >= 8);
+            panGuide(window, "Pan up", fit, tile, top, blue);
+            assertZoomedGuideStatus(window);
+            byte[] bottom;
+            do {
+                top = Math.min(limit, top + step);
+                bottom = panGuide(window, "Pan down", fit, tile, top, blue);
+            } while (top < limit);
+            // Loading also disables pan, so check the ready heading, image and reverse direction.
+            assertZoomedGuideStatus(window);
+            button(window, "Pan down", b -> {
+                assertFalse("no downward move past the page", b.isEnabled());
+                AccessibilityNodeInfo node = b.createAccessibilityNodeInfo();
+                try {
+                    assertTrue(node.isVisibleToUser());
+                    assertFalse(node.isEnabled());
+                } finally { node.recycle(); }
+            });
+            panGuide(window, "Pan up", fit, tile, Math.max(0, limit - step), blue);
+            assertArrayEquals("return to the lower reading position", bottom,
+                    panGuide(window, "Pan down", fit, tile, limit, blue));
             activateReaderButtonFromKeyboard(window, "Fit page");
             assertArrayEquals("Fit after regional rendering", before, awaitOfficeGuidePage(window, 1, blue));
             whenVisible(window, ImageView.class, v -> v.getWidth() >= 64 && guideFit(v)
@@ -437,6 +455,25 @@ public final class LibrarySearchInstrumentationTest {
             activateReaderButtonFromKeyboard(window, "Back");
             documentRow(window, row, b -> assertTrue(b.isShown() && b.hasWindowFocus()));
         }
+    }
+
+    private static void assertZoomedGuideStatus(ActivityScenario<Activity> window) {
+        whenVisible(window, android.widget.TextView.class, v -> "Page 1 · 2×".contentEquals(v.getText()), status -> {
+            AccessibilityNodeInfo node = status.createAccessibilityNodeInfo();
+            try {
+                assertTrue(node.isVisibleToUser());
+                assertEquals("Page 1 · 2×", String.valueOf(node.getText()));
+            } finally { node.recycle(); }
+            assertDormantPdfRetry((ViewGroup) status.getParent());
+        });
+    }
+
+    private static byte[] panGuide(ActivityScenario<Activity> window, String action, int[] fit,
+            int[] tile, int top, int banner) throws Exception {
+        activateReaderButtonFromKeyboard(window, action);
+        return awaitPdfFrame(window, "Page 1 · 2×", v -> guideDetailFitsClip(v, fit)
+                && v.getWidth() == tile[0] && v.getHeight() == tile[1], bitmap ->
+                OfficeGuidePixels.checkDetail(fit[0], fit[1], tile[0], tile[1], top, banner, rows(bitmap)));
     }
 
     private static void assertDormantPdfRetry(ViewGroup panel) {
@@ -1422,10 +1459,7 @@ final class OfficeGuidePixels {
     static byte[] fingerprint(int w, int h, int banner, Scanline source) throws Exception {
         int[] leftInk = {w, w, w, w, w}, rightInk = {-1, -1, -1, -1, -1};
         int[] row = new int[w];
-        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-        digest.update(java.nio.ByteBuffer.allocate(8).putInt(w).putInt(h).array());
-        java.nio.ByteBuffer packed = java.nio.ByteBuffer.allocate(w * 4);
-        java.nio.IntBuffer words = packed.asIntBuffer();
+        RowDigest digest = new RowDigest(w, h);
         for (int y = 0; y < h; y++) {
             source.read(y, row);
             int py = (int) (800L * y / h);
@@ -1450,35 +1484,52 @@ final class OfficeGuidePixels {
                     }
                 }
             }
-            words.rewind();
-            words.put(row);
-            digest.update(packed.array());
+            digest.add(row);
         }
         for (int i = 0; i < BASELINE.length; i++) {
             if (rightInk[i] < 0 || Math.abs(600L * leftInk[i] / w - 42) > 10
                     || Math.abs(600L * rightInk[i] / w - RIGHT[i]) > 14)
                 throw new AssertionError("missing or misplaced office guide text at baseline " + BASELINE[i]);
         }
-        return digest.digest();
+        return digest.sha.digest();
     }
 
-    // Measure the displayed tile against the PDF drawing commands, not the worker's
-    // reported source rectangle. The 2× page is centered initially; Up moves by half
-    // the visible height and clamps at the top. A full-page thumbnail is not a crop.
-    static void checkDetail(int fitW, int fitH, int w, int h, boolean up, int banner, Scanline source) {
+    private static final class RowDigest {
+        final java.security.MessageDigest sha;
+        final java.nio.ByteBuffer packed;
+        final java.nio.IntBuffer words;
+
+        RowDigest(int w, int h) throws java.security.NoSuchAlgorithmException {
+            sha = java.security.MessageDigest.getInstance("SHA-256");
+            sha.update(java.nio.ByteBuffer.allocate(8).putInt(w).putInt(h).array());
+            packed = java.nio.ByteBuffer.allocate(Math.multiplyExact(w, 4));
+            words = packed.asIntBuffer();
+        }
+
+        void add(int[] row) {
+            words.rewind();
+            words.put(row);
+            sha.update(packed.array());
+        }
+    }
+
+    // The expected offset comes from keyboard moves on the 2× page, never the worker receipt.
+    static byte[] checkDetail(int fitW, int fitH, int w, int h, int y0, int banner, Scanline source)
+            throws java.security.NoSuchAlgorithmException {
         int fullW = Math.multiplyExact(fitW, 2), fullH = Math.multiplyExact(fitH, 2);
-        if (w < 64 || h < 64 || w > fullW || h >= fullH)
+        if (w < 64 || h < 64 || w > fullW || h >= fullH || y0 < 0 || y0 > fullH - h)
             throw new AssertionError("expected a vertically pannable detail image");
-        int x0 = (fullW - w) / 2, centerY = (fullH - h) / 2;
-        int y0 = up ? Math.max(0, centerY - h / 2) : centerY;
-        int edge = Math.round(fullH * (220f / 800));
-        if (up && (edge - y0 < 8 || y0 + h - edge < 8 || centerY - y0 < 8))
-            throw new AssertionError("fixture window must expose the banner edge after Pan up");
+        int x0 = (fullW - w) / 2, edge = Math.round(fullH * (220f / 800));
+        RowDigest digest = new RowDigest(w, h);
+        // Pixel intervals whose page-space x is in [116, 162).
+        long wordLeft = (116L * fullW + 599) / 600 - x0, wordRight = (162L * fullW + 599) / 600 - x0;
+        int wordInk = 0, wordPaper = 0, wordSamples = 0;
         int[] row = new int[w], leftInk = new int[BASELINE.length], rightInk = new int[BASELINE.length];
         java.util.Arrays.fill(leftInk, Integer.MAX_VALUE);
         java.util.Arrays.fill(rightInk, -1);
         for (int y = 0; y < h; y++) {
             source.read(y, row);
+            digest.add(row);
             int py = (int) (800L * (y0 + y) / fullH);
             if (Math.abs(y0 + y - edge) <= 3) continue;
             int line = -1;
@@ -1486,13 +1537,21 @@ final class OfficeGuidePixels {
                 if (py >= BASELINE[i] - (i == 0 ? 26 : 18) && py <= BASELINE[i] + (i == 0 ? 9 : 6)) line = i;
             int fill = py < 220 ? banner : 0xffffffff;
             for (int x = 1; x < w - 1; x++) {
-                if (near(row[x], fill)) continue;
+                boolean paper = near(row[x], fill);
+                // The word "Present" spans x=111..167 on the 354pt baseline.
+                // Its interior contains both ink and paper, even when line ends look right.
+                if (py >= 342 && py < 356 && x >= wordLeft && x < wordRight) {
+                    wordSamples++;
+                    if (paper) wordPaper++;
+                    else if (bodyInk(row[x])) wordInk++;
+                }
+                if (paper) continue;
                 int px = (int) (600L * (x0 + x) / fullW);
                 if (line < 0 || px < 40 || px > RIGHT[line] + 4)
                     throw new AssertionError("unexpected detail pixels at page point " + px + "," + py);
                 int c = row[x], r = c >>> 16 & 255, g = c >>> 8 & 255, b = c & 255;
                 boolean ink = line == 0 ? Math.min(r, Math.min(g, b)) > 170
-                                        : Math.max(r, Math.max(g, b)) < 222;
+                                        : bodyInk(c);
                 if (ink) {
                     leftInk[line] = Math.min(leftInk[line], px);
                     rightInk[line] = Math.max(rightInk[line], px);
@@ -1511,7 +1570,16 @@ final class OfficeGuidePixels {
                 throw new AssertionError("missing or misplaced detail text at page baseline " + BASELINE[i]);
             checks++;
         }
+        if (wordLeft >= 1 && wordRight <= w - 1
+                && 800L * y0 <= 342L * fullH && 800L * (y0 + h) >= 356L * fullH
+                && (wordSamples == 0 || 16L * wordInk < wordSamples || 4L * wordPaper < wordSamples))
+            throw new AssertionError("missing or obscured Present in the guide instructions");
         if (checks == 0) throw new AssertionError("fixture crop must contain an identifiable text line");
+        return digest.sha.digest();
+    }
+
+    private static boolean bodyInk(int c) {
+        return (c >>> 24) == 255 && Math.max(c >>> 16 & 255, Math.max(c >>> 8 & 255, c & 255)) < 222;
     }
 
     private static boolean near(int a, int b) {

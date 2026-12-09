@@ -7,7 +7,7 @@ use crate::library::SearchEditing;
 
 pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClass<'_>) -> Result<(), Error> {
     env.get_method_id(window, jni_str!("openLibrarySearch"),
-        jni_sig!("(Ljava/lang/String;ZLjava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/WindowLibrarySearch;"))?;
+        jni_sig!("(Ljava/lang/String;ZZLjava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/WindowLibrarySearch;"))?;
     let class = LoaderContext::Loader(loader).load_class(env, jni_str!("app.smallthingz.alldoc.ui.WindowLibrarySearch"), true)?;
     env.get_method_id(&class, jni_str!("preferredHeight"), jni_sig!("(IIZ)I"))?;
     env.get_method_id(&class, jni_str!("place"), jni_sig!("(IIII)Z"))?;
@@ -32,7 +32,7 @@ pub(crate) struct LibrarySearch {
 }
 
 impl Editor {
-    pub(crate) fn open_search(&self, action: ActionId, value: &str, folder: bool,
+    pub(crate) fn open_search(&self, action: ActionId, value: &str, folder: bool, focus: bool,
         notify: impl Fn() -> bool + Send + Sync + 'static) -> Result<Option<LibrarySearch>, Error> {
         let Some(window) = self.0.upgrade() else { return Ok(None); };
         let (inbox, publisher) = mailbox::Inbox::new();
@@ -42,8 +42,9 @@ impl Editor {
                 move |value| publisher.publish(value, &notify))?;
             let value = env.new_string(value)?;
             let local = env.call_method(window.object.as_obj(), jni_str!("openLibrarySearch"),
-                jni_sig!("(Ljava/lang/String;ZLjava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/WindowLibrarySearch;"),
-                &[JValue::Object(&value), JValue::Bool(folder.into()), JValue::Object(callbacks.object())])?.l()?;
+                jni_sig!("(Ljava/lang/String;ZZLjava/util/function/IntPredicate;)Lapp/smallthingz/alldoc/ui/WindowLibrarySearch;"),
+                &[JValue::Object(&value), JValue::Bool(folder.into()), JValue::Bool(focus.into()),
+                    JValue::Object(callbacks.object())])?.l()?;
             if local.is_null() { return Ok(None); }
             let binding = match env.new_global_ref(&local) {
                 Ok(binding) => binding,

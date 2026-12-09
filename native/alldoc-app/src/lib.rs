@@ -356,6 +356,8 @@ impl Shell {
             #[cfg(feature = "managed-document-editor")]
             { self.home_input = Some(incoming_documents::HomeInput::default()); }
         }
+        #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
+        self.prepare_idle_search();
         self.route = Route::Home(self.home_scene());
         #[cfg(all(target_os = "android", feature = "managed-document-editor"))]
         {

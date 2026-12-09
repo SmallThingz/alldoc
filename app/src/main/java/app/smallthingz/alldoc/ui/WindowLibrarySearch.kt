@@ -24,8 +24,8 @@ import smallthingz.ui.components.NativeMaterialButtonView
 import java.io.Closeable
 import java.util.function.IntPredicate
 
-/** One search activation in the same Activity content frame that hosts the published Home. */
-internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
+/** One search section visit in the same Activity content frame that hosts the published Home. */
+internal class WindowLibrarySearch(private val host: FrameLayout, query: String, private val focusOnMount: Boolean,
     private val visit: LibraryQuerySelections.Visit, private val scope: CoroutineScope,
     private val current: () -> Boolean, private val ready: IntPredicate) : Closeable {
     private var appearance = AppAppearance()
@@ -47,7 +47,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     // Stock keeps editing across ordinary focus traversal, but not across menu dismissal.
     private val fieldFocus = input.onFocusChangeListener
     // null before the first focus request: attachment alone must not create another focus target.
-    private var editing: Boolean? = null
+    private var editing: Boolean? = if (focusOnMount) null else false
     private var launcher: NativeMaterialButtonView? = null
     private var focusRequest = 0L
     private val ime = host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -242,11 +242,16 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
             params.topMargin = top
             if (!mounted) {
                 field.addOnAttachStateChangeListener(detached)
-                host.addView(field, params)
+                // Passive section entry must not take focus or ask the IME to open.
+                // Restore normal descendant traversal immediately after attachment.
+                if (focusOnMount) host.addView(field, params)
+                else field.withoutLibraryFocusFallback { host.addView(field, params) }
                 mounted = true
                 watchAppearance()
-                observeEditingFocus() // The host may have focused this editor during attachment.
-                if (focusRequest == 0L) focus()
+                if (focusOnMount) {
+                    observeEditingFocus()
+                    if (focusRequest == 0L) focus()
+                }
             } else field.layoutParams = params
         }
         if (!ownsField()) return retire()

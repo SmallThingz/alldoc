@@ -8,11 +8,23 @@ impl Shell {
         (self.home.owns(scene) && scene.search_bounds(field.action).is_some()).then_some(field)
     }
 
+    fn search_binding(&self, tab: Tab, action: ActionId, value: &str, focus: bool) -> Option<LibrarySearch> {
+        let (owner, wake) = self.editor.as_ref()?;
+        let wake = wake.clone();
+        owner.open_search(action, value, tab == Tab::Folders, focus, move || wake.wake().is_ok()).ok().flatten()
+    }
+
+    pub(super) fn prepare_idle_search(&mut self) {
+        let previous = match &self.route { Route::Home(scene) => Some(scene), _ => None };
+        if let Some((tab, action, value)) = self.home.entering_search(previous) {
+            // Save the departing field's selection before Kotlin begins the next visit.
+            self.library_search = None;
+            self.library_search = self.search_binding(tab, action, value, false);
+        }
+    }
+
     pub(super) fn start_search(&mut self, tab: Tab, action: ActionId, value: String) {
-        self.library_search = self.editor.as_ref().and_then(|(owner, wake)| {
-            let wake = wake.clone();
-            owner.open_search(action, &value, tab == Tab::Folders, move || wake.wake().is_ok()).ok().flatten()
-        });
+        self.library_search = self.search_binding(tab, action, &value, true);
         if self.library_search.is_some() { self.show_home(); }
         else { self.route = Route::needs_host(HomeEffect::EditSearch { tab, editor: action, value }); }
     }

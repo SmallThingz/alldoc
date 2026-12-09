@@ -4,9 +4,13 @@ package io.smallthingz.alldoc.qualification;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.graphics.Rect;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.InputDevice;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.WindowInsets;
 import android.view.View;
 import android.view.ViewGroup;
@@ -31,10 +35,41 @@ import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
 public final class LibrarySearchInstrumentationTest {
+    @Test public void enteringLibraryShowsIdleFieldWithoutOpeningKeyboard() {
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            AtomicReference<EditText> field = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
+            whenVisible(window, EditText.class, e -> e.hasWindowFocus() && e.isLaidOut()
+                    && "Find documents".equals(e.getContentDescription()), e -> {
+                assertFalse("section entry must not focus the editor", e.hasFocus());
+                AccessibilityNodeInfo node = e.createAccessibilityNodeInfo();
+                try {
+                    assertEquals("Find documents", String.valueOf(node.getContentDescription()));
+                    assertTrue("idle field must remain editable and reachable",
+                            node.isEditable() && node.isFocusable() && node.isEnabled() && !node.isFocused());
+                    assertTrue("idle field must accept accessible text entry", node.getActionList()
+                            .contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT));
+                } finally {
+                    node.recycle();
+                }
+                assertNull(find(e.getRootView(), Button.class, b -> "Close search".contentEquals(b.getText())));
+                if (android.os.Build.VERSION.SDK_INT >= 30) assertTrue(imeSettled(e, false));
+                field.set(e);
+                buffer.set(e.getText());
+            });
+            activateIdleSearch(window);
+            button(window, "Close search", close -> {
+                assertSame(field.get(), close.getRootView().findFocus());
+                assertSame(buffer.get(), field.get().getText());
+            });
+        }
+    }
+
     @Test public void libraryQueryKeepsTheComposingEditorAcrossResultPresentation() {
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            activateIdleSearch(window);
             AtomicReference<EditText> live = new AtomicReference<>();
             AtomicReference<Editable> buffer = new AtomicReference<>();
             AtomicReference<InputConnection> connection = new AtomicReference<>();
@@ -87,7 +122,7 @@ public final class LibrarySearchInstrumentationTest {
     @Test public void typingAndSwitchingTabsInOneDispatchKeepsBothInputs() {
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            activateIdleSearch(window);
             whenVisible(window, EditText.class, e -> e.hasFocus() && "Find documents".equals(e.getContentDescription()), e -> {
                 Button recents = find(e.getRootView(), Button.class, b -> "Recents".contentEquals(b.getText()));
                 assertNotNull(recents);
@@ -100,7 +135,12 @@ public final class LibrarySearchInstrumentationTest {
             button(window, "Recents (selected)", b -> assertNull(find(b.getRootView(), EditText.class,
                     e -> "Find documents".equals(e.getContentDescription()))));
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find: tab query", b -> assertTrue(b.performClick()));
+            whenVisible(window, EditText.class, e -> e.hasWindowFocus() && "tab query".contentEquals(e.getText()), e -> {
+                assertFalse(e.hasFocus());
+                assertEquals(1, e.getSelectionStart());
+                assertEquals(6, e.getSelectionEnd());
+                assertTrue(e.requestFocusFromTouch());
+            });
             whenVisible(window, EditText.class, e -> e.hasFocus() && "Find documents".equals(e.getContentDescription()), e -> {
                 assertEquals("tab query", e.getText().toString());
                 assertEquals(1, e.getSelectionStart());
@@ -162,8 +202,8 @@ public final class LibrarySearchInstrumentationTest {
                 View root = folders.getRootView();
                 assertNotNull("Library must still be selected", find(root, View.class,
                         v -> LibraryPagingInstrumentationTest.homeTab(v, "Library", true)));
-                assertNotNull("Library content must stay mounted", find(root, Button.class,
-                        b -> "Find documents".contentEquals(b.getText())));
+                assertNotNull("Library field must stay mounted", find(root, EditText.class,
+                        e -> "Find documents".equals(e.getContentDescription())));
             });
         }
     }
@@ -175,7 +215,7 @@ public final class LibrarySearchInstrumentationTest {
         try (ActivityScenario<Activity> window = launchHome()) {
             whenVisible(window, View.class, v -> LibraryPagingInstrumentationTest.homeTab(v, "Library", false),
                     tab -> assertTrue(tab.performClick()));
-            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            activateIdleSearch(window);
             AtomicReference<EditText> field = new AtomicReference<>();
             AtomicReference<Editable> buffer = new AtomicReference<>();
             whenVisible(window, View.class, tab -> LibraryPagingInstrumentationTest.homeTab(tab, "Library", true)
@@ -209,7 +249,7 @@ public final class LibrarySearchInstrumentationTest {
         if (verifyIme) assertTrue("docked IME qualification requires API 30+", android.os.Build.VERSION.SDK_INT >= 30);
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            activateIdleSearch(window);
             AtomicReference<EditText> field = new AtomicReference<>();
             AtomicReference<Editable> buffer = new AtomicReference<>();
             whenVisible(window, Button.class, b -> b.isEnabled() && b.getText().toString().startsWith("Sort documents · ")
@@ -245,7 +285,7 @@ public final class LibrarySearchInstrumentationTest {
     @Test public void typingBeforeTrailingClickKeepsTheNewEditAndSelection() {
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            activateIdleSearch(window);
             AtomicReference<EditText> field = new AtomicReference<>();
             AtomicReference<Editable> buffer = new AtomicReference<>();
             button(window, "Close search", oldClose -> {
@@ -303,7 +343,7 @@ public final class LibrarySearchInstrumentationTest {
         assertTrue("requires observable IME insets", android.os.Build.VERSION.SDK_INT >= 30);
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            activateIdleSearch(window);
             AtomicReference<EditText> field = new AtomicReference<>();
             AtomicReference<Editable> buffer = new AtomicReference<>();
             AtomicReference<ViewGroup> held = new AtomicReference<>();
@@ -399,7 +439,7 @@ public final class LibrarySearchInstrumentationTest {
         if (verifyIme) assertTrue("docked IME qualification requires API 30+", android.os.Build.VERSION.SDK_INT >= 30);
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            activateIdleSearch(window);
             AtomicReference<EditText> field = new AtomicReference<>();
             AtomicReference<Editable> buffer = new AtomicReference<>();
             button(window, "Close search", close -> {
@@ -487,7 +527,7 @@ public final class LibrarySearchInstrumentationTest {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            activateIdleSearch(window);
             AtomicReference<EditText> field = new AtomicReference<>();
             AtomicReference<Editable> buffer = new AtomicReference<>();
             button(window, "Close search", close -> {
@@ -530,7 +570,7 @@ public final class LibrarySearchInstrumentationTest {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            activateIdleSearch(window);
             AtomicReference<EditText> field = new AtomicReference<>();
             button(window, "Close search", close -> {
                 EditText editor = find(close.getRootView(), EditText.class, EditText::hasFocus);
@@ -562,7 +602,7 @@ public final class LibrarySearchInstrumentationTest {
         Instrumentation runner = InstrumentationRegistry.getInstrumentation();
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
-            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            activateIdleSearch(window);
             AtomicReference<EditText> field = new AtomicReference<>();
             AtomicReference<Editable> buffer = new AtomicReference<>();
             button(window, "Close search", b -> {
@@ -636,6 +676,37 @@ public final class LibrarySearchInstrumentationTest {
                 .setClassName(ReaderGeometryTarget.APP, ReaderGeometryTarget.MANAGED)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return ActivityScenario.launch(home);
+    }
+
+    private static void activateIdleSearch(ActivityScenario<Activity> window) {
+        whenVisible(window, EditText.class, e -> e.hasWindowFocus() && e.isLaidOut()
+                && "Find documents".equals(e.getContentDescription()), editor -> {
+            View slot = (View) editor.getParent();
+            View action = find(slot, View.class, v -> v != editor && v.isEnabled() && v.isClickable()
+                    && "Find documents".equals(v.getContentDescription()));
+            if (action != null) {
+                assertTrue(action.performClick());
+            } else {
+                // Deliver through the current window, not straight to EditText. An overlay
+                // intercepting a tap on the visible field must fail the focus/Close assertion.
+                View decor = editor.getRootView();
+                assertTrue(decor.hasWindowFocus());
+                Rect visible = new Rect();
+                assertTrue(editor.getLocalVisibleRect(visible) && !visible.isEmpty());
+                int[] fieldAt = new int[2], decorAt = new int[2];
+                editor.getLocationInWindow(fieldAt);
+                decor.getLocationInWindow(decorAt);
+                float x = fieldAt[0] - decorAt[0] + visible.exactCenterX();
+                float y = fieldAt[1] - decorAt[1] + visible.exactCenterY();
+                long down = SystemClock.uptimeMillis();
+                for (int phase : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                    MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), phase, x, y, 0);
+                    event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                    try { assertTrue(decor.dispatchTouchEvent(event)); }
+                    finally { event.recycle(); }
+                }
+            }
+        });
     }
 
     private static void button(ActivityScenario<Activity> window, String name, Consumer<Button> check) {

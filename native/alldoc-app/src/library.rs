@@ -885,6 +885,18 @@ impl Home {
         }
     }
 
+    // A field visit outlives same-section redraws, including after explicit Close
+    // or a failed binding. Only a different scope (or returning to Home) offers it again.
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    pub(crate) fn entering_search(&self, previous: Option<&Scene>) -> Option<(Tab, ActionId, &str)> {
+        let slot = self.search_slot()?;
+        if previous.and_then(|s| s.search.as_ref()).is_some_and(|f| f.action == self.editor) {
+            return None;
+        }
+        let query = if slot == 0 { &self.library } else { &self.folder };
+        Some((self.tab, self.editor, &query.text))
+    }
+
     fn visible_current(&self) -> Option<&CurrentReading> {
         self.current.as_ref().filter(|row| row.available && row.recent_visible)
     }
@@ -3831,6 +3843,36 @@ mod tests {
         home.replace_catalog(snapshot);
         assert_eq!(home.scope().unwrap().folder, Some("opaque-root"));
         assert!(!labels(&draw(&home)).contains(&"Open folder Reports"));
+    }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn idle_search_is_offered_once_per_search_section_entry() {
+        let mut home = Home::default();
+        home.replace_catalog(fixture());
+        let recents = draw(&home);
+        assert_eq!(home.entering_search(None), None);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let first = home.editor;
+        assert_eq!(home.entering_search(Some(&recents)), Some((Tab::Library, first, "")));
+        let library = draw(&home);
+        home.reduce(HomeAction::SetQuery("report".into()));
+        // A redraw/reflow is not permission to recreate a closed or retired field.
+        assert_eq!(home.entering_search(Some(&library)), None);
+        assert_eq!(home.entering_search(None), Some((Tab::Library, first, "report")));
+        home.reduce(HomeAction::SelectTab(Tab::Folders));
+        assert_eq!(home.entering_search(Some(&library)), None); // unscoped folder list
+        let locations = draw(&home);
+        home.reduce(HomeAction::EnterRoot("root-grant".into()));
+        let root = draw(&home);
+        assert_eq!(home.entering_search(Some(&locations)), Some((Tab::Folders, home.editor, "")));
+        let root_editor = home.editor;
+        home.activate(&root, control(&root, "Open folder Reports"));
+        assert_ne!(root_editor, home.editor);
+        assert_eq!(home.entering_search(Some(&root)), Some((Tab::Folders, home.editor, "")));
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        assert_ne!(first, home.editor);
+        assert_eq!(home.entering_search(Some(&root)), Some((Tab::Library, home.editor, "report")));
     }
 
     #[test]

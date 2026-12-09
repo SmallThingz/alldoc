@@ -430,6 +430,51 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    /** A matching zoom-enabled package in the short landscape guide fixture. */
+    @Test public void compactPdfKeyboardZoomKeepsPanTargetsBesideTheCrop() throws Exception {
+        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.compactZoomGuidePdfRow");
+        org.junit.Assume.assumeTrue("requires the compact original-colors zoom fixture", row != null);
+        assertFalse(row.isEmpty());
+        int blue = Color.rgb(31, 92, 117);
+        try (ActivityScenario<Activity> window = launchHome()) {
+            button(window, "Library", tab -> assertTrue(tab.performClick()));
+            documentRow(window, row, b -> assertTrue(b.hasWindowFocus() && b.performClick()));
+            int[] fit = new int[2], tile = new int[2];
+            byte[] before = awaitPdfFrame(window, "PDF · Page 1 of 3", LibrarySearchInstrumentationTest::guideFit, bitmap -> {
+                fit[0] = bitmap.getWidth();
+                fit[1] = bitmap.getHeight();
+                return OfficeGuidePixels.fingerprint(fit[0], fit[1], blue, rows(bitmap));
+            });
+            activateReaderButtonFromKeyboard(window, "Zoom in");
+            awaitPdfFrame(window, "Page 1 · 2×", image -> guideDetailFitsClip(image, fit), bitmap -> {
+                tile[0] = bitmap.getWidth();
+                tile[1] = bitmap.getHeight();
+                return OfficeGuidePixels.checkDetail(fit[0], fit[1], tile[0], tile[1],
+                        (2 * fit[1] - tile[1]) / 2, blue, rows(bitmap));
+            });
+            assertZoomedGuideStatus(window);
+            whenVisible(window, ImageView.class, image -> guideDetailFitsClip(image, fit)
+                    && image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable, image -> {
+                View clip = (View) image.getParent();
+                Rect area = new Rect();
+                assertTrue(clip.getGlobalVisibleRect(area));
+                float density = image.getResources().getDisplayMetrics().density;
+                for (String label : new String[]{"Pan left", "Pan right", "Pan up", "Pan down"}) {
+                    Button pan = find(image.getRootView(), Button.class, b -> label.contentEquals(b.getText()));
+                    assertNotNull(label, pan);
+                    Rect target = new Rect();
+                    assertTrue(pan.getGlobalVisibleRect(target));
+                    assertTrue(label, target.left >= area.right && target.width() >= 48 * density
+                            && target.height() >= 48 * density);
+                }
+            });
+            int top = Math.max(0, (2 * fit[1] - tile[1]) / 2 - tile[1] / 2);
+            panGuide(window, "Pan up", fit, tile, top, blue);
+            activateReaderButtonFromKeyboard(window, "Fit page");
+            assertArrayEquals("Fit after compact zoom", before, awaitOfficeGuidePage(window, 1, blue));
+        }
+    }
+
     /** Roomy detail-capable window, original colors, the owner's already-indexed office-guide.pdf. */
     @Test public void keyboardPdfZoomAndPanShowTheRequestedCropAndRestoreFit() throws Exception {
         String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.zoomOfficeGuidePdfRow");
@@ -1572,7 +1617,8 @@ final class OfficeGuidePixels {
             if (Math.abs(y0 + y - edge) <= 3) continue;
             int line = -1;
             for (int i = 0; i < BASELINE.length; i++)
-                if (py >= BASELINE[i] - (i == 0 ? 26 : 18) && py <= BASELINE[i] + (i == 0 ? 9 : 6)) line = i;
+                if (800L * (y0 + y + 1) > (long) (BASELINE[i] - (i == 0 ? 26 : 18)) * fullH
+                        && py <= BASELINE[i] + (i == 0 ? 9 : 6)) line = i;
             int fill = py < 220 ? banner : 0xffffffff;
             for (int x = 1; x < w - 1; x++) {
                 boolean paper = near(row[x], fill);
@@ -1580,12 +1626,17 @@ final class OfficeGuidePixels {
                 // Its interior contains both ink and paper, even when line ends look right.
                 if (py >= 342 && py < 356 && x >= wordLeft && x < wordRight) {
                     wordSamples++;
-                    if (paper) wordPaper++;
+                    // Below four raster rows per word band, antialiasing reaches
+                    // even the gaps between letters. Count near-white gaps only
+                    // for this word test; the authored flat fills stay exact.
+                    boolean lowCoverage = 14L * fullH <= 4L * 800 && row[x] >>> 24 == 255
+                            && (row[x] >>> 16 & 255) >= 248 && (row[x] >>> 8 & 255) >= 248 && (row[x] & 255) >= 248;
+                    if (paper || lowCoverage) wordPaper++;
                     else if (bodyInk(row[x])) wordInk++;
                 }
                 if (paper) continue;
                 int px = (int) (600L * (x0 + x) / fullW);
-                if (line < 0 || px < 40 || px > RIGHT[line] + 4)
+                if (line < 0 || 600L * (x0 + x + 1) <= 40L * fullW || px > RIGHT[line] + 4)
                     throw new AssertionError("unexpected detail pixels at page point " + px + "," + py);
                 int c = row[x], r = c >>> 16 & 255, g = c >>> 8 & 255, b = c & 255;
                 boolean ink = line == 0 ? Math.min(r, Math.min(g, b)) > 170

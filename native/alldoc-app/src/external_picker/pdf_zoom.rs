@@ -52,6 +52,8 @@ pub(super) struct ZoomLayout {
     status: IRect,
     pan: [IRect; 4],
     min_button: (i32, i32),
+    // Nonzero only for a side-panel layout. Same caption budget as compact Fit.
+    compact_text_px: i32,
 }
 
 impl ZoomLayout {
@@ -78,8 +80,35 @@ impl ZoomLayout {
         let clip_top = status_top + status_h + gap;
         let clip_bottom = pan_top - gap;
         let min_clip = px(96.0);
-        if clip_bottom - clip_top < min_clip || inner < min_clip { return None; }
         let rect = |l, t, r, b| IRect::new(l as i32, t as i32, r as i32, b as i32);
+        if clip_bottom - clip_top < min_clip {
+            // On a short landscape screen put the four pan targets beside the
+            // crop instead of shrinking either the controls or the detail image.
+            let vgap = px(4.0);
+            let header = button_h.max(status_h);
+            let top = vgap + header + vgap;
+            let bottom = h - vgap;
+            let panel_w = 2 * button_w + gap;
+            let panel = w - pad - panel_w;
+            if w <= h || inner < 2 * button_w + 2 * gap + px(184.0 * font)
+                || panel - gap - pad < min_clip || bottom - top < min_clip.max(2 * button_h + vgap)
+            { return None; }
+            let x = |col: i64| panel + col * (button_w + gap);
+            return Some(Self {
+                root: bounds,
+                clip: rect(pad, top, panel - gap, bottom),
+                back: rect(pad, vgap, pad + button_w, vgap + header),
+                fit: rect(w - pad - button_w, vgap, w - pad, vgap + header),
+                status: rect(pad + button_w + gap, vgap, w - pad - button_w - gap, vgap + header),
+                pan: std::array::from_fn(|i| {
+                    let l = x(i as i64 % 2);
+                    let t = top + (i as i64 / 2) * (button_h + vgap);
+                    rect(l, t, l + button_w, t + button_h)
+                }),
+                min_button: (button_w as i32, button_h as i32),
+                compact_text_px: px(10.0 * font) as i32,
+            });
+        }
         let cell = |i: i64, count: i64, y: i64| {
             let available = inner - (count - 1) * gap;
             let x = pad + i * gap;
@@ -94,6 +123,7 @@ impl ZoomLayout {
                 cell(i % cols, cols, pan_top + (i / cols) * (button_h + gap))
             }),
             min_button: (button_w as i32, button_h as i32),
+            compact_text_px: 0,
         })
     }
 
@@ -187,7 +217,8 @@ impl ZoomLayout {
         let spare_x = tile.right - tile.left - w;
         let spare_y = tile.bottom - tile.top - h;
         if spare_x < 0 || spare_y < 0 {
-            return IRect::new(self.clip.right - w, self.pan[0].top, self.clip.right, self.pan[0].bottom);
+            let right = self.pan[3].right;
+            return IRect::new(right - w, self.pan[0].top, right, self.pan[0].bottom);
         }
         let margin = self.clip.left; // Same 8dp content inset as the stock page.
         let right = self.clip.left + tile.right - margin.min(spare_x / 2);
@@ -306,12 +337,18 @@ pub(super) struct FitEntry {
     minimum: (i32, i32),
     slot: IRect,
     header: [IRect; 3],
+    compact_text_px: i32,
+    caption_right: i32,
     extra: i32,
 }
 
 impl FitEntry {
     fn adjusted(self) -> [IRect; 3] {
         let [mut back, mut scope, mut status] = self.header;
+        if self.caption_right < scope.right {
+            scope.right = self.caption_right;
+            status.right = self.caption_right;
+        }
         back.bottom += self.extra;
         scope.top += self.extra;
         scope.bottom += self.extra;
@@ -322,10 +359,10 @@ impl FitEntry {
 
 pub(super) fn fit_entry(root: &Node<'_>, layout: ZoomLayout) -> Option<FitEntry> {
     if root.bounds != layout.root { return None; }
-    measure_fit_entry(root, layout.min_button)
+    measure_fit_entry(root, layout.min_button, layout.compact_text_px)
 }
 
-fn measure_fit_entry(root: &Node<'_>, minimum: (i32, i32)) -> Option<FitEntry> {
+fn measure_fit_entry(root: &Node<'_>, minimum: (i32, i32), compact_text_px: i32) -> Option<FitEntry> {
     let stock = stock_fit_children(root)?;
     let [back, scope, status, body, previous, next] = stock;
     let header = [back.bounds, scope.bounds, status.bounds];
@@ -341,8 +378,26 @@ fn measure_fit_entry(root: &Node<'_>, minimum: (i32, i32)) -> Option<FitEntry> {
     let right = if extra > 0 { right.min(scope.bounds.right) } else { right };
     let slot = IRect::new(right.checked_sub(w)?, back.bounds.top, right, bottom);
     if slot.left < back.bounds.right || !inside(root.bounds, slot) { return None; }
-    let entry = FitEntry { root: root.bounds, minimum, slot, header, extra };
-    if extra == 0 { return entry_free(root, slot).then_some(entry); }
+    let entry = FitEntry { root: root.bounds, minimum, slot, header, compact_text_px,
+        caption_right: scope.bounds.right, extra };
+    if extra == 0 {
+        if entry_free(root, slot) { return Some(entry); }
+        // The compact header puts the pager where the roomy zoom entry used to
+        // be. Borrow only surplus caption width, never the bitmap or a control.
+        let [b, c, t] = header;
+        let Content::Text { text } = scope.content else { return None; };
+        let gap = c.left.checked_sub(b.right)?;
+        if compact_text_px <= 0 || gap <= 0 || c.top != b.top || c.bottom != t.top
+            || t.bottom != b.bottom || (c.left, c.right) != (t.left, t.right)
+        { return None; }
+        let slot = IRect::new(c.right.checked_sub(w)?, b.top, c.right, bottom);
+        let caption_right = slot.left.checked_sub(gap)?;
+        let chars = i64::try_from(text.chars().count()).ok()?;
+        if i64::from(caption_right) - i64::from(c.left) < chars.checked_mul(i64::from(compact_text_px))?
+            || [body, previous, next, back].iter().any(|n| overlap(n.bounds, slot))
+        { return None; }
+        return Some(FitEntry { slot, caption_right, ..entry });
+    }
 
     // The only admitted extension spends existing, empty status height. No
     // movement into the top gutter, no label truncation, no change to body/pager.
@@ -398,7 +453,7 @@ pub(super) fn with_stable_fit_zoom_node<R>(
 ) -> R {
     let Some([back, scope, status, body, previous, next]) = stock_fit_children(root) else { return submit(root); };
     let offer = offer.filter(|&(entry, action)| action != ActionId(0) && entry.root == root.bounds
-        && measure_fit_entry(root, entry.minimum) == Some(entry));
+        && measure_fit_entry(root, entry.minimum, entry.compact_text_px) == Some(entry));
     let [mut back, mut scope, mut status] = [borrow_stock_fit(back), borrow_stock_fit(scope), borrow_stock_fit(status)];
     const EMPTY: IRect = IRect::new(0, 0, 0, 0);
     let (slot, id) = if let Some((entry, id)) = offer {
@@ -537,6 +592,59 @@ mod tests {
         for slot in [fractional.back, fractional.fit].into_iter().chain(fractional.pan) {
             assert!(inside(fractional.root, slot) && !overlap(fractional.clip(), slot));
             assert!(slot.right - slot.left >= min && slot.bottom - slot.top >= min);
+        }
+    }
+
+    #[test]
+    fn compact_detail_keeps_controls_outside_the_page_and_retry_inside_the_panel() {
+        for (w, h, d) in [(640, 160, 1.0), (1280, 320, 2.0)] {
+            let root = IRect::new(0, 0, w, h);
+            let l = ZoomLayout::new(root, d, 1.0).expect("compact detail");
+            let slots = [l.back, l.fit, l.status, l.clip, l.pan[0], l.pan[1], l.pan[2], l.pan[3]];
+            for (i, &slot) in slots.iter().enumerate() {
+                assert!(inside(root, slot) && !slots[..i].iter().any(|&other| overlap(slot, other)));
+            }
+            for slot in [l.back, l.fit].into_iter().chain(l.pan) {
+                assert!(slot.right - slot.left >= l.min_button.0 && slot.bottom - slot.top >= l.min_button.1);
+            }
+            assert!(l.clip.bottom - l.clip.top >= (96.0 * d) as i32);
+            let plan = l.measure(source(((78.0*d) as i32, (104.0*d) as i32), (78.0*d) as u32),
+                ZoomPose::CENTER).unwrap();
+            let retry = l.retry_bounds(plan);
+            assert!(inside(root, retry) && !overlap(l.clip, retry));
+            assert!(retry.left <= l.pan[1].left && retry.right == l.pan[1].right);
+        }
+        assert!(ZoomLayout::new(IRect::new(0, 0, 640, 150), 1.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn compact_fit_entry_rechecks_caption_and_never_moves_the_pager_or_page() {
+        let fit = ReaderLayout::for_pdf(640, 160, 1.0, 1.0, 3);
+        let zoom = ZoomLayout::new(IRect::new(0, 0, 640, 160), 1.0, 1.0).unwrap();
+        let actions = ReaderActions { back: ReaderAction { label: "Back", action: 9, enabled: true },
+            paging: Some(ReaderPaging { previous: ReaderAction { label: "Previous", action: 10, enabled: false },
+                next: ReaderAction { label: "Next", action: 11, enabled: true } }) };
+        let mut saved = None;
+        for (title, ok) in [("PDF · Page 1 of 3", true), ("PDF · Page 1000000000 of 2000000000", false)] {
+            fit.with_body_node(ReaderText { scope: title, status: "", body: "" }, actions, ReaderPalette::Inherit,
+                |bounds, _| ui!(frame(bounds, None) {}), |root| {
+                    let entry = fit_entry(root, zoom);
+                    assert_eq!(entry.is_some(), ok);
+                    if ok { saved = entry; }
+                    with_stable_fit_zoom_node(root, saved.map(|e| (e, ActionId(55))), |node| {
+                        let Content::Frame { children: old } = root.content else { panic!() };
+                        let Content::Frame { children: new } = node.content else { panic!() };
+                        let [_, offer, caption, _, body, previous, next] = new else { panic!() };
+                        assert_eq!((body.bounds, previous.bounds, next.bounds), (old[3].bounds, old[4].bounds, old[5].bounds));
+                        if ok {
+                            assert!(inside(root.bounds, offer.bounds) && caption.bounds.right < offer.bounds.left);
+                            assert!(caption.bounds.right - caption.bounds.left >= (title.chars().count()*10) as i32);
+                        } else {
+                            assert_eq!(offer.bounds, IRect::new(0,0,0,0));
+                            assert_eq!(caption.bounds, old[1].bounds);
+                        }
+                    });
+                });
         }
     }
 

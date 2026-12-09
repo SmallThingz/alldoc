@@ -110,6 +110,41 @@ public final class LibrarySearchInstrumentationTest {
         }
     }
 
+    @Test public void reselectingLibraryKeepsTheQueryButReleasesEditorFocus() {
+        boolean verifyIme = "true".equals(InstrumentationRegistry.getArguments()
+                .getString("alldocLibrary.requireDockedIme"));
+        if (verifyIme) assertTrue("docked IME qualification requires API 30+", android.os.Build.VERSION.SDK_INT >= 30);
+        try (ActivityScenario<Activity> window = launchHome()) {
+            whenVisible(window, View.class, v -> LibraryPagingInstrumentationTest.libraryTab(v, false),
+                    tab -> assertTrue(tab.performClick()));
+            button(window, "Find documents", b -> assertTrue(b.performClick()));
+            AtomicReference<EditText> field = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
+            whenVisible(window, View.class, tab -> LibraryPagingInstrumentationTest.libraryTab(tab, true)
+                    && (!verifyIme || imeSettled(tab, true))
+                    && find(tab.getRootView(), EditText.class, EditText::hasFocus) != null, tab -> {
+                EditText editor = find(tab.getRootView(), EditText.class, EditText::hasFocus);
+                assertEquals("Find documents", editor.getContentDescription());
+                InputConnection connection = editor.onCreateInputConnection(new EditorInfo());
+                assertNotNull(connection);
+                assertTrue(connection.commitText("report", 1));
+                editor.setSelection(5, 2);
+                field.set(editor);
+                buffer.set(editor.getText());
+                assertTrue(tab.performClick());
+            });
+            whenVisible(window, Button.class, clear -> "Clear search".contentEquals(clear.getText())
+                    && !field.get().hasFocus() && (!verifyIme || imeSettled(clear, false)), clear -> {
+                EditText editor = find(clear.getRootView(), EditText.class, e -> e == field.get());
+                assertNotNull("the same search field must remain mounted", editor);
+                assertSame(buffer.get(), editor.getText());
+                assertEquals("report", editor.getText().toString());
+                assertEquals(5, editor.getSelectionStart());
+                assertEquals(2, editor.getSelectionEnd());
+            });
+        }
+    }
+
     @Test public void pendingEditKeepsTheSortMenuAndTheSameField() {
         boolean verifyIme = "true".equals(InstrumentationRegistry.getArguments()
                 .getString("alldocLibrary.requireDockedIme"));

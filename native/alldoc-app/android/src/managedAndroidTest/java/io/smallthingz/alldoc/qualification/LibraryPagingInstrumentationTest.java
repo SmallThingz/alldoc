@@ -350,11 +350,16 @@ public final class LibraryPagingInstrumentationTest {
     }
 
     private static boolean selectedLibraryTab(View view) {
+        return libraryTab(view, true);
+    }
+
+    static boolean libraryTab(View view, boolean selected) {
         if (!view.isShown() || !view.isEnabled() || !view.isClickable() || !view.isFocusable()) return false;
         CharSequence label = view.getContentDescription();
         if (TextUtils.isEmpty(label) && view instanceof TextView) label = ((TextView) view).getText();
-        return TextUtils.equals("Library (selected)", label) || (TextUtils.equals("Library", label)
-                && (view.isSelected() || (Build.VERSION.SDK_INT >= 30 && TextUtils.equals("Selected", view.getStateDescription()))));
+        if (TextUtils.equals("Library (selected)", label)) return selected;
+        return TextUtils.equals("Library", label) && selected == (view.isSelected()
+                || (Build.VERSION.SDK_INT >= 30 && TextUtils.equals("Selected", view.getStateDescription())));
     }
 
     private static Rect fixtureBounds(Activity activity, View row, View selectedTab) {

@@ -963,6 +963,8 @@ impl Home {
             HomeAction::SelectTab(tab) => {
                 if tab == self.tab {
                     self.page[index].set(ResultCursor::Item(0));
+                    // Clearing a Library search must not undo an explicit return to the top.
+                    if tab == Tab::Library { self.browse_page[index] = None; }
                 } else {
                     self.tab = tab;
                     self.open_menu = None;
@@ -1142,7 +1144,14 @@ impl Home {
                 return None;
             }
         }
-        self.reduce(offered?.clone())
+        let action = offered?;
+        #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+        if matches!(action, HomeAction::SelectTab(tab) if *tab == self.tab)
+            && let Some(field) = &scene.search {
+            // Unlike a tab switch, reselect keeps the same editor binding.
+            return self.reduce(action.clone()).or(Some(HomeEffect::DismissSearchKeyboard(field.action)));
+        }
+        self.reduce(action.clone())
     }
 
     // Only the current filter declaration may commit the native checkbox's absolute value.
@@ -2886,6 +2895,60 @@ mod tests {
         assert_eq!(home.activate_with_query(&scene, row, Some((editor, "report ".into()))),
             Some(HomeEffect::OpenIndexed(IndexedRow { generation: 17, index: 0, document_id: 0 })));
         assert_eq!(draw(&home).search.unwrap().value, "report ");
+    }
+
+    #[test]
+    fn library_tab_action_controls_where_clearing_search_returns() {
+        for reselect in [false, true] {
+            let mut home = Home::session(true);
+            home.indexed = Some(IndexedPages::default());
+            home.reduce(HomeAction::SelectTab(Tab::Library));
+            let first = draw(&home).page_query.unwrap();
+            let rows = |name: &str, more| Ok(Page { generation: 7, labels: vec![name.into()], more });
+            home.finish_indexed_page(first.clone(), rows("First.rtf", true));
+            let scene = draw(&home);
+            home.activate(&scene, control(&scene, "Next results"));
+            let second = draw(&home).page_query.unwrap();
+            assert_eq!(second.offset, first.limit);
+            home.finish_indexed_page(second.clone(), rows("Second.rtf", false));
+
+            // The editor and dock can deliver the first edit and tab action together.
+            let scene = draw(&home);
+            let editor = scene.search.as_ref().unwrap().action;
+            let tab = control(&scene, if reselect { "Library (selected)" } else { "Folders" });
+            home.activate_with_query(&scene, tab, Some((editor, "report".into())));
+            if !reselect {
+                let folders = draw(&home);
+                home.activate(&folders, control(&folders, "Library"));
+            }
+            let search = draw(&home);
+            assert_eq!(search.page_query.as_ref().unwrap().text, "report");
+            home.activate(&search, control(&search, "Clear search"));
+            let restored = draw(&home).page_query.unwrap();
+            let (expected, label) = if reselect { (first, "First.rtf") } else { (second, "Second.rtf") };
+            assert_eq!(restored, expected, "reselect={reselect}");
+            home.finish_indexed_page(restored, rows(label, reselect));
+            assert!(labels(&draw(&home)).contains(&label));
+        }
+    }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn reselecting_library_dismisses_only_its_current_search_keyboard() {
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        let scene = draw(&home);
+        let editor = scene.search.as_ref().unwrap().action;
+        let select = control(&scene, "Library (selected)");
+        let effect = home.activate_with_query(&scene, select, Some((editor, "report".into())));
+        assert_eq!(effect, Some(HomeEffect::DismissSearchKeyboard(editor)));
+        let current = draw(&home);
+        let field = current.search.as_ref().unwrap();
+        assert_eq!((field.action, field.value.as_str()), (editor, "report"));
+        assert_eq!(home.activate(&scene, select), None);
+        home.resume_pending = true;
+        assert_eq!(home.activate(&current, control(&current, "Library (selected)")),
+            Some(HomeEffect::CancelResume));
     }
 
     #[test]

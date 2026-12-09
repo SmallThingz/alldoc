@@ -517,6 +517,8 @@ pub enum HomeEffect {
     StoreHiddenTypes(u8),
     EditSearch { tab: Tab, editor: ActionId, value: String },
     ClearResultField(ActionId),
+    #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+    DismissSearchKeyboard(ActionId),
 }
 
 #[derive(Debug, Default)]
@@ -1064,7 +1066,11 @@ impl Home {
                     #[cfg(any(target_os = "android", test))]
                     back_owner: crate::platform_contract::new_back_owner(),
                 });
-                None
+                #[cfg(all(feature = "managed-document-editor", any(target_os = "android", test)))]
+                let effect = self.open_menu.as_ref().map(|_| HomeEffect::DismissSearchKeyboard(self.editor));
+                #[cfg(not(all(feature = "managed-document-editor", any(target_os = "android", test))))]
+                let effect = None;
+                effect
             }
             HomeAction::Page(page) => { self.page[index].set(ResultCursor::Page(page)); None }
             HomeAction::Retry(target) => {
@@ -2668,6 +2674,30 @@ mod tests {
         assert_eq!(home.commit_filter_change(&reopened, CheckboxChange { checked: true, ..slides }, None), None);
         assert_eq!(home.hidden, paired);
         assert_eq!(reopened.search.as_ref().unwrap().action, editor);
+    }
+
+    #[cfg(feature = "managed-document-editor")]
+    #[test]
+    fn opening_type_menus_releases_only_their_search_editor() {
+        let mut home = Home::session(true);
+        home.reduce(HomeAction::SelectTab(Tab::Library));
+        home.filter_status(FilterStatus::Loading);
+        let pending = draw(&home);
+        assert_eq!(home.activate(&pending, control(&pending, "Filter documents")), None);
+        home.filter_status(FilterStatus::Ready);
+        let library = draw(&home);
+        let editor = library.search.as_ref().unwrap().action;
+        let filter = control(&library, "Filter documents");
+        let opened = home.activate_with_query(&library, filter, Some((editor, "annual report".into())));
+        assert_eq!(opened, Some(HomeEffect::DismissSearchKeyboard(editor)));
+        assert_eq!(home.activate(&library, filter), None);
+        let filters = draw(&home);
+        let switched = home.activate(&filters, control(&filters, "Sort documents · Recently modified"));
+        assert_eq!(switched, Some(HomeEffect::DismissSearchKeyboard(editor)));
+        let sorts = draw(&home);
+        assert_eq!(home.activate(&sorts, control(&sorts, "Done sorting")), None);
+        assert_eq!(home.library.text, "annual report");
+        assert_eq!(draw(&home).search.as_ref().unwrap().action, editor);
     }
 
     #[test]

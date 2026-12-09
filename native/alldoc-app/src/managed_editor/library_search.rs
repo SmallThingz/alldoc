@@ -12,6 +12,7 @@ pub(super) fn check(env: &mut Env<'_>, loader: &JClassLoader<'_>, window: &JClas
     env.get_method_id(&class, jni_str!("place"), jni_sig!("(IIII)Z"))?;
     env.get_method_id(&class, jni_str!("query"), jni_sig!("()Ljava/lang/String;"))?;
     env.get_method_id(&class, jni_str!("clearAndFocus"), jni_sig!("()V"))?;
+    env.get_method_id(&class, jni_str!("dismissForMenu"), jni_sig!("()V"))?;
     env.get_method_id(&class, jni_str!("clearWithoutFocus"), jni_sig!("()Z"))?;
     env.get_method_id(&class, jni_str!("close"), jni_sig!("()V"))?;
     Ok(())
@@ -55,6 +56,11 @@ impl LibrarySearch {
     pub(crate) fn place(&self, r: IRect) -> Result<bool, Error> {
         self.vm.with_local_frame(4, |env| env.call_method(&self.binding, jni_str!("place"), jni_sig!("(IIII)Z"),
             &[JValue::Int(r.left), JValue::Int(r.top), JValue::Int(r.right), JValue::Int(r.bottom)])?.z())
+    }
+
+    pub(crate) fn dismiss_for_menu(&self) -> Result<(), Error> {
+        self.vm.with_local_frame(4, |env| env.call_method(&self.binding,
+            jni_str!("dismissForMenu"), jni_sig!("()V"), &[])?.v())
     }
 
     pub(crate) fn clear_without_focus(&self) -> Result<bool, Error> {

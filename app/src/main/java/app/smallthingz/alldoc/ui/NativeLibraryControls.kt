@@ -8,7 +8,6 @@ import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.View
-import android.view.ViewGroup
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -498,15 +497,7 @@ internal class NativeLibraryControls(context: Context) : LinearLayout(context) {
         cancelSearchKeyboardRequest()
         if (!input.hasFocus() && !force && !editing) return
         editing = false
-        if (input.hasFocus()) {
-            // Native clearFocus can otherwise choose this retained editor again.
-            // Suspend only our compound field during that synchronous fallback;
-            // an unrelated callback-selected control remains eligible for focus.
-            val previous = searchField.descendantFocusability
-            searchField.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-            try { input.clearFocus() }
-            finally { searchField.descendantFocusability = previous }
-        }
+        searchField.releaseLibraryEditorFocus()
         input.windowToken?.let { token ->
             (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(token, 0)
         }

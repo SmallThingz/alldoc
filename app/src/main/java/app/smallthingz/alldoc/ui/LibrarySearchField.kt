@@ -2,6 +2,7 @@ package app.smallthingz.alldoc.ui
 
 import android.content.Context
 import android.text.InputFilter
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import smallthingz.ui.alldoc.AllDocEditableFields
 import smallthingz.ui.alldoc.AllDocFieldLabels
@@ -29,3 +30,12 @@ internal fun librarySearchField(context: Context, palette: ControlPalette, style
         editor.imeOptions = EditorInfo.IME_ACTION_SEARCH
         editor.filters += InputFilter.LengthFilter(LIBRARY_QUERY_LIMIT)
     }
+
+/** Don't let synchronous focus fallback reselect the editor we are leaving. */
+internal fun NativeLabeledTextField.releaseLibraryEditorFocus() {
+    if (!editor.hasFocus()) return
+    val previous = descendantFocusability
+    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    try { editor.clearFocus() }
+    finally { descendantFocusability = previous }
+}

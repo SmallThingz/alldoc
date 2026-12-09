@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.view.KeyEvent;
+import android.view.WindowInsets;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.BaseInputConnection;
@@ -106,21 +107,35 @@ public final class LibrarySearchInstrumentationTest {
     }
 
     @Test public void pendingEditKeepsTheSortMenuAndTheSameField() {
+        boolean verifyIme = "true".equals(InstrumentationRegistry.getArguments()
+                .getString("alldocLibrary.requireDockedIme"));
+        if (verifyIme) assertTrue("docked IME qualification requires API 30+", android.os.Build.VERSION.SDK_INT >= 30);
         try (ActivityScenario<Activity> window = launchHome()) {
             button(window, "Library", b -> assertTrue(b.performClick()));
             button(window, "Find documents", b -> assertTrue(b.performClick()));
             AtomicReference<EditText> field = new AtomicReference<>();
+            AtomicReference<Editable> buffer = new AtomicReference<>();
             whenVisible(window, Button.class, b -> b.isEnabled() && b.getText().toString().startsWith("Sort documents · ")
-                    && find(b.getRootView(), EditText.class, EditText::hasFocus) != null, sort -> {
+                    && (!verifyIme || imeSettled(b, true)) && find(b.getRootView(), EditText.class, EditText::hasFocus) != null, sort -> {
                 EditText editor = find(sort.getRootView(), EditText.class, EditText::hasFocus);
                 assertEquals("Find documents", editor.getContentDescription());
                 field.set(editor);
                 InputConnection connection = editor.onCreateInputConnection(new EditorInfo());
                 assertNotNull(connection);
                 assertTrue(connection.commitText("edited", 1));
+                editor.setSelection(5, 2);
+                buffer.set(editor.getText());
                 assertTrue(sort.performClick());
             });
-            button(window, "Name A–Z", choice -> assertTrue(choice.performClick()));
+            whenVisible(window, Button.class, b -> "Name A–Z".contentEquals(b.getText())
+                    && (!verifyIme || imeSettled(b, false)), choice -> {
+                EditText editor = field.get();
+                assertSame(buffer.get(), editor.getText());
+                assertEquals(5, editor.getSelectionStart());
+                assertEquals(2, editor.getSelectionEnd());
+                assertFalse("opening Sort should release the retained editor", editor.hasFocus());
+                assertTrue(choice.performClick());
+            });
             button(window, "Sort documents · Name A–Z", sort -> {
                 EditText current = find(sort.getRootView(), EditText.class,
                         e -> "Find documents".equals(e.getContentDescription()));
@@ -128,6 +143,15 @@ public final class LibrarySearchInstrumentationTest {
                 assertEquals("edited", current.getText().toString());
             });
         }
+    }
+
+    // Strict mode requires two actual inset samples. Hardware-only input is not a docked IME pass.
+    private static boolean imeSettled(View view, boolean docked) {
+        WindowInsets insets = view.getRootWindowInsets();
+        if (insets == null || !view.hasWindowFocus()) return false;
+        int ime = WindowInsets.Type.ime();
+        return docked ? insets.isVisible(ime) && insets.getInsets(ime).bottom > 0
+                : !insets.isVisible(ime) && insets.getInsets(ime).bottom == 0;
     }
 
     private static ActivityScenario<Activity> launchHome() {

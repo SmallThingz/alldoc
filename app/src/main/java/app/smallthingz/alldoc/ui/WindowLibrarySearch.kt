@@ -42,6 +42,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
     private var retired = false
     private var escapeQuery: String? = null
     private var inputRevision = 0L
+    private var focusRequest = 0L
     private val ime = host.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private val keyboard = Runnable {
         if (ownsField() && input.isShown && input.hasFocus() && input.hasWindowFocus())
@@ -149,7 +150,7 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
                 host.addView(field, params)
                 mounted = true
                 watchAppearance()
-                focus()
+                if (focusRequest == 0L) focus()
             } else field.layoutParams = params
         }
         if (!ownsField()) return retire()
@@ -169,14 +170,31 @@ internal class WindowLibrarySearch(private val host: FrameLayout, query: String,
         if (clearWithoutFocus()) focus()
     }
 
+    fun dismissForMenu() {
+        if (closed || retired || !visit.isCurrent() || !current()) return
+        val request = ++focusRequest // An already scheduled layout must not reopen the keyboard.
+        input.removeCallbacks(keyboard)
+        if (!ownsField()) return
+        input.preservingLibrarySelection({ inputRevision }, ::ownsField) {
+            field.releaseLibraryEditorFocus()
+            // A focus listener may have transferred input to a different editor/window.
+            val focused = host.rootView.findFocus()
+            if (request == focusRequest && ownsField() && input.hasWindowFocus() &&
+                (focused === input || focused?.onCheckIsTextEditor() != true)) {
+                ime.hideSoftInputFromWindow(input.windowToken, 0)
+            }
+        }
+    }
+
     private fun focus() {
+        val request = ++focusRequest
         input.removeCallbacks(keyboard)
         if (!ownsField()) return
         val previous = host.findFocus()
         input.doOnLayout {
-            if (!ownsField() || (host.findFocus() !== previous && !input.hasFocus())) return@doOnLayout
+            if (request != focusRequest || !ownsField() || (host.findFocus() !== previous && !input.hasFocus())) return@doOnLayout
             input.preservingLibrarySelection({ inputRevision }, ::ownsField) {
-                if (input.requestFocus() && ownsField() && input.hasFocus()) input.post(keyboard)
+                if (input.requestFocus() && request == focusRequest && ownsField() && input.hasFocus()) input.post(keyboard)
             }
         }
     }

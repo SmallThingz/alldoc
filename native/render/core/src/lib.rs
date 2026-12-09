@@ -10,7 +10,9 @@ pub mod diagram_fonts;
 pub mod diagram_font_plan;
 pub mod diagram_font_runs;
 pub mod diagram_glyph_layout;
+#[cfg(feature = "diagram-worker")]
 pub mod captured_merman_measurer;
+#[cfg(feature = "diagram-worker")]
 mod word_prepared_merman_line;
 pub mod diagram_label_abi;
 pub mod fonts;

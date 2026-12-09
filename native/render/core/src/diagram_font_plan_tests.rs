@@ -61,6 +61,7 @@ fn aliases_and_explicit_fallback_are_distinct_truthful_observations() {
     assert_eq!(rows.iter().find(|r| r["requestedFamily"] == "Uninstalled requested family").unwrap()["familyMatch"],"SUBSTITUTE");
 }
 
+#[cfg(feature = "diagram-worker")]
 #[test]
 fn generic_sans_prefers_existing_bundled_face_before_unrelated_fallback() {
     let (snapshot, mut payload) = fixtures();

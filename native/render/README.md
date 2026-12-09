@@ -20,6 +20,16 @@ working trees are never modified. `projection.json` identifies every included fi
 Cargo's lockfile pins transitive dependencies. Gradle must retain
 `useLegacyPackaging = true` and `extractNativeLibs = true` for these executables.
 
+After source preparation, the DOCX background regression can run on the host without
+compiling the diagram worker (from the repository root):
+
+```sh
+cargo test --locked --profile dev --manifest-path native/render/core/Cargo.toml --no-default-features --test docx_background
+```
+
+This tests the same Office import, layout, and paint code. The shipping `render` binary
+requires the default `diagram-worker` feature; the Office-only build cannot package it.
+
 ## Upstream updates
 
 Fetch or update a submodule, rebase its mobile patch, update the pin and projection

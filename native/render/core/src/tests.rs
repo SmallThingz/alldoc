@@ -154,20 +154,9 @@ fn clip_recognition_does_not_claim_riff_or_bmff_images() {
     }
 }
 
-fn rewrite_parts(base: &[u8], mut edit: impl FnMut(&str, Vec<u8>) -> Vec<u8>) -> Vec<u8> {
-    let mut source = zip::ZipArchive::new(Cursor::new(base)).unwrap();
-    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for i in 0..source.len() {
-        let mut part = source.by_index(i).unwrap();
-        let name = part.name().unwrap().into_owned();
-        let mut data = Vec::new();
-        part.read_to_end(&mut data).unwrap();
-        output.start_file(&name, options).unwrap();
-        output.write_all(&edit(&name, data)).unwrap();
-    }
-    output.finish().unwrap().into_inner()
-}
+#[path = "../tests/support/office_fixture.rs"]
+mod office_fixture;
+use office_fixture::rewrite_parts;
 
 fn selected_words(text: &selection::PageText) -> Vec<String> {
     let units: Vec<u16> = text.text.encode_utf16().collect();

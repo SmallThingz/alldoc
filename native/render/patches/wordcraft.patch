@@ -10940,31 +10940,30 @@ diff --git a/wordcraft/crates/render/src/lib.rs b/wordcraft/crates/render/src/li
      /// the old part.
 --- a/wordcraft/crates/docx/src/read.rs
 +++ b/wordcraft/crates/docx/src/read.rs
-@@ -302,7 +302,9 @@
+@@ -302,7 +302,12 @@
          r.doc.settings.page_color = Some(bg);
      }
      // A picture or texture fill: `w:background/v:background/v:fill` with a relationship id.
 -    if let Some(fill) = root.child("w:background").and_then(|b| b.child("v:background")).and_then(|b| b.child("v:fill")) {
++    let off = |v: Option<&str>| v.map(str::trim).is_some_and(|s|
++        s == "0" || s.eq_ignore_ascii_case("f") || s.eq_ignore_ascii_case("false"));
 +    if let Some(background) = root.child("w:background").and_then(|b| b.child("v:background"))
 +        && let Some(fill) = background.child("v:fill")
++        && !off(background.attr("filled")) && !off(fill.attr("on"))
 +    {
          let rid = fill.attr("r:id").or_else(|| fill.attr("r:embed")).or_else(|| fill.attr("o:relid"));
          if let Some(media) = rid.and_then(|id| r.media_for(&rels, id)) {
              r.doc.settings.page_picture = Some(PagePicture {
-@@ -310,6 +312,16 @@
+@@ -310,6 +315,12 @@
                  fill_type: fill.attr("type").unwrap_or("").chars().take(32).collect(),
                  title: fill.attr("o:title").unwrap_or("").chars().take(255).collect(),
              });
 +        } else if r.doc.settings.page_color.is_none() && r.doc.settings.page_picture.is_none() {
-+            let off = |v: Option<&str>| v.map(str::trim).is_some_and(|s|
-+                s == "0" || s.eq_ignore_ascii_case("f") || s.eq_ignore_ascii_case("false"));
 +            // VML defaults to solid. Only an active fill with an explicit paint source
 +            // or a nondefault fill type supplies evidence beyond plain automatic paper.
 +            let kind = fill.attr("type").unwrap_or("").trim();
-+            let authored = [fill.attr("color"), background.attr("fillcolor"), rid].into_iter()
++            r.doc.missing_pictures.unresolved_docx_background_fill = [fill.attr("color"), background.attr("fillcolor"), rid].into_iter()
 +                .flatten().any(|v| !v.trim().is_empty()) || (!kind.is_empty() && !kind.eq_ignore_ascii_case("solid"));
-+            r.doc.missing_pictures.unresolved_docx_background_fill =
-+                authored && !off(background.attr("filled")) && !off(fill.attr("on"));
          }
      }
      if let Some(body) = root.child("w:body") {

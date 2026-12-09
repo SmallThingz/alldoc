@@ -1,26 +1,7 @@
 use super::*;
 use wordcraft_doc::Rgb;
 
-fn fixture(properties: &str, background: &str) -> Vec<u8> {
-    let properties = if properties.contains("<w:color") { properties.to_owned() }
-        else { format!(r#"<w:color w:val="000000"/>{properties}"#) };
-    let body = format!(r#"<?xml version="1.0" encoding="UTF-8"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
- xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
- xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
- xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
- xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
-{background}<w:body><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>
-<w:r><w:rPr><w:rFonts w:ascii="Source Sans 3" w:hAnsi="Source Sans 3"/>
-<w:sz w:val="60"/>{properties}</w:rPr>
-<w:t>MMMM semantic ink across tile boundaries</w:t></w:r></w:p>
-<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>
-<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
-</w:body></w:document>"#);
-    rewrite_parts(include_bytes!("../../../../../app/src/androidTest/assets/office/sample.docx"), |name, data| {
-        if name == "word/document.xml" { body.as_bytes().to_vec() } else { data }
-    })
-}
+use super::office_fixture::word_fixture as fixture;
 
 fn rgba(page: &Page) -> image::RgbaImage {
     image::load_from_memory(&page.data).unwrap().into_rgba8()
@@ -423,23 +404,6 @@ fn unresolved_docx_gradient_declines_blank_detail_and_fit() {
         }
         assert_eq!(selection::wire(Ok(full.page.page_text.unwrap()), 0, full.page.pages), before.page_text);
         assert!(authored_word_contract(&input, points) == before, "Authored raster/print/text/selection changed");
-    }
-}
-
-#[test]
-fn docx_background_distinguishes_explicit_white_from_default_and_disabled_fill() {
-    for (vml, unresolved) in [
-        ("", false),
-        ("<v:background><v:fill/></v:background>", false),
-        (r#"<v:background><v:fill type="solid"/></v:background>"#, false),
-        (r##"<v:background><v:fill color="#fff"/></v:background>"##, true),
-        (r#"<v:background filled=" F "><v:fill type="gradient"/></v:background>"#, false),
-        (r#"<v:background><v:fill on=" FaLsE " type="gradient"/></v:background>"#, false),
-        (r#"<v:background><v:fill on="0" type="gradient"/></v:background>"#, false),
-    ] {
-        let background = format!(r#"<w:background w:color="auto" xmlns:v="urn:schemas-microsoft-com:vml">{vml}</w:background>"#);
-        let doc = wordcraft_docx::read_for_rendering(&fixture("", &background)).unwrap();
-        assert_eq!(doc.missing_pictures.unresolved_docx_background_fill, unresolved, "{vml}");
     }
 }
 

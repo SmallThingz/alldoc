@@ -498,7 +498,16 @@ impl<I> PdfPage<I> {
             (_, Some(corner)) => (full, corner),
             (Some(_), None) => {
                 let row = size.retry_height().min(if visible.is_some() { height / 2 + height % 2 } else { height });
-                (fit(height - row), IRect::new(0, height - row, width, height))
+                let bottom = height - row;
+                // A separate Retry target does not own the displayed page. Spend
+                // its lower margin first; move or shrink only what the row covers.
+                let placed = full.and_then(|(rect, image)| {
+                    let overlap = (rect.bottom - bottom).max(0);
+                    if overlap <= rect.top {
+                        Some((IRect::new(rect.left, rect.top - overlap, rect.right, rect.bottom - overlap), image))
+                    } else { fit(bottom) }
+                });
+                (placed, IRect::new(0, bottom, width, height))
             }
             (None, _) => (full, IRect::new(0, 0, 0, 0)),
         };
@@ -1311,6 +1320,43 @@ mod tests {
         assert_eq!(reserve_actions(&last, 1), None);
         assert_eq!(reserve_actions(&last, 1), None);
         assert_eq!(last.load(Ordering::Relaxed), PDF_ACTIONS.end);
+    }
+
+    #[test]
+    fn failed_neighbor_spends_the_displayed_pages_margin_before_moving_pixels() {
+        // Room for a full row below the page, part of a row, or no margin.
+        for (height, case) in [(1250, 0), (1180, 1), (1050, 2)] {
+            let bounds = IRect::new(0, 0, 900, height);
+            let mut page = reader_with_count::<u8>(2);
+            page.configure_viewport(900, height, 1.0, 1.5);
+            let first = page.take_request().unwrap();
+            assert_eq!(page.finish_idle(Ok(office_base(first, 11))), Completion::Installed);
+            let metrics = PageMetrics::new(600, 800).unwrap();
+            let before = aspect_fit(metrics, first.body).unwrap();
+            let bottom = first.body.1 - ErrorSizing::new(1.0, 1.5, 2).retry_height();
+            let overlap = (before.bottom - bottom).max(0);
+            let expected = match case {
+                0 => { assert_eq!(overlap, 0); before }
+                1 => { assert!(overlap > 0 && overlap <= before.top);
+                    IRect::new(before.left, before.top - overlap, before.right, bottom) }
+                _ => { assert!(overlap > before.top); aspect_fit(metrics, (first.body.0, bottom)).unwrap() }
+            };
+            assert!(page.navigate(page.pager_actions()[1]));
+            let next = page.take_request().unwrap();
+            assert_eq!(page.finish_idle(Err((next, "Render failed."))), Completion::Failed);
+            page.with_preview(bounds, 1.0, 1.5, |rect, image| {
+                assert_eq!(*image, 11);
+                assert_eq!(rect, expected, "move only the overlap with Retry");
+                ui!(frame(rect, None) {})
+            }, |root| {
+                let Content::Frame { children: [_, title, _, body, _, _] } = root.content else { panic!() };
+                assert!(matches!(title.content, Content::Text { text: "PDF · Page 1 of 2" }));
+                let Content::Frame { children: [image, retry] } = body.content else { panic!() };
+                assert_eq!(image.bounds, expected);
+                assert_eq!(retry.bounds.top, bottom);
+                assert!(image.bounds.bottom <= retry.bounds.top);
+            });
+        }
     }
 
     #[test]

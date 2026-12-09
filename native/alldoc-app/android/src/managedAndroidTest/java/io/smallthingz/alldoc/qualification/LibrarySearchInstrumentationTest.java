@@ -838,7 +838,15 @@ public final class LibrarySearchInstrumentationTest {
 
     /** Owner-prearranged roomy viewport at 1.5x text; never change the device font setting. */
     @Test public void largeTextFitFailureKeepsThePagerAndFullRetryTarget() throws Exception {
-        String row = InstrumentationRegistry.getArguments().getString("alldocLibrary.roomyLargeTextDividerPdfRow");
+        checkLargeTextDividerFailure("alldocLibrary.roomyLargeTextDividerPdfRow", false);
+    }
+
+    @Test public void neighboringPdfFailureKeepsTheDisplayedPageAboveRetry() throws Exception {
+        checkLargeTextDividerFailure("alldocLibrary.largeTextDividerWithMarginRow", true);
+    }
+
+    private static void checkLargeTextDividerFailure(String rowArg, boolean revisit) throws Exception {
+        String row = InstrumentationRegistry.getArguments().getString(rowArg);
         org.junit.Assume.assumeTrue("requires the indexed divider in the large-text fixture", row != null);
         assertFalse(row.isEmpty());
         final String reason = "Could not load page 1: Invalid PDF page.";
@@ -846,10 +854,12 @@ public final class LibrarySearchInstrumentationTest {
             button(window, "Library", tab -> assertTrue(tab.performClick()));
             documentRow(window, row, v -> assertTrue(v.hasWindowFocus() && v.performClick()));
             awaitServiceVisibleFailure(window, reason);
+            int[] retryHeight = new int[1];
             whenVisible(window, Button.class, b -> "Retry page 1".contentEquals(b.getText()) && b.isEnabled(), retry -> {
                 View root = retry.getRootView();
                 float density = retry.getResources().getDisplayMetrics().density;
                 float font = retry.getResources().getConfiguration().fontScale;
+                retryHeight[0] = retry.getHeight();
                 assertEquals("fixture text scale", 1.5f, font, 0.01f);
                 assertTrue(retry.getHeight() >= (int) Math.ceil((24.0 * font + 16.0) * density));
                 assertNotNull("ordinary Fit title", find(root, android.widget.TextView.class,
@@ -866,7 +876,30 @@ public final class LibrarySearchInstrumentationTest {
             whenVisible(window, ImageView.class, LibrarySearchInstrumentationTest::dividerFitsBody,
                     image -> side[0] = image.getWidth());
             Bitmap expected = renderStockDivider(side[0]);
-            try { assertDividerFrame(window, expected); } finally { expected.recycle(); }
+            try {
+                assertDividerFrame(window, expected);
+                if (!revisit) return;
+                Rect shown = new Rect();
+                whenVisible(window, ImageView.class, LibrarySearchInstrumentationTest::dividerFitsBody, image -> {
+                    assertTrue(image.getGlobalVisibleRect(shown));
+                    View body = (View) image.getParent();
+                    assertTrue("fixture needs space below the fitted square for Retry",
+                            body.getHeight() - image.getBottom() >= retryHeight[0]);
+                });
+                activateReaderButtonFromKeyboard(window, "Previous");
+                awaitServiceVisibleFailure(window, reason);
+                assertDividerFrame(window, expected);
+                whenVisible(window, ImageView.class, LibrarySearchInstrumentationTest::dividerFitsBody, image -> {
+                    Rect retained = new Rect();
+                    assertTrue(image.getGlobalVisibleRect(retained));
+                    assertEquals("a failure on page 1 must not move page 2", shown, retained);
+                    Button retry = find(image.getRootView(), Button.class,
+                            b -> "Retry page 1".contentEquals(b.getText()) && b.isEnabled());
+                    Rect target = new Rect();
+                    assertNotNull(retry);
+                    assertTrue(retry.getGlobalVisibleRect(target) && target.top >= retained.bottom);
+                });
+            } finally { expected.recycle(); }
         }
     }
 

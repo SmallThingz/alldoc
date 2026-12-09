@@ -917,7 +917,7 @@ public final class LibrarySearchInstrumentationTest {
             whenVisible(window, android.widget.TextView.class, v -> reason.contentEquals(v.getText()), notice::set);
             awaitServiceVisibleFailure(window, reason);
             tabToReaderButton(window, label);
-            int[] prior = new int[2], singleRow = new int[2];
+            int[] prior = new int[2], singleRow = new int[2], shortWithNext = new int[2];
             window.onActivity(a -> {
                 View root = a.findViewById(android.R.id.content);
                 Button retry = find(root, Button.class, b -> label.contentEquals(b.getText()));
@@ -932,6 +932,12 @@ public final class LibrarySearchInstrumentationTest {
                 prior[0] = host.getAttributes().width;
                 prior[1] = host.getAttributes().height;
                 int gap = (int) Math.ceil(8 * a.getResources().getDisplayMetrics().density);
+                // A stacked Back and Retry, the short notice and one full pager target.
+                float density = a.getResources().getDisplayMetrics().density;
+                double font = Math.max(1.0, a.getResources().getConfiguration().fontScale);
+                shortWithNext[0] = host.getDecorView().getWidth() - panel.getWidth() + retry.getWidth();
+                shortWithNext[1] = host.getDecorView().getHeight() - panel.getHeight()
+                        + 3 * (retry.getHeight() + gap) + (int) Math.ceil(20 * font * density);
                 singleRow[0] = host.getDecorView().getWidth() - panel.getWidth()
                         + back.getWidth() + gap + retry.getWidth();
                 singleRow[1] = host.getDecorView().getHeight() - panel.getHeight()
@@ -966,6 +972,28 @@ public final class LibrarySearchInstrumentationTest {
                 assertPdfActionName(retry, label, label);
             });
             awaitServiceVisibleFailure(window, reason);
+            try {
+                window.onActivity(a -> a.getWindow().setLayout(shortWithNext[0], shortWithNext[1]));
+                whenVisible(window, Button.class, b -> label.contentEquals(b.getText())
+                        && android.text.TextUtils.equals(label + ". " + reason, b.getContentDescription()), b -> {
+                    assertSame(focused.get(), b);
+                    assertSame(b, b.getRootView().findFocus());
+                    assertPdfActionName(b, label, label + ". " + reason);
+                    ViewGroup panel = (ViewGroup) b.getParent();
+                    assertNotNull(find(panel, android.widget.TextView.class, v -> "PDF error".contentEquals(v.getText())));
+                    Button next = find(panel, Button.class, v -> "Next".contentEquals(v.getText()));
+                    assertNotNull("short notice leaves room for Next", next);
+                    assertTrue(next.isEnabled() && next.getHeight() >= b.getHeight());
+                });
+                activateReaderButtonFromKeyboard(window, "Next");
+                whenVisible(window, ImageView.class, LibrarySearchInstrumentationTest::dividerFitsBody,
+                        image -> assertTrue(image.isShown()));
+            } finally { window.onActivity(a -> a.getWindow().setLayout(prior[0], prior[1])); }
+            int[] side = new int[1];
+            whenVisible(window, ImageView.class, v -> dividerFitsBody(v) && v.getWidth() >= 64,
+                    image -> side[0] = image.getWidth());
+            Bitmap expected = renderStockDivider(side[0]);
+            try { assertDividerFrame(window, expected); } finally { expected.recycle(); }
         }
     }
 

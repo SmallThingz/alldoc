@@ -80,15 +80,16 @@ impl<'a> ErrorLayout<'a> {
                 return layout;
             }
         }
-        Self::tiny(content, (w, h), size, (reason, chars), retry)
+        Self::tiny(content, (w, h), size, (reason, chars), retry, directions)
     }
 
-    fn fit(content: IRect, extent: (i64, i64), size: ErrorSizing, (reason, chars): (&'a str, i64),
-        retry: bool, directions: [bool; 2],
-    ) -> Option<Self> {
-        let (w, mut h) = extent;
+    // Leave a gap above the pager. Narrow layouts can stack the enabled
+    // directions; show neither if they cannot all fit.
+    fn reserve_pager(content: IRect, (w, mut h): (i64, i64), size: ErrorSizing,
+        directions: [bool; 2],
+    ) -> Option<([Option<IRect>; 2], i64)> {
         let rect = place(content, w);
-        let (back, action, row, gap) = (size.back(), size.retry(), size.button(), size.px(8.0));
+        let (row, gap) = (size.button(), size.px(8.0));
         let mut pager = [None; 2];
         if directions.contains(&true) {
             let width = size.action();
@@ -109,6 +110,16 @@ impl<'a> ErrorLayout<'a> {
                 }
             }
         }
+        Some((pager, h))
+    }
+
+    fn fit(content: IRect, extent: (i64, i64), size: ErrorSizing, (reason, chars): (&'a str, i64),
+        retry: bool, directions: [bool; 2],
+    ) -> Option<Self> {
+        let (w, _) = extent;
+        let (pager, h) = Self::reserve_pager(content, extent, size, directions)?;
+        let rect = place(content, w);
+        let (back, action, row, gap) = (size.back(), size.retry(), size.button(), size.px(8.0));
         let reason_h = size.text_height(w, chars);
         let pair = back + gap + action;
         let (back_slot, reason_slot, retry_slot) =
@@ -135,7 +146,7 @@ impl<'a> ErrorLayout<'a> {
     /// No shrunken buttons. Prefer a genuine Back, then Retry if both fit.
     /// If the detail does not fit, use a truthful shorter stock notice.
     fn tiny(content: IRect, (w, h): (i64, i64), size: ErrorSizing, (reason, chars): (&'a str, i64),
-        retry: bool,
+        retry: bool, directions: [bool; 2],
     ) -> Self {
         let rect = place(content, w);
         let (back_width, retry_width, row, gap) = (size.back(), size.retry(), size.button(), size.px(8.0));
@@ -158,7 +169,13 @@ impl<'a> ErrorLayout<'a> {
         } else if w >= size.px(10.0 * size.font) * short.len() as i64 && h >= y && h - y >= short_height {
             Some((rect(0, y, w, short_height), short))
         } else { None };
-        Self { back, notice, retry, pager: [None; 2] }
+        // A long reason may already have collapsed to “PDF error”. Keep every
+        // visible primary slot, but do not strand the reader if the pager fits below.
+        let used = notice.map_or(used, |(r, _)| i64::from(r.bottom) - i64::from(content.top));
+        let pager = Self::reserve_pager(content, (w, h), size, directions)
+            .filter(|(_, remaining)| *remaining >= used)
+            .map_or([None; 2], |(slots, _)| slots);
+        Self { back, notice, retry, pager }
     }
 }
 
@@ -262,6 +279,33 @@ mod tests {
         assert_eq!(notice, IRect::new(104, 0, 536, 144));
         assert!(back.right <= notice.left && notice.right <= retry.left);
         assert!(size.fits_back(back) && size.fits_retry(retry));
+    }
+
+    #[test]
+    fn shortened_notice_keeps_every_pager_direction_that_fits_below_it() {
+        let size = ErrorSizing::new(1.0, 1.0, 1);
+        // Page errors can include a long provider reason. Its full accessible
+        // name is independent of whether the available pager uses one or two rows.
+        let reason = "Could not load page 1: the document provider could not read the requested page from the selected file.";
+        for (width, directions, rows) in [(112, [false, true], 1), (112, [true, false], 1),
+            (112, [true; 2], 2), (224, [false, true], 1), (224, [true; 2], 1)] {
+            let primary = if width == 112 { 132 } else { 76 };
+            let required = primary + rows * 56;
+            for h in [required - 1, required] {
+                let bounds = IRect::new(7, 11, 7 + width, 11 + h);
+                let panel = ErrorLayout::new(bounds, size, reason, true, directions);
+                let (notice, text) = panel.notice.unwrap();
+                assert_eq!(text, "PDF error");
+                assert_eq!(notice.bottom, bounds.top + primary);
+                assert!(size.fits_retry(panel.retry.unwrap()) && size.fits_back(panel.back.unwrap()));
+                let visible = if h < required { [false; 2] } else if width == 224 { [true; 2] } else { directions };
+                assert_eq!(panel.pager.map(|p| p.is_some()), visible, "spare row below the short notice");
+                for r in panel.pager.into_iter().flatten() {
+                    assert!(r.top >= notice.bottom + 8 && r.bottom <= bounds.bottom);
+                    assert!(r.left >= bounds.left && r.right <= bounds.right && size.fits_action(r));
+                }
+            }
+        }
     }
 
     #[test]
